@@ -229,7 +229,8 @@ class Receipt:
         }
 
 
-def _identity(data: dict[str, Any]) -> Identity:
+def _identity(data: dict[str, Any], *, proven: bool = True) -> Identity:
+    """``proven``: a folder needs its proof. One that stood in a place that a link took can be without."""
     fields = Identity(
         *(data[k] for k in ("mode", "owner_uid", "dev", "ino", "target", "copy_id"))
     )
@@ -253,8 +254,8 @@ def _identity(data: dict[str, Any]) -> Identity:
             fields.mode == "copy"
             and (
                 fields.target is not None
-                or not fields.copy_id
-                or not DIGEST.fullmatch(fields.copy_id)
+                or (proven and fields.copy_id is None)
+                or not (fields.copy_id is None or DIGEST.fullmatch(fields.copy_id))
             )
         )
     ):
@@ -287,7 +288,7 @@ def _parse(value: object) -> Receipt:
             if phase not in ("", "creating", "retiring"):
                 raise ValueError
             pending = Pending(
-                _identity(op["old"]) if op["old"] else None,
+                _identity(op["old"], proven=False) if op["old"] else None,
                 stage,
                 op["cross"],
                 prior,

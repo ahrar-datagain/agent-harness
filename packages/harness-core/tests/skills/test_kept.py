@@ -3,15 +3,17 @@
 import json
 import os
 import shutil
+import sys
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from harness_core import files, skills
 from harness_core.clock import SYSTEM
-from harness_core.skills import bundle, install, kept, ownership, placing, swap
+from harness_core.skills import bundle, install, kept, move, ownership, placing, swap
 from harness_core.skills.kept import Entry
 
 from .test_followed_releases import KINDS, Folder, Mode
@@ -63,8 +65,9 @@ def test_what_a_repair_replaces_is_kept_and_listed(world: World, kind: Mode) -> 
     ((entry,), damaged) = about(folder)
     assert not damaged and entry.why == "repair"
     assert entry.path == live and entry.object == first == identity(entry.place)
-    # A folder and a link are each told from an equal one made later.
-    assert entry.proof and entry.names(entry.place, identity(entry.place))
+    # On Linux a folder and a link are each told from an equal one made later.
+    assert bool(entry.proof) == (sys.platform == "linux")
+    assert entry.names(entry.place, identity(entry.place))
     assert look(folder).clear and len(look(folder).entries) == 2
     # A repair that finds nothing to do writes nothing.
     before = surface(folder.records)
@@ -72,6 +75,7 @@ def test_what_a_repair_replaces_is_kept_and_listed(world: World, kind: Mode) -> 
     assert surface(folder.records) == before
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Only Linux gives a link a proof.")
 def test_an_equal_link_made_later_is_not_the_kept_one(world: World) -> None:
     """The same text, owner, volume and inode number. Only the file handle differs."""
     folder = Folder(world, "link")
@@ -256,7 +260,7 @@ def test_a_run_builds_only_in_what_it_has_just_made_itself(
     real: Any = getattr(placing, "_look")
     swapped: list[Path] = []
 
-    def swapped_first(path: Path) -> ownership.Identity | None:
+    def swapped_first(path: Path, *how: bool) -> ownership.Identity | None:
         if path.is_relative_to(folder.dest("example").private):
             path.rename(world.base / "built")
             if kind == "copy":
@@ -266,7 +270,7 @@ def test_a_run_builds_only_in_what_it_has_just_made_itself(
             else:
                 path.symlink_to("somewhere/precious")
             swapped.append(path)
-        return real(path)
+        return real(path, *how)
 
     with monkeypatch.context() as patch:
         patch.setattr(placing, "_look", swapped_first)
@@ -630,3 +634,106 @@ def test_the_entry_of_a_folder_stays_while_its_place_cannot_be_found(
     assert about(folder) == ([entry], [])
     (world.base / "aside").rename(entry.place)
     assert entry in look(folder).entries and look(folder).clear
+
+
+def unproven(system: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No folder here has a proven identity, as on a Mac and on some volumes."""
+
+    def no_handle(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(ownership, "_PROVEN", {})
+    if system == "a Mac":
+        monkeypatch.setattr(ownership, "sys", SimpleNamespace(platform="darwin"))
+    else:
+        monkeypatch.setattr(ownership, "copy_generation", no_handle)
+
+
+SYSTEMS = pytest.mark.parametrize("system", ["a Mac", "a volume without handles"])
+
+
+@SYSTEMS
+@pytest.mark.parametrize("stop", ["before", "after", None])
+def test_a_link_takes_a_folders_place_also_where_no_folder_can_be_proven(
+    world: World, monkeypatch: pytest.MonkeyPatch, system: str, stop: str | None
+) -> None:
+    """The folder is kept whatever it is. Only the link is the harness's own, and only that could be deleted."""
+    unproven(system, monkeypatch)
+    folder = Folder(world, "link")
+    live = folder.home.skills_dir / "example"
+    live.mkdir(parents=True)
+    (live / "mine.txt").write_text("precious")
+    first = identity(live)
+    assert first.copy_id is None
+
+    class Killed(BaseException):
+        pass
+
+    def dying(stage: Path, path: Path, new: str, old: str | None) -> None:
+        if stop == "after":
+            swap.publish(stage, path, new, old)
+        raise Killed
+
+    def nothing(*_: object) -> None:
+        """A process that is gone takes nothing back."""
+
+    def take() -> move.Outcome:
+        return move.run(
+            [folder.home],
+            state_dir=world.state,
+            release_state_dir=folder.records,
+            store=world.store,
+            installed=lambda: world.reference,
+            names={"example"},
+            take=True,
+        )
+
+    if stop:
+        with monkeypatch.context() as patch, pytest.raises(Killed):
+            patch.setattr(placing, "publish", dying)
+            patch.setattr(placing, "_withdraw", nothing)
+            take()
+        assert len(look(folder).unfinished) == 1
+    if stop == "after":
+        # A repair ends it. The next release finds nothing begun and nobody's folder.
+        assert folder.install(2).rows[0].state == "ok"
+    else:
+        (step,) = take().steps
+        assert (step.action, step.reason) == ("moved", None)
+    assert live.is_symlink()
+    found = look(folder)
+    assert found.clear and not found.unfinished
+    (entry,) = [entry for entry in found.entries if entry.why == "take"]
+    assert identity(entry.place) == first and entry.proof is None
+    assert (entry.place / "mine.txt").read_text() == "precious"
+    # Put back by hand it is a person's own again, for this release and the next.
+    live.rename(world.base / "aside")
+    entry.place.rename(live)
+    for number in (2, 3):
+        assert example(folder.install(number)).state == "foreign"
+    assert identity(live) == first
+
+
+@SYSTEMS
+def test_a_folder_that_came_in_between_is_said_also_where_none_can_be_proven(
+    world: World, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    unproven(system, monkeypatch)
+    folder = Folder(world, "link")
+    folder.start()
+    live = folder.home.skills_dir / "example"
+
+    def late(stage: Path, path: Path, new: str, old: str | None) -> None:
+        if path == live:
+            live.rename(world.base / "aside")
+            live.mkdir()
+            (live / "SKILL.md").write_text("Theirs.")
+        swap.publish(stage, path, new, old)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", late)
+        row = example(folder.install(2))
+    assert row.reason == "skill_kept_unexpected" and folder.holds("example", 2)
+    (place,) = row.backups
+    assert (place / "SKILL.md").read_text() == "Theirs."
+    assert folder.install(2).ok and look(folder).unresolved == [place]

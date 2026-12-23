@@ -320,10 +320,10 @@ harness's own, or if its exchange was never made.
 `harness skills inventory --kept` lists every object that is still where it was
 put: which skill it was and for which agent, since when and why it is kept,
 where it lies and where it stood. What a stopped command had only prepared
-never stood anywhere, and the list says what it was meant for. A link that the
-volume cannot tell from an equal one says so. What an interrupted installation
-still holds is only counted there: run `harness doctor --fix` first, or the next
-repair replaces what you put back.
+never stood anywhere, and the list says what it was meant for. A link or folder
+that the system cannot tell from an equal one says so, as on every Mac. What an
+interrupted installation still holds is only counted there: run
+`harness doctor --fix` first, or the next repair replaces what you put back.
 
 To put one back, look at both places first and move what stands there now
 aside, to where no agent reads skills. Then move the kept one to where it stood.

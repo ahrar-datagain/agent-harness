@@ -52,10 +52,10 @@ class Unexpected(HarnessError):
         self.kept = place
 
 
-def _look(path: Path) -> Identity | None:
-    """What is there. A folder that this volume cannot tell from another one is no answer."""
+def _look(path: Path, proof: bool = True) -> Identity | None:
+    """What is there. With ``proof`` a folder that this volume cannot tell from another one is no answer."""
     found = identify(path)
-    if found is not None and found.mode == "copy" and found.copy_id is None:
+    if proof and found is not None and found.mode == "copy" and found.copy_id is None:
         raise HarnessError(ownership.identity_unavailable())
     return found
 
@@ -93,7 +93,10 @@ def settle(
     if plan is None:
         raise HarnessError("skill_pending_conflict")
     place = kept.area(dest, cross=plan.cross) / plan.stage
-    here, there = _look(dest.path), _look(place)
+    # Asked for only where one of the two was a folder with a proof. A link needs none,
+    # and a folder that was recorded without one is told by its number, as it was then.
+    proof = bool(record.identity.copy_id or (plan.old and plan.old.copy_id))
+    here, there = _look(dest.path, proof), _look(place, proof)
     placed = here == record.identity
     listed = kept.entries(dest.private, plan.stage)[0]
     entry = None
@@ -181,7 +184,9 @@ def place(
         pass
     cross = install.cross_volume(dest)
     work = install.workspace(dest, kept.area(dest, cross=cross), discovery)
-    if "copy" in (dest.mode, old.mode if old else None):
+    # Only a copy of the harness's own has to be told from an equal one later. What stood
+    # there is kept whatever it is, so a link can take a folder's place on every system.
+    if dest.mode == "copy":
         proven = ownership.stable_identity(work)
         if proven is None:
             raise HarnessError(ownership.identity_unavailable())

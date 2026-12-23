@@ -650,5 +650,7 @@ def test_a_link_somebody_made_is_kept_also_where_it_names_our_own_release(
     assert live.lstat().st_ino == mine and objects(capsys)[0]["objects"] == []
     assert moved(capsys, live.parent, "--take")[0] == 0
     (row,) = objects(capsys)[0]["objects"]
-    assert (row["skill"], row["kind"], row["why"]) == ("second", "link", "take")
+    assert (row["skill"], row["why"]) == ("second", "take")
+    # A Mac cannot prove that it is the same one, and says so.
+    assert row["kind"].partition(" (not proven")[0] == "link"
     assert place(row["place"], live.parent).lstat().st_ino == mine

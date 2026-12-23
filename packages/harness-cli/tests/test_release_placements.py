@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
@@ -145,6 +146,16 @@ def dying(patch: pytest.MonkeyPatch, *, after: bool = False, number: int = 1) ->
 
     patch.setattr(placing, "publish", publish)
     patch.setattr(placing, "_withdraw", nothing)
+
+
+# The line a command prints has to work on the system it runs on. A Mac gives no
+# folder a proven identity, and every agent there gets links.
+SYSTEMS = pytest.mark.parametrize("system", ["this one", "a Mac"])
+
+
+def on(system: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if system == "a Mac":
+        monkeypatch.setattr(ownership, "sys", SimpleNamespace(platform="darwin"))
 
 
 def folders(home: Path) -> dict[str, Path]:
@@ -754,10 +765,17 @@ def take(line: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
     assert run(capsys, *argv)[0] == 0
 
 
+@SYSTEMS
 @pytest.mark.parametrize("next_release", [False, True])
 def test_the_line_for_an_interrupted_placement_that_was_replaced_settles_it(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], next_release: bool
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    next_release: bool,
+    system: str,
 ) -> None:
+    on(system, monkeypatch)
     agent(home, "claude")
     release(tmp_path, REV_A, "First.")
     assert run(capsys, "skills", "install")[0] == 0
@@ -995,7 +1013,18 @@ def test_an_installation_that_was_stopped_is_ended_also_when_the_next_release_dr
     assert "second  folder, prepared by a command that was interrupted" in out
 
 
-@pytest.mark.parametrize("asked", ["_probe_generation", "_probe"])
+@pytest.mark.parametrize(
+    "asked",
+    [
+        pytest.param(
+            "_probe_generation",
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="Only Linux is asked this."
+            ),
+        ),
+        "_probe",
+    ],
+)
 def test_a_step_the_system_refused_while_a_volume_is_asked_is_no_answer_about_the_volume(
     home: Path,
     tmp_path: Path,

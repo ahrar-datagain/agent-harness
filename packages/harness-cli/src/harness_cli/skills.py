@@ -1055,8 +1055,8 @@ def _kept_rows(
             "provider": display(agent.provider if agent else "another folder"),
             "skill": display(entry.path.name),
             "kind": kinds[entry.object.mode]
-            if entry.proof or entry.object.mode != "link"
-            else "link (not proven to be the same one)",
+            if entry.proof or entry.object.mode == "other"
+            else f"{kinds[entry.object.mode]} (not proven to be the same one)",
             "why": entry.why,
             "at": entry.at,
             "place": kept_place(entry.place, display),

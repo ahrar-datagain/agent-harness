@@ -30,6 +30,7 @@ from .test_release_placements import (
     MOVE,
     REV_A,
     REV_B,
+    SYSTEMS,
     WRITERS,
     doctor,
     dying,
@@ -38,6 +39,7 @@ from .test_release_placements import (
     manage,
     needs_copy,
     older,
+    on,
     real_launcher,
     release,
     row,
@@ -322,11 +324,15 @@ def test_every_object_can_be_put_back_as_it_was(
     assert code == 0 and out.count(SETTLED) == count
 
 
+@SYSTEMS
 def test_what_no_record_names_is_left_with_the_command_that_settles_it(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
 ) -> None:
+    on(system, monkeypatch)
     agent(home, "claude")
     from_checkout(capsys)
     pin = release(tmp_path, REV_A)

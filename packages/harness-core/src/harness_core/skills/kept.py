@@ -98,7 +98,7 @@ def add(
     names = (folder / f"{place.name}-{number}.json" for number in itertools.count())
     file = next(name for name in names if not os.path.lexists(name))
     sync(dest.private)
-    sure = obj.mode != "link" or ownership.stable_identity(place.parent, "link")
+    sure = obj.mode != "other" and ownership.stable_identity(place.parent, obj.mode)
     entry = Entry(
         dest.path,
         place,

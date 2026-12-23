@@ -576,12 +576,13 @@ def test_a_link_that_leads_somewhere_unknown_is_taken_without_being_opened(
 ) -> None:
     home = world.home("linked")
     home.skills_dir.mkdir(parents=True)
-    private = world.base / "private"
-    private.mkdir()
-    (private / "SKILL.md").write_text("nobody asked to read this\n")
+    # On a Mac the system's own temporary folder lies in one called private.
+    unasked = world.base / "nobody-asked"
+    unasked.mkdir()
+    (unasked / "SKILL.md").write_text("nobody asked to read this\n")
     link = home.skills_dir / "example"
-    link.symlink_to(private)
-    before = shape(home.skills_dir, private)
+    link.symlink_to(unasked)
+    before = shape(home.skills_dir, unasked)
     opened: list[str] = []
     real = os.open
 
@@ -593,11 +594,11 @@ def test_a_link_that_leads_somewhere_unknown_is_taken_without_being_opened(
         patch.setattr(os, "open", watching)
         planned = run(world, home, names=ONLY, take=True, write=False)
         (step,) = run(world, home, names=ONLY, take=True).steps
-        assert "private" not in opened
+        assert unasked.name not in opened
     assert planned.steps[0].row.reason == "skill_target_foreign"
     assert step.action == "moved"
     back(step, home)
-    assert shape(home.skills_dir, private) == before
+    assert shape(home.skills_dir, unasked) == before
 
 
 def test_a_take_is_for_one_named_skill_in_one_home_and_never_implied(
