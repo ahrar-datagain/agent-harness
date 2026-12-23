@@ -109,6 +109,8 @@ def _render(result: dict[str, Any]) -> str:
         if result.get("accepted") == m["unit"]:
             for name, source in m["sources"].items():
                 lines.append(f"  {name} · " + " ".join(source["commits"]))
+            if result.get("kept"):
+                lines.append("  kept from before: " + ", ".join(result["kept"]))
         if m["blocked"]:
             if key := m["clash_repo"]:
                 lines.append(
