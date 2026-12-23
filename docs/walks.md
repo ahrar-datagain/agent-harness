@@ -19,7 +19,7 @@ The subject is the last part of the address and never changes. A new walk of the
 its own date, so a subject with a date in it is refused. Before anything is sent, the command lists what changes
 against the live version.
 
-An address that this project did not publish is left alone.
+An address that this project did not publish from this machine is left alone, whatever is there.
 
 ## Who can open it
 

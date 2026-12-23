@@ -433,7 +433,9 @@ def _run(
     titled = re.search(r"<title[^>]*>([^<]+)</title>", page, re.I)
     title = " ".join(html.unescape(titled[1]).split())[:100] if titled else walk.subject
     texts = [name for name in walk.files if media.suffix(name) in KINDS[-3:]]
-    names = leak.scan_text(rules, "\n".join([title, *walk.files]), path="file names")
+    names = leak.scan_text(
+        rules, "\n".join([title, *walk.files]), path="title and names"
+    )
     if hits := [*leak.scan_tree(rules, walk.copy, paths=texts).hits, *names.hits]:
         raise Stop(
             *(
@@ -477,6 +479,9 @@ def _run(
         if walk.everyone
         else "  private: only members of the workspace can open it."
     )
+    if call.statement:
+        whose, who = call.statement.values()
+        say(f"  The pictures show data of: {whose}. Every one looked at by: {who}.")
     counts = [len(now.added), len(now.changed), len(now.removed)]
     old = (
         f" against version {_number(site, now.version)}" if site and now.version else ""
@@ -540,7 +545,7 @@ def _send(
     rules: leak.Ruleset,
 ) -> tuple[dict[str, Any], str]:
     """One publish, then the site as it really is, whatever the program answered."""
-    before = len(site["versions"]) if site else 0
+    before = site["versions"][0]["id"] if site and site["versions"] else None
     # A private walk always names its access: were the site deleted since we looked, Colophon would make a
     # new one that anyone with the link can open. An open one is named only when it is new.
     access = "private" if not walk.everyone else "" if site else "unlisted"
@@ -558,7 +563,7 @@ def _send(
     except HarnessError as error:
         said = render(error)
     site = service.site(walk.subject)
-    if site is None or len(site["versions"]) == before:
+    if site is None or not site["versions"] or site["versions"][0]["id"] == before:
         result["state"] = "not_sent"
         raise Stop(f"Colophon said: {said}")
     return site, said
