@@ -913,6 +913,22 @@ def test_a_caller_that_gives_up_leaves_the_line(config: paths.HarnessPaths) -> N
     assert not list((place.folder / "waiting").iterdir()) and not stand.order
 
 
+def test_whoever_only_asks_hears_what_is_in_the_way(
+    config: paths.HarnessPaths,
+) -> None:
+    """The same rules as for a start. With somebody in line, a place that is free is not free for whoever asks."""
+    stand = Stand()
+    place = room.Room(config, services=stand, read=quiet)
+    stand.fixed = [held(3)]
+    assert place.view(Size(1, GIB, 0))["obstacle"] == ""
+    assert place.view(Size(2, GIB, 0))["obstacle"] == "cores_taken"
+    assert place.view(Size(99, GIB, 0))["obstacle"] == "cores_taken"
+    with place._ticket("check"):  # pyright: ignore[reportPrivateUsage]
+        assert place.view(Size(1, GIB, 0))["obstacle"] == "in_line"
+    config.host_toml.unlink()
+    assert room.look(config)["obstacle"] == "room_not_set"
+
+
 # --- the pause of another project ---------------------------------------------------------------------------------------
 
 
@@ -931,6 +947,7 @@ def test_a_strangers_flock_holds_every_start(config: paths.HarnessPaths) -> None
             done = ask(place, wait=0.3)
             assert (done.outcome, done.reason) == ("no_room", "paused")
             assert not stand.order and place.view()["paused"]
+            assert place.view()["obstacle"] == "paused"
         finally:
             os.killpg(other.pid, signal.SIGKILL)
     assert ask(place).outcome == "finished"

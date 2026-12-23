@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import harness_cli
-from harness_core import content, room, trip
+from harness_core import content, machines, room, trip
 from harness_core.errors import HarnessError
 from harness_core.run_service import UserServices
 
@@ -162,6 +162,38 @@ def test_what_may_not_go_never_connects(
     assert harness_cli.main([*ASK, "--", "true"]) == 70
     said = capfd.readouterr().err
     assert "content_has_filter path=checkout:test_a.py" in said
+    assert not (base / "asked").exists()
+
+
+def test_a_job_goes_where_there_is_room(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never to another machine that has not said so. This one has no room set, so nothing can start here."""
+    monkeypatch.setattr(machines, "ANSWER_S", 30.0)
+    settings, report = (
+        base / "home/.config/agent-harness/host.toml",
+        base / "report.json",
+    )
+    ask = ["run", "--on", "any", *ASK[3:]]
+    assert harness_cli.main([*ask, "--", "true"]) == 70
+    err = capfd.readouterr().err
+    assert "nobody asked has room now, so it waits here. here: that machine has" in err
+    assert not (base / "asked").exists()
+    settings.write_text(settings.read_text() + "any = true\n")
+    assert harness_cli.main([*ask, "--report", str(report), "--", "true"]) == 0
+    err = capfd.readouterr().err
+    assert "harness run: goes to big. here: that machine has no [room] yet" in err
+    row = json.loads(report.read_text())
+    assert (row["machine"], row["outcome"]) == ("big", "finished")
+    # It is asked for this size, and has two cores to give.
+    assert harness_cli.main([*ask, "--cores", "3", "--", "true"]) == 70
+    err = capfd.readouterr().err
+    assert "it waits here" in err and "big: the cores for runs are taken" in err
+    # With room here, nobody else is asked.
+    (base / "asked").unlink()
+    settings.write_text(settings.read_text() + ROOM)
+    assert harness_cli.main([*ask, "--", "true"]) == 0
+    assert "harness run: goes to here\n" in capfd.readouterr().err
     assert not (base / "asked").exists()
 
 

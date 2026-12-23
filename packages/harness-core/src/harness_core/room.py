@@ -67,6 +67,7 @@ SETTINGS: Final = (
 )
 # Some of a core is always at work, also on a machine with nothing to do. So much counts as idle for whoever needs all.
 NOISE: Final = 0.5
+LEAST: Final = Size(1, 1, 0)
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
@@ -227,15 +228,15 @@ def set_up(config: paths.HarnessPaths) -> None:
         stream.write(proposal(config))
 
 
-def look(config: paths.HarnessPaths) -> dict[str, Any]:
-    """What `harness machines` shows of the machine it runs on."""
+def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
+    """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     try:
-        return Room(config).view()
+        return Room(config).view(size)
     except HarnessError as error:
         if error.code == "room_not_set":
-            return {"not_set": proposal(config)}
+            return {"not_set": proposal(config), "obstacle": error.code}
         if said := way_out(error):
-            return {"blocked": said}
+            return {"blocked": said, "obstacle": error.code}
         raise
 
 
@@ -637,7 +638,7 @@ class Room:
                 held.append(begin(self.services, self.runs, ask, stop))
             return reason, before
 
-    def view(self) -> dict[str, Any]:
+    def view(self, size: Size = LEAST) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""
         runs = self.services.runs()
         before = self.read(self.folder, runs)
@@ -653,7 +654,9 @@ class Room:
         with self._pause() as free:
             paused = not free
         known = {run.name for run in held}
+        first = "paused" if paused else "in_line" if waiting else ""
         return {
+            "obstacle": first or obstacle(size, self.limits, runs, before, now),
             "ceiling": self.limits.size.shown(),
             "only_on_cpus": self.limits.only_on,
             "against_sessions": against_sessions(USER_SLICE),

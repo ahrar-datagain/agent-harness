@@ -206,6 +206,28 @@ more tests than a part's share.
 **`--on here`** does the same on this machine: on a clean copy of the commit and
 not in your folder. It needs no `[machines]` entry.
 
+### Wherever there is room
+
+```sh
+harness run --on any --limit 5m --tests -- uv run --no-sync pytest -q tests/test_a.py
+```
+
+`--on any` asks this machine first. If it has no room for a run of this size right
+now, it asks the others, all at once, and takes the first in the order of
+`host.toml` that has. One line says where it goes and why not to the others. **If
+none has room, it waits here**, as with `--on here`.
+
+- **Another machine is asked only if its entry says `any = true`.** Without that
+  line, work goes there only when somebody names the machine. `checkouts` holds as
+  well. To let only some checkouts go there unasked, write two entries for the
+  same machine.
+- Whoever gives no sign of life for 5 seconds is passed over and named.
+- As with every trip, only the content of the commit goes there: no environment
+  variables, no sign-in, nothing uncommitted.
+- It is decided once. If somebody else takes the room in the seconds after that,
+  the run waits there, for at most `--wait`. A run that could never fit here is
+  refused when no other machine has room at that moment.
+
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and
 not for the whole set.
@@ -248,6 +270,7 @@ folder = "harness-trips"          # ours there, in the home folder or absolute
 python = "/usr/bin/python3.15"    # the version this harness needs
 uv = ".local/bin/uv"
 checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees
+any = true                        # they may go there with `--on any` too. Without this line: only by name
 ```
 
 A checkout is known by its folder and not by the address of its remote, which

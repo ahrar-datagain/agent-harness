@@ -326,7 +326,7 @@ def test_whoever_finds_the_room_blocked_is_told_the_way_out(
     monkeypatch.setattr(run_service, "_CGROUPS", str(home))
     error = run_service._unknown(f"/{group.name}", "not_listed_as_alive")  # pyright: ignore[reportPrivateUsage]
 
-    def blocked(_self: object) -> None:
+    def blocked(_self: object, _size: Size) -> None:
         raise error
 
     Seen(monkeypatch, error)

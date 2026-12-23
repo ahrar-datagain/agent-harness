@@ -7,17 +7,21 @@ import re
 import shutil
 import sys
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import content, host, paths, telemetry
+from harness_core import content, host, paths, telemetry, trip
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
-from harness_core.run_service import Outcome
+from harness_core.run_service import Outcome, Size
 from harness_core.trip import Machine
 
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
+ANY: Final = "any"
+ANSWER_S: Final = 5.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (
@@ -43,10 +47,13 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         raise HarnessError("machine_settings_invalid", detail={"key": "machines"})
     machines = cast(dict[str, Any], found)
     for name, row in machines.items():
-        if not NAME.fullmatch(name) or name == HERE or not isinstance(row, dict):
+        named = NAME.fullmatch(name) and name not in (HERE, ANY)
+        if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        wrong = values.keys() ^ {*_TEXTS, "checkouts"}
+        wrong = values.keys() - {ANY} ^ {*_TEXTS, "checkouts"}
+        if type(values.get(ANY, False)) is not bool:
+            wrong.add(ANY)
         wrong |= {
             key
             for key in _TEXTS
@@ -61,7 +68,7 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         ):
             wrong.add("checkouts")
         if wrong:
-            key = min(wrong & {*_TEXTS, "checkouts"}, default="unknown_setting")
+            key = min(wrong & {*_TEXTS, "checkouts", ANY}, default="unknown_setting")
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": key}
             )
@@ -91,6 +98,34 @@ def for_checkout(config: paths.HarnessPaths, name: str, repo: Path) -> Machine:
     if content.common(repo) not in listed:
         raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})
     return reach(row)
+
+
+def first_free(
+    config: paths.HarnessPaths, repo: Path, size: Size
+) -> tuple[str, dict[str, str]]:
+    """The first machine with room for this now, and why not the others that were asked. If none has: this one.
+
+    Others are asked only if this one has none, and only those whose settings let work come without being sent there.
+    """
+
+    def why_not(name: str) -> str:
+        try:
+            machine = for_checkout(config, name, repo)
+            view = trip.look(replace(machine, silence=ANSWER_S), size)
+        except HarnessError as error:
+            return error.code
+        except trip.Gone as gone:
+            return f"connection_{gone}"
+        # What is not known yet hinders a start for a minute at most.
+        return view["obstacle"].replace("minute_unknown", "")
+
+    said = {HERE: why_not(HERE)}
+    others = [name for name, row in load(config).items() if row.get(ANY)]
+    if said[HERE] and others:
+        with ThreadPoolExecutor(len(others)) as pool:
+            said |= zip(others, pool.map(why_not, others), strict=True)
+    full = {name: why for name, why in said.items() if why}
+    return next((name for name in said if name not in full), HERE), full
 
 
 def note(config: paths.HarnessPaths, repo: Path, done: Outcome) -> None:

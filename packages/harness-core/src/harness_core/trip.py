@@ -36,7 +36,7 @@ from typing import Any, Final
 from harness_core import content, fs, parts, paths, results
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
-from harness_core.room import Room
+from harness_core.room import LEAST, Room
 from harness_core.room import look as look_here
 from harness_core.run_service import (
     GIB,
@@ -117,12 +117,16 @@ sys.exit(trip.step(own,name,into))
 
 @dataclass(frozen=True)
 class Machine:
-    """`reach` is what stands before a command to run it there, such as ssh and its options."""
+    """`reach` is what stands before a command to run it there, such as ssh and its options.
+
+    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones.
+    """
 
     reach: tuple[str, ...]
     python: str
     uv: str
     folder: str
+    silence: float = 0
 
     def argv(self) -> list[str]:
         there = [self.python, "-I", "-c", _START, self.folder]
@@ -273,6 +277,7 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
     )
     assert process.stdin is not None and process.stdout is not None
     line = Line(process.stdout.fileno(), os.dup(process.stdin.fileno()), stop)
+    line.silence = machine.silence or line.silence
     process.stdin.close()
     try:
         line.send(b"h", code)
@@ -283,10 +288,12 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
         process.stdout.close()
 
 
-def look(machine: Machine) -> dict[str, Any]:
+def look(machine: Machine, size: Size = LEAST) -> dict[str, Any]:
     """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer."""
+    asked = [size.cores, size.memory, size.disk]
+    job = {"look": asked, "silence": SILENCE_S}
     with _connected(machine, Stop(), prints=2) as line:
-        line.send(b"j", json.dumps({"look": True, "silence": SILENCE_S}).encode())
+        line.send(b"j", json.dumps(job).encode())
         return json.loads(line.receive(_REPLY_S)[1])
 
 
@@ -435,9 +442,9 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     if job.get("look"):
         kept.set()
         try:
-            return look_here(paths.resolve())
+            return look_here(paths.resolve(), Size(*job["look"]))
         except HarnessError as error:
-            return {"unreachable": error.code}
+            return {"unreachable": error.code, "obstacle": error.code}
     trouble, stop = list[str](), Stop()
 
     def listen() -> None:

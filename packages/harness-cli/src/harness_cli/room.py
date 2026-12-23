@@ -45,6 +45,7 @@ _ENDED = {
     "part_not_started": "a part could not be started",
     "connection_closed": "the connection broke",
     "connection_silent": "the other end gave no sign of life",
+    "machine_not_for_this_checkout": "not for this checkout",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
     "room_not_set": "that machine has no [room] yet, see `harness machines`",
     "room_run_unknown": "a run is alive that nobody can count, see above",
@@ -113,7 +114,9 @@ def _count(text: str) -> int:
 def _machine(text: str) -> str:
     """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
     if not machines_.NAME.fullmatch(text):
-        raise argparse.ArgumentTypeError("name a [machines.NAME] of host.toml, or here")
+        raise argparse.ArgumentTypeError(
+            "name a [machines.NAME] of host.toml, here, or any"
+        )
     return text
 
 
@@ -146,7 +149,7 @@ def _parser() -> argparse.ArgumentParser:
         "--on",
         type=_machine,
         metavar="MACHINE",
-        help="a [machines.NAME] of host.toml, or here",
+        help="a [machines.NAME] of host.toml, here, or any: the first that has room now",
     )
     there.add_argument("--commit", metavar="REV", help="default HEAD")
     there.add_argument(
@@ -255,6 +258,11 @@ def _travel(
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
     config, repo = paths.resolve(), content.top(Path.cwd())
+    if args.on == machines_.ANY:
+        args.on, full = machines_.first_free(config, repo, size)
+        how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
+        told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
+        _say(f"{how} {args.on}{told}")
     machine = machines_.for_checkout(config, args.on, repo)
     commit = content.commit_of(repo, args.commit or "HEAD")
     tree = content.tree_of(repo, commit)
@@ -317,8 +325,12 @@ def _part(row: Mapping[str, Any]) -> str:
     return f"{row['part']}: {_SAID[row['outcome']]}{_because(row['reason'])}"
 
 
+def _text(reason: str) -> str:
+    return {**_WHY, **_ENDED}.get(reason, reason)
+
+
 def _because(reason: str) -> str:
-    why = {**_WHY, **_ENDED}.get(reason, reason)
+    why = _text(reason)
     return f" ({why})" if why else ""
 
 

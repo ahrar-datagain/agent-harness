@@ -2,13 +2,14 @@
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from harness_core import machines, paths
+from harness_core import machines, paths, trip
 from harness_core.errors import HarnessError
-from harness_core.run_service import Outcome
+from harness_core.run_service import Outcome, Size
 
 GOOD = """
 [machines.big]
@@ -44,6 +45,8 @@ def git(folder: Path, *argv: str) -> None:
         ("[machines]\nbig = 3\n", "name"),
         (GOOD.replace("big", "'Big One'"), "name"),
         (GOOD.replace("big", "here"), "name"),
+        (GOOD.replace("big", "any"), "name"),
+        (GOOD + 'any = "yes"\n', "any"),
         (GOOD + "port = 3\n", "unknown_setting"),
         (GOOD.replace('uv = "uv"\n', ""), "uv"),
         (GOOD.replace('"python3"', "3"), "python"),
@@ -82,6 +85,66 @@ def test_only_a_listed_checkout_and_its_worktrees_may_go(
         machines.for_checkout(config, "small", code)
     config.host_toml.unlink()
     assert machines.load(config) == {}
+
+
+@pytest.mark.parametrize(
+    ("said", "goes", "asked"),
+    [
+        # Nobody else is asked while there is room here.
+        ({"here": "", "big": ""}, "here", {"here"}),
+        ({"here": "in_line", "big": "", "small": ""}, "big", {"here", "big", "small"}),
+        # One that does not answer is passed over, and so is one that this checkout may not use.
+        ({"here": "cores_taken", "big": None, "small": ""}, "small", {"here", "big", "small"}),
+        ({"here": "cores_taken", "big": None, "small": "paused"}, "here", {"here", "big", "small"}),
+        # What is not known yet is no reason to stay away from a machine that nobody uses.
+        ({"here": "room_not_set", "big": "minute_unknown"}, "big", {"here", "big", "small"}),
+    ],
+)  # fmt: skip
+def test_the_first_with_room_that_takes_work_unasked(
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    said: dict[str, str | None],
+    goes: str,
+    asked: set[str],
+) -> None:
+    code, size, names = tmp_path / "code", Size(2, 1 << 30, 0), list[str]()
+    git(tmp_path, "init", "-q", str(code))
+    entries = [("big", "any = true"), ("small", "any = true"), ("never", "any = false"), ("silent", "")]  # fmt: skip
+    text = "".join(
+        f"{GOOD.replace('big', name).replace('alias', name)}{more}\n"
+        for name, more in entries
+    )
+    text += GOOD.replace("big", "other").replace("~/code", "~/elsewhere") + "any = true"
+    config.host_toml.write_text(text)
+
+    def look(machine: trip.Machine, of: Size) -> dict[str, str]:
+        name = "here" if machine.reach[0] == "sh" else machine.reach[-1]
+        names.append(name)
+        assert (of, machine.silence) == (size, machines.ANSWER_S)
+        if (why := said.get(name, "in_line")) is None:
+            raise trip.Gone("silent")
+        return {"obstacle": why}
+
+    monkeypatch.setattr(trip, "look", look)
+    found, why = machines.first_free(config, code, size)
+    assert (found, {*names}, len(names)) == (goes, asked, len(asked))
+    assert (found in why) == (said[goes] == "cores_taken")
+    if len(asked) > 1:
+        assert why["other"] == "machine_not_for_this_checkout"
+        assert why.get("big", "").startswith("connection") == (said["big"] is None)
+
+
+def test_whoever_says_nothing_is_given_up_soon(monkeypatch: pytest.MonkeyPatch) -> None:
+    def code() -> bytes:
+        return b"x" * (1 << 20)  # More than a line takes that nobody reads.
+
+    monkeypatch.setattr(trip, "_code", code)
+    start = time.monotonic()
+    silent = trip.Machine(("sh", "-c", "sleep 60"), "python3", "uv", "ours", silence=1)
+    with pytest.raises(trip.Gone, match="silent"):
+        trip.look(silent)
+    assert time.monotonic() - start < 15
 
 
 def test_trips_are_counted_by_how_they_ended(
