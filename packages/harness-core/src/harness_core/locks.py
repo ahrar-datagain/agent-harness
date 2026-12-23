@@ -21,6 +21,7 @@ from typing import Any, Final
 from harness_core import files, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
+from harness_core.leak.repository import offline
 
 DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
@@ -375,6 +376,7 @@ def resolve_default_base_ref(repo: Path, explicit: str = "") -> str:
             capture_output=True,
             text=True,
             timeout=2,
+            env=offline(),
             check=False,
         )
         if proc.returncode == 0:

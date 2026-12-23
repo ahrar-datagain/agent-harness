@@ -50,6 +50,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 from harness_core.skills import tree as file_tree
 
 _UI_EXTENSIONS: Final[tuple[str, ...]] = (
@@ -712,6 +713,7 @@ def _read_tsconfig_text(repo: Path, rel_path: str, *, ref: str = "") -> str | No
             capture_output=True,
             text=True,
             timeout=10,
+            env=offline(),
             check=False,
         )
         return proc.stdout if proc.returncode == 0 else None

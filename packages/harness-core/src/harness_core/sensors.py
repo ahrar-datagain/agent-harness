@@ -784,12 +784,16 @@ def _git_untracked_and_origin_names(
     folder: Path,
 ) -> tuple[frozenset[str], frozenset[str], str]:
     """Return (untracked_basenames, origin_basenames, origin_ref) for an Alembic folder."""
+    # Hooks load this module alone, so it takes nothing else along at the top.
+    from harness_core.leak.repository import offline
+
     try:
         top_proc = subprocess.run(
             ["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
             timeout=3,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -817,6 +821,7 @@ def _git_untracked_and_origin_names(
             capture_output=True,
             text=True,
             timeout=3,
+            env=offline(),
             check=False,
         )
         if uproc.returncode == 0:
@@ -844,6 +849,7 @@ def _git_untracked_and_origin_names(
                     capture_output=True,
                     text=True,
                     timeout=2,
+                    env=offline(),
                     check=False,
                 )
                 if ocheck.returncode != 0:
@@ -863,6 +869,7 @@ def _git_untracked_and_origin_names(
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    env=offline(),
                     check=False,
                 )
                 if ls.returncode == 0:

@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from harness_core import files, paths, sensors
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 
 
 def resolve_cases_path(
@@ -114,16 +115,19 @@ def calibrate_case(case: dict[str, Any]) -> dict[str, Any]:
         if validated_committed:
             subprocess.run(
                 ["git", "-C", str(ws), "init", "-q", "-b", "main"],
+                env=offline(),
                 check=True,
                 timeout=15,
             )
             subprocess.run(
                 ["git", "-C", str(ws), "config", "user.email", "eval@example.com"],
+                env=offline(),
                 check=True,
                 timeout=15,
             )
             subprocess.run(
                 ["git", "-C", str(ws), "config", "user.name", "Eval"],
+                env=offline(),
                 check=True,
                 timeout=15,
             )
@@ -139,11 +143,13 @@ def calibrate_case(case: dict[str, Any]) -> dict[str, Any]:
                     "--",
                     *sorted(rel for rel, _, _ in validated_committed),
                 ],
+                env=offline(),
                 check=True,
                 timeout=15,
             )
             subprocess.run(
                 ["git", "-C", str(ws), "commit", "-q", "-m", "base"],
+                env=offline(),
                 check=True,
                 timeout=15,
             )
@@ -259,6 +265,7 @@ def extract_git_fix_pair(
             capture_output=True,
             text=True,
             timeout=10,
+            env=offline(),
             check=False,
         )
         good_p = subprocess.run(
@@ -266,6 +273,7 @@ def extract_git_fix_pair(
             capture_output=True,
             text=True,
             timeout=10,
+            env=offline(),
             check=False,
         )
         if bad_p.returncode != 0 or good_p.returncode != 0:
@@ -281,6 +289,7 @@ def extract_git_fix_pair(
             capture_output=True,
             text=True,
             timeout=10,
+            env=offline(),
             check=False,
         )
         if proc.returncode != 0:

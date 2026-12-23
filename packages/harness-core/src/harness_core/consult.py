@@ -41,6 +41,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 
 AUTHOR_LOOKUP_SECONDS: Final = 15
 
@@ -781,6 +782,7 @@ def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str,
                 capture_output=True,
                 text=True,
                 timeout=2,
+                env=offline(),
                 check=False,
             )
             if br.returncode == 0:
@@ -790,6 +792,7 @@ def _recent_repo_info(workspace: Path, targets: Sequence[str]) -> list[dict[str,
                 capture_output=True,
                 text=True,
                 timeout=2,
+                env=offline(),
                 check=False,
             )
             if lg.returncode == 0:
@@ -854,6 +857,7 @@ def _discover_callers_and_tests(
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    env=offline(),
                     check=False,
                 )
                 if proc.returncode == 0:

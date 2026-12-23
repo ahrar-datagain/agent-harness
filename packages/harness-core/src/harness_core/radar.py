@@ -1046,6 +1046,9 @@ def git_repo_status(
     repo: Path, workspace: Path, *, directories: bool = False
 ) -> RepoStatus:
     """Capture branch, worktree flag, and dirty paths for one repo."""
+    # Hooks load this module on every call. This part of it is not needed for most.
+    from harness_core.leak.repository import offline
+
     ws = workspace.resolve()
     rp = repo.resolve()
     is_wt = (rp / ".git").is_file()
@@ -1069,6 +1072,7 @@ def git_repo_status(
             ],
             capture_output=True,
             timeout=5,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -2318,6 +2322,8 @@ def build_review_packet(
     context: dict[str, Any] | None = None,
 ) -> str:
     """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access."""
+    from harness_core.leak.repository import offline
+
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
     repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -2349,6 +2355,7 @@ def build_review_packet(
                 capture_output=True,
                 text=True,
                 timeout=10,
+                env=offline(),
                 check=False,
             )
             text = proc.stdout or ""

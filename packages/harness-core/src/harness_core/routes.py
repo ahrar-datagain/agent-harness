@@ -25,6 +25,7 @@ from typing import Any, Final, cast
 
 from harness_core import radar
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 
 _SKIP_DIRS: Final[frozenset[str]] = frozenset(
     {
@@ -1340,6 +1341,7 @@ def _read_git_ref_sources(
         capture_output=True,
         text=True,
         timeout=10,
+        env=offline(),
         check=False,
     )
     if ls.returncode != 0:
@@ -1376,6 +1378,7 @@ def _read_git_ref_sources(
         input=batch_in,
         capture_output=True,
         timeout=30,
+        env=offline(),
         check=False,
     )
     if cat.returncode != 0:
@@ -1393,6 +1396,13 @@ def _read_git_ref_sources(
             break
         header = raw[pos:nl].decode("utf-8", errors="replace").split()
         pos = nl + 1
+        if header[-1:] == ["missing"]:
+            # Without it nobody can say which routes there are.
+            raise HarnessError(
+                "git_object_missing",
+                paths=(repo, rel),
+                detail={"repo": repo.name, "ref": ref},
+            )
         if len(header) < 3 or header[1] != "blob":
             continue
         size = int(header[2])
