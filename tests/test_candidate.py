@@ -2424,3 +2424,34 @@ def test_an_uncertain_copy_keeps_all_repositories_off_release(
     assert "review" in result["members"][-1]["hold"].lower()
     assert "rebase" in result["members"][-1]["hold"].lower()
     assert git(web, "show", result["testing"]["web"] + ":web") == "independent"
+
+
+def test_a_parent_correction_names_the_dependent_and_its_first_step(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = topic(repo, "a", "common", "first")
+    accept(repo, capsys, "a")
+    topic(repo, "b", "common", "second", old)
+    before = accept(repo, capsys, "b")
+    fix = topic(repo, "a", "common", "corrected first", old)
+    refused = accept(repo, capsys, "a", "--again", ok=False)
+    assert refused["units"] == ["a", "b"]
+    assert (
+        "a was not changed" in refused["message"]
+        and "submit b first" in refused["message"]
+    )
+    assert ask(repo, capsys, "status") == before
+    git(repo, "switch", "b")
+    command = _advice(refused["message"], "git rebase ")
+    assert fix in command
+    with pytest.raises(subprocess.CalledProcessError):
+        git(repo, *command[1:])
+    assert git(repo, "diff", "--name-only", "--diff-filter=U") == "common"
+    (repo / "common").write_text("both changes")
+    git(repo, "add", "--", "common")
+    git(repo, "-c", "core.editor=true", "rebase", "--continue")
+    git(repo, "switch", "main")
+    accept(repo, capsys, "b", "--again")
+    fixed = accept(repo, capsys, "a", "--again")
+    assert git(repo, "show", fixed["release"]["repo"] + ":common") == "both changes"
+    assert fixed["members"][0]["sources"]["repo"]["tip"] == fix

@@ -388,6 +388,36 @@ def _assemble(
             elif isinstance(problem, Clash) and problem.published:
                 clash_repo = key
             if not can_wait:
+                # The child fitted this same base and did not change. Only
+                # report its parent when this request replaced that parent.
+                child = member.sources[key]
+                parent = next(
+                    (
+                        m.sources[key]
+                        for m in built
+                        if m.unit == child.origin and key in m.sources
+                    ),
+                    None,
+                )
+                was = known.get((child.origin, key))
+                if (
+                    isinstance(problem, Clash)
+                    and not moved
+                    and not member.blocked
+                    and parent
+                    and was
+                    and parent.tip != was[0].tip
+                    and (member.unit, key) in known
+                    and known[member.unit, key][0] == child
+                    and child.parent in (was[0].tip, was[0].testing, was[0].release)
+                ):
+                    problem.report["units"] = [child.origin, member.unit]
+                    problem.said = (
+                        f"{child.origin} was not changed. {member.unit} stands on it and clashes "
+                        f"with the correction in {key} ({', '.join(map(repr, problem.report['paths']))}). "
+                        f"On {member.unit}'s branch run `git rebase --onto {parent.tip} {child.parent}`, "
+                        f"resolve conflicts and submit {member.unit} first. Then retry {child.origin}."
+                    )
                 raise problem
             for k in problems:
                 origin = prepared[k].origin

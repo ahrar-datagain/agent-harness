@@ -125,6 +125,11 @@ published base, run the displayed `git rebase` command on the writer’s
 branch in the named repository. Resolve the conflicts, finish the rebase
 and run `accept ... --again` with the current generation.
 
+If a correction to an earlier unit conflicts with a later unit that used to
+fit, the original hand-in remains unchanged. Follow the printed rebase on
+the later writer’s branch. Submit that resolution first, then retry the
+earlier correction.
+
 For clashes in several repositories, submit all corrections in one command.
 Replace each `BRANCH` in the printed command with the corrected branch in
 that repository. The command pins other sources by commit ID. A literal
