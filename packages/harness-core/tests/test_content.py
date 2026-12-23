@@ -2,7 +2,9 @@
 
 import os
 import subprocess
+import sys
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +44,9 @@ def repo(tmp_path: Path) -> Path:
     (folder / "to-folder").symlink_to("deep")
     (folder / "dangling").symlink_to("/no/such/place")
     (folder / "a name\nwith a line").write_text("x")
-    with open(os.fsencode(folder) + b"/not-utf8-\xff", "w") as stream:
-        stream.write("y")
+    if sys.platform != "darwin":  # It takes no such name.
+        with open(os.fsencode(folder) + b"/not-utf8-\xff", "w") as stream:
+            stream.write("y")
     (folder / "ignored").write_text("still tracked\n")
     (folder / ".gitignore").write_text("ignored\nbuilt/\n")
     (folder / "version").write_text("$Format:%H$\n")
@@ -108,6 +111,14 @@ def change(what: str, at: Path) -> None:
         case "new ignored":
             (at / "built").mkdir()
             (at / "built/x").touch()
+        case "new inside":
+            # Nobody looks into it. So it may be closed, and it may hold as much as it likes.
+            (at / "deep/more/and/more").mkdir(parents=True)
+            (at / "deep/more/and/x").touch()
+            (at / "deep/more/and").chmod(0)
+        case "in its place":
+            (at / "plain").unlink()
+            (at / "plain").mkdir()
         case "new link":
             (at / "more").symlink_to("deep")
         case _:
@@ -125,7 +136,12 @@ def change(what: str, at: Path) -> None:
         ("fifo", [("differs", "plain")]),
         ("gone", [("only in the commit", "plain")]),
         ("new", [("only in the folder", "deep/new")]),
-        ("new ignored", [("only in the folder", "built/x")]),
+        ("new ignored", [("only in the folder", "built/")]),
+        ("new inside", [("only in the folder", "deep/more/")]),
+        (
+            "in its place",
+            [("only in the commit", "plain"), ("only in the folder", "plain/")],
+        ),
         ("new link", [("only in the folder", "more")]),
         (
             "closed",
@@ -145,6 +161,8 @@ def test_every_difference_is_named_with_its_side(
         assert compare(there, tree) == said
     finally:
         (there / "deep/er").chmod(0o700)
+        with suppress(FileNotFoundError):
+            (there / "deep/more/and").chmod(0o700)
 
 
 def test_a_file_git_writes_in_another_way_is_no_proof(

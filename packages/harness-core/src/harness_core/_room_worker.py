@@ -1,8 +1,8 @@
 """Supervise one run as the main process of its systemd service. Standard library only.
 
-It takes the space for its record first, says that it is ready, and waits for its job. The job counts only with its last
-byte, a line end. The caller writes that one when the manager lists this service. So a caller that is gone by then leaves
-nothing that could run, however late the service began.
+It takes the space for its record first and makes a group for its steps. Then it says that it is ready and waits for its
+job. The job counts only with its last byte, a line end. The caller writes that one when the manager lists this service.
+So a caller that is gone by then leaves nothing that could run, however late the service began.
 
 A job has steps before the command, the command, and steps that look at what it left. One failed step before the command
 means that the command never began. The record says so, and nothing else can. The end of the command is recorded before
@@ -15,16 +15,16 @@ the caller is gone. This process then ends, and the service manager ends the res
 import json
 import os
 import select
-import signal
 import socket
 import subprocess
 import sys
 import time
-from contextlib import suppress
 from typing import TypedDict
 
 RECORD_SIZE = 4096
-ALONE_S = 10.0
+SETTLE_S = 10.0
+# The input from the caller. A step gets another one in its place, and looks at this one before it begins.
+LINE = os.dup(0)
 
 
 class Step(TypedDict):
@@ -32,6 +32,7 @@ class Step(TypedDict):
     argv: list[str]
     cwd: str
     env: dict[str, str]
+    counts: bool
 
 
 class Job(TypedDict):
@@ -53,95 +54,123 @@ def notify(message: bytes) -> None:
 
 
 def read_job() -> Job | None:
-    """The whole job, or nothing. Its last byte is the only line end in it, so half a job is never taken for one.
-
-    A caller that is seen to be gone gets nothing started either: a run does not go on without its caller.
-    """
+    """The whole job, or nothing. Its last byte is the only line end in it, so half a job is never taken for one."""
     data = b""
     while b"\n" not in data:
-        block = os.read(0, 65536)
+        block = os.read(LINE, 65536)
         if not block:
             return None
         data += block
-    if select.select([0], [], [], 0)[0] and not os.read(0, 4096):
-        return None
     return json.loads(data.split(b"\n", 1)[0])
 
 
-def watch(step: Step, until: float) -> tuple[str, int | None]:
-    """Run one step to its end, its time limit, or the end of the caller."""
+def hung_up() -> bool:
+    """Whether the caller is gone. That counts at once, also when an old sign of life is still to be read."""
+    line = select.poll()
+    line.register(LINE, select.POLLIN)
+    return any(said & ~select.POLLIN for _, said in line.poll(0))
+
+
+class Steps:
+    """One group around all steps of this run, `work`, and in it a new one for each step.
+
+    So one write ends whatever any step has left running, at any depth, and one read says whether anybody is there.
+    What a step has done to its own group, such as freezing it, is no matter for the next one.
+    """
+
+    def __init__(self) -> None:
+        with open("/proc/self/cgroup", encoding="utf-8") as stream:
+            self.group = "/sys/fs/cgroup" + stream.read().strip().rpartition("::")[2]
+        self.count = 0
+        os.mkdir(f"{self.group}/work")
+        # Opened once. If somebody puts another group in its place, these fail, and no further step begins.
+        self.kill = os.open(f"{self.group}/work/cgroup.kill", os.O_WRONLY)
+        self.events = os.open(f"{self.group}/work/cgroup.events", os.O_RDONLY)
+        self.beside = os.open(f"{self.group}/cgroup.procs", os.O_RDONLY)
+        # Tried once before anything begins. Where it cannot be done, no run can be held.
+        if not self.settled():
+            raise OSError
+
+    def fresh(self) -> str:
+        self.count += 1
+        os.mkdir(group := f"{self.group}/work/step-{self.count}")
+        return group
+
+    def empty(self) -> bool:
+        return b"populated 0" in os.pread(self.events, 4096, 0).splitlines()
+
+    def settled(self) -> bool:
+        """End what the steps have left running, and see that nobody is left.
+
+        Only this process starts others, and each of them enters `work` before it becomes a step. Whoever is beside it all
+        the same has moved there. So that is read next, and then `work` once more, for whoever has gone back meanwhile.
+        Only what goes out, in and out again between these reads is missed.
+        """
+        until = time.monotonic() + SETTLE_S
+        try:
+            os.write(self.kill, b"1")
+            while not self.empty():
+                if time.monotonic() > until:
+                    return False
+                time.sleep(0.01)
+            alone = os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
+            below = [row.name for row in os.scandir(self.group) if row.is_dir()]
+            alone = alone and below == ["work"] and self.empty()
+        except OSError:
+            return False
+        return alone and time.monotonic() <= until
+
+
+def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool]:
+    """Run one step to its end, its time limit, or the end of the caller. Last, whether it has begun at all."""
+
+    def too_late() -> str:
+        if hung_up():
+            return "cancelled"
+        return "timed_out" if time.monotonic() >= until else ""
+
+    def enter() -> None:
+        with open(f"{group}/cgroup.procs", "w") as stream:
+            stream.write("0")
+        # The only look at the caller, in the process that is about to become the step. An earlier one proves less.
+        if too_late():
+            raise InterruptedError
+
     try:
+        group = steps.fresh()
         child = subprocess.Popen(
-            step["argv"], cwd=step["cwd"], env=step["env"], stdin=subprocess.DEVNULL
+            step["argv"],
+            cwd=step["cwd"],
+            env=step["env"],
+            stdin=subprocess.DEVNULL,
+            preexec_fn=enter,
         )
-    except OSError as error:
-        return type(error).__name__, None
+    except (OSError, subprocess.SubprocessError) as error:
+        return too_late() or type(error).__name__, None, False
     handle = os.pidfd_open(child.pid)
     try:
         while (left := until - time.monotonic()) > 0:
-            ready, _, _ = select.select([0, handle], [], [], left)
+            ready, _, _ = select.select([LINE, handle], [], [], left)
             if handle in ready:
-                return "finished", child.wait()
-            if 0 in ready:
-                if not os.read(0, 4096):
-                    return "cancelled", None
+                return "finished", child.wait(), True
+            if LINE in ready:
+                if not os.read(LINE, 4096):
+                    return "cancelled", None, True
                 notify(b"WATCHDOG=1")
-        return "timed_out", None
+        return "timed_out", None, True
     finally:
         os.close(handle)
 
 
-def born(number: int) -> int:
-    """When a process began, in ticks since this machine started."""
-    with open(f"/proc/{number}/stat", "rb") as stream:
-        return int(stream.read().rpartition(b")")[2].split()[19])
-
-
-def alone(name: str) -> bool:
-    """End what a step has left running, so that nothing of it works beside the next one.
-
-    Only in the group of this very run, and two things have to say that it is one: its name, and that nobody in it is
-    older than this process, with which the service began. In any other group whoever started this file is older. Then
-    nobody is ended.
-    """
-    with open("/proc/self/cgroup", encoding="utf-8") as stream:
-        group = "/sys/fs/cgroup" + stream.read().strip().rpartition("::")[2]
-    if not group.endswith(f"-{name}.service"):
-        return False
-    mine, until = born(os.getpid()), time.monotonic() + ALONE_S
-    while True:
-        others: dict[int, int] = {}
-        for folder, _, _ in os.walk(group):
-            with open(f"{folder}/cgroup.procs", encoding="utf-8") as stream:
-                for number in {int(line) for line in stream} - {os.getpid()}:
-                    with suppress(FileNotFoundError, ProcessLookupError):
-                        others[number] = born(number)
-        if any(began < mine for began in others.values()):
-            return False
-        if not others or time.monotonic() > until:
-            return not others
-        for number in others:
-            with suppress(ProcessLookupError):
-                os.kill(number, signal.SIGKILL)
-        time.sleep(0.02)
-
-
 def main() -> int:
     folder = sys.argv[1]
-    name = os.path.basename(folder)
     kept = os.open(
         f"{folder}/result.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600
     )  # fmt: skip
     # A full disk is noticed now, when nothing has begun, and not when there is an end to record.
     os.write(kept, b" " * RECORD_SIZE)
     os.fsync(kept)
-    notify(b"READY=1\nWATCHDOG=1")
-    job = read_job()
-    if job is None:
-        return 0
-    # The job is a sign of life too, and the first of the others may have come along with it.
-    notify(b"WATCHDOG=1")
-    began = time.monotonic()
+    ran = 0.0
 
     def record(
         outcome: str,
@@ -160,30 +189,50 @@ def main() -> int:
         }
         os.pwrite(kept, json.dumps(row).encode().ljust(RECORD_SIZE), 0)
 
-    ran = 0.0
+    try:
+        steps = Steps()
+    except OSError:
+        record("not_started", reason="no_group_control")
+        return 1
+    notify(b"READY=1\nWATCHDOG=1")
+    job = read_job()
+    if job is None:
+        return 0
+    # The job is a sign of life too, and the first of the others may have come along with it.
+    notify(b"WATCHDOG=1")
+    began, spent = time.monotonic(), 0.0
     os.umask(job["umask"])
     for step in job["before"]:
-        how, code = watch(step, began + job["before_s"])
+        since = time.monotonic()
+        # One that counts keeps the limit of the command itself, and can say so. This is the stop behind it.
+        most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]  # fmt: skip
+        how, code, _ = watch(step, steps, most)
         if how == "cancelled":
             record("cancelled", reason="before_the_command")
             return 1
-        if how != "finished" or code != 0 or not alone(name):
+        if how != "finished" or code != 0 or not steps.settled():
             why = "failed" if how == "finished" else how
             record("not_started", reason=f"{step['name']}_{why}")
             return 1
+        if step["counts"]:
+            spent += time.monotonic() - since
     began = time.monotonic()
-    how, code = watch(job["command"], began + job["limit"])
-    ran = time.monotonic() - began
-    if how not in ("finished", "timed_out", "cancelled"):
-        record("not_started", reason=how)
+    how, code, has_begun = watch(job["command"], steps, began + job["limit"] - spent)
+    if not has_begun:
+        if how == "cancelled":
+            record("cancelled", reason="before_the_command")
+        else:
+            record("not_started", reason=how)
         return 1
+    ran = time.monotonic() - began
     more = how == "finished" and bool(job["after"])
     record(how, code, over=not more)
     if not more:
         return 0 if how == "finished" else 1
     until = time.monotonic() + job["after_s"]
-    good = alone(name) and all(
-        watch(step, until) == ("finished", 0) for step in job["after"]
+    good = all(
+        steps.settled() and watch(step, steps, until) == ("finished", 0, True)
+        for step in job["after"]
     )
     record(how, code, looked=good)
     return 0

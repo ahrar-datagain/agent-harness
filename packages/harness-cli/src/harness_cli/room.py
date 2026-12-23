@@ -4,21 +4,22 @@ import argparse
 import json
 import os
 import re
+import shlex
 import signal
 import sys
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import content, files, paths, room, trip
+from harness_core import content, files, parts, paths, room, tools, trip
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
-from harness_core.run_service import GIB, Ask, Outcome, Size, Step, Stop, Work
+from harness_core.run_service import GIB, Ask, Outcome, Size, Step, Stop, Work, way_out
 
 _WHY = {
     "in_line": "others are before this one",
@@ -34,16 +35,38 @@ _WHY = {
     "idle_limit": "too few cores were idle over the last minute",
     "minute_unknown": "the last minute is not measured yet",
     "settings_invalid": "host.toml is not valid at this moment",
+    "run_unknown": "nobody can say what one of the runs takes. `harness machines` says which, and what ends it",
 }
 _ENDED = {
     "measuring": "what is idle was not measured in that time",
     "tests": "not every test has exactly one result",
     "content_changed": "the command changed files of the commit",
     "not_looked_at": "nobody could look at what it left",
+    "before_the_command": "it had not begun",
+    "not_all_found": "not all tests could be found",
+    "part_missing": "not every part has said how it ended",
+    "part_cancelled": "a part had run already",
+    "part_no_room": "a part got no room in the time given",
+    "part_not_started": "a part could not be started",
     "connection_closed": "the connection broke",
     "connection_silent": "the other end gave no sign of life",
+    "machine_not_for_this_checkout": "not for this checkout",
+    "machine_settings_changed": "host.toml has changed meanwhile, so the content was not sent",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
     "room_not_set": "that machine has no [room] yet, see `harness machines`",
+    "room_run_unknown": "nobody can say what one of the runs there takes, see above",
+    "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
+    "tool_unknown": "[tools] in its host.toml has no such line",
+    "tool_missing": "[tools] in its host.toml does not lead to such a program",
+    "tool_wrong_version": "the program that [tools] in its host.toml leads to has another version",
+    "tool_hidden": "two of the tools are in each other's way there",
+    "tool_settings_invalid": "[tools] in its host.toml is no table",
+    "prepare_failed": "a preparation did not succeed",
+    "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
+}
+_NOT_SET = {
+    "room_not_set": "this machine has not said what runs may take. `harness machines` shows the lines for host.toml, --set-up writes a new one",
+    "machines_not_set": "nothing goes with --on until host.toml has a [machines]. An empty one is enough for `here`",
 }
 _SAID = {
     "no_room": "not run: no room in the time given",
@@ -98,17 +121,46 @@ def _cores(text: str) -> int:
     return value
 
 
+def _count(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= parts.MOST:
+        raise argparse.ArgumentTypeError(f"write a number from 1 to {parts.MOST}")
+    return int(text)
+
+
 def _machine(text: str) -> str:
     """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
     if not machines_.NAME.fullmatch(text):
-        raise argparse.ArgumentTypeError("name a [machines.NAME] of host.toml")
+        raise argparse.ArgumentTypeError(
+            "name a [machines.NAME] of host.toml, here, or any"
+        )
     return text
+
+
+def _tool(text: str) -> str:
+    if not tools.NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "name a program and the first number of its version, as node-22"
+        )
+    return text
+
+
+def _one_command(text: str) -> list[str]:
+    """Split as a shell would, and nothing else of a shell. What looks like more of one is most likely meant as that."""
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        argv = []
+    if not argv or {*argv} & {"|", "||", "&", "&&", ";", "<", ">", ">>"}:
+        raise argparse.ArgumentTypeError(
+            "write one command without a shell, and --prepare again for the next one"
+        )
+    return argv
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness run",
-        description="Wait for room, then run one command in a service that ends everything it starts. Here, or with --on "
+        description="Wait for room, then run one command in a service that ends all processes left in it. Here, or with --on "
         "on another machine.",
         epilog="Exit: the command's own code. 75 no room, 124 time limit, 130 cancelled, 137 out of memory, "
         "70 anything else. A command can return these too, so read --report to be sure.",
@@ -127,17 +179,43 @@ def _parser() -> argparse.ArgumentParser:
         "--report", type=Path, metavar="FILE", help="a new file for the outcome as JSON"
     )
     there = parser.add_argument_group(
-        "on another machine",
-        "The command runs at the top of the checkout, on exactly what is committed.",
+        "on a clean copy",
+        "The command runs at the top of a copy of the checkout, on exactly what is committed.",
     )
     there.add_argument(
-        "--on", type=_machine, metavar="MACHINE", help="a [machines.NAME] of host.toml"
+        "--on",
+        type=_machine,
+        metavar="MACHINE",
+        help="a [machines.NAME] of host.toml, here, or any: the first that has room now",
     )
     there.add_argument("--commit", metavar="REV", help="default HEAD")
     there.add_argument(
         "--tests",
         action="store_true",
         help="a pytest run: believed only if every test found has exactly one result",
+    )
+    there.add_argument(
+        "--parts",
+        type=_count,
+        default=0,
+        metavar="N",
+        help="cut the tests into N parts, each with a place, --cores, --memory and --limit of its own",
+    )
+    there.add_argument(
+        "--tool",
+        type=_tool,
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a program that has to be there, as node-22. That machine's [tools] says where. Can be repeated",
+    )
+    there.add_argument(
+        "--prepare",
+        type=_one_command,
+        action="append",
+        default=[],
+        metavar="COMMAND",
+        help="one command to run once before that, as 'npm ci'. Its time is taken off --limit. Can be repeated",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     return parser
@@ -147,9 +225,20 @@ def _say(text: str) -> None:
     print(f"harness run: {text}", file=sys.stderr, flush=True)
 
 
-def _report(path: Path | None, row: dict[str, Any]) -> None:
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _report(path: Path | None, since: str, row: dict[str, Any]) -> None:
     if path is not None:
-        files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
+        row = {"schema": 1, "started_at": since, "finished_at": _now(), **row}
+        try:
+            files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
+        except (HarnessError, OSError) as error:
+            why = (
+                error.code if isinstance(error, HarnessError) else type(error).__name__
+            )
+            _say(f"no report could be written ({why}). What is said here holds")
 
 
 def run(argv: Sequence[str]) -> int:
@@ -160,19 +249,24 @@ def run(argv: Sequence[str]) -> int:
         command = command[1:]
     if not command:
         parser.error("name a command after --")
-    if args.on is None and (args.commit is not None or args.tests):
-        parser.error("--commit and --tests go with --on")
+    if args.on is None and (
+        args.commit is not None or args.tests or args.tool or args.prepare
+    ):
+        parser.error("--commit, --tests, --tool and --prepare go with --on")
+    if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
+        parser.error("name each program with one version")
+    if args.parts and not args.tests:
+        parser.error("--parts goes with --tests")
     if args.report is not None:
         # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
         try:
             args.report.touch(mode=0o600, exist_ok=False)
         except OSError as error:
             parser.error(f"--report needs a new file ({type(error).__name__})")
-    stop, size = Stop(), Size(args.cores, args.memory, args.disk)
+    since, stop, size = _now(), Stop(), Size(args.cores, args.memory, args.disk)
 
     def cancel(_number: int, _frame: FrameType | None) -> None:
-        # Setting it here could wait for a lock that the interrupted code itself holds.
-        threading.Thread(target=stop.set).start()
+        stop.by_signal()
 
     before = {
         number: signal.signal(number, cancel)
@@ -184,6 +278,10 @@ def run(argv: Sequence[str]) -> int:
         nonlocal last
         if reason != last and reason in _WHY:
             _say(f"waiting: {_WHY[reason]}")
+            if not last:
+                _say(
+                    f"it waits up to {args.wait / 60:.3g} min (--wait). `harness machines` shows who has room"
+                )
             last = reason
 
     more: dict[str, Any] = {}
@@ -197,21 +295,24 @@ def run(argv: Sequence[str]) -> int:
             ask = Ask(work, here, size, args.purpose, args.wait, args.label)
             done = room.Room(paths.resolve()).run(ask, stop=stop, tell=tell)
     except HarnessError as error:
-        _report(args.report, {"outcome": "refused", "reason": error.code})
+        _report(args.report, since, {"outcome": "refused", "reason": error.code})
         roots = None
         if args.on is not None:
             with suppress(HarnessError):
                 roots = (Root("checkout", str(content.top(Path.cwd()))),)
         _say(f"refused: {render(error, roots=roots)}")
-        if error.code == "room_not_set":
-            _say(
-                "this machine has not said what runs may take. `harness machines` shows the lines, --set-up adds them"
-            )
+        if error.code in _NOT_SET:
+            _say(_NOT_SET[error.code])
+        if said := way_out(error):
+            _say(said)
         return REFUSED
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-    _report(args.report, done.to_dict() | more)
+    proof = "tests" if args.tests else "exit_code"
+    _report(args.report, since, done.to_dict() | more | {"proof": proof})
+    if args.on is not None and not args.tests and done.outcome == "finished":
+        _say("only its exit code says how it went. No result was checked")
     return _finish(done)
 
 
@@ -224,7 +325,13 @@ def _travel(
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
     config, repo = paths.resolve(), content.top(Path.cwd())
-    machine = machines_.for_checkout(config, args.on, repo)
+    if not (unasked := args.on == machines_.ANY):
+        machine = machines_.for_checkout(config, args.on, repo)
+    else:
+        args.on, machine, full = machines_.first_free(config, repo, size, args.tool)
+        how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
+        told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
+        _say(f"{how} {args.on}{told}")
     commit = content.commit_of(repo, args.commit or "HEAD")
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):
@@ -234,25 +341,39 @@ def _travel(
         repo,
         tree,
         command,
+        may=lambda: machines_.for_checkout(config, args.on, repo, unasked=unasked),
         size=size,
         purpose=args.purpose,
         limit=args.limit,
         wait=args.wait,
         label=args.label,
         tests=args.tests,
+        count=args.parts,
+        needs=args.tool,
+        prepare=args.prepare,
         stop=stop,
         tell=tell,
     )
-    machines_.note(config, repo, came.outcome)
-    wrong: list[tuple[str, str]] = came.tests["wrong"] if came.tests else []
-    for title, rows in (("not as in the commit", came.changed), ("tests", wrong)):
-        for what, name in rows[:_SHOWN]:
-            _say(f"{title}: {what}: {name}")
+    if args.on != machines_.HERE:
+        machines_.note(config, repo, came.outcome)
+    seen = came.tests or {}
+    if seen:
+        counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
+        in_parts = f" in {seen['of']} parts" if "of" in seen else ""
+        _say(f"{seen['tests']} tests found{in_parts}: {counts}")
+    for row in came.prepare:
+        if row["exit_code"] != 0:
+            _say(f"preparation: {shlex.join(row['argv'])}: exit {row['exit_code']}")
+    for title, rows in (
+        ("not as in the commit", [": ".join(row) for row in came.changed]),
+        ("failed", seen["not_passed"] if "of" in seen else []),
+        ("tests", [": ".join(row) for row in seen.get("wrong", ())]),
+        ("part", [_part(row) for row in seen.get("parts", ()) if _bad(row)]),
+    ):
+        for row in rows[:_SHOWN]:
+            _say(f"{title}: {row}")
         if len(rows) > _SHOWN:
             _say(f"{title}: {len(rows) - _SHOWN} more, see --report")
-    if came.tests:
-        counts = ", ".join(f"{came.tests[end]} {end}" for end in ENDS)
-        _say(f"{came.tests['tests']} tests found: {counts}")
     if came.outcome.reason == "tests_failed":
         _say("a test has failed, though the command returned 0. So this returns 1")
     if not came.outcome.removed:
@@ -264,21 +385,46 @@ def _travel(
         "command": command,
         "changed": came.changed,
         "tests": came.tests,
+        "tools": came.tools,
+        "prepare": came.prepare,
     }
 
 
+def _bad(row: Mapping[str, Any]) -> bool:
+    """A part whose end is not told by the tests that failed in it."""
+    if row["outcome"] == "not_started" and row["reason"] == parts.NOT_TRIED:
+        return False  # The part that stopped the others says why.
+    return row["outcome"] != "finished" or bool(row["exit_code"] and not row["failed"])
+
+
+def _part(row: Mapping[str, Any]) -> str:
+    if row["outcome"] == "finished":
+        return f"{row['part']}: exit {row['exit_code']}, and no test in it failed"
+    return f"{row['part']}: {_SAID[row['outcome']]}{_because(row['reason'])}"
+
+
+def _text(reason: str) -> str:
+    return {**_WHY, **_ENDED}.get(reason, reason)
+
+
+def _because(reason: str) -> str:
+    why = _text(reason)
+    return f" ({why})" if why else ""
+
+
 def _finish(done: Outcome) -> int:
-    if not done.ended and done.outcome != "not_started":
+    # Where a service was made, something of it may be left, also if the command has not begun.
+    unseen = not done.ended and (bool(done.run) or not done.never_began)
+    if unseen:
         _say(
             "nobody has seen the end of all that it started. What still runs keeps its place"
         )
     if done.outcome == "finished":
         code = done.exit_code or 0
         return 128 - code if code < 0 else code
-    why = {**_WHY, **_ENDED}.get(done.reason, done.reason)
-    detail = f" ({why})" if why else ""
-    _say(_SAID[done.outcome] + detail)
-    return _EXIT[done.outcome]
+    _say(_SAID[done.outcome] + _because(done.reason))
+    # Whoever reads 130 takes it for a clean end.
+    return REFUSED if done.outcome == "cancelled" and unseen else _EXIT[done.outcome]
 
 
 def machines(argv: Sequence[str]) -> int:
@@ -291,7 +437,7 @@ def machines(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--set-up",
         action="store_true",
-        help="give runs a quarter of this machine: adds [room] to host.toml, in one step",
+        help="give runs a quarter of this machine: writes host.toml if there is none, else shows the lines to add",
     )
     args = parser.parse_args(argv)
     config = paths.resolve()
@@ -332,6 +478,8 @@ def _look(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _show(view: Mapping[str, Any]) -> None:
     most, taken, now = view["ceiling"], view["taken"], view["machine"]
+    for said in view["blocked"]:
+        print(f"Blocked: {said}")
     only = view["only_on_cpus"]
     where = f"Processors {only}, for runs" if only else "The machine"
     print(

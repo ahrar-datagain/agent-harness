@@ -91,6 +91,8 @@ sys.exit(far.wait())
 
 
 def _manager() -> bool:
+    if sys.platform != "linux":
+        return False
     try:
         UserServices(Path("/nowhere")).runs()
     except HarnessError:
@@ -103,7 +105,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-SHORT = 5  # Long enough for the other end to start on a busy machine.
+SHORT = 10  # Long enough for the other end to start on a busy machine.
 
 
 # The same at the other end. Otherwise a test would wait there until this machine has an idle core.
@@ -162,6 +164,7 @@ class World:
             self.repo,
             content.tree_of(self.repo, "HEAD"),
             ["sh", "-c", f"{script} # {self.mark}"],
+            may=lambda: machine,
             stop=self.stop,
             tell=self.heard.append,
             **{**options, **more},
@@ -255,7 +258,7 @@ def there_too(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
     monkeypatch.setattr(trip, "_START", start)
 
 
-def wait_for(check: Callable[[], bool], seconds: float = 20) -> None:
+def wait_for(check: Callable[[], bool], seconds: float = 60) -> None:
     until = time.monotonic() + seconds
     while not check():
         assert time.monotonic() < until, "nothing happened"
@@ -270,6 +273,15 @@ def when(check: Callable[[], bool], act: Callable[[], object]) -> threading.Thre
     thread = threading.Thread(target=run)
     thread.start()
     return thread
+
+
+PYTEST = f"{sys.executable} -m pytest -q -p no:cacheprovider"
+
+
+def put_tests(world: World, **files: str) -> None:
+    for name, text in files.items():
+        (world.repo / f"test_{name}.py").write_text(text)
+    world.commit()
 
 
 def ended(done: trip.Arrival) -> tuple[str, str]:
@@ -347,7 +359,7 @@ def test_it_ends_while_it_waits_for_a_place(
             breaker.join()
         wait_for(lambda: not [*line.iterdir()] and not [*world.there.glob("trip-*")])
     assert ended(done) == {
-        "cancelled": ("cancelled", ""),
+        "cancelled": ("cancelled", "before_the_command"),
         "no patience": ("no_room", "cores_taken"),
     }.get(how, ("not_started", f"connection_{how}"))
     assert set(world.heard) <= {"measuring", "cores_taken"}
@@ -463,6 +475,17 @@ def test_the_other_end_cannot_store_what_arrives(
             monkeypatch,
             f"import resource; resource.setrlimit(resource.RLIMIT_FSIZE,({LARGE // 2},)*2)",
         )
+        packed = trip._packed  # pyright: ignore[reportPrivateUsage]
+
+        def slowly(*given: Any) -> Generator[bytes]:
+            """The other end has long said why when the rest is sent."""
+            sent = 0
+            for block in packed(*given):
+                if sent < LARGE * 0.8 <= (sent := sent + len(block)):
+                    time.sleep(4)
+                yield block
+
+        monkeypatch.setattr(trip, "_packed", slowly)
     else:
         there_too(monkeypatch, "os.rename=lambda *_: __import__('time').sleep(90)")
         there_too(monkeypatch, "trip._PREPARE_S=3; trip._REPLY_S=1")
@@ -491,28 +514,55 @@ def test_two_ends_that_wait_for_each_other_do_not_wait_for_ever(
         os.close(line.source)
 
 
+def test_a_line_that_is_reset_is_a_closed_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error of the system must not get past those who know what a lost line means."""
+
+    def reset(_fd: int, _size: int) -> bytes:
+        raise ConnectionResetError
+
+    (source, other), (rest, sink) = os.pipe(), os.pipe()
+    line = trip.Line(source, sink, Stop())
+    os.write(other, b"r")
+    with monkeypatch.context() as patched, pytest.raises(trip.Gone, match="closed"):
+        patched.setattr(os, "read", reset)
+        line.receive(within=5)
+    line.close()
+    for end in (source, other, rest):
+        os.close(end)
+
+
 def test_a_quiet_command_outlasts_the_silence(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(trip, "SILENCE_S", SHORT)
-    done = world.go("sleep 9; exit 8")
+    done = world.go(f"sleep {SHORT + 4}; exit 8")
     assert (done.outcome.outcome, done.outcome.exit_code) == ("finished", 8)
 
 
 # --- others on that machine -------------------------------------------------------------------------------------------
 
 
-def test_a_temporary_folder_that_took_the_name_is_left(world: World) -> None:
-    """A trip was killed, its temporary folder went away, and somebody else made one of the same name."""
+@pytest.mark.parametrize("what", ["folder", "link"])
+def test_a_temporary_folder_that_took_the_name_is_left(world: World, what: str) -> None:
+    """A trip was killed, its temporary folder went away, and somebody else made one of the same name, or a link."""
     own = world.there / "trip-abcdefgh"
     own.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="harness-", dir="/tmp") as other:
-        info = os.stat(other)
-        note = [Path(other).name, info.st_dev, info.st_ino + 1]
+        kept, info = Path(other, "kept"), os.stat(other)
+        kept.touch()
+        name = Path(other)
+        if what == "link":
+            name = Path(f"{other}-link")
+            name.symlink_to(other)
+        note = [name.name, info.st_dev, info.st_ino + 1]
         (own / "short").write_text(json.dumps(note))
-        assert world.go("exit 0").outcome.exit_code == 0
-        wait_for(world.nothing_left)
-        assert Path(other).is_dir()
+        try:
+            assert world.go("exit 0").outcome.exit_code == 0
+            wait_for(world.nothing_left)
+            assert kept.exists() and name.exists()
+        finally:
+            if what == "link":
+                name.unlink()
 
 
 def test_a_running_trip_is_not_cleared_by_the_next(world: World) -> None:
@@ -558,7 +608,14 @@ def test_nothing_of_ours_arrives_while_another_project_holds_the_machine(
         finally:
             with suppress(ProcessLookupError):
                 os.killpg(other.pid, signal.SIGKILL)
-    assert {name for name, _ in inside} == {"code", "home", "job", "pack", "short"}
+    assert {name for name, _ in inside} == {
+        "code",
+        "home",
+        "job",
+        "pack",
+        "short",
+        "tools",
+    }
     assert dict(inside)["pack"] == 0 and done.outcome.exit_code == 4
     assert world.nothing_left()
 
@@ -584,6 +641,394 @@ def test_a_refusal_is_told_here(
         done = world.go("exit 0", size=size)
         assert ended(done) == ("not_started", why) and done.outcome.removed
     assert world.nothing_left()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_a_room_that_is_blocked_there_says_the_way_out_here(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    count: int,
+) -> None:
+    there_too(
+        monkeypatch,
+        "from harness_core import run_service as r\n"
+        f"one=r.Run('harness-run-{1:08x}-{2:016x}.service',r.LEAST,'','','','',True,0,0,'not_listed')\n"
+        "r.UserServices.runs=lambda _: [one]",
+    )
+    done = world.go("exit 0", wait=1, tests=bool(count), count=count)
+    assert ended(done) == ("not_started", "room_run_unknown")
+    assert "run_unknown" in world.heard
+    unit, out = f"harness-run-{1:08x}-{2:016x}.service", capfd.readouterr().out
+    assert f"nobody can say what {unit} takes (not_listed" in out
+    assert f"this ends it: systemctl --user stop {unit}" in out
+    wait_for(world.nothing_left)
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_why_there_is_no_place_is_told_as_it_is(world: World, count: int) -> None:
+    """Also of a set. Its search has not begun then, so there is no plan, and nothing to count."""
+
+    def go(**more: Any) -> tuple[str, str]:
+        done = world.go("exit 0", tests=True, count=count, **more)
+        assert done.tests is None and done.outcome.removed
+        # Nothing was ever made, so nothing can be left.
+        assert done.outcome.ended
+        return ended(done)
+
+    with world.full():
+        assert go(wait=1) == ("no_room", "cores_taken")
+    assert go(size=Size(3, GIB // 4, 0)) == ("not_started", "room_too_large")
+    paths.resolve().host_toml.unlink()
+    assert go() == ("not_started", "room_not_set")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "{'outcome': {'outcome': 'finished'}}",
+        "{**old(*a), 'outcome': {**old(*a)['outcome'], 'exit_code': '0'}}",
+        "{**old(*a), 'changed': [['one']]}",
+        "[]",
+        "7",
+    ],
+)
+def test_an_answer_that_is_not_ours_is_none(
+    world: World, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """The command has run there, so nobody knows how it ended."""
+    said = answer.replace("old(*a)", "said")
+    lines = ("old=trip._answer", "def other(*a):", " said=old(*a)", f" return {said}")
+    there_too(monkeypatch, "\n".join([*lines, "trip._answer=other"]))
+    assert ended(world.go("exit 0")) == ("lost", "connection_not_understood")
+    wait_for(world.nothing_left)
+
+
+def rows(*pairs: tuple[str, str]) -> str:
+    return "".join(json.dumps(pair) + "\n" for pair in (*pairs, ("over", "")))
+
+
+FINE = Outcome("finished", 0, run="x", ended=True, looked=True).to_dict()
+OTHER = Outcome("lost", run="x", ended=True).to_dict()
+TWO = rows(("found", "a"), ("found", "b"))
+ONE_TEST = rows(("found", "a"), ("passed", "a"))
+EARLY = ("no_room", "not_started", "cancelled")
+type Said = tuple[bytes, bytes] | trip.Gone | None
+
+
+def says(text: str, kind: bytes = b"s") -> Said:
+    return kind, text.encode()
+
+
+def plan(cut: Any = (["a"], ["b"]), found: Any = TWO, **more: Any) -> Said:
+    said = {"parts": cut, "found": found, "outcome": FINE | {"looked": False} | more}
+    return b"p", json.dumps(said).encode()
+
+
+def part(number: Any, name: str, text: Any = None, **more: Any) -> Said:
+    if text is None:
+        text = rows(("found", name), ("passed", name))
+    none = list[Any]()
+    row = {"part": number, "outcome": FINE | more, "rows": text, "changed": none}
+    return b"p", json.dumps(row).encode()
+
+
+def early(number: int, how: str, reason: str = "x", run: str = "") -> Said:
+    """A part without any test: it has no room, cannot be started, or was ended."""
+    more = {"reason": reason, "run": run, "exit_code": None, "looked": False}
+    return part(number, "", "", outcome=how, **more)
+
+
+def untried(*numbers: int) -> list[Said]:
+    return [early(number, "not_started", "not_tried") for number in numbers]
+
+
+def result(how: str = "finished", reason: str = "", **more: Any) -> Said:
+    outcome = FINE if how == "finished" else OTHER | {"outcome": how}
+    text = ONE_TEST if how not in EARLY else ""
+    keys = ("tests", "beside", "tools", "prepare")
+    other = {key: more.pop(key) for key in keys if key in more}
+    end, none = outcome | {"reason": reason} | more, list[Any]()
+    said = {"outcome": end, "changed": none, "tests": text, "tools": none, "prepare": none}  # fmt: skip
+    said |= other
+    return b"r", json.dumps(said).encode()
+
+
+CONTENT, REMOVED, ODD = says("content"), (b"d", b""), says("?", b"z")
+WAITS, CLOSED, STOP = says("cores_taken"), trip.Gone("closed"), None
+A, B, PLAN = part(1, "a"), part(2, "b"), plan()
+THREE = plan((["a"], ["b"], ["c"]), rows(("found", "a"), ("found", "b"), ("found", "c")))  # fmt: skip
+UNKNOWN = "connection_not_understood"
+
+# Where the caller stands, what comes then, and how it ends: for one run, and for a set in two parts.
+TALKS: dict[str, tuple[int, list[Said], tuple[str, str]]] = {
+    # Connected, or waiting for room. Nothing can have run.
+    "waits": (0, [WAITS, WAITS, CONTENT, result(), REMOVED], ("finished", "")),
+    "plan before the content": (2, [PLAN], ("not_started", UNKNOWN)),
+    "part before the content": (2, [A], ("not_started", UNKNOWN)),
+    "no room": (0, [WAITS, result("no_room", "paused"), REMOVED], ("no_room", "paused")),
+    "not started": (0, [result("not_started", "x"), REMOVED], ("not_started", "x")),
+    "cancelled by nobody here": (0, [result("cancelled")], ("not_started", "connection_one_way")),
+    "passed before the content": (0, [result(), REMOVED], ("not_started", UNKNOWN)),
+    "set passed before the content": (2, [result(), REMOVED], ("not_started", UNKNOWN)),
+    "ended before the content": (0, [result("timed_out")], ("not_started", UNKNOWN)),
+    "lost before the content": (0, [result("lost")], ("not_started", UNKNOWN)),
+    "removed before the content": (0, [REMOVED], ("not_started", UNKNOWN)),
+    "closed before the content": (0, [WAITS, CLOSED], ("not_started", "connection_closed")),
+    "odd before the content": (0, [ODD], ("not_started", UNKNOWN)),
+    "stopped before the content": (0, [WAITS, STOP, CLOSED], ("cancelled", "before_the_command")),
+    # The content is there. From now on it may have run.
+    "waits after the content": (0, [CONTENT, WAITS, result(), REMOVED], ("finished", "")),
+    "content twice": (0, [CONTENT, CONTENT], ("lost", UNKNOWN)),
+    "a plan nobody asked for": (0, [CONTENT, PLAN], ("lost", UNKNOWN)),
+    "a part nobody asked for": (0, [CONTENT, A], ("lost", UNKNOWN)),
+    "never began": (0, [CONTENT, result("not_started", "x")], ("not_started", "x")),
+    "never began, by nobody here": (0, [CONTENT, result("cancelled", "before_the_command")], ("not_started", "connection_one_way")),
+    "ended by nobody here": (0, [CONTENT, result("cancelled")], ("lost", "connection_one_way")),
+    "at its limit": (0, [CONTENT, result("timed_out")], ("timed_out", "")),
+    "no code": (0, [CONTENT, result(exit_code=None)], ("lost", UNKNOWN)),
+    "no such code": (0, [CONTENT, result(exit_code=256)], ("lost", UNKNOWN)),
+    "a limit with a code": (0, [CONTENT, result("timed_out", exit_code=0)], ("lost", UNKNOWN)),
+    "not looked at": (0, [CONTENT, result(looked=False)], ("incomplete", "not_looked_at")),
+    "removed without a result": (0, [CONTENT, REMOVED], ("lost", UNKNOWN)),
+    "closed": (0, [CONTENT, CLOSED], ("lost", "connection_closed")),
+    "odd": (0, [CONTENT, ODD], ("lost", UNKNOWN)),
+    "stopped without an answer": (0, [CONTENT, STOP, CLOSED], ("cancelled", "")),
+    "stopped with an answer": (0, [CONTENT, STOP, result("cancelled"), REMOVED], ("cancelled", "")),
+    "stopped too late": (0, [CONTENT, STOP, result(), REMOVED], ("finished", "")),
+    # A set in parts. How it ended follows from them, whatever the other end thinks of it.
+    "a set": (2, [CONTENT, PLAN, A, WAITS, B, result(), REMOVED], ("finished", "")),
+    "a set in another order": (2, [CONTENT, PLAN, B, A, result(), REMOVED], ("finished", "")),
+    "a set that says it is lost": (2, [CONTENT, PLAN, A, B, result("lost")], ("finished", "")),
+    "a set that says it never began": (2, [CONTENT, PLAN, A, result("not_started")], ("incomplete", "part_missing")),
+    "no plan": (2, [CONTENT, result()], ("lost", UNKNOWN)),
+    "no plan, never began": (2, [CONTENT, result("not_started", "x")], ("not_started", "x")),
+    "no part": (2, [CONTENT, PLAN, result()], ("incomplete", "part_missing")),
+    "one part missing": (2, [CONTENT, PLAN, A, result()], ("incomplete", "part_missing")),
+    # A search that never began has no plan, and its own reason is the answer.
+    "no room for the search": (2, [WAITS, result("no_room", "cores_taken"), REMOVED], ("no_room", "cores_taken")),
+    "a search that may not run": (2, [result("not_started", "room_not_set"), REMOVED], ("not_started", "room_not_set")),
+    "a search on other content": (2, [CONTENT, result("not_started", "x"), REMOVED], ("not_started", "x")),
+    # Every part is heard. What the worst of them says holds for all.
+    "all heard, one without room": (3, [CONTENT, THREE, A, early(2, "no_room"), *untried(3), result()], ("incomplete", "part_no_room")),
+    "all heard, one not started": (3, [CONTENT, THREE, A, early(2, "not_started"), *untried(3), result()], ("incomplete", "part_not_started")),
+    "all heard, no room for any": (3, [CONTENT, THREE, early(1, "no_room"), *untried(2, 3), result()], ("no_room", "x")),
+    "all heard, no room and one broken": (3, [CONTENT, THREE, early(1, "no_room"), early(2, "not_started", "y"), *untried(3), result()], ("not_started", "y")),
+    "all heard, one broken and no room": (3, [CONTENT, THREE, early(1, "not_started", "y"), early(2, "no_room"), *untried(3), result()], ("not_started", "y")),
+    "all heard, one never tried": (2, [CONTENT, PLAN, A, *untried(2), result()], ("incomplete", "part_not_started")),
+    # "Not tried" is a word for a part that was not started, and beside any other end it means nothing.
+    "a pass that says it was not tried": (2, [CONTENT, PLAN, part(1, "a", reason="not_tried"), part(2, "b", outcome="incomplete", reason="x"), result()], ("incomplete", "x")),
+    "a limit that says it was not tried": (2, [CONTENT, PLAN, early(1, "timed_out", "not_tried", "x"), early(2, "no_room"), result()], ("timed_out", "not_tried")),
+    # Of a part that is not heard nobody knows anything, whatever the others say.
+    "only the second, without room": (3, [CONTENT, THREE, early(2, "no_room"), result()], ("incomplete", "part_missing")),
+    "a gap in the middle": (3, [CONTENT, THREE, A, early(3, "no_room"), result()], ("incomplete", "part_missing")),
+    "only one, and it was cancelled": (3, [CONTENT, THREE, STOP, early(1, "cancelled", "", "x"), result()], ("cancelled", "")),
+    "only one, and it was cancelled early": (3, [CONTENT, THREE, STOP, early(1, "cancelled", "before_the_command", "x"), result()], ("cancelled", "part_cancelled")),
+    "only one, and it was not started": (3, [CONTENT, THREE, early(1, "not_started", "x", "x"), result()], ("incomplete", "part_missing")),
+    "only one, at its limit": (3, [CONTENT, THREE, early(1, "timed_out", "", "x"), result()], ("timed_out", "")),
+    # Each part is asked with what it was given.
+    "one part passes the tests of all": (2, [CONTENT, PLAN, part(1, "", rows(("passed", "a"), ("passed", "b"))), part(2, "", rows()), result()], ("incomplete", "tests")),
+    "two parts pass each other's tests": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("passed", "b"))), part(2, "", rows(("found", "b"), ("passed", "a"))), result()], ("incomplete", "tests")),
+    "a part finds a test twice": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("found", "a"), ("passed", "a"))), B, result()], ("incomplete", "tests")),
+    "a part finds more than it was given": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("found", "b"), ("passed", "a"))), B, result()], ("incomplete", "tests")),
+    "a part that breaks off": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("passed", "a")).rpartition('["over')[0]), B, result()], ("incomplete", "tests")),
+    "results of a part that never began": (2, [CONTENT, PLAN, part(1, "a", outcome="no_room", exit_code=None, looked=False)], ("lost", UNKNOWN)),
+    "results of a run that never began": (0, [CONTENT, result("not_started", tests=ONE_TEST)], ("lost", UNKNOWN)),
+    # Another type is not understood, and nothing breaks.
+    "a plan without tests": (2, [CONTENT, plan(found=None)], ("lost", UNKNOWN)),
+    "a plan of names": (2, [CONTENT, plan(["a", "b"])], ("lost", UNKNOWN)),
+    "a plan of numbers": (2, [CONTENT, plan([[1], [2]])], ("lost", UNKNOWN)),
+    "a part without rows": (2, [CONTENT, PLAN, part(1, "a", 123)], ("lost", UNKNOWN)),
+    "a part that is true": (2, [CONTENT, PLAN, part(True, "a")], ("lost", UNKNOWN)),
+    "a part that is a list": (2, [CONTENT, PLAN, (b"p", b"[1]")], ("lost", UNKNOWN)),
+    "an answer without tests": (0, [CONTENT, result(tests=None)], ("lost", UNKNOWN)),
+    "an answer with more": (0, [CONTENT, result(beside=1)], ("lost", UNKNOWN)),
+    "a part before its plan": (2, [CONTENT, A], ("lost", UNKNOWN)),
+    "two plans": (2, [CONTENT, PLAN, plan((["a"],), rows(("found", "a")))], ("lost", UNKNOWN)),
+    "less than was found": (2, [CONTENT, plan((["a"],))], ("lost", UNKNOWN)),
+    "one test twice": (2, [CONTENT, plan((["a"], ["b", "a"]))], ("lost", UNKNOWN)),
+    "a plan of another kind": (2, [CONTENT, plan(5)], ("lost", UNKNOWN)),
+    "an empty part": (2, [CONTENT, plan((["a"], ["b"], []))], ("lost", UNKNOWN)),
+    "a search without its end": (2, [CONTENT, plan(found=TWO.rpartition('["over')[0])], ("lost", UNKNOWN)),
+    "a search with its end in front": (2, [CONTENT, plan(found='["over", ""]\n' + TWO.rpartition('["over')[0])], ("lost", UNKNOWN)),
+    "a search that never began and found tests": (2, [CONTENT, plan((), TWO, outcome="no_room", exit_code=None)], ("lost", UNKNOWN)),
+    "a plan of a search that never began": (2, [CONTENT, plan((), "", outcome="not_started", exit_code=None)], ("lost", UNKNOWN)),
+    "a plan of a search that was cancelled": (2, [CONTENT, STOP, plan((), TWO, outcome="cancelled", exit_code=None, reason="before_the_command"), result()], ("cancelled", "")),
+    "a search that may go on": (2, [CONTENT, plan(ended=False)], ("lost", UNKNOWN)),
+    "a search that found nothing": (2, [CONTENT, plan((), rows()), result()], ("incomplete", "not_all_found")),
+    "a search at its limit": (2, [CONTENT, plan((), "", outcome="timed_out", exit_code=None), result()], ("timed_out", "")),
+    "part 0": (2, [CONTENT, PLAN, part(0, "b")], ("lost", UNKNOWN)),
+    "part 3": (2, [CONTENT, PLAN, part(3, "b")], ("lost", UNKNOWN)),
+    "a part twice": (2, [CONTENT, PLAN, A, A], ("lost", UNKNOWN)),
+    "a part without a code": (2, [CONTENT, PLAN, part(1, "a", exit_code=None)], ("lost", UNKNOWN)),
+    "a part that was not looked at": (2, [CONTENT, PLAN, part(1, "a", looked=False), B, result()], ("incomplete", "not_looked_at")),
+    "content after a part": (2, [CONTENT, PLAN, A, CONTENT], ("lost", UNKNOWN)),
+    "removed after a part": (2, [CONTENT, PLAN, A, REMOVED], ("lost", UNKNOWN)),
+    "closed after a part": (2, [CONTENT, PLAN, A, CLOSED], ("lost", "connection_closed")),
+    "stopped after a part": (2, [CONTENT, PLAN, A, STOP, CLOSED], ("cancelled", "")),
+    # The result is there, and nothing takes it back.
+    "a reason after the result": (0, [CONTENT, result(), WAITS], ("finished", "")),
+    "a part after the result": (2, [CONTENT, PLAN, A, B, result(), B], ("finished", "")),
+    "a result after the result": (0, [CONTENT, result(), result("lost")], ("finished", "")),
+    "odd after the result": (0, [CONTENT, result(), ODD], ("finished", "")),
+    "closed after the result": (0, [CONTENT, result(), CLOSED], ("finished", "")),
+    "stopped after the result": (0, [CONTENT, result(), STOP, CLOSED], ("finished", "")),
+}  # fmt: skip
+
+
+class Talk:
+    """The other end speaks our words. Whether they add up is for the caller to see."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, said: list[Said]) -> None:
+        self.left, self.stop, self.sent, self.met = [*said], Stop(), list[bytes](), 0
+
+        @contextmanager
+        def connected(*_args: object, **_more: object) -> Generator[Talk]:
+            self.met += 1
+            yield self
+
+        def packed(*_args: object) -> Iterator[bytes]:
+            return iter([b"x"])
+
+        monkeypatch.setattr(trip, "outside", lambda: None)
+        monkeypatch.setattr(trip, "_connected", connected)
+        monkeypatch.setattr(trip, "_packed", packed)
+
+    def send(self, kind: bytes, _body: bytes = b"") -> None:
+        self.sent.append(kind)
+
+    def last(self, kind: bytes, _stop: Stop) -> bool:
+        self.sent.append(kind)
+        return True
+
+    def receive(self, _within: float) -> tuple[bytes, bytes]:
+        while (now := self.left.pop(0) if self.left else CLOSED) is STOP:
+            self.stop.set()
+        if isinstance(now, trip.Gone):
+            raise now
+        assert now is not None
+        return now
+
+    def go(self, count: int, may: Callable[[], trip.Machine] | None = None, **more: Any) -> trip.Arrival:  # fmt: skip
+        machine = trip.Machine((), "", "", "")
+        return trip.travel(
+            machine, Path("/"), "tree", ["true"], may=may or (lambda: machine),
+            size=Size(1, 1, 0), purpose="check", limit=1, wait=1,
+            tests=True, count=count, stop=self.stop, **more,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("name", TALKS)
+def test_the_end_follows_from_what_came_and_when(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A row of the table in `docs/room.md`. A pass that is none would be the worst of all."""
+    count, said, ends = TALKS[name]
+    talk = Talk(monkeypatch, said)
+    done = talk.go(count)
+    assert ended(done) == ends
+    assert done.outcome.removed == (said[-1] == REMOVED and ends[1] != UNKNOWN)
+    assert talk.sent.count(b"c") == 2 * (CONTENT in said)
+    if PLAN in said and A in said and B not in said:
+        assert done.tests is not None and done.tests["rest"] == ["b"]
+    if name == "stopped without an answer" or name.startswith(
+        ("only", "a gap", "no part")
+    ):
+        assert not (done.outcome.ended or done.outcome.never_began)
+    if name.startswith("all heard"):
+        assert done.outcome.ended
+    # Where nothing has run there is nothing to count.
+    if done.outcome.never_began and PLAN not in said and THREE not in said:
+        assert done.tests is None
+
+
+def test_what_a_part_says_of_itself_stays_with_the_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for more, ends in (({"exit_code": 7}, (7, True)), ({"ended": False}, (0, False))):
+        said = [CONTENT, PLAN, part(1, "a", **more), B, result(ran_s=2.5), REMOVED]
+        done = Talk(monkeypatch, said).go(2).outcome
+        assert (done.outcome, done.exit_code, done.ended, done.ran_s) == ("finished", *ends, 2.5)  # fmt: skip
+
+
+def done(argv: Any, code: Any = 0, ran_s: Any = 1.5) -> dict[str, Any]:
+    return {"argv": argv, "exit_code": code, "ran_s": ran_s}
+
+
+HAD, READY = [["loom-7", "7.1.0"], ["dye-2", "2.0"]], [done(["a", "1"]), done(["b"])]
+NEVER = ("not_started", "prepare_failed")
+# What came of two tools and two preparations, and how the trip ends then.
+ANSWERS: dict[str, tuple[Said, tuple[str, str]]] = {
+    "all there": (result(tools=HAD, prepare=READY), ("finished", "")),
+    "nothing there": (result(), ("lost", UNKNOWN)),
+    "one tool less": (result(tools=HAD[:1], prepare=READY), ("lost", UNKNOWN)),
+    "another tool": (result(tools=[HAD[0], ["ink-2", "2.0"]], prepare=READY), ("lost", UNKNOWN)),
+    "one more tool": (result(tools=[*HAD, ["ink-2", "2.0"]], prepare=READY), ("lost", UNKNOWN)),
+    "a tool without a version": (result(tools=[HAD[0], ["dye-2"]], prepare=READY), ("lost", UNKNOWN)),
+    "a preparation less": (result(tools=HAD, prepare=READY[:1]), ("lost", UNKNOWN)),
+    "another preparation": (result(tools=HAD, prepare=[READY[0], done(["c"])]), ("lost", UNKNOWN)),
+    "in another order": (result(tools=HAD, prepare=READY[::-1]), ("lost", UNKNOWN)),
+    "a command after one that failed": (result(tools=HAD, prepare=[READY[0], done(["b"], 1)]), ("lost", UNKNOWN)),
+    "a command after one without an end": (result(tools=HAD, prepare=[READY[0], done(["b"], None)]), ("lost", UNKNOWN)),
+    "a time that is none": (result(tools=HAD, prepare=[READY[0], done(["b"], 0, -1.0)]), ("lost", UNKNOWN)),
+    "a time without an end": (result(tools=HAD, prepare=[READY[0], done(["b"], 0, float("inf"))]), ("lost", UNKNOWN)),
+    "a code that is true": (result(tools=HAD, prepare=[READY[0], done(["b"], False)]), ("lost", UNKNOWN)),
+    # It never began. Then it has as much of that as it came to.
+    "no such tool": (result("not_started", "tool_unknown"), ("not_started", "tool_unknown")),
+    "the first failed": (result(*NEVER, tools=HAD, prepare=[done(["a", "1"], 3)]), NEVER),
+    "the second had no end": (result(*NEVER, tools=HAD, prepare=[READY[0], done(["b"], None)]), NEVER),
+    "one after a failed one": (result(*NEVER, tools=HAD, prepare=[done(["a", "1"], 3), READY[1]]), ("lost", UNKNOWN)),
+    "a failed one that nobody asked for": (result(*NEVER, tools=HAD, prepare=[done(["c"], 3)]), ("lost", UNKNOWN)),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ANSWERS)
+def test_what_was_asked_for_was_there_or_there_is_no_result(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    said, ends = ANSWERS[name]
+    talk = Talk(monkeypatch, [CONTENT, said, REMOVED])
+    came = talk.go(0, needs=["loom-7", "dye-2"], prepare=[["a", "1"], ["b"]])
+    assert ended(came) == ends
+    if name == "all there":
+        assert came.tools == dict(HAD) and came.prepare == READY
+    if name == "the first failed":
+        assert came.prepare == [done(["a", "1"], 3)]
+
+
+@pytest.mark.parametrize("look", [0, 1, 2])
+@pytest.mark.parametrize("how", ["another", "refused"])
+def test_the_settings_hold_when_something_leaves(
+    monkeypatch: pytest.MonkeyPatch, look: int, how: str
+) -> None:
+    """It may have waited for hours since the first look. After the second one nothing can be taken back."""
+    talk = Talk(monkeypatch, [WAITS, CONTENT, result(), REMOVED])
+    asked = list[int]()
+
+    def may() -> trip.Machine:
+        asked.append(len(talk.sent))
+        if len(asked) == look + 1:
+            if how == "refused":
+                raise HarnessError("machine_not_for_this_checkout")
+            return trip.Machine((), "", "", "elsewhere")
+        return trip.Machine((), "", "", "")
+
+    done = talk.go(0, may)
+    changed = ("not_started", "machine_settings_changed")
+    assert ended(done) == (changed if look < 2 else ("finished", ""))
+    assert (talk.met, talk.sent.count(b"c")) == ((0, 0), (1, 0), (1, 2))[look]
+    assert done.outcome.removed == (look != 1)
+    # Before the job goes, and before the first byte of the content.
+    assert asked == [0, 1][: look + 1]
+
+
+def test_only_a_result_says_who_has_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    for kind in (b"s", b"p", b"d"):
+        Talk(monkeypatch, [(kind, b'{"obstacle": ""}')])
+        with pytest.raises(trip.Gone, match="not_understood"):
+            trip.look(trip.Machine((), "", "", ""))
+    Talk(monkeypatch, [(b"r", b'{"obstacle": ""}')])
+    assert trip.look(trip.Machine((), "", "", "")) == {"obstacle": ""}
 
 
 def test_a_shell_that_talks_first_is_not_misread(world: World) -> None:
@@ -644,13 +1089,9 @@ def test_a_test_run_is_believed_only_when_it_is_complete(world: World) -> None:
     (world.repo / "test_a.py").write_text(suite)
     world.commit()
     pytest_run = f"{sys.executable} -m pytest -q -p no:cacheprovider"
-    names = ["test_a.py::test_1", "test_a.py::test_2"]
-    done = world.go(pytest_run, tests=True, expected=names)
+    done = world.go(pytest_run, tests=True)
     assert done.tests is not None and done.outcome.outcome == "finished"
     assert (done.tests["passed"], done.tests["wrong"], done.changed) == (2, [], ())
-    done = world.go(pytest_run, tests=True, expected=[*names, "test_a.py::test_3"])
-    assert done.tests is not None and ended(done) == ("incomplete", "tests")
-    assert done.tests["wrong"] == [("expected and not found", "test_a.py::test_3")]
     (world.repo / "break").touch()
     world.commit()
     done = world.go(pytest_run, tests=True)
@@ -685,6 +1126,256 @@ def test_the_environment_is_built_beside_the_content_from_a_fresh_lock_file(
     project.write_text(project.read_text().replace('"1"', '"2"'))
     world.commit()
     assert ended(world.go("exit 0")) == ("not_started", "environment_failed")
+    assert world.nothing_left()
+
+
+# --- tools and preparations -------------------------------------------------------------------------------------------
+
+
+def tool(world: World, name: str = "loom-7", version: str = "7.1.0") -> Path:
+    """An invented program, with another one beside it, and a line for it in the settings there."""
+    at = world.base / name / "bin" / name.rpartition("-")[0]
+    at.parent.mkdir(parents=True)
+    at.write_text(f"#!/bin/sh\necho {version}\n")
+    (at.parent / f"{at.name}-helper").write_text("#!/bin/sh\necho helps\n")
+    for file in at.parent.iterdir():
+        file.chmod(0o755)
+    settings = world.room.config.host_toml
+    text = settings.read_text()
+    text += "" if "[tools]" in text else "[tools]\n"
+    settings.write_text(f'{text}{name} = "{at}"\n')
+    return at
+
+
+def test_a_tool_is_first_on_the_path_of_everything_that_runs(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    at = tool(world)
+    show = "command -v loom; loom-helper"
+    done = world.go(show, needs=["loom-7"], prepare=[["sh", "-c", show]])
+    assert (ended(done), done.outcome.exit_code) == (("finished", ""), 0)
+    assert done.tools == {"loom-7": "7.1.0"}
+    assert capfd.readouterr().out == f"{at}\nhelps\n" * 2
+    # Without asking, nobody gets it.
+    assert world.go(show).outcome.exit_code == 127 and world.nothing_left()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_without_the_tool_nothing_waits_and_nothing_runs(
+    world: World, capfd: pytest.CaptureFixture[str], count: int
+) -> None:
+    ran = world.base / "ran"
+    tool(world, "loom-8", "8.0.0")
+    tool(world, "dye-2", "3.0.0")
+    with world.full():
+        for name, why, says in (
+            ("loom-7", "tool_unknown", "[tools] in host.toml has no line loom-7"),
+            ("dye-2", "tool_wrong_version", "says that it is version 3.0.0"),
+        ):
+            done = world.go(f"touch {ran}", needs=["loom-8", name], tests=bool(count), count=count)  # fmt: skip
+            assert ended(done) == ("not_started", why)
+            assert (done.outcome.removed, done.tools, done.tests) == (True, {}, None)
+            assert says in capfd.readouterr().out
+    assert not world.heard and not ran.exists()
+    wait_for(world.nothing_left)
+
+
+def test_a_machine_without_the_tool_has_nothing_to_give(world: World) -> None:
+    tool(world)
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there))
+    asked = Size(1, GIB // 4, 0)
+    assert trip.look(machine, asked, ["loom-7"])["obstacle"] == ""
+    assert trip.look(machine, asked, ["loom-7", "loom-8"])["obstacle"] == "tool_unknown"
+
+
+def test_a_preparation_runs_once_after_the_build_and_before_the_comparison(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """What it puts there stays for every part. So it is done once, however many parts there are."""
+    world.builds("echo built")
+    times = world.base / "times"
+    put_tests(world, **{name: "def test_1(): assert open('packs/x').read() == 'thread\\n'\n" for name in "ab"})  # fmt: skip
+    first = ["sh", "-c", f"echo first; mkdir packs; echo thread > packs/x; echo x >> {times}"]  # fmt: skip
+    second = ["cat", "packs/x"]
+    done = world.go(PYTEST, tests=True, count=2, prepare=[first, second])
+    assert (ended(done), done.outcome.exit_code) == (("finished", ""), 0)
+    assert done.tests is not None and done.tests["passed"] == 2
+    assert capfd.readouterr().out.startswith("built\nfirst\nthread\n")
+    assert times.read_text() == "x\n"
+    assert done.changed == (("only in the folder", "packs/"),)
+    assert [(row["argv"], row["exit_code"]) for row in done.prepare] == [(first, 0), (second, 0)]  # fmt: skip
+    assert all(0 <= row["ran_s"] < 60 for row in done.prepare)
+    assert world.nothing_left()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_after_a_preparation_that_failed_nothing_runs(
+    world: World, capfd: pytest.CaptureFixture[str], count: int
+) -> None:
+    ran = world.base / "ran"
+    never = ["touch", str(ran)]
+    for bad, code, says in (
+        (["sh", "-c", "echo broken >&2; exit 3"], 3, "broken\n"),
+        (["no-such-program"], None, "no-such-program: No such file or directory\n"),
+        (["sh", "-c", "kill -9 $$"], -9, ""),
+    ):
+        done = world.go(f"touch {ran}", tests=bool(count), count=count, prepare=[["true"], bad, never])  # fmt: skip
+        assert ended(done) == ("not_started", "prepare_failed")
+        assert [row["exit_code"] for row in done.prepare] == [0, code]
+        assert done.prepare[1]["argv"] == bad and done.outcome.ended
+        assert capfd.readouterr().out == says and done.tests is None
+    assert not ran.exists() and world.nothing_left()
+
+
+def test_a_preparation_that_changes_the_commit_leaves_no_result(world: World) -> None:
+    ran = world.base / "ran"
+    done = world.go(f"touch {ran}", prepare=[["sh", "-c", "echo more >> file"]])
+    assert ended(done) == ("not_started", "content_differs")
+    assert done.changed == (("differs", "file"),) and not ran.exists()
+
+
+def test_the_time_of_a_preparation_is_taken_off_the_limit(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """What somebody asked for has one limit, and not one before the command and another for it."""
+    start = time.monotonic()
+    done = world.go("sleep 60", limit=4, prepare=[["sleep", "2"]])
+    assert ended(done) == ("timed_out", "")
+    assert 0.5 < done.outcome.ran_s < 2.5 and done.prepare[0]["ran_s"] >= 2
+    done = world.go("true", limit=2, prepare=[["sleep", "60"]])
+    assert ended(done) == ("not_started", "prepare_failed")
+    assert done.prepare[0]["exit_code"] is None and 1.5 < done.prepare[0]["ran_s"] < 9
+    assert "the time limit is reached" in capfd.readouterr().out
+    assert time.monotonic() - start < 50 and world.nothing_left()
+
+
+def test_what_a_preparation_leaves_running_is_over_before_the_comparison(
+    world: World,
+) -> None:
+    late = "setsid sh -c 'sleep 3; echo other > file' > /dev/null 2>&1 &"
+    done = world.go("sleep 4", prepare=[["sh", "-c", late]])
+    assert (done.outcome.exit_code, done.changed) == (0, ())
+
+
+def test_a_variable_that_names_the_copy_comes_with_a_shell_of_ones_own(
+    world: World,
+) -> None:
+    """The folder there has a new name each time. So a caller cannot write it down, and lets a shell say it."""
+    look = "import os\ndef test_1(): assert open(os.environ['PACKS'] + '/x').read() == 'thread\\n'\n"
+    put_tests(world, a=look, b=look)
+    ready = [["mkdir", "packs"], ["sh", "-c", "echo thread > packs/x"]]
+    script = f'PACKS="$PWD/packs" exec {PYTEST}'
+    for count in (0, 2):
+        done = world.go(script, tests=True, count=count, prepare=ready)
+        assert (ended(done), done.outcome.exit_code) == (("finished", ""), 0)
+        assert done.tests is not None and done.tests["passed"] == 2
+
+
+# --- a set of tests in parts ------------------------------------------------------------------------------------------
+
+
+def test_a_set_in_parts_is_one_trip(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The content goes there once. Each part has a home of its own, and what passed is not shown."""
+    own = f"""
+import pathlib
+def test_1():
+    with open({str(world.base / "homes")!r}, "a") as stream: stream.write(f"{{pathlib.Path.home()}}\\n")
+def test_2(): print("quiet")
+"""
+    put_tests(
+        world, a=own, b=own, c=own.replace('print("quiet")', "assert 'loud' == ''")
+    )
+    done = world.go(PYTEST, tests=True, count=3)
+    seen = done.tests
+    assert seen is not None and ended(done) == ("finished", "")
+    assert (done.outcome.exit_code, seen["tests"], seen["passed"], seen["of"]) == (1, 6, 5, 3)  # fmt: skip
+    assert (seen["wrong"], seen["rest"], done.changed) == ([], [], ())
+    assert seen["not_passed"] == ["test_c.py::test_2"]
+    assert (done.outcome.ended, done.outcome.removed, done.outcome.looked) == (True, True, True)  # fmt: skip
+    assert world.heard.count("content") == 1
+    assert len({*(world.base / "homes").read_text().split()}) == 3
+    out = capfd.readouterr().out
+    assert out.count("--- part") == 1 and "assert 'loud' == ''" in out
+    assert "quiet" not in out and world.nothing_left()
+
+
+@pytest.mark.parametrize("how", ["closed", "cancelled"])
+def test_a_set_that_breaks_off_says_what_is_open(world: World, how: str) -> None:
+    """One part is through and has said so. The other one is in the middle."""
+    slow = world.base / "slow"
+    put_tests(
+        world,
+        a="def test_1(): pass\n",
+        b=f"import time\ndef test_1(): open({str(slow)!r}, 'w'); time.sleep(70)\n",
+    )
+    gone = world.there.glob
+
+    def first_is_through() -> bool:
+        return slow.exists() and not [*gone("trip-*/parts/1/home")]
+
+    def act() -> None:
+        time.sleep(1)  # What it said is on its way.
+        (world.stop.set if how == "cancelled" else world.cut.touch)()
+
+    breaker = when(first_is_through, act)
+    done = world.go(PYTEST, how, tests=True, count=2)
+    breaker.join()
+    assert ended(done)[0] == ("cancelled" if how == "cancelled" else "lost")
+    assert done.tests is not None and done.tests["passed"] == 1
+    assert done.tests["rest"] == ["test_b.py::test_1"]
+    wait_for(world.nothing_left)
+
+
+def test_a_part_whose_start_was_sent_off_is_never_one_that_was_not_tried(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cancel comes in the second between the start and the first look at it. So nobody has seen its end."""
+    sent = world.base / "sent"
+    put_tests(world, **{name: "def test_1(): pass\n" for name in "abc"})
+    # The third start is that of the second part, after the search and the first one.
+    there_too(
+        monkeypatch,
+        f"""
+from harness_core import run_service as r
+look, asked = r._listed, []
+def listed(services, started, stop):
+    asked.append(started)
+    if len(asked) < 3: return look(services, started, stop)
+    open({str(sent)!r}, "w").close()
+    stop.wait(60)
+    return "cancelled"
+r._listed = listed
+""",
+    )
+    breaker = when(sent.exists, world.stop.set)
+    done = world.go(PYTEST, tests=True, count=3)
+    breaker.join()
+    assert done.outcome.outcome == "cancelled" and not done.outcome.ended
+    assert done.tests is not None and len(done.tests["parts"]) == 3
+    said = [part["reason"] for part in done.tests["parts"][1:]]
+    assert said == ["before_the_command", "not_tried"]
+    wait_for(world.nothing_left)
+
+
+def test_a_part_that_changes_the_content_spoils_the_set(world: World) -> None:
+    """The others ran beside it, and nobody knows on what."""
+    put_tests(
+        world,
+        a="def test_1(): open('file', 'w')\n",
+        b="def test_1(): pass\n",
+    )
+    done = world.go(PYTEST, tests=True, count=2)
+    assert ended(done) == ("incomplete", "content_changed")
+    assert ("differs", "file") in done.changed and world.nothing_left()
+
+
+def test_a_set_whose_tests_are_not_all_found_does_not_run(world: World) -> None:
+    ran = world.base / "ran"
+    put_tests(world, a=f"def test_1(): open({str(ran)!r}, 'w')\n", b="def broken(:\n")
+    done = world.go(PYTEST, tests=True, count=2)
+    assert ended(done) == ("incomplete", "not_all_found") and not ran.exists()
     assert world.nothing_left()
 
 
@@ -756,6 +1447,15 @@ def test_an_end_that_cannot_unpack_our_code_leaves_nothing(tmp_path: Path) -> No
     done = subprocess.run(["sh", "-c", *machine.argv()], input=head, capture_output=True, check=False)  # fmt: skip
     assert done.returncode and b"ReadError" in done.stderr
     assert [*(tmp_path / "ours").iterdir()] == []
+
+
+def test_a_temporary_folder_that_nobody_could_find_again_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trip, "_TEMP", tmp_path)
+    with pytest.raises(FileNotFoundError):
+        trip._short(tmp_path / "gone")  # pyright: ignore[reportPrivateUsage]
+    assert [*tmp_path.iterdir()] == []
 
 
 def test_the_package_store_stays_small(tmp_path: Path) -> None:

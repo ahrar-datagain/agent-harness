@@ -5,9 +5,12 @@ then the job, so the other machine needs only Python. There the run gets a place
 unpacking it, building, comparing, the command and the look at what it left are steps of that one service.
 
 The moment of no return is the end of the content. Without it nothing can run there, so until then "not started" is a
-fact. After it only an answer from there says how it ended. Messages have a kind, a length and a body. Both ends give a
-sign of life every few seconds. Whoever hears nothing for too long, or finds the line closed, takes the other for gone,
-and the run ends with the connection.
+fact. After it only an answer from there says how it ended, and "not started" is the word of the other end. The caller
+believes what fits to where it stands and to what it can count itself. What the other end says of itself may take a
+"passed" away, and never makes one.
+
+Messages have a kind, a length and a body. Both ends give a sign of life every few seconds. Whoever hears nothing for
+too long, or finds the line closed, takes the other for gone, and the run ends with the connection.
 """
 
 import base64
@@ -27,19 +30,22 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import content, fs, paths, results
+from harness_core import content, fs, parts, paths, results, tools
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 from harness_core.room import Room
 from harness_core.room import look as look_here
 from harness_core.run_service import (
     GIB,
+    LEAST,
+    OUTCOME,
     Ask,
     Outcome,
     Size,
@@ -47,7 +53,11 @@ from harness_core.run_service import (
     Stop,
     Work,
     clear,
+    exactly,
+    never_made,
+    nothing,
     outside,
+    way_out,
 )
 
 BEAT_S: Final = 5.0
@@ -58,6 +68,13 @@ _PREPARE_S: Final = (
 _LOOK_S: Final = 120.0
 _REPLY_S: Final = 60.0
 _LARGEST: Final = 1 << 26
+_ANSWER: Final = {
+    "outcome": OUTCOME,
+    "changed": [["", ""]],
+    "tests": "",
+    "tools": [["", ""]],
+    "prepare": [results.PREPARED],
+}
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 _TEMP: Final = Path("/tmp")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
@@ -72,11 +89,13 @@ CODE: Final = (
     "files",
     "fs",
     "host",
+    "parts",
     "paths",
     "processes",
     "results",
     "room",
     "run_service",
+    "tools",
     "trip",
 )
 
@@ -105,21 +124,25 @@ sys.exit(trip.serve(own,hold))
 # One step of the service there, in a process of its own.
 _STEP: Final = """
 import sys
-own,name=sys.argv[1:]
+own,name,into=sys.argv[1:]
 sys.path.insert(0,own+'/code')
 from harness_core import trip
-sys.exit(trip.step(own,name))
+sys.exit(trip.step(own,name,into))
 """
 
 
 @dataclass(frozen=True)
 class Machine:
-    """`reach` is what stands before a command to run it there, such as ssh and its options."""
+    """`reach` is what stands before a command to run it there, such as ssh and its options.
+
+    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones.
+    """
 
     reach: tuple[str, ...]
     python: str
     uv: str
     folder: str
+    silence: float = 0
 
     def argv(self) -> list[str]:
         there = [self.python, "-I", "-c", _START, self.folder]
@@ -128,15 +151,29 @@ class Machine:
 
 @dataclass(frozen=True)
 class Arrival:
-    """`changed` is what was not as in the commit, before the run if it never started, otherwise after it."""
+    """`changed` is what was not as in the commit, before the run if it never started, otherwise after it.
+
+    `tools` has the version of each tool that was asked for, and `prepare` how each preparation ended that has begun.
+    """
 
     outcome: Outcome
     changed: tuple[tuple[str, str], ...] = ()
     tests: Mapping[str, Any] | None = None
+    tools: Mapping[str, str] = field(default_factory=dict[str, str])
+    prepare: Sequence[Mapping[str, Any]] = ()
 
 
 class Gone(Exception):
     """The other end is no longer there. The text says how that was noticed."""
+
+
+@contextmanager
+def _understood() -> Generator[None]:
+    """What is not said in our way is no answer, whatever could still be read of it."""
+    try:
+        yield
+    except ValueError, TypeError, LookupError:
+        raise Gone("not_understood") from None
 
 
 class Line:
@@ -194,7 +231,10 @@ class Line:
                 raise Gone("silent")
             if time.monotonic() > until:
                 raise Gone("stuck")
-            block = os.read(self.source, min(size - len(data), 1 << 16))
+            try:
+                block = os.read(self.source, min(size - len(data), 1 << 16))
+            except OSError:
+                raise Gone("closed") from None
             if not block:
                 raise Gone("closed")
             data += block
@@ -267,6 +307,7 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
     )
     assert process.stdin is not None and process.stdout is not None
     line = Line(process.stdout.fileno(), os.dup(process.stdin.fileno()), stop)
+    line.silence = machine.silence or line.silence
     process.stdin.close()
     try:
         line.send(b"h", code)
@@ -277,11 +318,23 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
         process.stdout.close()
 
 
-def look(machine: Machine) -> dict[str, Any]:
-    """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer."""
+def look(
+    machine: Machine, size: Size = LEAST, needs: Sequence[str] = ()
+) -> dict[str, Any]:
+    """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer.
+
+    A machine without one of the tools that are needed has nothing to give, and says which way it lacks it.
+    """
+    asked = [size.cores, size.memory, size.disk]
+    job = {"look": asked, "silence": SILENCE_S, "tools": [*needs]}
     with _connected(machine, Stop(), prints=2) as line:
-        line.send(b"j", json.dumps({"look": True, "silence": SILENCE_S}).encode())
-        return json.loads(line.receive(_REPLY_S)[1])
+        line.send(b"j", json.dumps(job).encode())
+        kind, said = line.receive(_REPLY_S)
+    with _understood():
+        view = json.loads(said)
+        if kind != b"r" or type(view["obstacle"]) is not str:
+            raise ValueError
+    return view
 
 
 def travel(
@@ -290,20 +343,30 @@ def travel(
     tree: str,
     argv: Sequence[str],
     *,
+    may: Callable[[], Machine],
     size: Size,
     purpose: str,
     limit: float,
     wait: float,
     label: str = "",
     tests: bool = False,
-    expected: Collection[str] | None = None,
+    count: int = 0,
+    needs: Sequence[str] = (),
+    prepare: Sequence[Sequence[str]] = (),
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
 ) -> Arrival:
     """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
 
+    `may` says which machine this may go to by the settings of this moment. It is asked before the connection and once
+    more before the content leaves, because hours may lie between. What has left cannot be taken back.
+
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
-    passes only if none has failed, whatever the command returned.
+    passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
+    size, the limit and the wait given. Then only what a part printed that did not pass comes out here.
+
+    `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
+    content is compared with the commit, and their time is taken off the limit of what comes next.
     """
     outside()
     job = {
@@ -315,25 +378,71 @@ def travel(
         "wait": wait,
         "label": label,
         "tests": tests,
+        "count": count,
+        "tools": [*needs],
+        "prepare": [[*one] for one in prepare],
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
-    sent = False
+    sent, shown = False, parts.Gathered()
+
+    def agreed() -> bool:
+        with suppress(HarnessError):
+            return may() == machine
+        return False
+
+    refused = nothing("not_started", "machine_settings_changed")
+    if not agreed():
+        return Arrival(refused)
     try:
         with _connected(machine, stop, prints=1) as line:
             line.send(b"j", json.dumps(job).encode())
             # Its own limits end it long before this.
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
-                said = message[1].decode()
+                with _understood():
+                    # Nothing of a set can be there before the content is.
+                    if message[0] == b"p" and count and sent:
+                        shown.take(json.loads(message[1]))
+                        continue
+                    said = message[1].decode()
+                    # Nothing else is said, and the content is asked for once.
+                    if message[0] != b"s" or (sent and said == "content"):
+                        raise ValueError
                 if said == "content":
+                    if not agreed():
+                        # Its folder is there already, and nobody waits to hear that it is gone.
+                        return Arrival(replace(refused, removed=False))
                     for block in _packed(repo, tree, stop):
                         line.send(b"c", block)
                     if not line.last(b"c", stop):
                         raise Gone("cancelled")
                     sent = True
                 tell(said)
-            answer = json.loads(message[1])
+            with _understood():
+                answer = json.loads(message[1])
+                if not exactly(answer, _ANSWER):
+                    raise ValueError
+                outcome, text = Outcome.read(answer["outcome"]), answer["tests"]
+                changed = tuple((side, name) for side, name in answer["changed"])
+                if shown.found is not None:
+                    # Of this answer only the time counts then.
+                    outcome = replace(shown.end(), ran_s=outcome.ran_s)
+                elif outcome.outcome not in parts.STOPS and (count or not sent):
+                    # Without the content, or before the tests of a set are named, nothing can have run.
+                    raise ValueError
+                elif outcome.never_began and text:
+                    raise ValueError  # What never began has no results.
+                had, ready = dict(answer["tools"]), answer["prepare"]
+                begun = [row["argv"] for row in ready]
+                asked = [[*one] for one in prepare]
+                known = {*had} <= {*needs} and begun == asked[: len(begun)]
+                # Without all that was asked for no command begins. So one with an exit code has had it.
+                whole = [*had] == [*needs] and begun == asked
+                if not known or not (whole or outcome.exit_code is None):
+                    raise ValueError
+                if not results.ready(ready, outcome):
+                    raise ValueError
             removed = False
             with suppress(Gone):
                 line.send(b"k")
@@ -341,20 +450,23 @@ def travel(
                 # Also when we have closed our side, to cancel it.
                 removed = line.receive(_REPLY_S)[0] == b"d"
     except Gone as gone:
+        so_far = shown.judge() if shown.rows else None
+        done = Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
         if stop.is_set():
-            return Arrival(Outcome("cancelled"))
-        return Arrival(
-            Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
-        )
-    outcome = replace(Outcome(**answer["outcome"]), removed=removed)
-    changed = tuple((side, name) for side, name in answer["changed"])
+            done = Outcome("cancelled", reason="" if sent else "before_the_command")
+        return Arrival(done, tests=so_far)
+    arrival = partial(Arrival, tools=had, prepare=ready)
+    outcome = replace(outcome, removed=removed)
+    changed += tuple(sorted(shown.changed - {*changed}))
+    if outcome.reason == "comparison_failed" and changed:
+        outcome = replace(outcome, reason="content_differs")
     if outcome.outcome == "cancelled" and not stop.is_set():
         # It no longer heard us, though we still heard it.
-        ending = "not_started" if answer["early"] else "lost"
+        ending = "not_started" if outcome.never_began or not sent else "lost"
         outcome = replace(outcome, outcome=ending, reason="connection_one_way")
-    if not tests:
-        return Arrival(outcome, changed)
-    seen = results.judge(answer["tests"], expected)
+    if not tests or (outcome.never_began and not shown.rows):
+        return arrival(outcome, changed)
+    seen = shown.judge() if count else results.judge(results.read(text))
     if outcome.outcome == "finished":
         wrong = ""
         if any(side != "only in the folder" for side, _ in changed):
@@ -367,7 +479,7 @@ def travel(
             outcome = replace(outcome, outcome="incomplete", reason=wrong)
         elif seen["failed"] and not outcome.exit_code:
             outcome = replace(outcome, exit_code=1, reason="tests_failed")
-    return Arrival(outcome, changed, seen)
+    return arrival(outcome, changed, seen)
 
 
 def _packed(repo: Path, tree: str, stop: Stop) -> Generator[bytes]:
@@ -397,15 +509,13 @@ def serve(folder: str, hold: int) -> int:
     """The other end. Whatever happens, its folder is gone before it says so."""
     sink = os.dup(1)
     os.dup2(2, 1)  # What commands print is no message.
-    own, stop, kept = Path(folder), Stop(), threading.Event()
+    own, kept = Path(folder), threading.Event()
     line = Line(0, sink, Stop())
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
         try:
-            line.send(b"r", json.dumps(_answer(line, own, stop, kept)).encode())
-            # Not longer than the caller would wait, also when nobody listens to it here any more.
-            until = time.monotonic() + _REPLY_S
-            while not (stop.is_set() or kept.wait(0.2)) and time.monotonic() < until:
-                pass
+            line.send(b"r", json.dumps(_answer(line, own, kept)).encode())
+            # Until the caller has it or is gone. It may still be sending. Not longer than it would wait for us.
+            kept.wait(_REPLY_S)
         except Gone:
             pass
         finally:
@@ -417,16 +527,18 @@ def serve(folder: str, hold: int) -> int:
     return 0
 
 
-def _answer(line: Line, own: Path, stop: Stop, kept: threading.Event) -> dict[str, Any]:
+def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     job = json.loads(line.receive()[1])
     line.silence = job["silence"]
     if job.get("look"):
-        stop.set()
+        kept.set()
         try:
-            return look_here(paths.resolve())
+            for name in job["tools"]:
+                tools.find(paths.resolve(), name)
+            return look_here(paths.resolve(), Size(*job["look"]))
         except HarnessError as error:
-            return {"unreachable": error.code}
-    trouble: list[str] = []
+            return {"unreachable": error.code, "obstacle": error.code}
+    trouble, stop = list[str](), Stop()
 
     def listen() -> None:
         """Take the content, then the word that the answer has arrived. Whatever ends this ends the run.
@@ -447,49 +559,52 @@ def _answer(line: Line, own: Path, stop: Stop, kept: threading.Event) -> dict[st
                     except OSError as error:
                         trouble.append(type(error).__name__)
                         stop.set()
-            kept.set()
         except Gone:
             stop.set()
         except OSError as error:
             trouble.append(type(error).__name__)
             stop.set()
+        finally:
+            kept.set()
 
     threading.Thread(target=listen, daemon=True).start()
     try:
-        done = _run(line, own, job, stop)
+        done = _run(line, own, job, stop, trouble)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
-        reason = error.code if isinstance(error, HarnessError) else type(error).__name__
-        done = Outcome("not_started", reason=reason)
-    early = not done.run or done.reason == "before_the_command"
-    if trouble and early:
-        done = replace(done, outcome="not_started", reason=trouble[0])
-    changed: list[Any] = []
-    tests = ""
+        done = never_made(error)
+        if isinstance(error, HarnessError) and (said := tools.why(error)):
+            print(said, file=sys.stderr, flush=True)
+    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": []}
     try:
-        for name in ("comparison", "look"):
+        for name, key in (
+            ("comparison", "changed"),
+            ("look", "changed"),
+            ("tools", "tools"),
+            ("prepare", "prepare"),
+        ):
             if (own / name).exists():
-                changed = json.loads((own / name).read_text())
-        if done.reason == "comparison_failed" and changed:
-            done = replace(done, reason="content_differs")
+                more[key] = json.loads((own / name).read_text())
         if (own / "results").exists():
-            tests = (own / "results").read_text()
+            more["tests"] = (own / "results").read_text()
     except OSError, ValueError:
         # It has run. What cannot be read afterwards takes the proof away, and not the fact.
         done = replace(done, looked=False)
-    return {
-        "outcome": done.to_dict(),
-        "changed": changed,
-        "tests": tests,
-        "early": early,
-    }
+    return {"outcome": done.to_dict(), **more}
 
 
-def _run(line: Line, own: Path, job: Mapping[str, Any], stop: Stop) -> Outcome:
-    """Get a place, then ask for the content. The rest is done by one service, with its limits and its end."""
+def _run(
+    line: Line, own: Path, job: Mapping[str, Any], stop: Stop, trouble: Sequence[str]
+) -> Outcome:
+    """Get a place, then ask for the content. The rest is done by one service, with its limits and its end.
+
+    `trouble` is what kept the content from arriving. Then the run was stopped here, and nobody has cancelled it.
+    """
     uv = Path.home() / Path(job["uv"]).expanduser()
+    # Nobody waits for a place on a machine that lacks one of them.
+    had = [tools.find(paths.resolve(), name) for name in job["tools"]]
     env = {
-        "PATH": f"{uv.parent}:/usr/local/bin:/usr/bin:/bin",
+        "PATH": tools.first(had, f"{uv.parent}:/usr/local/bin:/usr/bin:/bin"),
         "LANG": "C.UTF-8",
         "HOME": str(own / "home"),
         "TMPDIR": str(_short(own)),
@@ -501,39 +616,79 @@ def _run(line: Line, own: Path, job: Mapping[str, Any], stop: Stop) -> Outcome:
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARNESS_COLOPHON_BIN": "/nonexistent",
     }
+    rows = [(name, tool.version) for name, tool in zip(job["tools"], had, strict=True)]
+    (own / "tools").write_text(json.dumps(rows))
     (own / "home").mkdir(mode=0o700)
-    (own / "job").write_text(json.dumps({"tree": job["tree"], "uv": str(uv)}))
+    kept = {key: job[key] for key in ("tree", "prepare", "limit")}
+    (own / "job").write_text(json.dumps({**kept, "uv": str(uv)}))
     observed = {
         "HARNESS_RESULTS": str(own / "results"),
         "PYTEST_ADDOPTS": "-p harness_results",
         "PYTHONPATH": str(Path(__file__).parent / "_verify_plugins"),
     }
 
-    def ours(name: str) -> Step:
-        call = [sys.executable, "-I", "-c", _STEP, str(own), name]
-        return Step(name, call, own, env)
+    def ours(name: str, into: Path = own, counts: bool = False) -> Step:
+        call = [sys.executable, "-I", "-c", _STEP, str(own), name, str(into)]
+        return Step(name, call, own, env, counts)
 
-    command = Step(
-        "command", job["argv"], own / "src", env | (observed if job["tests"] else {})
-    )
-    work = Work(
-        command,
-        job["limit"],
-        before=(ours("content"), ours("environment"), ours("comparison")),
-        before_s=_PREPARE_S,
-        after=(ours("look"),),
-        after_s=_LOOK_S,
-    )
-    size = Size(*job["size"])
-    return Room(paths.resolve()).run(
-        Ask(work, own, size, job["purpose"], job["wait"], job["label"]),
-        stop=stop,
-        tell=lambda reason: line.send(b"s", reason.encode()),
-        begun=lambda: line.send(b"s", b"content"),
-    )
+    def place(work: Work, label: str, begun: Callable[[], None]) -> Outcome:
+        size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
+        try:
+            done = Room(paths.resolve()).run(
+                Ask(work, own, size, purpose, wait, label),
+                stop=stop,
+                tell=lambda reason: line.send(b"s", reason.encode()),
+                begun=begun,
+            )
+        except HarnessError as error:
+            if said := way_out(error):
+                print(said, file=sys.stderr, flush=True)
+            raise
+        if trouble and done.never_began:
+            return replace(done, outcome="not_started", reason=trouble[0])
+        return done
+
+    def ask() -> None:
+        line.send(b"s", b"content")
+
+    argv, limit, label = job["argv"], job["limit"], job["label"]
+    source = own / "src"
+    prepare = (ours("prepare", counts=True),) if job["prepare"] else ()
+    ready = (ours("content"), ours("environment"), *prepare, ours("comparison"))
+    if not job["count"]:
+        more = observed if job["tests"] else {}
+        command = Step("command", argv, source, env | more)
+        work = Work(command, limit, ready, _PREPARE_S, (ours("look"),), _LOOK_S)
+        return place(work, label, ask)
+
+    def part(
+        name: str,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        label: str,
+        begun: Callable[[], None],
+    ) -> Outcome:
+        """The first one makes everything ready and finds the tests. After each other one somebody looks what it left."""
+        command = Step("command", argv, source, always | env)
+        title = f"{job['label'][:60]} {label}".strip()
+        if name == parts.FIND:
+            return place(Work(command, limit, ready, _PREPARE_S), title, ask)
+        after = (ours("look", own / "parts" / name),)
+        return place(Work(command, limit, after=after, after_s=_LOOK_S), title, begun)
+
+    def say(row: Mapping[str, Any]) -> None:
+        try:
+            line.send(b"p", json.dumps(row).encode())
+        except Gone:
+            stop.set()
+
+    always = env | observed
+    temp = Path(env["TMPDIR"])
+    return parts.run(argv, job["count"], own=own, temp=temp, place=part, say=say)
 
 
-def step(folder: str, name: str) -> int:
+def step(folder: str, name: str, into: str) -> int:
     """What the service does before and after the command. Each has the limits of the run, and its end."""
     own = Path(folder)
     job, source, want = json.loads((own / "job").read_text()), own / "src", own / "want"
@@ -558,13 +713,36 @@ def step(folder: str, name: str) -> int:
             os.chdir(source)
             os.execv(uv, [uv, "sync", "--locked", "--quiet"])
         return 0
+    if name == "prepare":
+        return _prepare(job, source, Path(into, name))
     rows = json.loads(want.read_text())
     files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}  # fmt: skip
     changed = content.differences(source, files)
-    (own / name).write_text(json.dumps(changed))
+    Path(into, name).write_text(json.dumps(changed))
     # New files are named and allowed. A build may make some.
     wrong = any(side != "only in the folder" for side, _ in changed)
     return int(wrong and name == "comparison")
+
+
+def _prepare(job: Mapping[str, Any], source: Path, kept: Path) -> int:
+    """What the caller wants done once before the command. The first that does not succeed is the last."""
+    rows, until = list[dict[str, Any]](), time.monotonic() + job["limit"]
+    for argv in job["prepare"]:
+        since, code = time.monotonic(), None
+        rows.append({"argv": argv, "exit_code": None, "ran_s": 0.0})
+        # Also if somebody ends it: then it is known that this one had begun.
+        kept.write_text(json.dumps(rows))
+        try:
+            code = subprocess.call(argv, cwd=source, timeout=max(0.0, until - since))
+        except subprocess.TimeoutExpired:
+            print("the time limit is reached", file=sys.stderr)
+        except OSError as error:
+            print(f"{argv[0]}: {error.strerror}", file=sys.stderr)
+        rows[-1] |= {"exit_code": code, "ran_s": round(time.monotonic() - since, 3)}
+        kept.write_text(json.dumps(rows))
+        if code != 0:
+            return 1
+    return 0
 
 
 def _trim(store: Path, uv: Path, most: int = 3 * GIB) -> None:
@@ -584,7 +762,11 @@ def _short(own: Path) -> Path:
     """
     made = Path(tempfile.mkdtemp(prefix="harness-", dir=_TEMP))
     info = made.stat()
-    (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
+    try:
+        (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
+    except OSError:
+        made.rmdir()  # Nobody could find it later.
+        raise
     return made
 
 
@@ -593,7 +775,7 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
 
     Nobody else uses them any more, so what a test has left without the right to change it goes as well.
     """
-    with suppress(FileNotFoundError, ValueError):
+    with suppress(FileNotFoundError, ValueError, HarnessError):
         short, *made = json.loads((area.path / name / "short").read_text())
         with fs.SafeDir.open(_TEMP, root=_TEMP) as temp:
             found = temp.info(short, directory=True)

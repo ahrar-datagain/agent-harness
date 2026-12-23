@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import paths, room
+from harness_core import paths, room, run_service
 from harness_core.errors import HarnessError
 from harness_core.room import Ceiling, Reading
 from harness_core.run_service import (
@@ -65,13 +65,16 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPath
         return set(range(8))
 
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    monkeypatch.setattr(os, "sched_getaffinity", all_eight)
+    monkeypatch.setattr(os, "sched_getaffinity", all_eight, raising=False)
     monkeypatch.setattr(os, "sysconf", sixteen_gb)
     online = tmp_path / "online"
     online.write_text("0-7\n")
     monkeypatch.setattr(room, "_ONLINE", online)
     # These tests may themselves be in a run. The refusal has a test of its own.
     monkeypatch.setattr(room, "outside", lambda: None)
+    # None of the runs here has a group. The folder in which it would be is there, so that is an end.
+    monkeypatch.setattr(run_service, "_CGROUPS", str(tmp_path / "groups"))
+    Path(run_service.group_of("x")).parent.mkdir(parents=True)
     (tmp_path / "home/.config/agent-harness").mkdir(parents=True)
     found = paths.resolve()
     settings(found, SETTINGS)
@@ -113,7 +116,7 @@ class Stand:
         "import json,sys,time\n"
         "job=json.loads(sys.stdin.buffer.readline())\n"
         "time.sleep(float(job['command']['argv'][0]))\n"
-        "row={'outcome':'finished','exit_code':0,'reason':'','ran_s':0,'looked':False,'over':True}\n"
+        "row={'outcome':'finished','exit_code':0,'reason':'','ran_s':0.0,'looked':False,'over':True}\n"
         "open(sys.argv[1]+'/result.json','w').write(json.dumps(row))\n"
     )
 
@@ -142,7 +145,8 @@ class Stand:
         )
         time.sleep(self.slow)
         with self.guard:
-            more = {"size": ask.size, "purpose": ask.purpose, "label": ask.label}
+            more: dict[str, Any] = {"size": ask.size, "label": ask.label}
+            more |= {"purpose": ask.purpose}
             run = held(ask.size.cores, unit=unit, **more)
             self.live[unit] = (run, process)
             self.order.append(ask.label)
@@ -178,23 +182,22 @@ def ask(place: room.Room, seconds: float = 0, **changes: Any) -> Outcome:
 def test_a_machine_that_has_said_nothing_runs_nothing(
     config: paths.HarnessPaths,
 ) -> None:
-    """It shows the lines, and adds them when somebody asks for that. What else stands in the file stays."""
+    """It shows the lines, and writes them where there is no file yet. In one that is there somebody may be writing."""
     config.host_toml.write_text('[report]\nto = "~/a"')
     with pytest.raises(HarnessError, match="room_not_set"):
         room.Room(config)
     lines = room.look(config)["not_set"]
     assert [row.split(" = ")[0] for row in lines.splitlines()[1:]] == [*room.SETTINGS]
-    before = config.host_toml.stat().st_ino
     room.set_up(config)
-    assert config.host_toml.read_text() == '[report]\nto = "~/a"\n' + lines
-    # In one step: whoever reads it has the old file or the new one.
-    assert config.host_toml.stat().st_ino != before
+    assert config.host_toml.read_text() == '[report]\nto = "~/a"'
+    config.host_toml.unlink()
+    for _ in range(2):
+        room.set_up(config)
+        assert config.host_toml.read_text() == lines
     limits = room.ceiling(config)
     assert (limits.size.cores, limits.size.memory) == (2, 4 * GIB)
     assert limits.pause == config.home / "check-room/pause"
     assert "ceiling" in room.look(config)
-    with pytest.raises(HarnessError, match="room_set_already"):
-        room.set_up(config)
 
 
 def test_a_file_that_was_cut_off_is_never_a_wider_limit(
@@ -248,6 +251,9 @@ def test_a_line_that_is_missing_is_never_a_wider_limit(
         # Each of the two is possible, and both together never are.
         (given(keep_free_memory_gb=15.5), "memory_gb"),
         (given(keep_idle_cores=8), "cores"),
+        # Eight are never idle at once. So together the two have to leave a little.
+        (given(keep_idle_cores=7), "cores"),
+        (given(keep_idle_cores=6.5), ""),
         (given(only_on_cpus='"0"', keep_idle_cores=1), "cores"),
         (given(4, max_load=4), "cores"),
         (given(core=3), "unknown_setting"),
@@ -276,6 +282,18 @@ def test_a_wrong_setting_is_refused_by_name(
     with pytest.raises(HarnessError) as err:
         room.ceiling(config)
     assert (err.value.code, err.value.detail["key"]) == ("room_settings_invalid", key)
+
+
+def test_the_settings_on_the_page_can_be_used_as_they_stand(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = Path(__file__).parents[3] / "docs" / "room.md"
+    text = page.read_text().partition("```toml\n")[2].partition("```")[0]
+    monkeypatch.setattr(room, "_online", lambda: frozenset(range(32)))
+    monkeypatch.setattr(room, "_memory", lambda: 96 * GIB)
+    settings(config, text)
+    limits = room.ceiling(config)
+    assert (limits.size.cores, limits.keep_idle, limits.only_on) == (12, 3, "16-31")
 
 
 @pytest.mark.parametrize(
@@ -467,8 +485,9 @@ def test_one_decision_charges_everything(
         ("idle_limit", {"keep_idle": 2}, [held(2, age=30)], 0, 3.9),
         ("", {"keep_idle": 2}, [held(2, age=30)], 0, 4.1),
         ("", {"keep_idle": 2}, [held(2, age=600)], 0, 3.1),
-        ("", {"keep_idle": 7}, [], 0, 7.6),
-        ("idle_limit", {"keep_idle": 7}, [], 0, 7.4),
+        # The reserve counts in full, also when nearly all are asked for.
+        ("", {"keep_idle": 6.5}, [], 0, 7.5),
+        ("idle_limit", {"keep_idle": 6.5}, [], 0, 7.4),
     ],
 )
 def test_limits_over_the_last_minute(
@@ -519,6 +538,32 @@ def test_both_limits_are_off_unless_set_and_are_passed_on(
     assert off.disk_wait == off.max_load == float("inf")
     settings(config, given(keep_idle_cores=1.5, max_disk_wait=10))
     assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (1.5, 10)
+
+
+def test_whoever_only_asks_hears_of_the_last_minute_too(
+    config: paths.HarnessPaths,
+) -> None:
+    """`--on any` goes by this answer. "Not known yet" must not hide a machine that is busy at this very moment."""
+    settings(config, given(keep_idle_cores=2))
+    idle, clock = 0.0, [1000.0, 0.0]
+
+    def read(_folder: Path, _runs: object) -> Reading:
+        clock[0] += 1
+        clock[1] += idle
+        return look(*clock)
+
+    place = room.Room(config, services=Stand(), read=read)
+    looks = place.folder / "looks"
+    assert place.view()["obstacle"] == "cores_in_use" and not looks.exists()
+    idle = 8.0
+    assert place.view()["obstacle"] == "minute_unknown" and not looks.exists()
+    # Somebody has begun to wait here, and a minute later only one core was idle on average.
+    place._minute(look(*clock))  # pyright: ignore[reportPrivateUsage]
+    kept = looks.read_text()
+    clock = [clock[0] + 60, clock[1] + 60]
+    assert place.view()["obstacle"] == "idle_limit"
+    clock = [clock[0] + 1, clock[1] + 400]
+    assert place.view()["obstacle"] == "" and looks.read_text() == kept
 
 
 def test_a_limit_that_cannot_be_measured_is_refused(
@@ -703,6 +748,7 @@ def test_a_cancel_during_the_last_look_starts_nothing(
 
     done = ask(room.Room(config, services=stand, read=read), stop=stop)
     assert done.outcome == "cancelled" and looks == 2 and not stand.order
+    assert done.never_began
 
 
 def test_the_disk_is_looked_at_where_the_work_is(
@@ -813,6 +859,35 @@ def test_the_patience_ends_also_when_every_look_has_to_be_taken_again(
     assert done.waited_s < 3 and not stand.order
 
 
+def test_a_run_that_nobody_can_count_takes_all_until_it_is_over(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However old it is. Whoever waits goes on by itself, and whoever has no patience is told which one it is."""
+    stand, heard = Stand(), list[str]()
+    place, listed = room.Room(config, services=stand, read=quiet), stand.runs
+
+    def unknown() -> list[Run]:
+        return [held(unknown="not_listed")]
+
+    def tell(reason: str) -> None:
+        heard.append(reason)
+        if heard.count("run_unknown") == 2:
+            monkeypatch.setattr(stand, "runs", listed)
+
+    monkeypatch.setattr(stand, "runs", unknown)
+    with pytest.raises(HarnessError, match="room_run_unknown"):
+        ask(place, wait=0)
+    assert not stand.order
+    # Whoever is behind others hears it as well, and not only that others are before it.
+    with place._ticket("release"):  # pyright: ignore[reportPrivateUsage]
+        behind = list[str]()
+        with pytest.raises(HarnessError, match="room_run_unknown"):
+            ask(place, wait=0.3, tell=behind.append)
+        assert behind[:2] == ["in_line", "run_unknown"]
+    assert ask(place, tell=tell).outcome == "finished"
+    assert {*heard} <= {"run_unknown", "measuring"} and heard.count("run_unknown") == 2
+
+
 @pytest.mark.parametrize("fails", ["the place in line", "the lock", "who is told"])
 def test_what_fails_after_the_last_byte_takes_nothing_from_the_end(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch, fails: str
@@ -873,6 +948,56 @@ def test_a_caller_that_gives_up_leaves_the_line(config: paths.HarnessPaths) -> N
     assert not list((place.folder / "waiting").iterdir()) and not stand.order
 
 
+def test_a_small_one_never_passes_a_large_one_in_front(
+    config: paths.HarnessPaths,
+) -> None:
+    """There would be room for it. But then the large one could wait for ever."""
+    stand = Stand()
+    place = room.Room(config, services=stand, read=quiet)
+    stand.fixed = [held(3)]
+    with ThreadPoolExecutor(1) as pool:
+        large = pool.submit(ask, place, size=Size(2, GIB, 0))
+        wait_for(lambda: [*(place.folder / "waiting").iterdir()] != [])
+        done = ask(place, wait=2, size=Size(1, GIB, 0))
+        assert (done.outcome, done.reason) == ("no_room", "in_line")
+        assert not stand.order
+        stand.fixed = []
+        assert large.result().outcome == "finished"
+
+
+def test_a_first_set_up_that_fails_leaves_no_file(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half a file would be taken for somebody's own, and nobody would ever complete it."""
+    config.host_toml.unlink()
+
+    def fails(_config: paths.HarnessPaths) -> str:
+        raise OSError
+
+    with monkeypatch.context() as patched, pytest.raises(OSError):
+        patched.setattr(room, "proposal", fails)
+        room.set_up(config)
+    assert not config.host_toml.exists()
+    room.set_up(config)
+    assert room.ceiling(config).size.cores and config.host_toml.stat().st_mode & 0o77 == 0  # fmt: skip
+
+
+def test_whoever_only_asks_hears_what_is_in_the_way(
+    config: paths.HarnessPaths,
+) -> None:
+    """The same rules as for a start. With somebody in line, a place that is free is not free for whoever asks."""
+    stand = Stand()
+    place = room.Room(config, services=stand, read=quiet)
+    stand.fixed = [held(3)]
+    assert place.view(Size(1, GIB, 0))["obstacle"] == ""
+    assert place.view(Size(2, GIB, 0))["obstacle"] == "cores_taken"
+    assert place.view(Size(99, GIB, 0))["obstacle"] == "cores_taken"
+    with place._ticket("check"):  # pyright: ignore[reportPrivateUsage]
+        assert place.view(Size(1, GIB, 0))["obstacle"] == "in_line"
+    config.host_toml.unlink()
+    assert room.look(config)["obstacle"] == "room_not_set"
+
+
 # --- the pause of another project ---------------------------------------------------------------------------------------
 
 
@@ -891,6 +1016,9 @@ def test_a_strangers_flock_holds_every_start(config: paths.HarnessPaths) -> None
             done = ask(place, wait=0.3)
             assert (done.outcome, done.reason) == ("no_room", "paused")
             assert not stand.order and place.view()["paused"]
+            assert place.view()["obstacle"] == "paused"
+            with place._ticket("release"):  # pyright: ignore[reportPrivateUsage]
+                assert ask(place, wait=0.3).reason == "paused"
         finally:
             os.killpg(other.pid, signal.SIGKILL)
     assert ask(place).outcome == "finished"

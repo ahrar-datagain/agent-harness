@@ -5,6 +5,8 @@ import os
 import signal
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -13,9 +15,19 @@ import pytest
 
 import harness_cli
 from harness_cli import room as cli
-from harness_core import paths, room
+from harness_core import files, paths, room, run_service
 from harness_core.errors import HarnessError
-from harness_core.run_service import GIB, Ask, Outcome, Size, Stop, UserServices
+from harness_core.results import read_report
+from harness_core.run_service import (
+    GIB,
+    LEAST,
+    Ask,
+    Outcome,
+    Run,
+    Size,
+    Stop,
+    UserServices,
+)
 
 ROOM = "\n".join(
     [
@@ -48,6 +60,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _manager() -> bool:
+    if sys.platform != "linux":
+        return False
     try:
         UserServices(Path("/nowhere")).runs()
     except HarnessError:
@@ -110,6 +124,21 @@ def test_what_is_typed_is_what_is_asked(monkeypatch: pytest.MonkeyPatch) -> None
         (over("no_room", reason="settings_invalid"), 75, "host.toml is not valid"),
         (over("timed_out"), 124, "time limit"),
         (over("cancelled"), 130, "cancelled"),
+        # Nothing can be left of what never began. Of anything else somebody has to have seen the end.
+        (Outcome("cancelled", reason="before_the_command"), 130, "it had not begun"),
+        (Outcome("cancelled"), 70, "nobody has seen the end"),
+        # A service was made, and it may be there still, though the command has not begun.
+        (
+            Outcome("cancelled", reason="before_the_command", run="x"),
+            70,
+            "nobody has seen the end",
+        ),
+        (Outcome("not_started", reason="x", run="x"), 70, "nobody has seen the end"),
+        (
+            Outcome("finished", 0, reason="before_the_command"),
+            0,
+            "nobody has seen the end",
+        ),
         (over("out_of_memory"), 137, "--memory"),
         (
             over("lost", reason="no_result"),
@@ -134,6 +163,7 @@ def test_every_ending_has_a_code_and_a_line(
     Seen(monkeypatch, done)
     report = home / "report.json"
     argv = ["run", "--limit", "9s", "--report", str(report), "--", "x"]
+    before = datetime.now(UTC).replace(microsecond=0)
     assert harness_cli.main(argv) == code
     out, err = capsys.readouterr()
     lines = err.splitlines()
@@ -142,12 +172,45 @@ def test_every_ending_has_a_code_and_a_line(
         "harness run: waiting: others are before this one",
         "harness run: waiting: the cores for runs are taken",
     ]
-    assert len(lines) == (3 if said else 2) and said in lines[-1]
-    row = json.loads(report.read_text())
+    # Once, and at the very beginning. Whoever starts it may not wait that long.
+    assert "it waits up to 60 min (--wait). `harness machines`" in lines[1]
+    more = "nobody has seen the end" in said and code == 70
+    assert len(lines) == 3 + bool(said) + more and said in lines[3 if more else -1]
+    row = read_report(report)
+    begun, over = (
+        datetime.fromisoformat(row.pop(f"{k}_at")) for k in ("started", "finished")
+    )
+    assert row.pop("schema") == 1 and begun.utcoffset() == timedelta(0)
+    assert before <= begun <= over <= datetime.now(UTC)
     if isinstance(done, HarnessError):
         assert row == {"outcome": "refused", "reason": "room_too_large"}
     else:
-        assert row == done.to_dict()
+        assert row == done.to_dict() | {"proof": "exit_code"}
+
+
+def test_a_report_begins_with_the_question_and_ends_with_the_answer(
+    monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    times = ["asked"]
+    monkeypatch.setattr("harness_cli.room._now", lambda: times[-1])
+    seen = Seen(monkeypatch, Outcome("finished", 0, ended=True))
+
+    def later(_: object, asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+        times.append("answered")
+        return seen.run(asked, stop=stop, tell=tell)
+
+    monkeypatch.setattr(room.Room, "run", later)
+    argv = ["run", "--limit", "9s", "--report", str(home / "r"), "--", "x"]
+    assert harness_cli.main(argv) == 0
+    row = json.loads((home / "r").read_text())
+    assert (row["started_at"], row["finished_at"]) == ("asked", "answered")
+
+
+def test_only_a_part_that_was_not_started_can_be_one_that_was_not_tried() -> None:
+    row = {"reason": "not_tried", "exit_code": None, "failed": 0}
+    every = set(Outcome.__annotations__["outcome"].__value__.__args__)
+    named = {how for how in every if cli._bad(row | {"outcome": how})}  # pyright: ignore[reportPrivateUsage]
+    assert named == every - {"finished", "not_started"}
 
 
 def test_every_ending_is_known_to_the_command() -> None:
@@ -174,6 +237,9 @@ def test_every_ending_is_known_to_the_command() -> None:
         "run --limit 5m --report new --on= -- x",
         "run --limit 5m --on= -- x",
         "run --limit 5m --on -x -- x",
+        "run --limit 5m --on here --parts 2 -- x",
+        "run --limit 5m --on here --tests --parts 0 -- x",
+        "run --limit 5m --on here --tests --parts 201 -- x",
         "run --limit 5m --report here -- x",
     ],
 )
@@ -201,6 +267,8 @@ def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
         turn: Any = stop._turn  # pyright: ignore[reportPrivateUsage]
         with event._cond if which == "the event" else turn:
             os.kill(os.getpid(), signal.SIGTERM)
+            seen.append(stop.is_set())  # At once, before anybody else has had a turn.
+        seen.append(stop.before(lambda: None))
         seen.append(stop.wait(10))
         return over("cancelled")
 
@@ -208,7 +276,7 @@ def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
     monkeypatch.setattr(room.Room, "run", run)
     before = signal.getsignal(signal.SIGTERM)
     assert harness_cli.main(["run", "--limit", "9s", "--", "x"]) == 130
-    assert seen == [True] and signal.getsignal(signal.SIGTERM) is before
+    assert seen == [True, False, True] and signal.getsignal(signal.SIGTERM) is before
 
 
 @real
@@ -287,10 +355,10 @@ def test_a_machine_is_set_up_with_one_command(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Until then nothing runs, and every way to ask says what is missing."""
-    settings = home / ".config/agent-harness/host.toml"
-    settings.write_text('[report]\nto = "~/project"')
+    settings, mine = home / ".config/agent-harness/host.toml", '[report]\nto = "~/a"\n'
+    settings.write_text(mine)
     assert harness_cli.main(["run", "--limit", "9s", "--", "true"]) == 70
-    assert "--set-up adds them" in capsys.readouterr().err
+    assert "--set-up writes a new one" in capsys.readouterr().err
     assert harness_cli.main(["machines"]) == 0
     shown = capsys.readouterr().out
     lines = shown[shown.index("[room]") :].strip()
@@ -298,10 +366,56 @@ def test_a_machine_is_set_up_with_one_command(
     assert harness_cli.main(["machines", "--json"]) == 0
     row = json.loads(capsys.readouterr().out)["machines"][0]
     assert row["name"] == "here" and row["not_set"].strip() == lines
-    assert settings.read_text() == '[report]\nto = "~/project"'
+    # Somebody may be writing in a file that is there. So its owner gets the lines, and nothing is changed.
     assert harness_cli.main(["machines", "--set-up"]) == 0
-    out = capsys.readouterr().out
-    assert "Room for runs: 0 of" in out and "Waiting: nobody" in out
-    assert settings.read_text() == f'[report]\nto = "~/project"\n{lines}\n'
-    assert harness_cli.main(["machines", "--set-up"]) == 1
-    assert "room_set_already" in capsys.readouterr().err
+    assert lines in capsys.readouterr().out and settings.read_text() == mine
+    settings.unlink()
+    for _ in range(2):
+        assert harness_cli.main(["machines", "--set-up"]) == 0
+        out = capsys.readouterr().out
+        assert "Room for runs: 0 of" in out and "Waiting: nobody" in out
+        assert settings.read_text() == f"{lines}\n"
+
+
+def test_whoever_finds_the_room_blocked_is_told_the_way_out(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], home: Path
+) -> None:
+    """Which run it is, since when, and the one command. Both to who wants to run something and to who looks."""
+    monkeypatch.setattr(run_service, "_CGROUPS", str(home))
+    unit = f"harness-run-{1:08x}-{2:016x}.service"
+    group = Path(run_service.group_of(unit))
+    group.mkdir(parents=True)
+    (group / "cgroup.events").write_text("populated 1\n")
+    os.utime(group / "cgroup.events", (0, 1_700_000_000))
+    since = time.strftime("%Y-%m-%dT%H:%M", time.localtime(1_700_000_000))
+
+    def one(_self: object) -> list[Run]:
+        return [Run(unit, LEAST, "", "", "", "", True, 0, 0, "not_listed")]
+
+    monkeypatch.setattr(run_service.UserServices, "runs", one)
+    ask = ["run", "--limit", "9s", "--wait", "0s", "--memory", "0.5", "--", "true"]
+    assert harness_cli.main(ask) == 70
+    assert harness_cli.main(["machines"]) == 0
+    out, err = capsys.readouterr()
+    assert "refused: error code=room_run_unknown" in err and "Blocked: " in out
+    assert "Room for runs: 0 of" in out
+    for said in (out, err):
+        assert (
+            f"on {os.uname().nodename} nobody can say what {unit} takes (not_listed, since {since})"
+            in said
+        )
+        assert f"ends it: echo 1 > {group}/cgroup.kill" in said
+
+
+def test_a_report_that_cannot_be_written_hides_no_end(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], home: Path
+) -> None:
+    def full(*_: object) -> None:
+        raise HarnessError("file_no_space")
+
+    Seen(monkeypatch, over("finished", 7))
+    monkeypatch.setattr(files, "atomic_write", full)
+    argv = ["run", "--limit", "9s", "--report", str(home / "r"), "--", "x"]
+    assert harness_cli.main(argv) == 7
+    assert "no report could be written (file_no_space)" in capsys.readouterr().err
+    assert (home / "r").read_text() == ""

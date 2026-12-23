@@ -4,18 +4,24 @@ The settings stay on this machine. What another machine gives to runs is in its 
 """
 
 import re
-from collections.abc import Mapping
+import shutil
+import sys
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import content, host, paths, telemetry
+from harness_core import content, host, paths, telemetry, trip
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
-from harness_core.run_service import Outcome
+from harness_core.run_service import Outcome, Size
 from harness_core.trip import Machine
 
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
+ANY: Final = "any"
+ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (
@@ -41,10 +47,13 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         raise HarnessError("machine_settings_invalid", detail={"key": "machines"})
     machines = cast(dict[str, Any], found)
     for name, row in machines.items():
-        if not NAME.fullmatch(name) or name == HERE or not isinstance(row, dict):
+        named = NAME.fullmatch(name) and name not in (HERE, ANY)
+        if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        wrong = values.keys() ^ {*_TEXTS, "checkouts"}
+        wrong = values.keys() - {ANY} ^ {*_TEXTS, "checkouts"}
+        if type(values.get(ANY, False)) is not bool:
+            wrong.add(ANY)
         wrong |= {
             key
             for key in _TEXTS
@@ -59,7 +68,7 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         ):
             wrong.add("checkouts")
         if wrong:
-            key = min(wrong & {*_TEXTS, "checkouts"}, default="unknown_setting")
+            key = min(wrong & {*_TEXTS, "checkouts", ANY}, default="unknown_setting")
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": key}
             )
@@ -70,25 +79,65 @@ def reach(row: Mapping[str, Any]) -> Machine:
     return Machine((*_SSH, row["ssh"]), row["python"], row["uv"], row["folder"])
 
 
-def for_checkout(config: paths.HarnessPaths, name: str, repo: Path) -> Machine:
-    """The machine of this name, if this checkout may go there. All its worktrees may.
+def for_checkout(
+    config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False
+) -> Machine:
+    """The machine of this name, if this checkout may go there now. All its worktrees may. `unasked` is with `--on any`.
 
-    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone.
+    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. What goes `here`
+    does not leave this machine. But without a `[machines]` in the settings nothing goes anywhere, and not here either.
     """
+    if "machines" not in host.settings(config):
+        raise HarnessError("machines_not_set")
     row = load(config).get(name)
+    if name == HERE:
+        uv = shutil.which("uv") or "uv"
+        return Machine(("sh", "-c"), sys.executable, uv, str(config.state / "trips"))
     if row is None:
         raise HarnessError("machine_unknown")
     listed = {
-        (Path(item.replace("~", str(config.home), 1)) / ".git").resolve()
-        for item in row["checkouts"]
+        (host.place(config, item) / ".git").resolve() for item in row["checkouts"]
     }
     if content.common(repo) not in listed:
         raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})
+    if unasked and not row.get(ANY):
+        raise HarnessError("machine_only_by_name", detail={"machine": name})
     return reach(row)
 
 
+def first_free(
+    config: paths.HarnessPaths, repo: Path, size: Size, needs: Sequence[str] = ()
+) -> tuple[str, Machine, dict[str, str]]:
+    """The first machine with room for this now, and why not the others that were asked. If none has: this one.
+
+    Others are asked only if this one has none, and only those whose settings let work come without being sent there.
+    One that lacks a tool in `needs` is passed over like one without room.
+    """
+    asked = {HERE: for_checkout(config, HERE, repo)}
+
+    def why_not(name: str) -> str:
+        try:
+            asked[name] = for_checkout(config, name, repo, unasked=True)
+            view = trip.look(replace(asked[name], silence=ANSWER_S), size, needs)
+        except HarnessError as error:
+            return error.code
+        except trip.Gone as gone:
+            return f"connection_{gone}"
+        # What is not known yet hinders a start for a minute at most.
+        return view["obstacle"].replace("minute_unknown", "")
+
+    said = {HERE: why_not(HERE)}
+    others = [name for name, row in load(config).items() if row.get(ANY)]
+    if said[HERE] and others:
+        with ThreadPoolExecutor(len(others)) as pool:
+            said |= zip(others, pool.map(why_not, others), strict=True)
+    full = {name: why for name, why in said.items() if why}
+    goes = next((name for name in said if name not in full), HERE)
+    return goes, asked[goes], full
+
+
 def note(config: paths.HarnessPaths, repo: Path, done: Outcome) -> None:
-    """Count how a trip ended. The reasons say whether runs are lost often enough to do something about it."""
+    """Count how a trip to another machine ended. The reasons say whether runs are lost often enough to do something about it."""
     how = f"{done.outcome}:{done.reason}" if done.reason else done.outcome
     good = done.outcome == "finished"
     telemetry.record(config, repo, current_actor(), "trip", ok=good, rule=how)

@@ -25,6 +25,7 @@ from harness_core import files, host, paths
 from harness_core.errors import HarnessError
 from harness_core.run_service import (
     GIB,
+    LEAST,
     START_S,
     Ask,
     Outcome,
@@ -42,6 +43,8 @@ from harness_core.run_service import (
     outside,
     sweep,
     unheld,
+    unknown,
+    way_out,
 )
 
 PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check")
@@ -179,14 +182,14 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
     # A run of the full size has to be able to start when nobody else is there. Otherwise it would wait for ever.
     for key, other, never in (
         ("memory_gb", "keep_free_memory_gb", room["memory_gb"] + kept["keep_free_memory_gb"] > memory),
-        ("cores", "keep_idle_cores", size.cores + kept["keep_idle_cores"] > len(cpus)),
+        ("cores", "keep_idle_cores", _idle(size.cores, kept["keep_idle_cores"]) > len(cpus)),
         ("cores", "max_load", size.cores + NOISE > load),
     ):  # fmt: skip
         if never:
             raise _wrong(key, "never_met", **{"with": other})
     pause = None
     if place != OFF:
-        pause = config.home / place[2:] if place.startswith("~/") else Path(place)
+        pause = host.place(config, place)
     return Ceiling(
         size,
         pause,
@@ -197,6 +200,11 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         keep_idle=kept["keep_idle_cores"],
         disk_wait=disk_wait,
     )
+
+
+def _idle(cores: int, kept: float) -> float:
+    """The processors that a run and an idle reserve need. All of a machine are never idle, so some have to be over."""
+    return cores + kept + NOISE if kept else cores
 
 
 def proposal(config: paths.HarnessPaths) -> str:
@@ -215,24 +223,20 @@ def proposal(config: paths.HarnessPaths) -> str:
 
 
 def set_up(config: paths.HarnessPaths) -> None:
-    """Add those lines to host.toml: a new file, then its name. So nobody ever reads half of it."""
-    if "room" in host.settings(config):
-        raise HarnessError("room_set_already")
-    before = host.read(config.host_toml) or b""
-    if before and not before.endswith(b"\n"):
-        before += b"\n"
+    """Write host.toml where there is none. In one that is there somebody may be writing, so nobody adds to it."""
     config.host_toml.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    files.atomic_write(config.host_toml, before + proposal(config).encode())
+    # Whole or not at all. An empty one would be taken for somebody's own.
+    files.atomic_write(config.host_toml, proposal(config).encode(), replace=False)
 
 
-def look(config: paths.HarnessPaths) -> dict[str, Any]:
-    """What `harness machines` shows of the machine it runs on."""
+def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
+    """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     try:
-        return Room(config).view()
+        return Room(config).view(size)
     except HarnessError as error:
         if error.code != "room_not_set":
             raise
-        return {"not_set": proposal(config)}
+        return {"not_set": proposal(config), "obstacle": error.code}
 
 
 def _online() -> frozenset[int]:
@@ -301,6 +305,8 @@ def obstacle(
     reading, so it is taken off before anybody else is let in.
     """
     held = [run for run in runs if run.alive]
+    if any(run.unknown for run in held):
+        return "run_unknown"
     if sum(run.size.cores for run in held) + ask.cores > limits.size.cores:
         return "cores_taken"
     if sum(run.size.memory for run in held) + ask.memory > limits.size.memory:
@@ -322,13 +328,6 @@ def obstacle(
         return "load_limit"
     if now.disk_wait > limits.disk_wait:
         return "disk_wait_limit"
-    if limits.keep_idle:
-        if minute is None:
-            return "minute_unknown"
-        # The last minute has seen a run of this age only in part.
-        unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
-        if minute - unseen < min(ask.cores + limits.keep_idle, now.cpus - NOISE):
-            return "idle_limit"
     span = now.at - before.at
     if not WINDOW_S <= span <= STALE_S:
         return "measuring"
@@ -339,6 +338,14 @@ def obstacle(
         expected += max(0.0, run.size.cores - rate)
     if idle_cores(before, now) - expected < min(ask.cores, now.cpus - NOISE):
         return "cores_in_use"
+    # Last, because it may be unknown, and what is in use right now is known all the same.
+    if limits.keep_idle:
+        if minute is None:
+            return "minute_unknown"
+        # The last minute has seen a run of this age only in part.
+        unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
+        if minute - unseen < ask.cores + limits.keep_idle:
+            return "idle_limit"
     return ""
 
 
@@ -404,7 +411,7 @@ class Room:
             or size.disk > most.disk
         ):
             raise HarnessError("room_too_large", detail={**most.shown()})
-        if size.cores + self.limits.keep_idle > len(self.cpus):
+        if _idle(size.cores, self.limits.keep_idle) > len(self.cpus):
             # None at all when the caller and the machine exclude each other.
             why = {"cores": size.cores, "processors": len(self.cpus)}
             raise HarnessError("room_too_few_processors", detail=why)
@@ -452,8 +459,8 @@ class Room:
         finally:
             os.close(fd)
 
-    def _minute(self, now: Reading) -> float | None:
-        """Cores idle on average over the last minute, from what callers have seen. Only under the gate.
+    def _minute(self, now: Reading, *, keep: bool = True) -> float | None:
+        """Cores idle on average over the last minute, from what callers have seen. Kept only under the gate.
 
         Each look is kept for two minutes, so a line that moves need not measure anew. None until one is a minute old.
         """
@@ -470,7 +477,7 @@ class Room:
         except OSError, ValueError, LookupError, TypeError, AttributeError:
             every = {}
         looks = every.setdefault(mine, [])
-        if not looks or now.at - looks[-1][0] >= 5:
+        if keep and (not looks or now.at - looks[-1][0] >= 5):
             looks.append((now.at, now.idle))
             row = {"boot": boot, "looks": {k: v for k, v in every.items() if v}}
             files.atomic_write(path, json.dumps(row).encode())
@@ -563,24 +570,26 @@ class Room:
         # The first look is taken on joining the line, so the front need not start by measuring.
         # Without a manager this also refuses at once, before anybody waits.
         before = self.read(ask.folder, self.services.runs())
-        asked, late, self.unsettled = time.monotonic(), False, None
+        asked, late = time.monotonic(), False
         with self._ticket(ask.purpose) as ticket:
             while True:
                 if stop.is_set():
-                    return nothing("cancelled", waited=elapsed(asked))
+                    return nothing("cancelled", "before_the_command", elapsed(asked))
                 with self._gate():
                     ahead = self._ahead(ticket)
-                    if ahead is None:
-                        reason, before = self._front(before, ask, stop, held)
-                    else:
-                        reason = "in_line"
+                    # Whoever is behind asks the same, and may only not start. So all in line hear what is in the way.
+                    may = held if ahead is None else None
+                    reason, before = self._decide(before, ask, stop, may)
                 if held:
                     return None
                 if stop.is_set():
                     continue
+                if ahead is not None:
+                    tell("in_line")
+                    reason = "in_line" if reason in ("", "measuring") else reason
                 left = asked + ask.wait - time.monotonic()
                 if left <= 0 and (reason != "measuring" or late):
-                    if self.unsettled is not None and reason == "settings_invalid":
+                    if self.unsettled is not None:
                         raise self.unsettled
                     return nothing("no_room", reason, elapsed(asked))
                 # One look may still be finished when the patience has ended, but not one after another.
@@ -591,11 +600,14 @@ class Room:
                 else:
                     stop.wait(WINDOW_S if reason == "measuring" else min(1.0, left))
 
-    def _front(
-        self, before: Reading, ask: Ask, stop: Stop, held: list[Started]
+    def _decide(
+        self, before: Reading, ask: Ask, stop: Stop, held: list[Started] | None
     ) -> tuple[str, Reading]:
-        """One decision of the first in line, under the gate: with what this machine says now, not when it began to wait."""
-        cpus = self.cpus
+        """What is in the way of a start, under the gate: with what this machine says now, not when somebody began to wait.
+
+        With nothing in the way the first in line starts, and is in `held`. Nobody else has that list.
+        """
+        cpus, self.unsettled = self.cpus, None
         try:
             self.settle()
         except HarnessError as error:
@@ -615,12 +627,14 @@ class Room:
             reason = obstacle(ask.size, self.limits, runs, before, now, minute)
             if now.at - before.at >= WINDOW_S:
                 before = now
-            if not reason and not stop.is_set():
+            if reason == "run_unknown":
+                self.unsettled = unknown(next(run for run in runs if run.unknown))
+            if not reason and held is not None and not stop.is_set():
                 sweep(self.services, self.runs, runs)
                 held.append(begin(self.services, self.runs, ask, stop))
             return reason, before
 
-    def view(self) -> dict[str, Any]:
+    def view(self, size: Size = LEAST) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""
         runs = self.services.runs()
         before = self.read(self.folder, runs)
@@ -636,7 +650,13 @@ class Room:
         with self._pause() as free:
             paused = not free
         known = {run.name for run in held}
+        first = "paused" if paused else "in_line" if waiting else ""
+        minute = self._minute(now, keep=False)
+        blocked = [way_out(unknown(run)) for run in held if run.unknown]
+        held = [run for run in held if not run.unknown]
         return {
+            "blocked": blocked,
+            "obstacle": first or obstacle(size, self.limits, runs, before, now, minute),
             "ceiling": self.limits.size.shown(),
             "only_on_cpus": self.limits.only_on,
             "against_sessions": against_sessions(USER_SLICE),

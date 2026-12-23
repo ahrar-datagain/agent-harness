@@ -1,6 +1,7 @@
 """host.toml belongs to several modules. A part that nobody knows is a misspelled one."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,9 @@ def test_an_unknown_part_is_refused_by_every_reader(
 ) -> None:
     """A part with a slip in its name would not hold, without a word."""
     config.host_toml.write_bytes(text.encode("latin-1"))
-    for read in (room.ceiling, machines.load, room.Room):
+    # Without Linux a room says so before it reads anything.
+    rooms = (room.Room,) if sys.platform == "linux" else ()
+    for read in (room.ceiling, machines.load, *rooms):
         with pytest.raises(HarnessError) as error:
             read(config)
         assert error.value.code == "host_settings_invalid"

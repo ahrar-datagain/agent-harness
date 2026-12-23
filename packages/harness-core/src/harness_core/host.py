@@ -11,7 +11,12 @@ from harness_core.errors import HarnessError
 
 # Whoever adds a part to the file adds its name here. A name that is not known is most likely a misspelled one,
 # and passing over it would mean that its settings do not hold, without a word.
-PARTS: Final = ("machines", "model_versions", "report", "room")
+PARTS: Final = ("machines", "model_versions", "report", "room", "tools")
+
+
+def place(config: paths.HarnessPaths, text: str) -> Path:
+    """A folder or a file as the settings name it: absolute, or below the home folder with `~/`."""
+    return config.home / text[2:] if text.startswith("~/") else Path(text)
 
 
 def settings(config: paths.HarnessPaths) -> dict[str, Any]:
