@@ -1832,6 +1832,11 @@ def _say_unrecorded(res: dict[str, Any]) -> None:
         )
 
 
+def _say_closed_item(res: Mapping[str, Any]) -> None:
+    if res["closed_item"]:
+        print(f"  {res['closed_item']}")
+
+
 def _run_work(
     scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
 ) -> int:
@@ -2616,6 +2621,7 @@ def _run_work(
             )
         except HarnessError as exc:
             return _approver_refused(exc, as_json)
+        res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2623,6 +2629,7 @@ def _run_work(
             if saved["generation"] != res["generation"]:
                 raise HarnessError("work_contract_changed")
             print(work.format_contract_spec_text(saved))
+            _say_closed_item(res)
         return 0
 
     if action == "prove":
@@ -2656,6 +2663,7 @@ def _run_work(
             note=opts.note,
             allow_cross_thread=opts.allow_cross_thread,
         )
+        res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2666,6 +2674,7 @@ def _run_work(
                 f"work prove ({res['work_id']} v{res['generation']}): {tag} "
                 f"[{ev_kind}:{ev_ref or 'manual'}] -> {codes_s}"
             )
+            _say_closed_item(res)
         return 0 if bool(res.get("passed", False)) else 3
 
     if action == "waive":
@@ -2683,12 +2692,14 @@ def _run_work(
             return 2
         if opts.revoke:
             res = work.revoke_waiver(config, ws, opts.revoke)
+            res = radar_cli.typed_here(res, ws, config)
             if as_json:
                 print(json.dumps(res, indent=2))
             else:
                 print(
                     f"Waiver {opts.revoke}: {'revoked' if res['revoked'] else 'not found / already revoked'}"
                 )
+                _say_closed_item(res)
             return 0 if res["revoked"] else 2
         if not opts.ac or not opts.reason:
             print(
@@ -2709,6 +2720,7 @@ def _run_work(
             )
         except HarnessError as exc:
             return _approver_refused(exc, as_json)
+        res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2716,6 +2728,7 @@ def _run_work(
                 f"Granted waiver {res['waiver_id']} for {res['work_id']} v{res['generation']} "
                 f"{res['criterion_code']} (approved_by={res['approved_by']})"
             )
+            _say_closed_item(res)
         return 0
 
     if action == "context":

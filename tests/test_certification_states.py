@@ -7267,6 +7267,54 @@ def test_a_run_of_an_item_is_of_every_file_it_names_or_says_what_is_missing(
     assert json.loads("\n".join(me.types(0, *run, own, "--json")))["targets"] == TARGET
 
 
+@pytest.mark.parametrize("act", ["prove", "spec", "waive", "revoke"])
+def test_an_act_on_a_closed_item_says_that_its_certification_is_gone(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    act: str,
+) -> None:
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    spare = {"code": "AC-2", "text": "Nice to have", "proof_class": "manual"}
+    wid = me.item(TARGET, criteria=[*TESTED, {**spare, "required": False}])
+    run = me.ran(TARGET)
+    me.prove(wid, run)
+    _review(cfg, group, TARGET, int(time.time()))
+    given = work.grant_waiver(
+        cfg, group, LEAD, work_id=wid, criterion_code="AC-2", reason="Not needed"
+    )
+    assert given["closed_item"] == ""
+    close = ["work", "done", wid, "--keep-resources"]
+    assert "[CERTIFIED]" in me.types(0, *close)[0]
+    typed = {
+        "prove": ["prove", wid, "--ac", "AC-1", "--receipt", run],
+        "spec": ["spec", wid, "--ac", "AC-3|manual|The page reads well", "--optional"],
+        "waive": ["waive", wid, "--ac", "AC-2", "--reason", "Not needed"],
+        "revoke": ["waive", "--revoke", given["waiver_id"]],
+    }[act]
+    if act == "waive":
+        monkeypatch.setenv("T3CODE_THREAD_ID", LEAD.thread_id)
+        monkeypatch.delenv("CODEX_SESSION_ID")
+    line = _one(me.types(0, "work", *typed), "is closed and was certified.")
+    assert line.endswith(f"Close it again: `harness {' '.join(close)}`.")
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert work.is_closed(item) and not item["certified_cached"]
+    with work.open_db(cfg, group, write=False) as db:
+        gone = "SELECT summary FROM work_events WHERE kind = 'certification_gone'"
+        (kept,) = [row[0] for row in db.execute(gone)]
+    assert kept.endswith(
+        "on a closed item: certified no longer until it is closed again"
+    )
+    if act == "prove":
+        # What is gone once is not said to go again.
+        said = me.types(0, "work", *typed)
+        assert _one(said, "is closed. This counts once it is closed again.")
+        me.follow(line, wid)
+        item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+        assert item["certified_cached"]
+
+
 def test_who_acts_on_anothers_item_is_told_commands_that_say_so_again(
     cfg: paths.HarnessPaths,
     group: Path,

@@ -190,6 +190,9 @@ which item it is for, so it does not act on another open item of the same caller
   `--workspace=<folder>`. A reason that is stored has no folder in it.
 - A close by commit judges that commit, whatever is checked out. A new run sees only what is checked
   out, so the line for one names the commit to have there first.
+- New proof, a new contract or a waiver is taken on a closed item too. It takes the certification away,
+  because that is worked out when an item is closed. The answer says so and names the close as it was
+  asked for, and the item's history keeps it (`certification_gone`).
 - Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where
   it takes that option. Without it the command would be refused.
 

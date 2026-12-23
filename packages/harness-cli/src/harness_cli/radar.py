@@ -44,7 +44,7 @@ _OUR_LINES: Final = frozenset(
     {
         *("reasons", "message", "hint", "fix", "warnings", "elsewhere", "not_closed"),
         *("command", "commands", "next", "next_command", "not_tested"),
-        *("deployment_pending", "not_judged_here", "gaps"),
+        *("deployment_pending", "not_judged_here", "gaps", "closed_item"),
     }
 )
 

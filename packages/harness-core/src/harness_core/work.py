@@ -3890,6 +3890,49 @@ class Close:
         ).command()
 
 
+def _to_close_again(
+    conn: sqlite3.Connection, item: Mapping[str, Any], command: str, ts: int
+) -> str:
+    """What an act on a closed item does to its close, and the command that closes it again.
+
+    What a closed item is worth is worked out when it is closed. New proof, a new
+    contract or a waiver leaves it closed and takes its certification, so that is said,
+    and kept in the item's history. Empty for an open item. Called in the act's write.
+    """
+    if not is_closed(item):
+        return ""
+    wid = str(item["id"])
+    row = conn.execute(
+        "SELECT meta_json FROM work_events WHERE work_id = ?"
+        " AND kind IN ('land', 'closed_unverified') ORDER BY id DESC LIMIT 1",
+        (wid,),
+    ).fetchone()
+    # A close by an older build did not record how it was asked for.
+    close = str(json.loads(row["meta_json"] or "{}").get("close", "")) if row else ""
+    again = (
+        f"Close it again: `{close}`."
+        if close
+        else f"Close it again, with the options it was closed with:"
+        f" `{Close('done', wid).command()}`."
+    )
+    if not item["certified_cached"]:
+        return f"{wid} is closed. This counts once it is closed again. {again}"
+    conn.execute(
+        "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)"
+        " VALUES(?, 'certification_gone', ?, ?, ?)",
+        (
+            wid,
+            f"{command} on a closed item: certified no longer until it is closed again",
+            json.dumps({"command": command}),
+            ts,
+        ),
+    )
+    return (
+        f"{wid} is closed and was certified. That is gone now: what a closed item is"
+        f" worth is worked out when it is closed. {again}"
+    )
+
+
 def _changed_meanwhile(work_id: str, again: str) -> LocalRefusal:
     """The refusal of a command whose item was changed by another one while it was judged."""
     return LocalRefusal(
@@ -4286,6 +4329,7 @@ def land_work(
                 json.dumps(
                     {
                         "certified": is_certified,
+                        "close": call.command(),
                         "deployment_matches": decision.get("deployment_matches", {}),
                         "evaluator_identity_source": identity_source,
                         "unverified_reason": unverified_reason.strip()
@@ -5620,6 +5664,7 @@ def define_contract(
         )
         _note_producer(conn, wid, "contract", actor=actor, model=model, seen_at=ts)
         _record_other_thread(conn, wid, actor, "spec", allow_cross_thread, ts)
+        closed_item = _to_close_again(conn, item, "spec", ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -5651,6 +5696,7 @@ def define_contract(
         "criteria": final_criteria,
         "invariants": final_invariants,
         "references": final_references,
+        "closed_item": closed_item,
     }
 
 
@@ -6095,6 +6141,7 @@ def record_proof_attempt(
         _note_producer(conn, wid, "prover", actor=actor, model=model, seen_at=ts)
         if not already_recorded:
             _record_other_thread(conn, wid, actor, "prove", allow_cross_thread, ts)
+        closed_item = _to_close_again(conn, item, "prove", ts)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )
@@ -6127,6 +6174,7 @@ def record_proof_attempt(
         "evidence_kind": clean_kind,
         "evidence_ref": clean_ref,
         "passed": ok,
+        "closed_item": closed_item,
     }
 
 
@@ -6213,6 +6261,7 @@ def grant_waiver(
                 ts,
             ),
         )
+        closed_item = _to_close_again(conn, item, "waive", ts)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )
@@ -6225,6 +6274,7 @@ def grant_waiver(
         "approved_by": recorded_approver,
         "reason": clean_reason,
         "expires_at": expires_at,
+        "closed_item": closed_item,
     }
 
 
@@ -6236,21 +6286,28 @@ def revoke_waiver(
     now: int | None = None,
 ) -> dict[str, Any]:
     ts = int(time.time()) if now is None else now
+    closed_item = ""
     with open_db(config, workspace.resolve(), write=True) as conn:
         assert conn is not None
         cur = conn.execute(
             "UPDATE proof_waivers SET revoked_at = ? WHERE waiver_id = ? AND revoked_at = 0",
             (ts, waiver_id.strip()),
         )
-        if cur.rowcount:
+        row = conn.execute(
+            "SELECT * FROM work_items WHERE id=(SELECT work_id FROM proof_waivers WHERE waiver_id=?)",
+            (waiver_id.strip(),),
+        ).fetchone()
+        if cur.rowcount and row is not None:
+            closed_item = _to_close_again(conn, _row_to_item(row), "waive --revoke", ts)
             conn.execute(
-                "UPDATE work_items SET certified=0, version=version+1 WHERE id=(SELECT work_id FROM proof_waivers WHERE waiver_id=?)",
-                (waiver_id.strip(),),
+                "UPDATE work_items SET certified=0, version=version+1 WHERE id=?",
+                (row["id"],),
             )
     return {
         "ok": cur.rowcount > 0,
         "waiver_id": waiver_id.strip(),
         "revoked": cur.rowcount > 0,
+        "closed_item": closed_item,
     }
 
 
