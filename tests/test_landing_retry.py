@@ -2194,10 +2194,80 @@ def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(
         assert (row["command"], row["why"]) == ("", keeps), what
 
 
+def landed_beside(cfg: paths.HarnessPaths, root: Path, sizes: Sequence[int]) -> None:
+    """Branches `b0`, `b1` and so on, landed in this order, with so many commits each."""
+    git(root, "worktree", "remove", str(task(root)))
+    git(root, "branch", "-D", "topic")
+    for n, size in enumerate(sizes):
+        git(root, "switch", "-qc", f"b{n}", "main")
+        for k in range(size):
+            commit(root, f"d{n}/{k}", "feature")
+    git(root, "switch", "-q", "main")
+    commit(root, "c", "local")
+    for n in range(len(sizes)):
+        assert lands(cfg, root, f"b{n}", cleanup=False)["ok"]
+
+
+def test_single_commits_are_asked_about_only_where_the_whole_branch_passes(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    sizes = [3, 1, 3]
+    landed_beside(cfg, root, sizes)
+    landed = git(root, "rev-parse", "HEAD")
+    with patch.object(merge_preview, "compare", wraps=merge_preview.compare) as asked:
+        assert all(row["command"] for row in listed(cfg, root))
+        # One for each branch. Then one for each commit before the tip.
+        assert [len(x.args[1]) for x in asked.call_args_list] == [3, 4]
+        asked.reset_mock()
+        git(root, "revert", "--no-edit", f"{landed}~{sum(sizes)}..{landed}")
+        rows = listed(cfg, root)
+    assert [r["branch"] for r in rows] == ["b0", "b1", "b2"]
+    assert not any(r["command"] for r in rows), rows
+    assert all("does not have all of it" in r["why"] for r in rows), rows
+    assert [len(x.args[1]) for x in asked.call_args_list] == [3]
+
+
+@pytest.mark.parametrize("cut_off", [False, True], ids=["between two", "in a batch"])
+def test_a_list_without_enough_time_finishes_the_newest_landings_first(
+    cfg: paths.HarnessPaths, root: Path, cut_off: bool
+) -> None:
+    """Each merge takes ten seconds here, by a clock that nothing else moves."""
+    landed_beside(cfg, root, [1, 1, 2, 1, 1])
+    now, given = [0.0], list[tuple[int, float]]()
+    does = merge_preview.compare
+
+    def slow(
+        repo: Path, merges: Sequence[Any], workspace: Path, *, timeout: float
+    ) -> list[merge_preview.Preview]:
+        given.append((len(merges), timeout))
+        now[0] += 10 * len(merges)
+        if cut_off and given[1:]:
+            return [merge_preview.Preview("", (), "merge_timeout")] * len(merges)
+        return does(repo, merges, workspace)
+
+    with (
+        patch.object(merge_preview, "compare", slow),
+        patch.object(landed_sources, "_FIRST", 2),
+        patch.object(landed_sources.time, "monotonic", lambda: now[0]),
+    ):
+        rows = {row["branch"]: row for row in listed(cfg, root)}
+    # The third newest passes as a whole. There is no time for its first commit any more.
+    assert given == [(2, 30.0), (1, 10.0)]
+    assert [name for name, row in rows.items() if row["command"]] == ["b3", "b4"]
+    late = [row["why"] for name, row in rows.items() if name in ("b0", "b1", "b2")]
+    assert late == [landed_sources._LATE] * 3  # pyright: ignore[reportPrivateUsage]
+    assert late[0].startswith("Git is asked for at most 30 seconds, about the newest")
+    # With the time for it, each of them has its command.
+    assert all(row["command"] for row in listed(cfg, root))
+
+
 def test_the_cost_of_the_list_does_not_grow(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
-    """As many processes for six branches with six commits each as for one with one."""
+    """Two more for six branches with six commits each than for one with one.
+
+    That is the second batch, for the single commits. The batches double in size.
+    """
     git(root, "worktree", "remove", str(task(root)))
     git(root, "branch", "-D", "topic")
     counts: list[int] = []
@@ -2219,7 +2289,7 @@ def test_the_cost_of_the_list_does_not_grow(
         assert len([r for r in rows if r.command]) == len(rows)
         counts.append(started.call_count)
     print("Git processes for the list of landed branches", counts)
-    assert counts[0] <= counts[1] <= 6
+    assert counts[0] <= 6 and counts[1] <= 8
 
 
 @pytest.mark.parametrize("when", ["as the close begins", "inside its write", "silent"])

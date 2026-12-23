@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import os
 import shlex
+import time
 from bisect import bisect_left
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from itertools import accumulate
 from pathlib import Path
@@ -31,6 +32,15 @@ _UNASKED = {
     "scratch_missing": f"There is no {str(merge_preview.SCRATCH_ROOT)!r} on this machine to"
     " ask Git in, so nobody can tell from here whether the root still has all of it.",
 }
+# For all branches of a repository together. One merge in a large one takes 0.15 seconds
+# on a busy machine.
+_SECONDS = 30
+_FIRST = 16
+_LATE = (
+    f"Git is asked for at most {_SECONDS} seconds, about the newest landings first, and that"
+    " was not enough for this one. So nobody can tell from here whether the root still has"
+    " all of it."
+)
 _OLDER = (
     "An older version landed it and did not write down where that began, so nobody can"
     " tell from here whether the root still has all of it."
@@ -67,8 +77,8 @@ def look(
 ) -> list[Left]:
     """Those of these branches whose very tip was landed, while the root holds it.
 
-    `repo` is this repository as an inventory describes it. The questions to Git are the
-    same few for all of them together, and three in each checkout that nothing else keeps.
+    `repo` is this repository as an inventory describes it. The questions to Git are a few
+    for all of them together, and three in each checkout that nothing else keeps.
     """
     root, head = Path(repo["path"]), repo["head_oid"]
     made = defaultdict[str, list[landings.Landing | landings.Published]](list)
@@ -88,16 +98,16 @@ def look(
         done = {x.source_oid for x in (*records.landed, *records.published)}
         return [Left(b, [], "", _UNSAID, []) for b in branches if b["oid"] in done]
     rows = [x for x in records.made if x.commit in held]
-    applied = {
+    # The newest landing first: there is not always the time for all of them.
+    applied = [
         x.source_oid
         for x in records.landed
         if x.applied and x.onto and x.commit in held
-    }
-    sure = {
-        b["branch"]: (b["oid"], moves[b["branch"]])
-        for b in branches
-        if b["oid"] in applied
-    }
+    ]
+    newest = {oid: n for n, oid in enumerate(dict.fromkeys(applied))}
+    asked = [b for b in branches if b["oid"] in newest]
+    asked.sort(key=lambda b: newest[b["oid"]])
+    sure = {b["branch"]: (b["oid"], moves[b["branch"]]) for b in asked}
     try:
         lost = _lost(root, head, trees, rows, sure, workspace)
     except HarnessError, ValueError:
@@ -177,7 +187,7 @@ def _lost(
     root. Where that changes nothing, all of it is there. Nothing less is enough: a landing
     says only what it brought itself. The same is asked from each commit of its own on,
     because one that undoes an earlier one leaves nothing to see in the whole. `sources`
-    has the tip of each branch and its moves.
+    has the tip of each branch and its moves, the newest landing first.
     """
     said = {
         name: "Git's logs do not say any more where the root stood when it was made, so"
@@ -249,29 +259,67 @@ def _lost(
             said[name] = _UNSAID
             continue
         merges[name] = [merge_preview.Merge(head, tip, at) for at in starts_at]
-    asks = sorted({way for ways in merges.values() for way in ways})
-    # This runs no program that the repository names, and writes nothing into it.
-    left = dict(zip(asks, merge_preview.compare(root, asks, workspace), strict=True))
-    for name, ways in merges.items():
-        found = [left[way] for way in ways]
-        if all(x.tree == trees[head] for x in found):
-            said[name] = ""
-        elif error := next((x.error for x in found if x.error), ""):
-            said[name] = _UNASKED.get(error, _UNSAID)
-        elif any(x.tree not in ("", trees[head]) for x in found):
-            said[name] = (
-                "The root does not have all of it any more: a later commit took back or"
-                " moved a part of it."
-            )
-        elif any(x.base_conflict for x in found):
-            said[name] = _UNSAID
-        else:
-            clash = next(x.conflicts for x in found if x.conflicts)
-            said[name] = (
-                f"The root has changed the same places in {named(sorted(clash))} since,"
-                " so nobody can tell from here whether it still has all of it."
-            )
-    return said
+    return said | _ask(root, trees[head], merges, workspace)
+
+
+def _ask(
+    root: Path,
+    tree: str,
+    merges: Mapping[str, Sequence[merge_preview.Merge]],
+    workspace: Path,
+) -> dict[str, str]:
+    """Why the root may not have all of these branches any more, or nothing for each.
+
+    The first merge of a branch is all that it has of its own. The others go from its
+    single commits on, and are asked for only where the first one changes nothing. The
+    first branches are finished first. When the time is over, the rest was not asked about.
+    """
+    end = time.monotonic() + _SECONDS
+    todo = deque((name, ways[0]) for name, ways in merges.items())
+    open_ways = {name: len(ways) for name, ways in merges.items()}
+    said: dict[str, str] = {}
+    size = _FIRST
+    while todo and (left := end - (began := time.monotonic())) > 0:
+        batch = [todo.popleft() for _ in range(min(size, len(todo)))]
+        # This runs no program that the repository names, and writes nothing into it.
+        answers = merge_preview.compare(
+            root, [way for _, way in batch], workspace, timeout=left
+        )
+        single: list[tuple[str, merge_preview.Merge]] = []
+        for (name, way), answer in zip(batch, answers, strict=True):
+            if answer.tree == tree:
+                open_ways[name] -= 1
+                if way == merges[name][0]:
+                    single += [(name, x) for x in merges[name][1:]]
+                if not open_ways[name]:
+                    said[name] = ""
+            elif answer.error != "merge_timeout":
+                said.setdefault(name, _missing(answer))
+        todo = deque(x for x in (*single, *todo) if x[0] not in said)
+        # Twice as many, as far as they fit into half of the time that is left. A batch that
+        # is cut off answers for none of its branches, and a list of any length takes few.
+        now = time.monotonic()
+        size *= 2
+        if took := now - began:
+            size = max(1, min(size, int((end - now) / took * len(batch) / 2)))
+    return {name: said.get(name, _LATE) for name in merges}
+
+
+def _missing(answer: merge_preview.Preview) -> str:
+    """Why the root may not have it any more, where this merge changes the root."""
+    if answer.error:
+        return _UNASKED.get(answer.error, _UNSAID)
+    if answer.tree:
+        return (
+            "The root does not have all of it any more: a later commit took back or"
+            " moved a part of it."
+        )
+    if answer.base_conflict:
+        return _UNSAID
+    return (
+        f"The root has changed the same places in {named(sorted(answer.conflicts))}"
+        " since, so nobody can tell from here whether it still has all of it."
+    )
 
 
 def _starts(
