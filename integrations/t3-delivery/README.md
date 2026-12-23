@@ -103,11 +103,6 @@ uses `mode: steer` and a stable request ID. If the run changes, the client
 rechecks the same thread and project before accepting the new receipt or
 promoting the original queue entry to the current running turn.
 
-A report by the machine sends `queue: true` instead. It goes to a thread at
-work or at rest, with `mode: queue`, and waits for its own turn. T3 never
-gives a queued message to a question that waits. A settled or archived
-thread gets nothing.
-
 The JSON response identifies the thread, run and message. A queued
 response remains pending. Save the receipt before any retry and follow
 that same message if it moves to another run. Confirm the provider read
