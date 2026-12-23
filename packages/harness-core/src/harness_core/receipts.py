@@ -5716,6 +5716,12 @@ def save_walk(
         ).fetchone()[0]
 
 
+def forget_walk(config: paths.HarnessPaths, workspace: Path, row: int) -> None:
+    """Drop the record of a walk that was never sent."""
+    with open_db(config, workspace, write=True) as conn:
+        conn.execute("DELETE FROM walks WHERE id = ?", (row,))
+
+
 def latest_walk(
     config: paths.HarnessPaths, workspace: Path, subject: str
 ) -> dict[str, Any] | None:

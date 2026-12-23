@@ -58,6 +58,7 @@ _ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
 _NEEDS_RE: Final = re.compile(r"^(?:issues\[\d+\]\.)?an? .{1,120}? needs (.{1,400})$")
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
+_SERVICE: Final = "https://api.usercontent.colophon.fyi"
 # What stands in place of an answer that is not shown: one sentence wherever that happens, whatever the
 # cause, and it says what to do. The code of the call is printed beside it and names the command.
 WITHHELD: Final = (
@@ -1135,6 +1136,19 @@ def move_issue(
     }
 
 
+def service_address() -> str:
+    """Where Colophon answers. Only a build that is not installed may be pointed at a stand-in, on this machine.
+
+    Whoever answers there is given a key, so anything else that is named stops the call.
+    """
+    named = os.environ.get("COLOPHON_API", "").rstrip("/")
+    if named in ("", _SERVICE):
+        return _SERVICE
+    if not _is_installed_release() and re.fullmatch(r"http://127\.0\.0\.1:\d+", named):
+        return named
+    raise HarnessError("colophon_address_refused", detail={"unset": "COLOPHON_API"})
+
+
 def publish_folder(
     folder: Path, slug: str, *, name: str, visibility: str, key: str, timeout: int
 ) -> subprocess.CompletedProcess[str]:
@@ -1143,10 +1157,12 @@ def publish_folder(
     The program packs the folder beside it, not in the machine's temporary folder: if it is killed, its
     archive goes with the private copy it was made from.
     """
-    args = ["publish", str(folder), "--slug", slug, "--name", name]
+    # Written as one word: the program takes a name that starts with dashes for a flag of its own.
+    args = ["publish", str(folder), "--slug", slug, f"--name={name}"]
     if visibility:
         args.extend(["--visibility", visibility])
-    env = {**os.environ, "COLOPHON_TOKEN": key, "TMPDIR": str(folder.parent)}
+    own = {"COLOPHON_TOKEN": key, "COLOPHON_API": service_address()}
+    env = {**os.environ, **own, "TMPDIR": str(folder.parent)}
     return _run_colophon(args, timeout=timeout, env=env)
 
 
