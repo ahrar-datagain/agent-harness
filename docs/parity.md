@@ -102,6 +102,15 @@ A published branch may stay. The close names it and removes nothing.
 Without a remote, a local close still needs no submission. An item without
 files does not inherit the entire workspace's unpublished work.
 
+A file in a submodule is landed with the repository whose index names the submodule, so
+an item with such a file is one of that repository. Its tree names the commit of the
+submodule and so fixes the content: the pointer counts as the item's path there. An
+uncommitted pointer, or an edit of the item's own files inside the submodule, keeps the
+item open. An edit of somebody else in the same submodule does not. An older version bound
+such an item to the submodule itself. That is read as what it means now, and the stored
+row stays as it is. Where the index does not name the submodule any more, or the checkout
+around it is gone, nobody can place it: the item stays listed, and its close says so.
+
 `harness work done` judges HEAD. If someone committed unrelated changes after
 your push, leave their commits alone. Follow the printed `harness work land`
 command to close by your own published commit. Where the item has no single

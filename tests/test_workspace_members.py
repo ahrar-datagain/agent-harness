@@ -17,7 +17,18 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_core import gc, land, parity, paths, radar, unit_board, verify, work
+from harness_core import (
+    gc,
+    land,
+    parity,
+    paths,
+    radar,
+    unit_board,
+    verify,
+    work,
+    work_scope,
+)
+from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -390,6 +401,155 @@ def test_an_item_in_a_submodule_is_one_of_the_repository_that_names_it(
     assert [u["repo"] for u in placed] == ["root"], board["units"]
     unknown = {i["reason"] for i in board["unknowns"]}
     assert not unknown & {"scope_unresolved", "scope_unknown"}, board["unknowns"]
+
+
+def nested(root: Path) -> tuple[Path, Path]:
+    """A submodule with a submodule in it, both checked out."""
+    inner = init(root.parent / "inner")
+    comp = below(root, "new submodule")
+    git(comp, "submodule", "add", "-q", str(inner), "inner")
+    git(comp, "commit", "-qm", "inner")
+    git(root, "commit", "-qm", "next", "comp")
+    return comp, comp / "inner"
+
+
+@pytest.mark.parametrize("shape", [*SHAPES, "never checked out"])
+def test_a_file_belongs_to_the_repository_whose_index_names_its_submodule(
+    root: Path, shape: str
+) -> None:
+    at = below(root, "new submodule" if shape == "never checked out" else shape)
+    before = git(root, "rev-parse", "HEAD")
+    first = git(at, "rev-parse", "HEAD")
+    # What is checked out says nothing about what is named.
+    second = commit(at, "a.py", "A = 2")
+    folder = at.relative_to(root).as_posix()
+    if shape == "never checked out":
+        git(root, "submodule", "deinit", "-q", "-f", folder)
+    names = ["b.py", f"{folder}/a.py", f"{folder}-other/a.py", "elsewhere.py"]
+    found = work_scope.owners(root, names)
+    if shape == "clone":
+        assert found["comp"] == work_scope.Part("comp", at, "", ["a.py"], [])
+        assert found["root"].paths == ["b.py", "comp-other/a.py", "elsewhere.py"]
+        return
+    (owner,) = found.values()
+    assert (owner.repo, owner.commit) == (root, "")
+    assert owner.files == sorted(["b.py", f"{folder}-other/a.py", "elsewhere.py"])
+    assert owner.parts == [work_scope.Part(folder, at, first, ["a.py"], [])]
+    # The pointer is the item's path in the tree of the root.
+    alone = work_scope.owners(root, [f"{folder}/a.py"])["root"]
+    assert (alone.files, alone.paths) == ([], [folder])
+    if shape == "never checked out":
+        return
+    git(root, "commit", "-qm", "next", folder)
+    head = git(root, "rev-parse", "HEAD")
+    for asked, named in ((before, first), (head, second)):
+        (owner,) = work_scope.owners(root, names, {"root": asked}).values()
+        assert owner.commit == asked and [p.commit for p in owner.parts] == [named]
+    with pytest.raises(HarnessError):
+        work_scope.owners(root, names, {"root": "1" * 40})
+
+
+def test_a_submodule_in_a_submodule_is_named_step_by_step(root: Path) -> None:
+    comp, inner = nested(root)
+    names = ["comp/a.py", "comp/inner/a.py"]
+    (owner,) = work_scope.owners(root, names).values()
+    (part,) = owner.parts
+    assert (part.key, part.commit) == ("comp", git(comp, "rev-parse", "HEAD"))
+    assert (part.files, part.paths) == (["a.py"], ["a.py", "inner"])
+    named = git(inner, "rev-parse", "HEAD")
+    assert part.parts == [
+        work_scope.Part("comp/inner", inner, named, ["a.py"], []),
+    ]
+    # The commit that the root names is not here: where the next one is can be seen, and
+    # which commit is named for it cannot.
+    git(root, "update-index", "--cacheinfo", f"160000,{'1' * 40},comp")
+    (owner,) = work_scope.owners(root, names).values()
+    assert owner.parts[0].commit == "1" * 40
+    assert [(p.key, p.commit) for p in owner.parts[0].parts] == [("comp/inner", "")]
+
+
+def test_where_files_belong_costs_the_same_for_one_and_a_thousand(root: Path) -> None:
+    below(root, "new submodule")
+    counts: list[int] = []
+    for size in (1, 1000):
+        names = [f"{at}/{n % 50}/{n}.py" for n in range(size) for at in ("comp", "src")]
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+            (owner,) = work_scope.owners(root, names).values()
+        assert len(owner.files) == len(owner.parts[0].files) == size
+        counts.append(started.call_count)
+    print("Git processes for 1 and 1,000 files", counts)
+    # The members, the submodules of the root, and those of the submodule.
+    assert counts == [3, 3]
+
+
+@pytest.mark.parametrize("now", ["as it was", "no submodule any more", "moved away"])
+def test_an_item_that_an_older_build_bound_to_a_submodule_counts_for_the_root(
+    cfg: paths.HarnessPaths, root: Path, now: str
+) -> None:
+    comp = below(root, "older submodule")
+    item = work.start_work(
+        cfg, root, ACTOR, title="Part", offline=True, raw_files=["comp/a.py"]
+    )["item"]
+    # What 12e46c1 wrote for it. It did not start an item in the other forms.
+    place = root.parent / "gone/comp" if now == "moved away" else comp
+    old = {"comp": [{"checkout": str(place), "branch": "main", "commit": ""}]}
+    with work.open_db(cfg, root, write=True) as db:
+        db.execute("UPDATE work_items SET scope_json=?", (json.dumps(old),))
+    if now == "no submodule any more":
+        git(root, "rm", "-q", "--cached", "comp")
+        git(root, "commit", "-qm", "no component")
+        shutil.rmtree(comp)
+    known = now == "as it was"
+    meant = {"root": [{"checkout": str(root), "branch": "main", "commit": ""}]}
+    assert work_scope.read_scope(root, old) == (
+        (meant, []) if known else ({}, ["comp"])
+    )
+    board = unit_board.observe(cfg, root, now=int(time.time()))
+    (placed,) = [u for u in board["units"] if u["work"]]
+    assert placed["work"][0]["id"] == item["id"]
+    reasons = {i["reason"] for i in board["unknowns"]}
+    assert ("scope_unresolved" in reasons) is not known, board["unknowns"]
+    close = work_scope.close_projection(
+        cfg, root, {"id": item["id"], "files": ["comp/a.py"], "scope": old}
+    )
+    codes = {(i["code"], i["repo"]) for i in close["issues"]}
+    assert (("parity_scope_unknown", "comp") in codes) is not known, close
+    with work.open_db(cfg, root) as db:
+        (stored,) = db.execute("SELECT scope_json FROM work_items").fetchone()
+    assert json.loads(stored) == old
+
+
+@pytest.mark.parametrize("shape", ["new submodule", "older submodule"])
+def test_a_close_sees_what_changed_in_a_submodule_for_the_item_and_no_more(
+    cfg: paths.HarnessPaths, root: Path, shape: str
+) -> None:
+    comp = below(root, shape)
+    git(root, "remote", "add", "origin", str(root.parent / "offline"))
+    git(root, "update-ref", LINE, "HEAD")
+    item = {
+        "id": "W",
+        "files": ["comp/a.py"],
+        "scope": work_scope.bind(root, ["comp/a.py"]),
+    }
+
+    def codes() -> dict[str, list[str]]:
+        said = work_scope.close_projection(cfg, root, item)["issues"]
+        return {i["code"]: i["paths"] for i in said}
+
+    assert codes() == {}
+    commit(comp, "other.py", "O = 1")
+    git(root, "commit", "-qm", "other", "comp")
+    git(root, "update-ref", LINE, "HEAD")
+    # An edit of somebody else in the same submodule is none of the item's.
+    (comp / "other.py").write_text("O = 2\n")
+    assert codes() == {}
+    (comp / "a.py").write_text("A = 2\n")
+    assert codes() == {"parity_item_dirty": ["comp"]}
+    git(comp, "commit", "-qm", "two", "a.py")
+    assert codes() == {"parity_item_dirty": ["comp"]}
+    git(root, "commit", "-qm", "next", "comp")
+    # The root names it now, and its line does not.
+    assert list(codes()) == ["parity_ahead"]
 
 
 def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(

@@ -7,7 +7,8 @@ import os
 import re
 import shlex
 from collections.abc import Collection, Mapping, Sequence
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from harness_core import landings, parity, paths, radar, receipts
@@ -56,12 +57,108 @@ def normalized(workspace: Path, raw_files: Sequence[str]) -> list[str]:
     return sorted(names)
 
 
-def _members(
+@dataclass(frozen=True)
+class Part:
+    """A repository that holds files of an item, and the commit that is named for it.
+
+    The repository that is landed stands at the top. A submodule is a part of the one
+    above it. What is named says nothing about what is checked out there.
+    """
+
+    # Its folder below the workspace, and for the one that is landed its key.
+    key: str
+    repo: Path
+    # By the commit that is asked about, or by the index. For the one that is landed the
+    # commit that was given, or nothing. Empty where nobody can tell.
+    commit: str
+    # The item's files that lie in this repository itself.
+    files: list[str]
+    parts: list[Part]
+
+    @property
+    def pointers(self) -> dict[str, Part]:
+        """The submodules in it by the path under which its tree names their commit."""
+        return {
+            part.repo.relative_to(self.repo).as_posix(): part for part in self.parts
+        }
+
+    @property
+    def paths(self) -> list[str]:
+        """Every path in the tree of this repository that is the item's.
+
+        The pointer of a submodule is one of them: with it changes what the item is.
+        """
+        return sorted({*self.files, *self.pointers})
+
+
+def owners(
+    ws: Path, files: Sequence[str], commits: Mapping[str, str] | None = None
+) -> dict[str, Part]:
+    """Where these files are landed: each repository by its key, with the submodules in it.
+
+    A file in a submodule is landed with the repository whose index names the submodule.
+    `commits` says by the same keys which commit is asked about. The index answers where
+    none is given. A submodule in a submodule is read from the commit that the one above
+    names. A file in no repository is under the key "". One Git call for each repository.
+    """
+    repos = {receipts.canonical_repo_key(repo, ws): repo for repo in parity.members(ws)}
+    return {
+        key: _held(ws, key, repos[key], (commits or {}).get(key, ""), names)
+        if key
+        else Part("", ws, "", sorted(names), [])
+        for key, names in _grouped(ws, repos, files).items()
+    }
+
+
+def _held(ws: Path, key: str, repo: Path, commit: str, names: set[str]) -> Part:
+    folders = {str(up) for name in names for up in PurePosixPath(name).parents} - {"."}
+    return _split(
+        ws, key, repo, commit, names, parity.submodules(repo, folders, commit)
+    )
+
+
+def _split(
+    ws: Path, key: str, repo: Path, commit: str, names: set[str], named: dict[str, str]
+) -> Part:
+    """`named` are the submodules among the folders of these files, with their commits."""
+    own: list[str] = []
+    inside: dict[str, set[str]] = {}
+    for name in sorted(names):
+        # From the top: what is below a submodule is a matter of that one.
+        ups = map(str, reversed(PurePosixPath(name).parents))
+        if (at := next((up for up in ups if up in named), None)) is None:
+            own.append(name)
+        else:
+            rel = PurePosixPath(name).relative_to(at).as_posix()
+            inside.setdefault(at, set()).add(rel)
+    parts = [_part(ws, repo / at, named[at], held) for at, held in inside.items()]
+    return Part(key, repo, commit, own, parts)
+
+
+def _part(ws: Path, repo: Path, commit: str, names: set[str]) -> Part:
+    key = repo.relative_to(ws).as_posix()
+    if not os.path.lexists(repo / ".git"):
+        # Git would answer for the repository above.
+        return Part(key, repo, commit, sorted(names), [])
+    try:
+        if commit:
+            return _held(ws, key, repo, commit, names)
+    except HarnessError:
+        pass
+    # The commit is not here. What is checked out shows where submodules are, and not
+    # which commit is named for them.
+    ups = {str(up) for name in names for up in PurePosixPath(name).parents} - {"."}
+    seen = {up: "" for up in ups if os.path.lexists(repo / up / ".git")}
+    return _split(ws, key, repo, commit, names, seen)
+
+
+def _grouped(
     ws: Path, repos: Mapping[str, Path], files: Sequence[str]
 ) -> dict[str, set[str]]:
-    """Use complete path components so a claim for 'api' never includes 'api-old'."""
-    if not files:
-        return {key: set() for key in repos}
+    """The files by the repository of `repos` that is nearest above them, or by "".
+
+    Whole folder names are compared: a claim for 'api' never includes 'api-old'.
+    """
     by_path = {path: name for name, path in repos.items()}
     grouped: dict[str, set[str]] = {}
     for raw in files:
@@ -69,10 +166,8 @@ def _members(
         if rel.is_absolute() or ".." in rel.parts or not raw or "\x00" in raw:
             raise HarnessError("parity_scope_unknown")
         full = ws / rel
-        owner = next((p for p in (full, *full.parents) if p in by_path), None)
-        if owner is None:
-            raise HarnessError("parity_scope_unknown")
-        grouped.setdefault(by_path[owner], set()).add(
+        owner = next((p for p in (full, *full.parents) if p in by_path), ws)
+        grouped.setdefault(by_path.get(owner, ""), set()).add(
             full.relative_to(owner).as_posix()
         )
     return grouped
@@ -89,7 +184,10 @@ def bind(workspace: Path, files: Sequence[str], prior: Scope | None = None) -> S
         name: [dict(source) for source in entries]
         for name, entries in (prior or {}).items()
     }
-    for name in _members(ws, repos, files):
+    bound = _grouped(ws, repos, files) if files else repos
+    if "" in bound:
+        raise HarnessError("parity_scope_unknown")
+    for name in bound:
         repo = repos[name]
         main = radar.canonical_workspace(repo)
         record = next(
@@ -120,6 +218,51 @@ def add_source(
         sources.append(source)
     if commit:
         source["commit"] = commit
+
+
+def read_scopes(ws: Path, saved: Sequence[Scope]) -> list[tuple[Scope, list[str]]]:
+    """What each saved binding means now, and the names in it that nobody can place.
+
+    An older build bound a file in a submodule to the submodule. That is landed with the
+    repository above it, so it is read as a source of that one: where the index still
+    names the submodule, and the checkout around it is still registered. What is stored
+    stays as it is. The number of Git calls does not depend on how many there are.
+    """
+    ws = radar.canonical_workspace(ws)
+    members = {
+        receipts.canonical_repo_key(repo, ws): repo for repo in parity.members(ws)
+    }
+    others = {name for scope in saved for name in scope} - members.keys()
+    root = receipts.canonical_repo_key(ws, ws)
+    parts = parity.submodules(ws, others) if root in members else {}
+    around: dict[str, str] = {}
+    if parts:
+        around = {
+            at["worktree"]: at.get("branch", "").removeprefix("refs/heads/")
+            for at in parity.worktrees(ws)
+        }
+    answer: list[tuple[Scope, list[str]]] = []
+    for scope in saved:
+        counts: Scope = {
+            name: [dict(source) for source in sources]
+            for name, sources in scope.items()
+            if name in members
+        }
+        lost: list[str] = []
+        for name in sorted(scope.keys() - members.keys()):
+            for source in scope[name]:
+                place = Path(source["checkout"])
+                above = str(place.parent)
+                if name in parts and place.name == name and above in around:
+                    add_source(counts, root, above, around[above])
+                elif name not in lost:
+                    lost.append(name)
+        answer.append((counts, lost))
+    return answer
+
+
+def read_scope(ws: Path, scope: Scope) -> tuple[Scope, list[str]]:
+    return read_scopes(ws, [scope])[0]
 
 
 def extend(previous: str, additions: Scope) -> str:
@@ -158,10 +301,28 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
 
 
 # harness: commands-about item
+def _edited(checkout: Path, pointer: str, part: Part) -> bool:
+    """Whether a submodule is changed for this item, and not only by somebody else's edit.
+
+    Git shows both alike in the repository above.
+    """
+    ways = ("diff-files", "--raw", "-z", "--ignore-submodules=dirty", "--", pointer)
+    if parity.read(checkout, "--literal-pathspecs", *ways):
+        return True
+    inside = checkout / pointer
+    for path, code in parity.dirty_entries(inside):
+        below = part.pointers.get(path)
+        if below and code == " M" and not _edited(inside, path, below):
+            continue
+        if _matches(set(part.paths), path):
+            return True
+    return False
+
+
 def _member_issues(
     snap: Row,
     repo: Row,
-    files: set[str],
+    owner: Part | None,
     sources: Sequence[dict[str, str]],
     records: landings.Records,
     *,
@@ -174,6 +335,8 @@ def _member_issues(
 ) -> None:
     name = repo["repo"]
     path = repo["path"]
+    files = set(owner.paths if owner else ())
+    pointers = owner.pointers if owner else {}
     line, head = repo["line_oid"], repo["head_oid"]
     label = repo["line"] or "the unpublished line"
     status = shlex.join(
@@ -271,9 +434,15 @@ def _member_issues(
     prefix = "" if path == snap["canonical_workspace"] else name + "/"
     dirty: dict[str, list[str]] = {}
     for entry in repo["dirty"]:
-        if entry["checkout"] in owned and _matches(
-            files, entry["path"].removeprefix(prefix)
-        ):
+        changed_path = entry["path"].removeprefix(prefix)
+        if entry["checkout"] in owned and _matches(files, changed_path):
+            part = pointers.get(changed_path)
+            if (
+                part
+                and entry["code"] == " M"
+                and not _edited(Path(entry["checkout"]), changed_path, part)
+            ):
+                continue
             dirty.setdefault(entry["checkout"], []).append(entry["path"])
     for folder, changed in dirty.items():
         refuse(
@@ -389,32 +558,30 @@ def close_projection(
     warnings: list[Row] = []
     doctor = shlex.join(["harness", "doctor", "--workspace", str(root)])
     members: dict[str, Path] = {}
+    held: dict[str, Part] = {}
+    lost: list[str] = []
     try:
         members = {
             receipts.canonical_repo_key(repo, root): repo
             for repo in parity.members(root)
         }
-        grouped = _members(root, members, files) if members else {}
+        held = owners(root, files) if members else {}
+        scope, lost = read_scope(root, scope)
+        if held.pop("", None):
+            raise HarnessError("parity_scope_unknown")
     except HarnessError:
-        grouped = {}
+        held = {}
         issues.append(_issue("parity_scope_unknown", root.name, files, doctor))
     # With no files, the initial binding lists every checkout. It says
     # nothing about ownership. An explicit landing still names its result.
-    keys = set(grouped) | set(scope) if files else set(landed)
-    # Older bindings may call a submodule a member. Its gitlink is
-    # published by the containing repository, not a second landing.
-    if root in members.values() and keys - members.keys():
-        submodules = {
-            p.name for p in radar.discover_repos(root) if p not in members.values()
-        }
-        keys.difference_update(submodules)
+    keys = {*held, *scope, *lost} if files else set(landed)
     for name in sorted(keys - members.keys()):
         issues.append(_issue("parity_scope_unknown", name, files, doctor))
     snap = parity.unit_snapshot(
         config,
         workspace,
         now=now,
-        unit=parity.UnitRefs(item=item, checkout=workspace),
+        unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=workspace),
         only=[members[k] for k in sorted(keys & members.keys())],
     )
     for issue in snap["issues"]:
@@ -457,7 +624,7 @@ def close_projection(
             _member_issues(
                 snap,
                 repo,
-                grouped.get(name, set()),
+                held.get(name),
                 sources,
                 history.get(name, landings.Records()),
                 selected=(commits or {}).get(name, ""),

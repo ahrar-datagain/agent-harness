@@ -335,6 +335,31 @@ def history_cut(repo: Path) -> bool:
     return (store(repo) / "shallow").is_file()
 
 
+def submodules(
+    repo: Path, folders: Collection[str], commit: str = ""
+) -> dict[str, str]:
+    """Which of these folders are submodules, each with the commit that is named for it.
+
+    `commit` names it where it is given, and the index of this checkout otherwise. What is
+    checked out in the folder is never asked, so an empty one is found too. The commit is
+    empty while a merge has left more than one. One call, whatever the number.
+    """
+    if not folders:
+        return {}
+    how = ["ls-tree", "--full-tree", commit] if commit else ["ls-files", "-s"]
+    listed = read(repo, "--literal-pathspecs", *how, "-z", "--", *sorted(set(folders)))
+    named: dict[str, str] = {}
+    for entry in listed.split(b"\0"):
+        about, _, path = entry.partition(b"\t")
+        if not about.startswith(b"160000 "):
+            continue
+        # A tree says mode, type and ID, and the index mode, ID and stage.
+        _, second, third = about.decode("ascii").split()
+        at = third if commit else second if third == "0" else ""
+        named[os.fsdecode(path)] = oid(at) if at else ""
+    return named
+
+
 def members(workspace: Path) -> list[Path]:
     """The repositories here to land in, to clean up and to list.
 
@@ -346,13 +371,7 @@ def members(workspace: Path) -> list[Path]:
     found = radar.discover_repos(ws)
     if ws not in found or len(found) == 1:
         return found
-    names = [repo.name for repo in found if repo != ws]
-    listed = read(ws, "--literal-pathspecs", "ls-files", "-s", "-z", "--", *names)
-    parts = {
-        os.fsdecode(entry.partition(b"\t")[2])
-        for entry in listed.split(b"\0")
-        if entry.startswith(b"160000 ")
-    }
+    parts = submodules(ws, [repo.name for repo in found if repo != ws])
     return [repo for repo in found if repo == ws or repo.name not in parts]
 
 

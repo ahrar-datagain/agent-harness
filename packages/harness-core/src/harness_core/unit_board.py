@@ -449,7 +449,7 @@ def _begin(db: sqlite3.Connection) -> None:
     db.execute("BEGIN")
 
 
-def _work(board: _Board, db: sqlite3.Connection) -> None:
+def _work(board: _Board, ws: Path, db: sqlite3.Connection) -> None:
     _begin(db)
     cols = {r[1] for r in db.execute("PRAGMA table_info(work_items)")}
     events = {r[1] for r in db.execute("PRAGMA table_info(work_events)")}
@@ -486,13 +486,22 @@ def _work(board: _Board, db: sqlite3.Connection) -> None:
         if u.checkout:
             by_checkout[u.row["repo"], u.checkout] = u
     repos = {r["repo"]: r for r in board.repos}
+    saved: list[work_scope.Scope] = []
     for item in items:
-        matched: dict[str, _Unit] = {}
         try:
-            scope = work_scope.decode(item["scope_json"] or "{}")
+            saved.append(work_scope.decode(item["scope_json"] or "{}"))
         except HarnessError:
             board.issue("work", "invalid_scope")
-            scope = {}
+            saved.append({})
+    try:
+        read = work_scope.read_scopes(ws, saved)
+    except HarnessError:
+        # Then a name that nobody can place is reported below, as it was saved.
+        read = [(scope, list[str]()) for scope in saved]
+    for item, (scope, lost) in zip(items, read, strict=True):
+        matched: dict[str, _Unit] = {}
+        for _ in lost:
+            board.issue("work", "scope_unresolved")
         if (
             not scope
             and len(repos) == 1
@@ -978,7 +987,7 @@ def observe(
             if db is None:
                 board.issue("work", "work_store_missing")
             else:
-                _work(board, db)
+                _work(board, ws, db)
         except _READ_ERRORS:
             db = None
             board.issue("work", "work_unavailable")
