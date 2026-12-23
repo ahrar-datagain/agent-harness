@@ -1,10 +1,12 @@
 """Batch Git's object-only merge operation without touching any checkout."""
 
+import json
 import os
 import stat
 import subprocess
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
@@ -55,6 +57,8 @@ class Preview(NamedTuple):
     tree: str
     conflicts: tuple[str, ...]
     error: str
+    changes: tuple[str, ...] = ()
+    base_conflict: bool = False
 
 
 def parse_previews(data: bytes, count: int) -> list[Preview]:
@@ -92,6 +96,168 @@ def _finish_worker(child: subprocess.Popen[bytes]) -> None:
             finish_group(child)
 
 
+class Merge(NamedTuple):
+    target: str
+    other: str
+    bases: tuple[str, ...] = ()
+
+
+def compare(repo: Path, merges: Sequence[Merge], workspace: Path) -> list[Preview]:
+    """Merge each source and its bases in the same disposable object directory."""
+    if not merges:
+        return []
+    return _previews(repo, merges, workspace, 30, None, compare_entries=True)
+
+
+def _batch(stream: subprocess.Popen[bytes], rows: Sequence[str]) -> list[Preview]:
+    """Git flushes each result. Drain while writing, including for large batches."""
+    if not rows:
+        return []
+    assert stream.stdin is not None and stream.stdout is not None
+    data = "".join(row + "\n" for row in rows).encode("ascii")
+
+    def write() -> None:
+        assert stream.stdin is not None
+        stream.stdin.write(data)
+        stream.stdin.flush()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sent = pool.submit(write)
+        answer = bytearray()
+        complete = 0
+        while complete < len(rows):
+            chunk = os.read(stream.stdout.fileno(), 65536)
+            if not chunk:
+                raise ValueError("merge-tree ended before the batch")
+            complete += (answer[-1:] + chunk).count(b"\0\0")
+            answer.extend(chunk)
+        sent.result()
+    return parse_previews(bytes(answer), len(rows))
+
+
+def _combined(
+    stream: subprocess.Popen[bytes], groups: set[tuple[str, ...]]
+) -> dict[tuple[str, ...], Preview]:
+    """Combine incomparable bases. Further pairs have the first base in common."""
+    pairs = sorted({(g[0], b) for g in groups for b in g[1:]})
+    together = dict(
+        zip(pairs, _batch(stream, [f"{a} {b}" for a, b in pairs]), strict=True)
+    )
+    pending = {g: [together[g[0], b] for b in g[1:]] for g in groups}
+    while any(len(row) > 1 for row in pending.values()):
+        combine: list[str] = []
+        waiting: list[tuple[tuple[str, ...], int]] = []
+        for group, row in pending.items():
+            failed = next((v for v in row if not v.tree), None)
+            if failed:
+                pending[group] = [failed]
+                continue
+            pending[group] = row[::2]
+            for i, right in enumerate(row[1::2]):
+                combine.append(f"{group[0]} -- {row[2 * i].tree} {right.tree}")
+                waiting.append((group, i))
+        for (group, i), result in zip(waiting, _batch(stream, combine), strict=True):
+            pending[group][i] = result
+    return {g: row[0] for g, row in pending.items()}
+
+
+def _tree_changes(pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], list[str]]:
+    """One raw tree comparison batch. Parse headers only in metadata slots, never names."""
+    unique = sorted({pair for pair in pairs if pair[0] != pair[1]})
+    if not unique:
+        return {}
+    raw = subprocess.check_output(
+        [
+            "git",
+            "diff-tree",
+            "--stdin",
+            "-r",
+            "--raw",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "-z",
+        ],
+        input="".join(f"{a} {b}\n" for a, b in unique).encode("ascii"),
+    )
+    fields = raw.removesuffix(b"\0").split(b"\0")
+    changes: dict[tuple[str, str], list[str]] = {}
+    names: list[str] = []
+    for meta, path in zip(fields[::2], fields[1::2], strict=True):
+        if not meta.startswith(b":"):
+            head, _, meta = meta.partition(b"\n")
+            left, right = head.decode("ascii").split()
+            names = []
+            changes[left, right] = names
+        if not meta.startswith(b":") or not changes:
+            raise ValueError("unreadable diff-tree output")
+        names.append(os.fsdecode(path))
+    if changes.keys() != set(unique):
+        raise ValueError("incomplete diff-tree output")
+    return changes
+
+
+def _questions() -> None:
+    """The preview worker owns the directory, deadline and this entire process group."""
+    asks = [
+        Merge(oid(a), oid(b), tuple(oid(v) for v in bases))
+        for a, b, bases in json.load(sys.stdin)
+    ]
+    commits = sorted({x for q in asks for x in (q.other, *q.bases)})
+    trees = (
+        subprocess.check_output(
+            ["git", "cat-file", "--batch-check=%(objectname)"],
+            input="".join(c + "^{tree}\n" for c in commits).encode("ascii"),
+        )
+        .decode("ascii")
+        .splitlines()
+    )
+    tree = dict(zip(commits, map(oid, trees), strict=True))
+    with subprocess.Popen(
+        ["git", *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as stream:
+        try:
+            combined = _combined(stream, {q.bases for q in asks if len(q.bases) > 1})
+            bases = [
+                Preview(tree[q.bases[0]], (), "")
+                if len(q.bases) == 1
+                else combined[q.bases]
+                for q in asks
+            ]
+            pairs = [
+                (base.tree, tree[q.other])
+                for base, q in zip(bases, asks, strict=True)
+                if base.tree
+            ]
+            changed = _tree_changes(pairs)
+            results = iter(
+                _batch(
+                    stream,
+                    [
+                        f"{b.tree} -- {q.target} {q.other}"
+                        for b, q in zip(bases, asks, strict=True)
+                        if b.tree
+                    ],
+                )
+            )
+            output: list[Preview] = []
+            for base, q in zip(bases, asks, strict=True):
+                if not base.tree:
+                    output.append(Preview("", base.conflicts, "", (), True))
+                else:
+                    output.append(
+                        next(results)._replace(
+                            changes=tuple(changed.get((base.tree, tree[q.other]), ()))
+                        )
+                    )
+        finally:
+            assert stream.stdin is not None
+            stream.stdin.close()
+    if stream.returncode:
+        raise ValueError("merge-tree failed")
+    json.dump(output, sys.stdout)
+
+
 def previews(
     repo: Path,
     target: str,
@@ -102,11 +268,30 @@ def previews(
     controls: GitControls | None = None,
 ) -> list[Preview]:
     """A workspace requests disposable objects. Landing needs the objects afterward."""
-    if not tips:
+    return _previews(
+        repo,
+        [Merge(target, tip) for tip in tips],
+        workspace,
+        timeout,
+        controls,
+        compare_entries=False,
+    )
+
+
+def _previews(
+    repo: Path,
+    merges: Sequence[Merge],
+    workspace: Path | None,
+    timeout: float,
+    controls: GitControls | None,
+    *,
+    compare_entries: bool,
+) -> list[Preview]:
+    if not merges:
         return []
 
     def unavailable(reason: str) -> list[Preview]:
-        return [Preview("", (), reason)] * len(tips)
+        return [Preview("", (), reason)] * len(merges)
 
     try:
         env = parity.git_environment(repo)
@@ -139,6 +324,7 @@ def previews(
         "-c",
         "core.hooksPath=/dev/null",
         *controls.filters,
+        *(["-c", "merge.renames=false"] if compare_entries else []),
         "merge-tree",
         "--stdin",
         "--write-tree",
@@ -170,11 +356,18 @@ def previews(
                 radar.workspace_id(workspace),
                 str(timeout),
                 str(scratch),
+                *(["--compare"] if compare_entries else []),
                 *argv,
             ]
         except OSError, HarnessError:
             return unavailable("scratch_unavailable")
-    data = "".join(f"{oid(target)} {oid(tip)}\n" for tip in tips).encode("ascii")
+    data = (
+        json.dumps(merges).encode("ascii")
+        if compare_entries
+        else "".join(f"{oid(q.target)} {oid(q.other)}\n" for q in merges).encode(
+            "ascii"
+        )
+    )
     try:
         with subprocess.Popen(
             command,
@@ -207,6 +400,20 @@ def previews(
     except OSError:
         return unavailable("merge_failed")
     try:
-        return parse_previews(output, len(tips))
-    except ValueError:
+        if compare_entries:
+            rows = [
+                Preview(
+                    oid(t) if t else "", tuple(paths), error, tuple(names), conflict
+                )
+                for t, paths, error, names, conflict in json.loads(output)
+            ]
+            if len(rows) != len(merges):
+                raise ValueError
+            return rows
+        return parse_previews(output, len(merges))
+    except ValueError, TypeError, HarnessError:
         return unavailable("merge_malformed")
+
+
+if __name__ == "__main__":
+    _questions()

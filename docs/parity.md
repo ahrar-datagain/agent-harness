@@ -108,31 +108,28 @@ source's place. A candidate prepared only for testing does not count.
 `harness work done` judges those results together. Another person's later commit
 or edit, even in the same file, does not hold a published result open. If the line
 has changed the files again since publication, the close reports that too.
-Without a fixed result, proof and publication use the same [source selection](work-close.md#which-tree-and-which-commit-a-close-is-about).
-An ambiguous source or an uncommitted item path holds the item open. The close removes nothing.
+Without a fixed result the close judges [the caller’s checkout](work-close.md#which-tree-and-which-commit-a-close-is-about).
+It checks the present branch in every bound folder and the branches previously seen
+there. Uncommitted edits to the item or unpublished work elsewhere hold the close.
+Other published work missing from the result, or a vanished source, allows the close
+but prevents certification. A recorded hand-in or explicit choice leaves competing
+edits outside the close and reports them. The close removes nothing.
 
-A result counts when the line contains it or has the same Git entries for the
-item's paths **and everything the submitted commit brought since it left the line**.
-This includes an added test, a helper, both sides of a rename, modes and deletions.
-If each side merged the other independently, there can be several merge bases.
-A path changed from **any** of those bases counts. If someone later changed a
-required path, name the published merge or squash that carried the work with
-`harness work land ID --repo NAME --sha COMMIT`.
+For another commit that changed the listed paths, Git answers whether merging it
+would add anything to the judged tree. An identical result covers a squash or rebase
+even when a peer also edited that file. A conflict counts as a difference. A hand-in
+is compared in full, including helper files, later tests, renames and deletions.
+The comparison uses a private object directory with rename detection disabled.
+It includes the original starting commit as a base where the source descends from it,
+so work inherited from a parent branch stays with that parent. Git combines
+incomparable bases in the same private directory. A submodule counts by the commit
+named in the parent. Edits to unrelated paths inside it do not count.
 
-`parity_base_unknown` means Git found no common ancestor in the local history.
-Restore any missing history and retry. For genuinely unrelated histories the
-recorded unverified close below remains available.
-
-A submodule
-counts by the commit its parent names. An older binding to the submodule is read
-through the parent where that is still possible. An unrelated edit inside it
-does not count as an edit to the item.
-
-`harness work land ID --repo NAME --sha COMMIT` judges the named commit in that
-repository. It must carry the work. Passing tests on an earlier commit cannot
-establish that. If the source and its landing are gone, a saved hand-in tree can
-still identify the result. Otherwise recover the source, or record why the work
-was abandoned with `harness work done ID --unverified-close --reason "why"`.
+`harness work land ID --repo NAME --sha COMMIT` judges the named, published commit.
+It must carry any hand-in. Naming a pre-work result cannot hide a later committed change.
+For a shallow history, restore missing commits and retry. If Git has no common ancestor,
+`parity_base_unknown` names the commits. To abandon work, record why with
+`harness work done ID --unverified-close --reason "why"`.
 
 ## Deployment lines
 

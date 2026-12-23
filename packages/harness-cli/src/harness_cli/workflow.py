@@ -926,6 +926,9 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
         f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
     )
+    for issue in res.get("decision", {}).get("parity", {}).get("warnings", []):
+        if issue["code"] in {"parity_item_unchanged", "parity_work_elsewhere"}:
+            print(f"  [warning] {issue['code']}: {issue['message']}")
     _print_settings_warning(res)
     judged_at = res.get("decision", {}).get("judged_at", "")
     for reason in dict.fromkeys([judged_at, *lacks] if judged_at else lacks):
@@ -934,7 +937,6 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         if issue["code"] in {
             "parity_source_retained",
             "parity_item_changed_since",
-            "parity_item_unchanged",
         }:
             print(f"  [warning] {parity.describe(issue, full=True)}")
 

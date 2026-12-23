@@ -35,9 +35,19 @@ def main() -> int:
         with private as folder:
             original = os.lstat(folder)
             env = dict(os.environ, GIT_OBJECT_DIRECTORY=folder)
-            with subprocess.Popen(
-                ["git", *git_args], env=env, start_new_session=True
-            ) as child:
+            command = (
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-m",
+                    "harness_core.merge_preview",
+                    *git_args[1:],
+                ]
+                if git_args[0] == "--compare"
+                else ["git", *git_args]
+            )
+            with subprocess.Popen(command, env=env, start_new_session=True) as child:
                 try:
                     while child.poll() is None:
                         if stopping:

@@ -1858,7 +1858,8 @@ def start_work(
 
     start_digest, _ = _observe_settings(ws)
     norm_files = work_scope.normalized(ws, raw_files)
-    binding = work_scope.bind(ws, norm_files)
+    start_heads: work_scope.StartHeads = {}
+    binding = work_scope.bind(ws, norm_files, starts=start_heads)
     repo_name, branch_name = _current_git_context(ws)
     checkout = radar.checkout_label(ws)
 
@@ -2312,7 +2313,13 @@ def start_work(
                 work_id,
                 "start",
                 f"Started {work_id} on {checkout} ({branch_name or 'no-branch'})",
-                json.dumps({"synced": synced, "project_source": proj_source}),
+                json.dumps(
+                    {
+                        "synced": synced,
+                        "project_source": proj_source,
+                        **({"heads": start_heads} if existing is None else {}),
+                    }
+                ),
                 ts,
             ),
         )
@@ -3048,6 +3055,40 @@ class CloseSubject(NamedTuple):
         """Every tree evidence for this close can be about: of the whole, and of each repository."""
         return {self.repo: self.tree_sha, **self.trees}
 
+    def projection(
+        self,
+        config: paths.HarnessPaths,
+        ws: Path,
+        item: Mapping[str, Any],
+        starts: work_scope.StartHeads,
+        *,
+        now: int | None = None,
+        call: Close | None = None,
+        handed_in: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Ask about this same subject at judgment and again before committing the close."""
+        suffix = " " + shlex.quote(f"--workspace={ws}")
+        projection = work_scope.close_projection(
+            config,
+            ws,
+            dict(item),
+            now=now,
+            commits=self.commits,
+            chosen=self.chosen,
+            starts=starts,
+            landed=self.landed,
+            handed_in=handed_in,
+            can_publish=bool(call and not item["somebody_elses"]),
+            escape=call.unverified() + suffix if call else "",
+            by_commit=call.by_commit() + suffix if call else "",
+        )
+        if call and set(self.work_elsewhere) != set(projection["work_elsewhere"]):
+            projection["ok"] = False
+            projection["issues"].append(
+                work_scope.scan_changed(self.repo, call.command())
+            )
+        return projection
+
     def other_tree(self, record: Mapping[str, Any]) -> str:
         """Why this evidence is not about the trees being closed. Empty where it is."""
         repo, tree = str(record["repo"]).strip(), str(record["tree_sha"]).strip()
@@ -3257,7 +3298,24 @@ def close_subject(
         if only_here:
             return subject
         lines, made_on = _landed_lines(config, ws, item, subject.commits)
-        return subject._replace(lines=lines, made_on=made_on)
+        subject = subject._replace(lines=lines, made_on=made_on)
+        scope = cast(work_scope.Scope, item.get("scope") or {})
+        live = scope.keys() - subject.by_commit
+        if (
+            subject.unread
+            or not files
+            or not live
+            or not work_scope.has_other_places(ws, scope, live)
+        ):
+            return subject
+        with open_db(config, ws, write=False) as db:
+            starts = (
+                _start_heads(db, str(item["id"]))
+                if db is not None and item.get("id")
+                else {}
+            )
+        projection = subject.projection(config, ws, item, starts)
+        return subject._replace(work_elsewhere=projection["work_elsewhere"])
     except work_scope.UnclearSource as exc:
         return CloseSubject(repo=str(exc.detail["repo"]), unread=exc.why)
     except HarnessError as exc:
@@ -3668,6 +3726,34 @@ def _note_hand_in(
     return True
 
 
+def _start_heads(conn: sqlite3.Connection, wid: str) -> work_scope.StartHeads:
+    """Only the first start counts. An old item has no comparison point."""
+    row = conn.execute(
+        "SELECT meta_json FROM work_events WHERE work_id=? AND kind='start' ORDER BY id LIMIT 1",
+        (wid,),
+    ).fetchone()
+    if not row:
+        return {}
+    try:
+        event = json.loads(row["meta_json"])
+    except (ValueError, TypeError) as exc:
+        raise HarnessError("parity_scope_unknown") from exc
+    heads: object = (
+        cast(dict[str, object], event).get("heads", {})
+        if isinstance(event, dict)
+        else None
+    )
+    if not isinstance(heads, dict):
+        raise HarnessError("parity_scope_unknown")
+    for group in cast(dict[str, object], heads).values():
+        if not isinstance(group, list) or not all(
+            isinstance(oid, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", oid)
+            for oid in cast(list[object], group)
+        ):
+            raise HarnessError("parity_scope_unknown")
+    return cast(work_scope.StartHeads, heads)
+
+
 # harness: commands-about reviewer
 def submit_work(
     config: paths.HarnessPaths,
@@ -3705,6 +3791,7 @@ def submit_work(
         item = _resolve_active_item(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
+        start_heads = _start_heads(conn, item["id"])
     _refuse_closed(item)
     _refuse_gone(ws, item)
 
@@ -3726,7 +3813,7 @@ def submit_work(
             flags.append(f"--review-ref={review_ref}")
         if note:
             flags.append(f"--note={note}")
-        checked = work_scope.check_submission(config, ws, item, flags)
+        checked = work_scope.check_submission(config, ws, item, flags, start_heads)
     except work_scope.UnclearSource as exc:
         raise LocalRefusal(exc.code, exc.why) from exc
 
@@ -4472,6 +4559,7 @@ def land_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
 
+        start_heads = _start_heads(conn, item["id"])
         # Verification may have been repeated on a different tree later.
         # Only the hand-in itself can vouch for a source that is gone.
         submitted_trees: dict[str, str] = {}
@@ -4561,18 +4649,14 @@ def land_work(
     parity_codes: list[str] = []
     mandatory = False
     if decision["ok"] and not is_closed(item):
-        projection = work_scope.close_projection(
+        projection = subject.projection(
             config,
             ws,
             {**item, "landed_on": {**item["landed_on"], **decision["lines"]}},
+            start_heads,
             now=ts,
-            commits=subject.commits,
-            chosen=subject.chosen,
-            landed=subject.landed,
+            call=call,
             handed_in=submitted_trees,
-            can_publish=not item["somebody_elses"],
-            escape=call.unverified(),
-            by_commit=call.by_commit() + " " + shlex.quote(f"--workspace={ws}"),
         )
         mandatory = projection["mandatory"]
         # A terminal result can name this item's files. Other people's paths
@@ -4587,6 +4671,7 @@ def land_work(
                     "parity_source_retained",
                     "parity_item_changed_since",
                     "parity_item_unchanged",
+                    "parity_work_elsewhere",
                 }
             ],
         }
@@ -7150,12 +7235,10 @@ def _as_handed_in(
     if not apart:
         return ""
     at = " and ".join(f"{m} at commit {subject.commits[m][:12]}" for m in apart)
-    if not any(s["commit"] for m in apart for s in item.get("scope", {}).get(m, ())):
-        return f"judged_at_source: the item's work is in {at}. The files in this checkout are different."
     again = (
         ""
         if is_closed(item)
-        else f"hand the item in again (`harness work submit {_named(item)}`), or "
+        else f"hand the item in again (`harness work submit {_named(item)}{' --allow-cross-thread' if call.allow_cross_thread else ''}`), or "
     )
     return (
         f"judged_as_handed_in: this is about {at}, which the item was handed in or"
@@ -7176,7 +7259,7 @@ def _not_shown_to_be_in(
     hand_in = (
         ""
         if is_closed(item)
-        else f"hand the item in from it (`harness work submit {_named(item)}`), or "
+        else f"hand the item in from it (`harness work submit {_named(item)}{' --allow-cross-thread' if call.allow_cross_thread else ''}`), or "
     )
     said: list[str] = []
     for why, cause in (

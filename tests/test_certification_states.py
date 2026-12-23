@@ -1901,10 +1901,12 @@ def test_the_close_prints_the_state_and_what_is_missing(
     assert harness_cli.main(["work", "done", wid, *extra]) == 0
     said = capsys.readouterr().out.splitlines()
     released = "[released: claims=0, locks=0, migrations=0]"
+    unchanged = f"  [warning] parity_item_unchanged: api has the same item files as at the start ({_head(group)})."
     if state == "certified":
         assert said == [
             f"work done ({wid}): OK [CERTIFIED]"
             f" evaluator_identity_source=self_declared {released}",
+            unchanged,
             # A code review saw the code. It says nothing of what is deployed.
             "  - deployment_not_checked: this certifies the code. Whether it is deployed"
             " was not checked.",
@@ -1913,6 +1915,7 @@ def test_the_close_prints_the_state_and_what_is_missing(
         assert said == [
             f"work done ({wid}): OK [VERIFIED, not certified: evaluation_missing]"
             f" evaluator_identity_source=none {released}",
+            unchanged,
             f"  - {_no_evaluation(wid)}",
         ]
     else:
@@ -5611,6 +5614,16 @@ def _worked_elsewhere(
         return subject if subject.by_commit else subject._replace(work_elsewhere=places)
 
     patch.setattr(work, "close_subject", found)
+    # This fixture describes a stable observation through the publication recheck.
+    projection = work_scope.close_projection
+
+    def checked(*given: Any, **named: Any) -> dict[str, Any]:
+        answer = projection(*given, **named)
+        if not named.get("landed") and not named.get("chosen"):
+            answer["work_elsewhere"] = places
+        return answer
+
+    patch.setattr(work_scope, "close_projection", checked)
 
 
 WORKED_IN = {
@@ -8852,3 +8865,22 @@ def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_ar
     assert _evaluation(many[0])["id"] == first["review_id"]
     assert many[1] == one[1]
     print("decision connections and statements at 1 and at 1,000:", one[1], many[1])
+
+
+def test_pre_switch_review_cannot_certify_unpublished_work(
+    cfg: paths.HarnessPaths,
+    group: Path,
+) -> None:
+    repo = group / "api"
+    _pushed(repo)
+    wid = _proved(cfg, group, 1000)
+    _review(cfg, group, TARGET, 1005)
+    assert _state(_decide(cfg, group, wid, 1006)) == "certified"
+    _git(repo, "switch", "-qc", "feature")
+    (repo / "a.txt").write_text("unpublished")
+    _git(repo, "commit", "-qam", "new work")
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, now=1010, on_screen=True)
+    assert not closed["ok"] and not closed["certified"]
+    assert (
+        closed["decision"]["verification_proof"]["AC-1"]["code"] == "proof_other_tree"
+    )
