@@ -1867,18 +1867,19 @@ def test_a_waiver_stops_counting_when_its_approver_takes_a_role_on_the_item(
     assert not last["ok"] and not _not_counted(last) and not last["waivers_not_counted"]
 
 
-def test_a_waiver_is_tied_to_the_one_id_its_approver_granted_it_under(
+def test_a_waiver_is_tied_to_every_id_its_approver_was_known_by(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
     aliased_actor: radar.Actor,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The known limit, stated in the hand-back: a waiver stores the thread ID its
-    # approver acted under and none of the other IDs it had in that shell.
     lead = radar.Actor("lead", "claude", True)
     wid = _lead_item(cfg, tmp_path, lead)
     granted = _approve(cfg, tmp_path, aliased_actor, wid, "waive")
     assert granted["approved_by"] == "host"
+    # Somebody else's work on the item changes nothing about it.
+    _failing_proof(cfg, tmp_path, radar.Actor("stranger", "codex", True), wid)
+    assert _decided(cfg, tmp_path, lead, wid)["waivers_used"]
     # Later the approver works on the item from a shell that has only its other ID.
     monkeypatch.delenv("T3CODE_THREAD_ID")
     monkeypatch.delenv("CODEX_SESSION_ID")
@@ -1886,8 +1887,12 @@ def test_a_waiver_is_tied_to_the_one_id_its_approver_granted_it_under(
     assert radar.actor_ids(alone) == {"native"}
     _failing_proof(cfg, tmp_path, alone, wid)
     assert "host" not in work.item_hands(cfg, tmp_path, wid)
+    assert _not_counted(_decided(cfg, tmp_path, lead, wid))
+    # An older build kept the one ID it was granted under, and nothing links the other.
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute("UPDATE proof_waivers SET approver_ids_json=NULL")
     assert _decided(cfg, tmp_path, lead, wid)["waivers_used"]
-    # From a shell that still has the ID it granted under, the link is made.
+    # From a shell that still has that ID the link is made.
     monkeypatch.setenv("T3CODE_THREAD_ID", "host")
     _failing_proof(cfg, tmp_path, radar.current_actor(), wid)
     assert _not_counted(_decided(cfg, tmp_path, lead, wid))

@@ -450,6 +450,47 @@ def test_a_covering_pass_older_than_a_rejection_is_no_evaluation(
     assert _evaluation(certified)["id"] == whole["review_id"]
 
 
+def test_who_checks_an_item_from_the_cache_has_a_hand_in_it_too(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = work.start_work(
+        cfg, group, WRITER, title="Cached", offline=True, raw_files=[], now=1000
+    )["item"]["id"]
+    ran = verify.verify_changed(
+        cfg, group, WRITER, TARGET, use_cache=False, retry_flaky=False
+    )
+    # The second thread gives the item its file. The run is the first one's.
+    checked = work.verify_work(
+        cfg, group, EVALUATOR, work_id=wid, raw_paths=TARGET, allow_cross_thread=True
+    )
+    assert checked["verify"]["cached"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=TESTED)
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+    )
+    now = int(time.time())
+    _review(cfg, group, TARGET, now)
+    decided = _decide(cfg, group, wid, now + 1)
+    assert decided["ok"] and _state(decided) == "verified", decided["reasons"]
+    with pytest.raises(HarnessError) as refused:
+        work.grant_waiver(
+            cfg, group, EVALUATOR, work_id=wid, criterion_code="AC-1", reason="Mine"
+        )
+    assert refused.value.code == "self_waiver_rejected"
+    assert refused.value.detail["caller_roles"] == "verifier"
+    # Somebody who had no hand in it is a judge all the same.
+    judge = radar.Actor("another-evaluator", "claude", True)
+    _review(cfg, group, TARGET, now + 2, reviewer=judge)
+    assert _state(_decide(cfg, group, wid, now + 3)) == "certified"
+
+
 def test_a_review_by_someone_with_a_hand_in_the_item_is_no_evaluation(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:

@@ -376,7 +376,8 @@ CREATE TABLE IF NOT EXISTS proof_waivers(
   reason TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  approver_ids_json TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS proof_waivers_live
   ON proof_waivers(work_id, generation, expires_at) WHERE revoked_at = 0;
@@ -493,6 +494,12 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 )
             conn.execute("""CREATE INDEX IF NOT EXISTS work_unattributed ON work_events(work_id)
                 WHERE producers_recorded=0 AND kind IN ('start','contract_updated','verify','submit','proof_attempt')""")
+            if "approver_ids_json" not in {
+                r["name"] for r in conn.execute("PRAGMA table_info(proof_waivers)")
+            }:
+                conn.execute(
+                    "ALTER TABLE proof_waivers ADD COLUMN approver_ids_json TEXT"
+                )
             # Which thread acted, and when. A row from before these columns has
             # neither, and the model it did not save is never looked up.
             noted = {
@@ -2717,6 +2724,7 @@ def verify_work(
     )
     auto_proof_attempts: list[dict[str, Any]] = []
     not_tested = ""
+    model = _author_model()
     if item is not None and rep.get("receipt_id"):
         # A run names a link by the file it leads to. The item keeps the link as well.
         verified = work_scope.normalized(ws, target_paths or rep["targets"])
@@ -2736,6 +2744,11 @@ def verify_work(
                 ),
             )
             _note_producer(conn, item["id"], "verifier", source=rep.get("receipt"))
+            # A run from the cache is somebody else's. Whoever asks for it gives the item
+            # its files all the same.
+            _note_producer(
+                conn, item["id"], "verifier", actor=actor, model=model, seen_at=ts
+            )
             _record_other_thread(
                 conn, item["id"], actor, "verify", allow_cross_thread, ts
             )
@@ -6470,8 +6483,9 @@ def grant_waiver(
         conn.execute(
             """INSERT INTO proof_waivers(
                  waiver_id, work_id, generation, criterion_code,
-                 approved_by, reason, expires_at, revoked_at, created_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                 approved_by, reason, expires_at, revoked_at, created_at,
+                 approver_ids_json
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
             (
                 waiver_id,
                 wid,
@@ -6481,6 +6495,7 @@ def grant_waiver(
                 clean_reason,
                 expires_at,
                 ts,
+                json.dumps(sorted(_ids_of(actor))),
             ),
         )
         closed_item = _to_close_again(conn, item, "waive", ts)
@@ -6951,19 +6966,23 @@ def _other_tree(
     )
 
 
-def _approver_roles(approved_by: str, roles: Mapping[str, set[str]]) -> list[str]:
+def _approver_roles(waiver: sqlite3.Row, roles: Mapping[str, set[str]]) -> list[str]:
     """The roles a waiver's approver has on the item. Empty while it has had no hand in it.
 
-    A waiver stores the thread its approver acted under, with an optional label after a
-    colon. An ID that only looks like such a prefix is read as a match: the waiver is
-    then not counted, which is the safe side. An older build stored the ID as it was
-    given, with a space around it too, so each is read the way a caller's own is. One
-    that cannot be read at all could be anybody's, and counts for nobody.
+    A waiver stores every ID its approver was known by, and beside them the thread it
+    acted under, with an optional label after a colon. A waiver of an older build has
+    only that one. An ID that only looks like such a prefix is read as a match: the
+    waiver is then not counted, which is the safe side. An older build stored the ID as
+    it was given, with a space around it too, so each is read the way a caller's own is.
+    One that cannot be read at all could be anybody's, and counts for nobody.
     """
+    approved_by = str(waiver["approved_by"])
     ends = [at for at, char in enumerate(approved_by) if char == ":"]
     named = {_usable_id(approved_by[:end]) for end in (*ends, len(approved_by))} - {""}
     if not named:
         return ["an ID that cannot be read"]
+    if "approver_ids_json" in waiver.keys():
+        named |= set(json.loads(waiver["approver_ids_json"] or "[]"))
     return sorted({role for one in named for role in roles.get(one, ())})
 
 
@@ -7025,7 +7044,7 @@ def _current_proof(
     aside: dict[str, list[dict[str, Any]]] = {}
     for r in waivers:
         code = str(r["criterion_code"])
-        held = _approver_roles(str(r["approved_by"]), roles)
+        held = _approver_roles(r, roles)
         if held:
             aside.setdefault(code, []).append(
                 {

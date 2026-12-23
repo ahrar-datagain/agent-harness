@@ -223,8 +223,10 @@ which item it is for, so it does not act on another open item of the same caller
 There are two levels, and every check uses the same one read of the item to decide them.
 
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
-  owner, whoever wrote a contract for it, verified it, recorded proof for it or handed it in. Only
-  such a thread can waive a criterion or approve a weaker contract.
+  owner, whoever wrote a contract for it, checked it (also where the run came from the cache),
+  recorded proof for it or handed it in. Only such a thread can waive a criterion or approve a weaker
+  contract. A waiver keeps every ID its approver was known by, and stops counting once one of them
+  has a hand in the item.
 - **An independent judge of the item.** No hand in it, and its model family is known and is not the
   family of the item's owner, of whoever handed it in, or of the author of the walkthrough or
   screenshots being judged. Only the pass of such a judge clears a rejection for the item or counts as
