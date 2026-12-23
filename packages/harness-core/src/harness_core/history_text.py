@@ -1,6 +1,7 @@
 """The form of one file of the daily text, and how values from T3, Codex and Claude become words in it.
 
-A piece is known by its key. A change of what the key is made from puts every piece into the text a second time."""
+A piece is known by its key and its words. A change of what either is made from puts pieces into the text a second
+time."""
 
 import hashlib
 import re
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 __all__ = [
     "NAMELESS",
+    "STILL_OPEN",
     "Doc",
     "Entry",
     "Said",
@@ -22,6 +24,7 @@ __all__ = [
     "clock_of",
     "items_of",
     "key_of",
+    "label",
     "line_of",
     "parse",
     "project_of",
@@ -33,6 +36,8 @@ __all__ = [
 
 # The title of a session that has none. What it is about is seen from its first words, wherever it is shown.
 NAMELESS: Final = "a session without a name"
+STILL_OPEN: Final = "T3 was still writing this when it was read"
+_FIRST_WORDS: Final = 80
 
 
 @dataclass(slots=True)
@@ -67,9 +72,6 @@ class Said:
     entries: list[Entry] = field(default_factory=list[Entry])
     # How many entries of the source could not be read or are of a kind this version does not know.
     unread: int = 0
-
-    def size(self) -> int:
-        return sum(len(entry.text) for entry in self.entries)
 
 
 def changed[T: (Doc, Said)](what: T, by: Callable[[str], str]) -> T:
@@ -144,7 +146,20 @@ def parse(data: bytes, day: date, zone: ZoneInfo) -> Doc:
             at += size + 1
     except IndexError:
         raise ValueError from None
+    if not doc.entries:
+        raise ValueError
     return doc
+
+
+def label(doc: Doc) -> str:
+    """What to call this text. A session without a name is called by its first words. Secrets are replaced before, in the
+    whole piece: a part of one is no secret to any rule."""
+    if doc.title != NAMELESS:
+        return doc.title
+    first = next((e for e in doc.entries if e.who != "Agent"), None)
+    words = " ".join(first.text.split()) if first else ""
+    cut = words[:_FIRST_WORDS].rstrip()
+    return f'"{cut}{"…" if len(words) > len(cut) else ""}"' if cut else NAMELESS
 
 
 # --- words from other programs -----------------------------------------------------------------------------------------

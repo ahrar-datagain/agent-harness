@@ -176,13 +176,13 @@ effort = "xhigh"
   "tests/test_history.py", "tests/test_history_night.py", "tests/test_history_whole.py",
 ]
 "packages/harness-core/src/harness_core/history_t3.py" = [
-  "tests/test_history.py", "tests/test_history_whole.py",
+  "tests/test_history.py", "tests/test_history_sessions.py", "tests/test_history_whole.py",
 ]
 "packages/harness-core/src/harness_core/history_text.py" = [
-  "tests/test_history.py", "tests/test_history_sessions.py",
+  "tests/test_history.py", "tests/test_history_sessions.py", "tests/test_history_whole.py",
 ]
-"packages/harness-core/src/harness_core/history_views.py" = [
-  "tests/test_history.py", "tests/test_history_whole.py",
+"packages/harness-core/src/harness_core/user_timer.py" = [
+  "tests/test_history_night.py",
 ]
 "packages/harness-core/src/harness_core/installation.py" = [
   "tests/test_handoff_intervals.py", "packages/harness-core/tests/skills/test_bundle.py",

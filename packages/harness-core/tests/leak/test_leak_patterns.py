@@ -654,6 +654,71 @@ def test_product_homes_follow_login_and_home_and_invalidate_cache(
         )
 
 
+@pytest.mark.parametrize(
+    ("text", "strict_stops", "product_stops"),
+    [
+        # What stands behind the host is no password, although an "@" comes after it. In strict an e-mail address stops
+        # a push by itself. "§" is written for "@", so that this file holds no address.
+        ("https" + "://user:${PASS}§example.com?email=alice§example.com", False, False),
+        (
+            "postgres"
+            + "://user:password§localhost:5432?options=-c%20user=ops§corp.com",
+            True,
+            False,
+        ),
+        (
+            "https" + "://user:${TOKEN}§registry.example.com:443?pkg=§myorg",
+            False,
+            False,
+        ),
+        ("postgres" + "://user:${DB_PASS}§db.example.com:5432#ref§1", False, False),
+        ("postgres" + "://user:${PASS}§${HOST:-a§b}:5432/db", False, False),
+        (
+            "[db](https" + "://user:password§example.com)(mailto:alice§example.com)",
+            False,
+            False,
+        ),
+        ("|postgres" + "://user:password§localhost:5432|ops§corp.com|", True, False),
+        (
+            "URL=https" + "://user:pass§localhost:8080?x=1&to=alice§example.com",
+            False,
+            False,
+        ),
+        (
+            "smtp"
+            + "://user:${SMTP_PASS}§smtp.example.com:587?from=noreply§example.com",
+            False,
+            False,
+        ),
+        ("smtp" + "://admin:admin§localhost:1025", False, False),
+        ("ftp" + "://anonymous:guest§ftp.example.org/pub", False, False),
+        ("ftp" + "://anonymous:alice§example.com§mirror.example.org/pub", False, False),
+        ("ftp" + "://anonymous:anonymous§ftp.example.org/pub", False, False),
+        ("ldap" + "://cn=admin,dc=example,dc=com:secret§localhost:389", False, False),
+        ("sftp" + "://deploy:${SFTP_PASS}§files.example.com/uploads", False, False),
+        (
+            "https" + "://user:${PASS}§example.com/?email=alice§example.com",
+            False,
+            False,
+        ),
+        ("https" + "://user:${PASS}§example.com/§scope/pkg", False, False),
+        ("postgres" + "://app:P§ssw0rd!2026§db.prod.io:5432/prod", True, True),
+        ("postgres" + "://app:P§ss§w0rd!2026§db.prod.io:5432/prod", True, True),
+        ("postgres" + "://app:P§ss,w0rd!2026§db.prod.io:5432/prod", True, True),
+        ("smtp" + "://alice§corp.com:Summer2026!x§smtp.corp.com:587", True, False),
+    ],
+)
+def test_an_address_stops_a_push_only_for_its_password(
+    text: str, strict_stops: bool, product_stops: bool
+) -> None:
+    """Whoever is stopped for nothing learns to go around the check. So what is widened for reading a text (the history's
+    own rule) is not widened here."""
+    text = text.replace("§", "@")
+    for classes, stops in ((STRICT, strict_stops), (PRODUCT, product_stops)):
+        hits = scan_text(Ruleset.local(classes=classes), text, path="doc.md").hits
+        assert bool(hits) is stops, (text, hits)
+
+
 def test_product_dsn_context_does_not_weaken_strict() -> None:
     secret = mixed(32)
     prefix = "postgresql://" + word() + ":" + secret + "@"

@@ -25,7 +25,6 @@ from harness_core import (
     history_night,
     history_state,
     history_t3,
-    history_views,
     paths,
     radar,
 )
@@ -93,7 +92,7 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, t3_tables: str) -> Des
     stamp = (NIGHT - 24 * HOUR).timestamp()
     os.utime(found.settings, (stamp, stamp))
     quick = partial(files.atomic_write, durable=False)
-    for module in (history, history_days, history_views, history_state, history_known):
+    for module in (history_days, history_state, history_known):
         monkeypatch.setattr(module, "atomic_write", quick)
     monkeypatch.setenv("PATH", f"{found.bin}:{os.environ['PATH']}")
     with closing(sqlite3.connect(found.db)) as db:
@@ -128,32 +127,49 @@ def test_a_run_that_never_started(desk: Desk) -> None:
     assert found.what == "No run was started since 11 Mar 00:30. Is the timer on?"
 
 
-_AT = "2026-03-10T00:00:00+00:00"
-
-
-@pytest.mark.parametrize(
-    "damage",
-    [
-        {"run": {"good": "2026-03-10"}},
-        {"run": {"good": 7}},
-        {"run": {"began": "yesterday"}},
-        {"run": {"began": _AT, "ended": [], "good": _AT}},
-        {"run": []},
-        {"unread": []},
-        {"unread": {"a": ["b", "c"]}},
-        {"damaged": None},
-        {"rule": None, "secrets": [1]},
-    ],
-)
-def test_a_state_that_makes_no_sense_is_said_and_never_a_guess(
-    desk: Desk, manager: Path, damage: dict[str, Any]
+def test_a_state_that_something_else_changed_is_said_and_never_a_guess(
+    desk: Desk, manager: Path
 ) -> None:
     history_night.apply()
     desk.run()
-    desk.record.write_text(json.dumps(json.loads(desk.record.read_text()) | damage))
+    whole = json.loads(desk.record.read_text())
+    whole["state"]["run"]["good"] = "2026-03-20T00:00:00+00:00"
+    desk.record.write_text(json.dumps(whole))
     found = history_night.health(NIGHT + HOUR)
     assert found.state == "failed" and "history_state_damaged" in found.what
     assert "Tell your user" in history_night.line(now=NIGHT + HOUR)
+
+
+@pytest.mark.parametrize("how", ["lost", "shut", "table"])
+def test_what_waiting_does_not_help_is_said_on_the_first_morning(
+    desk: Desk, manager: Path, how: str
+) -> None:
+    history_night.apply()
+    desk.run()
+    (path,) = (desk.root.parent / "history-secrets").iterdir()
+    if how == "lost":
+        path.unlink()
+    elif how == "shut":
+        if os.geteuid() == 0:
+            pytest.skip("root may read everything")
+        path.chmod(0)
+    if how != "table":
+        # Before any night has tried.
+        found = history_night.health(NIGHT + HOUR)
+        assert found.state == "failed" and found.asks
+    else:
+        desk.sql(f"ALTER TABLE {_T3}threads RENAME COLUMN title TO name")
+    with pytest.raises(HarnessError):
+        desk.run(NIGHT + 24 * HOUR)
+    line = history_night.line(now=NIGHT + 25 * HOUR)
+    if path.exists():
+        path.chmod(0o600)
+    says = {
+        "lost": "history_secrets_lost",
+        "shut": f"history-secrets/{path.name} cannot",
+    }
+    assert says.get(how, "t3_run_schema") in line and "Tell your user" in line
+    assert history_night.health(NIGHT + 25 * HOUR).state == "failed"
 
 
 def test_a_record_that_is_no_json(desk: Desk) -> None:
@@ -198,6 +214,8 @@ def test_a_run_at_work_is_no_failure(desk: Desk) -> None:
 
     def look() -> bool:
         seen.append(history_night.health(NIGHT + 40 * HOUR).state)
+        said = history_find.status()["health"]
+        assert said == "A run is writing the text since 12 Mar 16:30."
         return False
 
     desk.say("Water the beans.")
@@ -379,6 +397,42 @@ def test_the_first_night_informs_and_the_second_one_asks(
     assert "\n" not in first and "Tell your user" not in first
     second = history_night.line(now=NIGHT + 51 * HOUR)
     assert "Tell your user" in second and "harness history status" in second
+
+
+@pytest.mark.parametrize("what", ["folder", "file"])
+def test_what_cannot_be_opened_is_named_on_the_first_morning(
+    desk: Desk, manager: Path, capsys: pytest.CaptureFixture[str], what: str
+) -> None:
+    """What lies there cannot be cleaned or found. So nothing goes on without it, and a person hears where it is and what to
+    do."""
+    if os.geteuid() == 0:
+        pytest.skip("root may read everything")
+    history_night.apply()
+    desk.say("Water the beans.")
+    desk.run()
+    (path,) = desk.root.rglob("2026-*.txt")
+    desk.say("Pick them.")
+    shut = path.parent if what == "folder" else path
+    where = str(shut.relative_to(desk.root.parent))
+    mode = stat.S_IMODE(shut.stat().st_mode)
+    shut.chmod(0)
+    try:
+        for words in (["write"], ["find", "beans"]):
+            assert harness_cli.main(["history", *words]) == 1
+            err = capsys.readouterr().err
+            assert "right to read it" in err and err.splitlines()[-1] == f"  {where}"
+        with pytest.raises(HarnessError, match="history_text_unreadable"):
+            desk.run(NIGHT + 24 * HOUR)
+        line = history_night.line(now=NIGHT + 30 * HOUR)
+    finally:
+        shut.chmod(mode)
+    assert (
+        f"{where} cannot be read, so no run can go on. Its owner needs the right to read it. "
+        "Then run `harness history write`. Tell your user"
+    ) in line
+    desk.run(NIGHT + 31 * HOUR)
+    assert history_night.line(now=NIGHT + 32 * HOUR).endswith(_LOOK)
+    assert "Pick them." in path.read_text()
 
 
 def test_the_brief_and_the_hand_off_carry_the_line(desk: Desk, manager: Path) -> None:

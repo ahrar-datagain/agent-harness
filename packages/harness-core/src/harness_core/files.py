@@ -341,14 +341,18 @@ def atomic_write(
 def sweep_stale_temps(
     directory: str | os.PathLike[str],
     *,
-    min_age_s: float = 3600.0,
+    min_age_s: float | None = 3600.0,
     clock: Clock = SYSTEM,
+    of: re.Pattern[str] | None = None,
 ) -> int:
     """Remove temp files that `atomic_write` left behind when a writer was killed, and return how many.
 
+    With ``of`` only those for a file whose whole name it matches. Who holds the one lock of these files can take them at
+    any age, with ``min_age_s=None``. Then no clock is asked, which can have been set back.
+
     Only names of the exact temp form (``.<name>.<16 hex>.tmp`` or ``.<name>.locked.tmp``), regular, ours, and last
     changed at least ``min_age_s`` ago. A live write takes milliseconds, so an hour old is never a live one."""
-    cutoff = clock.now_ns() / 1_000_000_000 - min_age_s
+    cutoff = clock.now_ns() / 1_000_000_000 - (min_age_s or 0)
     removed = 0
 
     folder = Path(directory)
@@ -358,13 +362,15 @@ def sweep_stale_temps(
             for name in os.listdir(fd):
                 if not _TEMP_RE.fullmatch(name):
                     continue
+                if of and not of.fullmatch(name[1:].rsplit(".", 2)[0]):
+                    continue
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if (
                         stat.S_ISREG(info.st_mode)
                         and info.st_uid == os.geteuid()
                         and info.st_nlink == 1
-                        and info.st_mtime <= cutoff
+                        and (min_age_s is None or info.st_mtime <= cutoff)
                     ):
                         area.remove_file(name, info)
                         removed += 1

@@ -14,6 +14,8 @@ from pathlib import Path
 from harness_cli.discovery import agent_home
 from harness_core import history, history_find, history_night
 from harness_core.errors import HarnessError
+from harness_core.history_days import shown
+from harness_core.history_known import UNREADABLE
 from harness_core.history_sessions import Homes
 from harness_core.history_state import settings
 
@@ -24,7 +26,7 @@ _HINTS = {
     'as "06:00") and readers (a list of claude, codex, antigravity, shell or any). See docs/history.md.',
     "history_not_for_caller": "This text is not given to this caller, because it can hold client data. Only its owner changes that, "
     "with readers in history.toml. Ask your user what you need to know.",
-    "history_no_scheduler": "The nightly run needs systemd for this user, and it did not answer. With another scheduler call "
+    "no_scheduler": "The nightly run needs systemd for this user, and it did not answer. With another scheduler call "
     "`harness history write` once a night.",
     "history_not_installed": "The timer calls the installed harness, so set it up with it: ~/.local/bin/harness history nightly --apply",
     "history_unit_foreign": "A file with the name of our timer or its service was not written by this command. Look at it first.",
@@ -38,12 +40,19 @@ _HINTS = {
     "one with dir in history.toml. Nothing was changed.",
     "history_form_changed": "This text has the form of another version of the harness. Nothing was changed. Use that version, or "
     "choose a new dir and write it again.",
-    "history_state_damaged": "state.json in the text's folder is damaged. It says which threads must never be written again, so "
-    "nothing was written. Bring back a good copy of it.",
+    "history_state_damaged": "state.json in the text's folder is damaged, or something else changed it. It says what must never be "
+    "written again, so nothing was written and nothing is shown. Bring back a good copy. If there is none, choose a new dir in "
+    "history.toml, name there with `harness history forget` what was forgotten here, and then write the text again.",
+    UNREADABLE: "This folder or file cannot be read, so what it holds would be missing without a word. Give its owner the "
+    "right to read it, and run the command again. Do not start a new list of secrets for that.",
+    "history_first_run": "The first text is not finished yet, so nothing of it is shown yet: a secret can stand in it that "
+    "only a later source names. `harness history status` says whether a run is at work. `harness history write` goes on.",
     "history_secrets_lost": "The list of known secrets is missing, damaged or older than the text. So nothing was written and nothing "
     "is shown. Bring back a good copy. If there is none, `harness history write --new-secrets` starts a new "
     "one and reads every source again. What only a source had named that is gone is not known any more.",
-    "history_words_missing": "Give at least one word to look for.",
+    "history_secrets_fit": "The list of known secrets is there and in order, so no new one was started. Nothing was changed.",
+    "history_changing": "The text is being updated at this moment. Try again.",
+    "history_words_missing": "Give at least one word to look for. Only --owner can go without.",
     "history_source_failed": "T3's file could not be read. Nothing was lost: the next run takes everything.",
     "history_source_busy": "T3's file is busy. Nothing was lost: the next run takes everything.",
     "t3_run_source_missing": "T3's file was not found, or it is not a plain file of this user.",
@@ -52,6 +61,7 @@ _HINTS = {
 }
 # The usual exit status for "try again later".
 _AGAIN = 75
+_LATER = ("history_changing", "history_first_run")
 _SNIPPET = 220
 
 
@@ -92,7 +102,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         "notes: harness memory find.",
         allow_abbrev=False,
     )
-    find.add_argument("words", nargs="+", metavar="WORD", help='quote a "whole phrase"')
+    find.add_argument("words", nargs="*", metavar="WORD", help='quote a "whole phrase"')
     find.add_argument("--owner", action="store_true", help="only what the owner typed")
     find.add_argument("--since", type=_day, metavar="DAY")
     find.add_argument("--project", metavar="NAME")
@@ -170,6 +180,13 @@ def _night(good: object) -> str:
 
 
 def _write(args: argparse.Namespace) -> int:
+    if args.new_secrets:
+        history.may_begin_a_list()
+        print(
+            "Starting a new list of known secrets: every thread and session is read again, the text so far stays, and a secret "
+            "that only a source named that is gone is not recognized any more.",
+            file=sys.stderr,
+        )
     with _stopping() as stop:
         report = history.write(_homes(), stop=stop, new_secrets=args.new_secrets)
     if args.json:
@@ -209,6 +226,7 @@ def _find(args: argparse.Namespace) -> int:
             "note": history_find.CONTENT_NOTE,
             "good": page.good,
             "more": page.more,
+            "updating": page.updating,
         }
         print(json.dumps({**found, "unread": dict(page.unread), "hits": hits}))
         return 0
@@ -229,6 +247,10 @@ def _find(args: argparse.Namespace) -> int:
             "Nothing found. That does not prove that nothing was said. What a project knows or has decided: harness memory find."
         )
     print(_night(page.good))
+    if page.updating:
+        print(
+            "The text is being written at this moment, so some of it is newer than the rest. Ask again later."
+        )
     for text in _unread(page.unread, 5):
         print(text)
     return 0
@@ -243,10 +265,13 @@ def _status(args: argparse.Namespace) -> int:
     if not (run := state["run"]):
         print("No text yet. Run: harness history write")
         return 0
-    print(f"{state['days']} days, {state['first']} to {state['newest']}")
+    if state["days"]:
+        print(f"{state['days']} days, {state['first']} to {state['newest']}")
+    else:
+        print("Nothing was said yet.")
     print(_night(run.get("good")))
-    if what := history_night.health().what:
-        print(what)
+    if state["health"]:
+        print(state["health"])
     if "sources" in run:
         print(
             f"{run['sources']} threads and sessions, {run['gone']} more that are gone and stay as text, "
@@ -261,15 +286,24 @@ def _status(args: argparse.Namespace) -> int:
 
 
 def _forget(args: argparse.Namespace) -> int:
-    found = history.forget(args.threads, apply=args.apply)
-    for path in found:
-        print(path)
+    going = history.forget(args.threads, apply=args.apply)
+    files, days = len(going.files), len({path.parent for path in going.files})
     if args.apply:
         print(
-            f"Removed {len(found)} files. The conversation is never written again. T3, Codex and Claude still have what they had."
+            f"Removed {files} files on {days} days. These conversations are never written again. T3, Codex and Claude still "
+            "have what they had."
         )
-    else:
-        print(f"{len(found)} files would be removed for good. Add --apply to do it.")
+        return 0
+    print(
+        f"{len(going.names)} conversations with {files} files on {days} days would go for good, with their helpers. "
+        "Add --apply to do it."
+    )
+    for name in going.names:
+        print(f"  {name}")
+    if going.beside:
+        print("Forked off in T3, and stays. To forget it too, name it:")
+        for name in going.beside:
+            print(f"  {name}")
     return 0
 
 
@@ -305,4 +339,6 @@ def run(argv: Sequence[str]) -> int:
         if exc.code not in _HINTS:
             raise
         print(f"{exc.code}: {_HINTS[exc.code]}", file=sys.stderr)
-        return _AGAIN if exc.code in history.BUSY else 1
+        if exc.code == UNREADABLE:
+            print(f"  {shown(exc.raw_paths[0], settings().root)}", file=sys.stderr)
+        return _AGAIN if exc.code in (*history.BUSY, *_LATER) else 1
