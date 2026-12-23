@@ -10,7 +10,8 @@ import os
 import sqlite3
 import subprocess
 from annotationlib import Format
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -76,6 +77,18 @@ class World:
     """The folder that leaves the doubt."""
     git: str = ""
     """What the `.git` of that folder says when it is in order."""
+
+    @contextmanager
+    def before(self) -> Generator[None]:
+        """The time before the other repository was there: this one is the workspace, and nothing is in doubt."""
+        aside = self.product.parents[1] / "aside"
+        self.folder.chmod(0o700)
+        self.folder.rename(aside)
+        try:
+            yield
+        finally:
+            aside.rename(self.folder)
+            self.folder.chmod(0)
 
     def repair(self) -> None:
         self.folder.chmod(0o700)
@@ -162,6 +175,11 @@ def recorded() -> dict[str, int]:
         pytest.param("verify src/a.py", id="[verify] verify"),
         pytest.param("land-check src/a.py", id="[verify] [review] land-check"),
         pytest.param("consult src/a.py", id="[review] consult"),
+        pytest.param("work start first --offline", id="[work] work start"),
+        pytest.param(
+            "work start first --offline --project ABC", id="work start --project"
+        ),
+        pytest.param("work start --work LOCAL-1 --project ABC", id="work start --work"),
         pytest.param("work submit", id="[ui] [land] [parity] work submit"),
         pytest.param("work land", id="[ui] [land] [parity] work land"),
         pytest.param("work done", id="[ui] [land] [parity] work done"),
@@ -198,7 +216,6 @@ def test_a_command_that_decides_is_refused(
         pytest.param("land --ff-only --apply", id="[parity] land --ff-only"),
         pytest.param("gc --fix", id="[parity] gc --fix"),
         pytest.param("candidate status", id="[parity] candidate"),
-        pytest.param("work start first --offline", id="[work] work start"),
         pytest.param("work config --default-type bug", id="[work] work config"),
         pytest.param("work sync", id="[work] work sync"),
         pytest.param("work verify", id="[verify] work verify"),
@@ -215,7 +232,8 @@ def test_nothing_is_landed_deleted_or_sent(
     merged = closed.product.parents[1] / "trees" / "merged"
     git(closed.here, "worktree", "add", "-q", str(merged), "-b", "merged")
     begun = "work start begun --offline --project ABC --files src/a.py".split()
-    assert run(capsys, *begun)[0] == 0
+    with closed.before():
+        assert run(capsys, *begun)[0] == 0
     assert run(capsys, "task", "add", "t", "--files", "src/a.py")[0] == 0
     task = json.loads(run(capsys, "task", "list", "--json")[1])["tasks"][0]["id"]
     if command == "work sync":
@@ -236,13 +254,27 @@ def test_nothing_is_landed_deleted_or_sent(
     assert (merged / "src" / "a.py").is_file()
 
 
-def test_the_named_project_needs_no_table(
+def test_a_named_project_needs_no_table_where_nothing_is_created(
     closed: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    start = "work start first --offline --json --project ABC".split()
-    code, out, err = run(capsys, *start)
-    assert code == 0 and json.loads(out)["item"]["project_key"] == "ABC"
-    assert f"{closed.folder} leaves it in doubt" in err
+    code, out, err = run(capsys, *"work config --json --project ABC".split())
+    assert code == 0 and json.loads(out)["settings"]["project_key"] == "ABC", err
+    code, out, err = run(capsys, *"work sync --project ABC".split())
+    assert "BLOCKED" not in out + err
+
+
+def test_an_item_is_found_from_the_folder_around(
+    closed: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In doubt `backend` is taken for the workspace. An item started then was missing in `product` later."""
+    start = "work start first --offline --project ABC".split()
+    assert run(capsys, *start)[0] == 3
+    closed.repair()
+    assert run(capsys, *start)[0] == 0
+    for folder in (closed.here, closed.product):
+        monkeypatch.chdir(folder)
+        shown = json.loads(run(capsys, *"work status --local-only --json".split())[1])
+        assert [item["title"] for item in shown["local_items"]] == ["first"]
 
 
 # --- what goes on -----------------------------------------------------------------------------------------------------
@@ -284,7 +316,10 @@ def test_a_close_is_not_foretold(
     closed: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """`work context` shows the item and its contract. Whether it could be closed depends on the table."""
-    run(capsys, *"work start first --offline --project ABC --files src/a.py".split())
+    with closed.before():
+        run(
+            capsys, *"work start first --offline --project ABC --files src/a.py".split()
+        )
     context = json.loads(run(capsys, "work", "context", "--json")[1])
     assert context["active_work"]["title"] == "first"
     assert context["contract"]["decision"] is None

@@ -2403,6 +2403,8 @@ def _run_work(
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"
         )
+    if action in ("start", "submit", "land", "done"):
+        # In doubt another folder may count as the workspace: an item started there is not found again later.
         workspace_policy.settled(ws)
     ruleset = (
         scan.ruleset(ws)
