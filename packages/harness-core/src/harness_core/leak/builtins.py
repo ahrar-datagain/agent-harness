@@ -331,13 +331,11 @@ _SCHEME_SEP: Final = re.compile("://")
 _SCHEME_REVERSED: Final = re.compile(
     r"(?:[a-z0-9._-]{1,64}\+)?"
     r"(?:lqsergtsop|sergtsop|lqsym|bdairam|ssider|sider|bdognom"
-    r"|spqma|pqma|lqssm|revreslqs|sptth|ptth|sptf|ptfs|ptf|spadl|padl|sptms|ptms)",
+    r"|spqma|pqma|lqssm|revreslqs|sptth|ptth)",
     re.IGNORECASE,
 )
 _USER_END: Final = re.compile(r"[/\s:@]")
 _PASSWORD_END: Final = re.compile(r"[/\s@]")
-# People write a password with "@" as it is. Then the last "@" before the host ends it.
-_PASSWORD_MORE: Final = re.compile(r"[^\s/@\"'\x60<>,;]*+@")
 
 
 def _userinfo_end(text: str, start: int) -> int:
@@ -349,13 +347,8 @@ def _userinfo_end(text: str, start: int) -> int:
     if colon < 0 or text[colon] != ":":
         return start
     sep = colon + 1
-    limit = min(stop, sep + 1025)
-    end = _separator(text, sep, limit, _PASSWORD_END)
-    if end <= sep or text[end] != "@":
-        return start
-    while more := _PASSWORD_MORE.match(text, end + 1, limit):
-        end = more.end() - 1
-    return end + 1
+    end = _separator(text, sep, min(stop, sep + 1025), _PASSWORD_END)
+    return end + 1 if end > sep and text[end] == "@" else start
 
 
 _ATTRIBUTE_PATH: Final = re.compile(

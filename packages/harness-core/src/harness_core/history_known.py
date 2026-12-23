@@ -72,7 +72,7 @@ _NAMED: Final = re.compile(
     r"""["'`]?[\w.\-\[\]"']{1,80}?["'`]?\s*(?::=|=>|=|:)\s*(?P<v>\S.*)""", re.DOTALL
 )
 _SCHEME: Final = re.compile(r"(?i)\A[\"']?(?:basic|bearer)[ \t]+")
-_IN_ADDRESS: Final = re.compile(r"[\w+.-]+://[^\s/:@]*:(?P<v>\S+)@")
+_IN_ADDRESS: Final = re.compile(r"[\w+.-]+://[^\s/:]*:(?P<v>\S+)@")
 _WORD: Final = re.compile(rf"\S{{{_SHORT},}}")
 _BOUNDARY: Final = re.compile(r"(?<![^\W_])|(?![^\W_])")
 # A quotation repeats its sign on every line.

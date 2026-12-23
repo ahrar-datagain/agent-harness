@@ -79,7 +79,17 @@ def find(text: str) -> list[Found]:
         for start, end, pid in _tokens().spans(text, denylist=False)
     ]
     found += _keys(text)
-    for shape in (_stated, _before, _flags, _near, _codes, _beside, _labels, _tables):
+    for shape in (
+        _stated,
+        _before,
+        _flags,
+        _addresses,
+        _near,
+        _codes,
+        _beside,
+        _labels,
+        _tables,
+    ):
         found += shape(text, low)
     return sorted(found, key=lambda one: (one.start, -one.end))
 
@@ -436,6 +446,25 @@ def _flags(text: str, low: str) -> Iterator[Found]:
                 start = m.start("v")
                 if end := _value(text, start, _password):
                     yield Found(start, end, "password", True)
+
+
+_LOGIN_SCHEME: Final = re.compile(
+    r"(?i)(?<![a-z0-9])(?:https?|postgres(?:ql)?|mysql|mariadb|rediss?|mongodb|amqps?|mssql|sqlserver|sftp|ftps?|ldaps?"
+    r"|smtps?|imaps?|pop3s?)(?:\+[a-z0-9._-]{1,32})?\Z"
+)
+_HOST_ENDS: Final = r"\s/?#|()\[\]{}\"'`<>"
+_LOGIN: Final = re.compile(
+    rf"://[^:{_HOST_ENDS}]{{0,256}}:[^{_HOST_ENDS}]{{1,1024}}@(?=[\w.-])"
+)
+
+
+def _addresses(text: str, low: str) -> Iterator[Found]:
+    """``scheme://name:password@host`` with a password as people write it: up to the last ``@`` before the host ends. The
+    shared leak rules stop at the first one. That is enough to stop a push, and there more would stop harmless ones."""
+    for at in _places(low, "://"):
+        scheme = _LOGIN_SCHEME.search(text, max(0, at - 48), at)
+        if scheme and (m := _LOGIN.match(text, at)):
+            yield Found(scheme.start(), m.end(), "dsn secret", True)
 
 
 # --- a value below its name --------------------------------------------------------------------------------------------

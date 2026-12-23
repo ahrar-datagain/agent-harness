@@ -579,7 +579,7 @@ part = slice(int(sys.argv[1]), None, 3)
 for piece in ("a-", "word ", "key=", "key: abcdef ", "code ", "login ", first, first + " " + "aB3" * 20 + r"\\n", "-", "|key",
               "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END"),
               "password ", "pw ", "password (x) ", "curl x ", "curl -u a:", "--pass ", "API Key\\n", "a a a password\\n",
-              "cookie: x ", "x Ab1!xyzq is the password ", "password Ab1!xyzq hai ", "postgres://a:" + "b@" * 60, "secret key",
+              "cookie: x ", "x Ab1!xyzq is the password ", "password Ab1!xyzq hai ", "postgres://a:" + "b@" * 60, "http://a:b", "secret key",
               "token:\\n", "pin is\\n\\n", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d ")[part]:
     credential_text.find(piece * (n // len(piece)))
 for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3"))[part]:
@@ -644,6 +644,45 @@ def test_a_password_goes_in_the_forms_in_which_people_type_it(line: str) -> None
         if value == VALUE or not re.search("(?i)token|key|secret|cookie", line):
             # A token has eight letters and digits in a row. Not every password has.
             assert value[-8:] not in done and "removed]" in done, line
+
+
+@pytest.mark.parametrize(
+    ("before", "password", "after"),
+    [
+        ("postgres://app:", "P@ssw0rd!2026", "@db.prod.example:5432/prod"),
+        ("postgres://app:", "P@ss@w0rd!2026", "@db.prod.example:5432/prod"),
+        ("postgres://app:", "P@ss,w0rd!2026", "@db.prod.example:5432/prod"),
+        ("postgres://app:", "P@ss:w0rd!2026", "@db.prod.example/prod?by=kim@a.example"),
+        ("smtp://kim@a.example:", VALUE, "@smtp.a.example:587"),
+        ("mongodb+srv://kim:", "Rq@2xTulip", "@one.example,two.example/beds"),
+        ("ldaps://cn=kim,dc=a:", "Rq@2xTulip", "@people.example"),
+        ("|postgres://app:", "P@ssw0rd!2026", "@db.example:5432|kim@a.example|"),
+        ("[db](https://app:", "P@ssw0rd!2026", "@a.example)(mailto:kim@a.example)"),
+    ],
+)
+def test_a_password_in_an_address_goes_up_to_its_host(
+    tmp_path: Path, before: str, password: str, after: str
+) -> None:
+    known = history_known.Known(tmp_path / "known.json")
+    done = history_known.Redactor(known)(before + password + after)
+    assert done.endswith("[dsn secret removed]" + after[1:]) and password not in done
+    assert not any(part in done for part in re.split("[@,:]", password) if part)
+    known.use()
+    assert known.clean(f"use {password} ok") == "use [dsn secret removed] ok"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "https://a.example/x?mail=kim@a.example",
+        "https://a.example:8080/x@2",
+        "sftp://kim:${SFTP_PASS}@files.example/up",
+        "docker://seeds:3.19@sha256:0123",
+        "see https://a.example: write to kim@a.example",
+    ],
+)
+def test_an_address_without_a_password_stays(line: str) -> None:
+    assert clean(line) == line
 
 
 def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> None:
