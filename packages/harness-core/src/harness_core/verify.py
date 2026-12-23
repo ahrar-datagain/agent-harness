@@ -30,7 +30,7 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.rules import Ruleset
-from harness_core.mapped_runner import StepResult
+from harness_core.mapped_runner import StepResult, run_tool
 
 if TYPE_CHECKING:
     from harness_core.strict_verification import StrictCheck
@@ -196,23 +196,16 @@ def _run_step(
         repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
     )
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        passed, stdout, stderr = run_tool(cmd, repo, timeout)
         dt = round((time.monotonic() - t0) * 1000.0, 1)
-        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        combined = (stdout + "\n" + stderr).strip()
         # Keep failure output concise and actionable.
         if len(combined) > 3000:
             combined = combined[:2900] + "\n... (truncated)"
         return StepResult(
             name=name,
             repo=repo_label,
-            status="passed" if proc.returncode == 0 else "failed",
+            status="passed" if passed else "failed",
             duration_ms=dt,
             command=cmd,
             output=combined,

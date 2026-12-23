@@ -5,7 +5,9 @@ import signal
 import subprocess
 
 
-def finish_group(process: subprocess.Popen[bytes], *, timeout: float = 5) -> None:
+def finish_group(
+    process: subprocess.Popen[bytes] | subprocess.Popen[str], *, timeout: float = 5
+) -> None:
     """Call only for our own start_new_session=True process, on every exit.
 
     A wrapper can exit successfully after its children close all three pipes.

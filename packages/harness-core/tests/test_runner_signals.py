@@ -1,4 +1,4 @@
-"""Signal the real CLI only after a worker and its descendant are running."""
+"""Signal verification only after a worker and its descendant are running."""
 
 import fcntl
 import json
@@ -14,9 +14,28 @@ import pytest
 from harness_core.processes import finish_group
 
 
-@pytest.mark.parametrize("runner", ["pytest", "node"])
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_parent_waits_for_mapped_group(
+@pytest.mark.parametrize("signum", [signal.SIGHUP, signal.SIGINT, signal.SIGTERM])
+def test_tool_preserves_ignored_signals(tmp_path: Path, signum: signal.Signals) -> None:
+    from harness_core.verify import _run_step  # pyright: ignore[reportPrivateUsage]
+
+    # Signal our own caller only once its tool has started.
+    tool = (
+        f"import os\nassert os.getppid() == {os.getpid()}\n"
+        f"os.kill({os.getpid()}, {signum.value})\nprint('finished')"
+    )
+    previous = signal.signal(signum, signal.SIG_IGN)
+    try:
+        cmd = [sys.executable, "-IS", "-c", tool]
+        result = _run_step("pyright", tmp_path, tmp_path, cmd, timeout=15)
+        assert result.ok and result.output == "finished"
+        assert signal.getsignal(signum) is signal.SIG_IGN
+    finally:
+        signal.signal(signum, previous)
+
+
+@pytest.mark.parametrize("runner", ["pytest", "node", "pyright"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_parent_waits_for_tool_group(
     tmp_path: Path, runner: str, signum: signal.Signals
 ) -> None:
     repo = tmp_path / "project"
@@ -40,7 +59,7 @@ def test_parent_waits_for_mapped_group(
             "def test_worker():\n"
             f"    subprocess.run([sys.executable, '-c', {child!r}], timeout=55)\n"
         )
-    else:
+    elif runner == "node":
         (repo / "package.json").write_text(
             json.dumps({"scripts": {"test": "node --test"}})
         )
@@ -49,16 +68,32 @@ def test_parent_waits_for_mapped_group(
             "import test from 'node:test';import {spawnSync} from 'node:child_process';"
             f"test('worker',()=>spawnSync({json.dumps(sys.executable)},['-c',{json.dumps(child)}],{{timeout:55000}}));"
         )
-    cli = [
-        sys.executable,
-        "-c",
-        "import harness_cli; raise SystemExit(harness_cli.main())",
-        "verify",
-        "--workspace",
-        str(repo),
-        "--no-cache",
-        test.name,
-    ]
+    else:
+        test = repo / "pyright.py"
+        test.write_text(
+            "import subprocess, sys\n"
+            f"subprocess.run([sys.executable, '-c', {child!r}], timeout=55)\n"
+        )
+    if runner == "pyright":
+        cli = [
+            sys.executable,
+            "-c",
+            "import sys\nfrom pathlib import Path\nfrom harness_core.verify import _run_step\n"
+            "_run_step('pyright', Path.cwd(), Path.cwd(), sys.argv[1:], timeout=45)",
+            sys.executable,
+            test.name,
+        ]
+    else:
+        cli = [
+            sys.executable,
+            "-c",
+            "import harness_cli; raise SystemExit(harness_cli.main())",
+            "verify",
+            "--workspace",
+            str(repo),
+            "--no-cache",
+            test.name,
+        ]
     with subprocess.Popen(
         cli, cwd=repo, env={**os.environ, "HOME": str(tmp_path)}, start_new_session=True
     ) as proc:

@@ -172,7 +172,9 @@ def _defer_termination(progress: _Progress) -> Generator[None]:
         progress.termination = progress.termination or signum
 
     previous = {
-        sig: signal.signal(sig, request) for sig in (signal.SIGTERM, signal.SIGINT)
+        sig: signal.signal(sig, request)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        if signal.getsignal(sig) != signal.SIG_IGN
     }
     try:
         yield
@@ -184,18 +186,52 @@ def _defer_termination(progress: _Progress) -> Generator[None]:
             raise SystemExit(128 + progress.termination)
 
 
-def _wait_for_group(pid: int) -> None:
+def _finish(child: subprocess.Popen[Any], progress: _Progress) -> None:
+    finish_group(child)
+    if not progress.termination:
+        return
     # Killing the leader and waiting on it need not wait for a grandchild.
     # After reaping the leader only observe the old group, never signal it again.
     deadline = time.monotonic() + 5
     while True:
         try:
-            os.killpg(pid, 0)
+            os.killpg(child.pid, 0)
         except ProcessLookupError:
             return
         if time.monotonic() >= deadline:
-            raise TimeoutError("Mapped test group did not exit")
+            raise TimeoutError("Tool process group did not exit")
         time.sleep(0.01)
+
+
+def run_tool(cmd: list[str], repo: Path, timeout: int) -> tuple[bool, str, str]:
+    """Keep the caller's signal pending until the tool and its children are gone."""
+    progress = _Progress()
+    with (
+        _defer_termination(progress),
+        subprocess.Popen(
+            cmd,
+            cwd=repo,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as child,
+    ):
+        try:
+            deadline = time.monotonic() + timeout
+            while not progress.termination:
+                # Retry the same pipes, keeping one deadline and checking for signals.
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                try:
+                    out, err = child.communicate(timeout=min(left, 0.25))
+                except subprocess.TimeoutExpired:
+                    continue
+                return child.returncode == 0, out, err
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        finally:
+            _finish(child, progress)
 
 
 def _monitor(
@@ -415,9 +451,7 @@ def _run(
             except ValueError, TypeError:
                 return result("unverified", "Invalid test progress report.")
             finally:
-                finish_group(child)
-                if progress.termination:
-                    _wait_for_group(child.pid)
+                _finish(child, progress)
     if timed_out:
         return result(
             "timeout",

@@ -53,6 +53,28 @@ def test_pytest_progress_outlives_idle_limit(
     assert _verify(repo, "test_many.py", cache=True)["cached"]
 
 
+def test_tool_timeout_stops_the_wrappers_child(tmp_path: Path) -> None:
+    from harness_core.verify import _run_step  # pyright: ignore[reportPrivateUsage]
+
+    wrapper = """import fcntl, os, time
+if os.fork():
+    time.sleep(30)
+else:
+    with open("child", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        print("ready", file=lock, flush=True)
+        time.sleep(10)
+        print("survived", file=lock, flush=True)
+"""
+    cmd = [sys.executable, "-IS", "-c", wrapper]
+    result = _run_step("pyright", tmp_path, tmp_path, cmd, timeout=3)
+    assert result.status == "timeout" and not result.ok
+    with (tmp_path / "child").open() as lock:
+        # Wait for the child to release the lock even on a regression.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert lock.read() == "ready\n"
+
+
 def test_timeout_stops_group_and_supersedes_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
