@@ -242,7 +242,7 @@ def test_verification_and_submission_expand_scope_without_rebinding(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
     ws = tmp_path / "main"
-    init(ws / "api")
+    api = init(ws / "api")
     site = init(ws / "web")
     wid = start(config, ws, "api/item")
     (site / "verified.md").write_text("verify")
@@ -259,7 +259,23 @@ def test_verification_and_submission_expand_scope_without_rebinding(
     assert submitted["ok"], submitted
     final = work.status_work(config, ws, WRITER, include_remote=False)["local_items"][0]
     assert final["files"] == ["api/item", "web/submitted.md", "web/verified.md"]
-    assert final["scope"] == first["scope"]
+
+    def handed_in(commit: str) -> dict[str, Any]:
+        """The same checkouts and branches. What is committed there has its commit, unfinished edits have none."""
+        (source,) = first["scope"]["api"]
+        assert source["commit"] == "" and first["scope"]["web"][0]["commit"] == ""
+        return {**first["scope"], "api": [{**source, "commit": commit}]}
+
+    # The whole item is handed in, whichever of its files the command names.
+    assert final["scope"] == handed_in(git(api, "rev-parse", "HEAD").decode().strip())
+    # So the next hand-in is of the commit that is there by then.
+    newer = change(api, "newer")
+    again = work.submit_work(
+        config, ws, WRITER, work_id=wid, raw_paths=["web/submitted.md"]
+    )
+    assert again["ok"], again
+    last = work.status_work(config, ws, WRITER, include_remote=False)["local_items"][0]
+    assert last["scope"] == handed_in(newer)
 
 
 def change(repo: Path, text: str, name: str = "item") -> str:
