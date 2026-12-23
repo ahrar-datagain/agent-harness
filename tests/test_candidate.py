@@ -2479,3 +2479,30 @@ def test_a_linked_member_cannot_open_another_candidate_in_a_sibling_workspace(
     assert harness_cli.main([*args, "--workspace", str(group)]) == 0
     capsys.readouterr()
     assert ask(group, capsys, "status")["testing"] == {"api": incoming, "web": original}
+
+
+def test_a_hold_racing_publication_preserves_the_reason_and_every_pair(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import landings, radar
+
+    a = topic(repo, "a", "feature", "feature")
+    accept(repo, capsys, "a")
+    b = topic(repo, "b", "other", "other")
+    original = accept(repo, capsys, "b")["release"]["repo"]
+    assert original != b
+    held = ask(repo, capsys, "hold", "a", "--reason", "stop for review")
+    assert held["testing"]["repo"] == original and held["release"]["repo"] != original
+    git(repo, "merge", "--ff-only", original)
+    git(repo, "update-ref", LINE, original)
+    refreshed = ask(repo, capsys, "refresh")
+    assert [m["unit"] for m in refreshed["members"]] == ["a"]
+    assert refreshed["members"][0]["hold"] == "stop for review"
+    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+    shown = capsys.readouterr().out
+    assert "held, but already on the line" in shown and "stop for review" in shown
+    assert "lead" in shown and "withdraw" not in shown
+    with radar.open_db(paths.resolve(), repo) as db:
+        assert db is not None
+        pairs = landings.read(db, ["repo"])["repo"].published
+    assert {(p.source_oid, p.commit) for p in pairs} == {(a, a), (b, original)}

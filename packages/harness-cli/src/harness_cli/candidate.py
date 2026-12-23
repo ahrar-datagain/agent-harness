@@ -100,8 +100,9 @@ def _render(result: dict[str, Any]) -> str:
         status = "included"
         if m["hold"]:
             by = f" by {m['held_by']}" if m["held_by"] else ""
-            status = f"held{by} · {m['hold']}"
-        if m["adds_nothing"]:
+            label = "held, but already on the line" if m["held_published"] else "held"
+            status = f"{label}{by} · {m['hold']}"
+        elif m["adds_nothing"]:
             status = (
                 f"adds nothing · withdraw with harness candidate withdraw {m['unit']}"
             )

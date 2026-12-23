@@ -630,6 +630,27 @@ def _remaining(
                 ]
     onto = old.base.copy()
     pairs: dict[str, list[landings.Published]] = {}
+    # The lead may already have selected a head before a new hold was set.
+    # An actual advance of Build on can therefore be on the line as well.
+    tested = old.base.copy()
+    for member in old.members:
+        for key, s in member.sources.items():
+            prior = tested[key]
+            tested[key] = s.testing
+            if (
+                s.testing != prior
+                and s.testing != s.release
+                and s.testing not in graphs[key]
+            ):
+                omitted = set(s.there).union(previous.get(key, ()))
+                brought = [
+                    landings.Published(c, s.testing, prior, tracked[key])
+                    for c in s.own
+                    if c not in omitted
+                ]
+                if brought:
+                    pairs.setdefault(key, []).extend(brought)
+                    published[key].update(landings.coverage(s.commits, brought))
     retired: set[str] = set()
     for member in included:
         for key, s in member.sources.items():
@@ -950,6 +971,7 @@ def _members(
 
 def _answer(record: Candidate, *, preview: bool = False) -> Row:
     units = {m.unit for m in record.members}
+    on_line = {k: set(ids) for k, ids in record.published.items()}
     released = {
         (k, c): m.unit
         for m in record.members
@@ -1015,6 +1037,11 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
                 "clash": m.clash,
                 "clash_repo": m.clash_repo,
                 "adds_nothing": m.adds_nothing,
+                "held_published": bool(m.hold)
+                and all(
+                    set(s.commits) <= on_line.get(k, set())
+                    for k, s in m.sources.items()
+                ),
                 "held_by": m.held_by,
                 "rechain": m.rechain,
                 "sources": {
@@ -1187,7 +1214,7 @@ def run(
     heads = {k: {old.base.get(k, base)} for k, base in bases.items()}
     for m in existing:
         for k, s in m.sources.items():
-            heads[k].update([s.parent, s.release, *s.commits])
+            heads[k].update([s.parent, s.testing, s.release, *s.commits])
     for key, tip in tips.items():
         heads[key].add(tip)
     graphs: dict[str, Graph] = {}

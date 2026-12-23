@@ -118,7 +118,10 @@ held parent, so only its recorded IDs count. A subsequent hand-in can
 bring the missing changes when that parent leaves, whether the hand-in
 came before or after withdrawal. The reply names those commits and who
 restored them. A later change to the same file does not erase the mapping.
-It counts while Git still finds the release commit on the line. It grants no
+It counts while Git still finds the release commit on the line. A hold
+set after a push started cannot recall published work. Refresh also checks
+the exact Build on commits, keeps the hold and names what is already on
+the line. Publication grants no
 permission to remove branches, clean up a checkout or finish a local landing.
 
 Refresh records published commits first, then rebuilds the remaining units.
