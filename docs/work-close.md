@@ -22,7 +22,17 @@ A close judges one tree for every repository the item touches. A folder that has
 them, such as a task folder with a part of the workspace, closes nothing: a rejection there would go
 unseen. The refusal (`repository_not_here`) names the repository, its files and the workspace's main
 folder. A hand-in is taken there, and says what is left for the close. A link counts where its own name
-lies and where it leads, for the close and for the paths a review was given.
+lies and where it leads, for the close, for the paths a review was given and for the files an item is
+given.
+
+Where the whole workspace has a repository of the item no more, its checks, hand-ins and closes are
+refused too (`repository_gone`). Put it back, and what stood against it there stands again. If it is
+gone for good, start a fresh item for the files that are still here and close this one as it is
+(`--unverified-close`). No command takes the lost files out of an item: a rejection there would go with
+them.
+
+What a path of the item is, a file, a link, a folder or nothing any more, is said by the tree that is
+judged. For a repository judged by a commit that is the commit's tree, whatever lies in the checkout.
 
 - `harness work done` judges each of them as it lies in the checkout: its checked-out commit and
   every uncommitted file.

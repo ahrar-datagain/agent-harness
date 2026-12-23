@@ -1046,9 +1046,15 @@ def _judged_apart(
     there. A command is named only where it leads to a pass that counts.
     """
     work_id, files = str(item["id"]), cast(list[str], item["files"])
-    asked = work.close_subject(workspace, files)
+    asked = work.close_subject(workspace, item)
     if asked.unread:
-        code = "repository_not_here" if asked.absent else "tree_unread"
+        code = (
+            "repository_not_here"
+            if asked.absent
+            else "repository_gone"
+            if asked.gone
+            else "tree_unread"
+        )
         return code, asked.unread
     if not asked.trees or "" in receipts.files_by_repository(workspace, files):
         return "item_file_in_no_repository", work.FILE_IN_NO_REPOSITORY

@@ -2695,6 +2695,7 @@ def verify_work(
                 item = None
     if item is not None:
         _refuse_closed(item)
+        _refuse_gone(ws, item)
 
     target_paths: list[str] = list(raw_paths)
     if not target_paths and item is not None:
@@ -2905,7 +2906,8 @@ class CloseSubject(NamedTuple):
     to judge: `unread` is the line that says so, and `repo` the repository it is about.
     There are no trees then, and `commits` has only what a landing named. The same
     holds where this folder has no checkout of some of the item's repositories, which
-    `absent` names. `lies` is how the item's files lie in these trees.
+    `absent` names, and where the workspace has some of them no more, which `gone` names.
+    `lies` is how the item's files lie in these trees.
     """
 
     repo: str = ""
@@ -2915,6 +2917,7 @@ class CloseSubject(NamedTuple):
     landed: Collection[str] = ()
     unread: str = ""
     absent: Collection[str] = ()
+    gone: Collection[str] = ()
     lies: receipts.Lying | None = None
 
     @property
@@ -2939,6 +2942,8 @@ class CloseSubject(NamedTuple):
         return {
             member: "this folder has no checkout of it"
             if self.absent
+            else "the workspace does not have it any more"
+            if self.gone
             else "Git did not answer there"
             if self.unread
             else "a rejection stands there"
@@ -2950,23 +2955,67 @@ class CloseSubject(NamedTuple):
                 else " with uncommitted changes"
             )
             for member in sorted(
-                set(self.absent or self.trees or {self.repo})
+                set(self.absent or self.gone or self.trees or {self.repo})
                 - set(self.landed)
                 - unnamed
             )
         }
 
 
+def _gone(ws: Path, item: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The repositories an item was bound to that the workspace has no more, each with its files there.
+
+    Its files alone would not say so: without the repository they lie in the folder
+    around it, or in nothing.
+    """
+    scope = cast(work_scope.Scope, item.get("scope") or {})
+    home = radar.canonical_workspace(ws)
+    known = {receipts.canonical_repo_key(r, home) for r in radar.discover_repos(home)}
+    if scope.keys() <= known:
+        return {}
+    _, lost = work_scope.read_scope(ws, scope)
+    files = cast(list[str], item["files"])
+    there = {name: [f for f in files if f.startswith(f"{name}/")] for name in lost}
+    return {name: held for name, held in there.items() if held}
+
+
+def _refuse_gone(ws: Path, item: Mapping[str, Any]) -> None:
+    """Stop a check or a hand-in of an item that names a repository the workspace has no more."""
+    if gone := _gone(ws, item):
+        raise LocalRefusal(
+            "repository_gone",
+            f"{_not_there(gone)} `{Close('done', str(item['id'])).unverified()}` does that.",
+            detail={"work_id": str(item["id"])},
+        )
+
+
+def _whose(repositories: Mapping[str, Sequence[str]]) -> str:
+    return "; ".join(
+        f"{repo}: {', '.join(files[:3])}" + (", ..." if len(files) > 3 else "")
+        for repo, files in repositories.items()
+    )
+
+
+def _not_there(gone: Mapping[str, Sequence[str]]) -> str:
+    """The line for repositories of an item that the workspace has no more."""
+    one = len(gone) == 1
+    return (
+        f"repository_gone: this item also has files in {' and '.join(gone)}, and the"
+        f" workspace does not have {'it' if one else 'them'} any more"
+        f" ({_whose(gone)}). A close judges every repository of the item, and a"
+        " rejection there would go unseen, so nothing was decided here. Put"
+        f" {'it' if one else 'them'} back. If {'it is' if one else 'they are'} gone for"
+        " good, start a fresh item for the files that are still here, and close this"
+        " one as it is."
+    )
+
+
 def _not_here(absent: Mapping[str, Sequence[str]]) -> str:
     """The line for repositories of an item that this folder has no checkout of."""
-    whose = "; ".join(
-        f"{repo}: {', '.join(files[:3])}" + (", ..." if len(files) > 3 else "")
-        for repo, files in absent.items()
-    )
     return (
         f"repository_not_here: this item also has files in {' and '.join(absent)}, and"
         f" this folder has no checkout of {'it' if len(absent) == 1 else 'them'}"
-        f" ({whose}). A close judges every repository of the item, so nothing was"
+        f" ({_whose(absent)}). A close judges every repository of the item, so nothing was"
         " decided here. Close it from the workspace's main folder, which has them all."
     )
 
@@ -3010,13 +3059,13 @@ def _left_for_the_close(absent: Iterable[str]) -> str:
 
 def close_subject(
     workspace: Path,
-    files: Sequence[str],
+    item: Mapping[str, Any],
     landed: Mapping[str, str] | str = "",
     *,
     repo: str | None = None,
     only_here: bool = False,
 ) -> CloseSubject:
-    """The subject of a close of an item with these files.
+    """The subject of a close of this item: of its `files`, and of the repositories its `scope` names.
 
     `landed` names a commit for some of the item's repositories, or is one commit whose
     repository is looked for among them, or in `repo` alone. Each repository with one is judged by that
@@ -3025,10 +3074,12 @@ def close_subject(
     `receipts.workspace_live_repo_trees` reads it.
 
     A folder that lacks one of them judges nothing: a rejection or a required
-    deployment there would go unseen. `only_here` is for a hand-in, which closes
-    nothing: it takes what this folder has, and the close judges the whole item.
+    deployment there would go unseen. The same holds where the whole workspace lacks
+    one. `only_here` is for a hand-in, which closes nothing: it takes what this folder
+    has, and the close judges the whole item.
     """
     ws = workspace.resolve()
+    files = cast(list[str], item["files"])
     if repo is not None:
         # Without this the item would be closed as it lies, and the name not read at all.
         if not repo.strip():
@@ -3043,13 +3094,15 @@ def close_subject(
                 detail={"repository": repo},
             )
     absent = {} if only_here else receipts.repositories_not_here(ws, files)
-    if absent:
+    gone = {} if only_here or absent else _gone(ws, item)
+    if absent or gone:
         found = {} if isinstance(landed, str) else dict(landed)
         return CloseSubject(
             commits=found,
             landed=tuple(found),
-            unread=_not_here(absent),
+            unread=_not_here(absent) if absent else _not_there(gone),
             absent=tuple(absent),
+            gone=tuple(gone),
         )
     try:
         if isinstance(landed, str):
@@ -3377,6 +3430,7 @@ def submit_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
     _refuse_closed(item)
+    _refuse_gone(ws, item)
 
     settings_warning = _settings_warning(ws, item, ts)
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
@@ -3450,7 +3504,7 @@ def submit_work(
     submitted = work_scope.normalized(ws, target_paths)
     binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
-    subject = close_subject(ws, all_scope_paths, only_here=True)
+    subject = close_subject(ws, {"files": all_scope_paths}, only_here=True)
     # Only a committed hand-in can stand for a checkout that disappears.
     for member, sources in binding.items():
         if commit := subject.commits.get(member):
@@ -4094,7 +4148,7 @@ def land_work(
     try:
         subject = close_subject(
             ws,
-            cast(list[str], item.get("files") or []),
+            item,
             landed_sha,
             repo=landed_repo,
         )
@@ -7376,10 +7430,20 @@ def evaluate_completion_decision(
 
     files = cast(list[str], item.get("files") or [])
     if subject is None:
-        subject = close_subject(ws, files, landed or {})
+        subject = close_subject(ws, {**item, "files": files}, landed or {})
+    # Not said to somebody who is closing it that way, nor of an item that is closed.
+    close_it = (
+        ""
+        if unverified_close or is_closed(item)
+        else f" To close the item as it is: `{call.unverified()}`."
+    )
     if subject.unread:
         undecided = _undecided(
-            wid, gen, [subject.unread], len(req_criteria), item["version"]
+            wid,
+            gen,
+            [subject.unread + (close_it if subject.gone else "")],
+            len(req_criteria),
+            item["version"],
         )
         if subject.absent and on_screen:
             undecided["main_folder"] = _main_folder(ws, files)
@@ -7411,12 +7475,6 @@ def evaluate_completion_decision(
             for member in sorted(set(subject.landed) - set(lies_in))
         )
 
-    # Not said to somebody who is closing it that way, nor of an item that is closed.
-    close_it = (
-        ""
-        if unverified_close or is_closed(item)
-        else f" To close the item as it is: `{call.unverified()}`."
-    )
     # What the settings ask is read strictly where the item closes: a reader is warned.
     purpose = "land" if closing else "inspect"
     told = ui_proof.deployments_asked(

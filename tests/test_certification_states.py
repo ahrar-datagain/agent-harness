@@ -869,7 +869,7 @@ def test_a_walkthrough_of_an_item_is_recorded_for_a_repository_of_that_item(
     walked = receipts.latest_walkthrough_receipt(cfg, group, work_id=wid)
     assert walked and walked["repo"] == recorded
     # That is a tree the close judges.
-    assert work.close_subject(group, files, {}).other_tree(walked) == ""
+    assert work.close_subject(group, {"files": files}, {}).other_tree(walked) == ""
 
 
 def test_a_walkthrough_is_judged_by_the_address_it_was_captured_at(
@@ -3279,7 +3279,7 @@ def test_a_staged_change_that_the_file_no_longer_shows_is_still_uncommitted(
     file.write_text("content")
     assert _git(api, "status", "--short") == "MM a.txt"
     # The files are those of the commit and the next commit is not: no commit names it.
-    lies = work.close_subject(group, TARGET)
+    lies = work.close_subject(group, {"files": TARGET})
     assert lies.trees["api"] == receipts.git_tree_sha_for_commit(api)
     assert not lies.commits
     passed = _decide(cfg, group, wid, 1003, require_walkthrough=True)
@@ -3289,7 +3289,7 @@ def test_a_staged_change_that_the_file_no_longer_shows_is_still_uncommitted(
     refused = _decide(cfg, group, wid, 1004)
     assert "deployment_commit_missing: api has uncommitted" in refused["reasons"][0]
     # Closed by the commit that was walked, what is staged since does not matter.
-    by_commit = work.close_subject(group, TARGET, _head(group))
+    by_commit = work.close_subject(group, {"files": TARGET}, _head(group))
     assert _decide(cfg, group, wid, 1005, subject=by_commit)["ok"]
 
 
@@ -3393,16 +3393,16 @@ def test_the_other_repository_of_an_item_is_read_and_the_named_one_is_not(
     commit = _head(group)
     # Somebody's file appears in the repository the landing names. It names a commit there.
     (group / "api/note.txt").write_text("somebody else's note")
-    named = work.close_subject(group, BOTH, {"api": commit})
+    named = work.close_subject(group, {"files": BOTH}, {"api": commit})
     assert named.commits == {"api": commit, "web": _head(group, "web")}
     assert named.trees["api"] == receipts.git_tree_sha_for_commit(group / "api", commit)
     assert named.repo == "api,web"
     # In the other repository the item is judged as it lies there: a change there counts,
     (group / "web/b.txt").write_text("changed")
-    live = work.close_subject(group, BOTH, {"api": commit})
+    live = work.close_subject(group, {"files": BOTH}, {"api": commit})
     assert live.trees["web"] != named.trees["web"] and "web" not in live.commits
     # and a close without a landing reads both.
-    both = work.close_subject(group, BOTH)
+    both = work.close_subject(group, {"files": BOTH})
     assert both.commits == {} and both.trees["api"] != named.trees["api"]
     # Leaving nothing unread is the default, and it is what every caller had.
     assert receipts.workspace_live_repo_trees(group, BOTH) == (
@@ -3650,7 +3650,7 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
     assert kept["ok"] and _state(kept) == "verified"
     # What a run recorded there is for no tree the item could be closed at.
     fp = receipts.compute_tree_fingerprint(plain, ["a.txt"])
-    assert work.close_subject(plain, ["a.txt"]).other_tree(
+    assert work.close_subject(plain, {"files": ["a.txt"]}).other_tree(
         {"repo": fp.repo, "tree_sha": fp.tree_sha}
     )
     # The printed way out, run as printed.
@@ -4488,7 +4488,9 @@ def test_the_close_that_a_landing_prints_works_for_a_name_with_a_dash(
     _git(group, "clone", "-q", str(dashed), "two words")
     with pytest.raises(work.LocalRefusal) as unclear:
         work.close_subject(
-            group, ["-api/a.txt", "two words/a.txt"], _head(group, "-api")
+            group,
+            {"files": ["-api/a.txt", "two words/a.txt"]},
+            _head(group, "-api"),
         )
     assert "`--repo=-api` or `'--repo=two words'`." in unclear.value.said
 
@@ -7130,6 +7132,48 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
         if not any(pattern.search(line) for line in followed)
     ]
     assert unread == []
+
+
+def test_an_item_does_not_close_while_a_repository_of_it_is_gone(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _second_member(group)
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    wid = me.item(BOTH)
+    _checked(cfg, group, wid)
+    now = int(time.time())
+    _review(cfg, group, ["web/b.txt"], now, verdict="changes_requested")
+    close = ["work", "done", wid, "--keep-resources"]
+    assert _one(me.types(3, *close), "  - evaluation_rejected:")
+    (group / "web").rename(tmp_path / "moved")
+    line = _one(me.types(3, *close), "  - repository_gone:")
+    assert (
+        "files in web, and the workspace does not have it any more (web: web/b.txt)"
+        in line
+    )
+    # A landing of the other repository and the page about the item say the same.
+    landed = _decide(cfg, group, wid, now + 1, landed={"api": _head(group)})
+    assert landed["reasons"][0].split(" To close")[0] in line
+    assert landed["elsewhere"] == {"web": "the workspace does not have it any more"}
+    page = me.types(0, "work", "context", "--work", wid)
+    assert _one(page, "repository_gone:")
+    # So do a hand-in and a check, before anything runs.
+    for command in ("submit", "verify"):
+        said = me.types(1, "work", command, wid)
+        assert len(said) == 1 and said[0].startswith("repository_gone:")
+        assert "--unverified-close --reason ...`" in said[0]
+    # Once it is back, what stood against it still does.
+    (tmp_path / "moved").rename(group / "web")
+    assert _one(me.types(3, *close), "  - evaluation_rejected:")
+    # Gone for good, it closes as what it is.
+    (group / "web").rename(tmp_path / "moved")
+    me.follow(line, wid)
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["status"] == "closed_unverified"
 
 
 @pytest.mark.parametrize("given_by", ["start", "verify", "submit"])
