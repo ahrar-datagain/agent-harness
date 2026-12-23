@@ -96,6 +96,53 @@ def test_an_old_and_a_new_format_edit_in_one_replacement(repo: Path) -> None:
         assert [f["line"] for f in result["format_findings"]] == [3]
 
 
+def test_the_repair_of_a_syntax_error_is_checked_as_new(repo: Path) -> None:
+    """Without the old state of this one file. The other one keeps its older findings, and nothing is unverified."""
+    loop = "def read(db, rows):\n    for row in rows:\n        db.execute(row)\n"
+    broken = _base(repo, f"import os\n\n\n{loop}\n\ndef a(:\n")
+    other = _base(repo, "b=1\n", "b.py")
+    broken.write_text(f"import os\n\n\n{loop}\n\ndef a():\n    pass\n")
+    other.write_text("b=1\nc = 2\n")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    for check in (verify.verify_changed, radar.land_check):
+        result = check(cfg, repo, actor, [broken, other])
+        assert not result["ok"] and not result["comparison_errors"], result
+        assert [(f["path"], f["rule"]) for f in result["lint_findings"]] == [("sample.py", "F401")]  # fmt: skip
+        assert [f["path"] for f in result["sensor_findings"]] == ["sample.py"]
+        assert [f["path"] for f in result["older_findings"]] == ["b.py"]
+        assert result["comparison_notes"] == ["sample.py could not be parsed before this change, so what ruff and the code sensors find in it counts as new"]  # fmt: skip
+    broken.write_text("def a():\n    pass\n")
+    for check in (verify.verify_changed, radar.land_check):
+        assert check(cfg, repo, actor, [broken, other])["ok"]
+
+
+def test_the_note_is_shown(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    broken = _base(repo, "def a(:\n")
+    broken.write_text("def a():\n    pass\n")
+    for command in ("verify-changed", "land-check"):
+        assert harness_cli.main([command, "--workspace", str(repo), str(broken)]) == 0
+        assert "[note] sample.py could not be parsed before" in capsys.readouterr().out
+
+
+def test_no_note_beside_files_that_could_be_parsed(repo: Path) -> None:
+    """A shell script is no Python, and an old state with a warning is a good one."""
+    script, good = _base(repo, "echo (\n", "a.sh"), _base(repo, 'a = "\\d"\n', "b.py")
+    script.write_text("echo hello\n")
+    good.write_text('a = "\\d"\nb = 1\n')
+    for result in _checks(repo, good):
+        assert result["ok"] and result["comparison_notes"] == []
+    cfg, actor = paths.resolve(), radar.current_actor()
+    assert radar.land_check(cfg, repo, actor, [script, good])["comparison_notes"] == []
+
+
+def test_a_file_that_still_cannot_be_parsed_stays_unverified(repo: Path) -> None:
+    broken = _base(repo, "def a(:\n")
+    broken.write_text("def b(:\n")
+    for result in _checks(repo, broken):
+        assert not result["ok"] and result["comparison_errors"]
+        assert not result["comparison_notes"]
+
+
 def test_moved_sensor_and_duplicate(repo: Path) -> None:
     block = "def read(db, rows):\n    for row in rows:\n        db.execute(row)\n"
     target = _base(repo, block)

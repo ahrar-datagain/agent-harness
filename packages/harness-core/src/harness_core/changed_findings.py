@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -38,6 +39,7 @@ class Comparison:
     older: list[Row] = field(default_factory=list[Row])
     bases: list[str] = field(default_factory=list[str])
     errors: list[str] = field(default_factory=list[str])
+    notes: list[str] = field(default_factory=list[str])
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
         # Never serialize identity keys. An earlier occurrence can cover only one
@@ -61,6 +63,7 @@ class Comparison:
             "lint_findings": self.findings("lint"),
             "leak_hits": self.findings("leak"),
             "comparison_errors": self.errors,
+            "comparison_notes": self.notes,
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
@@ -399,6 +402,16 @@ def _formatted(
     return found
 
 
+def _parses(path: Path) -> bool:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(path.read_bytes())
+    except SyntaxError, ValueError:
+        return False
+    return True
+
+
 def _format_rows(
     root: Path,
     files: list[str],
@@ -565,6 +578,11 @@ def compare(
                 }
                 _stage(parent, source_prior, repo)
                 aliases = {ref.path: name for name, ref in source_prior.items()}
+                broken = {
+                    path
+                    for path in aliases
+                    if path.endswith(".py") and not _parses(parent / path)
+                }
                 if include_sensors:
                     result.add(
                         _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
@@ -573,10 +591,13 @@ def compare(
                 py = [p for p in selected if p.endswith(".py")]
                 tool = tools(repo, "ruff") if py else None
                 if tool:
+                    # One file that ruff cannot parse would leave it without an answer for all of them.
                     old = [
                         prior[p].path
                         for p in py
-                        if p in prior and prior[p].path.endswith(".py")
+                        if p in prior
+                        and prior[p].path.endswith(".py")
+                        and prior[p].path not in broken
                     ]
                     _configure(parent, repo, old)
                     result.add(
@@ -587,6 +608,11 @@ def compare(
                         _lint_rows(parent, old, tool, prefix, aliases),
                         _lint_rows(repo, py, tool, prefix),
                     )
+                result.notes += [
+                    f"{prefix}{aliases[path]} could not be parsed before this change, "
+                    "so what ruff and the code sensors find in it counts as new"
+                    for path in sorted(broken)
+                ]
             if _base(repo) != base:
                 raise ValueError("base changed")
         except (

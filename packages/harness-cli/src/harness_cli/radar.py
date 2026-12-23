@@ -418,6 +418,8 @@ def _print_comparison(report: dict[str, Any]) -> None:
             print(f"  [not compared] {step['repo']} / {step['name']}")
     for error in report["comparison_errors"]:
         print(f"  [unverified] {error}")
+    for note in report["comparison_notes"]:
+        print(f"  [note] {note}")
     for item in report["format_findings"]:
         print(f"  [ruff-format] {item['path']}:{item['line']}")
     for item in report["lint_findings"]:
