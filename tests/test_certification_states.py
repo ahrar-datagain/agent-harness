@@ -6302,11 +6302,16 @@ def test_an_item_of_an_older_version_closes_and_says_what_is_not_shown(
     wid = work.start_work(
         cfg, root, WRITER, title="Older", offline=True, raw_files=[file]
     )["item"]["id"]
-    # As that version wrote it.
+    # As that version wrote it, and at the start it wrote down neither commits nor a line.
     with work.open_db(cfg, root, write=True) as db:
         db.execute(
             "UPDATE work_items SET scope_json=?, checkout=?, branch=? WHERE id=?",
             (*wrote, wid),
+        )
+        db.execute(
+            "UPDATE work_events SET meta_json=json_remove(meta_json, '$.heads', '$.lines')"
+            " WHERE work_id=? AND kind='start'",
+            (wid,),
         )
     page = _decide(cfg, root, wid, int(time.time()))
     closed = work.done_work(cfg, root, WRITER, work_id=wid)

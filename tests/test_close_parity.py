@@ -1,6 +1,7 @@
 """Terminal work decisions on local temporary repositories, without remote ticket calls."""
 
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -1576,7 +1577,10 @@ def test_separate_sources_for_the_same_item_require_a_hand_in(
     assert str(linked) in left_outside(named)
 
 
-@pytest.mark.parametrize("how", ["helper", "named", "test added", "renamed", "squash"])
+@pytest.mark.parametrize(
+    "how",
+    ["helper", "named", "test added", "renamed", "squash", "squash, one file left out"],
+)
 def test_a_submission_includes_what_its_commit_brought(
     config: paths.HarnessPaths,
     tmp_path: Path,
@@ -1604,12 +1608,12 @@ def test_a_submission_includes_what_its_commit_brought(
         git(root, "commit", "-qm", "different rename")
         git(root, "update-ref", LINE, "HEAD")
     else:
-        if how == "squash":
+        if how.startswith("squash"):
             change(linked, "feature")
         change(linked, "work", "helper")
     submit(config, linked, wid)
     other = ""
-    if how in ("named", "squash"):
+    if how == "named" or how.startswith("squash"):
         other = change(root, "separate", "outside")
         git(root, "update-ref", LINE, other)
     if how == "named":
@@ -1620,17 +1624,33 @@ def test_a_submission_includes_what_its_commit_brought(
         squash = change(root, "feature")
         change(root, "later", "helper")
         git(root, "update-ref", LINE, "HEAD")
+        # The line had both files just as they were handed in. Somebody went on with one.
+        result = work.done_work(config, root, WRITER, work_id=wid)
+        assert result["ok"] and not result["decision"]["parity"]["work_elsewhere"]
+        assert work.land_work(config, root, WRITER, work_id=wid, landed_sha=squash)[
+            "ok"
+        ]
+        return
+    elif how.startswith("squash"):
+        # The line never had this helper, only what somebody else put there.
+        squash = change(root, "feature")
+        change(root, "later", "helper")
+        git(root, "update-ref", LINE, "HEAD")
         result = work.done_work(config, root, WRITER, work_id=wid)
         assert (
             not result["ok"]
             and "work land" in str(result["reasons"])
             and "--sha" in str(result["reasons"])
         )
+        # Nor does the squash close it by its name, until a commit there has the rest.
         monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
         issue = result["decision"]["parity"]["issues"][0]
-        words = shlex.split(issue["next_command"].replace("<commit>", squash))
-        assert words[:3] == ["harness", "work", "land"] and squash in words
-        assert harness_cli.main(words[1:]) == 0
+        rest = change(root, "work", "helper")
+        git(root, "update-ref", LINE, "HEAD")
+        for commit, code in (squash, 3), (rest, 0):
+            words = shlex.split(issue["next_command"].replace("<commit>", commit))
+            assert words[:3] == ["harness", "work", "land"] and commit in words
+            assert harness_cli.main(words[1:]) == code, commit
         return
     else:
         result = work.done_work(config, root, WRITER, work_id=wid)
@@ -1967,11 +1987,18 @@ def test_source_dates_do_not_hide_work(
     assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
 
 
-@pytest.mark.parametrize("later", ["", "helper", "other"])
+@pytest.mark.parametrize(
+    ("later", "had_it"),
+    [
+        ("", True),
+        ("helper", True),
+        ("other", True),
+        ("helper", False),
+        ("other", False),
+    ],
+)
 def test_publication_compares_every_merge_base(
-    config: paths.HarnessPaths,
-    tmp_path: Path,
-    later: str,
+    config: paths.HarnessPaths, tmp_path: Path, later: str, had_it: bool
 ) -> None:
     root = remote(tmp_path)
     fork = git(root, "rev-parse", "HEAD").decode().strip()
@@ -1987,25 +2014,28 @@ def test_publication_compares_every_merge_base(
     submit(config, root, wid)
     git(root, "switch", "-q", "main")
     git(root, "merge", "--no-ff", "-qm", "join on main", a)
-    if later:
+    if later and had_it:
         change(root, "submitted", later)
     joined = git(root, "rev-parse", "HEAD").decode().strip()
     assert set(
         git(root, "merge-base", "--all", source, joined).decode().splitlines()
     ) == {a, b}
-    assert not git(root, "diff", "--name-only", source, joined)
+    assert had_it == (not git(root, "diff", "--name-only", source, joined))
     if later:
         change(root, "afterwards", later)
     git(root, "update-ref", LINE, "HEAD")
     result = work.done_work(config, root, WRITER, work_id=wid)
-    if not later:
+    if had_it:
+        # The line had every file as it was handed in. What came after takes nothing back.
         assert result["ok"], result["reasons"]
-        return
-    assert not result["ok"] and "parity_item_unpublished" in str(result["reasons"])
-    assert "work land" in str(result["reasons"]) and "doctor" not in str(
-        result["reasons"]
-    )
-    assert work.land_work(config, root, WRITER, work_id=wid, landed_sha=joined)["ok"]
+        assert not result["decision"]["parity"]["work_elsewhere"]
+    else:
+        assert not result["ok"] and "parity_item_unpublished" in str(result["reasons"])
+        assert "work land" in str(result["reasons"]) and "doctor" not in str(
+            result["reasons"]
+        )
+    named = work.land_work(config, root, WRITER, work_id=wid, landed_sha=joined)
+    assert named["ok"] is had_it, named["reasons"]
 
 
 def test_unrelated_histories_name_the_missing_base_and_the_escape(
@@ -2475,12 +2505,12 @@ def test_a_lead_can_name_the_published_tip_over_competing_work(
         assert "uncommitted" in str(result["reasons"]).lower() and "another" in str(
             result["reasons"]
         )
-    issue = next(
-        i
-        for i in result["decision"]["parity"]["issues"]
-        if "work land" in i["next_command"]
-    )
-    command = issue["next_command"]
+    # Over a commit that Git cannot merge, whoever has that folder is told to merge there
+    # first. The lead's own way is printed beside it, one command, and it leaves the folder.
+    (issue,) = result["decision"]["parity"]["issues"]
+    printed = f"{issue['message']} `{issue['next_command']}`"
+    (command,) = re.findall(r"`(harness work land [^`]*)`", printed)
+    assert issue["next_command"].startswith("git ") == (other == "committed")
     assert "--allow-cross-thread" in command and tip in command
     monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
     follow(command)
