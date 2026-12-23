@@ -118,7 +118,7 @@ def test_the_first_with_room_that_takes_work_unasked(
     text += GOOD.replace("big", "other").replace("~/code", "~/elsewhere") + "any = true"
     config.host_toml.write_text(text)
 
-    def look(machine: trip.Machine, of: Size) -> dict[str, str]:
+    def look(machine: trip.Machine, of: Size, _needs: object) -> dict[str, str]:
         name = "here" if machine.reach[0] == "sh" else machine.reach[-1]
         names.append(name)
         assert (of, machine.silence) == (size, machines.ANSWER_S)

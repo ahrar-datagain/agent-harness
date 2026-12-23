@@ -6,7 +6,7 @@ The settings stay on this machine. What another machine gives to runs is in its 
 import re
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -106,18 +106,19 @@ def for_checkout(
 
 
 def first_free(
-    config: paths.HarnessPaths, repo: Path, size: Size
+    config: paths.HarnessPaths, repo: Path, size: Size, needs: Sequence[str] = ()
 ) -> tuple[str, Machine, dict[str, str]]:
     """The first machine with room for this now, and why not the others that were asked. If none has: this one.
 
     Others are asked only if this one has none, and only those whose settings let work come without being sent there.
+    One that lacks a tool in `needs` is passed over like one without room.
     """
     asked = {HERE: for_checkout(config, HERE, repo)}
 
     def why_not(name: str) -> str:
         try:
             asked[name] = for_checkout(config, name, repo, unasked=True)
-            view = trip.look(replace(asked[name], silence=ANSWER_S), size)
+            view = trip.look(replace(asked[name], silence=ANSWER_S), size, needs)
         except HarnessError as error:
             return error.code
         except trip.Gone as gone:

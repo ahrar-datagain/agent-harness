@@ -155,10 +155,17 @@ def _entry(path: bytes) -> tuple[bytes, bytes]:
 def differences(
     folder: Path, want: Mapping[bytes, tuple[bytes, bytes]]
 ) -> list[tuple[Side, str]]:
-    """What is not as in the commit, each with its side. Empty means proven. The repository's own data is left out."""
+    """What is not as in the commit, each with its side. Empty means proven. The repository's own data is left out.
+
+    A folder of which nothing is in the commit is named once, with a `/` at its end, and nobody looks into it. Packages
+    that a build puts there can be tens of thousands of files.
+    """
     root = os.fsencode(folder)
     found: dict[bytes, Side] = {}
     seen: set[bytes] = set()
+    known = {
+        name[:at] for name in want for at, sign in enumerate(name) if sign == ord("/")
+    }
 
     def unreadable(error: OSError) -> None:
         found[os.path.relpath(os.fsencode(error.filename), root)] = "unreadable"
@@ -167,6 +174,11 @@ def differences(
         if base == root and b".git" in folders:
             folders.remove(b".git")
         links = [name for name in folders if os.path.islink(os.path.join(base, name))]
+        for name in {*folders} - {*links}:
+            short = os.path.relpath(os.path.join(base, name), root)
+            if short not in known:
+                folders.remove(name)
+                found[short + b"/"] = "only in the folder"
         for name in (*files, *links):
             path = os.path.join(base, name)
             short = os.path.relpath(path, root)

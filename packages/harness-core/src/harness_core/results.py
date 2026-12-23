@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -14,6 +15,7 @@ from harness_core.errors import HarnessError
 from harness_core.run_service import OUTCOME, Outcome, exactly
 
 ENDS = ("passed", "skipped", "failed")
+PREPARED: Final = {"argv": [""], "exit_code": (0, None), "ran_s": 0.0}
 _KNOWN = ("with", "found", "not collected", *ENDS, "over")
 
 
@@ -73,6 +75,18 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         "runtimes": {program: sorted(those) for program, those in versions.items()},
         "wrong": sorted(wrong),
     }
+
+
+def ready(rows: Any, done: Outcome) -> bool:
+    """Whether these can be the preparations of a run that ended like this.
+
+    The first that does not succeed is the last. And a command that has an exit code began, so all of them had gone well.
+    """
+    if not exactly(rows, [PREPARED]):
+        return False
+    good = rows if done.exit_code is not None else rows[:-1]
+    times = all(0 <= row["ran_s"] < math.inf for row in rows)
+    return times and all(row["exit_code"] == 0 for row in good)
 
 
 def _digest(value: object) -> str:
@@ -136,6 +150,9 @@ def _fits(row: dict[str, Any]) -> bool:
         sent = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", row["commit"])
         if not sent or type(row["machine"]) is not str or not row["machine"]:
             return False
+    had = row.get("tools", {})
+    if not exactly([*had, *had.values()], [""]) or not ready(row.get("prepare", []), end):  # fmt: skip
+        return False
     if row["proof"] == "exit_code" or end.outcome != "finished":
         return True
     # It passes for tests that were counted. So the counts are looked at like those of the run itself.

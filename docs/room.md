@@ -197,12 +197,14 @@ Files that it writes there do not.
 4. All that follows is one run there, with its limits and its end: unpack, build
    the environment, compare, the command, compare again. What a step leaves
    running is ended before the next one. Everything before the command has ten
-   minutes together, and what comes after it two. `--limit` is for the command.
+   minutes together, and what comes after it two. `--limit` is for the command,
+   and for `--prepare`.
    - With a `uv.lock`, the environment is built outside the source. A stale lock
      file is refused.
    - Every file is compared with the commit as raw bytes, with its executable bit
      and link target. A difference is named with its side, and the command does
-     not run. New files are named and allowed, because a build may make some.
+     not run. New files are named and allowed, because a build may make some. A
+     folder in which nothing is from the commit is named once, as `built/`.
    - The command gets a new, empty home and a short, fixed environment.
 5. The folder there is removed, and with it one for temporary files in `/tmp`,
    where paths stay short enough for sockets. Only downloaded packages stay, up
@@ -232,6 +234,50 @@ settings. For more speed, use `--parts`.
 
 **When the connection drops, the run ends.** Nothing is repeated on its own.
 `harness machines` shows how the trips of the last 30 days ended.
+
+### Programs and preparations that a run needs
+
+```sh
+harness run --on big --tool node-22 --prepare 'npm ci' --limit 10m --tests -- uv run --no-sync pytest -q
+```
+
+**`--tool node-22` asks for a program and the first number of its version.** Where it
+is, the machine that runs says in its own `host.toml`:
+
+```toml
+[tools]
+node-22 = "~/tools/node-22/bin/node"    # the program itself, absolute or below the home folder
+```
+
+- Nothing is searched, fetched or chosen. **If the line is missing, leads to no
+  program called `node`, or that one says that it has another version, the run is
+  `not_started`** before it waits for room. One line says what is missing and on
+  which machine. `--on any` passes over such a machine.
+- Its folder comes first on the path of everything that runs: the preparations,
+  the search for the tests and each part. So `npm` beside `node` is found too.
+- `tools` in the report has the whole version: `{"node-22": "22.24.0"}`. With
+  `--tests`, `runtimes.node` says what a test found under that name. Compare the
+  two if the command brings an environment of its own, which may have another one.
+- A machine needs no `[tools]`. Put the line there only when this version of the
+  harness is installed: an older one refuses a part that it does not know.
+
+**`--prepare 'npm ci'` runs one command once**, at the top of the copy, after the
+environment is built and before everything is compared with the commit. Give it
+again for the next one. It is split into words as a shell would, and there is no
+shell: for a variable or a pipe, write `--prepare "sh -c '…'"`.
+
+- **Its time is taken off `--limit`.** With `--parts` that is the limit of the
+  search for the tests, which comes right after it. What it made is there for all parts.
+- One that does not succeed is the last, and the run is `not_started` with
+  `prepare_failed`. What it leaves running is ended.
+- **What it writes has to be new.** If it changes a file of the commit, the command
+  does not run.
+- `prepare` in the report has one row for each that has begun, with `argv`,
+  `exit_code` and `ran_s`. Without an exit code it was ended at the limit, or
+  there is no such program.
+
+The folder there has another name each time. A command that needs it in a variable
+says so itself: `-- sh -c 'PACKS="$PWD/packs" exec uv run --no-sync pytest -q'`.
 
 ### A test set in parts
 
@@ -491,6 +537,9 @@ done before you start it again.
 | `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
 | `machine_only_by_name` | It has no `any = true`. Name it with `--on`. |
 | `machine_settings_changed` | Its entry in `host.toml` has changed since it was chosen. The content was not sent. Start it again. |
+| `tool_unknown`, `tool_missing`, `tool_wrong_version` | That machine lacks a program that `--tool` asks for. The line in the output names it, and what is wrong with `[tools]` in its `host.toml`: no such line, no such program there, or one with another version. |
+| `tool_hidden`, `tool_settings_invalid` | The folder of one tool also has a program with the name of another. Or `[tools]` is no table. |
+| `prepare_failed` | A command given with `--prepare` did not return 0, or was ended at `--limit`. What it printed stands above. `prepare_timed_out`: it could not even be ended in time. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
 | `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell, or the answer is not one of ours. |
 | `report_unreadable` | There is no result. `missing`: no plain file of yours is there. `empty`: the caller was ended, or it could not be written. `not_json`, `malformed`: it is cut off or not from `harness run`. `unknown_schema`: another version of the harness wrote it. Start the run again. |

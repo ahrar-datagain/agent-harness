@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import content, files, parts, paths, room, trip
+from harness_core import content, files, parts, paths, room, tools, trip
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
@@ -55,6 +56,12 @@ _ENDED = {
     "room_not_set": "that machine has no [room] yet, see `harness machines`",
     "room_run_unknown": "nobody can say what one of the runs there takes, see above",
     "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
+    "tool_unknown": "[tools] in its host.toml has no such line",
+    "tool_missing": "[tools] in its host.toml does not lead to such a program",
+    "tool_wrong_version": "the program that [tools] in its host.toml leads to has another version",
+    "tool_hidden": "two of the tools are in each other's way there",
+    "tool_settings_invalid": "[tools] in its host.toml is no table",
+    "prepare_failed": "a preparation did not succeed",
     "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
 }
 _NOT_SET = {
@@ -129,6 +136,27 @@ def _machine(text: str) -> str:
     return text
 
 
+def _tool(text: str) -> str:
+    if not tools.NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "name a program and the first number of its version, as node-22"
+        )
+    return text
+
+
+def _one_command(text: str) -> list[str]:
+    """Split as a shell would, and nothing else of a shell. What looks like more of one is most likely meant as that."""
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        argv = []
+    if not argv or {*argv} & {"|", "||", "&", "&&", ";", "<", ">", ">>"}:
+        raise argparse.ArgumentTypeError(
+            "write one command without a shell, and --prepare again for the next one"
+        )
+    return argv
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness run",
@@ -173,6 +201,22 @@ def _parser() -> argparse.ArgumentParser:
         metavar="N",
         help="cut the tests into N parts, each with a place, --cores, --memory and --limit of its own",
     )
+    there.add_argument(
+        "--tool",
+        type=_tool,
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a program that has to be there, as node-22. That machine's [tools] says where. Can be repeated",
+    )
+    there.add_argument(
+        "--prepare",
+        type=_one_command,
+        action="append",
+        default=[],
+        metavar="COMMAND",
+        help="one command to run once before that, as 'npm ci'. Its time is taken off --limit. Can be repeated",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     return parser
 
@@ -205,8 +249,12 @@ def run(argv: Sequence[str]) -> int:
         command = command[1:]
     if not command:
         parser.error("name a command after --")
-    if args.on is None and (args.commit is not None or args.tests):
-        parser.error("--commit and --tests go with --on")
+    if args.on is None and (
+        args.commit is not None or args.tests or args.tool or args.prepare
+    ):
+        parser.error("--commit, --tests, --tool and --prepare go with --on")
+    if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
+        parser.error("name each program with one version")
     if args.parts and not args.tests:
         parser.error("--parts goes with --tests")
     if args.report is not None:
@@ -280,7 +328,7 @@ def _travel(
     if not (unasked := args.on == machines_.ANY):
         machine = machines_.for_checkout(config, args.on, repo)
     else:
-        args.on, machine, full = machines_.first_free(config, repo, size)
+        args.on, machine, full = machines_.first_free(config, repo, size, args.tool)
         how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
         told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
         _say(f"{how} {args.on}{told}")
@@ -301,6 +349,8 @@ def _travel(
         label=args.label,
         tests=args.tests,
         count=args.parts,
+        needs=args.tool,
+        prepare=args.prepare,
         stop=stop,
         tell=tell,
     )
@@ -311,6 +361,9 @@ def _travel(
         counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
         in_parts = f" in {seen['of']} parts" if "of" in seen else ""
         _say(f"{seen['tests']} tests found{in_parts}: {counts}")
+    for row in came.prepare:
+        if row["exit_code"] != 0:
+            _say(f"preparation: {shlex.join(row['argv'])}: exit {row['exit_code']}")
     for title, rows in (
         ("not as in the commit", [": ".join(row) for row in came.changed]),
         ("failed", seen["not_passed"] if "of" in seen else []),
@@ -332,6 +385,8 @@ def _travel(
         "command": command,
         "changed": came.changed,
         "tests": came.tests,
+        "tools": came.tools,
+        "prepare": came.prepare,
     }
 
 

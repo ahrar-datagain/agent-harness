@@ -254,6 +254,17 @@ CONTRADICTIONS: list[dict[str, Any]] = [
     {"tests": TESTS | {"runtimes": []}},
     {"tests": results.judge([["over", ""]]) | {"wrong": []}},
     {"tests": TESTS | {"passed": 0, "failed": 1, "not_passed": ["a"]}},
+    # The command has ended. So every tool was there, and every preparation had gone well.
+    {"tools": ["loom-7"]},
+    {"tools": {"loom-7": None}},
+    {"prepare": {"argv": ["a"]}},
+    {"prepare": [["a"]]},
+    {"prepare": [{"argv": ["a"], "exit_code": 0}]},
+    {"prepare": [{"argv": "a", "exit_code": 0, "ran_s": 1.0}]},
+    {"prepare": [{"argv": ["a"], "exit_code": 1, "ran_s": 1.0}]},
+    {"prepare": [{"argv": ["a"], "exit_code": None, "ran_s": 1.0}]},
+    {"prepare": [{"argv": ["a"], "exit_code": 0, "ran_s": -1.0}]},
+    {"prepare": [{"argv": ["a"], "exit_code": 0, "ran_s": float("nan")}]},
 ]
 
 
@@ -262,6 +273,18 @@ def test_a_report_that_contradicts_itself_is_none(
     tmp_path: Path, change: dict[str, Any]
 ) -> None:
     assert reads(tmp_path, REPORT | change) == "malformed"
+
+
+def test_a_report_says_what_was_there_and_how_the_preparations_ended(
+    tmp_path: Path,
+) -> None:
+    good, bad = ({"argv": ["a", "b"], "exit_code": code, "ran_s": 1.5} for code in (0, 3))  # fmt: skip
+    more = {"tools": {"loom-7": "7.1.0"}, "prepare": [good, good]}
+    assert reads(tmp_path, REPORT | more) == ""
+    never = Outcome("not_started", reason="prepare_failed", ended=True).to_dict()
+    row = REPORT | never | {"proof": "exit_code", "tests": None}
+    for ready, says in (([bad], ""), ([good, bad], ""), ([good, bad | {"exit_code": None}], ""), ([bad, good], "malformed")):  # fmt: skip
+        assert reads(tmp_path, row | {"prepare": ready}) == says
 
 
 @pytest.mark.parametrize("schema", [2, True, "1", None])

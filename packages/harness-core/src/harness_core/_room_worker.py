@@ -32,6 +32,7 @@ class Step(TypedDict):
     argv: list[str]
     cwd: str
     env: dict[str, str]
+    counts: bool
 
 
 class Job(TypedDict):
@@ -199,10 +200,13 @@ def main() -> int:
         return 0
     # The job is a sign of life too, and the first of the others may have come along with it.
     notify(b"WATCHDOG=1")
-    began = time.monotonic()
+    began, spent = time.monotonic(), 0.0
     os.umask(job["umask"])
     for step in job["before"]:
-        how, code, _ = watch(step, steps, began + job["before_s"])
+        since = time.monotonic()
+        # One that counts keeps the limit of the command itself, and can say so. This is the stop behind it.
+        most = since + job["limit"] + SETTLE_S if step["counts"] else began + spent + job["before_s"]  # fmt: skip
+        how, code, _ = watch(step, steps, most)
         if how == "cancelled":
             record("cancelled", reason="before_the_command")
             return 1
@@ -210,8 +214,10 @@ def main() -> int:
             why = "failed" if how == "finished" else how
             record("not_started", reason=f"{step['name']}_{why}")
             return 1
+        if step["counts"]:
+            spent += time.monotonic() - since
     began = time.monotonic()
-    how, code, has_begun = watch(job["command"], steps, began + job["limit"])
+    how, code, has_begun = watch(job["command"], steps, began + job["limit"] - spent)
     if not has_begun:
         if how == "cancelled":
             record("cancelled", reason="before_the_command")

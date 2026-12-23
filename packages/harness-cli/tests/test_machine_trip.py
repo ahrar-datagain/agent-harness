@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -251,6 +252,104 @@ def test_a_set_in_parts_on_this_machine(
     assert harness_cli.main([*ask, "--", "x"]) == 2
 
 
+def loom(base: Path, home: str, name: str = "loom-7", version: str = "7.1.0") -> Path:
+    """An invented program that calls itself `node`, so what a test finds can be compared, and a line for it."""
+    at = base / f"{home}-{name}/{name.rpartition('-')[0]}"
+    at.parent.mkdir()
+    at.write_text(f"#!/bin/sh\necho v{version}\n")
+    at.chmod(0o755)
+    settings = base / home / ".config/agent-harness/host.toml"
+    settings.write_text(f'{settings.read_text()}[tools]\n{name} = "{at}"\n')
+    return at
+
+
+def test_a_tool_and_a_preparation_stand_in_the_report(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    repo, report = Path.cwd(), base / "report.json"
+    loom(base, "there", "node-7")
+    (repo / "test_a.py").write_text("def test_1(): assert open('made').read() == 'x y'\n")  # fmt: skip
+    git(repo, "commit", "-qam", "needs what is made first")
+    more = ["--tool", "node-7", "--prepare", "sh -c 'printf \"x y\" > made'", "--prepare", "test -s made"]  # fmt: skip
+    pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    code = harness_cli.main([*ASK, *more, "--tests", "--report", str(report), "--", *pytest_run])  # fmt: skip
+    err = capfd.readouterr().err
+    assert code == 0 and "preparation" not in err
+    row = read_report(report)
+    # What a test finds under this name is what was asked for.
+    assert (row["tools"], row["tests"]["runtimes"]["node"]) == ({"node-7": "7.1.0"}, ["7.1.0"])  # fmt: skip
+    assert [one["argv"] for one in row["prepare"]] == [["sh", "-c", 'printf "x y" > made'], ["test", "-s", "made"]]  # fmt: skip
+    assert [one["exit_code"] for one in row["prepare"]] == [0, 0]
+    assert row["command"] == pytest_run and row["changed"] == [["only in the folder", "made"]]  # fmt: skip
+    # Without them the fields are there and empty.
+    report.unlink()
+    assert harness_cli.main([*ASK, "--report", str(report), "--", "true"]) == 0
+    row = read_report(report)
+    assert (row["tools"], row["prepare"]) == ({}, [])
+
+
+def test_what_was_missing_is_said(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    report = base / "report.json"
+    loom(base, "there", "loom-8", "8.0.0")
+    ask = [*ASK, "--report", str(report)]
+    assert harness_cli.main([*ask, "--tool", "loom-7", "--", "true"]) == 70
+    said = capfd.readouterr()
+    assert f"on {socket.gethostname()}: [tools] in host.toml has no line loom-7" in said.out  # fmt: skip
+    assert "not started ([tools] in its host.toml has no such line)" in said.err
+    row = read_report(report)
+    assert (row["outcome"], row["reason"], row["tools"]) == ("not_started", "tool_unknown", {})  # fmt: skip
+    report.unlink()
+    more = ["--tool", "loom-8", "--prepare", "true", "--prepare", "sh -c 'exit 3'"]
+    assert harness_cli.main([*ask, *more, "--", "true"]) == 70
+    err = capfd.readouterr().err
+    assert "harness run: preparation: sh -c 'exit 3': exit 3" in err
+    assert "preparation: true" not in err
+    assert "not started (a preparation did not succeed)" in err
+    row = read_report(report)
+    assert (row["reason"], row["tools"]) == ("prepare_failed", {"loom-8": "8.0.0"})
+    assert [one["exit_code"] for one in row["prepare"]] == [0, 3]
+
+
+def test_a_job_goes_where_its_tool_is(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machines, "ANSWER_S", 30.0)
+    settings = base / "home/.config/agent-harness/host.toml"
+    settings.write_text(settings.read_text() + "any = true\n" + ROOM)
+    ask = ["run", "--on", "any", *ASK[3:], "--tool", "loom-7", "--", "loom"]
+    loom(base, "there")
+    assert harness_cli.main(ask) == 0
+    said = capfd.readouterr()
+    assert "goes to big. here: [tools] in its host.toml has no such line" in said.err
+    assert said.out == "v7.1.0\n"
+    # Nobody has it. Then it is not started, and does not wait for a machine that will never have room.
+    (base / "there/.config/agent-harness/host.toml").write_text(ROOM)
+    assert harness_cli.main(ask) == 70
+    assert "not started ([tools] in its host.toml" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("more", "says"),
+    [
+        (["--tool", "loom"], "as node-22"),
+        (["--tool", "loom-7.1"], "as node-22"),
+        (["--tool", "loom-7", "--tool", "loom-8"], "each program with one version"),
+        (["--tool", "loom-7", "--tool", "loom-7"], "each program with one version"),
+        (["--prepare", ""], "one command without a shell"),
+        (["--prepare", "npm ci && npm test"], "one command without a shell"),
+        (["--prepare", "sort < names"], "one command without a shell"),
+        (["--prepare", "echo 'open"], "one command without a shell"),
+    ],
+)
+def test_what_cannot_be_meant_is_refused_at_once(
+    base: Path, capfd: pytest.CaptureFixture[str], more: list[str], says: str
+) -> None:
+    assert harness_cli.main([*ASK, *more, "--", "true"]) == 2
+    assert says in capfd.readouterr().err and not (base / "asked").exists()
+
+
 WAYS = {
     "--on here": 70,
     "--on any": 70,
@@ -259,11 +358,14 @@ WAYS = {
     "--on here --tests": 70,
     "--on here --tests --parts 2": 70,
     "--on any --tests --parts 2": 70,
+    "--on here --tool loom-7 --prepare x": 70,
     # Without --on there is no way to these at all.
     "--commit HEAD": 2,
     "--tests": 2,
     "--parts 2": 2,
     "--tests --parts 2": 2,
+    "--tool loom-7": 2,
+    "--prepare x": 2,
 }
 
 
@@ -303,7 +405,7 @@ def test_nothing_is_started_a_second_time(
         gone.append(machine)
         return trip.Arrival(Outcome("not_started", reason="content_failed"))
 
-    def look(machine: trip.Machine, _size: object) -> dict[str, str]:
+    def look(machine: trip.Machine, *_asked: object) -> dict[str, str]:
         return {"obstacle": "cores_taken" if machine.reach[0] == "sh" else ""}
 
     monkeypatch.setattr(trip, "travel", travel)
@@ -349,7 +451,7 @@ def test_a_machine_that_changes_its_mind_while_it_is_asked_gets_nothing(
     entry = settings.read_text()
     settings.write_text(entry + "any = true\n")
 
-    def look(machine: trip.Machine, _size: object) -> dict[str, str]:
+    def look(machine: trip.Machine, *_asked: object) -> dict[str, str]:
         if machine.reach[0] == "sh":
             return {"obstacle": "cores_taken"}
         other = entry.replace("alias", "nowhere") if "true" in change else entry

@@ -138,6 +138,7 @@ class Step:
     argv: Sequence[str]
     cwd: Path
     env: Mapping[str, str]
+    counts: bool = False  # Whether the time of a step before the command is taken off the limit of the command.
 
     def row(self) -> dict[str, Any]:
         return {
@@ -145,6 +146,7 @@ class Step:
             "argv": [*self.argv],
             "cwd": str(self.cwd),
             "env": dict(self.env),
+            "counts": self.counts,
         }
 
 

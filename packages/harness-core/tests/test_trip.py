@@ -275,6 +275,15 @@ def when(check: Callable[[], bool], act: Callable[[], object]) -> threading.Thre
     return thread
 
 
+PYTEST = f"{sys.executable} -m pytest -q -p no:cacheprovider"
+
+
+def put_tests(world: World, **files: str) -> None:
+    for name, text in files.items():
+        (world.repo / f"test_{name}.py").write_text(text)
+    world.commit()
+
+
 def ended(done: trip.Arrival) -> tuple[str, str]:
     return done.outcome.outcome, done.outcome.reason
 
@@ -599,7 +608,14 @@ def test_nothing_of_ours_arrives_while_another_project_holds_the_machine(
         finally:
             with suppress(ProcessLookupError):
                 os.killpg(other.pid, signal.SIGKILL)
-    assert {name for name, _ in inside} == {"code", "home", "job", "pack", "short"}
+    assert {name for name, _ in inside} == {
+        "code",
+        "home",
+        "job",
+        "pack",
+        "short",
+        "tools",
+    }
     assert dict(inside)["pack"] == 0 and done.outcome.exit_code == 4
     assert world.nothing_left()
 
@@ -730,9 +746,11 @@ def untried(*numbers: int) -> list[Said]:
 def result(how: str = "finished", reason: str = "", **more: Any) -> Said:
     outcome = FINE if how == "finished" else OTHER | {"outcome": how}
     text = ONE_TEST if how not in EARLY else ""
-    other = {key: more.pop(key) for key in ("tests", "beside") if key in more}
+    keys = ("tests", "beside", "tools", "prepare")
+    other = {key: more.pop(key) for key in keys if key in more}
     end, none = outcome | {"reason": reason} | more, list[Any]()
-    said = {"outcome": end, "changed": none, "tests": text} | other
+    said = {"outcome": end, "changed": none, "tests": text, "tools": none, "prepare": none}  # fmt: skip
+    said |= other
     return b"r", json.dumps(said).encode()
 
 
@@ -891,12 +909,12 @@ class Talk:
         assert now is not None
         return now
 
-    def go(self, count: int, may: Callable[[], trip.Machine] | None = None) -> trip.Arrival:  # fmt: skip
+    def go(self, count: int, may: Callable[[], trip.Machine] | None = None, **more: Any) -> trip.Arrival:  # fmt: skip
         machine = trip.Machine((), "", "", "")
         return trip.travel(
             machine, Path("/"), "tree", ["true"], may=may or (lambda: machine),
             size=Size(1, 1, 0), purpose="check", limit=1, wait=1,
-            tests=True, count=count, stop=self.stop,
+            tests=True, count=count, stop=self.stop, **more,
         )  # fmt: skip
 
 
@@ -931,6 +949,51 @@ def test_what_a_part_says_of_itself_stays_with_the_set(
         said = [CONTENT, PLAN, part(1, "a", **more), B, result(ran_s=2.5), REMOVED]
         done = Talk(monkeypatch, said).go(2).outcome
         assert (done.outcome, done.exit_code, done.ended, done.ran_s) == ("finished", *ends, 2.5)  # fmt: skip
+
+
+def done(argv: Any, code: Any = 0, ran_s: Any = 1.5) -> dict[str, Any]:
+    return {"argv": argv, "exit_code": code, "ran_s": ran_s}
+
+
+HAD, READY = [["loom-7", "7.1.0"], ["dye-2", "2.0"]], [done(["a", "1"]), done(["b"])]
+NEVER = ("not_started", "prepare_failed")
+# What came of two tools and two preparations, and how the trip ends then.
+ANSWERS: dict[str, tuple[Said, tuple[str, str]]] = {
+    "all there": (result(tools=HAD, prepare=READY), ("finished", "")),
+    "nothing there": (result(), ("lost", UNKNOWN)),
+    "one tool less": (result(tools=HAD[:1], prepare=READY), ("lost", UNKNOWN)),
+    "another tool": (result(tools=[HAD[0], ["ink-2", "2.0"]], prepare=READY), ("lost", UNKNOWN)),
+    "one more tool": (result(tools=[*HAD, ["ink-2", "2.0"]], prepare=READY), ("lost", UNKNOWN)),
+    "a tool without a version": (result(tools=[HAD[0], ["dye-2"]], prepare=READY), ("lost", UNKNOWN)),
+    "a preparation less": (result(tools=HAD, prepare=READY[:1]), ("lost", UNKNOWN)),
+    "another preparation": (result(tools=HAD, prepare=[READY[0], done(["c"])]), ("lost", UNKNOWN)),
+    "in another order": (result(tools=HAD, prepare=READY[::-1]), ("lost", UNKNOWN)),
+    "a command after one that failed": (result(tools=HAD, prepare=[READY[0], done(["b"], 1)]), ("lost", UNKNOWN)),
+    "a command after one without an end": (result(tools=HAD, prepare=[READY[0], done(["b"], None)]), ("lost", UNKNOWN)),
+    "a time that is none": (result(tools=HAD, prepare=[READY[0], done(["b"], 0, -1.0)]), ("lost", UNKNOWN)),
+    "a time without an end": (result(tools=HAD, prepare=[READY[0], done(["b"], 0, float("inf"))]), ("lost", UNKNOWN)),
+    "a code that is true": (result(tools=HAD, prepare=[READY[0], done(["b"], False)]), ("lost", UNKNOWN)),
+    # It never began. Then it has as much of that as it came to.
+    "no such tool": (result("not_started", "tool_unknown"), ("not_started", "tool_unknown")),
+    "the first failed": (result(*NEVER, tools=HAD, prepare=[done(["a", "1"], 3)]), NEVER),
+    "the second had no end": (result(*NEVER, tools=HAD, prepare=[READY[0], done(["b"], None)]), NEVER),
+    "one after a failed one": (result(*NEVER, tools=HAD, prepare=[done(["a", "1"], 3), READY[1]]), ("lost", UNKNOWN)),
+    "a failed one that nobody asked for": (result(*NEVER, tools=HAD, prepare=[done(["c"], 3)]), ("lost", UNKNOWN)),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ANSWERS)
+def test_what_was_asked_for_was_there_or_there_is_no_result(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    said, ends = ANSWERS[name]
+    talk = Talk(monkeypatch, [CONTENT, said, REMOVED])
+    came = talk.go(0, needs=["loom-7", "dye-2"], prepare=[["a", "1"], ["b"]])
+    assert ended(came) == ends
+    if name == "all there":
+        assert came.tools == dict(HAD) and came.prepare == READY
+    if name == "the first failed":
+        assert came.prepare == [done(["a", "1"], 3)]
 
 
 @pytest.mark.parametrize("look", [0, 1, 2])
@@ -1066,16 +1129,149 @@ def test_the_environment_is_built_beside_the_content_from_a_fresh_lock_file(
     assert world.nothing_left()
 
 
+# --- tools and preparations -------------------------------------------------------------------------------------------
+
+
+def tool(world: World, name: str = "loom-7", version: str = "7.1.0") -> Path:
+    """An invented program, with another one beside it, and a line for it in the settings there."""
+    at = world.base / name / "bin" / name.rpartition("-")[0]
+    at.parent.mkdir(parents=True)
+    at.write_text(f"#!/bin/sh\necho {version}\n")
+    (at.parent / f"{at.name}-helper").write_text("#!/bin/sh\necho helps\n")
+    for file in at.parent.iterdir():
+        file.chmod(0o755)
+    settings = world.room.config.host_toml
+    text = settings.read_text()
+    text += "" if "[tools]" in text else "[tools]\n"
+    settings.write_text(f'{text}{name} = "{at}"\n')
+    return at
+
+
+def test_a_tool_is_first_on_the_path_of_everything_that_runs(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    at = tool(world)
+    show = "command -v loom; loom-helper"
+    done = world.go(show, needs=["loom-7"], prepare=[["sh", "-c", show]])
+    assert (ended(done), done.outcome.exit_code) == (("finished", ""), 0)
+    assert done.tools == {"loom-7": "7.1.0"}
+    assert capfd.readouterr().out == f"{at}\nhelps\n" * 2
+    # Without asking, nobody gets it.
+    assert world.go(show).outcome.exit_code == 127 and world.nothing_left()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_without_the_tool_nothing_waits_and_nothing_runs(
+    world: World, capfd: pytest.CaptureFixture[str], count: int
+) -> None:
+    ran = world.base / "ran"
+    tool(world, "loom-8", "8.0.0")
+    tool(world, "dye-2", "3.0.0")
+    with world.full():
+        for name, why, says in (
+            ("loom-7", "tool_unknown", "[tools] in host.toml has no line loom-7"),
+            ("dye-2", "tool_wrong_version", "says that it is version 3.0.0"),
+        ):
+            done = world.go(f"touch {ran}", needs=["loom-8", name], tests=bool(count), count=count)  # fmt: skip
+            assert ended(done) == ("not_started", why)
+            assert (done.outcome.removed, done.tools, done.tests) == (True, {}, None)
+            assert says in capfd.readouterr().out
+    assert not world.heard and not ran.exists()
+    wait_for(world.nothing_left)
+
+
+def test_a_machine_without_the_tool_has_nothing_to_give(world: World) -> None:
+    tool(world)
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there))
+    asked = Size(1, GIB // 4, 0)
+    assert trip.look(machine, asked, ["loom-7"])["obstacle"] == ""
+    assert trip.look(machine, asked, ["loom-7", "loom-8"])["obstacle"] == "tool_unknown"
+
+
+def test_a_preparation_runs_once_after_the_build_and_before_the_comparison(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """What it puts there stays for every part. So it is done once, however many parts there are."""
+    world.builds("echo built")
+    times = world.base / "times"
+    put_tests(world, **{name: "def test_1(): assert open('packs/x').read() == 'thread\\n'\n" for name in "ab"})  # fmt: skip
+    first = ["sh", "-c", f"echo first; mkdir packs; echo thread > packs/x; echo x >> {times}"]  # fmt: skip
+    second = ["cat", "packs/x"]
+    done = world.go(PYTEST, tests=True, count=2, prepare=[first, second])
+    assert (ended(done), done.outcome.exit_code) == (("finished", ""), 0)
+    assert done.tests is not None and done.tests["passed"] == 2
+    assert capfd.readouterr().out.startswith("built\nfirst\nthread\n")
+    assert times.read_text() == "x\n"
+    assert done.changed == (("only in the folder", "packs/"),)
+    assert [(row["argv"], row["exit_code"]) for row in done.prepare] == [(first, 0), (second, 0)]  # fmt: skip
+    assert all(0 <= row["ran_s"] < 60 for row in done.prepare)
+    assert world.nothing_left()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_after_a_preparation_that_failed_nothing_runs(
+    world: World, capfd: pytest.CaptureFixture[str], count: int
+) -> None:
+    ran = world.base / "ran"
+    never = ["touch", str(ran)]
+    for bad, code, says in (
+        (["sh", "-c", "echo broken >&2; exit 3"], 3, "broken\n"),
+        (["no-such-program"], None, "no-such-program: No such file or directory\n"),
+        (["sh", "-c", "kill -9 $$"], -9, ""),
+    ):
+        done = world.go(f"touch {ran}", tests=bool(count), count=count, prepare=[["true"], bad, never])  # fmt: skip
+        assert ended(done) == ("not_started", "prepare_failed")
+        assert [row["exit_code"] for row in done.prepare] == [0, code]
+        assert done.prepare[1]["argv"] == bad and done.outcome.ended
+        assert capfd.readouterr().out == says and done.tests is None
+    assert not ran.exists() and world.nothing_left()
+
+
+def test_a_preparation_that_changes_the_commit_leaves_no_result(world: World) -> None:
+    ran = world.base / "ran"
+    done = world.go(f"touch {ran}", prepare=[["sh", "-c", "echo more >> file"]])
+    assert ended(done) == ("not_started", "content_differs")
+    assert done.changed == (("differs", "file"),) and not ran.exists()
+
+
+def test_the_time_of_a_preparation_is_taken_off_the_limit(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """What somebody asked for has one limit, and not one before the command and another for it."""
+    start = time.monotonic()
+    done = world.go("sleep 60", limit=4, prepare=[["sleep", "2"]])
+    assert ended(done) == ("timed_out", "")
+    assert 0.5 < done.outcome.ran_s < 2.5 and done.prepare[0]["ran_s"] >= 2
+    done = world.go("true", limit=2, prepare=[["sleep", "60"]])
+    assert ended(done) == ("not_started", "prepare_failed")
+    assert done.prepare[0]["exit_code"] is None and 1.5 < done.prepare[0]["ran_s"] < 9
+    assert "the time limit is reached" in capfd.readouterr().out
+    assert time.monotonic() - start < 50 and world.nothing_left()
+
+
+def test_what_a_preparation_leaves_running_is_over_before_the_comparison(
+    world: World,
+) -> None:
+    late = "setsid sh -c 'sleep 3; echo other > file' > /dev/null 2>&1 &"
+    done = world.go("sleep 4", prepare=[["sh", "-c", late]])
+    assert (done.outcome.exit_code, done.changed) == (0, ())
+
+
+def test_a_variable_that_names_the_copy_comes_with_a_shell_of_ones_own(
+    world: World,
+) -> None:
+    """The folder there has a new name each time. So a caller cannot write it down, and lets a shell say it."""
+    look = "import os\ndef test_1(): assert open(os.environ['PACKS'] + '/x').read() == 'thread\\n'\n"
+    put_tests(world, a=look, b=look)
+    ready = [["mkdir", "packs"], ["sh", "-c", "echo thread > packs/x"]]
+    script = f'PACKS="$PWD/packs" exec {PYTEST}'
+    for count in (0, 2):
+        done = world.go(script, tests=True, count=count, prepare=ready)
+        assert (ended(done), done.outcome.exit_code) == (("finished", ""), 0)
+        assert done.tests is not None and done.tests["passed"] == 2
+
+
 # --- a set of tests in parts ------------------------------------------------------------------------------------------
-
-
-PYTEST = f"{sys.executable} -m pytest -q -p no:cacheprovider"
-
-
-def put_tests(world: World, **files: str) -> None:
-    for name, text in files.items():
-        (world.repo / f"test_{name}.py").write_text(text)
-    world.commit()
 
 
 def test_a_set_in_parts_is_one_trip(
