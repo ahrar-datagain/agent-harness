@@ -348,7 +348,7 @@ def _assemble(
                     moved = proposed.base[key] != old.base.get(key)
                     if (
                         not _dependency(exc)
-                        or not original.testing
+                        or not all(s.testing for s in member.sources.values())
                         or not (withdrawn or member.blocked or moved)
                     ):
                         raise

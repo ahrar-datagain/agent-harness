@@ -189,22 +189,25 @@ class Store:
             row = db.execute("SELECT value FROM candidate WHERE id=1").fetchone()
         if row is None:
             return "", None
+        raw = str(row[0])
+        return raw, self._parse(raw)
+
+    @staticmethod
+    def _parse(raw: str) -> Candidate | None:
         try:
-            raw = str(row[0])
             data: Row = json.loads(raw)
             if type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4):
                 raise HarnessError("candidate_version_unknown")
             # An interrupted first write by v1 may have only a pending generation.
             if data["current"] is None:
                 if data["version"] == 1 and data.get("discard"):
-                    return raw, None
+                    return None
                 raise ValueError
-            return raw, _decode(data["current"], data["version"])
+            return _decode(data["current"], data["version"])
         except ValueError, KeyError, TypeError, AttributeError, IndexError:
             raise HarnessError("candidate_corrupt") from None
 
-    def save(self, expected: str, current: Candidate) -> None:
-        value = json.dumps({"version": 4, "current": asdict(current)})
+    def _save(self, expected: str, value: str) -> None:
         with work.open_db(self.config, self.workspace, write=True) as db:
             if expected:
                 changed = db.execute(
@@ -281,11 +284,21 @@ class Store:
                     landings.publish(db, key, entries)
 
     def swap(self, expected: str, new: Candidate) -> None:
+        # Use the same bytes and reader as a subsequent status, before creating refs.
+        try:
+            value = json.dumps({"version": 4, "current": asdict(new)})
+            if self._parse(value) != new:
+                raise ValueError
+        except HarnessError, ValueError, TypeError:
+            raise work.LocalRefusal(
+                "candidate_invalid_update",
+                "The proposed candidate could not be read back. Nothing was stored.",
+            ) from None
         # The row alone selects the live generation. A killed writer can leave
         # only inactive refs which the next refresh prunes on either side of save.
         with self.writing():
             if self.read()[0] != expected:
                 raise HarnessError("candidate_changed")
             self.refs(new, "create")
-            self.save(expected, new)
+            self._save(expected, value)
             self.refs(new, "prune")
