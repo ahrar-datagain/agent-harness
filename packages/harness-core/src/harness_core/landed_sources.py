@@ -29,8 +29,6 @@ _UNSAID = "Git could not say whether the root has all of it."
 _UNASKED = {
     "external_merge_driver": "This repository has a merge driver of its own. It is not run"
     " for a list, so nobody can tell from here whether the root still has all of it.",
-    "scratch_missing": f"There is no {str(merge_preview.SCRATCH_ROOT)!r} on this machine to"
-    " ask Git in, so nobody can tell from here whether the root still has all of it.",
 }
 # For all branches of a repository together, from the reading of its history on. One merge
 # in a large one takes 0.15 seconds on a busy machine.
@@ -319,7 +317,8 @@ def _ask(
 def _missing(answer: merge_preview.Preview) -> str:
     """Why the root may not have it any more, where this merge changes the root."""
     if answer.error:
-        return _UNASKED.get(answer.error, _UNSAID)
+        why = _UNASKED.get(answer.error) or merge_preview.no_scratch(answer.error)
+        return why or _UNSAID
     if answer.tree:
         return (
             "The root does not have all of it any more: a later commit took back or"

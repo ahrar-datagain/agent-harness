@@ -461,10 +461,9 @@ source. Both print the command that removes it only where all of this is certain
   hand. Git's logs of these branches say that. Where they do not go back that far any more
   (Git drops lines after 90 days), there is no command. Of the root and its line, one that
   goes back far enough will do.
-- Git could be asked, as for the merge preview of the board: in a private folder below
-  `/dev/shm`, so nothing is written into the repository, and without a merge driver of the
-  repository. Where it has one, and on a machine without `/dev/shm` such as a Mac, there is
-  no command.
+- Git could be asked, as for the merge preview of the board: in a private folder outside the
+  workspace, so nothing is written into the repository, and without a merge driver of the
+  repository. Where it has one, or where there is no such folder, there is no command.
 - There was time to ask. In each repository Git is asked for at most 30 seconds, about the
   newest landings first, and about the single commits of a branch only where it passes as a
   whole. A branch that was not reached has no command and says so. The others keep theirs.
@@ -634,11 +633,13 @@ No usable inventory exits 1 and invalid usage exits 2. Version 1 excludes
 pull request and CI state, hand-in cards, owner holds and active rulings.
 
 The preview runs one Git merge per distinct tip in a batch. Generated objects
-live only in a private `/dev/shm/harness-<workspace-id>-preview-<pid>-<time>-…`
-directory. A short-lived helper removes it on success, failure, timeout or
-caller death. If the swept parent is unavailable, inside the workspace or full,
-the preview is unavailable. A missing root reports `scratch_missing`.
-There is no alternate location. The helper does not lock the directory.
+live only in a private `harness-<workspace-id>-preview-<pid>-<time>-…` directory. It is
+in `/dev/shm`, or in the temporary folder of the user (`TMPDIR`) where there is no
+`/dev/shm` to write to, as on a Mac. A close, a hand-in and the list of landed branches
+compare in the same way. A short-lived helper removes the directory on success, failure,
+timeout or caller death. If the parent is unavailable, inside the workspace or full,
+there is no preview. A parent that goes away meanwhile reports `scratch_missing`.
+The helper does not lock the directory.
 If a sweep removes it before the end of the merge, the board withholds
 the preview and reports a failed merge operation or unavailable scratch. In a synthetic
 one-file conflict per distinct source, the largest measured allocations at
@@ -655,4 +656,5 @@ by the scratch warnings. With the default settings a directory must be at
 least 12 hours old and at least 50 MiB, carry this workspace's prefix, belong
 to the current user and have no open handles. Smaller abandoned previews,
 including all three examples above, stay behind under the current sweep
-rule even after 12 hours.
+rule even after 12 hours. That command looks only into `/dev/shm`. What a killed helper
+leaves in the temporary folder is for the system to clear, or for you.

@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,6 +18,30 @@ from harness_core.processes import finish_group
 
 SCRATCH_ROOT = Path("/dev/shm")
 _CLEANUP_SECONDS = 10
+
+
+def scratch_root() -> Path:
+    """Where Git may write what is thrown away: in memory, else the temporary folder.
+
+    macOS has no such place in memory, and reaches its temporary folder through a link.
+    """
+    if SCRATCH_ROOT.is_dir() and os.access(SCRATCH_ROOT, os.W_OK | os.X_OK):
+        return SCRATCH_ROOT
+    return Path(tempfile.gettempdir()).resolve()
+
+
+def no_scratch(error: str) -> str:
+    """What to say where a preview failed for its folder, and nothing for another error."""
+    if error not in ("scratch_missing", "scratch_unavailable"):
+        return ""
+    try:
+        place = repr(str(scratch_root()))
+    except OSError:
+        place = "nowhere"
+    return (
+        f"Git had no folder to compare in (tried: {place}). It has to be there, writable"
+        " and outside the workspace. TMPDIR names another one where there is no /dev/shm."
+    )
 
 
 class GitControls:
@@ -345,7 +370,7 @@ def _previews(
     command = ["git", *argv]
     if workspace is not None:
         try:
-            scratch = parity.checked_path(SCRATCH_ROOT, allow_missing=True)
+            scratch = parity.checked_path(scratch_root(), allow_missing=True)
             if not scratch.exists():
                 return unavailable("scratch_missing")
             if (

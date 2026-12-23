@@ -75,7 +75,8 @@ def main() -> int:
                 finally:
                     try:
                         os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except ProcessLookupError, PermissionError:
+                        # macOS says the second one of a group that has ended.
                         pass
                     child.wait(timeout=5)
     except OSError:

@@ -491,8 +491,8 @@ class _Folder:
 
 
 class UnclearSource(HarnessError):
-    def __init__(self, key: str, why: str) -> None:
-        super().__init__("item_source_unclear", detail={"repo": key})
+    def __init__(self, key: str, why: str, code: str = "item_source_unclear") -> None:
+        super().__init__(code, detail={"repo": key})
         self.why = why
 
 
@@ -635,6 +635,8 @@ class _Comparisons:
         )
         found = merge_preview.compare(repo, merges, ws)
         if error := next((one.error for one in found if one.error), ""):
+            if why := merge_preview.no_scratch(error):
+                raise UnclearSource(repo.name, why, "parity_scan_failed")
             raise HarnessError("parity_scan_failed", detail={"cause": error})
         self.found = dict(zip(merges, found, strict=True))
 
@@ -1354,6 +1356,10 @@ def close_projection(
                 by_commit=by_commit,
                 issues=issues,
                 warnings=warnings,
+            )
+        except UnclearSource as exc:
+            issues.append(
+                {**_issue(exc.code, name, [], inspect_item), "message": exc.why}
             )
         except HarnessError, OSError, UnicodeError, ValueError:
             issues.append(scan_failure(name))

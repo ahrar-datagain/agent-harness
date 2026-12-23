@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -2202,17 +2203,31 @@ def test_the_list_runs_no_merge_driver_and_writes_no_object(
     assert sorted(store.rglob("*")) == before
 
 
-def test_without_a_place_to_ask_git_in_there_is_no_command(
-    cfg: paths.HarnessPaths, root: Path, tmp_path: Path
+def test_without_shared_memory_git_is_asked_in_the_temporary_folder(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """As on a Mac, where there is no `/dev/shm`."""
+    """As on a Mac: no `/dev/shm`, and a link on the way to the temporary folder."""
+    folder = tmp_path / "private/temporary"
+    folder.mkdir(parents=True)
+    (tmp_path / "var").symlink_to(tmp_path / "private")
+    monkeypatch.setattr(merge_preview, "SCRATCH_ROOT", tmp_path / "missing")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "var/temporary"))
     commit(task(root), "b", "feature")
     commit(root, "c", "local")
     assert lands(cfg, root, cleanup=False)["ok"]
-    with patch.object(merge_preview, "SCRATCH_ROOT", tmp_path / "missing"):
-        (row,) = listed(cfg, root)
+    (row,) = listed(cfg, root)
+    assert row["command"], row
+    # A folder inside the workspace is refused as ever, and the sentence says which.
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    (row,) = listed(cfg, root)
     assert not row["command"] and row["landed_as"] == [git(root, "rev-parse", "HEAD")]
-    assert row["why"].startswith("There is no '/dev/shm' on this machine to ask Git in")
+    assert row["why"].startswith(
+        f"Git had no folder to compare in (tried: {str(root)!r}"
+    )
+    assert not list(folder.iterdir()) and not list(root.glob("harness-*"))
 
 
 def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(
