@@ -7,8 +7,9 @@ There is one moment of no return: the last byte of the job. Before it, that a co
 only the supervisor knows, and where it says nothing the run is lost. Whether everything has ended, and whether the
 folder is gone, are two facts of their own. Each is true only when somebody saw it.
 
-A run counts until nothing of it is alive. An exited supervisor, a released lock or a manager that lists nothing is no
-proof of that. Containers, browsers and services that something else manages are outside of it.
+A run counts until nothing of it is alive. Only the kernel is asked for that: the group of the run is gone or empty. An
+exited supervisor, a released lock or a manager that lists nothing is no proof. Containers, browsers and services that
+something else manages are outside of it.
 """
 
 import errno
@@ -20,6 +21,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import subprocess
 import sys
 import threading
@@ -27,6 +29,7 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
@@ -53,6 +56,10 @@ START_S: Final = 20.0
 STOP_S: Final = 10
 _UNIT: Final = re.compile(r"harness-run-([0-9a-f]{8})-([0-9a-f]{16})\.service")
 _CGROUPS: Final = "/sys/fs/cgroup"
+# Where the user's manager puts what `systemd-run --user` starts. A run that is somewhere else is refused.
+_SLICE: Final = (
+    f"/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice"
+)
 _RECORD: Final = (
     "outcome",
     "exit_code",
@@ -105,6 +112,7 @@ class Run:
     alive: bool
     age: float  # Zero until its supervisor has said that it is ready.
     cpu_ns: int
+    group: str = ""
 
     @property
     def name(self) -> str:
@@ -273,7 +281,20 @@ class UserServices:
         return done.stdout
 
     def runs(self) -> list[Run]:
-        """Every run of this room, in one call however many there are."""
+        """Every run of this room, in one call however many there are.
+
+        Two views are compared: what the manager lists, and the groups in which the kernel sees somebody. A run that is
+        only in one of them, has no size or is somewhere else is unknown. While there is one, nothing can be decided.
+        """
+        # Looked up before the manager is asked. So one that starts meanwhile is listed.
+        prefix = f"harness-run-{self.place}-"
+        try:
+            names = [x for x in os.listdir(_CGROUPS + _SLICE) if x.startswith(prefix)]
+        except FileNotFoundError:
+            names = []  # Nothing has ever been started in there.
+        except OSError:
+            why = {"reason": "groups_not_readable"}
+            raise HarnessError("room_no_manager", detail=why) from None
         out = self._call(
             "show",
             "--all",  # Also a service that is over while a process of it still lives.
@@ -285,7 +306,15 @@ class UserServices:
             dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
             for block in out.split("\n\n")
         )
-        return [run for block in blocks if block and (run := _run(block, now))]
+        runs = [run for block in blocks if block and (run := _run(block, now))]
+        for run in runs:
+            if run.alive and run.group not in ("", f"{_SLICE}/{run.unit}"):
+                raise _unknown(run.group, "listed_elsewhere")
+        alive = {run.unit for run in runs if run.alive}
+        for name in names:
+            if name not in alive and _populated(f"{_SLICE}/{name}"):
+                raise _unknown(f"{_SLICE}/{name}", "not_listed_as_alive")
+        return runs
 
     def start(self, unit: str, ask: Ask, folder: Path) -> subprocess.Popen[bytes]:
         """`folder` is the run's own. There it finds nothing and leaves its record."""
@@ -302,6 +331,8 @@ class UserServices:
             # AllowedCPUs= is accepted and does nothing: a user's manager has no say over that controller.
             "CPUAffinity": ",".join(map(str, sorted(self.cpus))),
             "KillMode": "control-group",
+            # The supervisor makes a group for its steps in there, and the manager leaves it alone.
+            "Delegate": "yes",
             "OOMPolicy": "kill",
             "MemoryMax": size.memory,
             "MemorySwapMax": 0,
@@ -373,6 +404,30 @@ def _populated(group: str) -> bool:
     return "populated 0" not in events.splitlines()
 
 
+def _unknown(group: str, manager: str) -> HarnessError:
+    """Somebody is alive in this group, and nobody can say what that takes. The time does not count: it may be needed."""
+    path = Path(_CGROUPS + group)
+    try:
+        since = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%dT%H:%M")
+    except OSError:
+        since = "unknown"
+    detail = {"run": path.name.removesuffix(".service"), "since": since}
+    more = {"manager": manager, "host": os.uname().nodename}
+    return HarnessError("room_run_unknown", paths=[path], detail=detail | more)
+
+
+def way_out(error: HarnessError) -> str:
+    """What a person has to know who finds the room blocked, and the one command that ends it."""
+    if error.code != "room_run_unknown":
+        return ""
+    said, group = error.detail, error.raw_paths[0]
+    return (
+        f"on {said['host']} somebody is alive in {said['run']}.service since {said['since']}. The kernel says so just "
+        f"now, and the service manager says {said['manager']}. So nobody knows what it takes, and nothing starts until "
+        f"it is over. If nobody needs it, this ends it: echo 1 > {shlex.quote(f'{group}/cgroup.kill')}"
+    )
+
+
 def _run(row: Mapping[str, str], now: float) -> Run | None:
     state = row["ActiveState"]
     alive = state in _LIVE or _populated(row.get("ControlGroup", ""))
@@ -386,8 +441,8 @@ def _run(row: Mapping[str, str], now: float) -> Run | None:
         if not alive:
             # It holds nothing. The manager answers like this for a unit it has just dropped.
             return None
-        # Its size is unknown, so nobody can say what is left.
-        raise HarnessError("room_run_unreadable") from None
+        group = row.get("ControlGroup") or f"{_SLICE}/{row['Id']}"
+        raise _unknown(group, "listed_without_a_size") from None
     since = _count(row.get("ActiveEnterTimestampMonotonic", "")) / 1e6
     return Run(
         unit=row["Id"],
@@ -399,6 +454,7 @@ def _run(row: Mapping[str, str], now: float) -> Run | None:
         alive=alive,
         age=max(0.0, now - since) if since else 0.0,
         cpu_ns=_count(row.get("CPUUsageNSec", "")),
+        group=row.get("ControlGroup", ""),
     )
 
 
@@ -433,6 +489,7 @@ class Started:
     life: _Life
     refused: str
     until: float
+    group: str = ""
 
     def let_go(self) -> None:
         """Say no more. The supervisor then ends, and with it all of the run."""
@@ -468,7 +525,7 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
     started = Started(unit, name, info, fd, process, life, "", until)
     try:
         started.refused = (
-            _listed(services, unit, process, stop)
+            _listed(services, started, stop)
             or _send(pipe, body, stop)
             or ("" if stop.before(lambda: os.write(pipe, b"\n")) else "cancelled")
         )
@@ -484,24 +541,22 @@ def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
     return started
 
 
-def _listed(
-    services: Services,
-    unit: str,
-    process: subprocess.Popen[bytes],
-    stop: Stop,
-) -> str:
-    """Wait until the manager lists the service as active. Otherwise the reason why not."""
+def _listed(services: Services, started: Started, stop: Stop) -> str:
+    """Wait until the manager lists the service as active, and note its group. Otherwise the reason why not."""
     until = time.monotonic() + START_S
-    while process.poll() is None:
+    while started.process.poll() is None:
         if stop.is_set():
             return "cancelled"
         if time.monotonic() > until:
             return "no_start_in_time"
         try:
-            run = find(services, unit)
-        except HarnessError:
+            run = find(services, started.unit)
+        except HarnessError as error:
+            if error.detail.get("run") == started.unit.removesuffix(".service"):
+                return "group_elsewhere"
             run = None  # One look without an answer is no reason to give up.
         if run is not None and run.state == "active":
+            started.group = run.group
             return ""
         time.sleep(0.02)
     return "service_refused"
@@ -566,7 +621,7 @@ def _wait(run: Started, stop: Stop) -> None:
 
 
 def _left(services: Services, run: Started) -> tuple[Run | None, bool]:
-    """The manager's last word on a run, and whether nothing of it is alive. No answer is never a yes."""
+    """The manager's last word on a run, and whether nothing of it is alive. The second is the kernel's word alone."""
     mine = None
     try:
         mine = find(services, run.unit)
@@ -577,9 +632,9 @@ def _left(services: Services, run: Started) -> tuple[Run | None, bool]:
         if mine is not None and not mine.alive:
             services.forget([run.unit])
     except HarnessError:
-        return mine, False
-    # Not listed any more is over. Not listed yet is not.
-    return mine, not mine.alive if mine is not None else not run.refused
+        pass
+    # It has had somebody in it, and the kernel removes no group with somebody in it.
+    return mine, bool(run.group) and not _populated(run.group)
 
 
 def find(services: Services, unit: str) -> Run | None:
@@ -630,7 +685,8 @@ def _outcome(
     if run.refused == "cancelled":
         return Outcome("cancelled")
     if run.refused:
-        return Outcome("not_started", reason=run.refused)
+        why = record["reason"] if record is not None else run.refused
+        return Outcome("not_started", reason=why)
     if record is not None:
         said = Outcome(**{key: record[key] for key in _RECORD})
         if said.outcome != "cancelled" or stopped:

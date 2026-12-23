@@ -120,6 +120,13 @@ def wait_for(check: Callable[[], bool], seconds: float = 20) -> float:
     return time.monotonic() - start
 
 
+def swept(world: World) -> None:
+    """Nobody is alive, and what the manager still lists as failed is cleared as the next run would do it."""
+    wait_for(lambda: not any(run.alive for run in world.services.runs()))
+    run_service.sweep(world.services, world.runs, world.services.runs())
+    clean(world)
+
+
 def clean(world: World) -> None:
     assert world.left() == 0
     assert world.services.runs() == []
@@ -399,6 +406,10 @@ def test_a_service_that_does_not_read_its_job_is_given_up(
     clean(world)
 
 
+OWN = "g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup);"
+LEAVE = "sleep 90 & echo $! >"
+
+
 @real
 @pytest.mark.parametrize(
     ("before", "after", "said"),
@@ -410,6 +421,57 @@ def test_a_service_that_does_not_read_its_job_is_given_up(
         ([], ["exit 1"], ("finished", 5, "", False)),
         ([], ["sleep 9"], ("finished", 5, "", False)),
         ([], ["kill -9 $PPID"], ("finished", 5, "", False)),
+        # What multiplies meanwhile, and what is in a group of its own below, is ended with the others.
+        (
+            ["setsid sh -c 'while :; do sleep .05 & done' > /dev/null 2>&1 & sleep .3"],
+            [],
+            ("finished", 5, "", False),
+        ),
+        (
+            [f"{OWN} mkdir $g/deep; {LEAVE} $g/deep/cgroup.procs"],
+            [],
+            ("finished", 5, "", False),
+        ),
+        # What has moved out of it, or cannot be seen, stops everything that would come next.
+        (
+            [f"{OWN} {LEAVE} $g/../cgroup.procs"],
+            [],
+            ("not_started", None, "first_failed", False),
+        ),
+        (
+            [f"{OWN} mkdir $g/../other; {LEAVE} $g/../other/cgroup.procs"],
+            [],
+            ("not_started", None, "first_failed", False),
+        ),
+        (
+            [f"{OWN} mkdir -p $g/../other/sub; {LEAVE} $g/../other/sub/cgroup.procs"],
+            [],
+            ("not_started", None, "first_failed", False),
+        ),
+        (
+            [f"{OWN} mkdir $g/../step-2"],
+            [],
+            ("not_started", None, "first_failed", False),
+        ),
+        (
+            [f"{OWN} chmod 0 $g/cgroup.events"],
+            [],
+            ("not_started", None, "first_failed", False),
+        ),
+        # A group that cannot be removed stays. Whoever moves something in there later is noticed as well.
+        (
+            [f"{OWN} mkdir $g/deep", f"{OWN} {LEAVE} $g/../step-1/deep/cgroup.procs"],
+            [],
+            ("not_started", None, "second_failed", False),
+        ),
+        # It leaves its group frozen and not to be removed, with somebody in it. The next step has one of its own.
+        (
+            [
+                f"{OWN} mkdir $g/deep; sleep 90 & echo $$ > $g/../cgroup.procs; echo 1 > $g/cgroup.freeze"
+            ],
+            [],
+            ("finished", 5, "", False),
+        ),
     ],
 )
 def test_steps_before_and_after_the_command(
@@ -439,6 +501,109 @@ def test_steps_before_and_after_the_command(
     assert (done.outcome, done.exit_code, done.reason, done.looked) == said
     assert ran.exists() == (said[0] == "finished")
     clean(world)
+
+
+@real
+def test_what_the_command_moves_away_is_no_basis_for_a_look(world: World) -> None:
+    """It may still write while somebody looks. How the command ended is known all the same, and it goes with the run."""
+    script = f"{OWN} {LEAVE} $g/../cgroup.procs; exit 5  # {world.mark}"
+    looked = world.folder / "looked"
+    look = (world.step(["touch", str(looked)], "look"),)
+    done = world.run(["sh", "-c", script], after=look)
+    assert (done.outcome, done.exit_code, done.looked) == ("finished", 5, False)
+    assert done.ended and not looked.exists()
+    clean(world)
+
+
+@real
+def test_no_step_begins_when_its_time_is_over(world: World) -> None:
+    begun = world.folder / "begun"
+    first = world.step(["touch", str(begun)], "first")
+    work = Work(world.step(["touch", str(begun)]), 30, (first,), 0)
+    started = run_service.begin(
+        world.services, world.runs, Ask(work, world.folder, ONE), Stop()
+    )
+    done = run_service.follow(world.services, world.runs, started, Stop())
+    assert (done.outcome, done.reason) == ("not_started", "first_timed_out")
+    assert not begun.exists()
+    clean(world)
+
+
+@real
+def test_a_run_that_the_manager_has_forgotten_stops_every_start(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As after a restart of it. Whoever finds that is told which run it is, since when, and what ends it.
+
+    It is the same for a run that is listed without its size, and for one that is listed but not as alive.
+    """
+    original = run_service._run  # pyright: ignore[reportPrivateUsage]
+
+    def over(row: Any, now: float) -> Run | None:
+        run = original(row, now)
+        return None if run is None else replace(run, alive=False, state="failed")
+
+    def no_size(row: Any, now: float) -> Run | None:
+        return original({**row, "Description": "{}"}, now)
+
+    def forgotten(_row: Any, _now: float) -> None:
+        return None
+
+    def again(started: run_service.Started, _stop: Stop) -> None:
+        wait_for(lambda: world.left() == 2)
+        with monkeypatch.context() as patched:
+            said = ""
+            for seen in (over, no_size, forgotten):
+                patched.setattr(run_service, "_run", seen)
+                with pytest.raises(HarnessError, match="room_run_unknown") as error:
+                    world.services.runs()
+                said = run_service.way_out(error.value)
+                since = time.strftime("%Y-%m-%dT")
+                assert f"somebody is alive in {started.unit} since {since}" in said
+            # As a person would type it.
+            subprocess.run(["sh", "-c", said.partition("ends it: ")[2]], check=True)
+            wait_for(lambda: world.left() == 0)
+            wait_for(lambda: world.services.runs() == [])
+
+    done = world.run(world.child(), during=again)
+    assert (done.outcome, done.ended) == ("lost", True)
+    clean(world)
+
+
+@real
+def test_an_empty_list_of_the_manager_is_no_end(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the kernel says that nobody is left."""
+
+    def nothing(started: run_service.Started, _stop: Stop) -> None:
+        wait_for(lambda: world.left() == 2)
+        monkeypatch.setattr(world.services, "runs", list[Run])
+        started.process.kill()
+
+    done = world.run(world.child(), during=nothing)
+    assert (done.outcome, done.ended, done.removed) == ("lost", False, False)
+    monkeypatch.undo()
+    swept(world)
+
+
+@real
+@pytest.mark.parametrize("why", ["group_elsewhere", "no_group_control"])
+def test_a_machine_without_such_groups_starts_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    ran = world.folder / "ran"
+    if why == "group_elsewhere":
+        monkeypatch.setattr(run_service, "_SLICE", "/elsewhere")
+    else:
+        # It is there, and does nothing. That the file exists would be no proof.
+        text = changed('/cgroup.kill", "w")', '/cgroup.events", "r+")')
+        (world.folder / "_room_worker.py").write_text(text)
+        monkeypatch.setattr(run_service, "__file__", str(world.folder / "x.py"))
+    done = world.run(["touch", str(ran)])
+    assert (done.outcome, done.reason) == ("not_started", why) and not ran.exists()
+    monkeypatch.undo()
+    swept(world)
 
 
 @real
@@ -474,7 +639,8 @@ def test_a_launcher_that_hangs_does_not_keep_the_caller(
     monkeypatch.setattr(run_service, "STOP_S", 1)
 
     def hang(started: run_service.Started, stop: Stop) -> None:
-        wait_for(lambda: world.left() > 0)
+        if why == "a cancel":
+            wait_for(lambda: world.left() > 0)
         started.process.send_signal(signal.SIGSTOP)
         if why == "a cancel":
             stop.set()
@@ -608,6 +774,7 @@ def test_the_limits_hold(world: World) -> None:
     out = world.folder / "limits"
     script = (
         "g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup);"
+        "g=${g%/step-*};"  # The limits are those of the run, and each step is in a group below it.
         f"cat $g/cpu.max $g/memory.max $g/memory.swap.max $g/cpu.idle > {out}; nice >> {out}"
     )
     assert world.run(["sh", "-c", script], size=Size(2, GIB // 4, 0)).exit_code == 0
@@ -781,7 +948,7 @@ def test_the_next_caller_leaves_the_reason_to_whoever_waits_for_it(
 def test_a_manager_that_stops_answering_costs_no_result(
     world: World, argv: list[str], said: str
 ) -> None:
-    """What the supervisor wrote still counts. Whether anything is left is then unknown, and said so."""
+    """What the supervisor wrote still counts. Whether anything is left is for the kernel to say."""
 
     def silence(started: run_service.Started, _stop: Stop) -> None:
         started.process.wait(20)
@@ -792,8 +959,8 @@ def test_a_manager_that_stops_answering_costs_no_result(
         done = world.run(argv, during=silence)
     finally:
         world.services.env["XDG_RUNTIME_DIR"] = before
-    assert (done.outcome, done.ended) == (said, False)
-    run_service.sweep(world.services, world.runs, world.services.runs())
+    assert (done.outcome, done.ended) == (said, True)
+    world.services.forget([run.unit for run in world.services.runs()])
     clean(world)
 
 
@@ -893,7 +1060,7 @@ def test_a_living_run_of_unknown_size_stops_every_decision(
     """A newer version may describe its runs in another way. Nobody then knows what is left."""
     services = UserServices(tmp_path)
     answering(services, monkeypatch, state, NEWER)
-    with pytest.raises(HarnessError, match="room_run_unreadable"):
+    with pytest.raises(HarnessError, match="room_run_unknown"):
         services.runs()
 
 
@@ -940,20 +1107,47 @@ def test_a_run_inside_a_run_is_refused(
 
 
 def supervisor(
-    folder: Path, given: Any, sock: socket.socket
+    folder: Path, given: Any, sock: socket.socket, text: str = ""
 ) -> subprocess.Popen[bytes]:
-    """Without any manager. It must not touch the group that this test shares with others."""
-    address = folder / "notify"
+    """In a service of its own, where it can make a group. What the manager would hear comes to `sock`."""
+    address, own = folder / "notify", folder / f"{1:016x}"
     sock.bind(str(address))
     sock.settimeout(10)
-    (folder / f"{1:016x}").mkdir()
-    worker = Path(run_service.__file__).with_name("_room_worker.py")
+    own.mkdir()
+    worker = folder / "worker.py"
+    worker.write_text(text or WORKER)
+    how = (
+        "--quiet",
+        "--pipe",
+        "--wait",
+        "--collect",
+        f"--setenv=NOTIFY_SOCKET={address}",
+    )
+    more = ("--property=Delegate=yes", "--property=RuntimeMaxSec=45")
     return subprocess.Popen(
-        [sys.executable, "-I", str(worker), str(folder / f"{1:016x}")],
+        [
+            "systemd-run",
+            "--user",
+            *how,
+            *more,
+            "--",
+            sys.executable,
+            "-I",
+            str(worker),
+            str(own),
+        ],
         stdin=given,
-        env={"NOTIFY_SOCKET": str(address)},
+        env=UserServices(folder).env,
         start_new_session=True,
     )
+
+
+WORKER = Path(run_service.__file__).with_name("_room_worker.py").read_text()
+
+
+def changed(before: str, after: str) -> str:
+    assert WORKER.count(before) == 1
+    return WORKER.replace(before, after)
 
 
 def record(folder: Path) -> Any:
@@ -961,23 +1155,64 @@ def record(folder: Path) -> Any:
     return json.loads(text) if text.strip() else None
 
 
+@real
 @pytest.mark.parametrize("sent", ["nothing", "half", "whole"])
 def test_a_job_whose_caller_goes_while_handing_it_over_never_begins(
     tmp_path: Path, sent: str
 ) -> None:
     """Half a job is none. Behind a whole one the caller has to be there still."""
-    ran, given = tmp_path / "ran", tmp_path / "given"
+    ran = tmp_path / "ran"
     env = {"PATH": os.environ["PATH"], "BIG": "x" * 200_000}
     work = Work(Step("command", ["touch", str(ran)], Path("/"), env), 30)
     body = {"nothing": b"", "half": work.job(), "whole": work.job() + b"\n"}[sent]
-    given.write_bytes(body)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock, given.open() as line:
-        with supervisor(tmp_path, line, sock) as process:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        with supervisor(tmp_path, subprocess.PIPE, sock) as process:
+            assert process.stdin is not None
+            process.stdin.write(body)
+            process.stdin.close()
             assert sock.recv(100) == b"READY=1\nWATCHDOG=1"
-            assert process.wait(20) == 0
-    assert not ran.exists() and record(tmp_path) is None
+            assert process.wait(20) == (sent == "whole")
+    said = record(tmp_path)
+    assert not ran.exists() and bool(said) == (sent == "whole")
+    assert said is None or said["reason"] == "before_the_command"
 
 
+@real
+@pytest.mark.parametrize("steps", [1, 2])
+@pytest.mark.parametrize("where", ["while a step is cleared away", "in the next group"])
+def test_nothing_begins_for_a_caller_that_leaves_between_two_steps(
+    tmp_path: Path, steps: int, where: str
+) -> None:
+    """An old sign of life is still to be read when it leaves. That it has left counts all the same, to the very end."""
+    env, ran = {"PATH": os.environ["PATH"]}, tmp_path / "ran"
+    first = Step("first", ["touch", str(tmp_path / "over")], Path("/"), env)
+    more = Step("more", ["touch", str(ran)], Path("/"), env)
+    work = Work(more, 30, before=(first, more)[:steps], before_s=30)
+    # The first group is the one that is only tried, and the second that of the first step.
+    held = f"while len({{}}made) > {{}} and not os.path.exists({str(tmp_path / 'gone')!r}): time.sleep(.01)"
+    if where == "in the next group":
+        look = "        if too_late():\n"
+        text = changed(look, f"        {held.format('steps.', 2)}\n{look}")
+    else:
+        look = "        until = time.monotonic() + SETTLE_S\n"
+        text = changed(look, f"        {held.format('self.', 1)}\n{look}")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        with supervisor(tmp_path, subprocess.PIPE, sock, text) as process:
+            assert process.stdin is not None
+            process.stdin.write(work.job() + b"\n")
+            process.stdin.flush()
+            wait_for((tmp_path / "over").exists)
+            time.sleep(0.3)
+            process.stdin.write(b".")
+            process.stdin.close()
+            (tmp_path / "gone").touch()
+            assert process.wait(20) == 1
+    said = record(tmp_path)
+    assert (said["outcome"], said["reason"]) == ("cancelled", "before_the_command")
+    assert not ran.exists()
+
+
+@real
 def test_the_supervisor_ends_with_its_caller(tmp_path: Path) -> None:
     """An input that closes is enough, and the record says why."""
     env = {"PATH": os.environ["PATH"]}
@@ -996,61 +1231,45 @@ def test_the_supervisor_ends_with_its_caller(tmp_path: Path) -> None:
             with pytest.raises(TimeoutError):
                 sock.recv(100)
             process.stdin.close()
-            assert process.wait(10) == 1
-            os.killpg(process.pid, signal.SIGKILL)
+            assert process.wait(20) == 1
     assert record(tmp_path)["outcome"] == "cancelled"
 
 
+@real
 def test_a_full_disk_is_noticed_before_anything_begins(tmp_path: Path) -> None:
     """The space for the record is taken first. So there is none that cannot be written at the end."""
+    full = "import resource, signal; signal.signal(signal.SIGXFSZ, signal.SIG_IGN); resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))"
+    text = changed("def main() -> int:\n", f"def main() -> int:\n    {full}\n")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-        worker = Path(run_service.__file__).with_name("_room_worker.py")
-        sock.bind(str(tmp_path / "notify"))
-        (tmp_path / "full").mkdir()
-        text = worker.read_text().replace(
-            "def main() -> int:\n",
-            "def main() -> int:\n    import resource; resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))\n"
-            "    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n",
-        )
-        done = subprocess.run(
-            [sys.executable, "-I", "-c", text, str(tmp_path / "full")],
-            stdin=subprocess.DEVNULL,
-            env={"NOTIFY_SOCKET": str(tmp_path / "notify")},
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
+        with supervisor(tmp_path, subprocess.DEVNULL, sock, text) as process:
+            assert process.wait(20) != 0
         sock.setblocking(False)
         with pytest.raises(BlockingIOError):
             sock.recv(100)
-    assert done.returncode == 1 and b"OSError" in done.stderr
+    assert record(tmp_path) is None
 
 
 # Stands for a session: something older than the supervisor, the supervisor, and something younger. A mistake in what
-# is tested here ends every process beside it. So this runs in a service of its own, and never in the group of the test.
+# is tested here could end every process beside it. So this runs in a service of its own, never in the group of the test.
 SESSION = """
 cd "$1"
 sleep 50 & echo $! > older
 (cat job; exec sleep 50) | NOTIFY_SOCKET="$1/notify" "$2" -I "$3" "$1/$4" &
-while ! [ -e begun ]; do sleep .05; done
 sleep 50 & echo $! > younger
 sleep 50
 """
 
 
 @real
-@pytest.mark.parametrize("which", ["another name", "the name of a run"])
-def test_a_supervisor_outside_of_its_own_service_ends_nobody(
-    tmp_path: Path, which: str
+def test_a_supervisor_beside_others_ends_nobody_and_begins_nothing(
+    tmp_path: Path,
 ) -> None:
-    """Two things keep it from others: the name of the group, and that somebody in it is older. Each one is enough."""
+    """It ends only the group that it has made itself. And beside others it could never say that nobody is left."""
     name, services = f"{1:016x}", UserServices(tmp_path)
-    end = name if which == "the name of a run" else "x"
-    unit = f"harness-probe-{os.getpid()}-{time.monotonic_ns()}-{end}.service"
-    script = "touch begun; while ! [ -s younger ]; do sleep .05; done"
+    unit = f"harness-probe-{os.getpid()}-{time.monotonic_ns()}.service"
     env = {"PATH": os.environ["PATH"]}
-    first = Step("first", ["sh", "-c", script], tmp_path, env)
-    job = Work(first, 30, before=(first,), before_s=30).job() + b"\n"
+    ran = Step("command", ["touch", str(tmp_path / "ran")], tmp_path, env)
+    job = Work(ran, 30).job() + b"\n"
     (tmp_path / "job").write_bytes(job)
     (tmp_path / name).mkdir()
     worker = Path(run_service.__file__).with_name("_room_worker.py")
@@ -1066,13 +1285,12 @@ def test_a_supervisor_outside_of_its_own_service_ends_nobody(
         return (tmp_path / name / "result.json").exists() and bool(record(tmp_path))
 
     manager = ("systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}")
+    more = ("--property=RuntimeMaxSec=45", "--property=Delegate=yes")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
         sock.bind(str(tmp_path / "notify"))
         own = ["sh", "-c", SESSION, "sh", str(tmp_path), sys.executable, str(worker)]
         subprocess.run(
-            [*manager, "--property=RuntimeMaxSec=45", "--", *own, name],
-            env=services.env,
-            check=True,
+            [*manager, *more, "--", *own, name], env=services.env, check=True
         )
         try:
             wait_for((tmp_path / "younger").exists)
@@ -1080,4 +1298,5 @@ def test_a_supervisor_outside_of_its_own_service_ends_nobody(
             assert (lives("older"), lives("younger")) == (True, True)
         finally:
             services.stop(unit)
-    assert record(tmp_path)["reason"] == "first_failed"
+    assert record(tmp_path)["reason"] == "no_group_control"
+    assert not (tmp_path / "ran").exists()

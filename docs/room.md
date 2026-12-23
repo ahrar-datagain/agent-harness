@@ -226,8 +226,21 @@ starts is inside, also a process that opens a session of its own. All of it is
 ended when the command ends, at a limit, or when `harness run` ends. A
 caller that is stopped or hangs for 30 seconds loses its run, because it no
 longer says that it is there. The service manager is the only record of runs,
-so there is no list to repair after a crash. If that manager itself ends or
-crashes, systemd ends every run with it, and the answer is `lost`.
+so there is no list to repair after a crash.
+
+**Whether somebody is still alive, only the kernel says.** Each run is a group of
+its own there, and each step gets a new one below it. After a step, its group is
+ended as a whole, and the next step waits until the kernel says that it is empty
+and that nobody is beside it. A run is over when its group is gone or empty. A
+list of the manager without the run is no proof of that.
+
+If the manager is started again, systemd ends every run with it, and the answer is
+`lost`. Before each start the list of the manager and the groups of the kernel are
+compared all the same. A run that is alive and only in one of the two, has no size
+or is somewhere else is unknown. As nobody knows what it takes, it counts as all
+there is: **everybody waits until it is over**, however old it is. `harness machines`
+says which run it is, on which machine, since when, and the one command that ends
+it. Once its group is empty, it goes on by itself.
 
 ### One moment decides
 
@@ -255,6 +268,17 @@ Know these limits:
 
 - Containers, browsers and services that something else manages are outside.
   A command that starts a container has to end it, and its use is not counted.
+- **A process that its own user moves out of the run is seen by nobody.** The
+  same user may put it into any other group of theirs. It is then neither ended
+  nor counted, and it could still write into the content between two steps. Only
+  an account of its own for runs would prevent that. What stays within the run is
+  noticed, also if it leaves the group of the steps: then no further step begins.
+- A process that hangs in the kernel, for example on a disk that does not answer,
+  cannot be ended by anybody. The step then fails after 10 seconds, and the run
+  keeps its place until the process is gone.
+- A command that reads its own limits from its group finds no `cpu.max` there, but
+  one level above. The limits hold all the same. A program that sizes itself by
+  them may start more threads than it has cores.
 - A run takes only the processor time that other work of the same service
   manager leaves over. It does **not** give way to work outside of it, such as a
   login session over SSH. On a machine whose service manager has a higher weight
@@ -284,7 +308,8 @@ Know these limits:
 | `room_settings_invalid` | Correct the named setting in `host.toml`. `missing`: write it, or `"off"`. With `reason=never_met`, `with` names the other setting it cannot go together with. |
 | `host_settings_invalid` | `host.toml` has a part that nobody knows (`known` lists them), or is not TOML. |
 | `room_pause_unreadable` | Correct the pause file or its folder. |
-| `room_run_unreadable` | A run was started by another version of the harness. Wait for it to end. |
+| `room_run_unknown` | A run is alive and nobody can say what it takes: the service manager does not list it, lists it without a size, or somewhere else. The line below says which run, since when, and what ends it. |
+| `no_group_control`, `group_elsewhere` | This machine does not let a run have a group of its own, or puts it somewhere unexpected. Nothing can be held there, so nothing starts. |
 | `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |
 | `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |

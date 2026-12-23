@@ -48,6 +48,7 @@ from harness_core.run_service import (
     Work,
     clear,
     outside,
+    way_out,
 )
 
 BEAT_S: Final = 5.0
@@ -461,7 +462,11 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         done = _run(line, own, job, stop)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
-        reason = error.code if isinstance(error, HarnessError) else type(error).__name__
+        reason = type(error).__name__
+        if isinstance(error, HarnessError):
+            reason = error.code
+            if said := way_out(error):
+                print(said, file=sys.stderr, flush=True)
         done = Outcome("not_started", reason=reason)
     early = not done.run or done.reason == "before_the_command"
     if trouble and early:

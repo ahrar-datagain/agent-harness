@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import paths, room
+from harness_core import paths, room, run_service
 from harness_core.errors import HarnessError
 from harness_core.room import Ceiling, Reading
 from harness_core.run_service import (
@@ -142,7 +142,9 @@ class Stand:
         )
         time.sleep(self.slow)
         with self.guard:
-            more = {"size": ask.size, "purpose": ask.purpose, "label": ask.label}
+            more: dict[str, Any] = {"size": ask.size, "label": ask.label}
+            # No such group is there, so nobody is alive in it once the process is gone.
+            more |= {"purpose": ask.purpose, "group": f"{run_service._SLICE}/{unit}"}  # pyright: ignore[reportPrivateUsage]
             run = held(ask.size.cores, unit=unit, **more)
             self.live[unit] = (run, process)
             self.order.append(ask.label)
@@ -278,6 +280,18 @@ def test_a_wrong_setting_is_refused_by_name(
     with pytest.raises(HarnessError) as err:
         room.ceiling(config)
     assert (err.value.code, err.value.detail["key"]) == ("room_settings_invalid", key)
+
+
+def test_the_settings_on_the_page_can_be_used_as_they_stand(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = Path(__file__).parents[3] / "docs" / "room.md"
+    text = page.read_text().partition("```toml\n")[2].partition("```")[0]
+    monkeypatch.setattr(room, "_online", lambda: frozenset(range(32)))
+    monkeypatch.setattr(room, "_memory", lambda: 96 * GIB)
+    settings(config, text)
+    limits = room.ceiling(config)
+    assert (limits.size.cores, limits.keep_idle, limits.only_on) == (12, 3, "16-31")
 
 
 @pytest.mark.parametrize(
@@ -814,6 +828,29 @@ def test_the_patience_ends_also_when_every_look_has_to_be_taken_again(
     done = ask(room.Room(config, services=stand, read=quiet), wait=0)
     assert (done.outcome, done.reason) == ("no_room", "measuring")
     assert done.waited_s < 3 and not stand.order
+
+
+def test_a_run_that_nobody_can_count_takes_all_until_it_is_over(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However old it is. Whoever waits goes on by itself, and whoever has no patience is told which one it is."""
+    stand, heard = Stand(), list[str]()
+    place, listed = room.Room(config, services=stand, read=quiet), stand.runs
+
+    def unknown() -> list[Run]:
+        raise run_service._unknown("/harness-run-x.service", "not_listed_as_alive")  # pyright: ignore[reportPrivateUsage]
+
+    def tell(reason: str) -> None:
+        heard.append(reason)
+        if heard.count("run_unknown") == 2:
+            monkeypatch.setattr(stand, "runs", listed)
+
+    monkeypatch.setattr(stand, "runs", unknown)
+    with pytest.raises(HarnessError, match="room_run_unknown"):
+        ask(place, wait=0)
+    assert not stand.order
+    assert ask(place, tell=tell).outcome == "finished"
+    assert {*heard} <= {"run_unknown", "measuring"} and heard.count("run_unknown") == 2
 
 
 @pytest.mark.parametrize("fails", ["the place in line", "the lock", "who is told"])

@@ -42,6 +42,7 @@ from harness_core.run_service import (
     outside,
     sweep,
     unheld,
+    way_out,
 )
 
 PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check")
@@ -231,9 +232,11 @@ def look(config: paths.HarnessPaths) -> dict[str, Any]:
     try:
         return Room(config).view()
     except HarnessError as error:
-        if error.code != "room_not_set":
-            raise
-        return {"not_set": proposal(config)}
+        if error.code == "room_not_set":
+            return {"not_set": proposal(config)}
+        if said := way_out(error):
+            return {"blocked": said}
+        raise
 
 
 def _online() -> frozenset[int]:
@@ -563,7 +566,7 @@ class Room:
         """Wait in line until a service of ours is in `held`, or say why there is none."""
         # The first look is taken on joining the line, so the front need not start by measuring.
         # Without a manager this also refuses at once, before anybody waits.
-        before = self.read(ask.folder, self.services.runs())
+        before = self.read(ask.folder, self._known())
         asked, late, self.unsettled = time.monotonic(), False, None
         with self._ticket(ask.purpose) as ticket:
             while True:
@@ -581,7 +584,8 @@ class Room:
                     continue
                 left = asked + ask.wait - time.monotonic()
                 if left <= 0 and (reason != "measuring" or late):
-                    if self.unsettled is not None and reason == "settings_invalid":
+                    why = ("settings_invalid", "run_unknown")
+                    if self.unsettled is not None and reason in why:
                         raise self.unsettled
                     return nothing("no_room", reason, elapsed(asked))
                 # One look may still be finished when the patience has ended, but not one after another.
@@ -592,11 +596,21 @@ class Room:
                 else:
                     stop.wait(WINDOW_S if reason == "measuring" else min(1.0, left))
 
+    def _known(self) -> Sequence[Run]:
+        """The runs that count. One of which nobody knows what it takes counts as all there is, until it is over."""
+        try:
+            return self.services.runs()
+        except HarnessError as error:
+            if not way_out(error):
+                raise
+            self.unsettled = error
+            return []
+
     def _front(
         self, before: Reading, ask: Ask, stop: Stop, held: list[Started]
     ) -> tuple[str, Reading]:
         """One decision of the first in line, under the gate: with what this machine says now, not when it began to wait."""
-        cpus = self.cpus
+        cpus, self.unsettled = self.cpus, None
         try:
             self.settle()
         except HarnessError as error:
@@ -607,7 +621,9 @@ class Room:
         with self._pause() as free:
             if not free:
                 return "paused", before
-            runs = self.services.runs()
+            runs = self._known()
+            if self.unsettled is not None:
+                return "run_unknown", before
             now = self.read(ask.folder, runs)
             if self.cpus != cpus:
                 # The first look was at other processors.

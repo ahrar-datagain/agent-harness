@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ import pytest
 
 import harness_cli
 from harness_cli import room as cli
-from harness_core import files, paths, room
+from harness_core import files, paths, room, run_service
 from harness_core.errors import HarnessError
 from harness_core.run_service import GIB, Ask, Outcome, Size, Stop, UserServices
 
@@ -309,6 +310,34 @@ def test_a_machine_is_set_up_with_one_command(
         out = capsys.readouterr().out
         assert "Room for runs: 0 of" in out and "Waiting: nobody" in out
         assert settings.read_text() == f"{lines}\n"
+
+
+def test_whoever_finds_the_room_blocked_is_told_the_way_out(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], home: Path
+) -> None:
+    """Which run it is, since when, and the one command. Both to who wants to run something and to who looks."""
+    group = home / f"harness-run-{1:08x}-{2:016x}.service"
+    group.mkdir()
+    os.utime(group, (0, 1_700_000_000))
+    since = time.strftime("%Y-%m-%dT%H:%M", time.localtime(1_700_000_000))
+    monkeypatch.setattr(run_service, "_CGROUPS", str(home))
+    error = run_service._unknown(f"/{group.name}", "not_listed_as_alive")  # pyright: ignore[reportPrivateUsage]
+
+    def blocked(_self: object) -> None:
+        raise error
+
+    Seen(monkeypatch, error)
+    monkeypatch.setattr(room.Room, "view", blocked)
+    assert harness_cli.main(["run", "--limit", "9s", "--", "x"]) == 70
+    assert harness_cli.main(["machines"]) == 0
+    out, err = capsys.readouterr()
+    assert "refused: error code=room_run_unknown" in err and "Blocked: " in out
+    for said in (out, err):
+        assert (
+            f"on {os.uname().nodename} somebody is alive in {group.name} since {since}"
+            in said
+        )
+        assert f"ends it: echo 1 > {group}/cgroup.kill" in said
 
 
 def test_a_report_that_cannot_be_written_hides_no_end(

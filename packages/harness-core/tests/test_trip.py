@@ -463,6 +463,17 @@ def test_the_other_end_cannot_store_what_arrives(
             monkeypatch,
             f"import resource; resource.setrlimit(resource.RLIMIT_FSIZE,({LARGE // 2},)*2)",
         )
+        packed = trip._packed  # pyright: ignore[reportPrivateUsage]
+
+        def slowly(*given: Any) -> Generator[bytes]:
+            """The other end has long said why when the rest is sent."""
+            sent = 0
+            for block in packed(*given):
+                if sent < LARGE * 0.8 <= (sent := sent + len(block)):
+                    time.sleep(4)
+                yield block
+
+        monkeypatch.setattr(trip, "_packed", slowly)
     else:
         there_too(monkeypatch, "os.rename=lambda *_: __import__('time').sleep(90)")
         there_too(monkeypatch, "trip._PREPARE_S=3; trip._REPLY_S=1")
@@ -601,6 +612,24 @@ def test_a_refusal_is_told_here(
         done = world.go("exit 0", size=size)
         assert ended(done) == ("not_started", why) and done.outcome.removed
     assert world.nothing_left()
+
+
+def test_a_room_that_is_blocked_there_says_the_way_out_here(
+    world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    there_too(
+        monkeypatch,
+        "from harness_core import run_service as r\n"
+        f"def blocked(_): raise r._unknown('/harness-run-{1:08x}-{2:016x}.service', 'not_listed_as_alive')\n"
+        "r.UserServices.runs=blocked",
+    )
+    done = world.go("exit 0", wait=1)
+    assert ended(done) == ("not_started", "room_run_unknown")
+    assert "run_unknown" in world.heard
+    group, out = f"harness-run-{1:08x}-{2:016x}.service", capfd.readouterr().out
+    assert f"somebody is alive in {group} since" in out
+    assert f"echo 1 > /sys/fs/cgroup/{group}/cgroup.kill" in out
+    wait_for(world.nothing_left)
 
 
 def test_a_shell_that_talks_first_is_not_misread(world: World) -> None:
