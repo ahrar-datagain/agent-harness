@@ -55,6 +55,11 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   of the same source lie on separate sides of a merge, the same refusal lists their commits
   for inspection. A landing known only by a branch name cannot predate the item.
   `parity_item_unchanged` reports when no folder made a change of its own to the listed files.
+- `work_elsewhere` and `source_gone` mean the close goes through and certifies nothing. Nobody named a
+  commit, and the item was also worked on somewhere else. For `work_elsewhere` that work is published and
+  not in what is judged, so nothing is lost. For `source_gone` its branch or folder is gone, and nobody
+  can say whether that work is in what is judged. Bring all of it into one checkout and hand the item in
+  from it, or close by its commit. Both say which work is meant.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
   judged as `harness work done` judges it. `--sha` takes a commit's ID, full or short (four characters

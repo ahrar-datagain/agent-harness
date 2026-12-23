@@ -5545,6 +5545,74 @@ def test_an_item_is_judged_as_it_was_handed_in_and_not_with_what_came_after(
     assert f"name its commit: `harness work land {wid} --sha <commit>`" in printed
 
 
+def _worked_elsewhere(
+    patch: pytest.MonkeyPatch, *places: work_scope.WorkElsewhere
+) -> None:
+    """These places of the item's work are not shown to be in what a close judges that nobody named a commit for."""
+    read = work.close_subject
+
+    def found(*given: Any, **named: Any) -> work.CloseSubject:
+        subject = read(*given, **named)
+        return subject if subject.by_commit else subject._replace(work_elsewhere=places)
+
+    patch.setattr(work, "close_subject", found)
+
+
+WORKED_IN = {
+    "published": (
+        work_scope.WorkElsewhere("api", "published", "1a2b3c4d5e6f" + "0" * 28, "feat"),
+        "work_elsewhere: more of this item's work is in feat of api at commit 1a2b3c4d5e6f.",
+    ),
+    "gone": (
+        work_scope.WorkElsewhere("api", "gone", "", ""),
+        "source_gone: the item was also worked on in a checkout of api, gone since.",
+    ),
+}
+
+
+@pytest.mark.parametrize("why", [*WORKED_IN])
+def test_work_that_is_not_shown_to_be_in_what_is_judged_certifies_nothing(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    why: str,
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    now = int(time.time())
+    wid = _proved(cfg, group, now)
+    _review(cfg, group, TARGET, now)
+    assert _state(_decide(cfg, group, wid, now)) == "certified"
+    place, begins = WORKED_IN[why]
+    _worked_elsewhere(monkeypatch, place)
+    # Everything else holds, so this is the only thing it lacks.
+    page = _decide(cfg, group, wid, now)
+    assert _state(page) == "verified"
+    [line] = _why(page)
+    named = f"`harness work land {wid} --sha <commit>`."
+    assert line.startswith(begins) and line.endswith(f"name its commit: {named}")
+    assert f"hand the item in from it (`harness work submit {wid}`), or" in line
+    # Several places are one line, and both causes are told.
+    many = [place._replace(branch=f"b{n}") for n in range(1000)]
+    _worked_elsewhere(monkeypatch, *many, *(p for p, _ in WORKED_IN.values()))
+    lines = _why(_decide(cfg, group, wid, now))
+    assert [x.split(":")[0] for x in lines] == ["work_elsewhere", "source_gone"]
+    assert "b4 of api" in " ".join(lines) and "b5 of api" not in " ".join(lines)
+    # Somebody who names the commit has said which work is meant.
+    by_name = _decide(cfg, group, wid, now, landed={"api": _head(group)})
+    assert _state(by_name) == "certified"
+    _worked_elsewhere(monkeypatch, place)
+    capsys.readouterr()
+    assert harness_cli.main(["work", "done", wid, *here]) == 0, capsys.readouterr()
+    printed = capsys.readouterr().out
+    assert "VERIFIED, not certified" in printed and begins in printed
+    # It is closed by then, and nothing is handed in for a closed item.
+    assert "harness work submit" not in printed and named in printed
+    with work.open_db(cfg, group) as db:
+        row = db.execute("SELECT status, certified FROM work_items WHERE id=?", (wid,))
+        assert tuple(row.fetchone()) == ("done", 0)
+
+
 def test_a_fix_after_a_rejected_hand_in_is_judged_once_it_is_handed_in(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -7960,6 +8028,17 @@ def _follow_what_is_said_of_work_after_a_hand_in(me: _Person) -> None:
     me.follow(_one(said, "  [evaluation] ", wid), wid, commit=_head(me.ws))
 
 
+def _follow_what_is_said_of_work_that_is_elsewhere(me: _Person) -> None:
+    """In the container: work of the item is not shown to be in the checkout. The next step has brought it there."""
+    for place, begins in WORKED_IN.values():
+        wid = me.item(TARGET)
+        me.prove(wid, me.ran(TARGET))
+        with me.patch.context() as patch:
+            _worked_elsewhere(patch, place)
+            page = me.types(0, "work", "context", "--work", wid)
+            me.follow(_one(page, begins), wid, commit=_head(me.ws))
+
+
 def _follow_what_is_said_where_no_commit_can_be_placed(
     me: _Person, shared: str
 ) -> None:
@@ -8005,6 +8084,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     _follow_what_is_said_about_a_verdict(me)
     _follow_what_the_router_says(me)
     _follow_what_is_said_of_work_after_a_hand_in(me)
+    _follow_what_is_said_of_work_that_is_elsewhere(me)
     shared = _twins(twins)
     me = _Person(cfg, twins, monkeypatch, capsys, followed)
     _follow_what_is_said_where_no_commit_can_be_placed(me, shared)

@@ -9,7 +9,7 @@ import shlex
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import landings, parity, paths, radar, receipts
 from harness_core.errors import HarnessError
@@ -17,6 +17,20 @@ from harness_core.leak.repository import lines
 
 type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
+
+
+class WorkElsewhere(NamedTuple):
+    """Work of the item that the judged commit is not shown to have.
+
+    The close goes through and certifies nothing: the work is published, or nobody can
+    say any more what it was. `repo` is the repository's key. `commit` and `branch` are
+    empty where nobody knows them. A folder is not named, because this is stored.
+    """
+
+    repo: str
+    why: Literal["published", "gone"]
+    commit: str
+    branch: str
 
 
 def decode(raw: str) -> Scope:

@@ -3019,6 +3019,8 @@ class CloseSubject(NamedTuple):
     and where Git has the commit of the `chosen` no more.
     `lies` is how the item's files lie in these trees. `lines` has the lines such a
     commit was landed on, where a landing wrote that down (`_landed_lines`).
+    `work_elsewhere` is what these trees are not shown to have of the item's work where
+    nobody named a commit, by hand-in, landing or close.
     """
 
     repo: str = ""
@@ -3032,6 +3034,7 @@ class CloseSubject(NamedTuple):
     lies: receipts.Lying | None = None
     chosen: Collection[str] = ()
     lines: Mapping[str, Sequence[str]] = {}
+    work_elsewhere: Sequence[work_scope.WorkElsewhere] = ()
 
     @property
     def by_commit(self) -> set[str]:
@@ -7134,6 +7137,48 @@ def _as_handed_in(
     )
 
 
+# harness: commands-about item
+def _not_shown_to_be_in(
+    subject: CloseSubject, item: Mapping[str, Any], call: Close
+) -> list[str]:
+    """What keeps a close from certifying because the item's work is not known to be all in it.
+
+    One line for each cause. A hand-in or a named commit says which work is meant, and
+    the close is about that and nothing else.
+    """
+    hand_in = (
+        ""
+        if is_closed(item)
+        else f"hand the item in from it (`harness work submit {_named(item)}`), or "
+    )
+    said: list[str] = []
+    for why, cause in (
+        (
+            "published",
+            "work_elsewhere: more of this item's work is in {at}. That is published, so"
+            " nothing is lost, and it is not in what is judged here.",
+        ),
+        (
+            "gone",
+            "source_gone: the item was also worked on in {at}, gone since. Nobody can say"
+            " whether that work is in what is judged here.",
+        ),
+    ):
+        places = [
+            f"{place.branch or 'a checkout'} of {place.repo}"
+            + (f" at commit {place.commit[:12]}" if place.commit else "")
+            for place in subject.work_elsewhere
+            if place.why == why
+        ]
+        if places:
+            said.append(
+                f"{cause.format(at=_some(places))} To have the work certified, bring all"
+                f" of it into one checkout, then {hand_in}name its commit:"
+                f" `{call.by_commit()}`."
+            )
+    return said
+
+
 def _other_tree(
     checkout: _Checkout,
     again: str,
@@ -8408,7 +8453,7 @@ def evaluate_completion_decision(
         # What all the others are about, so it comes before them.
         reasons.insert(0, judged_at)
     run_after = run_left if after is left else _verify_command(ws, after)
-    missing: list[str] = []
+    missing = _not_shown_to_be_in(subject, after, call)
     waived = [str(w["code"]) for w in waivers_used]
     if waived:
         missing.append(
