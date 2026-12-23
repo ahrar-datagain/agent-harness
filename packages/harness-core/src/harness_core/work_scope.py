@@ -1304,10 +1304,15 @@ def _member_issues(
 
     def merge_there(place: _Folder) -> tuple[str, str]:
         """The way on where Git cannot merge: only somebody who knows both can say what belongs there."""
-        how = (
-            f" Merge {label} in {place.checkout!r}, hand in the result and close with"
-            " `harness work done`."
-        )
+        how = f" Merge {label} in {place.checkout!r} and hand in the result."
+        if line:
+            # By the line's commit: that can be deployed, and the merge is in no line.
+            how += (
+                f" If {label} had the work already, close with `{close_at(line)}`."
+                " Otherwise have the lead publish the result first."
+            )
+        else:
+            how += " Then close with `harness work done`."
         return how, shlex.join(["git", "-C", place.checkout, "merge", target])
 
     def otherwise() -> str:
@@ -1564,7 +1569,9 @@ def _member_issues(
 
     if fixed and fixed != judged and judged not in records.became(fixed):
         answer = checks.ask(judged, fixed, since=True)
-        if _brings(answer) or holds(fixed, judged):
+        # A merge of the line that adds nothing to it is there. Nobody publishes that.
+        older = holds(fixed, judged) and _brings(checks.ask(judged, fixed))
+        if _brings(answer) or older:
             how, command = advice(fixed)
             source = [p for p in places if may_merge(p) and holds(p.commit, fixed)]
             if answer.conflicts and source:
