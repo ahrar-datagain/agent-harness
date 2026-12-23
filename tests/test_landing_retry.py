@@ -2177,6 +2177,8 @@ def test_a_branch_whose_beginning_nobody_knows_gets_no_command(
 def test_the_list_runs_no_merge_driver_and_writes_no_object(
     cfg: paths.HarnessPaths, root: Path, tmp_path: Path, driver: bool
 ) -> None:
+    # After a commit Git looks in the background whether to tidy up, and has a lock there.
+    git(root, "config", "maintenance.auto", "false")
     commit(task(root), "b", "one\ntwo\nthree")
     commit(root, "c", "local")
     assert lands(cfg, root, cleanup=False)["ok"]
