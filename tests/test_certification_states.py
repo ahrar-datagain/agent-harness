@@ -99,12 +99,17 @@ def _settings(group: Path, more: str = "") -> None:
     )
 
 
+def _pushed(repo: Path) -> None:
+    """Advance the local tracking ref as a successful push of HEAD would."""
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
 def _deployed_in_stage(
     group: Path, url: str = "", more: str = "", repos: str = ""
 ) -> None:
     """The settings require what lands on the line of these repositories to be deployed in `stage`."""
     for repo in radar.discover_repos(group):
-        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _pushed(repo)
     _settings(
         group,
         f'{more}[land.environments.stage]\nbase_url = "{url or APP}"\n'
@@ -1131,6 +1136,7 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     }
     gaps = "\n".join(types(0, "work", "context", "--work", wid, *here))
     assert "deployment_unproven: api: a deployment is required in stage" in gaps
+    _pushed(group / "api")
     # Both commands are ones the item takes now. The close is refused until the walk.
     asked_of: list[dict[str, Any]] = []
 
@@ -1174,6 +1180,7 @@ def test_an_item_deployed_with_a_later_commit_closes_at_that_commit(
     # Another commit lands before the deployment, and that is the one that runs.
     (group / "api/common.py").write_text("def test_local():\n    assert not False\n")
     _git(group / "api", "commit", "-qam", "somebody's, after it")
+    _pushed(group / "api")
     deployed, now = _head(group), int(time.time())
     _evaluated(cfg, group, _walked(cfg, group, wid, deployed, now), now)
     # It holds the item's commit. That does not show the item's tree running.
@@ -1310,7 +1317,7 @@ def test_a_deployment_is_asked_of_the_repositories_the_settings_name(
         assert before["reasons"] == decided["reasons"][:1]
 
 
-def test_without_the_setting_no_repository_is_asked_for_its_line(
+def test_without_the_setting_only_publication_needs_the_line_at_close(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def asked(*_given: Any, **_named: Any) -> Any:
@@ -1319,12 +1326,23 @@ def test_without_the_setting_no_repository_is_asked_for_its_line(
     # An environment that is only an address asks for nothing either.
     for more in ("", f'[land.environments.stage]\nbase_url = "{APP}"\n'):
         _settings(group, more)
+        api = group / "api"
+        _pushed(api)
+        (api / "a.txt").write_text(f"change {len(more)}")
+        _git(api, "commit", "-qam", "local")
         wid = _by_hand(cfg, group, TARGET, 1000 + len(more))
         with monkeypatch.context() as patch:
             patch.setattr(parity, "ref_inventory", asked)
             patch.setattr(parity, "worktrees", asked)
             assert _decide(cfg, group, wid, 2000)["ok"]
-            assert work.done_work(cfg, group, WRITER, work_id=wid, now=2001)["ok"]
+            assert _decide(cfg, group, wid, 2000, closing=True)["ok"]
+        # The actual close also checks publication, independently of deployment.
+        local = work.done_work(cfg, group, WRITER, work_id=wid, now=2001)
+        assert not local["ok"]
+        (issue,) = local["decision"]["parity"]["issues"]
+        assert issue["code"] == "parity_ahead" and issue["repo"] == "api"
+        _pushed(api)
+        assert work.done_work(cfg, group, WRITER, work_id=wid, now=2002)["ok"]
 
 
 def test_the_environment_is_a_known_name_and_one_value(
@@ -3328,6 +3346,7 @@ def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_w
     _git(group / "api", "add", "--", "a.txt")
     _git(group / "api", "commit", "-qm", "change")
     commit = _head(group)
+    _pushed(group / "api")
     # The command reads the clock itself, so this walkthrough is made now.
     _attached(cfg, group, wid, commit, int(time.time()))
     told = ["work", "land", wid, "--sha", commit, "--require-walkthrough"]
@@ -4361,11 +4380,28 @@ def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(
     capsys.readouterr()
     typed = ["land", "feat", "--repo", "api", "--apply", "--work", wid, *here, "--json"]
     assert harness_cli.main(typed) == 3
-    close = json.loads(capsys.readouterr().out)["work_update"]["next_command"]
+    waiting = json.loads(capsys.readouterr().out)["work_update"]
+    retry = shlex.split(waiting["next_command"])
+    assert waiting["code"] == "parity_ahead" and retry == ["harness", *typed]
     landed = _head(group)
     # It is pushed, and the other repository has fetched the same commit.
-    _git(api, "update-ref", "refs/remotes/origin/main", "main")
+    _pushed(api)
     _git(web, "fetch", "-q", str(api), "main")
+
+    # The retry still names the source. If the close itself stops, the next
+    # command must name the applied commit and its repository instead.
+    def locked(*_args: object, **_kwargs: object) -> None:
+        raise sqlite3.OperationalError("locked")
+
+    with monkeypatch.context() as for_now:
+        for_now.setattr(work, "land_work", locked)
+        assert harness_cli.main(retry[1:]) == 3
+    stopped = json.loads(capsys.readouterr().out)
+    assert (
+        stopped["already_applied"]
+        and stopped["work_update"]["code"] == "internal_error"
+    )
+    close = stopped["work_update"]["next_command"]
     words = shlex.split(close)[1:]
     at = words.index("--repo=api")
 
