@@ -98,6 +98,36 @@ its proof has to be made there too, and the command says what is missing.
 Old full paths in scripts and notes keep working: a link leads from the old folder's path to the new one. It replaces
 nothing, except a link of ours that leads nowhere any more.
 
+## Helpers
+
+**A helper that T3 started for another thread, for example with `delegate_task`, moves like any other thread**, with its own
+conversation and its own work:
+
+```sh
+harness move thread --to agents-1 --thread HELPER --thread ANOTHER
+```
+
+`--thread` can be repeated. They go one after the other, whoever rests first, and one that has to stay keeps no other one
+here. At the end stands who is where, and why somebody stayed. Your own thread goes by itself, after them.
+
+| Who | What they hear |
+| --- | --- |
+| The lead | One message for all of its helpers that went together: title, old number and new address of each. If the lead gave the command itself, it reads the same in the output. From then on `task_status` and `task_cancel` don't reach them, and `t3_thread_send` does |
+| The helper | That it stands by itself now, who its lead is and at which address, and that T3 no longer reports for it. So it writes to its lead itself once it is finished |
+
+A helper that still works goes at the end of its turn, so its lead gets the result first, as always. A lead that has moved is
+told where it is now, and the helper hears that address. If the lead can't be reached, the helper goes all the same. The
+command says that the lead was not told, and `harness move` tries again for a day. The same if the lead has just asked a
+person something: T3 would take the message for the answer. What the helper hears comes from the harness that is installed
+over there. If that one is older, the lead is told to write to its helper first.
+
+**Two kinds can't go like this.** A helper that runs inside its lead's own session has no conversation of its own. One that
+shares its lead's worktree can't go as long as its lead works there: T3 gives a folder of its own only to a thread that
+works in the project's own one. It goes once its lead has gone or is archived, or its lead starts a new one over there.
+
+A fork can go, and what was said before it was forked stays here: T3 takes only what is the thread's own, and the command
+says so.
+
 ## Afterwards
 
 The command prints the new address: a link that opens the thread in T3, on a computer and on a phone, and below it the
@@ -128,7 +158,8 @@ harness over there doesn't say it. Then go by the times, not by the places. With
 
 - It works in the project's own folder. Its agent calls T3's `t3_worktree_handoff` first, which gives the thread a folder
   of its own and keeps its history.
-- It is another thread's helper, or helpers of its own still count as open.
+- It is a helper that runs inside its lead's own session. [Other helpers](#helpers) can go.
+- Helpers of its own still count as open.
 - Another open thread has the same folder, also one that rests. Archive it if it is finished. Finished helpers don't count.
 - It holds a [lock](coordination.md) that others here wait for.
 - It came from another machine, and its folder is not complete yet: `harness move finish MOVE` first.

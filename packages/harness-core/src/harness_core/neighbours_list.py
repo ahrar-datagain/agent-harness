@@ -689,19 +689,28 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
-    ask = """SELECT me, peer, thing, since, latest, at, settled, coalesce(said ->> 'light', 0),
-        coalesce(said ->> 'lines', ''), coalesce(said ->> 'warned', 0), said ->> 'asked' FROM told"""
+    ask = """SELECT told.me, told.peer, told.thing, since, latest, at, settled, coalesce(said ->> 'light', 0),
+        coalesce(said ->> 'lines', ''), coalesce(said ->> 'warned', 0), said ->> 'asked' FROM """
+    # What is over is by far the most after a few days. It is only read if it begins again.
+    live = f"{ask} told WHERE settled < 2"
+    back = f"""{ask} json_each(?) one JOIN told
+        ON told.me = one.value ->> 0 AND told.peer = one.value ->> 1 AND told.thing = one.value ->> 2"""
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
     old: dict[tuple[str, str, str], _Told] = {}
     renamed: list[tuple[str, str, str]] = []
-    for me, peer, thing, began, latest, at, settled, light, *more in db.execute(ask):
-        if at == READY and neighbours.slot(me) not in lying:
-            at = now
-        to = join(threads.follow(all_.moved, address(peer))) if peer else ""
-        old[me, to, thing] = _Told(began, latest, at, settled, light, *more)
-        if to != peer:
-            renamed.append((me, peer, thing))
+
+    def knows(rows_: Iterable[Any]) -> None:
+        for me, peer, thing, began, latest, at, settled, light, *more in rows_:
+            if at == READY and neighbours.slot(me) not in lying:
+                at = now
+            to = join(threads.follow(all_.moved, address(peer))) if peer else ""
+            old[me, to, thing] = _Told(began, latest, at, settled, light, *more)
+            if to != peer:
+                renamed.append((me, peer, thing))
+
+    knows(db.execute(live).fetchall())
+    knows(db.execute(back, (text([*(found.keys() - old.keys())]),)).fetchall())
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", renamed)
     last_: dict[tuple[str, str], tuple[float, float]] = {}
     for (me, peer, _), (mine, theirs, *_) in found.items():
@@ -772,15 +781,13 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         rows.append((*key, *is_[:4], is_.said(said)))
     neighbours.lay(state, ready, lying)
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
-    gone = [key for key in old if key not in found]
+    db.executemany(
+        "UPDATE told SET settled = 2, at = ? WHERE me = ? AND peer = ? AND thing = ?",
+        [(was.at, *key) for key, was in old.items() if key not in found],
+    )
     # What was told is remembered for a while: it may only be gone for a moment.
-    db.executemany(
-        "DELETE FROM told WHERE me = ? AND peer = ? AND thing = ? AND coalesce(at, 0) < ?",
-        [(*key, now - 7 * 86_400) for key in gone],
-    )
-    db.executemany(
-        "UPDATE told SET settled = 2 WHERE me = ? AND peer = ? AND thing = ?", gone
-    )
+    over = "DELETE FROM told WHERE settled = 2 AND coalesce(at, 0) < ?"
+    db.execute(over, (now - 7 * 86_400,))
     db.execute("DELETE FROM peers")
     db.executemany(
         "INSERT INTO peers VALUES(?, ?)",

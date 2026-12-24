@@ -62,6 +62,8 @@ _OWN: Final = (
 )
 
 
+# How every message begins that we write into a thread.
+HARNESS: Final = "[harness move] "
 _called = ""  # By whoever asked, see `here`.
 
 
@@ -307,25 +309,86 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
                 *(_note_place(one, job["home"]) for one in job["notes"]),
             )
         ),
-        "finishes": not job.get("card") or _finishes(),
+        "finishes": not job.get("card") or _says(b"finish", "move"),
+        "reaches": _reaches(job.get("lead", "")),
+        "knows": bool(job.get("lead")) and _says(b"also a helper's", "move", "thread"),
         "repos": repos,
     }
 
 
-def _finishes() -> bool:
-    """Whether the harness that is installed here completes a folder when its thread begins. Without it an agent that
-    comes by a click would find an empty one."""
+def _t3_tool() -> str:
+    return shutil.which("t3") or str(Path.home() / ".local/bin/t3")
+
+
+def _reaches(environment: str) -> bool:
+    """Whether a thread here can write to one on that machine. Without its number nobody can."""
+    if not environment or environment == _environment():
+        return bool(environment)
+    try:
+        done = subprocess.run(
+            [_t3_tool(), "environment", "list", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=20,
+        )
+        linked = json.loads(done.stdout)
+        return any(
+            one["environmentId"] == environment and one["access"] == "full-access"
+            for one in linked
+        )
+    except OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError:
+        return False
+
+
+def asks(thread: str) -> bool:
+    """Whether a question of this thread to a person is open. T3 takes the next message that its command sends for the
+    answer. Its run counts as running all the while, so only T3's list of questions says it."""
+    rows = _asked(
+        "SELECT 1 FROM orchestration_v2_projection_runtime_requests"
+        " WHERE thread_id = ? AND kind = 'user_input' AND status = 'pending'",
+        thread,
+    )
+    if rows is None:
+        raise No(f"T3's list of open questions on {here()} can't be read.")
+    return bool(rows)
+
+
+def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
+    """A message from the harness into a thread of this machine. It wakes a thread that rests."""
+    thread, text = job["thread"], job["text"]
+    if thread.startswith("-") or not text.startswith(HARNESS):
+        raise No("This is no message from the harness to a thread.")
+    if asks(thread):
+        raise No("it waits for an answer from a person")
+    try:
+        done = subprocess.run(
+            [_t3_tool(), "thread", "send", thread, "-"],
+            input=text.encode(),
+            capture_output=True,
+            timeout=40,
+        )
+    except OSError, subprocess.SubprocessError:
+        raise No(f"T3 on {here()} does not answer.") from None
+    if done.returncode:
+        raise No(f"T3 on {here()} did not take a message for it.")
+    return {}
+
+
+def _says(what: bytes, *command: str) -> bool:
+    """What the harness that is installed here can do, by the help of a command. One that knows `finish` completes a
+    folder when its thread begins, and without it an agent that comes by a click would find an empty one. One that takes
+    helpers tells a thread that arrives who its lead is."""
     tool = shutil.which("harness") or str(Path.home() / ".local/bin/harness")
     try:
         done = subprocess.run(
-            [tool, "move", "--help"],
+            [tool, *command, "--help"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=30,
         )
     except OSError, subprocess.SubprocessError:
         return False
-    return not done.returncode and b"finish" in done.stdout
+    return not done.returncode and what in b" ".join(done.stdout.split())
 
 
 def _about_repo(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -779,6 +842,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "items": note.get("items", []),
             "kept": note.get("kept", {}),
             "last": note.get("last", ""),
+            "lead": note.get("lead", {}),
             "withdrawn": note.get("withdrawn", []),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
@@ -1170,12 +1234,32 @@ def _cut(text: str, most: int) -> str:
     )
 
 
+def _about_lead(lead: Mapping[str, Any]) -> str:
+    """What changes for a helper: here it stands by itself, and nobody hears of it by T3."""
+    said = (
+        f"Until now you were a helper. Your lead is “{lead['title']}” (environmentId {lead['environment']}, threadId "
+        f"{lead['thread']}). T3 does not tell it any more when you end a turn."
+    )
+    if lead["why"]:
+        return f"{said} Nobody can write to it: {lead['why']}. Report to whoever writes to you."
+    if not lead.get("reached"):
+        return (
+            f"{said} You can't write to it either, as T3 here is not linked with its machine. Say in your last answer "
+            "what it has to know."
+        )
+    return (
+        f"{said} So write to it yourself with `t3_thread_send`, once you are finished or if you need something. It "
+        "hears your new address without you."
+    )
+
+
 def hello(told: Mapping[str, Any]) -> str:
     """What a thread that has arrived hears, from the session start or from `harness move finish`."""
     where = "; ".join(
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
         for one in told["repos"]
     )
+    lead: Mapping[str, Any] = told.get("lead") or {}
     more = [one["said"] for one in told["repos"] if one["said"]]
     if items := told.get("items"):
         more.append(
@@ -1210,6 +1294,7 @@ def hello(told: Mapping[str, Any]) -> str:
             *([lists] if lists else []),
             f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']} "
             f"(environmentId {told.get('environment') or _environment()}, threadId {told['thread']}).",
+            *([_about_lead(lead)] if lead else []),
             "Something is OPEN, see below. Go on with that."
             if stood.still_open
             else "If your last answer said that you were finished or waiting for somebody, and you were given nothing new "
@@ -1345,6 +1430,7 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
     "arrive": arrive,
     "look": look,
     "project": project,
+    "tell": tell,
 }
 
 

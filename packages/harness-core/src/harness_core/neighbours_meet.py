@@ -42,12 +42,13 @@ from harness_core.neighbours_list import (
 )
 
 VERSION: Final = 1
-PAUSE: Final = 50
+PAUSE: Final = 20
+LINES: Final = 50
 ALONE: Final = 100
 """The pause after some work, as a multiple of the processor time that it took. The first holds for looking and asking
-others, and for asking Git whose lines clash, the second for comparing and for answering, each by itself. That is at most
-6 % of one processor for all of it, as long as none of the first two takes more than a second: they never rest for more
-than a minute."""
+others, the second for asking Git whose lines clash, the third for comparing and for answering, each by itself. That is at
+most 9 % of one processor for all of it, as long as a look takes no more than three seconds and Git no more than one: they
+never rest for more than a minute."""
 STALE_S: Final = 60
 """What this machine says of itself is read again if it is older than this when another one asks."""
 RARELY_S: Final = 600
