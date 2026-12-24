@@ -376,13 +376,12 @@ def world(db: Any, here: str) -> tuple[World, Found]:
         return all_, overlaps(all_, here)
 
     odd: Row = kept.get("odd", {"at": 0.0, "of": []})
-    if 0 <= time.time() - odd["at"] < AGAIN_S:
-        known = {
-            (machine, name, number): why for machine, name, number, why in odd["of"]
-        }
-        for row in [row for row in rows if row[:3] in known]:
-            bad.setdefault(row.machine, {})[row.name] = known[row[:3]]
-            rows.remove(row)
+    if not 0 <= time.time() - odd["at"] < AGAIN_S:
+        odd["of"] = []
+    known = {tuple(one[:3]): str(one[3]) for one in cast(list[list[Any]], odd["of"])}
+    for row in [row for row in rows if row[:3] in known]:
+        bad.setdefault(row.machine, {})[row.name] = known[row[:3]]
+        rows.remove(row)
     try:
         all_, found = used(rows)
     except ODD:
@@ -395,7 +394,7 @@ def world(db: Any, here: str) -> tuple[World, Found]:
             except ODD as exc:
                 why = f"does not fit, {type(exc).__name__}"
                 bad.setdefault(row.machine, {})[row.name] = why
-                odd["of"] = [*odd["of"], [*row[:3], why]][-MOST:]
+                odd["of"] = [*odd["of"], [*row[:3], why]][-1000:]
         all_, found = used(fits)
         all_.odd = odd["of"]
     for machine, of in bad.items():

@@ -218,6 +218,65 @@ def test_a_part_that_nobody_can_use_stops_nothing_else(
     assert len(tried) <= 2
 
 
+def test_a_part_that_did_not_fit_is_tried_again_after_a_while(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.thread("alpha")
+    one.look()
+    now, real = time.time(), neighbours_list.overlaps
+    rows = [
+        (
+            "bad",
+            f"repo:{n}",
+            1,
+            now,
+            neighbours_list.packed({**REPO, "name": "odd"}, now),
+        )
+        for n in range(25)
+    ]
+    with neighbours.writing(one.config.state) as db:
+        db.execute("INSERT INTO machines VALUES('bad', 'bad', ?, ?)", (now, now))
+        db.executemany("INSERT INTO parts VALUES(?, ?, ?, ?, ?)", rows)
+    tried = list[int]()
+
+    def overlaps(all_: neighbours_list.World, here: str) -> neighbours_list.Found:
+        tried.append(1)
+        if "odd" in all_.names.values():
+            raise TypeError("unhashable")
+        return real(all_, here)
+
+    def compares(later: float = 0) -> tuple[int, int]:
+        tried.clear()
+        with monkeypatch.context() as patch, neighbours.writing(one.config.state) as db:
+            patch.setattr(neighbours_list, "overlaps", overlaps)
+            patch.setattr(time, "time", lambda: now + later)
+            neighbours_list.compare(db, one.config.state, one.id, now + later)
+            (said,) = db.execute("SELECT said FROM kept WHERE name = 'odd'").fetchone()
+        return len(tried), len(json.loads(said)["of"])
+
+    # However many there are, they are looked for once, and again after an hour, without being kept twice.
+    first = compares()
+    assert first[0] > 25 and first[1] == 25 and compares() == (1, 25)
+    assert compares(4000) == first
+
+
+def test_a_list_and_a_t3_that_cannot_be_read_say_nothing(
+    one: Machine, another: Callable[[str], Machine]
+) -> None:
+    two = another("two")
+    pair(one, two)
+    with neighbours.writing(one.config.state) as db:
+        ask = "UPDATE parts SET said = x'00' WHERE machine = ? AND name = 'threads'"
+        db.execute(ask, (one.id,))
+    one.sql("ALTER TABLE orchestration_v2_projection_threads RENAME TO newer")
+    assert not one.look()
+    one.meets(two)
+    assert "alpha" in listed(two), "the others still know it"
+    one.sql("ALTER TABLE newer RENAME TO orchestration_v2_projection_threads")
+    one.look()
+    assert "alpha" in listed(one)
+
+
 def kept_parts(machine: Machine) -> list[dict[str, Any]]:
     with neighbours.opened(machine.config.state) as db:
         assert db
