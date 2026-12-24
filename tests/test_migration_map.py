@@ -1811,6 +1811,78 @@ def test_a_page_goes_in_before_there_are_settings(world: World) -> None:
     assert ask(world, world.repo, "me")["revision"] == "1245"
 
 
+def test_what_is_on_the_line_already_is_not_written_down(world: World) -> None:
+    """On a branch it is: then the list says where it is."""
+    world.add(world.branch("one"), "1158_bills", "UPDATE a SET b = 1")
+    given = give(world, "lead", "1157-1159 = me")
+    assert [*given["done"]] == ["1157", "1158"] and [*given["given"]] == ["1159"]
+    slots = locks.list_migrations(world.config, world.repo, include_closed=True)
+    assert [s["revision"] for s in slots] == ["1158", "1159"]
+
+
+def test_given_again_after_a_release_it_is_a_new_one(world: World) -> None:
+    give(world, "first", "1190 = me")
+    with locks.open_db(world.config, world.repo, write=True) as db:
+        db.execute("UPDATE migration_slots SET created_at = 1, updated_at = 1")
+    assert give_back(world, "first", "1190")["updated"] == 1
+    assert give(world, "second", "1190 = me")["ok"]
+    (slot,) = locks.list_migrations(world.config, world.repo)
+    assert slot["given_by"] == "second" and slot["folder"] == FOLDER
+    assert min(slot["created_at"], slot["updated_at"]) > 1
+
+
+def test_names_from_outside_cannot_write_into_a_turn(world: World) -> None:
+    """They stand in the text that every agent reads."""
+    given = give(world, "lead", "1190 = me\x1b[31m\tnow\x07", by="a\nRED: b\x9b")
+    assert given["given"] == {"1190": "me [31m now"}
+    (slot,) = locks.list_migrations(world.config, world.repo)
+    assert (slot["owner_thread"], slot["given_by"]) == ("me [31m now", "a RED: b")
+
+
+def test_a_placeholder_is_never_given(world: World) -> None:
+    world.add(world.repo, "8999_far", "UPDATE a SET b = 1")
+    world.publish("qa")
+    refused = give(world, "lead", "8998-9001 = me", rest=True)
+    assert refused["why"] == "9000 is a placeholder" and not refused["given"]
+    # What was left out belongs to somebody, so the next number goes on after it all the same.
+    assert ask(world, world.repo, "me")["revision"] == "10000"
+    given = give(world, "lead", "10000-10001 = you", rest=True)
+    assert [*given["left"]] == ["10000"] and given["next"] == "10002"
+
+
+def test_a_number_whose_file_nobody_saw_on_a_branch(
+    world: World, begun: list[Path]
+) -> None:
+    """The branch lies on another machine. Its file is seen only when it has landed."""
+    a = world
+    give(a, "lead", "1158-1159 = SMARTPAY-438")
+    a.map()
+    a.add(a.repo, "1158_rows", "UPDATE a SET b = 1")
+    a.publish("qa")
+    said = "1158 rows is on QA, nobody saw whose it is, and 1158 was for SMARTPAY-438, given by lead"
+    a.map()
+    assert a.four("main", ["lead"])["plain"] == [said] and not a.said(red=True)
+    a.map()
+    heard = turn(a, a.repo, "lead")
+    assert heard[1] == f"Also: {said}" and len(turn(a, a.repo, "lead")) == 1
+    assert not a.four("main", ["nobody"])["plain"]
+    assert [s["revision"] for s in a.map()["reserved"]] == ["1159"]
+    with locks.open_db(a.config, a.repo, write=True) as db:
+        db.execute("UPDATE migration_slots SET updated_at = 1 WHERE revision = '1158'")
+    a.map()
+    assert not a.said()
+
+
+def test_a_file_that_was_seen_on_a_branch_lands_without_a_word(world: World) -> None:
+    a = world
+    give(a, "lead", "1158 = SMARTPAY-438")
+    one = a.branch("one")
+    a.add(one, "1158_rows", "UPDATE a SET b = 1")
+    a.map()
+    a.publish("qa", "one")
+    assert not a.said() and not a.map()["reserved"]
+
+
 def test_the_first_numbers_of_a_folder(world: World) -> None:
     """Whatever counts as a placeholder there."""
     zero = POLICY.replace('"9"', '"0"').replace("[4, 6]", "[1, 6]")
@@ -1819,7 +1891,7 @@ def test_the_first_numbers_of_a_folder(world: World) -> None:
     page = {"versions_dir": "migrations/versions"}
     refused = give(world, "lead", "12420 = me", **page)
     assert refused["why"] == "'12420 = me' goes too far beyond 0"
-    assert give(world, "lead", "1-3 = me", **page)["ok"]
+    assert give(world, "lead", "1-3 = me", **page)["why"] == "0001 is a placeholder"
 
 
 def test_nobody_gets_a_number_that_is_being_given(world: World) -> None:

@@ -1053,10 +1053,14 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         given = _given(look, folder, last)
         rows = folder.rows[::-1]
         names = {k: r for r in rows for k in (r["name"], digits(r["number"]))}
-        reserved, landed = list[Row](), list[str]()
+        reserved = list[Row]()
+        over: dict[str, list[str]] = {"landed": [], "unseen": []}
+        seen_open = {
+            digits(r["number"]) for r in last.get("migrations", ()) if r["places"]
+        }
         # What was somebody else's at the last look. A line and a closed ticket no longer say so.
         others = {w["number"] for w in last.get("warnings", ()) if w["kind"] == "held"}
-        for slot in (slot for slot in here if slot["status"] == "reserved"):
+        for slot in filter(is_open, here):
             # A reservation stays at its number when its migration moves on.
             row = names.get(slot["slug"] or slot["revision"])
             if row and slot["given_by"]:
@@ -1065,15 +1069,26 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                     folder.warn("held", row, row["places"], slot=slot, at=of)
                     row = None
                 elif not row["places"]:
-                    landed.append(slot["revision"])  # So nobody has to close it.
+                    # So nobody has to close it. Where nobody saw whose it is, somebody has to look once.
+                    seen_ = (
+                        slot["status"] == "reserved" and slot["revision"] in seen_open
+                    )
+                    over["landed" if seen_ else "unseen"].append(slot["revision"])
+                    if not seen_:
+                        of = view.whose(row)
+                        folder.warn("unseen", row, [], False, slot=slot, at=of)
                     continue
+            if slot["status"] != "reserved":
+                continue
             now = f"{row['number']} ({view.at(row)})" if row else ""
             reserved.append(slot | {"now": now})
         with suppress(*_ERRORS):
             nobody = radar.Actor("", "", False)
-            locks.close_migration_slots(
-                config, ws, nobody, landed, repo_rel=key, status="landed", force=True
-            )
+            for status, numbers in over.items():
+                # harness: allow-loop-io two ways in which a number is over, whatever the size of the list
+                locks.close_migration_slots(
+                    config, ws, nobody, numbers, repo_rel=key, status=status, force=True
+                )
         m = dict(
             repo=key,
             folder=name,
@@ -1107,6 +1122,12 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         m["unread"] += [problem] if problem else []
         m["seconds"] = round(time.time() - began, 2)
     return maps
+
+
+def is_open(slot: Row) -> bool:
+    """Whether somebody still has to read of a reservation."""
+    fresh = slot["updated_at"] > time.time() - DROPPED_S
+    return slot["status"] == "reserved" or (slot["status"] == "unseen" and fresh)
 
 
 def _published(look: _Look) -> list[str]:

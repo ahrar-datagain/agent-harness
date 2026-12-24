@@ -39,7 +39,9 @@ CHANGED_S: Final = 10
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
-_ORDER: Final = "held ring clash alike numbers function out parent older again table"
+_ORDER: Final = (
+    "held ring clash alike numbers function out parent older again table unseen".split()
+)
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 
 
@@ -315,6 +317,8 @@ def say(w: Row, place: str = "") -> str:
         case "held":
             where = f"{name} is on your branch" if here else w["at"]
             return f"{where}, but {number} belongs to {holder(w['slot'])}"
+        case "unseen":
+            return f"{w['at']}, nobody saw whose it is, and {number} was for {holder(w['slot'])}"
         case "clash":
             sides = listed(w["sides"], 4)
             if w["names"] > 1:
