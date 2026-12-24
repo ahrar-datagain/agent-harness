@@ -63,7 +63,12 @@ _COMPAT_COMMANDS = {
     "compact": ("harness_cli.compact", "run"),
 }
 
-_COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS}
+# Nobody types these. Another machine of the same owner starts them over ssh.
+_BETWEEN_MACHINES = {
+    "neighbours": ("harness_core.neighbours_meet", "serve"),
+}
+
+_COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
 
 
 def _usage() -> str:

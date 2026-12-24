@@ -388,11 +388,14 @@ def hook() -> None:
         message = ""
     if isinstance(data, dict):
         # This process runs at every turn anyway, so it brings the migrations along.
-        from harness_core import migration_view
+        # It brings what is to be said about other threads as well, also after an edit.
+        from harness_core import migration_view, neighbours
 
-        payload = cast(dict[str, Any], data)
-        said = migration_view.at_event(event, payload, Path(sys.argv[3]).parent)
-        message = "\n\n".join(filter(None, (message, said)))
+        payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
+        said = migration_view.at_event(event, payload, state)
+        # After an edit Antigravity can take no text.
+        others = neighbours.at_event(payload, state, not acp or event != "PostToolUse")
+        message = "\n\n".join(filter(None, (message, said, others)))
     if message or acp:
         from harness_core import inbox
 

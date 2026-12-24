@@ -10,7 +10,7 @@ import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import closing, contextmanager
 from itertools import pairwise
 from pathlib import Path
@@ -23,14 +23,12 @@ if TYPE_CHECKING:
 
 type Row = dict[str, Any]
 _DDL: Final = """
-BEGIN;
 CREATE TABLE IF NOT EXISTS facts(
   reader TEXT NOT NULL, oid TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(reader, oid)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kept(
   name TEXT PRIMARY KEY, at REAL NOT NULL, said TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
-COMMIT;
 """
 FOLDERS: Final = ("alembic/versions", "migrations/versions")
 """Where a repository that nobody has read yet can have migrations. The same as in `sensors`, which a turn need not load."""
@@ -56,13 +54,18 @@ def store(state: Path, git: Path) -> Path:
 
 
 @contextmanager
-def writing(state: Path, at: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
+def writing(
+    state: Path, at: Path, wait: float = 5, also: str = ""
+) -> Generator[sqlite3.Connection]:
+    """`also` are the tables of another list that is kept in the same way. Whoever reads finds all of them or none."""
     files.ensure_private_dir(at.parent, base=state)
     with closing(
         files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)
     ) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(_DDL)
+        # Both lists can be read again, so nobody waits for the disk. They stay whole all the same.
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.executescript(f"BEGIN;{_DDL}{also}COMMIT;")
         at.chmod(0o600)
         db.execute("BEGIN IMMEDIATE")
         try:
@@ -472,20 +475,24 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
     ]
 
 
-def _begin(folder: Path) -> None:
-    """Read the map again in the background. Whoever started it does not wait."""
+def away(code: str, *args: str) -> None:
+    """Run this with the harness of whoever asks, in a process of its own. Nobody waits for it."""
     import subprocess
     import sys
 
-    load = "import sys; sys.path.append(sys.argv[1]); from harness_core.migration_map import reader; reader()"
+    load = f"import sys; sys.path.append(sys.argv[1]); {code}"
     python = [sys.executable, "-I", "-S", "-B", "-c", load]
-    away = subprocess.DEVNULL
     subprocess.Popen(
-        [*python, str(Path(__file__).parents[1]), str(folder)],
-        **dict.fromkeys(("stdin", "stdout", "stderr"), away),
+        [*python, str(Path(__file__).parents[1]), *args],
+        **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL),
         cwd="/",
         start_new_session=True,
     )
+
+
+def _begin(folder: Path) -> None:
+    """Read the map again in the background. Whoever started it does not wait."""
+    away("from harness_core.migration_map import reader; reader()", str(folder))
 
 
 def _note(state: Path, file: Path, who: str, news: Row, now: float, gap: float) -> bool:
@@ -620,10 +627,22 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         or not folder
     ):
         return ""
+    from harness_core.actor import actor_ids, current_actor
+
+    def said() -> str:
+        session = payload.get("conversationId") or payload.get("session_id")
+        me = actor_ids(current_actor(session_id=session))
+        if begins:
+            forget(state, Path(folder), me)
+        return "" if begins else turn(state, Path(folder), me, time.time())
+
+    return in_time(said, "Migrations")
+
+
+def in_time(ask: Callable[[], str], what: str) -> str:
+    """The answer, or nothing where it goes wrong or takes too long for a hook."""
     import signal
     import sys
-
-    from harness_core.actor import actor_ids, current_actor
 
     def late(*_: object) -> None:
         raise Late
@@ -631,13 +650,9 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     before = signal.signal(signal.SIGALRM, late)
     signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
     try:
-        session = payload.get("conversationId") or payload.get("session_id")
-        me = actor_ids(current_actor(session_id=session))
-        if begins:
-            forget(state, Path(folder), me)
-        return "" if begins else turn(state, Path(folder), me, time.time())
+        return ask()
     except (Exception, Late) as exc:
-        print(f"Migrations not shown ({type(exc).__name__}).", file=sys.stderr)
+        print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
         return ""
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)

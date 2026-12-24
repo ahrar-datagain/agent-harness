@@ -1,0 +1,746 @@
+"""One look at who changes what on this machine: T3 says who works where, and Git what each branch has made itself.
+
+A look never takes more than a few percent of one processor: the pause before the next one is a multiple of the
+processor time of the last one."""
+
+import json
+import os
+import signal
+import sqlite3
+import time
+from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from itertools import batched
+from pathlib import Path
+from typing import Any, Final
+
+from harness_core import files, migration_view, neighbours, own_changes, paths, threads
+from harness_core.errors import HarnessError
+from harness_core.neighbours import Row
+from harness_core.neighbours_list import (
+    REPOSITORY,
+    SAME_S,
+    THREADS,
+    compare,
+    digest,
+    files_beside,
+    join,
+    keep,
+    keep_all,
+    own,
+    parts,
+    say,
+)
+from harness_core.neighbours_meet import (
+    ALONE,
+    ANSWER_S,
+    ERRORS,
+    LIFE_S,
+    LIMIT_S,
+    PAUSE,
+    RARELY_S,
+    Teller,
+    compare_here,
+    cpu,
+    my_name,
+    quietly,
+)
+from harness_core.threads import Address
+
+ALL_S: Final = 60
+"""How old what is known of a folder may be in which a thread is running. A hook that names it does not wait for that."""
+ALSO: Final = 1
+"""How many folders go along with each look that nobody has named."""
+STAYS_S: Final = 60
+"""How long a look waits for the next edit before it ends."""
+SOON_S: Final = 5
+LOOKS_S: Final = 0.2
+ACTIVE: Final = ("running", "waiting", "starting", "preparing", "queued")
+
+
+@dataclass
+class _Folder:
+    """A worktree of one's own, or the folder of a project in which several work."""
+
+    at: str
+    own: bool
+    people: list[Address] = field(default_factory=list[Address])
+    active: bool = False
+
+
+def _folders(seen: threads.Look) -> dict[str, _Folder]:
+    found: dict[str, _Folder] = {}
+
+    def add(at: str, own: bool, who: Address, active: bool) -> None:
+        if at:
+            one = found.setdefault(at, _Folder(at, own))
+            one.people.append(who)
+            one.active |= active
+
+    # Who works in the folder of another thread comes after it.
+    for t in sorted(seen.threads, key=lambda t: bool(t.parent)):
+        who = seen.machine, t.id
+        add(t.folder or t.root, bool(t.folder), who, t.state in ACTIVE)
+    for to, folder in seen.moved.values():
+        if folder not in found:
+            add(folder, True, to, False)
+    return found
+
+
+def _claimed(
+    config: paths.HarnessPaths, folder: _Folder, here: str
+) -> dict[str, list[Address]]:
+    """Who has edited which file in a folder of several. Git cannot say that."""
+    from harness_core import radar
+
+    people = set(folder.people)
+    found: dict[str, list[Address]] = {}
+    with suppress(*ERRORS, sqlite3.Error):
+        for claim in radar.active_claims(config, Path(folder.at))[0]:
+            who = here, claim.message_thread_id or claim.thread_id
+            at = os.path.realpath(f"{claim.checkout or folder.at}/{claim.path}")
+            if who in people and Path(at).is_relative_to(folder.at):
+                found.setdefault(at, []).append(who)
+    return found
+
+
+def _quiet(config: paths.HarnessPaths, ws: Path) -> bool:
+    """Whether somebody has switched it off for a project. Then nothing in it is read."""
+    from harness_core import radar
+
+    with suppress(*ERRORS, sqlite3.Error), radar.open_db(config, ws) as db:
+        return not radar.effective_settings(db)["enabled"]
+    return False
+
+
+def _rules(inside: Sequence[str], known: dict[str, Row]) -> dict[str, Row]:
+    """What the policy that holds for each repository says: which files count for nobody, and which lines are published.
+    All worktrees of a repository have the same, so it is asked for once."""
+    from harness_core import migration_map, radar, workspace_policy
+
+    found: dict[str, Row] = {}
+    for checkout in inside:
+        main = Path(checkout)
+        with suppress(OSError):
+            main = radar.repo_owner(main) or main
+        if str(main) not in known:
+            rule: Row = {"ignore": [], "lines": []}
+            with suppress(*ERRORS), workspace_policy.only_shows():
+                raw = workspace_policy.load_section(main, "neighbours")
+                rule["ignore"] = neighbours.validate(raw)["ignore"]
+                line = migration_map.settings_of(main)
+                rule["lines"] = [line[key] for key in ("live", "qa") if line[key]]
+            known[str(main)] = rule
+        found[checkout] = known[str(main)]
+    return found
+
+
+def _counts(path: str, ignore: Sequence[str]) -> bool:
+    name = path.rpartition("/")[2]
+    return not any(fnmatchcase(path, one) or fnmatchcase(name, one) for one in ignore)
+
+
+@dataclass
+class Memory:
+    """What the process that stays has read. All of it can be read again, and none of it changes without a sign."""
+
+    # Of each log the size and the time of the file, and what it says.
+    logs: dict[Path, tuple[tuple[int, int], own_changes.Log]] = field(
+        default_factory=dict[Path, tuple[tuple[int, int], own_changes.Log]]
+    )
+    # By repository: commits that are on no branch any more, or that are gone, and what the published lines have.
+    old: dict[str, dict[str, own_changes.Commit | None]] = field(
+        default_factory=dict[str, dict[str, own_changes.Commit | None]]
+    )
+    copies: dict[str, tuple[list[str], set[str]]] = field(
+        default_factory=dict[str, tuple[list[str], set[str]]]
+    )
+
+    def log(self, at: Path) -> own_changes.Log:
+        from harness_core import parity
+
+        try:
+            info = at.stat()
+            now = info.st_size, info.st_mtime_ns
+            if at not in self.logs or self.logs[at][0] != now:
+                self.logs[at] = now, own_changes.read_log(parity.moves_in(at))
+        except OSError, ValueError:
+            return own_changes.Log({}, {})
+        return self.logs[at][1]
+
+    def left(self, main: Path, oids: Collection[str]) -> dict[str, own_changes.Commit]:
+        known = self.old.setdefault(str(main), {})
+        if new := oids - known.keys():
+            known |= {**dict.fromkeys(new), **own_changes.left(main, new)}
+        return {oid: commit for oid in oids if (commit := known[oid])}
+
+    def published(self, main: Path, tips: list[str], now: float) -> set[str]:
+        known = self.copies.get(str(main))
+        if known is None or known[0] != tips:
+            known = self.copies[str(main)] = tips, own_changes.copies(main, tips, now)
+        return known[1]
+
+
+@dataclass
+class _Asked:
+    """What is to be known of one repository."""
+
+    git: Path
+    # The checkouts in it that open threads work in, the names of its lines, and where other machines say that these
+    # stand.
+    theirs: Collection[str]
+    lines: Sequence[str]
+    told: Mapping[str, Collection[str]]
+    # The commits that somebody says are open, here or on another machine, by the repository.
+    open: Mapping[str, Collection[str]]
+    # What was in no commit yet at the last look, by the checkout.
+    loose: Mapping[str, Row]
+
+
+def _repository(
+    memory: Memory, asked: _Asked, kept: Row, now: float, languages: str
+) -> Row:
+    """What each of these checkouts has made itself. Read again only if one of them or a line has moved."""
+    from harness_core import parity
+
+    main = asked.git.parent if asked.git.name == ".git" else asked.git
+    id_ = kept.get("id") or own_changes.identity(main)
+    names = dict.fromkeys((*asked.lines, "origin/main", "origin/master", "origin/qa"))
+    tips, here_ = own_changes.published(
+        main, [f"refs/remotes/{n}" for n in names], asked.told.get(id_, ())
+    )
+    checkouts = [
+        own_changes.Checkout(
+            os.path.realpath(tree["worktree"]),
+            tree.get("HEAD", "").strip("0") and tree["HEAD"],
+            tree.get("branch", ""),
+        )
+        for tree in parity.worktrees(main)
+        if "prunable" not in tree
+    ]
+    open_ = [checkout for checkout in checkouts if checkout.folder in asked.theirs]
+    said = {*asked.open.get(id_, ())}
+    done = memory.published(main, tips, now)
+    mark = digest([own_changes.READER, tips, open_])
+    if mark == kept.get("mark"):
+        return {**kept, "published": sorted(done & said)}
+    found = own_changes.commits(main, [c.head for c in open_], tips)
+    logs: dict[str, own_changes.Log] = {}
+    beside = parity.store(main) / "logs"
+    for ref in parity.ref_inventory(main)[0]:
+        if ref.startswith("refs/heads/"):
+            logs[ref] = memory.log(beside / ref)
+    for checkout in checkouts:
+        # A rebase is only in the log of the folder, and a folder that was made anew has only that of its branch.
+        with suppress(OSError, ValueError, HarnessError):
+            branch = logs.pop(checkout.branch, own_changes.Log({}, {}))
+            folder = memory.log(parity.ref_log(Path(checkout.folder), "HEAD"))
+            logs[checkout.folder] = own_changes.together(branch, folder)
+    old = memory.left(
+        main, {oid for log in logs.values() for oid in log.made} - found.keys()
+    )
+    # Who made a commit is asked of all branches, and what it changed only of those that somebody works in.
+    of_each = own_changes.own(found, done, open_, logs, old)
+    before: Row = kept.get("own", {})
+    known: dict[str, own_changes.Places] = {
+        oid: {
+            path: {name: mark for name, (_, mark) in at.items()}
+            for path, at in changed.items()
+        }
+        for one in before.values()
+        for _, oid, changed in one.values()
+    }
+    lacks = {mine.oid for one in of_each for mine in one.values()} - known.keys()
+    known |= own_changes.facts(main, lacks, languages)
+    own_: Row = {}
+    for checkout, one in zip(open_, of_each, strict=True):
+        last: Row = before.get(checkout.folder, {})
+        loose = asked.loose.get(checkout.folder, {})
+        own_[checkout.folder] = {
+            key: [
+                mine.first,
+                mine.oid,
+                _dated(mine, known.get(mine.oid, {}), last.get(key), loose),
+            ]
+            for key, mine in one.items()
+        }
+    return {
+        **{"id": id_, "name": main.name, "mark": mark, "lines": here_, "own": own_},
+        "published": sorted(done & said),
+    }
+
+
+def _dated(
+    mine: own_changes.Mine, at: own_changes.Places, last: Any, loose: Row
+) -> Row:
+    """When each place in a commit was changed last. A commit that was amended is still the same one, but what is new in
+    it is new. And to commit is no change: what was open before with the same content keeps its time."""
+    was: Row = last[2] if last else {}
+    when = mine.since if last else mine.first
+    return {
+        path: own_changes.dated(
+            when, marks, {**loose.get(path, {}), **was.get(path, {})}
+        )
+        for path, marks in at.items()
+    }
+
+
+@dataclass
+class _Work:
+    """What one look has in hand."""
+
+    config: paths.HarnessPaths
+    now: float
+    seen: threads.Look
+    who: dict[str, _Folder]
+    # What was read of each folder and each repository, and of one that nothing has happened in, what is kept of it.
+    folders: dict[str, Row]
+    settings: dict[str, Row]
+    claims: dict[str, dict[str, list[Address]]] = field(
+        default_factory=dict[str, dict[str, list[Address]]]
+    )
+
+    def people(self, at: str, checkout: str, path: str) -> list[Address]:
+        """Who has changed a file in a folder. In one's own it is the one who has the folder, unless somebody else that
+        works there as well has edited it. In the folder of a project nobody can say it of the others."""
+        if not _counts(path, self.settings[at]["of"][checkout]["ignore"]):
+            return []
+        folder = self.who[at]
+        if folder.own and len(folder.people) == 1:
+            return folder.people
+        if at not in self.claims:
+            self.claims[at] = _claimed(self.config, folder, self.seen.machine)
+        return self.claims[at].get(f"{checkout}/{path}") or (
+            folder.people[:1] if folder.own else []
+        )
+
+    def part(self, git: str, repo: Row, before: Row) -> Row:
+        """What each thread changes in one repository."""
+        found: Row = {}
+
+        def of(person: Address) -> Row:
+            return found.setdefault(join(person), {"keys": {}, "loose": {}})
+
+        def was(person: Address, key: str, path: str) -> bool:
+            keys = before.get(join(person), {}).get("keys", {})
+            return path in keys.get(key, (0, {}))[1]
+
+        for at, folder in self.who.items():
+            for checkout, its_git in self.folders.get(at, {}).get("checkouts", ()):
+                if its_git != git:
+                    continue
+                for key, (when, _, changed) in repo["own"].get(checkout, {}).items():
+                    for path, places in changed.items():
+                        people = self.people(at, checkout, path)
+                        if not folder.own:
+                            # A claim ends after a while, and the commit is still theirs.
+                            people = people or [
+                                one for one in folder.people if was(one, key, path)
+                            ]
+                        for person in people:
+                            said = of(person)["keys"].setdefault(key, [when, {}])
+                            said[1][path] = {
+                                name: at_ for name, (at_, _) in places.items()
+                            }
+                loose = self.folders[at]["loose"].get(checkout, {})
+                for path, places in loose.items():
+                    for person in self.people(at, checkout, path):
+                        times = {name: when for name, (when, _) in places.items()}
+                        of(person)["loose"][path] = times
+        # Whoever has moved may have taken the folder along, and its log. What was made here is known from before.
+        done = set(repo["published"])
+        for old, (to, _) in self.seen.moved.items():
+            last = before.get(join(to)) or before.get(join((self.seen.machine, old)))
+            if last and join(to) not in found:
+                keys = {
+                    key: said for key, said in last["keys"].items() if key not in done
+                }
+                found |= {join(to): {"keys": keys, "loose": {}}} if keys else {}
+        return {
+            **{key: repo[key] for key in ("id", "name", "published")},
+            "people": found,
+        }
+
+
+def look(
+    config: paths.HarnessPaths,
+    now: float | None = None,
+    asked: Sequence[str] | None = None,
+    memory: Memory | None = None,
+) -> bool:
+    """Read what has changed here, and compare. True if there is something that other machines do not know yet."""
+    one = _Look(
+        config,
+        time.time() if now is None else now,
+        neighbours.asked(config.state) if asked is None else asked,
+        memory or Memory(),
+    )
+    try:
+        return one.run()
+    except sqlite3.DatabaseError as exc:
+        if isinstance(exc, sqlite3.OperationalError):
+            raise
+        # The list is broken. All of it can be read again, and what was told before is then only listed.
+        for end in ("", "-wal", "-shm"):
+            # harness: allow-private-unlink The list in our own private state, which nobody can read any more.
+            Path(f"{neighbours.store(config.state)}{end}").unlink(missing_ok=True)
+        return one.run()
+
+
+@dataclass
+class _Look:
+    config: paths.HarnessPaths
+    now: float
+    asked: Sequence[str]
+    memory: Memory
+    loose: dict[str, Row] = field(default_factory=dict[str, Row])
+
+    def keep(self, said: Mapping[str, object]) -> None:
+        with neighbours.writing(self.config.state) as db:
+            keep_all(db, self.now, said)
+
+    def run(self) -> bool:
+        state, now = self.config.state, self.now
+        with neighbours.writing(state) as db:
+            rows = db.execute(
+                "SELECT name, at, said FROM kept WHERE name NOT GLOB 'repo:*'"
+            ).fetchall()
+        kept: dict[str, tuple[float, Any]] = {
+            name: (at, json.loads(said)) for name, at, said in rows
+        }
+        since, heard = kept.get("heard", (now - threads.HEARD_S, {}))
+        seen = threads.look(since - SAME_S)
+        if seen is None:
+            return False
+        if seen.trouble:
+            return self.troubled(seen)
+        who = _folders(seen)
+        languages = own_changes.attributes(files_beside(state))
+        settings = {at: kept.get(f"settings:{at}", (0.0, {}))[1] for at in who}
+        folders = {at: kept.get(f"folder:{at}", (0.0, {}))[1] for at in who}
+        read = self.folders(who, kept, folders, settings, languages)
+        of_git: dict[str, set[str]] = defaultdict(set)
+        lines: dict[str, dict[str, None]] = defaultdict(dict)
+        for at, one in folders.items():
+            for checkout, git in one["checkouts"]:
+                of_git[git].add(checkout)
+                said = settings[at]["of"][checkout]["lines"]
+                lines[git] |= dict.fromkeys(said)
+        short: dict[str, Row] = {
+            git: repo
+            for git, repo in kept.get("repos", (0.0, {}))[1].items()
+            if git in of_git
+        }
+        # A look that was cut off has read the folders, and not yet what was made in them.
+        touched = sorted((read | of_git.keys() - short.keys()) & of_git.keys())
+        told: dict[str, set[str]] = defaultdict(set)
+        open_: dict[str, set[str]] = defaultdict(set)
+        with neighbours.writing(state) as db:
+            for machine, _, _, said in parts(db):
+                for id_, tips in said.get("lines", {}).items():
+                    told[id_].update(tips if machine != seen.machine else ())
+                for about in said.get("people", {}).values():
+                    open_[said["id"]].update(about["keys"])
+            last = migration_view.kept(db, *(f"repo:{git}" for git in touched))
+        unread: dict[str, str] = kept.get("unread", (0.0, {}))[1]
+        unread = {git: why for git, why in unread.items() if git in of_git}
+        repos: dict[str, Row] = {}
+        for git in touched:
+            before = last.get(f"repo:{git}", {})
+            names = [*lines[git]]
+            asked = _Asked(Path(git), of_git[git], names, told, open_, self.loose)
+            unread.pop(git, "")
+            try:
+                repo = _repository(self.memory, asked, before, now, languages)
+            except ERRORS as exc:
+                code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+                unread[git] = f"could not read {Path(git).parent.name} ({code})"
+                repo = before
+            if repo:
+                repos[git] = repo
+                # What every look needs of it. All that was made in one is kept apart, because it is much.
+                short[git] = {key: repo[key] for key in ("id", "lines")}
+                if repo != before:
+                    self.keep({f"repo:{git}": repo})
+        for (to, sender), when in seen.heard.items():
+            pair = "\t".join((to, *sender))
+            heard[pair] = max(heard.get(pair, 0.0), when)
+        heard = {pair: at for pair, at in heard.items() if at > now - threads.HEARD_S}
+        work = _Work(self.config, now, seen, who, folders, settings)
+        stale = [
+            (name,)
+            for name in kept
+            for kind, _, rest in [name.partition(":")]
+            if kind in ("folder", "settings") and rest not in who
+        ]
+        stale += [
+            (f"repo:{git}",)
+            for git in kept.get("repos", (0.0, {}))[1].keys() - of_git.keys()
+        ]
+        with neighbours.writing(state) as db:
+            news = _say_all(db, work, repos, short, heard, [*unread.values()])
+            here = {"id": seen.machine}
+            keep(db, now, here=here, heard=heard, repos=short, unread=unread)
+            db.executemany("DELETE FROM kept WHERE name = ?", stale)
+            # Who runs and who rests is said in a line as well, and need not be of this second.
+            if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
+                compare(db, state, seen.machine, now)
+        return news
+
+    def troubled(self, seen: threads.Look) -> bool:
+        """T3 is here and cannot be read. The threads stay as they were known last, and everybody is told why."""
+        empty: Row = {
+            "threads": {},
+            "moved": {},
+            "heard": {},
+            "lines": {},
+            "unread": [],
+        }
+        with neighbours.writing(self.config.state) as db:
+            _this_machine(db, seen.machine, self.now)
+            _, last = own(db, seen.machine).get(THREADS, (0, empty))
+            said = {**last, "trouble": seen.trouble}
+            news = bool(say(db, seen.machine, {THREADS: said}, self.now))
+            keep(db, self.now, here={"id": seen.machine})
+            if news:
+                keep(db, self.now, news=self.now)
+                compare(db, self.config.state, seen.machine, self.now)
+        return news
+
+    def folders(
+        self,
+        who: Mapping[str, _Folder],
+        kept: Mapping[str, tuple[float, Any]],
+        folders: dict[str, Row],
+        settings: dict[str, Row],
+        languages: str,
+    ) -> set[str]:
+        """Read the folders that something may have changed in, and their settings. Returns the repositories in which it
+        may have. What was read is kept a few at a time, so that a first look that is cut off goes on from there."""
+        from harness_core import radar
+
+        named = [Path(folder) for folder in self.asked]
+        of: dict[Path, bool] = {}
+        rules: dict[str, Row] = {}
+
+        def quiet(at: str) -> bool:
+            """All folders of one project have the same settings."""
+            ws = radar.canonical_workspace(Path(at))
+            if ws not in of:
+                of[ws] = _quiet(self.config, ws)
+            return of[ws]
+
+        read: set[str] = set()
+        with ThreadPoolExecutor(4) as pool:
+            for some in batched(sorted(self.wanted(who, kept)), 16):
+                new: dict[str, object] = {}
+                old = {
+                    at
+                    for at in some
+                    if not 0
+                    <= self.now - kept.get(f"settings:{at}", (0.0, 0))[0]
+                    < RARELY_S
+                }
+                off = {
+                    at
+                    for at in some
+                    if (quiet(at) if at in old else settings[at]["quiet"])
+                }
+
+                def one_of_them(at: str, off: Collection[str] = off) -> Row:
+                    if at in off:
+                        return {"checkouts": [], "loose": {}, "read": []}
+                    return _read(languages, at, named, folders[at])
+
+                fresh = pool.map(one_of_them, some)
+                for at, one in zip(some, fresh, strict=True):
+                    read.update(one["read"])
+                    self.loose |= folders[at].get("loose", {})
+                    folders[at] = {key: one[key] for key in ("checkouts", "loose")}
+                    new[f"folder:{at}"] = folders[at]
+                    inside = [checkout for checkout, _ in one["checkouts"]]
+                    if at in old or {*inside} - settings[at]["of"].keys():
+                        settings[at] = {"quiet": at in off, "of": _rules(inside, rules)}
+                        new[f"settings:{at}"] = settings[at]
+                self.keep(new)
+        return read
+
+    def wanted(
+        self, who: Mapping[str, _Folder], kept: Mapping[str, tuple[float, Any]]
+    ) -> set[str]:
+        """The folders that were named and those that nobody has read yet. With them go a few that were not looked at for
+        long: not every program that agents work with says after a command that it has changed something."""
+        found = {
+            at
+            for folder in self.asked
+            for at in (folder, *map(str, Path(folder).parents))
+            if at in who
+        }
+        found |= {at for at in who if f"folder:{at}" not in kept}
+        late = {
+            at: abs(self.now - kept[f"folder:{at}"][0])
+            / (ALL_S if who[at].active else RARELY_S)
+            for at in who.keys() - found
+        }
+        waits = sorted((at for at in late if late[at] >= 1), key=lambda at: -late[at])
+        return found | {*waits[:ALSO]}
+
+
+def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
+    """What a folder holds, and what is in no commit there. If something inside was named, only that repository is read
+    again. `read` has the ones that were."""
+    inside = [one for one in named if one.is_relative_to(at)]
+    checkouts: list[list[str]] = []
+    with suppress(*ERRORS):
+        found = own_changes.checkouts(Path(at))
+        checkouts = [[os.path.realpath(one), str(git)] for one, git in found]
+    loose: Row = {}
+    read: list[str] = []
+    for checkout, git in checkouts:
+        meant = any(
+            one.is_relative_to(checkout) or Path(checkout).is_relative_to(one)
+            for one in inside
+        )
+        if before and inside and not meant and [checkout, git] in before["checkouts"]:
+            loose |= {checkout: said} if (said := before["loose"].get(checkout)) else {}
+            continue
+        read.append(git)
+        with suppress(*ERRORS):
+            last = before.get("loose", {}).get(checkout, {})
+            if said := own_changes.loose(Path(checkout), languages):
+                loose[checkout] = {
+                    path: own_changes.dated(when, places, last.get(path, {}))
+                    for path, (when, places) in said.items()
+                }
+    return {"checkouts": checkouts, "loose": loose, "read": read}
+
+
+def _this_machine(db: Any, here: str, now: float) -> None:
+    """The first look can take long. What was changed until its end was there before the list."""
+    db.execute(
+        "INSERT INTO machines VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
+        (here, my_name(db), max(now, time.time()), now),
+    )
+
+
+def _say_all(
+    db: Any,
+    work: _Work,
+    repos: Mapping[str, Row],
+    short: Mapping[str, Row],
+    heard: Row,
+    unread: list[str],
+) -> bool:
+    """Put what was read into parts. True if one has changed that others should know soon."""
+    here, now = work.seen.machine, work.now
+    _this_machine(db, here, now)
+    names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
+    before = own(db, here)
+    new: dict[str, Row] = {}
+    for git, repo in repos.items():
+        last = before.get(names[git], (0, {}))[1]
+        new[names[git]] = work.part(git, repo, last.get("people", {}))
+    # A part that is no more is said to be empty, so that nobody keeps the last one.
+    new |= {name: {} for name in before.keys() - {*names.values(), THREADS}}
+    ids = {git: repo["id"] for git, repo in short.items()}
+
+    def about(t: threads.Thread) -> Row:
+        at = t.folder or t.root
+        in_ = work.folders.get(at, {}).get("checkouts", ())
+        same = "title project branch parent ticket finished state last".split()
+        return {
+            **{key: getattr(t, key) for key in same},
+            **{"folder": at, "own": bool(t.folder)},
+            "repos": sorted({ids[git] for _, git in in_ if git in ids}),
+        }
+
+    rows = {t.id: about(t) for t in work.seen.threads}
+    said = {
+        "threads": rows,
+        "moved": {old: join(to) for old, (to, _) in work.seen.moved.items()},
+        "heard": heard,
+        "lines": {
+            repo["id"]: repo["lines"] for repo in short.values() if repo["lines"]
+        },
+        "unread": unread,
+        "trouble": "",
+    }
+    changed = say(db, here, {**new, THREADS: said}, now)
+    # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one.
+    calm = {
+        id_: {k: v for k, v in row.items() if k not in ("state", "last")}
+        for id_, row in rows.items()
+    }
+    mark = digest({**said, "threads": calm})
+    news = bool(changed - {THREADS}) or mark != migration_view.kept(db, "mark").get(
+        "mark"
+    )
+    keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})
+    return news
+
+
+def reader() -> None:
+    """Look whenever a hook has noted something, and tell the other machines. One at a time on each machine.
+
+    To begin takes much longer than to look. So it stays for the next edits, and ends when there have been none for a
+    minute. It never stays for long, or a new harness would not come to anything."""
+    quietly(LIMIT_S)
+    config = paths.resolve()
+    state, beside = config.state, files_beside(config.state)
+    # Somebody from another machine may just be looking. That is over soon.
+    with files.exclusive_lock(beside / "look.lock", timeout_s=ANSWER_S):
+        teller, memory = Teller(config), Memory()
+        # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
+        stays = files.open_sqlite(neighbours.store(state))
+        stays.execute("SELECT count(*) FROM kept").fetchone()
+        began = last = time.monotonic()
+        ready = next_ = used = compared = 0.0
+        while True:
+            signal.alarm(LIMIT_S)
+            neighbours.alive(state)
+            now = time.monotonic()
+            if neighbours.handed_over(state):
+                teller.new.set()
+            if teller.new.is_set() and now >= next_:
+                teller.new.clear()
+                before = time.thread_time()
+                compare_here(state)
+                cost = time.thread_time() - before
+                compared += cost
+                next_ = time.monotonic() + ALONE * cost
+            if now >= ready:
+                if asked := neighbours.asked(state):
+                    look(config, asked=asked, memory=memory)
+                    last = time.monotonic()
+                if asked or not teller.due():
+                    teller.go()
+                    # What the meetings took since the last time counts as well.
+                    spent = cpu() - compared
+                    cost, first = spent - used, not used
+                    # The first look has much to read that the next ones know, and there is one for each process.
+                    pause, used = min(PAUSE * cost, SOON_S if first else ALL_S), spent
+                    ready = time.monotonic() + pause
+                    with neighbours.writing(state) as db:
+                        keep(db, time.time(), cost=round(cost, 3))
+            over = now - began > LIFE_S
+            idle = now - last > STAYS_S and now >= ready
+            if over or (idle and teller.due() == float("inf")):
+                neighbours.leaves(state)
+                # Whoever noted something in this moment took this one for alive.
+                waits = neighbours.noted(state) or neighbours.handed_over(state)
+                if over or not waits:
+                    break
+                teller.new.set()
+            time.sleep(LOOKS_S)
+        teller.ends()
+        if teller.new.is_set():
+            compare_here(state)
+        stays.close()
+    # What nobody has looked at yet, or nobody knows, is for the next one.
+    more = neighbours.noted(state) or teller.due() < float("inf")
+    if more and neighbours.starts(state, time.time()):
+        neighbours.begin()

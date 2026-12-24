@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import shlex
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, cast
@@ -20,6 +21,12 @@ def hook_entry(
     event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
     return review_hooks.entry("radar", event, root, is_codex, acp)
+
+
+_CHANGING: Final = (
+    *("environment", "thread", "link", "title", "machine", "state", "finished"),
+    "places",
+)
 
 
 def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
@@ -124,6 +131,14 @@ def run_radar(argv: Sequence[str]) -> int:
         help="Show active threads, claimed files, collisions, drift, and dirty hotspots.",
     )
     status_p.add_argument("--check", dest="sub_check", action="store_true")
+    threads_p = sub.add_parser(
+        "threads",
+        parents=[sub_common],
+        help="Every open T3 thread on every machine that works in these repositories, and what it changes.",
+    )
+    threads_p.add_argument(
+        "--all", action="store_true", help="The threads of every project."
+    )
     who_p = sub.add_parser(
         "who",
         parents=[sub_common],
@@ -241,6 +256,21 @@ def run_radar(argv: Sequence[str]) -> int:
     ws = _resolve_ws(ws_arg, config)
     actor = radar.current_actor()
 
+    if action == "threads":
+        from harness_core import neighbours_list, threads
+
+        now = time.time()
+        found = neighbours_list.listing(config.state, None if opts.all else ws, now)
+        if as_json:
+            print(json.dumps(found))
+        else:
+            lines = neighbours_list.lines_of(found, now)
+            none = (
+                "No thread has been read yet." if threads.machine() else "No T3 here."
+            )
+            print("\n".join(lines) or none)
+        return 0
+
     if action == "claim":
         claimed, collisions = radar.claim_paths(
             config, ws, actor, opts.paths, goal=opts.goal, source="manual"
@@ -334,10 +364,14 @@ def run_radar(argv: Sequence[str]) -> int:
         by_path: dict[str, list[radar.ClaimRecord]] = {}
         for c in holders_by_actor:
             by_path.setdefault(c.path, []).append(c)
+        from harness_core import neighbours, neighbours_list
+
+        everywhere = neighbours_list.listing(config.state, ws, time.time())
         results: list[dict[str, Any]] = []
         for raw in who_paths:
             norm = radar.normalize_claim_path(ws, raw) or raw
             holders = by_path.get(norm, [])
+            changing = neighbours_list.holding(everywhere, ws, norm)
             results.append(
                 {
                     "path": norm,
@@ -349,6 +383,9 @@ def run_radar(argv: Sequence[str]) -> int:
                             "source": h.source,
                         }
                         for h in holders
+                    ],
+                    "changing": [
+                        {key: row[key] for key in _CHANGING} for row in changing
                     ],
                 }
             )
@@ -364,6 +401,13 @@ def run_radar(argv: Sequence[str]) -> int:
                         f"{h['thread_id']} ({h['provider']})" for h in holders_list
                     )
                     print(f"  {row['path']}: {desc}")
+                for one in cast(list[dict[str, Any]], row["changing"]):
+                    where = ", ".join(one["places"]) or "the file"
+                    way = neighbours.send(one["environment"], one["thread"])
+                    way = "finished, don't write there" if one["finished"] else way
+                    print(
+                        f"    {neighbours.called(one)} on {one['machine']} changes {where} · {way}"
+                    )
         return 0
 
     # status / who (no paths)

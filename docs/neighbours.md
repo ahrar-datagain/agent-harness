@@ -1,0 +1,139 @@
+# Who works where: every thread on every machine
+
+Whoever changes something is told who else is changing the same place, on whichever machine, and how to write to them.
+Nobody runs a command for it.
+
+**It shows, tells and records. It never stops anybody, never wakes a thread and sends no messages.** The two threads
+settle it with each other.
+
+## What a thread reads
+
+After an edit, a shell command (Claude) or at the start of a turn, two lines for each other thread:
+
+```
+Same place, another thread: "Export by batch" on agents-2 (running) also changes total in app/export.py (backend).
+Settle it directly with that thread, and copy the lead only on a decision. Write to it now: `t3_thread_send(…)`
+```
+
+- **Both are told**, each by its own machine, and once for each pair and place. More edits there are no new reason.
+- **Only one of the two is asked to write**, the one whose change made them meet. The other one reads "It has been told
+  to write to you, so answer there", and the call for the case that nothing comes by its next turn.
+- A thread that rests reads its lines when its next turn starts. Until then it changes nothing.
+- A child thread that is done is named as finished, with the thread it worked for. A message to it would start a new task.
+- What was there before the list first knew both machines is only listed. As soon as one of the two changes that place
+  again, both are told.
+- More than 20 threads at one place are one line with their number.
+
+**It is settled once both have heard from each other**, counted from half an hour before it began. T3 records who writes
+to whom, so nobody reports it. Until then `harness radar` shows it as not answered.
+
+## Commands
+
+| Command | Shows |
+| --- | --- |
+| `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
+| `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
+| `harness radar who PATH` | Who changes this file, on which machine and in which function |
+| `harness brief` | The other machines in one line, and what is not settled yet |
+
+## What counts as the same place
+
+**What a thread has changed itself.** A branch holds much that others made. Its own are the commits that its own Git log
+says were made there, and what is in no commit yet. A commit that several branches have belongs to the one that made it
+first. A copy, by cherry-pick or rebase, is the same commit. In one that was amended, only what is new in it is new.
+
+**What is published is nobody's open change**, on all machines as soon as one of them knows it. The lines are `live` and
+`qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote.
+
+**What a branch began from is not its own**, whoever made it. Work that is finished and not published yet, and whose
+thread is settled, belongs to nobody here.
+
+**The function around the change**, as Git names it. Where Git names none, as in JSON or at the top of a file, the file
+is the place. Two files with the same migration number are the same place too.
+
+**Where several threads share a folder** Git can't say who it was, neither of open files nor of commits. There the claims
+of the radar say it. In a worktree of its own, what nobody has claimed belongs to the thread that has the worktree.
+
+A settled, archived or deleted thread holds nothing. A thread that has moved to another machine keeps what it made, under
+its new address.
+
+## Several machines
+
+Each machine keeps the whole list. When two of them meet, each gives the other what it lacks, also what it knows of third
+machines. So any machine may be off.
+
+They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
+answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
+radar` names it with the reason, and its threads stay in the list with the time it was last heard.
+
+**From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
+size, and up to about a minute where a look is expensive.** Measured between three machines at a load of 35 to 55, with
+a small invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a
+workspace with 70 threads, two large repositories and 150 worktrees one look took 0.5 to 1.2 seconds of processor time.
+The pause after it is then 25 to 60 seconds, and what is edited meanwhile waits for the next one.
+
+**To set it up**, name the machines in `host.toml` on each of them, in the same table that [`harness run --on`](room.md)
+uses:
+
+```toml
+[machines.agents-2]
+ssh = "me@agents-2"
+folder = "~/.cache/harness-trips"
+python = "python3"
+uv = "~/.local/bin/uv"
+checkouts = []
+```
+
+- The same tables can stand on every machine. One that meets itself remembers its name and leaves itself out.
+- **A machine has the name that it has there**, in every line and on every machine. What it calls itself doesn't count.
+- `ssh` must sign in as the user that T3 runs under, without a password.
+- Without any `[machines]` the list has this machine only. One that is only visited has the whole list all the same.
+- An older harness, a machine without T3 and a T3 that can't be read are named, each with the reason. Threads that were
+  known before stay in the list.
+- If a disk was copied, two machines have the same T3 ID. The second one is named and left out until T3 has given it one
+  of its own.
+
+**What travels:** titles of threads, names of projects, branches, files and functions, folders, and who wrote to whom and
+when. Never the text of a message, and never the content of a file. It goes to the machines in `[machines]` and nowhere
+else.
+
+**What comes in is checked once**, before it is kept: the form, the size, and every text becomes one plain line without
+quotes or control characters. A part that doesn't pass is left out, and its machine is named.
+
+## Files that everybody touches
+
+Generated lists and registries say nothing about who works together. Name them in the project's `.harness.toml`, by name
+or by path, also with `*`:
+
+```toml
+[neighbours]
+ignore = ["registry.json", "app/generated/*"]
+```
+
+`harness radar config --disable` switches it off for a project, and then nothing in it is read. `HARNESS_RADAR=0` does it
+for a session.
+
+## What it costs
+
+A hook reads one small file and notes which folder was edited. One process on each machine looks for all threads, in the
+background and with the lowest priority. It reads the repository that was edited, and with it one folder that nobody has
+named for a while: that of a running thread after a minute, of the others after ten. The rules of a project are read again
+after ten minutes.
+
+**All of it together stays below 5 % of one processor on each machine, however many others there are.** After each
+piece of work there is a pause that is a multiple of the processor time it took, at most a minute after a look. A
+machine that is visited says itself how long it wants to be left alone, for all its visitors together. Measured with
+nine invented machines, 100 threads and an edit every four seconds on each: 3.4 % on average and 3.6 % at most, with
+180 MB of memory, and half of the edits were known everywhere after 5.5 seconds, all of them after 16.
+
+The process ends a minute after the last edit, and after ten minutes in any case, so that a new harness takes over.
+
+## What it does not see
+
+- Sessions outside T3. They have no address.
+- A Codex thread that changes files only through its shell is told at its next patch or turn.
+- A plan that nobody has begun to write, and two changes in different functions that depend on each other.
+- Work on a branch whose thread is settled or gone, also where another thread goes on from it.
+- Commits in a submodule, and which one the outer repository names.
+- A repository whose history is cut off (a shallow clone) is not recognised as the same one.
+- In Python, a change below a function at the top level carries the name of that function.

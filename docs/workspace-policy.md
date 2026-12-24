@@ -118,6 +118,8 @@ nothing runs in `workspace_policy.only_shows()`.
   notes. See [notes found by asking](memory.md#who-gets-what).
 - `[migrations]` names the published lines and what a placeholder number looks
   like. See [everybody's migrations](migrations.md#settings).
+- `[neighbours]` accepts `ignore`, the files that everybody touches. Who shares one of them is told nothing. See
+  [who works where](neighbours.md#files-that-everybody-touches).
 - `[walks]` accepts `recordings`: `"colophon"` (default) keeps the recordings
   of a walk with its page, `"bucket"` puts them into
   [the owner's bucket](walks.md#recordings-in-your-own-bucket).

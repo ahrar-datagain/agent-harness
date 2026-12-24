@@ -495,6 +495,12 @@ effort = "xhigh"
   "tests/test_stale_receipts.py",
   "tests/test_work_settings.py",
 ]
+"packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/own_changes.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/publication.py" = [
   "packages/harness-core/tests/test_board_append.py",
   "packages/harness-core/tests/test_publication_corpus.py",
