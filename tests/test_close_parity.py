@@ -2801,6 +2801,7 @@ def test_nobody_is_sent_to_publish_what_an_item_was_started_on(
 FIRST = {
     "an open item": True,
     "a closed item": True,
+    "an open item in another folder": False,
     "an item that was closed before": False,
     "an item that was closed in the same second": False,
     "an item that was started in the same second, and closed": False,
@@ -2828,10 +2829,13 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
             clock.setenv("GIT_COMMITTER_DATE", f"@{when} +0000")
             return change(area, "1\n2\n3\n4\nfirst\n")
 
-    older = commit(ago) if "started" in first else ""
+    older, there = commit(ago) if "started" in first else "", area
+    if "another folder" in first:
+        there = tmp_path / "there"
+        git(root, "worktree", "add", "-qb", "other", str(there))
     if first != "no item":
         above = work.start_work(
-            config, area, WRITER, title="1", raw_files=["item"], offline=True, now=ago
+            config, there, WRITER, title="1", raw_files=["item"], offline=True, now=ago
         )["item"]["id"]
 
     def give_up(at: int) -> None:
@@ -2846,7 +2850,7 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
         )
         assert closed["ok"]
 
-    if FIRST[first] is False and above:
+    if "closed" in first and not FIRST[first]:
         give_up(ago + 50)
     older = older or commit(ago + 50 if "closed in" in first else int(time.time()))
     if first == "a closed item":
@@ -3281,6 +3285,39 @@ def test_an_item_does_not_take_over_what_it_was_only_started_on(
     wid = start(config, area, "item")
     submit(config, area, wid)
     git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+def test_an_item_does_not_take_over_what_another_one_made_in_the_same_folder(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """It hands in the commit unchanged. The folder is on no branch, so no log says who made it."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "worktree", "add", "-q", "--detach", str(area), LINE)
+    now = int(time.time())
+    first = work.start_work(
+        config,
+        area,
+        WRITER,
+        title="first",
+        raw_files=["item"],
+        offline=True,
+        now=now - 100,
+    )["item"]["id"]
+    change(area, "of the first")
+    given_up = work.done_work(
+        config,
+        area,
+        WRITER,
+        work_id=first,
+        unverified_close=True,
+        unverified_reason="given up",
+        now=now + 5,
+    )
+    wid = start(config, area, "item")
+    submit(config, area, wid)
+    git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    assert given_up["ok"] and wid != first
     assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
 
 
