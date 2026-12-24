@@ -565,8 +565,8 @@ def reserve_number(
         taken = {row["number"] for row in conn.execute(ask, (folder,))}
         number = view.free(m, taken)
         # In a repository a number can be reserved only once, whatever the folder.
-        held = {slot["revision"] for slot in slots}
-        while number in held:
+        held = {int(migration_map.digits(slot["revision"]) or 0) for slot in slots}
+        while number.isdecimal() and int(number) in held:
             taken.add(number)
             number = view.free(m, taken)
         if not number.isdecimal():

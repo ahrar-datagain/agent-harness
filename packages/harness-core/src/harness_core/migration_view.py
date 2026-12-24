@@ -143,7 +143,19 @@ def reach(high: int) -> int:
     return 2 * high + 999
 
 
-def free(m: Row, numbers: Iterable[str]) -> str:
+def highest(rules: Row, top: int, numbers: Iterable[str]) -> int:
+    """The highest number that counts, from the line on: none that is far above the next lower one, and no placeholder."""
+    ever = sorted({0, *(int(n) for n in numbers if not is_placeholder(rules, n))})
+    if not rules["set"] or not top:
+        return ever[-1]
+    for number in ever:
+        if number > reach(top):
+            break
+        top = max(top, number)
+    return top
+
+
+def free(m: Row, numbers: Collection[str]) -> str:
     """The first number above all that were ever seen, or words that say why nobody can tell.
 
     A placeholder does not count, and is never given out either. What is far above the line does not count either."""
@@ -153,13 +165,12 @@ def free(m: Row, numbers: Iterable[str]) -> str:
         return f"not clear, {m['unsure'][0]}"
     rules = m["rules"]
     ever = {0, *(int(n) for n in numbers if not is_placeholder(rules, n))}
-    high = reach(m["top"]) if rules["set"] and m["top"] else max(ever)
-    seen = sorted(n for n in ever if n <= high)
-    for a, b in pairwise(() if rules["set"] else seen):
+    high = highest(rules, m["top"], numbers)
+    for a, b in pairwise(() if rules["set"] else sorted(ever)):
         # Far above the line begins another group: placeholders that no setting names.
         if 0 < m["top"] <= a and b > reach(a):
-            return f"not clear, {a + 1} or {seen[-1] + 1}, set `[migrations]`"
-    found = str(seen[-1] + 1).zfill(rules["width"])
+            return f"not clear, {a + 1} or {high + 1}, set `[migrations]`"
+    found = str(high + 1).zfill(rules["width"])
     while is_placeholder(rules, found) or int(found) in ever:
         found = str(int(found) + 1).zfill(rules["width"])
     return found

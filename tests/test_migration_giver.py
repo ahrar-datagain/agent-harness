@@ -643,6 +643,20 @@ def test_a_second_try_never_follows_whoever_follows_it(pair: Pair) -> None:
     assert (got["revision"], got["down_revision"]) == ("1161", "1157")
 
 
+@pytest.mark.parametrize("parent", ["", "1157_base", "a1b2c3d4e5f6"])
+def test_a_second_try_with_a_placeholder_by_now(pair: Pair, parent: str) -> None:
+    """Whoever does as the answer says has a placeholder, so it follows something else than at the first try."""
+    b = pair.b
+    one = b.branch("one")
+    pair.cut("lost", "255")
+    assert not ask(b, one, "y")["ok"]
+    with locks.open_db(pair.a.config, pair.a.repo, write=True) as db:
+        db.execute("UPDATE migration_slots SET parent_revision = ?", (parent,))
+    b.add(one, "9100_wip", "UPDATE a SET b = 1")
+    got = ask(b, one, "y")
+    assert (got["revision"], got["down_revision"]) == ("1158", parent)
+
+
 def test_a_second_try_gets_no_number_that_has_a_file_over_there(pair: Pair) -> None:
     a, b = pair.a, pair.b
     pair.cut("lost", "255")
@@ -681,6 +695,11 @@ def test_what_comes_back_is_a_number_of_the_list_too(pair: Pair) -> None:
         a.config, pair.question("list", copy={"slots": slots})
     )
     assert pair.slots() == [("1160", "y")] and "1160" in said["copy"]["numbers"][FOLDER]
+    # Also from a copy that names no numbers.
+    question = pair.question("list", known={}, copy={"slots": [slot("1159")]})
+    said = migration_giver.answer(a.config, question)
+    assert "1159" in said["copy"]["numbers"][FOLDER]
+    assert give_back(a, "y", "1159")["updated"]
     # Whoever has a number keeps it, whatever a copy says and however new that is.
     for more in ({}, {"status": "released"}):
         late = slot("1160", owner_thread="z", updated_at=2**62, **more)
@@ -787,7 +806,10 @@ def broken(said: Any) -> Iterator[tuple[str, Any]]:
     for key, value in parts.items():
         for wrong in WRONG:
             yield f"{key}={wrong!r:.30}", made(parts | {key: wrong})
-        yield f"no {key}", made({k: v for k, v in parts.items() if k != key})
+        rest = {k: v for k, v in parts.items() if k != key}
+        yield f"no {key}", made(rest)
+        if whole:
+            yield f"{key} is called otherwise", made(rest | {EVIL: value})
         if isinstance(value, dict | list):
             for where, inner in broken(value):
                 yield f"{key}.{where}", made(parts | {key: inner})
@@ -897,6 +919,8 @@ def test_after_any_wrong_answer_the_next_one_is_read(
 
     assert run() in (0, 3) and said
     good = json.loads(json.dumps(said[0]))
+    if do == "give":
+        good["row"] |= {"done": {"1157": "is there"}, "left": {"1158": "belongs to x"}}
     if do != "list":
         good["copy"] = {}  # That is the same for all of them.
     tried = [*broken(good), *(("whole", wrong) for wrong in WRONG)]
@@ -912,6 +936,25 @@ def test_after_any_wrong_answer_the_next_one_is_read(
         said.clear()
     b.map()
     assert len(tried) > 20 and ask(b, one, "y")["ok"]
+
+
+@pytest.mark.parametrize(
+    "copy", [{}, {"at": 3e9}, {"at": 3e9, "slots": []}, {"next": 3}]
+)
+def test_a_copy_of_before_stops_no_look(pair: Pair, copy: dict[str, Any]) -> None:
+    b = pair.b
+    migration_giver.keep(b.config, b.repo, copy)
+    assert b.map()["next"].startswith("only from giver")
+    assert migration_giver.refresh(b.config, [b.repo]) == ""
+
+
+def test_only_a_plain_yes_takes_a_number_from_somebody(pair: Pair) -> None:
+    a = pair.a
+    assert ask(a, a.repo, "x")["revision"] == "1158"
+    for force in ("false", 1, [0]):
+        more = {"numbers": ["1158"], "status": "released", "force": force}
+        said = migration_giver.answer(a.config, pair.question("close", **more))
+        assert not said["row"]["ok"] and pair.slots() == [("1158", "x")]
 
 
 def test_a_worktree_can_be_called_anything(pair: Pair) -> None:

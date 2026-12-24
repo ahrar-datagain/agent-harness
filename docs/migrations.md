@@ -103,10 +103,11 @@ line, in any worktree, under `--base`, or in a reservation. The list of all numb
 reservations, and neither a lost map nor a changed setting takes anything from it. You get the first number above all of
 them that is no placeholder, also when several ask at the same moment.
 
-**A number far above the line moves nobody's next one.** Far above is what is more than twice as high as the last number
-on the line and a thousand on top. Above 1168 that begins with 3336. Where all numbers are dates, the line is as high as
-they are, and nothing changes. Such a number is red until it gets another one, and nobody else gets it either. If it
-comes onto the line all the same, it counts again. This needs [settings](#settings).
+**A number far above the line moves nobody's next one.** Far above is what is more than twice as high as the next lower
+number and a thousand on top. If the line ends with 1168 and nothing lies above it, that begins with 3336. Where all
+numbers are dates, the line is as high as they are, and nothing changes. Such a number is red until it gets another one,
+and nobody else gets it either. If it comes onto the line all the same, it counts again. This needs
+[settings](#settings).
 
 It follows the last migration on your own branch, or else the last one on the lines. `--base` names another commit.
 

@@ -151,9 +151,8 @@ def _said(asked: Row, out: bytes) -> Row:
             others = [_shaped(one, _OTHER) for one in _list(row["others"])]
             row["others"] = [*filter(None, others)]
             fits = _is_number(number) and number not in asked["known"][asked["folder"]]
-            fits = fits and (
-                _is_number(parent) or parent == "".join(asked["wish"]["heads"])
-            )
+            # What it follows is a name in Alembic, or nothing, and never a sentence.
+            fits = fits and bool(re.fullmatch(r"[\w.-]{0,80}", parent, re.ASCII))
         if fits:
             return {"row": row, "copy": _copy(said["copy"])}
     return {}
@@ -205,14 +204,16 @@ def _copy(said: Any) -> Row:
     makes no sense is left out."""
     said = _each(said)
     slots = [_shaped(one, _SLOT) for one in _list(said.get("slots"))]
+    slots = [s for s in slots if s and _is_number(s["revision"])]
+    slots = [s for s in slots if migration_map.is_open(s)]
+    numbers, following = _numbers(said.get("numbers")), _each(_plain(said.get("next")))
+    for slot in slots:
+        for name, number in _numbers({slot["folder"]: [slot["revision"]]}).items():
+            numbers.setdefault(name, []).extend(number)
     return {
-        "slots": [
-            s
-            for s in slots
-            if s and _is_number(s["revision"]) and migration_map.is_open(s)
-        ],
-        "numbers": _numbers(said.get("numbers")),
-        "next": {k: v for k, v in _each(said.get("next")).items() if _is_number(v)},
+        "slots": slots,
+        "numbers": numbers,
+        "next": {k: v for k, v in following.items() if _is_number(v)},
     }
 
 
@@ -382,7 +383,6 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     slots, git = copy["slots"], parity.store(main)
     for name in own.keys() | copy["numbers"].keys():
         numbers = {*own.get(name, ()), *copy["numbers"].get(name, ())}
-        numbers |= {s["revision"] for s in slots if s["folder"] == name}
         # harness: allow-loop-io a repository has one folder of migrations, or a few
         locks.remember_numbers(config, main, name, numbers)
     locks.bring_back(config, ws, main, key, slots)
@@ -412,7 +412,7 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
                 config, ws, actor, asked["page"], files_there=rows, **more
             )
         else:
-            more = {k: asked[k] for k in ("status", "force")}
+            more: Row = {"status": asked["status"], "force": asked["force"] is True}
             closed = locks.close_migration_slots(
                 config, ws, actor, _list(asked["numbers"]), repo_rel=key, **more
             )
