@@ -1210,11 +1210,11 @@ def _read_claims(
     now: int | None,
     include_expired: bool = False,
     viewer: str = "",
-    hook: bool = False,
+    for_hook: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any], str]:
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
-    ask = _around_for_a_hook if hook else claims_from_around
+    ask = _around_for_a_hook if for_hook else claims_from_around
     around = ask(config, ws, now=ts)
     with open_db(config, ws, write=False) as conn:
         cfg = effective_settings(conn)
@@ -1693,22 +1693,27 @@ def snapshot(
     compare_topics: bool = True,
     use_scratch_cache: bool = False,
     advisory: bool = False,
-    hook: bool = False,
+    for_hook: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
     """Build the complete live radar snapshot for a workspace.
 
-    For a `hook` it leaves out what cannot be read for the folder around, and names it. Any other caller is refused.
+    For a hook (`for_hook`) it leaves out what cannot be read for the folder around, and names it. Any other caller is refused.
     """
     ws = workspace.resolve()
-    if not hook:
+    if not for_hook:
         require_around(config, ws)
     ts = int(time.time()) if now is None else now
     from harness_core import parity
 
     records, cfg, contact = _read_claims(
-        config, ws, now=ts, include_expired=True, viewer=self_thread or "", hook=hook
+        config,
+        ws,
+        now=ts,
+        include_expired=True,
+        viewer=self_thread or "",
+        for_hook=for_hook,
     )
     claims = [c for c in records if c.updated_at >= ts - int(cfg["lease_minutes"]) * 60]
     inventory = parity.leftovers_snapshot(
@@ -1825,7 +1830,7 @@ def snapshot(
     contract_pointer = work_mod.read_recovery_pointer(
         config, ws, thread_id=self_thread or ""
     )
-    active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not hook)
+    active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
     stale_wts = parity.stale(inventory)
@@ -1880,7 +1885,7 @@ def snapshot(
         "around_missing": [
             f"{what} ({path})" for what, path in _unread_around(config, ws)
         ]
-        if hook
+        if for_hook
         else [],
         "unclaimed_dirty_count": len(unclaimed_dirty),
         "other_checkouts": {
@@ -2082,7 +2087,7 @@ def build_brief(
         compare_topics=False,
         use_scratch_cache=use_scratch_cache,
         advisory=advisory,
-        hook=True,
+        for_hook=True,
         shm_root=shm_root,
         now=now,
     )
@@ -3121,7 +3126,7 @@ def _recent_shell_dirty_paths(
     """Find newly created/modified dirty files after a mutating shell command without stealing peer claims."""
     ts = time.time() if now is None else now
     ws = workspace.resolve()
-    claims, _, _ = _read_claims(config, ws, now=int(ts), hook=True)
+    claims, _, _ = _read_claims(config, ws, now=int(ts), for_hook=True)
     own_ids = actor_ids(actor)
     peer_claimed = {c.path for c in claims if c.thread_id not in own_ids}
     recent: list[tuple[float, str]] = []
