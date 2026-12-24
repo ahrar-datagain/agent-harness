@@ -603,8 +603,10 @@ def _stopped(
     def act(now: str) -> None:
         if now.endswith(moment) and ready.wait(5) and started[0].poll() is None:
             stop(started[0].pid)
+            # Nothing goes on here before the run has ended. Only one that fetches files waits for this answer first.
+            most = 1 if moment == "/files/walk.css" else 20
             with contextlib.suppress(subprocess.TimeoutExpired):
-                started[0].wait(20)
+                started[0].wait(most)
 
     here.colophon.at = act
     command = [sys.executable, "-m", "harness_cli", *here.command(*given)]
