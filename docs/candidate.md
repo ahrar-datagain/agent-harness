@@ -49,6 +49,10 @@ harness candidate withdraw mapping
 * A branch based on another unit’s end starts after that end. The candidate
   remembers previously shown ends while the unit is listed. If an earlier
   unit tries to take a later unit’s end, acceptance gives a rebase command.
+  Where that would drop a commit that neither the published line nor another
+  unit has, it names the commit and gives no command. Hand that commit in
+  with the unit, or take it out on purpose. An unchanged copy under another
+  ID counts as the commit itself.
   A partial overlap stays in both submitted ranges. The first unit on a
   line supplies it once. Accept lists what it added and what another unit
   or a publication already supplied. A change of supplier is reported.
@@ -137,7 +141,8 @@ and run `accept ... --again` with the current generation.
 If a correction to an earlier unit conflicts with a later unit that used to
 fit, the original hand-in remains unchanged. Follow the printed rebase on
 the later writer’s branch. Submit that resolution first, then retry the
-earlier correction.
+earlier correction. If the correction dropped or amended a commit that now
+only the later branch has, the reply names that commit instead.
 
 For clashes in several repositories, submit all corrections in one command.
 Replace each `BRANCH` in the printed command with the corrected branch in

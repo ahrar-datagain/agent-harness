@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager
@@ -15,6 +16,7 @@ from harness_core import (
     candidate_results,
     candidate_runs,
     land,
+    landed_sources,
     landings,
     merge_preview,
     parity,
@@ -28,6 +30,15 @@ from harness_core.candidate_store import Candidate, Member, Replay, Row, Source,
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, oid
 from harness_core.leak.repository import lines as git_lines
+
+# Each commit with the lines that it changes, whatever is set for Git here.
+_PATCHES = (
+    "log --stdin --topo-order --reverse --no-show-signature --no-color --no-renames -p -U0"
+    " --inter-hunk-context=0 --diff-merges=first-parent --no-ext-diff --no-textconv"
+    " --full-index --submodule=short --ignore-submodules=none"
+).split()
+# Where the lines are, and which files these were. Of a binary file Git says only that.
+_PLACE = re.compile(r"^(?:@@ .*|index \S+(?: \d+)?\n(?!Binary ))", re.M)
 
 
 class Clash(work.LocalRefusal):
@@ -279,6 +290,71 @@ def _dependency(exc: HarnessError) -> bool:
     }
 
 
+def _rechained(what: str) -> bool:
+    """A replay adds this commit itself. With anything else in it, it is somebody's work."""
+    *_, message, patch = what.split("\0", 4)
+    return message.strip() == land.RECHAINED and all(
+        "down_revision" in line or line.startswith(("diff ", "--- ", "+++ "))
+        for line in filter(None, patch.split("\n"))
+    )
+
+
+def _way_out(
+    repo: Path,
+    graph: Graph,
+    record: Candidate,
+    key: str,
+    unit: str,
+    others: list[Member],
+    old: str,
+    new: str,
+) -> str:
+    """The rebase of a unit's branch, or what that would take from the only one who has it.
+
+    A replay and a writer's own rebase copy a commit under another ID. The copy has the
+    same author, date, message and changed lines, whatever is around those.
+    """
+
+    def below(tip: str) -> set[str]:
+        found, ahead = set[str](), [tip]
+        while ahead:
+            if (commit := ahead.pop()) in graph and commit not in found:
+                found.add(commit)
+                ahead += graph[commit]
+        return found
+
+    kept = below(new).union(
+        record.published.get(key, ()),
+        *(m.sources[key].commits for m in others if key in m.sources),
+    )
+    under, lost = below(old), list[str]()
+    if gone := under - kept:
+        forks = {p for c in under for p in graph[c]} - graph.keys()
+        heads = [record.base[key], *gone, *(kept & graph.keys())]
+        mark = token_hex(16)
+        form = f"--format={mark}%H%x00%h %s%x00%an%x00%ae%x00%aI%x00%B%x00"
+        data = git_lines([*heads, *("^" + c for c in forks)])
+        said = os.fsdecode(parity.read(repo, *_PATCHES, form, data=data))
+        rows = [
+            _PLACE.sub("", row).rstrip("\n").split("\0", 2)
+            for row in said.split(mark)[1:]
+        ]
+        # What Git shows and the graph lacks is on the published line.
+        known = {what for c, _, what in rows if c in kept or c not in graph}
+        lost = [
+            name[:60]
+            for c, name, what in rows
+            if c in gone and what not in known and not _rechained(what)
+        ]
+    if not lost:
+        return f"Run `git rebase --onto {new} {old}` on {unit}'s branch."
+    return (
+        f"{unit}'s branch also has {landed_sources.named(lost)}. If that goes, neither the"
+        " published line nor another unit has it, so no command is printed here. Hand it"
+        f" in with {unit}, or take it out on purpose."
+    )
+
+
 def _undo_dependency(
     earlier: list[Member], changes: dict[str, Source], testing: dict[str, str]
 ) -> str:
@@ -423,11 +499,14 @@ def _assemble(
                     and child.parent in (was[0].tip, was[0].testing, was[0].release)
                 ):
                     problem.report["units"] = [child.origin, member.unit]
+                    way = _way_out(
+                        *(repos[key], graphs[key], old, key, member.unit),
+                        *(proposed.members, child.parent, parent.tip),
+                    )
                     problem.said = (
                         f"{child.origin} was not changed. {member.unit} stands on it and clashes "
                         f"with the correction in {key} ({', '.join(map(repr, problem.report['paths']))}). "
-                        f"On {member.unit}'s branch run `git rebase --onto {parent.tip} {child.parent}`, "
-                        f"resolve conflicts and submit {member.unit} first. Then retry {child.origin}."
+                        f"{way} Resolve conflicts and submit {member.unit} first. Then retry {child.origin}."
                     )
                 raise problem
             for k in problems:
@@ -761,6 +840,7 @@ def _intake(members: list[Member]) -> tuple[Owners, Owners]:
 
 
 def _start(
+    repo: Path,
     graph: Graph,
     current: Candidate,
     key: str,
@@ -793,10 +873,13 @@ def _start(
                 if prior and not current.members[pos].blocked
                 else current.base[key]
             )
+            # The hand-in takes the place of what the unit has now, so that keeps nothing.
+            others = [m for m in current.members if m.unit != unit]
+            way = _way_out(repo, graph, current, key, unit, others, commit, onto)
             raise work.LocalRefusal(
                 "candidate_takes_unit",
                 f"{unit} includes {owner} ({commit[:12]}), which comes after it in {key}. "
-                f"Run `git rebase --onto {onto} {commit}` on the writer's branch and hand in again.",
+                f"{way} Then hand in again without {owner}.",
             )
         supplier = owners.get(commit, owner)
         if supplier and supplier != unit and supplier not in later:
@@ -909,6 +992,7 @@ def _start_after(member: Member, tips: dict[tuple[str, str], str]) -> dict[str, 
 
 
 def _members(
+    repos: dict[str, Path],
     graphs: dict[str, Graph],
     current: Candidate,
     action: str,
@@ -982,6 +1066,7 @@ def _members(
             source = found.sources.get(key) if found and not retry else None
             if not source or source.tip != tip or key in adopt:
                 source, incoming[key] = _start(
+                    repos[key],
                     graphs[key],
                     current,
                     key,
@@ -1336,6 +1421,7 @@ def run(
             history[key].extend(rows)
     owners, ends = _intake(existing)
     members, notes = _members(
+        repos,
         graphs,
         replace(
             old,

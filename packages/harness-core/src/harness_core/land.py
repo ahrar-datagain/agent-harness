@@ -648,6 +648,10 @@ def _named_tree(repo: Path, tree: str, parent: str) -> str:
     return named.decode().strip()
 
 
+# The message of the commit that only moves migrations. It is nobody's own work.
+RECHAINED = "Re-chain Alembic revisions onto the integration head"
+
+
 def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -> str:
     """Prepare all replacement blobs together in a short-lived private index."""
     directories = sorted({str(Path(item["path"]).parent) for item in plan})
@@ -715,7 +719,7 @@ def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -
                 "-p",
                 candidate,
                 "-m",
-                "Re-chain Alembic revisions onto the integration head",
+                RECHAINED,
             )
             .decode()
             .strip()
