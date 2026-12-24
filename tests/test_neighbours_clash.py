@@ -1,7 +1,7 @@
 """Whether the lines of two threads would clash: what Git says of it, and what the two are told."""
 
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -182,17 +182,22 @@ CASES = {
 
 
 def asks(
+    one: Machine, a: Path, b: Path, file: str, *places: str, **more: Any
+) -> dict[str, str]:
+    """What Git says of these places, without the list around it."""
+    found = all_asks(one, a, b, {file: places}, **more)
+    return {place: said for (_, place), said in found.items()}
+
+
+def all_asks(
     one: Machine,
     a: Path,
     b: Path,
-    file: str,
-    *places: str,
+    files: Mapping[str, Sequence[str]],
     foreign: Collection[str] = (),
-) -> dict[str, str]:
-    """What Git says of these places, without the list around it."""
-    trees = one.git("worktree", "list", "--porcelain").split("\n\n")
+    before: Callable[[], object] = lambda: None,
+) -> dict[tuple[str, str], str]:
     repo = str(one.root / ".git")
-    assert len(trees) > 1
 
     def lies(at: Path) -> dict[str, Any]:
         loose = own_changes.loose(at, languages)
@@ -213,14 +218,17 @@ def asks(
         {repo: "id"},
         {str(at): made(at) for at in (a, b)},
     )
+    both = str(a), str(b)
     some = [
         neighbours_list.Ask(
-            ("me", "peer", place), [1, 1], 0, (str(a), str(b)), "id", file, place
+            ("me", "peer", f"{file}\t{place}"), [1, 1], 0, both, "id", file, place
         )
+        for file, places in files.items()
         for place in places
     ]
+    before()
     found = neighbours_clash.find(some, here, languages)
-    return {place: said for (_, _, place), said in found.items()}
+    return {(ask.path, ask.place): found[ask.key] for ask in some}
 
 
 @pytest.fixture
@@ -257,6 +265,40 @@ def test_git_itself_says_it(
     assert asks(one, *two, case.file, *case.says) == case.says
     # Nothing was written where somebody works, and nothing that somebody has set up there has run.
     assert sorted((one.root / ".git").rglob("*")) == objects and not ran.exists()
+
+
+def test_one_file_that_is_no_text_takes_nothing_from_the_others(
+    one: Machine, two: tuple[Path, Path]
+) -> None:
+    begin(one, two, {"a.bin": "a\0b\n", "a.py": FUNCTIONS})
+    for at, new in zip(two, ("p = 1", "d = 4"), strict=True):
+        (at / "a.bin").write_text(f"a\0{at.name * 2}\n")
+        one.edits(at, new, f"{new}0", "a.py")
+    assert all_asks(one, *two, {"a.bin": [""], "a.py": ["run", "prev"]}) == {
+        ("a.bin", ""): "",
+        ("a.py", "run"): APART,
+        ("a.py", "prev"): APART,
+    }
+
+
+def test_no_program_is_run_that_somebody_has_set_up_for_a_file(
+    one: Machine, two: tuple[Path, Path]
+) -> None:
+    ran = one.home / "ran"
+    names = "a.txt", "b.txt", '"c.txt'
+    about = "* text=auto\na.txt filter=own\n"
+    begin(one, two, {".gitattributes": about, **dict.fromkeys(names, LINES)})
+    one.git("config", "filter.own.clean", f"touch {ran}; cat")
+    for at, line in zip(two, ("line 1", "line 7"), strict=True):
+        for name in names:
+            # With the ends of its lines as on Windows it is still the same text.
+            (at / name).write_text(
+                put(LINES, (line, "new"), ("\n", "\r\n")), newline=""
+            )
+    # To look what lies open somewhere runs it, as every `git status` does.
+    said = all_asks(one, *two, dict.fromkeys(names, [""]), before=ran.unlink)
+    assert list(said.values()) == ["", APART, ""]
+    assert not ran.exists()
 
 
 def test_a_file_that_one_has_renamed_added_or_deleted_is_not_known(
@@ -425,6 +467,31 @@ def test_one_that_has_joined_the_line_to_its_own_work(
     assert asks(one, a, b, "a.py", "prev", "run") == {"prev": "", "run": CLASH}
 
 
+@pytest.mark.parametrize("more", [False, True])
+def test_what_each_has_done_is_there_already_where_the_other_one_began(
+    one: Machine, two: tuple[Path, Path], more: bool
+) -> None:
+    """One takes back what the other one began with, and the other way round. Carried over nothing is left of either."""
+    a, b = two
+    begin(one, two, {"a.py": FUNCTIONS})
+    for new, at in (("c = 10", a), ("c = 11", b)):
+        old = "c = 3" if at == a else "c = 10"
+        one.edits(one.root, old, new, "a.py")
+        one.git("commit", "-qam", "of the line")
+        one.git("reset", "-q", "--hard", "main", at=at)
+    one.edits(a, "c = 10", "c = 11", "a.py")
+    one.edits(b, "c = 11", "c = 10", "a.py")
+    if more:
+        # Beside something else that each has done.
+        one.edits(a, "p = 1", "p = 2", "a.py")
+        one.edits(b, "a = 1", "a = 2", "a.py")
+    assert asks(one, a, b, "a.py", "run") == {"run": ""}
+    # What others have brought to the line of one of the two is no reason to doubt.
+    one.edits(b, "c = 10", "c = 11", "a.py")
+    one.edits(b, "return a", "return b", "a.py")
+    assert asks(one, a, b, "a.py", "run") == {"run": APART}
+
+
 @pytest.mark.parametrize("first", [0, 1])
 @pytest.mark.parametrize("theirs", ["another file", "another line", "the same line"])
 def test_own_work_that_lies_under_that_of_others(
@@ -517,7 +584,7 @@ def test_what_is_said_of_two_that_change_one_function(
         monkeypatch.setattr(neighbours_list, "SMALL", 0.0)
     if not git:
 
-        def fails(*_: object) -> str:
+        def fails(*_: object, **_more: object) -> str:
             raise HarnessError("leak_git_failed")
 
         monkeypatch.setattr(neighbours_clash.Merger, "merge", fails)

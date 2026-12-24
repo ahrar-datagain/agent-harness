@@ -1,8 +1,8 @@
 """Whether the lines of two threads would clash, as far as this machine can know it: both work here.
 
 Git itself says it, by merging. It gets only the files that both have changed, for all pairs at once, in an empty repository
-of our own that borrows the objects. So it costs little, nothing is written where somebody works, and no merge that somebody
-has set up there is run.
+of our own that borrows the objects. So it costs little, nothing is written where somebody works, and nothing is run that
+somebody has set up there.
 
 A branch also has lines that it took over from others. So of each side only counts what came after the last commit that it
 took over. Two that have taken over different ones are compared on both, and in doubt nothing is said.
@@ -37,6 +37,8 @@ COMMITS: Final = 20_000
 LARGE: Final = 2 << 20
 """Of a larger file only is said that it was changed."""
 _ERRORS: Final = (HarnessError, OSError, ValueError, LookupError)
+# Git reads paths line by line, and takes one with this at its beginning for quoted.
+_ODD: Final = re.compile(r'"|.*[\r\n]', re.DOTALL)
 _ENDS: Final = re.compile(r"\.\w+$", re.ASCII)
 # Nothing that somebody has set up for all repositories holds in ours.
 _ALONE: Final = {
@@ -61,6 +63,8 @@ class Merged(NamedTuple):
     content: str
     clean: bool
     clashes: list[tuple[str, str]]
+    # Whether the first side had some of what the other one has done already, so that it is no change any more.
+    had: bool = False
 
 
 class Merger:
@@ -75,11 +79,12 @@ class Merger:
         borrowed = f"{objects}\n{self.new}\n"
         (self.at / "objects/info/alternates").write_text(borrowed)
 
-    def ask(self, *args: str, data: str = "") -> str:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    def ask(self, *args: str, data: str = "", missing: bool = False) -> str:
         plain = ("-c", self.languages, "-c", f"core.bigFileThreshold={LARGE}")
-        said = os.fsencode(data)
-        return os.fsdecode(git(self.at, *plain, *args, data=said, env=env | _ALONE))
+        said, env = os.fsencode(data), _env() | _ALONE
+        return os.fsdecode(
+            git(self.at, *plain, *args, data=said, env=env, missing=missing)
+        )
 
     def contents(self, wanted: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
         """Which content each file has in each commit. One that is not there is left out."""
@@ -96,14 +101,16 @@ class Merger:
         there = [path for path in paths if _plain(checkout / path)]
         if not there:
             return {}
-        env = {**os.environ, "GIT_OBJECT_DIRECTORY": str(self.new)}
+        env = _env() | {"GIT_OBJECT_DIRECTORY": str(self.new)}
         asked = "hash-object", "-w", "--stdin-paths"
         data = os.fsencode("".join(f"{path}\n" for path in there))
         said = git(checkout, *asked, data=data, env=env).decode().split()
         return dict(zip(there, said, strict=True))
 
-    def merge(self, asked: Sequence[Three], *more: str) -> list[Merged]:
-        """All at once: each file has the number of its question as its name."""
+    def merge(
+        self, asked: Sequence[Three], *more: str, had: bool = False
+    ) -> list[Merged]:
+        """All at once: each file has the number of its question as its name. With `had` it is also asked for that."""
         if not asked:
             return []
         names = [
@@ -126,10 +133,22 @@ class Merger:
             name: row.split()[2] for row, _, name in (r.partition("\t") for r in rows)
         }
         clashes = self._where(tree, one, other) if any(stuck) else {}
+        less = set[str]()
+        if had:
+            # What the other side has done, before and after.
+            much = self._much(trees[0], trees[2]) - self._much(trees[1], tree)
+            less = {name for name, _ in much}
         return [
-            Merged(content[name], name not in stuck, clashes.get(name, []))
+            Merged(
+                content[name], name not in stuck, clashes.get(name, []), name in less
+            )
             for name in names
         ]
+
+    def _much(self, one: str, other: str) -> set[tuple[str, str]]:
+        """How many lines of each file differ between two trees."""
+        rows = self.ask("diff-tree", "--numstat", one, other).splitlines()
+        return {(name, much) for much, _, name in (r.rpartition("\t") for r in rows)}
 
     def _commits(self, trees: Sequence[str]) -> list[str]:
         """An older Git merges only commits. And only in a commit it names the functions as the language of a file has them."""
@@ -152,7 +171,9 @@ class Merger:
         last, first = "", ""
         # Of each file its lines in turn: a function, and then the marks in it.
         file = ""
-        for row in self.ask(*asked, *self._commits([tree])).split("\n"):
+        # Of a file that is no text there is nothing to be found.
+        said = self.ask(*asked, *self._commits([tree]), missing=True)
+        for row in said.split("\n"):
             if row.count("\0") < 2:
                 continue
             name, _, text = row.split("\0", 2)
@@ -165,6 +186,11 @@ class Merger:
             else:
                 last = text
         return found
+
+
+def _env() -> dict[str, str]:
+    """Without what is meant for another repository."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
 def _plain(path: Path) -> bool:
@@ -283,7 +309,7 @@ def find(
         (one, repo), (other, its) = (
             here.checkout(at, ask.repository) for at in folders
         )
-        if one and one != other and repo == its and "\n" not in ask.path:
+        if one and one != other and repo == its and not _ODD.match(ask.path):
             of[repo][one, other, ask.path].append(ask)
             for folder, at in zip(folders, (one, other), strict=True):
                 loose[at] = here.folders[folder].get("loose", {}).get(at, {})
@@ -403,12 +429,18 @@ def _compared(
         if a.base != b.base
         for n in (0, 1)
     }
+    # What a side did can be there already, from others. If that is so of both, a clash between the two is seen in neither
+    # direction.
+    had: dict[_File, int] = defaultdict(int)
     left = carried
     for how in ((), ("-X", "ours")):
-        said = zip(left, merger.merge([*left.values()], *how), strict=True)
+        said = zip(left, merger.merge([*left.values()], *how, had=True), strict=True)
         left = {}
         for (file, n), merged in said:
             three = began[file][n]
+            had[file] += merged.had
+            if had[file] > 1:
+                doubt.add(file)
             if merged.clean:
                 side = {"one" if n else "other": merged.content}
                 questions[file, n] = three._replace(**side)
@@ -445,12 +477,13 @@ def _lies(
     merger: Merger, at: Path, paths: Sequence[str], loose: Collection[str]
 ) -> dict[str, str | None]:
     """What lies in a checkout now: the content of each file, or None for one that is as in the last commit. Left out is what
-    cannot be read, and a file for which somebody has set up another way to merge."""
-    data = os.fsencode("\0".join(paths))
-    raw = own_changes.ask(at, "check-attr", "--stdin", "-z", "merge", data=data)
-    said = raw.split("\0")
+    cannot be read, and a file for which somebody has set up another way to merge, or a program that changes it."""
+    asked = "check-attr", "--stdin", "-z", "merge", "filter"
+    data = os.fsencode("".join(f"{path}\0" for path in paths))
+    said = own_changes.ask(at, *asked, data=data).split("\0")
     rows = zip(said[::3], said[2::3], strict=False)
-    plain = [path for path, how in rows if how == "unspecified"]
+    odd = {path for path, how in rows if how != "unspecified"}
+    plain = [path for path in paths if path not in odd]
     new = merger.lies(at, [path for path in plain if path in loose])
     return {path: new.get(path) for path in plain if path in new or path not in loose}
 
