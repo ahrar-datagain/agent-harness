@@ -43,8 +43,10 @@ harness candidate withdraw mapping
   unit's work starts. A repeated acceptance with the same range is a no-op.
   For a correction, run accept again without flags first. The reply shows
   the old and proposed tips and a command with `--again` and
-  `--expect GENERATION`. The replacement keeps the unit's place and hold,
-  with the retry exception below. A source may be a branch, ref or commit
+  `--expect GENERATION`. It also names the accepted commits that would go:
+  those that neither the new tip, the published line nor another unit has.
+  The replacement keeps the unit's place and hold, with the retry exception
+  below. A source may be a branch, ref or commit
   ID. Migration re-chaining requires `--rechain-migrations`.
 * A branch based on another unit’s end starts after that end. The candidate
   remembers previously shown ends while the unit is listed. If an earlier

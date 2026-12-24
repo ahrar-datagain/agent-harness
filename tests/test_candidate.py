@@ -187,6 +187,7 @@ def test_fixes_require_an_explicit_replacement_and_preserve_the_hold(
         and new in detail["message"]
     )
     assert ask(repo, capsys, "status") == held
+    assert "nor another unit" not in detail["message"]
     command = detail["message"].split("To replace it run ")[1].removesuffix(".")
     _paste_candidate(repo, monkeypatch, capsys, shlex.split(command))
     updated = ask(repo, capsys, *args, "--again")
@@ -2941,3 +2942,36 @@ def test_the_rebase_is_printed_where_others_hold_every_commit_under_another_id(
         "",
         "x2",
     )
+
+
+def test_a_replacement_names_the_accepted_commits_that_the_new_tip_lacks(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    below = topic(repo, "p", "p", "never accepted with a")
+    accept(repo, capsys, "p")
+    copied = topic(repo, "a", "a", "first", below)
+    shared = topic(repo, "a", "shared", "also with b", copied)
+    lacking = topic(repo, "a", "a3", "nowhere else", shared)
+    accept(repo, capsys, "a")
+    git(repo, "switch", "-qC", "b", "main")
+    git(repo, "cherry-pick", shared)
+    topic(repo, "b", "b", "child", "b")
+    accept(repo, capsys, "b")
+    topic(repo, "p", "p", "corrected")
+    before = accept(repo, capsys, "p", "--again")
+    # The new branch has the first one under another ID, and none of the others.
+    topic(repo, "new", "other", "a new start")
+    git(repo, "switch", "new")
+    git(repo, "cherry-pick", copied)
+    git(repo, "switch", "main")
+    tip = topic(repo, "new", "fix", "fix", "new")
+    args = ["accept", "a", "--owner", "writer-a", "--source", "new"]
+    said = ask(repo, capsys, *args, ok=False)["message"]
+    names, command = said.split("To replace it run ")
+    assert f"nor another unit has '{lacking[:7]} nowhere else'" in names
+    # The tips before and after are in the message too, by their whole IDs.
+    assert not any(c[:7] in names for c in (below, copied, shared))
+    assert ask(repo, capsys, "status") == before
+    _paste_candidate(repo, monkeypatch, capsys, shlex.split(command.removesuffix(".")))
+    after = ask(repo, capsys, "status")
+    assert after["members"][1]["sources"]["repo"]["tip"] == tip
