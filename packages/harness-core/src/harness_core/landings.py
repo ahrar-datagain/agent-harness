@@ -30,8 +30,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -71,6 +72,9 @@ class Landing:
     applied: bool = False
     # The branch of the root that was about to move. Empty where the row does not say it.
     root_branch: str = ""
+    # The second in which it was written down first. That is beside the row, so the same facts
+    # again are still the same row. Zero where an older version wrote it.
+    at: int = field(default=0, compare=False)
 
     @property
     def older(self) -> bool:
@@ -105,7 +109,11 @@ def gap(order: Sequence[str], known: Collection[str]) -> list[str]:
     return [commit for commit in order[:end] if commit not in known]
 
 
-_FIELDS = fields(Landing)
+_FACTS = [f.name for f in fields(Landing) if f.compare]
+
+
+def _facts(landing: Landing) -> dict[str, Any]:
+    return {name: getattr(landing, name) for name in _FACTS}
 
 
 def _landing(row: object) -> Landing:
@@ -113,7 +121,7 @@ def _landing(row: object) -> Landing:
     if isinstance(row, dict):
         given = cast(dict[str, Any], row)
         # What a later build adds is not known here, and changes nothing else.
-        found = Landing(**{f.name: given[f.name] for f in _FIELDS if f.name in given})
+        found = Landing(**{name: given[name] for name in _FACTS if name in given})
     elif isinstance(row, list):
         # The oldest lists end after the third, and name their source in one way only.
         source, commit, source_oid, *rest = cast(list[Any], row)
@@ -121,7 +129,7 @@ def _landing(row: object) -> Landing:
     else:
         raise ValueError
     texts: list[object] = [*found.names, *found.revisions]
-    texts += [x for x in asdict(found).values() if not isinstance(x, list | bool)]
+    texts += [x for x in _facts(found).values() if not isinstance(x, list | bool)]
     if not all(isinstance(text, str) for text in texts):
         raise ValueError
     return found
@@ -261,6 +269,11 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in db.execute(asked)}
 
 
+def _timed(db: sqlite3.Connection) -> bool:
+    """Whether the table has the time of each row. One that an older version made does not."""
+    return any(row[1] == "at" for row in db.execute("PRAGMA table_info(landed)"))
+
+
 def publication_heads(
     db: sqlite3.Connection, repos: Sequence[str]
 ) -> dict[str, set[str]]:
@@ -316,24 +329,26 @@ def read(
             found[repo].published.append(Published(*pair))
     rows: list[Any] = []
     # A build between two versions kept one row for each source, in the second one.
-    for table in ("landed", "landings"):
+    for table, at in (("landed", "at" if _timed(db) else "0"), ("landings", "0")):
         if table in tables:
             # harness: allow-loop-io two fixed schema versions, each a single query for every repository
             rows += db.execute(
-                f"SELECT repo,row FROM {table}"
+                f"SELECT repo,row,{at} FROM {table}"
                 " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
                 asked,
             ).fetchall()
     # When an older version wrote its one row is not known. The root says if it counts.
     rows += db.execute(
-        "SELECT substr(key,?),value FROM meta"
+        "SELECT substr(key,?),value,0 FROM meta"
         " WHERE key IN (SELECT ?||value FROM json_each(?))",
         (len(_LAST) + 1, _LAST, *asked),
     ).fetchall()
-    for repo, raw in rows:
+    for repo, raw, at in rows:
         records = found[repo]
         try:
-            row = _landing(json.loads(raw))
+            row = replace(
+                _landing(json.loads(raw)), at=at if isinstance(at, int) else 0
+            )
         except ValueError, TypeError:
             records.damaged = True
             continue
@@ -352,8 +367,8 @@ def read(
 
 def _add(db: sqlite3.Connection, repo: str, landing: Landing) -> None:
     db.execute(
-        "INSERT OR IGNORE INTO landed(repo,row) VALUES(?,?)",
-        (repo, json.dumps(asdict(landing), sort_keys=True)),
+        "INSERT OR IGNORE INTO landed(repo,row,at) VALUES(?,?,?)",
+        (repo, json.dumps(_facts(landing), sort_keys=True), landing.at),
     )
 
 
@@ -362,14 +377,17 @@ def remember(
 ) -> None:
     """Write down what a source is about to become, before the root moves, or that it did.
 
-    The same facts again are the same row. `newest` says that the root was moved for it
-    right now: then it is what an older version is told too. What such a version wrote
-    itself moves into the table first.
+    The same facts again are the same row, with the time of the first. `newest` says that
+    the root was moved for it right now: then it is what an older version is told too. What
+    such a version wrote itself moves into the table first, and nobody knows its time.
     """
     db.execute(
         "CREATE TABLE IF NOT EXISTS landed(id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " repo TEXT NOT NULL, row TEXT NOT NULL, UNIQUE(repo, row))"
+        " repo TEXT NOT NULL, row TEXT NOT NULL, at INTEGER, UNIQUE(repo, row))"
     )
+    if not _timed(db):
+        db.execute("ALTER TABLE landed ADD COLUMN at INTEGER")
+    landing = replace(landing, at=int(time.time()))
     if not newest:
         _add(db, repo, landing)
         return

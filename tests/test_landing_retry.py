@@ -130,6 +130,13 @@ def still_here(root: Path, tip: str, place: Path | None = None, why: str = "") -
     )
 
 
+# As it was before the time of a row was written down.
+OLDER_TABLE = (
+    "CREATE TABLE landed(id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL,"
+    " row TEXT NOT NULL, UNIQUE(repo, row))"
+)
+
+
 def records(cfg: paths.HarnessPaths, root: Path) -> landings.Records:
     with radar.open_db(cfg, root) as db:
         return landings.read(db, ["repo"])["repo"]
@@ -533,11 +540,14 @@ def test_old_landings_go_unless_somebody_can_come_back_to_them(
     assert land.land_branch(cfg, root, ACTOR, "held")["verdict"] == "READY"
 
 
+@pytest.mark.parametrize("table", ["none", "of an older version"])
 def test_landings_recorded_at_the_same_moment_are_all_kept(
-    cfg: paths.HarnessPaths, root: Path
+    cfg: paths.HarnessPaths, root: Path, table: str
 ) -> None:
-    with radar.open_db(cfg, root, write=True):
-        pass  # The store is there before two processes write to it at once.
+    # The store is there before two processes write to it at once.
+    with radar.open_db(cfg, root, write=True) as db:
+        if table != "none":
+            db.execute(OLDER_TABLE)
     program = """
 import sys
 from pathlib import Path
@@ -573,7 +583,8 @@ for n in range(25):
         for one in both:
             one.kill()
             one.wait()
-    assert len(records(cfg, root).begun) == 50
+    found = records(cfg, root).begun
+    assert len(found) == 50 and all(x.at for x in found)
 
 
 @pytest.mark.parametrize("damage", ["{", "[1, 2, 3]", '{"topic": 4}', '"text"'])
@@ -628,12 +639,50 @@ def test_what_an_older_version_wrote_is_read_and_moves_into_the_table(
         assert not lands(cfg, root, cleanup=False)["applied"]
     assert saved()[1] == tip
     assert lands(cfg, root)["applied"]
-    assert tip in {x.source_oid for x in records(cfg, root).landed}
+    # Nobody knows when that one was landed.
+    assert [x.at for x in records(cfg, root).landed if x.source_oid == tip] == [0]
     # What this version writes is what the older ones look for: where the source came
     # from, the commit while it is HEAD, the tip and the names, in this order.
     source, landed, oid, spelt = saved()
     assert (source, landed) == ("topic", git(root, "rev-parse", "HEAD"))
     assert len(oid) == 40 and source in spelt
+
+
+def test_a_landing_has_the_time_when_it_was_written_down_first(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """Also beside a version that has no such column, and whose table this one goes on with."""
+    a, b = "a" * 40, "b" * 40
+    rows = [landings.Landing(name, a, b, [name], onto=a) for name in ("x", "y", "z")]
+    raw = [
+        json.dumps({"source": x.source, "commit": a, "source_oid": b, "names": []})
+        for x in rows
+    ]
+    with radar.open_db(cfg, root, write=True) as db:
+        db.execute(OLDER_TABLE)
+        older = "INSERT OR IGNORE INTO landed(repo,row) VALUES('repo',?)"
+        db.execute(older, (raw[0],))
+    assert [(x.source, x.at) for x in records(cfg, root).begun] == [("x", 0)]
+    for now, row in ((100, rows[1]), (200, rows[1]), (300, rows[2])):
+        with (
+            patch.object(time, "time", lambda now=now: now + 0.9),
+            radar.open_db(cfg, root, write=True) as db,
+        ):
+            landings.remember(db, "repo", row)
+    with radar.open_db(cfg, root, write=True) as db:
+        db.execute(older, (raw[1],))
+    found = records(cfg, root).begun
+    assert [(x.source, x.at) for x in found] == [
+        ("y", 0),
+        ("z", 300),
+        ("y", 100),
+        ("x", 0),
+    ]
+    # The time makes no other landing of it.
+    assert found[1:3] == rows[:0:-1]
+    with radar.open_db(cfg, root, write=True) as db:
+        landings.drop(db, "repo", found[1:2])
+    assert [x.at for x in records(cfg, root).begun] == [0, 100, 0]
 
 
 def test_the_empty_double_of_an_older_build_is_not_taken_for_the_landing(
