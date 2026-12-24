@@ -6,6 +6,7 @@ import random
 import shutil
 import time
 from collections.abc import Callable
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -533,6 +534,8 @@ FULL, LIGHT = (-50, 2, 0), (-50, 0, 1)
         ((-50, 1, 0), (-20, 0, 1), False),
         ((-50, 0, 0), (-20, 0, 1), False),
         ((-50, 0, 0), (-20, 2, 1), False),
+        ((-50, 0, 0), (0, 1, 0), False),
+        ((-50, 0, 0), (None, 1, 0), False),
         (LIGHT, (0, 0, 0), True),
         (LIGHT, (-20, 2, 1), True),
     ],
@@ -562,26 +565,78 @@ def test_all_that_was_told_under_either_address_counts(
     on.look(25, both, both, other=on.C)
     assert not on.news(27)
     # Whoever has written about it need not be asked to do so again.
-    settled = int(1 in (one_[1], other[1]) and not quiet)
+    # But that they were in touch before anything was told is no answer to it.
+    settled = int(any(at and s == 1 for at, s, _ in (one_, other)) and not quiet)
     assert on.told() == [(on.C, 1, settled, 0)]
 
 
-def test_two_lines_of_one_thread_become_one_in_either_order() -> None:
+@pytest.mark.parametrize("quiet", [False, True], ids=["goes on", "is over meanwhile"])
+def test_what_nobody_has_read_takes_the_place_of_nothing_that_was_read(
+    tmp_path: Path, quiet: bool
+) -> None:
+    """The new address was mentioned and read. Under the old one all of it lies ready."""
+    on = Moves(tmp_path / "state")
+    on.look(5, [on.A, on.B], [on.A, on.B])
+    on.knows(on.C, -50, 2, 1)
+    both = [on.A, on.C]
+    on.look(15, both, [on.A] if quiet else both, other=on.C)
+    assert on.news(17) == (not quiet), "it is much, and only that is new"
+    if quiet:
+        assert on.told() == [(on.C, 1, 2, 1)], "that it was mentioned is not forgotten"
+    on.look(20, both, both, other=on.C)
+    assert on.news(22) == quiet
+    on.look(25, both, both, other=on.C)
+    assert not on.news(27) and on.told() == [(on.C, 1, 0, 0)]
+
+
+def test_lines_of_one_thread_become_one_in_whatever_order() -> None:
     told, lies = neighbours_list._Told, neighbours.READY  # pyright: ignore[reportPrivateUsage]
-    # Told in full, lies ready in full, only mentioned, is to be mentioned, new but small, there before.
-    kinds = [(9, 0), (5, 0), (lies, 0), (9, 1), (5, 1), (lies, 1), (None, 0), (0, 0)]
-    for i, (at, light) in enumerate(kinds):
-        for at_, light_ in kinds[i + 1 :]:
-            more = told(1, 30, at, 0, light, "", 0, "[]")
-            less = told(2, 40, at_, 2, light_, "apart", 1, "[1, 2, 3]")
-            is_ = told(1, 40, at, 0, light, "apart", 1, "[1, 2, 3]")
-            assert more.and_(less) == less.and_(more) == is_
-            for first, second in ((1, 0), (0, 1), (1, 2), (2, 1)):
-                both = more._replace(settled=first), less._replace(settled=second)
-                assert both[0].and_(both[1]).settled == 1
-            # Of two answers of Git the one that belongs to what was told.
-            more = more._replace(lines="clash", asked="[4, 5, 6]")
-            assert more.and_(less).lines == less.and_(more).lines == "clash"
+    git = [("", None), ("", "[]"), ("clash", "[1, 2, 3]"), ("apart", "[1, 2, 4]")]
+    git += [("apart", "[1, 2, 3]"), ("apart", "[2, 1, 3]")]
+    every = [
+        told(began, last, at, settled, light, *lines)
+        for began, last in ((1, 7), (2, 6))
+        for at in (9, 5, lies, None, 0)
+        for settled in (0, 1, 2)
+        for light in (0, 1)
+        for lines in ((git[n][0], n % 2, git[n][1]) for n in range(6))
+    ]
+    for one_, other in product(every, every):
+        assert one_.and_(other) == other.and_(one_)
+    some = random.Random(7)
+    for _ in range(5000):
+        a, b, c = some.choices(every, k=3)
+        assert a.and_(b).and_(c) == a.and_(b.and_(c)) == c.and_(a).and_(b)
+
+
+@pytest.mark.parametrize(
+    ("one_", "other", "is_"),
+    [
+        # What was read, what lies ready, what is new and small, what was there before.
+        ((9, 0, 1), (neighbours.READY, 0, 0), (9, 0, 1)),
+        ((neighbours.READY, 0, 1), (None, 1, 0), (neighbours.READY, 0, 1)),
+        ((None, 0, 0), (0, 0, 1), (None, 0, 0)),
+        # Of two that were read: the later time, and in full if one of them was.
+        ((9, 0, 1), (5, 2, 0), (9, 0, 0)),
+        ((9, 0, 0), (5, 1, 1), (9, 1, 0)),
+        # That it is not over, and that they were in touch where nothing was told.
+        ((9, 2, 0), (0, 0, 0), (9, 0, 0)),
+        ((9, 2, 0), (5, 2, 0), (9, 2, 0)),
+        ((0, 1, 0), (0, 0, 0), (0, 1, 0)),
+        ((9, 0, 0), (0, 1, 0), (9, 0, 0)),
+    ],
+)
+def test_what_one_line_knows_of_two(one_: Any, other: Any, is_: Any) -> None:
+    told = neighbours_list._Told  # pyright: ignore[reportPrivateUsage]
+    # Whatever belongs to a notice comes from the line that has given it. Only the last change is of both.
+    first = told._make((3, 10, *one_, "clash", 0, "[4, 5, 6]"))
+    second = told._make((2, 20, *other, "apart", 1, "[1, 2, 7]"))
+    both = first.and_(second)
+    assert (both.at, both.settled, both.light, both.last) == (*is_, 20)
+    if one_[0] == 0 or one_[0] == 9 and other[0] == 5:
+        assert both[0] == 2 and both[5:] == ("apart", 1, "[1, 2, 7]"), "Git's latest"
+    else:
+        assert both[0] == 3 and both[5:] == ("clash", 0, "[4, 5, 6]")
 
 
 def test_while_two_threads_lead_to_each_other_nothing_is_lost(tmp_path: Path) -> None:

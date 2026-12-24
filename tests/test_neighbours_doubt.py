@@ -23,6 +23,7 @@ from tests.test_neighbours import one as one
 from harness_core import (
     files,
     machines,
+    migration_view,
     neighbours,
     neighbours_list,
     neighbours_look,
@@ -850,6 +851,69 @@ def test_a_worktree_beside_its_repository_is_no_other_one(one: Machine) -> None:
         found = own_changes.checkouts(folder)
         assert {at for _, at in found} == {git}, folder
         assert len(found) == 1
+
+
+BROKEN: dict[str, bytes] = {
+    "gone": b"gitdir: /nonexistent/x\n",
+    "empty": b"",
+    "words": b"hello\n",
+    "bytes": b"gitdir: \xff\xfe\n",
+}
+
+
+@pytest.mark.parametrize("way", [*BROKEN, "closed"])
+def test_a_broken_repository_hides_none_of_its_neighbours(
+    one: Machine, way: str
+) -> None:
+    """Whoever goes through all repositories of a project."""
+    top = one.home / "several"
+    for name in ("a", "b", "c"):
+        (top / name).mkdir(parents=True)
+    dot = top / "b/.git"
+    dot.write_bytes(BROKEN.get(way, b""))
+    if way == "closed":
+        dot.chmod(0)
+    for name in ("a", "c"):
+        one.git("clone", "-q", str(one.root), str(top / name))
+    whole = [(top / name, top / name / ".git") for name in ("a", "c")]
+    assert own_changes.checkouts(top) == [whole[0], (top / "b", dot), whole[1]]
+    assert migration_view.checkouts(top) == whole
+    said, ids, unread = neighbours_place.offer([("p", str(top))], [], {}, [])
+    assert [*ids] == [str(git) for _, git in whole] and unread == [str(dot)]
+    assert said["projects"][0]["base"] == "main"
+    # A thread that works in all of them.
+    one.thread("alpha", folder=top)
+    b = one.thread("beta")
+    for at in (top / "a", b):
+        one.edits(at, "found = 0", "found = 7")
+    one.ask(top)
+    one.look()
+    assert listed(one)["beta"]["changes"], "of the others"
+    shown = neighbours.render(one.seen("alpha"), time.time())
+    assert sum("could not read b (" in line for line in shown) == 1
+
+
+def test_one_that_breaks_for_a_moment_keeps_what_was_known_of_it(one: Machine) -> None:
+    _, at = beside(one, "alpha", "beta")
+    a, dot = at["alpha"], at["alpha"] / "project/.git"
+    one.edits(a / "project", "found = 0", "found = 7")
+    one.commits(a / "project")
+    one.look()
+    before = listed(one)["alpha"]["changes"]
+    assert before["project"]
+    text = dot.read_text()
+    dot.write_text("gitdir: /nonexistent/x\n")
+    for later in (0, 200, 400):
+        one.ask(a)
+        one.look(time.time() + later)
+        assert listed(one)["alpha"]["changes"] == before
+        shown = "\n".join(neighbours.render(one.seen("alpha"), time.time()))
+        assert "could not read project (" in shown
+    dot.write_text(text)
+    one.ask(a)
+    one.look(time.time() + 4000)
+    assert listed(one)["alpha"]["changes"] == before
+    assert "could not read" not in "\n".join(neighbours.render(one.seen("alpha"), time.time()))  # fmt: skip
 
 
 def test_a_folder_behind_a_link_is_the_same_folder(one: Machine) -> None:

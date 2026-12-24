@@ -28,7 +28,7 @@ migrations gets nothing. Where there are more folders than fit, the last line sa
 | --- | --- |
 | `harness migration status` | Before yours, yours, after yours, the next free number, and all that does not fit with yours. |
 | `harness migration status --all` | Everything that does not fit, and every state of every open migration with its owner, place, tables and functions. |
-| `harness migration status --json` | The same for a program: `maps` has the map, `migrations` the reservations. |
+| `harness migration status --json` | The same for a program: `maps` has the map, `migrations` the reservations, `unread` the repositories that Git cannot open. |
 
 **The next free number in these texts is an estimate.** It is as old as the reading, and somebody else can take it. Only
 `harness migration next` gives you one.
@@ -50,7 +50,8 @@ Only folders called `alembic/versions` or `migrations/versions` count. Each has 
 - A folder that is on no line and not at the top of a worktree, until somebody takes a number in it with `--dir`.
 - The name of a table or function that a migration computes. Such files are listed under `computed` in the JSON.
 
-What could not be read is said under "Not read", for example a file that is no Python or a worktree that is gone.
+What could not be read is said under "Not read", for example a file that is no Python or a worktree that is gone. If Git
+cannot open one repository of several, a line `NOT READ` names it with the reason and what to do, and the others are shown.
 
 ## What belongs together
 

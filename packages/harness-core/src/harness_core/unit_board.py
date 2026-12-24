@@ -974,8 +974,11 @@ def observe(
 ) -> Row:
     board = _Board(int(time.time()) if now is None else now)
     try:
-        ws = radar.canonical_workspace(parity.checked_workspace(workspace))
-        repos = parity.members(ws)
+        asked, broken = parity.usable(workspace)
+        ws = radar.canonical_workspace(asked)
+        repos = [
+            r for r in parity.members(ws) if asked / r.relative_to(ws) not in broken
+        ]
         settings = parity.policy(ws)
     except _READ_ERRORS as exc:
         board.issue(
@@ -983,7 +986,9 @@ def observe(
             exc.code if isinstance(exc, HarnessError) else "workspace_unavailable",
         )
         return board.result()
-    if not repos:
+    for repo in broken:
+        board.issue("inventory", "parity_unsafe_checkout", {"id": f"repo/{repo.name}"})
+    if not repos and not broken:
         board.issue("workspace", "no_repositories")
         return board.result()
     pins: dict[Path, tuple[str, Inventory]] = {}

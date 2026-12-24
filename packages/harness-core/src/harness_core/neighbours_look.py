@@ -886,13 +886,19 @@ class _Look:
         """What a folder holds, and what is in no commit there. If something inside was named, only that repository is
         read again, and one that has failed. `read` has the ones that were."""
 
+        last = before.get("links", []), before.get("checkouts", [])
+
         def holds() -> tuple[list[str], list[list[str]]]:
-            found = own_changes.checkouts(Path(at))
-            inside = [[os.path.realpath(one), str(git)] for one, git in found]
+            known: dict[str, str] = dict(last[1])
+            inside: list[list[str]] = []
+            for one, git in own_changes.checkouts(Path(at)):
+                where = os.path.realpath(one)
+                # Of one that is broken, perhaps only for a moment, the last goes on.
+                was = str(git) if git.is_dir() else known.get(where, str(git))
+                inside.append([where, was])
             return own_changes.linked(Path(at)), inside
 
         inside = [one for one in named if one.is_relative_to(at)]
-        last = before.get("links", []), before.get("checkouts", [])
         links, checkouts = self.tries(f"{at}/", holds, last)
         loose: Row = {}
         many: dict[str, float] = {}

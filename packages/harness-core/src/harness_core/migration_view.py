@@ -536,11 +536,14 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
         dot = at / ".git"
         try:
             if not dot.is_dir():
-                slot = at / dot.read_text().removeprefix("gitdir:").strip()
+                said = dot.read_text()
+                if not said.startswith("gitdir:"):
+                    return []
+                slot = at / said.removeprefix("gitdir:").strip()
                 shared = slot / "commondir"
                 dot = slot / shared.read_text().strip() if shared.exists() else slot
             return [(at, dot.resolve(strict=True))]
-        except OSError:
+        except OSError, ValueError:
             return []
 
     def held(at: Path) -> list[tuple[Path, Path]]:
