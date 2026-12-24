@@ -504,6 +504,8 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/radar.py" = [
   "packages/harness-core/tests/test_session_start.py",
   "tests/test_actor_resolution.py",
+  "tests/test_moved_folder.py",
+  "tests/test_which_workspace.py",
   "tests/test_workspace_members.py",
 ]
 "packages/harness-core/src/harness_core/read_budget.py" = [

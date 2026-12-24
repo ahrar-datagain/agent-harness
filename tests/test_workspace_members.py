@@ -23,6 +23,7 @@ from harness_core import (
     land,
     landings,
     locks,
+    migration_map,
     parity,
     paths,
     radar,
@@ -522,6 +523,38 @@ def group(folder: Path, *names: str) -> Path:
     for name in names:
         init(folder / name)
     return folder
+
+
+@pytest.mark.parametrize("where", ["beside", "inside"])
+def test_a_worktree_is_no_repository_of_its_own_wherever_it_lies(
+    cfg: paths.HarnessPaths, tmp_path: Path, where: str
+) -> None:
+    space = group(tmp_path / "group", "api", "web")
+    api = space / "api"
+    (api / "alembic/versions").mkdir(parents=True)
+    commit(api, "alembic/versions/0001_a.py", "revision = '0001'\ndown_revision = None")
+    ws, mains = (space, [api, space / "web"]) if where == "beside" else (api, [api])
+    fix = ws / "fix"
+    git(api, "worktree", "add", "-qb", "fix", str(fix))
+    assert fix in radar.discover_repos(ws)
+    assert parity.members(ws) == mains
+    assert [row["repo"] for row in migration_map.of_workspace(cfg, ws)] == ["api"]
+    units = unit_board.observe(cfg, ws)["units"]
+    assert [u["repo"] for u in units if u.get("branch") == "fix"] == ["api"]
+
+
+def test_a_folder_that_only_has_a_worktree_has_the_migrations_of_its_repository(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    api = init(tmp_path / "api")
+    (api / "alembic/versions").mkdir(parents=True)
+    commit(api, "alembic/versions/0001_a.py", "revision = '0001'\ndown_revision = None")
+    space = group(tmp_path / "group", "web")
+    for name in ("one", "two"):
+        git(api, "worktree", "add", "-qb", name, str(space / name))
+    # They are listed: nothing else here says that this repository exists.
+    assert parity.members(space) == [space / "one", space / "two", space / "web"]
+    assert [row["repo"] for row in migration_map.of_workspace(cfg, space)] == ["api"]
 
 
 @pytest.mark.parametrize("workspace", ["repository", "folder"])

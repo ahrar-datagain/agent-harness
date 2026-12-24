@@ -49,6 +49,18 @@ def test_a_moved_thread_and_its_neighbours_see_what_the_other_holds(
     assert collisions
 
 
+def test_what_an_agent_adds_to_the_ignored_files_changes_nothing(
+    shop: tuple[Path, Path],
+) -> None:
+    project, thread = shop
+    ignored = project.with_name("shop_moved") / ".git/info/exclude"
+    ignored.write_text("*\n# an agent\n**/.agent/lock\n**/.agent/state/\n")
+    assert radar.canonical_workspace(thread) == project
+    # Without the line that ignores everything it is somebody's repository.
+    ignored.write_text("*.log\n# *\n**/.agent/lock\n")
+    assert radar.canonical_workspace(thread) == project.with_name("shop_moved")
+
+
 def test_a_project_that_only_has_such_a_name_stays_what_it_is(
     shop: tuple[Path, Path],
 ) -> None:
