@@ -1,0 +1,288 @@
+"""A machine with an older Git than the harness needs: `doctor` says it beforehand, and whatever fails says it then."""
+
+import json
+import re
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_cli import probes
+from harness_core import (
+    colophon_tickets,
+    git_version,
+    landed_sources,
+    merge_preview,
+    paths,
+    proof_plan,
+    radar,
+    unit_board,
+    work,
+)
+from harness_core.errors import HarnessError
+from harness_core.leak.repository import git
+
+LINE = "refs/remotes/origin/main"
+WRITER = radar.Actor("author", "codex", True)
+OLD, NEW = "2.43.0", git_version.NEEDED
+
+type Says = Callable[..., None]
+
+
+@pytest.fixture
+def git_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Says:
+    """A Git of this version, which cannot do one of the things that the real one here can."""
+    real = shutil.which("git")
+    assert real
+
+    def put(version: str, cannot: str = "no-such-command") -> None:
+        folder = tmp_path / "fake-git"
+        folder.mkdir(exist_ok=True)
+        (folder / "git").write_text(
+            f"""#!/bin/sh
+if test "$*" = --version; then echo "{version}"; exit 0; fi
+for word do
+  if test "$word" = {cannot}; then echo "fatal: unknown" >&2; exit 128; fi
+done
+exec {real} "$@"
+"""
+        )
+        (folder / "git").chmod(0o700)
+        monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+
+    return put
+
+
+@pytest.fixture
+def config(
+    isolated_agent_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> paths.HarnessPaths:
+    def offline(*, binary: str | None = None) -> colophon_tickets.ColophonStatus:
+        return colophon_tickets.ColophonStatus(False, False, False, reason="offline")
+
+    monkeypatch.setattr(colophon_tickets, "whoami", offline)
+    return paths.resolve()
+
+
+def repository(repo: Path) -> Path:
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Writer")
+    git(repo, "config", "user.email", "writer@example.org")
+    change(repo, "1\n2\n3\n4\n5\n")
+    git(repo, "update-ref", LINE, "HEAD")
+    return repo
+
+
+def change(repo: Path, text: str) -> str:
+    (repo / "item").write_text(text)
+    git(repo, "add", "--", "item")
+    git(repo, "commit", "-qm", "change")
+    return git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+def close(config: paths.HarnessPaths, tmp_path: Path) -> dict[str, Any]:
+    """A close that has to compare trees: the work goes on from a commit that is not on the line."""
+    root, area = repository(tmp_path / "root"), tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    change(area, "1\n2\n3\n4\nolder\n")
+    wid = work.start_work(
+        config, area, WRITER, title="update", raw_files=["item"], offline=True
+    )["item"]["id"]
+    change(area, "mine\n2\n3\n4\nolder\n")
+    git(root, "update-ref", LINE, change(root, "mine\n2\n3\n4\n5\n"))
+    return work.done_work(config, root, WRITER, work_id=wid)
+
+
+@pytest.mark.parametrize(
+    ("said", "version", "old"),
+    [
+        ("git version 2.43.0", "2.43.0", True),
+        ("git version 2.53.9", "2.53.9", True),
+        ("git version 2.9.5", "2.9.5", True),
+        ("git version 2.39.5 (Apple Git-154)", "2.39.5", True),
+        ("git version 2.47.1.windows.2", "2.47.1", True),
+        (f"git version {NEW}", NEW, False),
+        ("git version 2.54", "2.54", False),
+        ("git version 2.56.1", "2.56.1", False),
+        ("git version 2.100.0", "2.100.0", False),
+        ("git version 3.0.0-rc1", "3.0.0", False),
+        ("something else", "", False),
+    ],
+)
+def test_the_version_is_compared_by_its_numbers(
+    git_is: Says, said: str, version: str, old: bool
+) -> None:
+    git_is(said)
+    assert git_version.here() == version
+    told = git_version.too_old()
+    assert bool(told) == old
+    if old:
+        assert f"has Git {version}." in told and f"needs Git {NEW} or newer" in told
+        assert git_version.how_to_get() in told
+
+
+def test_no_git_at_all_is_not_an_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert git_version.here() == git_version.too_old() == ""
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_how_to_get_a_newer_one_fits_the_system(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setattr("sys.platform", platform)
+    assert ("brew install git" in git_version.how_to_get()) == (platform == "darwin")
+
+
+@pytest.mark.parametrize("version", [OLD, NEW])
+def test_a_close_that_cannot_compare_says_which_git_it_needs(
+    config: paths.HarnessPaths, tmp_path: Path, git_is: Says, version: str
+) -> None:
+    git_is(f"git version {version}", cannot="merge-tree")
+    closed = close(config, tmp_path)
+    assert not closed["ok"]
+    [issue] = closed["decision"]["parity"]["issues"]
+    assert issue["code"] == "parity_scan_failed"
+    # The same failure of a Git that is new enough has another reason.
+    assert (f"has Git {OLD}." in issue["message"]) == (version == OLD)
+    assert ("Check the repository" in issue["message"]) == (version == NEW)
+
+
+def test_an_old_git_that_can_do_it_is_not_refused(
+    config: paths.HarnessPaths, tmp_path: Path, git_is: Says
+) -> None:
+    git_is(f"git version {OLD}")
+    assert close(config, tmp_path)["ok"]
+
+
+@pytest.mark.parametrize("version", [OLD, NEW])
+def test_a_comparison_and_the_board_name_it(
+    isolated_agent_environment: None, tmp_path: Path, git_is: Says, version: str
+) -> None:
+    repo = repository(tmp_path / "root")
+    git(repo, "switch", "-qc", "topic")
+    base = git(repo, "rev-parse", "HEAD").decode().strip()
+    tip = change(repo, "1\n2\n3\n4\nmore\n")
+    git(repo, "switch", "-q", "main")
+    git_is(f"git version {version}", cannot="merge-tree")
+    [answer] = merge_preview.compare(
+        repo, [merge_preview.Merge(tip, base, (base,))], repo
+    )
+    assert answer.error == (git_version.TOO_OLD if version == OLD else "merge_failed")
+    said = merge_preview.reason(answer.error)
+    assert said == git_version.too_old() and bool(said) == (version == OLD)
+    # A clean-up that cannot tell whether a branch has all landed gives the same reason.
+    why = landed_sources._missing(answer)  # pyright: ignore[reportPrivateUsage]
+    assert (why == said) == (version == OLD)
+    shown = unit_board.render(unit_board.observe(paths.resolve(), repo))
+    assert (f"merge unavailable. This machine has Git {OLD}" in shown) == (
+        version == OLD
+    )
+
+
+@pytest.mark.parametrize("version", ["2.53.0", NEW])
+def test_a_check_of_commits_that_cannot_be_set_up_names_it(
+    isolated_agent_environment: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_is: Says,
+    version: str,
+) -> None:
+    repo = repository(tmp_path / "root")
+    git_is(f"git version {version}", cannot="hook")
+    monkeypatch.chdir(repo)
+    harness_cli.main(["leak", "protect", "--dry-run"])
+    said = capsys.readouterr().out
+    assert "This Git cannot run configured hooks." in said
+    assert f"needs Git {NEW} or newer" in said and git_version.how_to_get() in said
+    assert ("has Git 2.53.0." in said) == (version != NEW)
+
+
+@pytest.mark.parametrize("version", [OLD, NEW])
+def test_proof_that_git_cannot_read_names_it(git_is: Says, version: str) -> None:
+    git_is(f"git version {version}")
+    said = proof_plan.unread_tree()
+    assert (f"has Git {OLD}." in said) == (version == OLD)
+    assert ("Check repository access" in said) == (version == NEW)
+    told = work._no_proof(  # pyright: ignore[reportPrivateUsage]
+        "`harness verify item`",
+        proof_plan.GIT_UNAVAILABLE,
+        {"receipt_id": "rcpt-1"},
+    )
+    assert (f"has Git {OLD}." in told) == (version == OLD)
+    # To run it again is of use only with the newer one.
+    assert told.endswith(
+        ("Then run" if version == OLD else "Run") + " `harness verify item`."
+    )
+
+
+@pytest.mark.parametrize(
+    ("said", "state"),
+    [
+        (f"git version {OLD}", "you"),
+        (f"git version {NEW}", "ok"),
+        ("something else", "unknown"),
+    ],
+)
+def test_doctor_looks_at_it_beforehand(
+    isolated_agent_environment: None,
+    capsys: pytest.CaptureFixture[str],
+    git_is: Says,
+    said: str,
+    state: str,
+) -> None:
+    git_is(said)
+    assert probes.git_version_check().state == state
+    harness_cli.main(["doctor", "--json"])
+    [row] = [
+        c for c in json.loads(capsys.readouterr().out)["checks"] if "git." in c["code"]
+    ]
+    assert row["state"] == state and NEW in row["message"]
+
+
+@pytest.mark.parametrize("version", [OLD, NEW])
+@pytest.mark.parametrize("ends", ["well", "with a status", "with an error"])
+def test_every_command_that_fails_names_an_old_git(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_is: Says,
+    version: str,
+    ends: str,
+) -> None:
+    def command(argv: object) -> int:
+        if ends == "with an error":
+            raise HarnessError("leak_git_failed")
+        return 0 if ends == "well" else 3
+
+    git_is(f"git version {version}")
+    monkeypatch.setattr(harness_cli, "_dispatch", command)
+    status = harness_cli.main(["anything"])
+    assert status == {"well": 0, "with a status": 3, "with an error": 1}[ends]
+    told = capsys.readouterr()
+    assert (f"harness: This machine has Git {OLD}." in told.err) == (
+        version == OLD and ends != "well"
+    )
+    assert not told.out
+
+
+def test_the_pages_say_the_same_number() -> None:
+    root = Path(__file__).resolve().parents[1]
+    named = {
+        page.name: set(re.findall(r"\bGit (\d+\.\d[\d.]*\d)", page.read_text()))
+        for page in [*root.glob("*.md"), *(root / "docs").rglob("*.md")]
+    }
+    assert {name: at for name, at in named.items() if at - {NEW}} == {}
+    for page in (
+        "CONTRIBUTING",
+        "parity",
+        "mapped-verification",
+        "protect-a-repository",
+    ):
+        assert named[page + ".md"] == {NEW}

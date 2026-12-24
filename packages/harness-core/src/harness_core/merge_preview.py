@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import parity, radar
+from harness_core import git_version, parity, radar
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, offline, oid
 from harness_core.processes import finish_group
@@ -30,8 +30,10 @@ def scratch_root() -> Path:
     return Path(tempfile.gettempdir()).resolve()
 
 
-def no_scratch(error: str) -> str:
-    """What to say where a preview failed for its folder, and nothing for another error."""
+def reason(error: str) -> str:
+    """What to say where a preview failed for this machine, and nothing for another error."""
+    if error == git_version.TOO_OLD:
+        return git_version.too_old()
     if error not in ("scratch_missing", "scratch_unavailable"):
         return ""
     try:
@@ -429,7 +431,8 @@ def _previews(
             if child.returncode == 2 and workspace is not None:
                 return unavailable("scratch_unavailable")
             if child.returncode:
-                return unavailable("merge_failed")
+                old = git_version.too_old()
+                return unavailable(git_version.TOO_OLD if old else "merge_failed")
     except subprocess.TimeoutExpired:
         return unavailable("merge_timeout")
     except OSError:

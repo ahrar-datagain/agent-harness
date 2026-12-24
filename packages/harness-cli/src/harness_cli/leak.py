@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Never
 
-from harness_core import files, leak, terminal
+from harness_core import files, git_version, leak, terminal
 from harness_core.errors import HarnessError
 from harness_core.leak import registration as hooks
 from harness_core.leak.denylist import WORD_HINT
@@ -115,13 +115,12 @@ def _client_report(rules: leak.Ruleset) -> bool:
     scanner = Scanner(rules)
     programs = hooks.clients()
     if not programs or not programs[0][1]:
-        remedy = (
-            "brew install git"
-            if sys.platform == "darwin"
-            else "install your distribution's latest Git package"
+        needs = (
+            git_version.too_old()
+            or f"The harness needs Git {git_version.NEEDED} or newer. {git_version.how_to_get()}"
         )
         print(
-            f"This Git cannot run configured hooks. For Git 2.54 or newer, {remedy}, then run {_command(rules)} protect again."
+            f"This Git cannot run configured hooks. {needs} Then run {_command(rules)} protect again."
         )
     for program, supported in programs:
         path = str(program)

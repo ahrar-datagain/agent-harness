@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    git_version,
     mapped_runner,
     parity,
     radar,
@@ -33,7 +34,6 @@ type Key = tuple[str, bool]
 type Batch = tuple[str, list[str], str]
 type Object = tuple[str, str]  # Git mode and blob ID
 
-MINIMUM_GIT = "2.51.0"
 UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
 NO_TESTS = "no_executed_tests"
@@ -399,11 +399,12 @@ LINE_REMEDY = (
 )
 POLICY_DIRTY = "proof_policy_dirty"
 LEGACY = "proof_identity_missing"
-GIT_DETAIL = (
-    "Cannot read the source tree. Check repository access and git --version. "
-    f"Portable proof needs Git {MINIMUM_GIT} or newer for "
-    "git cat-file --batch-check with %(objectmode) and -Z."
-)
+
+
+def unread_tree() -> str:
+    return "Cannot read the source tree. " + (
+        git_version.too_old() or "Check repository access."
+    )
 
 
 def _plan(row: Row) -> Row:
@@ -523,7 +524,7 @@ def explain(
             f"This proof was recorded before portable test identities existed. {rerun}"
         )
     if reason == GIT_UNAVAILABLE:
-        return f"{detail or GIT_DETAIL} Affected paths include {names}. {rerun}"
+        return f"{detail or unread_tree()} Affected paths include {names}. {rerun}"
     if reason == POLICY_DIRTY:
         return (
             f"The required plan and verification settings differ.{need} "
@@ -829,7 +830,7 @@ def record(
                 "version": 1,
                 "scope": "unknown",
                 "reason": GIT_UNAVAILABLE,
-                "detail": GIT_DETAIL,
+                "detail": unread_tree(),
                 **_sample({(Path(owner) / name).as_posix() for name in targets}),
             }
         for path, observed in files.items():

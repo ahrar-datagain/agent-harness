@@ -18,10 +18,9 @@ harness leak status
 
 Look for `Protection active.` Check each Git program listed. The preview
 tests whether the current Git actually runs hooks from configuration.
-If it can't, nothing is installed. Use Git 2.54 or newer. On macOS, run
-`brew install git` and make sure your shell selects the new Git. On Linux,
-use a current Git package for your distribution. Repeat the three commands.
-An editor, agent or desktop app using another Git may still miss the checks.
+If it can't, nothing is installed. [Get a newer Git](#which-git-it-needs) and
+repeat the three commands. An editor, agent or desktop app using another Git
+may still miss the checks.
 
 Protection applies to this local repository and its linked worktrees.
 Other contributors must enable it in their own copies. Git reads an extra
@@ -33,6 +32,28 @@ The first time you enable protection it trusts that existing tracking
 branches belong to the configured remote. If you just changed the
 remote address, run `harness leak scan --range HEAD` before enabling
 protection to check the branch's entire available history.
+
+## Which Git it needs
+
+The harness needs Git 2.54.0 or newer. `harness doctor` checks it. With an
+older one most commands still work. One that fails names the version it found
+and the one it needs. These parts came last:
+
+| Since | What uses it |
+| --- | --- |
+| [2.54](https://github.com/git/git/blob/v2.54.0/Documentation/RelNotes/2.54.0.adoc) | Checks of commits and pushes that are set up in Git's configuration |
+| [2.51](https://github.com/git/git/blob/v2.51.0/Documentation/RelNotes/2.51.0.adoc) | `%(objectmode)` of `git cat-file`: which files a proof stands for |
+| [2.45](https://github.com/git/git/blob/v2.45.0/Documentation/RelNotes/2.45.0.txt) | Trees in place of commits for `git merge-tree`: what a close compares |
+
+On macOS, run `brew install git` and make sure that your shell selects the
+new one. On Ubuntu, [Git's own package source](https://git-scm.com/install/linux)
+has the latest version:
+
+```sh
+sudo add-apt-repository ppa:git-core/ppa
+sudo apt update
+sudo apt install git
+```
 
 ## Choose private names
 

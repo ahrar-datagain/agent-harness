@@ -180,4 +180,15 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    return value_free_main(lambda: _dispatch(sys.argv[1:] if argv is None else argv))
+    status = value_free_main(lambda: _dispatch(sys.argv[1:] if argv is None else argv))
+    if status not in (0, 130):
+        value_free_main(_name_an_old_git)
+    return status
+
+
+def _name_an_old_git() -> None:
+    """A call to Git can fail far below, where nobody asks which one it is."""
+    from harness_core import git_version
+
+    if old := git_version.too_old():
+        print("harness: " + old, file=sys.stderr)

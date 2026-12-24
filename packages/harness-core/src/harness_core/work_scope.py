@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import (
+    git_version,
     landed_sources,
     landings,
     merge_preview,
@@ -909,7 +910,7 @@ class _Comparisons:
         )
         found = merge_preview.compare(repo, merges, ws)
         if error := next((one.error for one in found if one.error), ""):
-            if why := merge_preview.no_scratch(error):
+            if why := merge_preview.reason(error):
                 raise UnclearSource(repo.name, why, "parity_scan_failed")
             raise HarnessError("parity_scan_failed", detail={"cause": error})
         self.found = dict(zip(merges, found, strict=True))
@@ -1957,7 +1958,8 @@ def close_projection(
         )
         return {
             **_issue("parity_scan_failed", name, [], inspect),
-            "message": "Could not read the item's Git history or checkouts. Check the repository and retry.",
+            "message": "Could not read the item's Git history or checkouts. "
+            + (git_version.too_old() or "Check the repository and retry."),
         }
 
     members: dict[str, Path] = {}

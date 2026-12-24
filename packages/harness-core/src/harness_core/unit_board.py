@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import (
+    git_version,
     landings,
     merge_preview,
     parity,
@@ -1194,6 +1195,10 @@ def render(board: Row) -> str:
         elif issue["reason"] == "scratch_missing":
             out.append(
                 f"  ? {_text(issue['scope'])} merge unavailable because the preview scratch directory is missing."
+            )
+        elif issue["reason"] == git_version.TOO_OLD:
+            out.append(
+                f"  ? {_text(issue['scope'])} merge unavailable. {git_version.too_old()}"
             )
         else:
             out.append(

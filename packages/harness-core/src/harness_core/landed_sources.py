@@ -318,7 +318,7 @@ def _ask(
 def _missing(answer: merge_preview.Preview) -> str:
     """Why the root may not have it any more, where this merge changes the root."""
     if answer.error:
-        why = _UNASKED.get(answer.error) or merge_preview.no_scratch(answer.error)
+        why = _UNASKED.get(answer.error) or merge_preview.reason(answer.error)
         return why or _UNSAID
     if answer.tree:
         return (

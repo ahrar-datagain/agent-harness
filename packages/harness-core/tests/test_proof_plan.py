@@ -664,7 +664,7 @@ def test_unsupported_object_mode_names_the_required_git(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import harness_cli
-    from harness_core import parity, proof_plan
+    from harness_core import git_version, parity
 
     valid = _run(repo)
 
@@ -683,15 +683,15 @@ def test_unsupported_object_mode_names_the_required_git(
         return read(root, *args, data=data, missing=missing)
 
     monkeypatch.setattr(parity, "read", unsupported)
+    monkeypatch.setattr(git_version, "here", lambda: "2.50.1")
     row = _run(repo)
     # Both the policy batch and the test inventory need object modes.
     assert attempted == [1, 1]
     assert _reason(repo, row) == "proof_git_unavailable"
     assert _reason(repo, valid) == "proof_git_unavailable"
     detail = row["proof_plan"]["detail"]
-    assert "Git" in detail and "objectmode" in detail
-    requirement = f"Git {proof_plan.MINIMUM_GIT}"
-    assert requirement in detail
+    requirement = f"Git {git_version.NEEDED}"
+    assert "has Git 2.50.1." in detail and requirement in detail
     doc = Path(__file__).resolve().parents[3] / "docs/mapped-verification.md"
     assert requirement in doc.read_text()
     assert (

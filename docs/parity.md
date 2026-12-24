@@ -227,9 +227,9 @@ stays a guess where no log says it, and only somebody who knows takes work out o
 the item's own branch made before the start is named apart, as work that has to be published too.
 
 Git combines incomparable bases in the same private directory. A submodule counts by the
-commit named in the parent. Edits to unrelated paths inside it do not count. A close needs
-[Git 2.40 or newer](https://git-scm.com/docs/git-merge-tree/2.40.0), because it names the base
-of each merge.
+commit named in the parent. Edits to unrelated paths inside it do not count. A close compares
+trees, which an older `git merge-tree` refuses. The harness needs Git 2.54.0 or newer
+([why, and how to get it](protect-a-repository.md#which-git-it-needs)).
 
 A hand-in replaces an earlier one from the same folder and branch, also after an amended
 commit. From anywhere else it has to have what the earlier one has. A folder with nothing
