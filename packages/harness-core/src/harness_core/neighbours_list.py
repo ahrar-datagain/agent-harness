@@ -807,27 +807,35 @@ class _Told(NamedTuple):
             return int(self.at is None)
         return 2 if self.at < 0 else 3
 
-    def and_(self, other: _Told) -> _Told:
-        """The same line under another address of the same thread, in either order.
 
-        The higher kind counts, and with it all that belongs to its notice. So nothing that nobody has read takes the place
-        of what was read, and to have been in touch without a notice is no answer to one."""
-        both = self, other
-        top = max(one.kind() for one in both)
-        its = [one for one in both if one.kind() == top]
-        # Git's latest answer. When it was given is the last of its times.
-        git = max(its, key=lambda one: (json.loads(one.asked or "[]")[::-1], one.lines))
-        live = 0 if any(one.settled < 2 for one in both) else 2
-        return _Told(
-            began=min(one.began for one in its),
-            last=max(one.last for one in both),
-            at=None if top == 1 else max(one.at or 0.0 for one in its),
-            settled=1 if any(one.settled == 1 for one in its) else live,
-            light=min(one.light for one in its),
-            lines=git.lines,
-            warned=max(one.warned for one in its),
-            asked=git.asked or "[]",
-        )
+def _one_of(lines: Sequence[_Told]) -> _Told:
+    """What is known of one thing with one thread, if it stands there under several addresses of that thread.
+
+    The highest kind counts, and with it all that belongs to its notice. So nothing that nobody has read takes the place of
+    what was read. To have been in touch without a notice is no answer to one, and a warning that nobody has read is still
+    to be told."""
+    if len(lines) == 1:
+        return lines[0]
+    top = max(one.kind() for one in lines)
+    its = [one for one in lines if one.kind() == top]
+
+    def answer(one: _Told) -> tuple[bool, int, list[float], str]:
+        """Git's latest one, of the highest kind for which it was asked. When it was given is the last of its times."""
+        asked = json.loads(one.asked or "[]")
+        return bool(asked), one.kind(), asked[::-1], one.lines
+
+    git = max(lines, key=answer)
+    live = 0 if any(one.settled < 2 for one in lines) else 2
+    return _Told(
+        began=min(one.began for one in its),
+        last=max(one.last for one in lines),
+        at=None if top == 1 else max(one.at or 0.0 for one in its),
+        settled=1 if any(one.settled == 1 for one in its) else live,
+        light=min(one.light for one in its),
+        lines=git.lines,
+        warned=max(one.warned for one in its),
+        asked=git.asked or "[]",
+    )
 
 
 class Ask(NamedTuple):
@@ -868,7 +876,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         ON told.me = one.value ->> 0 AND told.peer = one.value ->> 1 AND told.thing = one.value ->> 2"""
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
-    old: dict[tuple[str, str, str], _Told] = {}
+    under: dict[tuple[str, str, str], list[_Told]] = defaultdict(list)
     # The lines that stand under an address that the thread no longer has, and what they say.
     left: dict[tuple[str, str, str], str] = {}
     known = set[tuple[str, str, str]]()
@@ -881,8 +889,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             known.add((me, peer, thing))
             if to != peer:
                 left[me, peer, thing] = said
-            is_, key = _Told(began, latest, at, *more), (me, to, thing)
-            old[key] = is_.and_(old[key]) if key in old else is_
+            under[me, to, thing].append(_Told(began, latest, at, *more))
 
     knows(db.execute(live).fetchall())
     # Whatever is over, under each address that the thread has had. A line that is touched here is touched as a whole.
@@ -891,10 +898,11 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         earlier[join(threads.follow(all_.moved, was_))].append(join(was_))
     every = {
         (me, at, thing)
-        for me, to, thing in found.keys() | old.keys()
+        for me, to, thing in found.keys() | under.keys()
         for at in (to, *earlier.get(to, ()))
     }
     knows(db.execute(back, (text([*(every - known)]),)).fetchall())
+    old = {key: _one_of(lines) for key, lines in under.items()}
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", [*left])
     last_: dict[tuple[str, str], tuple[float, float]] = {}
     for (me, peer, _), (mine, theirs, *_) in found.items():

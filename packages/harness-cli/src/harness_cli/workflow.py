@@ -922,7 +922,7 @@ def run_migration(argv: Sequence[str]) -> int:
         for repo, exc in broken.items()
     ]
     # Whoever has asked for that one alone has got nothing.
-    code = 1 if unread and not maps else 0
+    code = 1 if unread and repo_rel else 0
     if as_json:
         said = {"workspace": str(ws), "migrations": items, "maps": maps}
         print(json.dumps({**said, "unread": unread}, indent=2))
@@ -936,7 +936,7 @@ def run_migration(argv: Sequence[str]) -> int:
         print(migration_view.render(m, place, radar.actor_ids(actor), whole))
     for one in unread:
         print(f"NOT READ: {one['repo']}, {one['why']}.")
-    if not maps and not unread:
+    if not maps and not code:
         print(f"migrations ({ws.name}): no folder of migrations here")
     return code
 

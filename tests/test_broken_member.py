@@ -3,10 +3,14 @@ same. Whoever changes something refuses the whole workspace, and names the right
 
 import json
 import os
+import shlex
 import shutil
 import signal
+import subprocess
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -37,6 +41,24 @@ BROKEN: dict[str, tuple[bytes, str]] = {
     "words": (b"hello\n", "does not say where the repository is"),
     "bytes": (b"gitdir: \xff\xfe\n", "which is not there"),
 }
+
+
+# Here `.git` is a folder, and only whoever reads in it sees that Git cannot.
+FOLDERS: dict[str, Callable[[Path], object]] = {
+    "closed": lambda dot: dot.chmod(0),
+    "no head": lambda dot: (dot / "HEAD").unlink(),
+    "config": lambda dot: (dot / "config").write_text("[core\n"),
+    "nothing in it": lambda dot: (shutil.rmtree(dot), dot.mkdir()),
+    "objects gone": lambda dot: shutil.rmtree(dot / "objects"),
+}
+
+
+@pytest.fixture
+def torn(shop: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
+    dot = shop / "box/.git"
+    FOLDERS[request.param](dot)
+    yield shop
+    dot.chmod(0o700)
 
 
 def numbered(repo: Path) -> None:
@@ -113,7 +135,7 @@ def test_the_migrations_of_all_others_are_shown(
     heads = [line.split(" · ")[0] for line in said if " · alembic/versions · " in line]
     assert heads == ["api", "web"]
     (line,) = [one for one in said if one.startswith("NOT READ: box")]
-    assert BROKEN[way][1] in line and f"`git -C {shop / 'box'} status`" in line
+    assert BROKEN[way][1] in line and f"`git -C {shop / 'box'} fsck " in line
     assert harness_cli.main(["migration", "status", "--json"]) == 0
     found = json.loads(capsys.readouterr().out)
     assert [m["repo"] for m in found["maps"]] == ["api", "web"]
@@ -123,6 +145,97 @@ def test_the_migrations_of_all_others_are_shown(
     assert "NOT READ: box" in capsys.readouterr().out
     assert harness_cli.main(["migration", "status", "--repo", "api"]) == 0
     assert "NOT READ" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("more", [[], ["--all"], ["--json"]])
+@pytest.mark.parametrize("torn", FOLDERS, indirect=True)
+def test_a_git_folder_that_cannot_be_read_hides_no_migrations(
+    cfg: paths.HarnessPaths,
+    torn: Path,
+    more: list[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(torn)
+    assert harness_cli.main(["migration", "status", *more]) == 0
+    said = capsys.readouterr().out
+    if more == ["--json"]:
+        found = json.loads(said)
+        assert [m["repo"] for m in found["maps"]] == ["api", "web"]
+        assert [one["repo"] for one in found["unread"]] == ["box"]
+        return
+    assert "api · alembic/versions" in said and "web · alembic/versions" in said
+    assert "NOT READ: box, Git cannot read it (leak_git_failed)." in said
+    with pytest.raises(HarnessError, match="leak_git_failed"):
+        migration_map.of_workspace(cfg, torn)
+
+
+@pytest.mark.parametrize("torn", FOLDERS, indirect=True)
+def test_a_git_folder_that_cannot_be_read_is_named_everywhere(
+    cfg: paths.HarnessPaths, torn: Path
+) -> None:
+    said = radar.format_radar_text(radar.snapshot(cfg, torn))
+    assert "NOT READY box " in said
+    assert "api@main (0 dirty)" in said and "web@main (0 dirty)" in said
+    brief, _ = radar.build_brief(cfg, torn)
+    assert "api@main (0 dirty)" in brief and "web@main (0 dirty)" in brief
+    assert "box (not read)" in brief or "Workspace: box " in brief
+    board = unit_board.observe(cfg, torn)
+    assert {repo["repo"] for repo in board["repos"]} >= {"api", "web"}
+    assert [i for i in board["unknowns"] if i["scope"] == "repo/box"]
+
+
+def test_the_command_that_is_named_shows_what_is_wrong(
+    cfg: paths.HarnessPaths, shop: Path
+) -> None:
+    """The commit is missing at which another branch began. `git status` says nothing of it."""
+    box = shop / "box"
+    old = git(box, "rev-parse", "HEAD")
+    git(box, "switch", "-qc", "side")
+    commit(box, "alembic/versions/0002_b.py", "revision = '0002'\ndown_revision = '0001'")  # fmt: skip
+    git(box, "switch", "-q", "main")
+    commit(box, "a.py", "A = 2")
+    (box / ".git/objects" / old[:2] / old[2:]).unlink()
+    assert git(box, "status", "--porcelain") == ""
+    maps, broken = migration_map.each(cfg, shop)
+    assert [m["repo"] for m in maps] == ["api", "web"]
+    said = parity.said_of(box, broken[box])
+    look = shlex.split(said.split("`")[1])
+    ran = subprocess.run(look, capture_output=True, text=True, timeout=20)
+    assert ran.returncode and old in ran.stdout + ran.stderr
+
+
+def test_a_healthy_one_that_is_only_slow_is_not_to_be_taken_away(
+    cfg: paths.HarnessPaths, shop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = migration_map.read
+
+    def slow(config: paths.HarnessPaths, ws: Path, repo: Path) -> list[dict[str, Any]]:
+        if repo.name == "box":
+            raise HarnessError("leak_git_failed", detail={"reason": "timeout"})
+        return read(config, ws, repo)
+
+    monkeypatch.setattr(migration_map, "read", slow)
+    maps, broken = migration_map.each(cfg, shop)
+    assert [m["repo"] for m in maps] == ["api", "web"]
+    said = parity.said_of(shop / "box", broken[shop / "box"])
+    assert "did not answer in time" in said and "take the folder away" not in said
+
+
+def test_where_no_healthy_one_has_migrations_it_is_said(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    space = group(tmp_path / "plain", "api", "box")
+    breaks(space / "box")
+    monkeypatch.chdir(space)
+    assert harness_cli.main(["migration", "status"]) == 0
+    said = capsys.readouterr().out
+    assert "NOT READ: box, " in said and "(plain): no folder of migrations here" in said
+    assert harness_cli.main(["migration", "status", "--repo", "box"]) == 1
+    assert "no folder of migrations" not in capsys.readouterr().out
 
 
 def test_a_setting_that_makes_no_sense_is_refused_all_the_same(
