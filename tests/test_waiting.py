@@ -222,7 +222,7 @@ def test_what_nobody_could_read_is_shown_again(
 
 
 def raising(exc: BaseException) -> Callable[..., Any]:
-    def fails(*_: object) -> Any:
+    def fails(*_: object, **__: object) -> Any:
         raise exc
 
     return fails
@@ -240,9 +240,11 @@ def test_whatever_is_no_matter_of_t3_is_not_hidden(
         # To tell the other machines is no reason to say nothing here.
         patch.setattr(neighbours, "wants", raising(HarnessError("file_unsafe")))
         assert "Old" in step(one)
+        assert step(one) == "", "and once"
     queue.put("New")
     monkeypatch.setattr(files, "atomic_write", raising(HarnessError("file_no_space")))
-    assert step(one) == "" and "Waiting messages not shown" in capsys.readouterr().err
+    assert step(one) == ""
+    assert "Waiting messages not shown (HarnessError)" in capsys.readouterr().err
 
 
 def test_what_became_of_a_message_does_not_wait_for_t3(
@@ -531,8 +533,12 @@ def test_only_threads_that_nobody_has_seen_for_a_month_are_forgotten(
     old = now - 40 * 86_400
     for name in (f"{ME}.lock", "mcp:long-gone.next"):
         os.utime(folder / name, (old, old))
-    (folder / "mcp:gone.next").symlink_to("nowhere")
-    assert "mcp:long-gone" in waiting.everywhere(one.config.state)["reads"]
+    # Some go while they are being looked at, and all others count, in whatever order they come.
+    for n in range(20):
+        looks(one, f"mcp:{n}")
+        (folder / f"mcp:gone-{n}.next").symlink_to("nowhere")
+    reads = waiting.everywhere(one.config.state)["reads"]
+    assert {"mcp:long-gone", *(f"mcp:{n}" for n in range(20))} <= {*reads}
     waiting._tidy(one.config.state, now)  # pyright: ignore[reportPrivateUsage]
     left = {at.name for at in folder.iterdir()}
     assert {f"{ME}.lock", f"{ME}.next"} <= left and "mcp:long-gone.next" not in left

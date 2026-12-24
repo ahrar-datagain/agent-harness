@@ -141,12 +141,8 @@ def _reader() -> Generator[Any]:
     try:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
             yield db
-    except sqlite3.Error:
+    except sqlite3.Error, HarnessError:
         raise Closed("t3_run_source_missing") from None
-    except HarnessError as exc:
-        if exc.code not in ("t3_run_source_missing", "t3_run_schema"):
-            raise
-        raise Closed(exc.code) from None
 
 
 def _seconds(text: object) -> float:
