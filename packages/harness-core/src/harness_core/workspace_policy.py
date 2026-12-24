@@ -371,8 +371,9 @@ def _roots(
 def _held(root: Path, name: str) -> Path:
     """The settings file that a folder has. T3 puts links to all that a project has into the folder of a thread, beside the
     checkouts of its repositories. If those all come from the project whose own file such a link leads to, it is that file.
-    Any other link stays one, and `_opened` refuses it: otherwise a folder could take over what another project allows."""
-    from harness_core import radar
+    Any other link stays one, and `_opened` refuses it: otherwise a folder could take over what another project allows.
+    A checkout can say that it comes from anywhere, so the project has to name it as well."""
+    from harness_core import parity, radar
 
     path = root / name
     leads = Path(os.path.realpath(path))
@@ -382,13 +383,18 @@ def _held(root: Path, name: str) -> Path:
         inside = _repositories(root)
     except OSError:
         return path
-    projects: set[Path | None] = set()
+    projects: set[Path] = set()
     for repo, closed in inside:
         main = None if closed else radar.repo_owner(repo)
         # In the folder of a thread a checkout has the name of its main one.
-        linked = main is not None and main != repo and main.name == repo.name
-        projects.add(main.parent if main and linked else None)
-    ours = len(projects) == 1 and leads in {p / name for p in projects if p}
+        if main is None or main == repo or main.name != repo.name:
+            return path
+        try:
+            parity.checked_checkout(repo, main=main)
+        except HarnessError, OSError:
+            return path
+        projects.add(main.parent)
+    ours = len(projects) == 1 and leads == projects.pop() / name
     return leads if ours else path
 
 

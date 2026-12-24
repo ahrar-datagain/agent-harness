@@ -203,9 +203,21 @@ def test_one_snapshot_per_command_and_no_stale_retry(group: Path) -> None:
     assert not ui_proof.load_ui_policy(start).require_walkthrough
 
 
+def registered(checkout: Path, main: Path, slot: str) -> None:
+    """A linked checkout as Git makes it: it leads to its main one, and that one leads back."""
+    at = main / ".git/worktrees" / slot
+    at.mkdir(parents=True)
+    (at / "commondir").write_text("../..\n")
+    (at / "gitdir").write_text(f"{checkout / '.git'}\n")
+    checkout.mkdir(parents=True, exist_ok=True)
+    (checkout / ".git").write_text(f"gitdir: {at}\n")
+
+
 def moved_away(group: Path) -> Path:
     """The folder of a thread as `harness move` leaves it: an empty Git folder on top of the checkouts and of T3's links."""
     task = group.parent / "task"
+    for name in ("api", "web"):
+        registered(task / name, group / name, "task")
     (task / ".git").mkdir()
     (task / ".harness.toml").symlink_to(group / ".harness.toml")
     return task
@@ -233,7 +245,7 @@ def test_the_link_of_a_thread_to_the_settings_of_its_project_is_read(
     # Nor does a second one beside it change that, or one that has not all of the repositories.
     beside = task.with_name("beside")
     (beside / ".git").mkdir(parents=True)
-    (task / "web").rename(beside / "web")
+    registered(beside / "web", group / "web", "beside")
     (beside / link).symlink_to(group / link)
     for folder in (task, beside):
         with workspace_policy.command_scope():
@@ -286,22 +298,42 @@ def test_any_other_link_to_settings_is_refused_and_named(
     # Something in the folder does not come from the project: a repository of its own, a checkout of another project, one
     # with another name, and one that nobody can look into.
     more = task / "more"
-    main = group.parent / "elsewhere/more/.git/worktrees/task"
-    for said in (None, f"{main}", f"{group}/api/.git/worktrees/more", "closed"):
-        if said is None:
+    for n, main in enumerate((None, group.parent / "elsewhere/more", group / "api")):
+        if main is None:
             (more / ".git").mkdir(parents=True)
-        elif said == "closed":
-            more.mkdir()
-            more.chmod(0)
         else:
-            more.mkdir()
-            (more / ".git").write_text(f"gitdir: {said}\n")
-        try:
-            refused(theirs)
-        finally:
-            more.chmod(0o700)
-            shutil.rmtree(more)
+            registered(more, main, f"more{n}")
+        refused(theirs)
+        shutil.rmtree(more)
         assert workspace_policy.load_section(task, "leak")
+    more.mkdir()
+    more.chmod(0)
+    try:
+        refused(theirs)
+    finally:
+        more.chmod(0o700)
+        more.rmdir()
+    # Anybody can write where a checkout leads. Only the project can say that it is one of its own.
+    api = task / "api/.git"
+    said = api.read_text()
+    slots = group / "api/.git/worktrees"
+    registered(group.parent / "another/api", group / "api", "another")
+    for forged in (
+        slots / "nothing",
+        slots / "another",
+        group / "ghost/.git/worktrees/x",
+    ):
+        api.write_text(f"gitdir: {forged}\n")
+        refused(theirs)
+    api.write_text(said)
+    assert workspace_policy.load_section(task, "leak")
+    (slots / "task/gitdir").unlink()
+    refused(theirs)
+    (slots / "task/gitdir").symlink_to(slots / "another/gitdir")
+    refused(theirs)
+    (slots / "task/gitdir").unlink()
+    (slots / "task/gitdir").write_text(f"{api}\n")
+    assert workspace_policy.load_section(task, "leak")
     # Nothing in it says where it comes from.
     for name in ("api", "web"):
         shutil.rmtree(task / name)
