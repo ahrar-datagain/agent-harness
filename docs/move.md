@@ -78,7 +78,7 @@ on, and goes forward or back from there.
 | Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay. Those whose name has the thread's branch, its number or one of its open work items in it are named, as a project can have a thousand names of other work |
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |
-| Files with secrets by their name, such as `.env`, `.netrc`, `.undo` or a key ([the list](../packages/harness-core/src/harness_core/secret_files.py)), and notes with a password in them | **No.** Each is named with the reason and the line in it, before the thread leaves and on arrival. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |
+| Files with secrets by their name or folder, such as `.env`, `.netrc`, `.kube/config` or a key ([the list](../packages/harness-core/src/harness_core/secret_files.py)), and notes with a password in them | **No.** Each is named with the reason and the line in it, before the thread leaves and on arrival. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |
 | What Git ignores | No, unless `--notes` names it |
 | The content of a submodule | No, `git submodule update --init` fetches it. Commits that lie only in there keep the thread here |
 | A password in the conversation | **It goes along**, as part of the conversation. The command says which kind and when it was written |
@@ -178,8 +178,8 @@ harness over there doesn't say it. Then go by the times, not by the places. With
 `harness move project` copies the folder as it lies here, with every branch and name, compares them, and only then gives
 it its name there. **A folder that is there already is never written to.** Then it enters the project in T3, makes the
 folder for moved threads if the project has several repositories, and gives each repository a remote for the way back.
-Files whose name says that they hold secrets, such as `.env`, `.netrc`, `.undo` or a key, stay here and are listed, unless
-Git tracks them. A template such as `.env.example` goes along. **What is in the other files is not searched.**
+Files whose name or folder says that they hold secrets, such as `.env`, `.netrc`, `.kube/config` or a key, stay here and are
+listed, unless Git tracks them. A template such as `.env.example` goes along. **What is in the other files is not searched.**
 `node_modules`, `.venv` and other caches stay too.
 
 It does not keep the two copies in step afterwards, and it sets up no machine: accounts, T3 and tools have to be there.

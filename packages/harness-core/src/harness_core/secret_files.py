@@ -4,28 +4,59 @@ not belong in a repository is the leak scan's own list."""
 import re
 from typing import Final
 
+from harness_core.leak.builtins import path_classes
+
 # Whole names and endings, never words in a name: `secrets-plan.md` and `kubeconfig-howto.md` only tell of such files.
 _HOLDS: Final = re.compile(
     r"""
-      \.env(\..+|[_-][^.]+)? | \.envrc | .+\.env
+      \.env(\..+|[_-][^.]+)? | \.envrc | .+\.env | \.dev\.vars
     | .+\.env\.(?!(.+\.)?([cm]?[jt]sx?|py|md|rst|html)$).+  # `prod.env.local`. `prod.env.js` is code.
     | .+\.(undo|pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx|gpg|ovpn|tfstate|tfvars)
+    | private\.asc  # Public keys and signatures have this ending too.
     | id_(rsa|dsa|(ecdsa|ed25519)(_sk)?)
-    | [._]netrc | \.(pgpass|my\.cnf|npmrc|pypirc|htpasswd|dockercfg|git-credentials|vault-token)
-    | \.?credentials(\.json)? | auth\.json | oauth_creds\.json | \.claude\.json | antigravity-oauth-token
-    | (.+[._-])?service[_-]?account([._-].+)?\.json | client_secret([._-].+)?\.json
+    | [._]netrc | \.?htpasswd | \.(pgpass|my\.cnf|npmrc|pypirc|dockercfg|git-credentials|vault-token|s3cfg|boto|secrets)
+    | \.terraformrc | terraform\.rc | wp-config\.php | (key|keystore)\.properties
+    | \.?credentials(\.json)? | credentials\.tfrc\.json | application_default_credentials\.json
+    | auth\.json | oauth_creds\.json | \.claude\.json | antigravity-oauth-token
+    | token\.json | (sa|gcp)-key\.json | local\.settings\.json
+    | (.+[._-])?service[_-]?account([_-]?key)?([._-].+)?\.json | (.+[._-])?firebase-adminsdk([._-].+)?\.json
+    | client_secret([._-].+)?\.json
     | (.+\.)?kubeconfig(\.ya?ml)? | secrets?(\.[^.]+)?\.(ya?ml|json|toml|ini)
     """,
-    re.I | re.X,
+    re.I | re.X | re.S,
 )
-_OLDER: Final = re.compile(r"(\.(bak|backup|old|orig|save|\d+)|~)+$", re.I)
+_OLDER: Final = frozenset(("bak", "backup", "old", "orig", "save"))
 _TEMPLATE: Final = re.compile(
-    r".+[._-](example|sample|template|tmpl|dist)(\.(ya?ml|json|toml|ini))?", re.I
+    r".+[._-](example|sample|template|tmpl|dist)(\.(ya?ml|json|toml|ini))?|\.env\.defaults",
+    re.I | re.S,
 )
+# Names that say nothing by themselves, in a folder that does. The leak scan knows the others.
+_PLACE: Final = re.compile(r"(.*/)?(\.gnupg/.+|\.docker/config\.json)", re.I | re.S)
+
+
+def _first(name: str) -> str:
+    """What an older copy was called before somebody put it aside: `id_rsa.bak.2~` was `id_rsa`."""
+    parts = name.split(".")
+    while len(parts) > 1:
+        last = parts[-1].strip("~").lower()
+        if last not in _OLDER and not last.isdecimal():
+            break
+        parts.pop()
+    return ".".join(parts).rstrip("~")
 
 
 def by_name(name: str) -> bool:
     """A template holds nothing yet. An older copy holds what the file held, and one of a template may be filled in."""
+    name = name.strip()
     if _TEMPLATE.fullmatch(name):
         return False
-    return bool(_HOLDS.fullmatch(_OLDER.sub("", name)))
+    return bool(_HOLDS.fullmatch(_first(name)))
+
+
+def by_path(path: str) -> bool:
+    """The same for a file with its folders. `config` is a name for anything, but not in `.kube`."""
+    if by_name(path.rpartition("/")[2]):
+        return True
+    return "file.credential_location" in path_classes(path) or bool(
+        _PLACE.fullmatch(path)
+    )
