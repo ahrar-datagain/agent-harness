@@ -218,7 +218,9 @@ def _why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float)
         return "the project is not there"
     if not said["providers"]:
         return "no provider is signed in"
-    if id_ != here and id_ not in all_.offers.get(here, {}).get("links", []):
+    if id_ != here and not all_.offers.get(here):
+        return "this machine does not say yet with which it is linked"
+    if id_ != here and id_ not in all_.offers[here]["links"]:
         return "not linked with the T3 here"
     if 0 <= said["memory"] < MEMORY_GB:
         return f"only {said['memory']} GB of memory free"
@@ -470,7 +472,9 @@ def render(answer: Row, now: float) -> str:
         if not row["not"]
     ]
     out.append(
-        f"Room for it: {', then '.join(able)}." if able else "No machine has room now."
+        f"Room for it: {', then '.join(able)}."
+        if able
+        else "No machine says that it has room."
     )
     if cannot := [f"{r['name']}: {r['not']}" for r in machines.values() if r["not"]]:
         out.append(f"Not {'; '.join(cannot)}.")
