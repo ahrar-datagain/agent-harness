@@ -3001,6 +3001,100 @@ def test_a_second_branch_does_not_take_the_items_only_work_away(
     assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
 
 
+@pytest.mark.parametrize(
+    "how", ["rebase", "pull", "cherry-pick", "patch", "revert", "rebase, then amend"]
+)
+def test_a_copy_that_the_items_branch_made_is_its_work_whoever_has_it(
+    config: paths.HarnessPaths, tmp_path: Path, how: str
+) -> None:
+    """The first of two older commits is published nowhere. The line has the second alone."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    first = change(root, "1\n2\n3\n4\n5\n")
+    git(root, "update-ref", LINE, first)
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    own = change(area, "own\n2\n3\n4\n5\n")
+    if "rebase" in how:
+        change(area, "own\n2\n3\n4\nnext\n")
+    git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    if "rebase" in how:
+        git(area, "rebase", "-q", LINE)
+    elif how == "pull":
+        git(area, "pull", "-q", "--rebase", ".", "main")
+    elif how == "revert":
+        # The peer's change is the one that the item is to take back.
+        git(root, "update-ref", LINE, change(root, "own\n2\n3\n4\n5\n"))
+        git(area, "reset", "-q", "--hard", LINE)
+        git(area, "revert", "--no-edit", "HEAD")
+    else:
+        patch = git(root, "format-patch", "--stdout", "-1", own)
+        git(area, "reset", "-q", "--hard", LINE)
+        if how == "patch":
+            git(area, "am", "-q", data=patch)
+        else:
+            git(area, "cherry-pick", own)
+    if "amend" in how:
+        # Now only the log of the rebase leads to the first of the two.
+        git(area, "commit", "-q", "--amend", "-m", "in other words")
+    older = git(area, "rev-list", "--reverse", LINE + "..HEAD").decode().split()
+    git(root, "branch", "integration", "topic")
+    wid = start(config, area, "item")
+    mine = (area / "item").read_text().replace("3", "mine")
+    change(area, mine)
+    submit(config, area, wid)
+    line = git(root, "show", LINE + ":item").decode().replace("3", "mine")
+    if "rebase" in how:
+        line = line.replace("5", "next")
+    sha = change(root, line)
+    git(root, "update-ref", LINE, sha)
+    for closed in (
+        work.land_work(config, root, WRITER, work_id=wid, landed_sha=sha),
+        work.done_work(config, root, WRITER, work_id=wid),
+    ):
+        assert not closed["ok"] and older[0][:7] in str(closed["reasons"])
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["rebase", "own work rebased", "rebase in place", "fast-forward", "reset", "merge"],
+)
+def test_what_the_items_branch_only_took_over_stays_with_the_parent_branch(
+    config: paths.HarnessPaths, tmp_path: Path, how: str
+) -> None:
+    """The parent's commit came by this way before the start. The line has all but that one."""
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    if how in ("own work rebased", "merge"):
+        change(area, "own\n2\n3\n4\n5\n")
+    git(root, "worktree", "add", "-qb", "parent", str(above), LINE)
+    below = change(above, "1\n2\n3\n4\nunfinished\n")
+    if how == "rebase in place":
+        # It takes the second of three commits out. The parent's below that stays as it is.
+        git(area, "reset", "-q", "--hard", "parent")
+        git(area, "commit", "-q", "--allow-empty", "-m", "too much")
+        change(area, "own\n2\n3\n4\nunfinished\n")
+        git(area, "-c", "sequence.editor=sed -i 2d", "rebase", "-qi", LINE)
+        assert git(area, "rev-parse", "HEAD~").decode().strip() == below
+    else:
+        ways = {
+            "fast-forward": "merge --ff-only",
+            "reset": "reset --hard",
+            "merge": "merge",
+        }
+        git(area, *ways.get(how, "rebase").split(), "-q", "parent")
+    text = (area / "item").read_text()
+    assert "unfinished" in text and below in git(area, "rev-list", "HEAD").decode()
+    wid = start(config, area, "item")
+    change(area, text.replace("3", "mine"))
+    submit(config, area, wid)
+    sha = change(root, text.replace("3", "mine").replace("unfinished", "5"))
+    git(root, "update-ref", LINE, sha)
+    closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=sha)
+    decided = closed["decision"]["parity"]
+    assert closed["ok"] and decided["work_elsewhere"] == [], closed["reasons"]
+    assert "does not have" in str(decided["warnings"])
+
+
 @pytest.mark.parametrize("by", ["done", "hand-in"])
 def test_a_fix_from_before_an_opening_does_not_make_older_work_of_a_peer_count(
     config: paths.HarnessPaths, tmp_path: Path, by: str

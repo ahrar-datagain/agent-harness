@@ -919,19 +919,11 @@ class _Comparisons:
     def _own(self, tips: Sequence[str]) -> set[str]:
         """Of what these have, what the item's own branches made or nobody else has.
 
-        Git logs a commit in the branch that it is made in. Anything else that the log says,
-        and no log at all, leaves it to the other branches and folders.
+        What no log says was made there is left to the other branches and folders.
         """
-        made = {
-            after
-            for name in self.around.mine
-            for _, after, _, why in parity.ref_moves(self.repo, "refs/heads/" + name)
-            if why.startswith(("commit:", "commit (amend):"))
-        }
         apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
-        return made | self._without(
-            self.around.tips, tips, *apart, "--not", "--remotes"
-        )
+        others = self.around.tips
+        return self.made[0] | self._without(others, tips, *apart, "--not", "--remotes")
 
     def _without(
         self, others: Sequence[str], tips: Sequence[str], *how: str
@@ -992,9 +984,8 @@ class _Comparisons:
 
         That is what was there before the start, and what came from another branch since.
         """
-        own = self._own(self.history.names) | self.made[0]
-        strange = self.unpublished - (own - {*self.older})
-        return [c for c in self.history.parents if c in strange]
+        own = self._own(self.history.names) - {*self.older}
+        return [c for c in self.history.parents if c in self.unpublished - own]
 
     def came_from_elsewhere(self, commit: str, folder: str) -> bool:
         """Whether Git's logs show it of this and of all below it that is not published.

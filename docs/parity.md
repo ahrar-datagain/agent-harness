@@ -183,8 +183,11 @@ example. Whose they are is decided in this order:
 
 1. Another item handed the commit in, or was open in the same folder or branch when it was
    made: it is that item's.
-2. Git's log of this item's own branch has it as a commit: it is this item's, whoever else
-   has it by now, for example an integration branch.
+2. Git's log of this item's own branch says that it was made there, by a commit, a rebase, a
+   cherry-pick, a revert or a patch: it is this item's, whoever else has it by now, for example
+   an integration branch. A move to a commit that was there already says nothing about whose it
+   is: a fast-forward, a reset, and what a rebase was put on. Of a merge only its own commit
+   counts, and not what it brought.
 3. Another branch has it, also one that is only on the remote, or another folder: it stays
    there. The branch that is named like the line does not count, because a clone puts there
    whatever it finds.
