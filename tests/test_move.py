@@ -1590,7 +1590,9 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     lost = git(web, "rev-parse", "--short", "HEAD")
     git(web, "reset", "-q", "--hard", "HEAD~1")
     kept = git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "kept")
-    git(web, "update-ref", "refs/keep/two", kept)
+    # Two of them have the name of its branch. Other work of the project holds the others, and that is no warning.
+    for name in "fix-it-saved", "fix/it", "fix/it2", "other":
+        git(web, "update-ref", f"refs/keep/{name}", kept)
     _submodule(world, web)
     (web / ".env").write_text("KEY=1")
     (folder / "tools").symlink_to(world.base / "tools")
@@ -1599,7 +1601,7 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     assert os.readlink(there / "tools") == str(world.base / "tools")
     assert record["left"] == [
         "web: the submodule sub comes there empty, until `git submodule update --init`",
-        "web: 1 name(s) such as refs/keep/two hold commits that neither the conversation nor the notes mention. They "
+        "web: 2 name(s) of your own work, such as refs/keep/fix/it, hold commits that neither the conversation nor the notes mention. They "
         "stay here",
         "web: 1 earlier state(s) that only the history of this folder (reflog) knows stay here, the newest is "
         f"{lost} “taken back”",
@@ -2219,7 +2221,7 @@ def _work_stores(world: World) -> dict[str, bytes]:
 
 
 def _open(world: World, folder: Path) -> list[str]:
-    return move.open_items(world.config, "t1", folder, move_code.find(folder)[1])
+    return move.open_items(world.config, "t1", folder, move_code.find(folder)[1])[0]
 
 
 def _closes(world: World, said: str, **words: str) -> None:
@@ -2964,6 +2966,24 @@ def test_ones_own_thread_does_not_go_with_others(
     assert command.run(["thread", "--thread", "t1", "--thread", "t2", "--to", "b"]) == 1
     assert "Move the others first" in capsys.readouterr().err
     assert move.records(world.config) == []
+
+
+@pytest.mark.parametrize("open_there", [False, True])
+def test_a_thread_that_was_settled_is_asked_to_settle_again(
+    world: World, open_there: bool
+) -> None:
+    """T3 lets everybody who arrives begin a turn. Whoever has something open stays open."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    world.set("a", "t1", settledOverride="settled")
+    world.say("t1", "I am finished.")
+    if open_there:
+        world.say("t1", "one more thing", "user", "2026-12-24T04:00:00.000Z")
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    settle = "call `t3_thread_organize` with `action: settle`"
+    assert ("Something is OPEN" in told, settle in told) == (open_there, not open_there)
 
 
 def test_a_fork_is_told_what_stays_here(world: World) -> None:

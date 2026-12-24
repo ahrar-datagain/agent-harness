@@ -281,8 +281,12 @@ def stashes(row: Mapping[str, Any], where: str) -> list[str]:
     return said
 
 
-def stays(row: Mapping[str, Any]) -> list[str]:
-    """What only this machine holds of a repository and nobody has mentioned, in one line for each kind."""
+def stays(row: Mapping[str, Any], own: Iterable[str]) -> list[str]:
+    """What only this machine holds of a repository and nobody has mentioned, in one line for each kind.
+
+    `own` is what the names of this thread's work have in them. A project can have a thousand names of other work, and
+    those stay where they are for everybody.
+    """
     repo, name = Path(row["path"]), row["name"]
     names = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
     refs = [one.split(" ", 1) for one in names.splitlines()]
@@ -298,15 +302,20 @@ def stays(row: Mapping[str, Any]) -> list[str]:
     odd = {ref: one for one, ref in refs if not ref.startswith(common)}
     goes = [row["commit"], row["open"], row["staged"], *row["named"]]
     held = goes + [one for one, ref in refs if ref not in odd]
-    alone = _alone(repo, odd.values(), held)
+    parts = [one for name in own if name for one in (name, name.replace("/", "-"))]
+    ours = re.compile(
+        "|".join(rf"(?<!\w){re.escape(one)}(?!\w)" for one in parts), re.I
+    )
+    mine = {ref: one for ref, one in odd.items() if parts and ours.search(ref)}
+    alone = _alone(repo, mine.values(), held)
     said = [
         f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"
         for one in submodules(repo)
     ]
-    if kept := [ref for ref, one in odd.items() if one in alone]:
+    if kept := [ref for ref, one in mine.items() if one in alone]:
         said.append(
-            f"{name}: {len(kept)} name(s) such as {kept[-1]} hold commits that neither the conversation nor the notes "
-            "mention. They stay here"
+            f"{name}: {len(kept)} name(s) of your own work, such as {kept[-1]}, hold commits that neither the "
+            "conversation nor the notes mention. They stay here"
         )
     logged = run_git(repo, "reflog", "show", "--format=%H", "HEAD", check=False)
     ids = list(dict.fromkeys(logged.split()))[:_REFLOG]

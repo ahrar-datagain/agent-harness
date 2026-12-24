@@ -843,6 +843,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "kept": note.get("kept", {}),
             "last": note.get("last", ""),
             "lead": note.get("lead", {}),
+            "settled": note.get("settled", False),
             "withdrawn": note.get("withdrawn", []),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
@@ -1288,6 +1289,11 @@ def hello(told: Mapping[str, Any]) -> str:
             f"{lists[:_LISTS]} […this list was cut. All of it: {_done(told['move'])}]"
         )
     stood = _stood(told)
+    settle = (
+        " Before you end it, call `t3_thread_organize` with `action: settle`: this thread was settled before it moved."
+        if told.get("settled")
+        else ""
+    )
     about = " ".join(
         [
             f"You were moved from {told['from']} to {told.get('to') or here()}. Your code is here, complete: {where}.",
@@ -1298,7 +1304,7 @@ def hello(told: Mapping[str, Any]) -> str:
             "Something is OPEN, see below. Go on with that."
             if stood.still_open
             else "If your last answer said that you were finished or waiting for somebody, and you were given nothing new "
-            "since, say so in one line and end the turn.",
+            "since, say so in one line and end the turn." + settle,
         ]
     )
     rest = "\n".join(filter(None, (about, stood.about, stood.still_open)))
