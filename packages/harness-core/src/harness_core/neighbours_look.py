@@ -91,6 +91,20 @@ def _folders(seen: threads.Look) -> dict[str, _Folder]:
     return found
 
 
+def _shared(
+    who: Mapping[str, _Folder], folders: Mapping[str, Row]
+) -> dict[str, _Folder]:
+    """The repositories that a worktree only links to. All who have such a link work in the same folder."""
+    found: dict[str, _Folder] = {}
+    for at, folder in who.items():
+        for link in folders[at].get("links", ()):
+            one = who.get(link) or found.setdefault(link, _Folder(link, False))
+            if not one.own:
+                one.people += folder.people
+                one.active |= folder.active
+    return found
+
+
 def _claimed(
     config: paths.HarnessPaths, folder: _Folder, here: str
 ) -> dict[str, list[Address]]:
@@ -420,9 +434,12 @@ class _Look:
             return self.troubled(seen)
         who = _folders(seen)
         languages = own_changes.attributes(files_beside(state))
-        settings = {at: kept.get(f"settings:{at}", (0.0, {}))[1] for at in who}
-        folders = {at: kept.get(f"folder:{at}", (0.0, {}))[1] for at in who}
+        settings: dict[str, Row] = {}
+        folders: dict[str, Row] = {}
         read = self.folders(who, kept, folders, settings, languages)
+        shared = _shared(who, folders)
+        read |= self.folders(shared, kept, folders, settings, languages)
+        who |= shared
         of_git: dict[str, set[str]] = defaultdict(set)
         lines: dict[str, dict[str, None]] = defaultdict(dict)
         for at, one in folders.items():
@@ -523,6 +540,9 @@ class _Look:
         may have. What was read is kept a few at a time, so that a first look that is cut off goes on from there."""
         from harness_core import radar
 
+        for at in who:
+            settings[at] = kept.get(f"settings:{at}", (0.0, {}))[1]
+            folders[at] = kept.get(f"folder:{at}", (0.0, {}))[1]
         named = [Path(folder) for folder in self.asked]
         of: dict[Path, bool] = {}
         rules: dict[str, Row] = {}
@@ -553,14 +573,14 @@ class _Look:
 
                 def one_of_them(at: str, off: Collection[str] = off) -> Row:
                     if at in off:
-                        return {"checkouts": [], "loose": {}, "read": []}
+                        return {"checkouts": [], "links": [], "loose": {}, "read": []}
                     return _read(languages, at, named, folders[at])
 
                 fresh = pool.map(one_of_them, some)
                 for at, one in zip(some, fresh, strict=True):
                     read.update(one["read"])
                     self.loose |= folders[at].get("loose", {})
-                    folders[at] = {key: one[key] for key in ("checkouts", "loose")}
+                    folders[at] = {k: said for k, said in one.items() if k != "read"}
                     new[f"folder:{at}"] = folders[at]
                     inside = [checkout for checkout, _ in one["checkouts"]]
                     if at in old or {*inside} - settings[at]["of"].keys():
@@ -595,7 +615,9 @@ def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
     again. `read` has the ones that were."""
     inside = [one for one in named if one.is_relative_to(at)]
     checkouts: list[list[str]] = []
+    links: list[str] = []
     with suppress(*ERRORS):
+        links = own_changes.linked(Path(at))
         found = own_changes.checkouts(Path(at))
         checkouts = [[os.path.realpath(one), str(git)] for one, git in found]
     loose: Row = {}
@@ -616,7 +638,7 @@ def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
                     path: own_changes.dated(when, places, last.get(path, {}))
                     for path, (when, places) in said.items()
                 }
-    return {"checkouts": checkouts, "loose": loose, "read": read}
+    return {"checkouts": checkouts, "links": links, "loose": loose, "read": read}
 
 
 def _this_machine(db: Any, here: str, now: float) -> None:

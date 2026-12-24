@@ -550,6 +550,67 @@ def test_a_folder_behind_a_link_is_the_same_folder(one: Machine) -> None:
     assert holds(one) == {"alpha": ["total"]}
 
 
+def beside(one: Machine, *names: str) -> tuple[Path, dict[str, Path]]:
+    """Several repositories in one project. Each thread has its own worktree of one and only a link to the other."""
+    docs = one.root.parent / "docs"
+    docs.mkdir()
+    (docs / "plan.md").write_text("one\n\ntwo\n")
+    one.git("init", "-q", "-b", "main", at=docs)
+    one.git("add", "-A", at=docs)
+    one.git("commit", "-qm", "docs", at=docs, when=1_790_000_000)
+    one.git("update-ref", "refs/remotes/origin/main", "HEAD", at=docs)
+    found = {name: one.home / ".t3/worktrees/both" / name for name in names}
+    for name, at in found.items():
+        one.git("worktree", "add", "-q", "-b", name, str(at / "project"), "main")
+        (at / "docs").symlink_to(docs)
+        one.thread(name, folder=at)
+    return docs, found
+
+
+def claims(one: Machine, name: str, file: Path) -> None:
+    """What the hook notes after an edit: the project is the one that the file really lies in."""
+    where = radar.resolve_workspace(file.resolve().parent, config=one.config)
+    actor = radar.Actor(f"mcp:{name}", "claude", True)
+    assert radar.claim_paths(one.config, where, actor, [file.resolve()])[0]
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_what_a_worktree_only_links_to_is_not_its_own(
+    one: Machine, together: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if together:
+        # Then the claims are kept for the folder that both repositories lie in.
+        (one.root.parent / ".harness.toml").write_text("")
+    docs, at = beside(one, "alpha", "beta", "gamma")
+    where = radar.resolve_workspace(docs, config=one.config)
+    assert where == (docs.parent if together else docs)
+    one.edits(docs, "one", "ONE", "plan.md", when=time.time() - 9999)
+    one.look()
+    assert not any(row["changes"] for row in listed(one).values()), "whose is it?"
+    # What somebody edits there is theirs, open and as a commit, and nobody else hears of it.
+    claims(one, "alpha", at["alpha"] / "docs/plan.md")
+    one.edits(docs, "two", "TWO", "plan.md")
+    asked = questions(monkeypatch)
+    one.look()
+    assert asked.count("status") == 1, "it is one folder, however many link to it"
+    said = {name: row["changes"] for name, row in listed(one).items()}
+    assert said == {"alpha": {"docs": {"plan.md": []}}, "beta": {}, "gamma": {}}
+    one.commits(docs)
+    one.look()
+    assert {name: row["changes"] for name, row in listed(one).items()} == said
+    assert not any(one.told(name) for name in at)
+    # Two of them at the same file do meet.
+    claims(one, "beta", at["beta"] / "docs/plan.md")
+    one.edits(docs, "TWO", "2", "plan.md")
+    one.look()
+    assert "The work of beta" in one.told("alpha")
+    assert "The work of alpha" in one.told("beta") and not one.told("gamma")
+    # And each has its own worktree of the other repository, as always.
+    one.edits(at["gamma"] / "project", "found = 0", "found = 7")
+    one.look()
+    assert listed(one)["gamma"]["changes"] == {"project": {"app.py": ["total"]}}
+
+
 def test_each_repository_of_a_folder_has_its_own_settings(one: Machine) -> None:
     at = one.home / ".t3/worktrees/several"
     one.thread("alpha", folder=at)

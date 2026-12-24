@@ -53,6 +53,7 @@ is the place. Two files with the same migration number are the same place too.
 
 **Where several threads share a folder** Git can't say who it was, neither of open files nor of commits. There the claims
 of the radar say it. In a worktree of its own, what nobody has claimed belongs to the thread that has the worktree.
+A repository that a worktree only links to is such a shared folder.
 
 A settled, archived or deleted thread holds nothing. A thread that has moved to another machine keeps what it made, under
 its new address.
