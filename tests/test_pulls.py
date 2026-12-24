@@ -1,0 +1,718 @@
+"""Our own pull requests that somebody has forgotten. GitHub is an invented `gh`, and so are the machines and threads."""
+
+import json
+import os
+import shlex
+import sys
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from tests.test_neighbours import Machine, stamp
+from tests.test_neighbours import another as another
+from tests.test_neighbours import one as one
+
+import harness_cli
+from harness_core import (
+    migration_view,
+    neighbours,
+    neighbours_list,
+    neighbours_look,
+    pulls,
+    pulls_ask,
+    radar,
+    workspace_policy,
+)
+from harness_core.errors import HarnessError
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+NOW = 1_798_000_000.0
+HOUR = 3600
+DAY = 24 * HOUR
+GH = """
+import json, os, re, sys, time
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+said = json.load(open(here + "/said.json"))
+query = next(a for a in sys.argv if a.startswith("query="))
+kind = "open" if "pullRequests" in query else "who"
+at = os.getcwd()
+its = [n for n in os.environ if n.startswith(("GH_TOKEN", "GITHUB_", "GH_CONFIG", "GH_HOST", "GH_REPO"))]
+with open(here + "/asked", "a") as log:
+    log.write(json.dumps([os.path.basename(at), kind, its, sys.argv[1:3]]) + "\\n")
+mine = said.get(at) or said.get("*")
+if mine.get("code"):
+    print("someone@example.org is not known", file=sys.stderr)
+    sys.exit(mine["code"])
+who = {"login": mine["login"]}
+if kind == "open":
+    all_, size = said["pulls"][mine["login"]], said.get("size", 50)
+    begin = int(next((a[6:] for a in sys.argv if a.startswith("after=")), 0))
+    page = {"hasNextPage": begin + size < len(all_), "endCursor": str(begin + size)}
+    who["pullRequests"] = {"totalCount": len(all_), "pageInfo": page, "nodes": all_[begin : begin + size]}
+data = {"viewer": who}
+for key, owner, name in re.findall(r'(r\\d+): repository\\(owner: "(.*?)", name: "(.*?)"\\)', query):
+    its = said.get("moved", {}).get(f"{owner}/{name}", f"{owner}/{name}")
+    data[key] = its and {"nameWithOwner": its}
+print(json.dumps({"data": data}))
+sys.exit(None in data.values())
+"""
+
+
+def iso(when: float) -> str:
+    return datetime.fromtimestamp(when, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def commit(when: float, login: str | None = "me") -> dict[str, Any]:
+    user = {"login": login} if login else None
+    return {"commit": {"committedDate": iso(when), "author": {"user": user}}}
+
+
+def comments(*of: tuple[float, bool], more: int = 0) -> dict[str, Any]:
+    nodes = [{"createdAt": iso(when), "viewerDidAuthor": mine} for when, mine in of]
+    return {"totalCount": len(of) + more, "nodes": nodes}
+
+
+def checks(state: str, *of: str, more: int = 0) -> dict[str, Any]:
+    nodes = [{"__typename": "CheckRun", "conclusion": one} for one in of]
+    contexts = {"totalCount": len(of) + more, "nodes": nodes}
+    return {"state": state, "contexts": contexts}
+
+
+def pull(
+    n: int = 1, ago: float = 30 * HOUR, now: float = NOW, **more: Any
+) -> dict[str, Any]:
+    """An open pull request of ours in our own repository, with nothing wrong. The last thing that we did is `ago`."""
+    repo = more.pop("repo", "ours/project")
+    return {
+        **dict(number=n, url=f"https://github.com/{repo}/pull/{n}", title=f"Part {n}"),
+        **dict(body="", isDraft=False, createdAt=iso(now - 30 * DAY)),
+        **dict(mergeable="MERGEABLE", reviewDecision=None, headRefName=f"part-{n}"),
+        "repository": {"nameWithOwner": repo, "viewerPermission": "ADMIN"},
+        "headRepository": {"nameWithOwner": repo},
+        "labels": {"nodes": []},
+        "reviewRequests": {"totalCount": 0},
+        "commits": {"nodes": [commit(now - ago)]},
+        **dict(comments=comments(), reviews=comments(), statusCheckRollup=None),
+        **more,
+    }
+
+
+def why(node: Mapping[str, Any], **rule: int) -> Any:
+    row, held = pulls_ask.judge({**node}, "me", pulls.validate(rule), NOW)
+    return "held" if held else row and row["why"]
+
+
+BAD: dict[str, Any] = {"mergeable": "CONFLICTING"}
+THEIRS = {"nameWithOwner": "theirs/tool", "viewerPermission": "READ"}
+
+
+@pytest.mark.parametrize(
+    ("hours", "more", "said"),
+    [
+        (23, BAD, None),
+        (25, BAD, ["conflicts"]),
+        (25, {"statusCheckRollup": checks("FAILURE", "SUCCESS", "FAILURE")}, ["red"]),
+        (25, {"statusCheckRollup": checks("ERROR", "TIMED_OUT")}, ["red"]),
+        (25, {**BAD, "statusCheckRollup": checks("FAILURE", "FAILURE"), "isDraft": True}, ["conflicts", "red"]),
+        # Failed among those that were not read.
+        (25, {"statusCheckRollup": checks("FAILURE", "SUCCESS", more=60)}, ["red"]),
+        # A maintainer has to release it first, or it was skipped or called off. Nothing of that has failed.
+        (71, {"statusCheckRollup": checks("FAILURE", "ACTION_REQUIRED", "SKIPPED", "CANCELLED")}, None),
+        # GitHub is still working it out.
+        (71, {"mergeable": "UNKNOWN"}, None),
+        (71, {}, None),
+        (73, {}, ["ready"]),
+        (73, {"isDraft": True}, ["draft"]),
+        (73, {"reviewDecision": "CHANGES_REQUESTED"}, ["changes"]),
+        (73, {"reviewDecision": "CHANGES_REQUESTED", "repository": THEIRS}, ["changes"]),
+        # It waits for others.
+        (7 * 24 - 1, {"reviewDecision": "REVIEW_REQUIRED"}, None),
+        (7 * 24 - 1, {"reviewRequests": {"totalCount": 1}}, None),
+        (7 * 24 - 1, {"repository": THEIRS}, None),
+        (7 * 24 + 1, {"repository": THEIRS}, ["review"]),
+    ],
+)  # fmt: skip
+def test_what_counts_as_forgotten(
+    hours: float, more: dict[str, Any], said: list[str] | None
+) -> None:
+    assert why(pull(ago=hours * HOUR, **more)) == said
+
+
+@pytest.mark.parametrize(
+    ("more", "said"),
+    [
+        # Somebody else has done something, and we have not.
+        ({"commits": {"nodes": [commit(NOW - 40 * HOUR), commit(NOW - HOUR, "them")]}}, True),
+        ({"comments": comments((NOW - HOUR, False))}, True),
+        ({"reviews": comments((NOW - HOUR, False))}, True),
+        # We have, in each way there is. A commit without an account is one of ours.
+        ({"commits": {"nodes": [commit(NOW - HOUR, None)]}}, False),
+        ({"comments": comments((NOW - 2 * HOUR, True), (NOW - HOUR, False))}, False),
+        ({"reviews": comments((NOW - HOUR, True))}, False),
+        ({"createdAt": iso(NOW - HOUR)}, False),
+        # Ours may stand before those that were read.
+        ({"comments": comments((NOW - 5 * HOUR, False), (NOW - HOUR, False), more=9)}, False),
+        ({"comments": comments((NOW - 30 * HOUR, False), (NOW - HOUR, False), more=9)}, True),
+    ],
+)  # fmt: skip
+def test_only_what_we_do_ourselves_starts_the_time_again(
+    more: dict[str, Any], said: bool
+) -> None:
+    """GitHub's own time of the last change also counts a label that somebody else has put there."""
+    assert bool(why(pull(ago=48 * HOUR, **BAD, **more))) is said
+
+
+def test_a_pull_request_can_say_that_it_is_meant_to_lie() -> None:
+    today = date.fromtimestamp(NOW)
+
+    def body(day: object) -> dict[str, Any]:
+        return pull(ago=90 * DAY, body=f"Text.\n**On hold until {day}**\n", **BAD)
+
+    assert why(body(today)) == why(body(today + timedelta(30))) == "held"
+    for name in ("on hold", "On-Hold"):
+        assert why(pull(labels={"nodes": [{"name": name}]}, **BAD)) == "held"
+    # From the end of that day on it counts again, and not from long before.
+    assert why(body(today - timedelta(1))) is None
+    assert why(body(today - timedelta(3))) == ["conflicts"]
+    # A typing mistake hides nothing, and is named.
+    for wrong in ("2027-13-45", "15.1.2027", "the release"):
+        row, held = pulls_ask.judge(body(wrong), "me", pulls.validate({}), NOW)
+        assert row and row["date"] and not held
+        assert "cannot be read" in pulls.told([{**row, "how": "its thread"}], NOW)[0]
+    both = pull(body=f"on hold until soon, on hold until {today + timedelta(9)}", **BAD)
+    assert why(both) == "held"
+    assert why(pull(body="It was on hold for a while.", **BAD)) == ["conflicts"]
+
+
+def test_a_project_can_set_the_times(one: Machine) -> None:
+    assert why(pull(ago=5 * HOUR, **BAD), trouble_hours=4) == ["conflicts"]
+    assert why(pull(ago=30 * HOUR), quiet_days=1) == ["ready"]
+    waits = pull(ago=30 * HOUR, repository=THEIRS)
+    assert why(waits, review_days=1) == ["review"] and not why(waits, quiet_days=1)
+    for wrong in ({"quiet_days": 0}, {"quiet_days": "3"}, {"quiet_days": True}, {"x": 1}, {"review_days": 9999}):  # fmt: skip
+        with pytest.raises(HarnessError):
+            pulls.validate(wrong)
+    policy = one.root / ".harness.toml"
+    policy.write_text("[pull_requests]\nquiet_days = 9\n")
+    assert not workspace_policy.validate(one.root)
+    policy.write_text("[pull_requests]\nquiet = 9\n")
+    with pytest.raises(HarnessError):
+        workspace_policy.validate(one.root)
+
+
+# ---- Asking -------------------------------------------------------------------------------------------------------------
+
+
+class Hub:
+    """What GitHub says, by the folder that somebody asks from."""
+
+    def __init__(self, at: Path, patch: pytest.MonkeyPatch) -> None:
+        self.at = at
+        at.mkdir()
+        (at / "gh.py").write_text(GH)
+        run = (
+            f'exec {shlex.quote(sys.executable)} {shlex.quote(str(at / "gh.py"))} "$@"'
+        )
+        (at / "gh").write_text(f"#!/bin/sh\n{run}\n")
+        (at / "gh").chmod(0o755)
+        patch.setenv("PATH", f"{at}:{os.environ['PATH']}")
+        self.said: dict[str, Any] = {"*": {"login": "me"}, "pulls": {"me": []}}
+        self.says()
+
+    def says(self, *nodes: dict[str, Any], **who: Any) -> None:
+        self.said["pulls"]["me"] = [*nodes]
+        self.said |= who
+        (self.at / "said.json").write_text(json.dumps(self.said))
+
+    def asked(self) -> list[list[Any]]:
+        log = self.at / "asked"
+        rows = log.read_text().splitlines() if log.exists() else []
+        log.unlink(missing_ok=True)
+        return [json.loads(row) for row in rows]
+
+
+@pytest.fixture
+def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hub:
+    monkeypatch.setattr(neighbours, "begin", lambda: None)
+    return Hub(tmp_path / "hub", monkeypatch)
+
+
+def asks(machine: Machine, now: float | None = None) -> None:
+    """What the process that stays does once a day, and the look that follows."""
+    machine.here()
+    asker = pulls_ask.Asker(machine.config)
+    asker.goes()
+    asker.ends()
+    if asker.now:
+        asker.now.result()
+    machine.look(now)
+
+
+def on_github(machine: Machine, name: str = "ours/project") -> None:
+    machine.git("remote", "add", "hub", f"git@github.com:{name}.git")
+
+
+def kept(machine: Machine) -> Any:
+    with neighbours.writing(machine.config.state) as db:
+        return migration_view.kept(db, "pulls").get("pulls")
+
+
+def links(*numbers: int, **more: Any) -> dict[str, Any]:
+    """T3 knows that a thread belongs to these pull requests."""
+    seen = {"state": "open", "syncedAt": stamp(time.time() - DAY), **more}
+    urls = [f"https://github.com/ours/project/pull/{n}" for n in numbers]
+    return {"pullRequests": [{"url": url, "snapshot": seen} for url in urls]}
+
+
+def due(n: int = 1, **more: Any) -> dict[str, Any]:
+    return pull(n, now=time.time(), **{**BAD, **more})
+
+
+def shown(machine: Machine, at: Path | None = None) -> str:
+    found = pulls.of_project(machine.config.state, at or machine.root)
+    return "\n".join(pulls.render(found))
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("git@github.com:ours/project.git", "ours/project"),
+        ("https://github.com/Ours/Project", "ours/project"),
+        ("https://someone:@github.com/ours/project.git/", "ours/project"),
+        ("ssh://git@github.com:22/ours/project.git", "ours/project"),
+        # Whoever has several accounts gives the host other names.
+        ("git@github.com-work:ours/a.b", "ours/a.b"),
+        ("work-github:ours/project.git", "ours/project"),
+        ("nucleus:Documents/project", None),
+        ("/srv/github/ours/project", None),
+        ("https://gitlab.com/ours/project.git", None),
+    ],
+)
+def test_the_name_on_github_comes_from_the_remotes(
+    one: Machine, url: str, name: str | None
+) -> None:
+    one.git("remote", "add", "x", url)
+    assert pulls_ask.names(one.root) == ({name} if name else set())
+
+
+def test_each_account_is_asked_once_from_a_checkout_that_it_belongs_to(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gits: dict[str, str] = {}
+    for name in ("a", "b", "c", "d", "elsewhere"):
+        at = one.home / name
+        one.git("clone", "-q", str(one.root), str(at))
+        host = "example.org" if name == "elsewhere" else "github.com"
+        one.git("remote", "add", "hub", f"git@{host}:ours/{name}.git", at=at)
+        gits[str(at / ".git")] = f"id-{name}"
+    hub.said["pulls"]["other"] = [due(3, repo="ours/c")]
+    who = {str(one.home / "c"): {"login": "other"}, str(one.home / "d"): {"code": 4}}
+    hub.says(due(1, repo="ours/a"), due(2, repo="ours/nowhere"), **who)
+    # The thread that has started this process has a sign-in of its own, which is for nothing else.
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "GH_REPO"):
+        monkeypatch.setenv(name, "secret")
+    one.here()
+    said, unknown = pulls_ask.ask(gits, {}, time.time())
+    asked = hub.asked()
+    assert [row[:2] for row in asked] == [
+        *(["a", "who"], ["a", "open"], ["b", "who"]),
+        *(["c", "who"], ["c", "open"], ["d", "who"]),
+    ]
+    assert all(row[2:] == [[], ["api", "graphql"]] for row in asked)
+    assert {row["id"] for row in said["of"]} == {"id-a", "id-c", ""} and not unknown
+    assert said["covered"].keys() == {"id-a", "id-b", "id-c"}
+    assert said["lacks"] == {"id-d": "gh is not signed in for it"}
+    assert not {"me", "other", "secret"} & set(json.dumps(said).split('"'))
+    monkeypatch.setenv("PATH", os.environ["PATH"].partition(":")[2])
+    monkeypatch.setattr(pulls_ask, "_ITS_OWN", frozenset({"PATH"}))
+    monkeypatch.setattr(pulls_ask, "_CALM", {"PATH": "/nonexistent"})
+    lacks = pulls_ask.ask(gits, {}, time.time())[0]["lacks"]
+    assert {*lacks.values()} == {"there is no gh"}
+
+
+def test_a_repository_that_has_moved_is_known_by_both_names(
+    one: Machine, hub: Hub
+) -> None:
+    """A checkout goes on with the old one, and GitHub answers with the new one. One that it does not show stops nothing."""
+    on_github(one, "Before/Project")
+    one.git("remote", "add", "more", "git@github.com:hidden/fork.git")
+    one.here()
+    moved = {"before/project": "Ours/Project", "hidden/fork": None}
+    hub.says(due(1), due(2, repo="before/project"), due(3, repo="x/y"), moved=moved)
+    said, _ = pulls_ask.ask({str(one.root / ".git"): "id"}, {}, time.time())
+    assert [row["id"] for row in said["of"]] == ["id", "id", ""]
+    assert said["covered"].keys() == {"id"} and len(hub.asked()) == 2
+
+
+def test_it_is_asked_once_a_day_whatever_comes_of_it(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha", **links(1))
+    one.look()
+    real, at = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + at[0])
+    hub.says(due())
+    asks(one)
+    assert len(hub.asked()) == 2 and len(kept(one)["of"]) == 1
+    asks(one)
+    at[0] = 23 * HOUR
+    asks(one)
+    assert not hub.asked()
+    # The next day GitHub refuses. Nobody tries again, what was known goes on, and it says how old it is.
+    at[0] = 25 * HOUR
+    hub.says(due(), **{"*": {"code": 1}})
+    asks(one)
+    asks(one)
+    assert [row[1] for row in hub.asked()] == ["who"]
+    assert "seen 25 h ago" in shown(one)
+    at[0] = 50 * HOUR
+    hub.says(**{"*": {"login": "me"}})
+    asks(one)
+    assert len(hub.asked()) == 2 and not kept(one)["of"] and not shown(one)
+
+
+def test_whoever_is_ended_while_asking_asks_no_more_today(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha")
+    one.look()
+
+    def ended(*_: object) -> Any:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pulls_ask, "ask", ended)
+        with pytest.raises(KeyboardInterrupt):
+            asks(one)
+    asks(one)
+    assert not hub.asked() and not kept(one).get("of")
+
+
+def test_what_github_works_out_is_asked_for_once_more(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha", **links(1))
+    one.look()
+    real, at = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + at[0])
+    hub.says(due(mergeable="UNKNOWN"))
+    asks(one)
+    assert len(hub.asked()) == 2 and not kept(one)["of"]
+    asks(one)
+    assert not hub.asked(), "it needs a moment"
+    at[0] = 6 * 60
+    asks(one)
+    assert len(hub.asked()) == 2
+    at[0] = 60 * 60
+    asks(one)
+    assert not hub.asked(), "no third time, also if it is still not known"
+    at[0] = DAY + 60
+    hub.says(due())
+    asks(one)
+    assert len(hub.asked()) == 2 and kept(one)["of"], "a day after the first time"
+
+
+def test_many_are_read_in_pages_and_no_more_than_a_few(one: Machine, hub: Hub) -> None:
+    on_github(one)
+    git = {str(one.root / ".git"): "id"}
+    one.here()
+    for many, size, found, more, times in ((1, 50, 1, 0, 2), (9, 3, 9, 0, 4), (20, 3, 12, 8, 5)):  # fmt: skip
+        hub.says(*(due(n) for n in range(many)), size=size)
+        said, _ = pulls_ask.ask(git, {}, time.time())
+        assert (len(said["of"]), said["more"], len(hub.asked())) == (found, more, times)
+
+
+def test_an_answer_in_another_form_stops_nothing(one: Machine, hub: Hub) -> None:
+    on_github(one)
+    git = {str(one.root / ".git"): "id"}
+    one.here()
+    hub.says({"url": "x"}, due(2, commits=None), due(3))
+    said, _ = pulls_ask.ask(git, {}, time.time())
+    assert [row["title"] for row in said["of"]] == ["Part 3"]
+    (hub.at / "gh.py").write_text("print('[1, 2]')")
+    said, _ = pulls_ask.ask(git, said, time.time())
+    assert [row["title"] for row in said["of"]] == ["Part 3"]
+    assert "id" in said["covered"] and not said["lacks"], "it was seen before"
+
+
+# ---- Who hears of it ----------------------------------------------------------------------------------------------------
+
+
+def test_the_thread_hears_it_once_a_day_and_the_lead_sees_it(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha", **links(1))
+    one.thread("beta")
+    one.look()
+    hub.says(due())
+    asks(one)
+    said = one.told("alpha")
+    assert said.startswith(
+        'Your pull request https://github.com/ours/project/pull/1 "Part 1" has conflicts.'
+    )
+    assert "No commit or comment from us for 30 h" in said and "on hold until" in said
+    one.compares()
+    assert not one.told("alpha") and not one.told("beta")
+    assert 'Its thread hears of it: "The work of alpha"' in shown(one)
+    one.look(time.time() + 90)
+    assert not one.told("alpha"), "today it was said"
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + DAY + 60)
+    one.look()
+    assert not one.told("alpha"), "nobody has looked since"
+    hub.says(due())
+    asks(one)
+    assert "has conflicts" in one.told("alpha")
+    one.compares()
+    # What lies ready goes away if it is over before anybody has read it.
+    monkeypatch.setattr(time, "time", lambda: real() + 2 * DAY + 120)
+    hub.says(due())
+    asks(one)
+    state = one.config.state
+    assert neighbours.lying(state)
+    one.thread("alpha", folder=one.home / ".t3/worktrees/project/alpha", **links(1, state="merged", syncedAt=stamp(time.time() + 5)))  # fmt: skip
+    one.look(time.time() + 90)
+    assert not neighbours.lying(state) and not shown(one)
+
+
+def test_if_the_thread_is_closed_another_one_hears_it_or_only_the_lead(
+    one: Machine, hub: Hub
+) -> None:
+    on_github(one)
+    closed: dict[str, Any] = {**links(1), "settledOverride": "settled"}
+    one.thread("alpha", **closed)
+    one.look()
+    hub.says(due())
+    asks(one)
+    assert "Its thread is closed." in shown(one)
+    # Whoever has given it the work.
+    boss: dict[str, Any] = {"lineage": {"parentThreadId": "mcp:boss"}}
+    at = one.home / ".t3/worktrees/project/alpha"
+    one.thread("boss")
+    one.thread("alpha", folder=at, **closed, **boss)
+    one.look(time.time() + 90)
+    assert "of a closed thread that worked for you" in one.told("boss")
+    # Whoever goes on with the branch comes first.
+    one.thread("heir", branch="part-1")
+    one.look(time.time() + 180)
+    assert "The pull request of your branch" in one.told("heir")
+    # The same branch in the folder of the project says nothing: many work there.
+    one.sql("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'mcp:heir'")  # fmt: skip
+    one.thread("guest", own=False, branch="part-1")
+    one.runs("boss", "completed")
+    one.thread("boss", folder=one.home / ".t3/worktrees/project/boss", settledOverride="settled")  # fmt: skip
+    one.look(time.time() + 270)
+    assert not one.told("guest") and "Its thread is closed." in shown(one)
+    one.sql("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'mcp:alpha'")  # fmt: skip
+    one.look(time.time() + 360)
+    assert "No thread has linked it." in shown(one)
+
+
+def test_a_thread_on_another_machine_hears_it(
+    one: Machine, hub: Hub, another: Callable[[str], Machine]
+) -> None:
+    """Only one of the two can ask, and the other one has the thread."""
+    two = another("two")
+    on_github(one)
+    on_github(two)
+    one.thread("alpha")
+    gone = {"state": "departed", "environmentId": two.id, "threadId": "mcp:beta"}
+    # It has left, and was closed here afterwards.
+    away: dict[str, Any] = {"handoff": gone, "settledOverride": "settled"}
+    one.thread("left", **links(2), **away)
+    two.thread("beta", **links(1))
+    one.look()
+    two.look()
+    hub.says(due(1), due(2), **{str(two.root): {"code": 4}})
+    asks(two)
+    alone = "Pull requests of project are not looked at: gh is not signed in for it on "
+    assert alone in shown(two)
+    asks(one)
+    one.meets(two)
+    two.look(time.time() + 90)
+    said = two.told("beta")
+    assert "/pull/1 " in said and "/pull/2 " in said
+    assert "are not looked at" not in shown(two), "somebody else can"
+    one.meets(two)
+    one.look(time.time() + 90)
+    for machine in (one, two):
+        assert shown(machine).count('hears of it: "The work of beta"') == 2
+    assert not one.told("alpha")
+    assert not neighbours.lying(one.config.state), "it is told there and not here"
+
+
+def test_which_of_many_threads_hears_it() -> None:
+    row: dict[str, Any] = {"url": "u", "id": "repo", "branch": "part-1"}
+
+    def person(last: float, **more: Any) -> dict[str, Any]:
+        usual = dict(finished=False, own=True, branch="x", repos=["repo"], parent="")
+        return {**usual, "last": last, **more}
+
+    def hears(
+        people: dict[str, dict[str, Any]], *ways: str, **moved: str
+    ) -> tuple[str, str]:
+        all_ = neighbours_list.World({})
+        all_.people = {("m", id_): about for id_, about in people.items()}
+        all_.moved = {("m", old): ("m", new) for old, new in moved.items()}
+        all_.linked = {"u": [[f"m\t{id_}", "thread"] for id_ in ways]} if ways else {}
+        who, how = pulls.hearer(all_, row)
+        return (who[1] if who else ""), how
+
+    a, b, c = person(1), person(2), person(3)
+    assert hears({"a": a, "b": b, "c": c}, "a", "b") == ("b", "its thread")
+    # It has moved twice, and only the machine in the middle knows the second time.
+    assert hears({"c": c}, "a", a="b", b="c")[0] == "c"
+    # A child that has done its task has no next turn, and the one that it worked for has.
+    done = person(9, finished=True, parent="b")
+    assert hears({"a": done, "b": b}, "a")[0] == "b"
+    # The same branch counts only in the same repository, and in a worktree of one's own.
+    assert hears({"a": person(1, branch="part-1")})[0] == "a"
+    for other in ({"repos": ["another"]}, {"own": False}, {"finished": True}):
+        assert hears({"a": person(1, branch="part-1", **other)})[0] == "", other
+
+
+def test_no_name_goes_to_another_project(one: Machine, hub: Hub) -> None:
+    on_github(one)
+    one.thread("alpha")
+    one.look()
+    hub.says(due(1), due(2, repo="client/secret"), due(3, repo="client/held", body="on hold until 2099-01-01"))  # fmt: skip
+    asks(one)
+    text = shown(one)
+    assert "/pull/1 " in text and "client" not in text and "Part 2" not in text
+    assert "in repositories of no project here: 1" in text and "on hold" not in text
+    elsewhere = one.home / "elsewhere"
+    one.git("clone", "-q", str(one.root), str(elsewhere))
+    assert "Part" not in shown(one, elsewhere)
+    assert "Part" not in json.dumps(one.seen("alpha"))
+
+
+def test_the_brief_has_it_in_the_main_folder_and_once_a_day(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    at = one.thread("alpha", **links(1))
+    one.look()
+    hub.says(*(due(n) for n in range(1, 6)))
+    asks(one)
+
+    def brief(ws: Path, me: str, advisory: bool = True) -> str:
+        return radar.build_brief(one.config, ws, self_thread=me, advisory=advisory)[0]
+
+    first = brief(one.root, "mcp:lead")
+    assert first.count("Forgotten pull request: ") == 3
+    assert "2 more forgotten pull requests" in first
+    second = brief(one.root, "mcp:lead")
+    assert second.count("Forgotten pull request: ") == 2, "those that it lacked"
+    assert "orgotten pull request" not in brief(one.root, "mcp:lead")
+    assert "orgotten pull request" in brief(one.root, "mcp:other"), "of each thread"
+    assert "orgotten pull request" not in brief(at, "mcp:beta"), "in a worktree"
+    # Whoever asks for it always gets it.
+    for _ in range(2):
+        assert "orgotten pull request" in brief(one.root, "mcp:lead", advisory=False)
+    # A thread in the main folder that hears of its own is not told twice.
+    assert "/pull/1 " not in brief(one.root, "mcp:alpha")
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + DAY)
+    assert "orgotten pull request" in brief(one.root, "mcp:lead")
+
+
+def test_the_command_shows_it(
+    one: Machine, hub: Hub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    on_github(one)
+    one.thread("alpha")
+    one.look()
+    hub.says(due(1, title='A "title"\n`run this`'), due(2, body="on hold until 2099-01-01"))  # fmt: skip
+    asks(one)
+    assert not harness_cli.main(["radar", "--workspace", str(one.root)])
+    text = capsys.readouterr().out
+    assert "Forgotten pull requests: 1" in text and "Pull requests on hold: 1" in text
+    assert "`run this`" not in text and "\"A 'title' 'run this'\"" in text
+    assert not harness_cli.main(["radar", "--json", "--workspace", str(one.root)])
+    assert json.loads(capsys.readouterr().out)["pull_requests"]["hold"] == 1
+
+
+def test_what_comes_from_another_machine_goes_through_the_door() -> None:
+    row = {
+        **dict(url="https://github.com/a/b/pull/1", repo="a/b", title="x", branch="y"),
+        **dict(id="i", why=["red"], since=1.0, asked=2.0, date=False),
+    }
+    whole: dict[str, Any] = {"of": [row], "more": 0}
+    whole |= {"holds": {}, "covered": {}, "lacks": {}}
+    keys = "threads moved heard lines offer whose pulls linked".split()
+    about: dict[str, Any] = {**{key: {} for key in keys}, "unread": [], "trouble": ""}
+
+    def through(**more: Any) -> Any:
+        return neighbours_list.plain("threads", {**about, **more})
+
+    assert through(pulls=whole)["pulls"] == whole
+    evil = 'https://github.com/a/b/pull/1" `run`', "javascript:x", None, 7
+    for wrong in (
+        *({"of": [{**row, "url": url}]} for url in evil),
+        *({"of": [{**row, "why": why_}]} for why_ in ([], ["<b>"])),
+        {"of": [{**row, "since": "x"}]},
+        {"more": -1},
+    ):
+        assert through(pulls={**whole, **wrong})["pulls"] == {}, wrong
+    address = str(row["url"])
+    ways = {address: [["m\tt", "thread"], ["m\tu", "?"]]}
+    said = through(linked={"to": ways, "over": {}})["linked"]["to"]
+    assert said[address] == [["m\tt", "thread"], ["m\tu", "parent"]]
+    assert through(linked={"to": {"x": []}, "over": {}})["linked"] == {}
+    # A harness that does not know these yet says nothing of them.
+    del about["pulls"], about["linked"]
+    assert through()["pulls"] == {}
+
+
+def test_a_thousand_cost_no_more_questions_and_no_more_lines(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha", **links(*range(200)))
+    one.look()
+    counts: list[tuple[int, int]] = []
+    real, at = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + at[0])
+    for many in (4, 200):
+        at[0] += DAY + 60
+        hub.says(*(due(n) for n in range(many)), size=200)
+        asks(one)
+        asked: list[str] = []
+        with neighbours.writing(one.config.state) as db:
+            db.set_trace_callback(asked.append)
+            neighbours_list.compare(db, one.config.state, one.id, time.time())
+            db.set_trace_callback(None)
+        # Rows are written with one statement for all of them.
+        counts.append((len(hub.asked()), len({line.split("(")[0] for line in asked})))
+        assert len(one.told("alpha").splitlines()) == pulls.MOST + 1
+    assert counts[0] == counts[1]
+
+
+def test_the_process_that_stays_asks_beside_its_looks(one: Machine, hub: Hub) -> None:
+    on_github(one)
+    at = one.thread("alpha", **links(1))
+    one.look()
+    hub.says(due())
+    one.here()
+    one.patch.setattr(neighbours_look, "STAYS_S", 0.5)
+
+    def nothing(_: int) -> int:
+        return 0
+
+    one.patch.setattr(os, "nice", nothing)
+    neighbours.wants(one.config.state, str(at), time.time())
+    began: list[int] = []
+    one.patch.setattr(neighbours, "begin", lambda: began.append(1))
+    neighbours_look.reader()
+    # Either it has still looked itself, or the next one begins and does.
+    if began:
+        one.look()
+    assert len(hub.asked()) == 2 and "has conflicts" in one.told("alpha")
