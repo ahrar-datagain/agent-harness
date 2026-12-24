@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 from collections.abc import Collection, Generator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from secrets import token_hex
@@ -31,10 +31,15 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, oid
 from harness_core.leak.repository import lines as git_lines
 
-# Each commit with the lines that it changes, whatever is set for Git here.
+_FILES = (
+    "diff-tree --stdin -r -m --no-commit-id --no-renames --name-only"
+    " --ignore-submodules=none -z"
+).split()
+# Each commit with the lines that it changes in these files, whatever is set for Git here.
 _PATCHES = (
-    "log --stdin --topo-order --reverse --no-show-signature --no-color --no-renames -p -U0"
-    " --inter-hunk-context=0 --diff-merges=first-parent --no-ext-diff --no-textconv"
+    "--literal-pathspecs log --stdin --full-history --sparse --topo-order --reverse"
+    " --no-show-signature --no-color --no-renames -p -U0 --inter-hunk-context=0"
+    " --diff-merges=first-parent --no-ext-diff --no-textconv"
     " --full-index --submodule=short --ignore-submodules=none"
 ).split()
 # Where the lines are, and which files these were. Of a binary file Git says only that.
@@ -148,6 +153,20 @@ def _resolve(repos: dict[str, Path], sources: Sequence[str]) -> dict[str, str]:
     return resolved
 
 
+def _merged(repo: Path, asks: Sequence[str]) -> list[merge_preview.Preview]:
+    """Each `base -- ours theirs` in one Git call."""
+    raw = parity.read(
+        repo,
+        *("merge-tree", "--stdin", "--write-tree", "--name-only", "--no-messages"),
+        "-z",
+        data="".join(ask + "\n" for ask in asks).encode("ascii"),
+    )
+    try:
+        return merge_preview.parse_previews(raw, len(asks))
+    except ValueError:
+        raise HarnessError("land_merge_unreadable") from None
+
+
 def _conflict(
     repo: Path,
     key: str,
@@ -167,21 +186,7 @@ def _conflict(
             if tip != line[-1][1]:
                 line.append((m.unit, tip))
     commit = plan.clashing or plan.source
-    data = "".join(f"{plan.base} -- {tip} {commit}\n" for _, tip in line)
-    raw = parity.read(
-        repo,
-        "merge-tree",
-        "--stdin",
-        "--write-tree",
-        "--name-only",
-        "--no-messages",
-        "-z",
-        data=data.encode("ascii"),
-    )
-    try:
-        replies = merge_preview.parse_previews(raw, len(line))
-    except ValueError:
-        raise HarnessError("land_merge_unreadable") from None
+    replies = _merged(repo, [f"{plan.base} -- {tip} {commit}" for _, tip in line])
     if release:
         # The test line accepts this source. Which omitted change made
         # the conflict disappear? Another unrelated hold is not the reason.
@@ -309,10 +314,12 @@ def _lost(
     new: str,
     among: Collection[str],
 ) -> str:
-    """Name those of `among` that the old tip has, and neither the new one nor anybody else.
+    """Name those of `among` whose change the old tip has, and neither the new one nor others.
 
     A replay and a writer's own rebase copy a commit under another ID. The copy has the
-    same author, date, message and changed lines, whatever is around those.
+    same author, date, message and changed lines, whatever is around those. Whoever has
+    the commit or a copy can have undone it since. So its change has to be there at that
+    tip still. Only what was undone on the published line was decided there.
     """
 
     def below(tip: str) -> set[str]:
@@ -323,30 +330,58 @@ def _lost(
                 ahead += graph[commit]
         return found
 
-    kept = below(new).union(
-        record.published.get(key, ()),
-        *(m.sources[key].commits for m in others if key in m.sources),
-    )
-    under, lost = below(old), list[str]()
-    if gone := (under - kept).intersection(among):
-        forks = {p for c in under for p in graph[c]} - graph.keys()
-        heads = [record.base[key], *gone, *(kept & graph.keys())]
-        mark = token_hex(16)
-        form = f"--format={mark}%H%x00%h %s%x00%an%x00%ae%x00%aI%x00%B%x00"
-        data = git_lines([*heads, *("^" + c for c in forks)])
-        said = os.fsdecode(parity.read(repo, *_PATCHES, form, data=data))
-        rows = [
-            _PLACE.sub("", row).rstrip("\n").split("\0", 2)
-            for row in said.split(mark)[1:]
-        ]
-        # What Git shows and the graph lacks is on the published line.
-        known = {what for c, _, what in rows if c in kept or c not in graph}
-        lost = [
-            name[:60]
-            for c, name, what in rows
-            if c in gone and what not in known and not _rechained(what)
-        ]
-    return landed_sources.named(lost)
+    under, stays = below(old), below(new)
+    on_line = set(record.published.get(key, ()))
+    gone = (under - stays - on_line).intersection(among)
+    if not gone:
+        return ""
+    sources = [m.sources[key] for m in others if key in m.sources]
+    holders = [(new, stays), *((s.tip, {*s.commits}) for s in sources)]
+    forks = {p for c in under for p in graph[c]} - graph.keys()
+    known = on_line.union(*(commits for _, commits in holders)) & graph.keys()
+    mark = token_hex(16)
+    form = f"--format={mark}%H%x00%h %s%x00%an%x00%ae%x00%aI%x00%B%x00"
+    data = git_lines([record.base[key], *gone, *known, *("^" + c for c in forks)])
+    names = os.fsdecode(parity.read(repo, *_FILES, data=git_lines([*gone])))
+    files = names.split("\0")[:-1]
+    said = os.fsdecode(parity.read(repo, *_PATCHES, form, "--", *files, data=data))
+    rows = [
+        _PLACE.sub("", row).rstrip("\n").split("\0", 2) for row in said.split(mark)[1:]
+    ]
+    whats = {c: what for c, _, what in rows}
+    # What Git shows and the graph lacks is on the published line.
+    line = {what for c, what in whats.items() if c in on_line or c not in graph}
+    having: dict[str, set[str]] = {}
+    for tip, commits in holders:
+        for c in commits & whats.keys():
+            having.setdefault(whats[c], set()).add(tip)
+    lost = {
+        c: name[:60]
+        for c, name, what in rows
+        if c in gone and what not in line and not _rechained(what)
+    }
+    # Merge each one with a tip that had it, alone and with what follows it here from there.
+    # Then a unit can have changed its own lines twice. If that adds nothing, it is all there.
+    asks: list[tuple[str, str, str]] = []
+    last: dict[str, str] = {}
+    for c in reversed(lost):
+        last = {tip: last.get(tip, c) for tip in having.get(whats[c], ())}
+        asks += [(c, tip, to) for tip, end in last.items() for to in {c, end}]
+    if asks:
+        if merge_preview.GitControls(repo).external_driver:
+            raise HarnessError("candidate_external_merge_driver")
+        tips = list(dict.fromkeys(tip for _, tip, _ in asks))
+        merges = [f"{tip} -- {tip} {tip}" for tip in tips]
+        merges += [f"{graph[c][0]} -- {tip} {to}" for c, tip, to in asks]
+        # What they make is thrown away. A preview of a hand-in has a place for that already.
+        checkout = (repo / ".git").exists()
+        with _preview(repo) if checkout else nullcontext(repo) as area:
+            replies = _merged(area, merges)
+        own = {tip: reply.tree for tip, reply in zip(tips, replies, strict=False)}
+        for (c, tip, _), reply in zip(asks, replies[len(tips) :], strict=True):
+            if reply.tree == own[tip]:
+                lost.pop(c, None)
+    return landed_sources.named([*lost.values()])
 
 
 def _way_out(
@@ -364,8 +399,8 @@ def _way_out(
     if not lost:
         return f"Run `git rebase --onto {new} {old}` on {unit}'s branch."
     return (
-        f"{unit}'s branch also has {lost}. If that goes, neither the"
-        " published line nor another unit has it, so no command is printed here. Hand it"
+        f"{unit}'s branch also has {lost}. If that goes, neither the published line nor"
+        " another unit has that change as it is, so no command is printed here. Hand it"
         f" in with {unit}, or take it out on purpose."
     )
 
@@ -1070,7 +1105,7 @@ def _members(
                 )
                 others = [m for m in members if m is not found]
                 leaves = "".join(
-                    f"In {key} neither the new tip, the published line nor another unit has {lost}. "
+                    f"In {key} neither the new tip, the published line nor another unit has the change of {lost}. "
                     for key, tip in tips.items()
                     if (s := found.sources.get(key))
                     if (

@@ -2844,6 +2844,50 @@ def test_a_fix_on_a_later_unit_never_loses_what_only_its_branch_has(
         _walk_files(repo, result, "a a1 a2 b", "a a1 a2 b")
 
 
+@pytest.mark.parametrize(
+    "undone", ["a copy", "the commit itself", "replaced", "amended on the line"]
+)
+def test_a_change_that_its_holder_has_undone_is_named(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    undone: str,
+) -> None:
+    first = topic(repo, "a", "a", "first")
+    accept(repo, capsys, "a")
+    still = topic(repo, "a", "a0", "not handed in either", first)
+    change = topic(repo, "a", "a1", "not handed in", still)
+    child = topic(repo, "b", "b", "child", change)
+    accept(repo, capsys, "b")
+    topic(repo, "a", "a2", "fix", child)
+    git(repo, "switch", "b")
+    if undone == "amended on the line":
+        git(repo, "rebase", "--onto", still, change, "b")
+    elif undone != "the commit itself":
+        with monkeypatch.context() as later:
+            # The same second would give the copies the same IDs.
+            later.setenv("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
+            git(repo, "rebase", "--force-rebase", first)
+        assert git(repo, "rev-parse", "b") != child
+    if undone == "replaced":
+        topic(repo, "b", "a1", "something else", "b")
+    elif undone != "amended on the line":
+        git(repo, "revert", "--no-edit", "HEAD^")
+    git(repo, "switch", "main")
+    accept(repo, capsys, "b", "--again")
+    if undone == "amended on the line":
+        git(repo, "cherry-pick", change)
+        (repo / "a1").write_text("less of it")
+        git(repo, "commit", "-qa", "--amend", "--no-edit")
+        git(repo, "update-ref", LINE, "HEAD")
+        ask(repo, capsys, "refresh")
+    refused = accept(repo, capsys, "a", "--again", ok=False)
+    assert refused["code"] == "candidate_takes_unit"
+    _names_what_only_this_branch_has(refused["message"], change)
+    names = refused["message"].split(" also has ")[1]
+    assert child[:7] not in names and still[:7] not in names
+
+
 @pytest.mark.parametrize("correction", ["dropped", "amended"])
 def test_a_parent_correction_names_what_only_the_dependent_still_has(
     repo: Path, capsys: pytest.CaptureFixture[str], correction: str
@@ -2914,12 +2958,16 @@ def test_the_rebase_is_printed_where_others_hold_every_commit_under_another_id(
             topic(repo, f"m{i}", f"alembic/versions/m{i}.py", source)
             accept(repo, capsys, f"m{i}", "--rechain-migrations")
     released = ask(repo, capsys, "status")["release"]["repo"]
-    topic(repo, "b", "shared", text.replace("4\n", "b\n"))
+    # The second commit of b changes the line of its first one again.
+    one = topic(repo, "b", "shared", text.replace("4\n", "b1\n"))
+    topic(repo, "b", "shared", text.replace("4\n", "b\n"), one)
     line = accept(repo, capsys, "b")["testing"]["repo"]
     fix = topic(repo, "a", "a2", "fix", line)
     if copies == "published":
+        # What was undone on the published line was decided there.
         git(repo, "merge", "--ff-only", released)
-        git(repo, "update-ref", LINE, released)
+        git(repo, "revert", "--no-edit", "HEAD")
+        git(repo, "update-ref", LINE, "HEAD")
         moved = ask(repo, capsys, "refresh")
         assert [m["unit"] for m in moved["members"]] == ["a", "b"]
     else:
@@ -2928,7 +2976,7 @@ def test_the_rebase_is_printed_where_others_hold_every_commit_under_another_id(
     read, asked = parity.read, list[str]()
 
     def counted(path: Path, *args: str, **kwargs: Any) -> bytes:
-        asked.append(args[0])
+        asked.extend(args)
         return read(path, *args, **kwargs)
 
     monkeypatch.setattr(parity, "read", counted)
@@ -2938,9 +2986,8 @@ def test_the_rebase_is_printed_where_others_hold_every_commit_under_another_id(
     git(repo, *_advice(refused["message"], "git rebase --onto ")[1:])
     git(repo, "switch", "main")
     result = accept(repo, capsys, "a", "--again")
-    assert git(repo, "diff", "--name-only", fix, result["testing"]["repo"]) in (
-        "",
-        "x2",
+    assert git(repo, "diff", "--name-only", fix, result["testing"]["repo"]) == (
+        "shared" if copies == "published" else "x2"
     )
 
 
@@ -2968,7 +3015,7 @@ def test_a_replacement_names_the_accepted_commits_that_the_new_tip_lacks(
     args = ["accept", "a", "--owner", "writer-a", "--source", "new"]
     said = ask(repo, capsys, *args, ok=False)["message"]
     names, command = said.split("To replace it run ")
-    assert f"nor another unit has '{lacking[:7]} nowhere else'" in names
+    assert f"nor another unit has the change of '{lacking[:7]} nowhere else'" in names
     # The tips before and after are in the message too, by their whole IDs.
     assert not any(c[:7] in names for c in (below, copied, shared))
     assert ask(repo, capsys, "status") == before

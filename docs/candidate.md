@@ -44,7 +44,8 @@ harness candidate withdraw mapping
   For a correction, run accept again without flags first. The reply shows
   the old and proposed tips and a command with `--again` and
   `--expect GENERATION`. It also names the accepted commits that would go:
-  those that neither the new tip, the published line nor another unit has.
+  those whose change neither the new tip, the published line nor another
+  unit has.
   The replacement keeps the unit's place and hold, with the retry exception
   below. A source may be a branch, ref or commit
   ID. Migration re-chaining requires `--rechain-migrations`.
@@ -54,7 +55,9 @@ harness candidate withdraw mapping
   Where that would drop a commit that neither the published line nor another
   unit has, it names the commit and gives no command. Hand that commit in
   with the unit, or take it out on purpose. An unchanged copy under another
-  ID counts as the commit itself.
+  ID counts too. The change has to be there still at the tip of the unit that
+  has it: one that was undone or changed further there is named. What was
+  undone on the published line was decided there.
   A partial overlap stays in both submitted ranges. The first unit on a
   line supplies it once. Accept lists what it added and what another unit
   or a publication already supplied. A change of supplier is reported.
