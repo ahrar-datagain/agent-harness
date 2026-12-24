@@ -4,10 +4,13 @@ and only T3 can say whether it does."""
 # pyright: reportPrivateUsage=false
 import hashlib
 import json
+import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -72,11 +75,16 @@ def config(
         return NIGHTLY, f"t3 v{NIGHTLY}"
 
     monkeypatch.setattr(t3_sync, "installed_t3_version", installed)
-    with socket.create_server(("127.0.0.1", 0)) as t3:
-        said = tmp_path / ".t3/userdata/server-runtime.json"
-        said.parent.mkdir(parents=True)
+    place = tmp_path / ".t3/userdata"
+    place.mkdir(parents=True)
+    with (
+        socket.create_server(("127.0.0.1", 0)) as t3,
+        closing(sqlite3.connect(place / "server-owner.sqlite")) as lock,
+    ):
+        lock.execute("BEGIN EXCLUSIVE")
         origin = f"http://127.0.0.1:{t3.getsockname()[1]}"
-        said.write_text(json.dumps({"origin": origin}))
+        said = {"origin": origin, "pid": os.getpid()}
+        (place / "server-runtime.json").write_text(json.dumps(said))
         yield paths.resolve()
 
 
@@ -113,6 +121,7 @@ def _t3(home: Path, answer: str = "{ states: {} }") -> Path:
     texts = {
         "apps/server/src/persistence/snapshot.raw.cjs": "work – ü\r\n",
         "apps/server/src/persistence/notes.raw.txt": "of no use",
+        "apps/server/src/persistence/old.raw.backup.js": "of no use",
         "packages/shared/src/a.ts": "of the tag",
         "packages/new/src/b.ts": "of the tag",
         ".gitignore": "node_modules\n",
@@ -200,18 +209,52 @@ def test_a_client_is_good_when_t3_answers_it(
 
 
 @needs_node
-@pytest.mark.parametrize("left", [None, "", "[]", '{"origin": 1}', "closed"])
+@pytest.mark.parametrize(
+    "left",
+    [
+        "no file",
+        "",
+        "[]",
+        {"origin": 1},
+        {"origin": "http://"},
+        {"origin": "http://127.0.0.1:x"},
+        {"pid": None},
+        {"pid": "1"},
+        {"pid": 0},
+        {"pid": -1},
+        {"pid": 2**80},
+        "process gone",
+        "port closed",
+        "lock free",
+        "no lock",
+        "damaged lock",
+    ],
+)
 def test_no_client_is_started_while_t3_is_stopped(
-    config: paths.HarnessPaths, tmp_path: Path, left: str | None
+    config: paths.HarnessPaths, tmp_path: Path, left: str | dict[str, Any]
 ) -> None:
-    """It would bring T3's store to its own version, and the T3 that is installed may be older."""
+    """It would bring T3's store to its own version, and the T3 that is installed may be older. What a T3 that was killed
+    said last is still there, and another program can have its port and its number."""
     said = tmp_path / ".t3/userdata/server-runtime.json"
-    if left == "closed":  # T3 has crashed, and what it said last is still there.
-        with socket.create_server(("127.0.0.1", 0)) as gone:
-            port = gone.getsockname()[1]
-        said.write_text(json.dumps({"origin": f"http://127.0.0.1:{port}"}))
-    elif left is None:
+    lock = said.with_name("server-owner.sqlite")
+    now = json.loads(said.read_text())
+    if isinstance(left, dict):
+        said.write_text(json.dumps(now | left))
+    elif left == "no file":
         said.unlink()
+    elif left == "process gone":
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        said.write_text(json.dumps(now | {"pid": gone.pid}))
+    elif left == "port closed":
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        said.write_text(json.dumps(now | {"origin": f"http://127.0.0.1:{port}"}))
+    elif "lock" in left:
+        # Another file in its place, so the lock that the running T3 of this test holds says nothing here.
+        lock.unlink()
+        if left != "no lock":
+            lock.write_text("no database" * 99 if left == "damaged lock" else "")
     else:
         said.write_text(left)
     started = tmp_path / "started"
@@ -273,6 +316,24 @@ def test_a_client_that_t3_refuses_replaces_nothing(
         _apply(config, _t3(tmp_path, answer))
     assert binding.read_bytes() == before
     assert len(list((config.data / "t3-client").iterdir())) == 1
+
+
+@needs_node
+@pytest.mark.parametrize("without", ["", None])
+def test_a_binding_without_a_project_does_not_vouch_for_a_new_client(
+    config: paths.HarnessPaths, tmp_path: Path, without: str | None
+) -> None:
+    """T3 is asked for no list there, so a client that can't get one would look good."""
+    kept = [_bound(config, GOOD, "a"), _bound(config, GOOD, "b")]
+    kept[0].write_text(
+        json.dumps(json.loads(kept[0].read_text()) | {"projectId": without})
+    )
+    before = [one.read_bytes() for one in kept]
+    lists_nothing = "asked.projectId === '-' ? { states: {} } : { error: 1 }"
+    with pytest.raises(HarnessError, match="t3_client_unusable"):
+        _apply(config, _t3(tmp_path, lists_nothing))
+    assert [one.read_bytes() for one in kept] == before
+    assert _states(config) == ["ok", "ok"]
 
 
 @needs_node

@@ -73,6 +73,12 @@ def _read_bindings(config: paths.HarnessPaths) -> list[tuple[Path, dict[str, Any
     return found
 
 
+def _project(rec: dict[str, Any]) -> str:
+    """The project of a binding, or empty if it names none."""
+    named = rec.get("projectId")
+    return named if isinstance(named, str) else ""
+
+
 def _answers(client: Path, project: str) -> bool:
     """Whether T3 lets this client in, and lists the threads of the project for it. It is asked as a delivery asks, for
     a thread that nobody has, and nothing is sent.
@@ -133,7 +139,7 @@ def inspect_bindings(
         if status == "ok" and banner and not compatible_version(banner, version):
             status = "stale_version"
         if status == "ok":
-            key = (digest, str(rec.get("projectId", "")))
+            key = (digest, _project(rec))
             if key not in asked:
                 # harness: allow-loop-io once for each client and project that is in use
                 asked[key] = _answers(target, key[1])
@@ -244,7 +250,7 @@ def _with_files(client: str, source: Path) -> str:
     held = {
         one.relative_to(source).as_posix(): one.read_bytes().decode()
         for one in sorted(source.rglob("*.raw.*"))
-        if one.suffix in (".html", ".js", ".mjs", ".cjs")
+        if one.name.endswith((".raw.html", ".raw.js", ".raw.mjs", ".raw.cjs"))
         and one.is_file()
         and not one.is_symlink()
     }
@@ -392,7 +398,8 @@ def sync_apply(
         raise HarnessError("t3_delivery_source_missing")
     esbuild = _find_esbuild(repo)
     bindings = _read_bindings(config)
-    projects = sorted({str(rec.get("projectId", "")) for _, rec in bindings if rec})
+    # Without a project T3 is asked for no list, so that says less.
+    projects = sorted({_project(rec) for _, rec in bindings} - {""})
     bundle, license_bytes = _build_bundle(repo, delivery_src, semver, esbuild, projects)
     digest = hashlib.sha256(bundle).hexdigest()
 

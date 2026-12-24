@@ -15,12 +15,13 @@ import socket
 import sqlite3
 import subprocess
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from harness_core import files, inbox, paths
 from harness_core.errors import HarnessError
-from harness_core.processes import finish_group
+from harness_core.processes import alive, finish_group
 
 from .store import (
     Doc,
@@ -96,15 +97,40 @@ def invoke_client(
         return output.strip()
 
 
-def t3_runs() -> bool:
-    """Whether T3 can be reached where it says that it runs."""
+def _owns(place: Path) -> bool:
+    """Whether a T3 holds the store in this folder. It keeps this lock as long as it runs, and a client that gets it may
+    change the store (`serverOwnership.ts`). It is only looked at, as T3's own `isServerOwnershipHeld` does."""
+    lock = (place / "server-owner.sqlite").resolve().as_uri() + "?mode=ro"
     try:
-        place = paths.t3_home() / "userdata/server-runtime.json"
-        at = urlsplit(str(json.loads(place.read_bytes())["origin"]))
+        with closing(sqlite3.connect(lock, uri=True, timeout=0)) as db:
+            db.execute("SELECT 1 FROM sqlite_schema").fetchone()
+    except sqlite3.OperationalError as exc:
+        return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    return False
+
+
+def t3_runs() -> bool:
+    """Whether the T3 of this home runs and can be reached. A T3 that was killed leaves its address behind, and another
+    program can have its port or its process number by now."""
+    try:
+        place = paths.t3_home().expanduser() / "userdata"
+        said: Doc = json.loads((place / "server-runtime.json").read_bytes())
+        at = urlsplit(str(said["origin"]))
         port = at.port or {"http": 80, "https": 443}[at.scheme]
-        with socket.create_connection((at.hostname or "", port), timeout=5):
+        # The process first: a look at the lock must not meet a T3 that is just starting.
+        if not (at.hostname and alive(said["pid"]) and _owns(place)):
+            return False
+        with socket.create_connection((at.hostname, port), timeout=5):
             return True
-    except HarnessError, OSError, ValueError, LookupError, TypeError:
+    except (
+        HarnessError,
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        OverflowError,
+        sqlite3.Error,
+    ):
         return False
 
 
