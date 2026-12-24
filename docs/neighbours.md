@@ -100,6 +100,14 @@ What is left unpublished on the branch of a settled thread is not in it.
 says were made there, and what is in no commit yet. A commit that several branches have belongs to the one that made it
 first. A copy, by cherry-pick or rebase, is the same commit. In one that was amended, only what is new in it is new.
 
+**A script that makes commits has to say so.** Of `git commit-tree` with `git update-ref`, and of a branch that is put on a
+finished commit, Git's log only says that the branch was moved. That can be somebody else's commit as well, so nobody is
+named for it. Whoever builds commits that way moves the branch once for each of them, in Git's own words:
+
+```bash
+git update-ref -m "commit: SUBJECT" refs/heads/BRANCH NEW OLD
+```
+
 **Whether lines clash is what Git's own merge says.** It gets only the files that two threads share, in an empty
 repository of our own that is gone afterwards. So nothing is written where somebody works, no merge that somebody has set
 up is run, and it costs about the same for one pair as for a hundred. Of each thread counts what came after the last commit
@@ -141,11 +149,11 @@ A repository or a folder in which Git fails is left alone in the same way. What 
 radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
 
 **From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
-size, and up to about a minute where a look is expensive.** Measured between three machines at a load of 35 to 55,
-with a small invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a
-workspace with 60 threads and two large repositories one look takes 3 to 5 seconds of processor time while many work
-there. The pause after it is then a minute, and what is edited meanwhile waits for the next one: half a minute on
-average.
+size, and about ten where a look is expensive.** Measured between three machines at a load of 35 to 55, with a small
+invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a workspace
+with 60 threads, two large repositories and nearly one command a second one look takes 0.6 to 1.4 seconds of processor
+time. What is edited in the pause after it waits for the next one: 10 seconds on average, and 20 at most in 95 of 100
+cases.
 
 **To set it up**, name the machines in `host.toml` on each of them, in the same table that [`harness run --on`](room.md)
 uses:
@@ -199,16 +207,25 @@ background and with the lowest priority. It reads the repository that was edited
 named for a while: that of a running thread after a minute, of the others after ten. The rules of a project are read again
 after ten minutes.
 
-After each piece of work there is a pause that is a multiple of the processor time it took, at most a minute after a look
-and at most a minute after Git was asked whether lines would clash. A machine that is visited says itself how long it
-wants to be left alone, for all its visitors together.
+After each piece of work there is a pause that is a multiple of the processor time it took: 20 times after a look, 50
+times after Git was asked whether lines would clash, and a minute at most. A machine that is visited says itself how
+long it wants to be left alone, for all its visitors together.
 
-**Where there is little to read, all of it together takes about 5 % of one processor at most, however many others there
-are. On a large machine a look takes so long that the minute ends the pause early, and then it is more.** Measured on 24
-December 2026 on two of our machines while people worked there: 9 to 11 % of one of 32 processors with 51 folders of
-large repositories, and 7 to 10 % of one of 18 with 38 folders in 18 repositories, there still without the questions
-about lines. With nine invented machines that have little to read, 100 threads and an edit every four seconds on each it
-was 5 % with about 200 MB of memory, and half of the edits were known everywhere after about two seconds.
+**Where there is little to read, all of it together takes 6 to 7 % of one processor, however many others there are.**
+Measured with nine invented machines, 60 threads and an edit every four seconds on each: 6.5 % at most with 200 MB of
+memory. Half of the edits were known everywhere after 0.3 seconds, and 9 of 10 after 0.8.
+
+**On a large machine it is more, because a pause never takes longer than a minute.** With the pause of 50 times that
+there was before, two of our machines took 9 to 11 % of one of 32 processors (51 folders of large repositories) and 7 to
+10 % of one of 18 (38 folders in 18 repositories, still without the questions about lines), measured on 24 December 2026
+while people worked there. An edit waited 34 seconds on average. The same commands of three minutes were then run
+through a copy of the list of the first machine that met nobody, before and after the change: 5.6 and 7.8 % of one
+processor, and 34 and 10 seconds until an edit was seen.
+
+The process remembers what Git has said: which commits are open, and for each open file what has changed in it. It asks
+again for a file once somebody has written it, for all of a folder once its branch has moved or its `.gitattributes`
+have changed, and for everything after somebody has set the clock. What a thread was told is kept for a week, and read
+only if it begins again.
 
 The process ends a minute after the last edit, and after ten minutes in any case, so that a new harness takes over.
 

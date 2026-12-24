@@ -190,6 +190,8 @@ where another item handed in the same commit. Whose the others are is decided in
    another branch made the very same commit, as a cherry-pick in the same second does. A move
    to a commit that was there already says nothing about whose it is: a fast-forward, a reset,
    and what a rebase was put on. Of a merge only its own commit counts, and not what it brought.
+   A script that builds commits says it with `git update-ref -m "commit: SUBJECT"`, once for
+   [each of them](neighbours.md#what-counts-as-the-same-place).
 3. Another branch here has it, and that branch's own log says that it was made there: it stays
    there. The branch that is named like the line does not count, because a clone puts there
    whatever it finds. A branch that was renamed or copied from this item's takes the log along,

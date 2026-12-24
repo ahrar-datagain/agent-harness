@@ -1675,3 +1675,24 @@ def test_the_other_end_stays_for_the_next_meeting(
     teller.go()
     teller.ends()
     assert len(began) == 2 and one.seen()["not_reached"] == []
+
+
+@pytest.mark.parametrize(("words", "counts"), [("commit: ", True), ("", False)])
+def test_a_script_that_makes_commits_can_say_so(
+    one: Machine, words: str, counts: bool
+) -> None:
+    """The command is the one in the documentation. Without words nobody can know whose the commit is."""
+    at = one.thread("alpha")
+    head = one.git("rev-parse", "HEAD", at=at)
+    for n, old in enumerate(("found = 0", "found = 1")):
+        one.edits(at, old, "found = 5")
+        one.git("add", "-A", at=at)
+        tree = one.git("write-tree", at=at)
+        new = one.git("commit-tree", tree, "-p", head, "-m", f"part {n}", at=at)
+        said = ("-m", f"{words}part {n}") if words else ()
+        one.git("update-ref", *said, "refs/heads/alpha", new, head, at=at)
+        head = new
+    one.look()
+    assert not one.git("status", "--porcelain", at=at)
+    said_ = str(listed(one)["alpha"]["changes"])
+    assert ("total" in said_) is ("other" in said_) is counts
