@@ -136,7 +136,7 @@ class Garden:
 
     def texts(self) -> bytes:
         """All day files, read without any code of the text's own."""
-        return b"\n".join(p.read_bytes() for p in self.root.rglob("*.txt"))
+        return b"\n".join(p.read_bytes() for p in sorted(self.root.rglob("*.txt")))
 
     def state(self) -> history_state.State:
         state = history_state.look(history_state.settings())
