@@ -6,7 +6,7 @@ import random
 import shutil
 import time
 from collections.abc import Callable
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -442,6 +442,8 @@ class Moves:
 
     def __init__(self, state: Path) -> None:
         self.state, self.now = state, time.time()
+        # How many files each of them has changed alone, and what Git says of the lines of A and of `mcp:c` on this machine.
+        self.own, self.git = 0, ""
 
     def look(
         self, at: float, open_: list[str], changed: list[str], **moved: str
@@ -460,21 +462,38 @@ class Moves:
                 to = {left[machine]: moved[machine]} if machine in moved else {}
                 threads_ = dict.fromkeys(mine, {**about, **more})
                 said = dict(threads=threads_, moved=to, heard={})
-                did = {"keys": {}, "loose": {"app.py": {"f": when}}}
-                people = {one: did for one in changed if machine in one}
+                people = {
+                    one: {
+                        "keys": {},
+                        "loose": {"app.py": {"f": when}}
+                        | {f"{one[-1]}{n}.py": {"g": when} for n in range(self.own)},
+                    }
+                    for one in changed
+                    if machine in one
+                }
                 repo = dict(id="r", name="repo", people=people, published=[])
                 rest: dict[str, Any] = dict(lines={}, unread=[], trouble="")
                 parts = {"threads": {**said, **rest}, "repo:r": repo}
                 neighbours_list.say(db, machine, parts, when)
             neighbours_list.keep(db, when, here={"id": "here"})
+            if self.git:
+                key = "\t".join(("mcp:a", "here\tmcp:c", "r\tapp.py\tf"))
+                answer = {key: [when, when, when, self.git]}
+                neighbours_list.keep(db, when, clash=answer)
             neighbours_list.compare(db, self.state, "here", when + 1)
 
-    def news(self, at: float) -> bool:
-        return "app.py" in neighbours.news(self.state, ["mcp:a"], self.now + at)
+    def says(self, at: float) -> str:
+        return neighbours.news(self.state, ["mcp:a"], self.now + at)
 
-    def knows(self, peer: str, at: float | None, settled: int, light: int) -> None:
+    def news(self, at: float) -> bool:
+        return "app.py" in self.says(at)
+
+    def knows(
+        self, peer: str, at: float | None, settled: int, light: int, lines: str = ""
+    ) -> None:
         """What was told of it under that address, that many seconds from now, or -1 if it lies ready."""
         said = {"repo": "repo", "path": "app.py", "place": "f", "light": light}
+        said |= {"lines": lines, "asked": [1.0, 1.0, 1.0]} if lines else {}
         when = self.now + at if at and at != neighbours.READY else at
         first = self.now - 100
         with neighbours.writing(self.state) as db:
@@ -601,12 +620,13 @@ def test_lines_of_one_thread_become_one_in_whatever_order() -> None:
         for light in (0, 1)
         for lines in ((git[n][0], n % 2, git[n][1]) for n in range(6))
     ]
+    one_of = neighbours_list._one_of  # pyright: ignore[reportPrivateUsage]
     for one_, other in product(every, every):
-        assert one_.and_(other) == other.and_(one_)
+        assert one_of([one_, other]) == one_of([other, one_])
     some = random.Random(7)
-    for _ in range(5000):
-        a, b, c = some.choices(every, k=3)
-        assert a.and_(b).and_(c) == a.and_(b.and_(c)) == c.and_(a).and_(b)
+    for _ in range(3000):
+        three = some.choices(every, k=3)
+        assert len({one_of(order) for order in permutations(three)}) == 1
 
 
 @pytest.mark.parametrize(
@@ -624,6 +644,7 @@ def test_lines_of_one_thread_become_one_in_whatever_order() -> None:
         ((9, 2, 0), (5, 2, 0), (9, 2, 0)),
         ((0, 1, 0), (0, 0, 0), (0, 1, 0)),
         ((9, 0, 0), (0, 1, 0), (9, 0, 0)),
+        ((9, 2, 0), (0, 1, 0), (9, 0, 0)),
     ],
 )
 def test_what_one_line_knows_of_two(one_: Any, other: Any, is_: Any) -> None:
@@ -631,12 +652,59 @@ def test_what_one_line_knows_of_two(one_: Any, other: Any, is_: Any) -> None:
     # Whatever belongs to a notice comes from the line that has given it. Only the last change is of both.
     first = told._make((3, 10, *one_, "clash", 0, "[4, 5, 6]"))
     second = told._make((2, 20, *other, "apart", 1, "[1, 2, 7]"))
-    both = first.and_(second)
+    one_of = neighbours_list._one_of  # pyright: ignore[reportPrivateUsage]
+    both = one_of([first, second])
     assert (both.at, both.settled, both.light, both.last) == (*is_, 20)
     if one_[0] == 0 or one_[0] == 9 and other[0] == 5:
         assert both[0] == 2 and both[5:] == ("apart", 1, "[1, 2, 7]"), "Git's latest"
     else:
         assert both[0] == 3 and both[5:] == ("clash", 0, "[4, 5, 6]")
+        # If Git was only asked about the other one, that answer counts, or it would be asked again.
+        without = first._replace(lines="", asked="[]")
+        assert one_of([without, second])[5:] == ("apart", 0, "[1, 2, 7]")
+
+
+@pytest.mark.parametrize("own", [0, 40], ids=["much", "a little"])
+@pytest.mark.parametrize("quiet", [False, True], ids=["goes on", "is over meanwhile"])
+@pytest.mark.parametrize(("light", "lines"), [(1, ""), (0, "apart"), (1, "apart")])
+def test_a_clash_that_nobody_has_read_yet_is_told_once(
+    tmp_path: Path, own: int, quiet: bool, light: int, lines: str
+) -> None:
+    """The thread was told of it at its old address. It moves here, their lines clash, and that notice still lies ready when
+    its move is said. That there was a warning is no reason to take it for read."""
+    on = Moves(tmp_path / "state")
+    on.own, here = own, "here\tmcp:c"
+    both = [on.A, here]
+    on.look(-60, [on.A], [])
+    on.knows(on.B, -50, 0, light, lines)
+    on.git = "clash"
+    on.look(5, both, both)
+    said: list[str] = []
+    if quiet:
+        on.look(10, both, [on.A], other=here)
+        said.append(on.says(12))
+    for at in (15, 20, 25):
+        on.look(at, both, both, other=here)
+        said.append(on.says(at + 2))
+    assert [("would clash" in one) for one in said if one] == [True], said
+
+
+def test_what_git_said_at_the_new_address_is_not_asked_again(tmp_path: Path) -> None:
+    """The one that was read was on another machine, where nobody could ask Git. So its lines can still begin to clash."""
+    on = Moves(tmp_path / "state")
+    here = "here\tmcp:c"
+    both = [on.A, here]
+    on.look(-60, [on.A], [])
+    on.knows(on.B, -50, 0, 0)
+    on.knows(here, 0, 0, 0, "apart")
+    on.look(15, both, both, other=here)
+    assert not on.says(17)
+    with neighbours.writing(on.state) as db:
+        ask = "SELECT said ->> 'lines' FROM told WHERE me = 'mcp:a'"
+        assert db.execute(ask).fetchall() == [("apart",)]
+    on.git = "clash"
+    on.look(20, both, both, other=here)
+    assert "would clash" in on.says(22)
 
 
 def test_while_two_threads_lead_to_each_other_nothing_is_lost(tmp_path: Path) -> None:

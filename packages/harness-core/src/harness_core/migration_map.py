@@ -1219,7 +1219,7 @@ def of_workspace(
 def each(
     config: paths.HarnessPaths, ws: Path, only: str = "", git: Path | None = None
 ) -> tuple[list[Row], dict[Path, parity.Broken]]:
-    """These maps, and the repositories that Git cannot open, each with the reason. Any other trouble, such as a setting
+    """These maps, and the repositories that Git cannot read, each with the reason. Any other trouble, such as a setting
     that makes no sense, is refused all the same."""
     ws = radar.canonical_workspace(ws)
     # Where only a worktree of a repository lies here, the map is that of the repository, by either name.
@@ -1229,9 +1229,16 @@ def each(
         called = {n for one in (at, main) for n in (one.name, radar.repo_key(one, ws))}
         names.setdefault(main, {""}).update(called)
     asked = (repo for repo, called in names.items() if only in called)
-    whole, broken = parity.apart(asked, parity.store)
-    mine = [repo for repo, store in whole.items() if git in (None, store)]
-    return [m for repo in mine for m in read(config, ws, repo)], broken
+
+    def maps(repo: Path) -> list[Row]:
+        # Where `.git` is a folder, only reading in it shows whether Git can.
+        return read(config, ws, repo) if git in (None, parity.store(repo)) else []
+
+    found, broken = parity.apart(asked, maps)
+    for exc in broken.values():
+        if not isinstance(exc, HarnessError) or exc.code != "leak_git_failed":
+            raise exc
+    return [m for some in found.values() for m in some], broken
 
 
 def reader() -> None:

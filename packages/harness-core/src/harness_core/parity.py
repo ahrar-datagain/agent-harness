@@ -413,7 +413,13 @@ def usable(
 
 
 def said_of(repo: Path, exc: Broken) -> str:
-    """What is wrong with a repository that Git cannot open, and the way on."""
+    """What is wrong with a repository that Git cannot read, and the way on."""
+    if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
+        # Nothing need be wrong with it.
+        return (
+            "Git did not answer in time. The machine can be busy, or another Git command"
+            " at work there. Then ask again"
+        )
     dot = repo / ".git"
     to = radar.git_folder(repo) if dot.is_file() else dot
     if to is None:
@@ -422,7 +428,8 @@ def said_of(repo: Path, exc: Broken) -> str:
         why = f"its .git leads to {to}, which is not there"
     else:
         why = f"Git cannot read it ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})"
-    look = shlex.join(["git", "-C", str(repo), "status"])
+    # `git status` says nothing of an older commit that is missing.
+    look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
     return f"{why}. `{look}` shows it. Repair it, or take the folder away from here"
 
 
