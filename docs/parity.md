@@ -183,45 +183,49 @@ example. What it handed in itself is its own, if Git's log says that its branch 
 where another item handed in the same commit. Whose the others are is decided in this order:
 
 1. Another item was open in the same folder or branch when it was made: it is that item's. A
-   commit from the second in which that item was closed counts as made after it.
+   commit from the second in which that item was started or closed does not count for it.
 2. Git's log of this item's own branch says that it was made there, by a commit, a rebase, a
    cherry-pick, a revert or a patch: it is this item's, whoever else has it by now or handed it
-   in, for example an integration branch or an item that was started on it. A move to a commit
-   that was there already says nothing about whose it is: a fast-forward, a reset, and what a
-   rebase was put on. Of a merge only its own commit counts, and not what it brought.
-3. Another branch has it, also one that is only on the remote, or another folder, or another
-   item handed it in: it stays there. The branch that is named like the line does not count,
-   because a clone puts there whatever it finds. Where no log shows who made a commit, a copy
-   of this item's own branch, or a branch that was made from it, looks the same here. The close
-   then goes through without a commit that can be the item's.
-4. Nobody else has it, or not any more: it counts as this item's. A parent branch that was
-   rebased or deleted meanwhile cannot say it was there, and a log that says nothing never
-   means that a commit is somebody else's.
+   in, for example an integration branch or an item that was started on it. That holds too if
+   another branch made the very same commit, as a cherry-pick in the same second does. A move
+   to a commit that was there already says nothing about whose it is: a fast-forward, a reset,
+   and what a rebase was put on. Of a merge only its own commit counts, and not what it brought.
+3. Another branch here has it, and that branch's own log says that it was made there: it stays
+   there. The branch that is named like the line does not count, because a clone puts there
+   whatever it finds. A branch that was renamed or copied from this item's takes the log along,
+   also a copy of a copy. What that says of this item's branch still counts in 2.
+4. Everything else is this item's. That somebody has a commit does not say whose it is: a branch
+   that was started on this item, a backup, an integration branch, a copy on the remote and the
+   hand-in of another item can all have it from here. Nor does it count that they had it
+   earlier. Git's logs do not travel: a branch that came from another machine, or was made
+   again, begins a new one.
 
-Whoever has work that this item made or handed in since its start got from there what lies
-below it: an item or a branch that was started on top of it, or a copy on the remote. That does
-not count in 3, unless Git's log of a branch in this repository says that the branch was at the
-commit before.
+One case stays open: somebody made a commit for this item on another branch that is still here.
+It counts as that branch's, so the close goes through without it. It names the files, and that
+branch still has the commit.
 
 Git cannot tell every close that is in order from one where work is missing. So these are
 refused too, though nothing of the item is missing:
 
-- The branch that the item was started on is gone or was rebased, and nobody handed its commits
-  in. Nobody has them any more, or only somebody who built on the item.
-- That branch took over the item's work by a fast-forward, and only the remote or a hand-in
-  still has it.
-- That branch and the item's own were rebased together before the start. Git's log says then
-  that the item's branch made the new commits.
+- No log here says that another branch made what the item was started on. The parent branch is
+  gone, was rebased, or is only on the remote. Or it only received the commit, by a
+  fast-forward or by `harness land`. Or Git keeps no logs here.
+- The log of the item's own branch says that it made commits of the parent branch, because both
+  were rebased together before the start, or because the item's was made with `git branch -c`,
+  which copies the log too.
 - The item's own branch has a commit that was meant for another item, and that one was started
   only afterwards. That the other item handed it in does not change this.
 
 The close goes through without somebody else's commits, and names the files in which the line
 lacks something of them. Wherever a refusal sends somebody to publish commits from before the
 start or from another branch, it names them, and prints a `git log` to look whose they are. The
-way on is to publish them too, or a hand-in without them, or the unverified close. No command
-that takes them out is printed: whose a commit is stays a guess where no log says it, and only
-somebody who knows takes work out of a branch. What the item's own branch made before the start
-is named apart, as work that has to be published too.
+way on is to publish them too, or a hand-in without them, or the unverified close. In the usual
+case the parent branch was removed with its worktree after its landing, and the line got this
+item's change alone. That takes one step: put the item's branch on the published commit that has
+the item's own change, and hand that in. No command that takes commits out is printed: whose a
+commit is stays a guess where no log says it, and only somebody who knows takes work out of a
+branch. What the item's own branch made before the start is named apart, as work that has to be
+published too.
 
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count. A close needs
