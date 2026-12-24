@@ -141,10 +141,11 @@ A repository or a folder in which Git fails is left alone in the same way. What 
 radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
 
 **From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
-size, and up to about a minute where a look is expensive.** Measured between three machines at a load of 35 to 55, with
-a small invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a
-workspace with 70 threads, two large repositories and 150 worktrees one look took 0.5 to 1.2 seconds of processor time.
-The pause after it is then 25 to 60 seconds, and what is edited meanwhile waits for the next one.
+size, and up to about a minute where a look is expensive.** Measured between three machines at a load of 35 to 55,
+with a small invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a
+workspace with 60 threads and two large repositories one look takes 3 to 5 seconds of processor time while many work
+there. The pause after it is then a minute, and what is edited meanwhile waits for the next one: half a minute on
+average.
 
 **To set it up**, name the machines in `host.toml` on each of them, in the same table that [`harness run --on`](room.md)
 uses:
@@ -198,11 +199,16 @@ background and with the lowest priority. It reads the repository that was edited
 named for a while: that of a running thread after a minute, of the others after ten. The rules of a project are read again
 after ten minutes.
 
-**All of it together stays below 5 % of one processor on each machine, however many others there are.** After each
-piece of work there is a pause that is a multiple of the processor time it took, at most a minute after a look. A
-machine that is visited says itself how long it wants to be left alone, for all its visitors together. Measured with
-nine invented machines, 100 threads and an edit every four seconds on each: 3.4 % on average and 3.6 % at most, with
-180 MB of memory, and half of the edits were known everywhere after 5.5 seconds, all of them after 16.
+After each piece of work there is a pause that is a multiple of the processor time it took, at most a minute after a look
+and at most a minute after Git was asked whether lines would clash. A machine that is visited says itself how long it
+wants to be left alone, for all its visitors together.
+
+**Where there is little to read, all of it together takes about 5 % of one processor at most, however many others there
+are. On a large machine a look takes so long that the minute ends the pause early, and then it is more.** Measured on 24
+December 2026 on two of our machines while people worked there: 9 to 11 % of one of 32 processors with 51 folders of
+large repositories, and 7 to 10 % of one of 18 with 38 folders in 18 repositories, there still without the questions
+about lines. With nine invented machines that have little to read, 100 threads and an edit every four seconds on each it
+was 5 % with about 200 MB of memory, and half of the edits were known everywhere after about two seconds.
 
 The process ends a minute after the last edit, and after ten minutes in any case, so that a new harness takes over.
 

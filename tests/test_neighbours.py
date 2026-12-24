@@ -173,8 +173,12 @@ class Machine:
         self.patch.setenv("HOME", str(self.home))
 
     def look(self, now: float | None = None) -> bool:
+        """One look, and what the process that stays asks of Git after it."""
         self.here()
-        return neighbours_look.look(self.config, now)
+        memory = neighbours_look.Memory()
+        news = neighbours_look.look(self.config, now, memory=memory)
+        neighbours_clash.settle(self.config.state, memory.git)
+        return news
 
     def ask(self, at: Path) -> None:
         """What the hook does after an edit."""
@@ -236,14 +240,16 @@ class Machine:
     def compares(self) -> None:
         """What the process that stays does, if somebody has left it to that one. `ask` says that there is one."""
         if neighbours.handed_over(self.config.state):
-            neighbours_meet.compare_here(self.config.state)
+            asked = neighbours_meet.compare_here(self.config.state)
+            neighbours_clash.settle(self.config.state, asked)
 
     def exchanges(self) -> None:
         teller = neighbours_meet.Teller(self.config)
         teller.go()
         teller.ends()
         if teller.new.is_set():
-            neighbours_meet.compare_here(self.config.state)
+            asked = neighbours_meet.compare_here(self.config.state)
+            neighbours_clash.settle(self.config.state, asked)
 
     def seen(self, name: str = "") -> dict[str, Any]:
         return neighbours.overview(self.config.state, [f"mcp:{name}"], time.time())
@@ -1531,6 +1537,10 @@ def test_one_process_looks_for_all_and_ends_by_itself(
 
     compared: list[Path] = []
 
+    def compare_here(state: Path) -> neighbours_list.Asked:
+        compared.append(state)
+        return neighbours_list.Asked()
+
     def load(_: object) -> dict[str, Any]:
         return {"two": {}, "three": {}}
 
@@ -1539,7 +1549,7 @@ def test_one_process_looks_for_all_and_ends_by_itself(
 
     monkeypatch.setattr(machines, "load", load)
     monkeypatch.setattr(neighbours_meet.Teller, "_visit", visit)
-    monkeypatch.setattr(neighbours_look, "compare_here", compared.append)
+    monkeypatch.setattr(neighbours_look, "compare_here", compare_here)
     monkeypatch.setattr(neighbours_look, "STAYS_S", 0.5)
     monkeypatch.setattr(neighbours_look, "PAUSE", 0.01)
     monkeypatch.setattr(os, "nice", nice)
@@ -1558,6 +1568,70 @@ def test_one_process_looks_for_all_and_ends_by_itself(
     assert neighbours.wants(state, str(a), now)
     assert not neighbours.wants(state, str(a), now + 1)
     assert neighbours.wants(state, str(a), now + neighbours.ALIVE_S + 1)
+
+
+@pytest.mark.parametrize("goes", [1, 2])
+def test_no_look_and_no_other_machine_waits_for_git(
+    one: Machine, monkeypatch: pytest.MonkeyPatch, goes: int
+) -> None:
+    """Git takes much longer here than a look. What is not answered in one go comes after a rest, at the latest in the end.
+
+    What is left even then is for the next one that looks, which begins at once."""
+    a = one.thread("alpha")
+    state, did, spent = one.config.state, list[str](), [0.0]
+    began = list[int]()
+    monkeypatch.setattr(neighbours, "begin", lambda: began.append(1))
+    costs = list[float]()
+    ask = neighbours_list.Ask(("", "", ""), [], 0, ("", ""), "", "", "")
+    left = neighbours_list.Asked("", 0, [ask])
+    neighbours.wants(state, str(a), time.time())
+
+    def look(_: object, asked: object, memory: neighbours_look.Memory) -> bool:
+        did.append("look")
+        if did.count("look") == 1:
+            memory.git = left
+        if did.count("look") < 3:
+            neighbours.wants(state, str(a), time.time())
+        return True
+
+    def go(self: neighbours_meet.Teller) -> None:
+        did.append("tell")
+        self.next = float("inf")
+
+    def settle(
+        _: Path, asked: neighbours_list.Asked, now: float
+    ) -> neighbours_list.Asked:
+        if not asked.asks:
+            return asked
+        did.append("git")
+        spent[0] += 10
+        assert abs(now - time.time()) < 5
+        return asked if did.count("git") <= goes else neighbours_list.Asked()
+
+    def nothing(_: int) -> int:
+        return 0
+
+    def keep(_db: object, _now: float, **said: float) -> None:
+        costs.append(said["cost"])
+
+    monkeypatch.setattr(neighbours_look, "keep", keep)
+    monkeypatch.setattr(neighbours_look, "look", look)
+    monkeypatch.setattr(neighbours_look, "_spent", lambda: spent[0])
+    monkeypatch.setattr(neighbours_look, "cpu", lambda: spent[0])
+    monkeypatch.setattr(neighbours_clash, "settle", settle)
+    monkeypatch.setattr(neighbours_meet.Teller, "go", go)
+    monkeypatch.setattr(neighbours_look, "STAYS_S", 0.5)
+    monkeypatch.setattr(os, "nice", nothing)
+    before = signal.getsignal(signal.SIGALRM)
+    try:
+        neighbours_look.reader()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+    assert did == ["look", "tell", "git", "look", "tell", "look", "tell", "git"]
+    # What Git has taken does not count for the rest after a look.
+    assert costs == [0, 0, 0]
+    assert len(began) == neighbours.handed_over(state) == goes - 1
 
 
 def test_a_broken_list_stops_nobody_and_is_made_anew(

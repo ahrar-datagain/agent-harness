@@ -24,19 +24,13 @@ from pathlib import Path
 from secrets import token_hex
 from typing import IO, Any, Final, cast
 
-from harness_core import (
-    files,
-    migration_view,
-    neighbours,
-    neighbours_clash,
-    paths,
-    threads,
-)
+from harness_core import files, migration_view, neighbours, paths, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
     LARGEST,
     REPOSITORY,
+    Asked,
     compare,
     files_beside,
     greeting,
@@ -50,8 +44,10 @@ from harness_core.neighbours_list import (
 VERSION: Final = 1
 PAUSE: Final = 50
 ALONE: Final = 100
-"""The pause after some work, as a multiple of the processor time that it took. The first holds for looking and asking,
-the second for comparing and for answering, each by itself. That is at most 4 % of one processor for all of it."""
+"""The pause after some work, as a multiple of the processor time that it took. The first holds for looking and asking
+others, and for asking Git whose lines clash, the second for comparing and for answering, each by itself. That is at most
+6 % of one processor for all of it, as long as none of the first two takes more than a second: they never rest for more
+than a minute."""
 STALE_S: Final = 60
 """What this machine says of itself is read again if it is older than this when another one asks."""
 RARELY_S: Final = 600
@@ -476,13 +472,15 @@ class Teller:
         return found
 
 
-def compare_here(state: Path, waits: bool = False) -> None:
-    """`waits` says that somebody from another machine waits for it. Then Git is asked later, by whoever looks here."""
-    now = time.time()
+def compare_here(state: Path) -> Asked:
     with neighbours.writing(state) as db:
-        here = _here(db)
-        asks = compare(db, state, here, now)
-    neighbours_clash.settle(state, here, now, asks, waits)
+        return compare(db, state, _here(db), time.time())
+
+
+def _leaves(state: Path, asked: Asked) -> None:
+    """Somebody on another machine waits just now. Git is asked by the one process that looks here."""
+    if asked.asks:
+        neighbours.leaves_over(state)
 
 
 def serve(argv: Sequence[str] = ()) -> int:
@@ -537,7 +535,7 @@ def _answer(
     with neighbours.writing(state) as db:
         new = _take(db, theirs, given, mine["id"], time.time())
     if new and not neighbours.hands_over(state, time.time()):
-        compare_here(state, waits=True)
+        _leaves(state, compare_here(state))
     with neighbours.writing(state) as db:
         now = time.time()
         # What was said here meanwhile.
@@ -566,4 +564,6 @@ def _look_again(config: paths.HarnessPaths) -> None:
             from harness_core import neighbours_look
 
             # What was noted here is for the one that also tells the other machines.
-            neighbours_look.look(config, asked=(), waits=True)
+            memory = neighbours_look.Memory()
+            neighbours_look.look(config, asked=(), memory=memory)
+            _leaves(config.state, memory.git)

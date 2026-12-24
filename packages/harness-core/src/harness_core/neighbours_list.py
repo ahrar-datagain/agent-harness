@@ -672,7 +672,15 @@ class Ask(NamedTuple):
     place: str
 
 
-def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
+class Asked(NamedTuple):
+    """What a comparison wants to know of Git, on which machine and at which time."""
+
+    here: str = ""
+    now: float = 0.0
+    asks: Sequence[Ask] = ()
+
+
+def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     """Write down for each thread of this machine what it shares with others, and what it has not been told yet.
 
     Of two that both work here Git can say whether their lines clash. What is to be asked comes back, and until all of a
@@ -782,7 +790,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
     for machine, _ in all_.people:
         counts[machine] += 1
     keep(db, now, counts=counts, unread=all_.unread)
-    return asks
+    return Asked(here, now, asks)
 
 
 def _of_lines(
