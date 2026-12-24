@@ -11,12 +11,14 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from harness_core import files, inbox
+from harness_core import files, inbox, paths
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
@@ -94,6 +96,28 @@ def invoke_client(
         return output.strip()
 
 
+def t3_runs() -> bool:
+    """Whether T3 can be reached where it says that it runs."""
+    try:
+        place = paths.t3_home() / "userdata/server-runtime.json"
+        at = urlsplit(str(json.loads(place.read_bytes())["origin"]))
+        port = at.port or {"http": 80, "https": 443}[at.scheme]
+        with socket.create_connection((at.hostname or "", port), timeout=5):
+            return True
+    except HarnessError, OSError, ValueError, LookupError, TypeError:
+        return False
+
+
+def ask_t3(client: Path, payload: bytes, *, stream: bool = False) -> bytes:
+    """The one way to start a client, and only while T3 runs.
+
+    A client opens T3's store before it looks for T3. When no T3 holds the store, the client brings it to its own
+    version. The T3 that is installed may be older, and would then refuse its own store.
+    """
+    require(t3_runs(), "transport")
+    return invoke_client(["node", "--no-warnings", str(client)], payload, stream=stream)
+
+
 def receipts(output: bytes, notices: list[Doc]) -> Doc:
     """Keep earlier receipts when a later destination stalls. Never infer success."""
     items: list[Doc] = [
@@ -153,10 +177,8 @@ def client(store: Store, project: str) -> Transport:
 
     def send(data: Doc) -> Doc:
         stream = data.get("inspect") is False
-        raw = invoke_client(
-            ["node", "--no-warnings", str(target)],
-            canonical({**data, "stream": stream}).encode(),
-            stream=stream,
+        raw = ask_t3(
+            target, canonical({**data, "stream": stream}).encode(), stream=stream
         )
         if stream:
             return receipts(raw, data["notices"])

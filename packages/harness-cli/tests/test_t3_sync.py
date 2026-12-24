@@ -1,88 +1,104 @@
-"""The delivery client is built from T3's own source, and opens T3's store itself. So it has to fit the T3 that runs."""
+"""The delivery client is built from T3's own source, and opens T3's store itself. So it has to fit the T3 that runs,
+and only T3 can say whether it does."""
 
+# pyright: reportPrivateUsage=false
 import hashlib
 import json
 import shutil
-import sqlite3
+import socket
 import subprocess
-from contextlib import closing
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from harness_cli import t3_sync
-from harness_core import paths
+from harness_core import files, paths
 from harness_core.coordination.delivery import compatible_version
 from harness_core.errors import HarnessError
 
 NIGHTLY = "0.1.18-nightly.20261224.6720"
 SOURCE = Path(__file__).parents[3]
+needs_node = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 
-# As T3 0.1.18 has it: the source reads a file beside itself, and its own build puts that file under a fixed name.
-CLIENT = """import { readFileSync } from "node:fs";
-const assets = typeof __T3CODE_SERVER_ASSETS__ === "undefined" ? undefined : __T3CODE_SERVER_ASSETS__;
-function rawAsset(path) { return assets ? assets[path] : readFileSync(new URL(path, import.meta.url), "utf8"); }
-var worker = rawAsset("persistence/snapshot.raw.cjs");
-// [164,"Old"],[181,"New"]
+# What T3 lets in. It is asked as a delivery is sent: from "/", with few names of the environment, for a real list.
+ASKED = """import { readFileSync } from "node:fs";
 const asked = JSON.parse(readFileSync(0, "utf8"));
-if (worker !== "work\\n" || asked.actors.length) process.exit(4);
+if (process.cwd() !== "/" || process.env.SOMETHING_ELSE || asked.purpose !== "roster" || !asked.inspect) process.exit(4);
+if (asked.projectId === "gone" || (asked.projectId !== "-" && asked.actors.length !== 1)) process.exit(5);
+"""
+GOOD = ASKED + "console.log(JSON.stringify({ states: {} }));\n"
+# As T3 0.1.18 has it: the source reads files beside itself, and its own build puts them under a fixed name.
+CLIENT = (
+    """const assets = typeof __T3CODE_SERVER_ASSETS__ === "undefined" ? undefined : __T3CODE_SERVER_ASSETS__;
+function rawAsset(path) { return assets ? assets[path] : readFileSync(new URL(path, import.meta.url), "utf8"); }
+// A comment may name rawAsset("../../../secret.raw.cjs") too.
+var worker = rawAsset(
+  "persistence/snapshot.raw.cjs",
+);
+"""
+    + ASKED
+    + """if (worker !== "work – ü\\r\\n" || Object.keys(assets).length !== 1) process.exit(6);
 console.log(JSON.stringify(ANSWER));
 """
+)
 ESBUILD = """#!/bin/sh
-for one in "$@"; do case $one in --outfile=*) out=${one#--outfile=};; esac; done
-[ "$1" = --version ] && exit 0
+for one in "$@"; do case $one in --outfile=*) out=${one#--outfile=};; --banner:js=*) top=${one#--banner:js=};; esac; done
 # Each part of T3 finds the packages, and T3's other parts as the export has them.
-for part in . ../../packages/shared; do
+for part in . ../../packages/shared ../../packages/new; do
   [ "$(cat $part/node_modules/effect/name)" = effect ] || exit 1
   [ "$(cat $part/node_modules/@t3tools/shared/src/a.ts)" = "of the tag" ] || exit 1
 done
-cp CLIENT_FILE "$out"
+[ "$(cat node_modules/shared-by-name/src/a.ts)" = "of the tag" ] || exit 1
+[ ! -e node_modules/later ] || exit 1
+{ echo "$top"; cat CLIENT_FILE; } > "$out"
 """
 
 
 @pytest.fixture
-def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
+def config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[paths.HarnessPaths]:
+    """A machine of its own, on which T3 runs."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SOMETHING_ELSE", "1")
     for name in ("STATE", "CONFIG", "DATA", "CACHE"):
         monkeypatch.delenv(f"XDG_{name}_HOME", raising=False)
     for name in ("T3CODE_HOME", "HARNESS_T3_REPO"):
         monkeypatch.delenv(name, raising=False)
-    return paths.resolve()
+
+    def installed() -> tuple[str, str]:
+        return NIGHTLY, f"t3 v{NIGHTLY}"
+
+    monkeypatch.setattr(t3_sync, "installed_t3_version", installed)
+    with socket.create_server(("127.0.0.1", 0)) as t3:
+        said = tmp_path / ".t3/userdata/server-runtime.json"
+        said.parent.mkdir(parents=True)
+        origin = f"http://127.0.0.1:{t3.getsockname()[1]}"
+        said.write_text(json.dumps({"origin": origin}))
+        yield paths.resolve()
 
 
-def _store(home: Path, *changes: str) -> None:
-    """T3's store, with the changes it has gone through."""
-    data = home / ".t3/userdata"
-    data.mkdir(parents=True)
-    for one in (data.parent, data):
-        one.chmod(0o700)
-    with closing(sqlite3.connect(data / "statev2.sqlite")) as db, db:
-        db.execute(
-            "CREATE TABLE effect_sql_migrations(migration_id integer PRIMARY KEY NOT NULL,"
-            " created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL)"
-        )
-        for number, name in enumerate(changes, 164):
-            db.execute(
-                "INSERT INTO effect_sql_migrations(migration_id, name) VALUES(?, ?)",
-                (number, name),
-            )
-
-
-def _bound(config: paths.HarnessPaths, client: bytes) -> Path:
-    digest = hashlib.sha256(client).hexdigest()
+def _bound(
+    config: paths.HarnessPaths, client: str, name: str = "one", project: str = "p"
+) -> Path:
+    digest = hashlib.sha256(client.encode()).hexdigest()
     place = config.data / "t3-client" / digest
     folder = config.config / "delivery"
     for one in (place, folder):
-        one.mkdir(parents=True, mode=0o700)
+        one.mkdir(parents=True, mode=0o700, exist_ok=True)
     for one in (config.data, config.config, place.parent):
         one.chmod(0o700)
-    (place / "deliver.mjs").write_bytes(client)
-    (place / "deliver.mjs").chmod(0o600)
-    row = {"workspace": "/w", "projectId": "p", "digest": digest, "version": "0.1.17"}
-    (folder / "one.json").write_text(json.dumps(row))
-    (folder / "one.json").chmod(0o600)
-    return folder / "one.json"
+    row = {"workspace": "/w", "projectId": project, "digest": digest}
+    texts = {
+        place / "deliver.mjs": client,
+        folder / f"{name}.json": json.dumps(row | {"version": "0.1.17"}),
+    }
+    for path, text in texts.items():
+        path.write_text(text)
+        path.chmod(0o600)
+    return folder / f"{name}.json"
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -90,35 +106,57 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *own, *args], check=True)
 
 
-def _t3(home: Path, answer: str) -> Path:
+def _t3(home: Path, answer: str = "{ states: {} }") -> Path:
     """T3's source at the tag of the nightly, with its packages installed as pnpm does it."""
     repo = home / "Documents/t3code"
+    (home / "secret.raw.cjs").write_text("not T3's")
     texts = {
-        "apps/server/src/persistence/snapshot.raw.cjs": "work\n",
+        "apps/server/src/persistence/snapshot.raw.cjs": "work – ü\r\n",
+        "apps/server/src/persistence/notes.raw.txt": "of no use",
         "packages/shared/src/a.ts": "of the tag",
+        "packages/new/src/b.ts": "of the tag",
         ".gitignore": "node_modules\n",
     }
     for name, text in texts.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text(text)
+        (repo / name).write_bytes(text.encode())
+    (repo / "apps/server/src/linked.raw.cjs").symlink_to(home / "secret.raw.cjs")
     _git(repo, "init", "-q")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "source")
     _git(repo, "tag", f"v{NIGHTLY}")
+    # The checkout has gone on since then.
     (repo / "packages/shared/src/a.ts").write_text("newer than the tag")
+    (repo / "packages/later").mkdir()
     for part in ("apps/server", "packages/shared"):
         for name in ("effect", "@t3tools/shared/src"):
             (repo / part / "node_modules" / name).mkdir(parents=True)
         (repo / part / "node_modules/effect/name").write_text("effect")
+    for name, part in {"shared-by-name": "shared", "later": "later"}.items():
+        link = repo / "apps/server/node_modules" / name
+        link.symlink_to(f"../../../packages/{part}")
     client = home / "client.mjs"
     client.write_text(CLIENT.replace("ANSWER", answer))
-    program = (
-        repo / "node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/bin/esbuild"
-    )
-    program.parent.mkdir(parents=True)
-    program.write_text(ESBUILD.replace("CLIENT_FILE", str(client)))
-    program.chmod(0o755)
+    _program(repo, "0.28.2", ESBUILD.replace("CLIENT_FILE", str(client)))
     return repo
+
+
+def _program(repo: Path, version: str, text: str = "") -> Path:
+    path = (
+        repo / f"node_modules/.pnpm/esbuild@{version}/node_modules/esbuild/bin/esbuild"
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def _apply(config: paths.HarnessPaths, repo: Path) -> dict[str, Any]:
+    return t3_sync.sync_apply(config, t3_repo=repo, harness_repo=SOURCE)
+
+
+def _states(config: paths.HarnessPaths) -> list[str]:
+    return [row["status"] for row in t3_sync.inspect_bindings(config)["bindings"]]
 
 
 @pytest.mark.parametrize(
@@ -138,79 +176,173 @@ def test_a_nightly_is_compared_like_a_release(
     assert compatible_version(installed, built_for) is fits
 
 
+@needs_node
 @pytest.mark.parametrize(
-    ("changes", "status"),
-    [(("Old",), "ok"), (("Old", "New"), "older_than_store"), ((), "ok")],
+    ("client", "project", "status"),
+    [
+        (GOOD, "p", "ok"),
+        (GOOD, "", "ok"),
+        (GOOD, "gone", "no_answer"),
+        (GOOD + "process.exit(1);\n", "p", "no_answer"),
+        (ASKED, "p", "no_answer"),
+        (ASKED + "console.log('{\"error\":1}');\n", "p", "no_answer"),
+        ('// [181,"New"]\nthrow new Error("ServerOwnsDatabase");\n', "p", "no_answer"),
+    ],
 )
-def test_a_client_that_does_not_know_the_store_is_no_match(
-    config: paths.HarnessPaths, tmp_path: Path, changes: tuple[str, ...], status: str
+def test_a_client_is_good_when_t3_answers_it(
+    config: paths.HarnessPaths, client: str, project: str, status: str
 ) -> None:
-    """The first two parts of the version are the same, and T3 refuses the client all the same."""
-    _store(tmp_path, *changes)
-    _bound(config, b'// [164,"Old"]\n')
-    report = t3_sync.inspect_bindings(config, t3_banner=f"t3 v{NIGHTLY}")
-    assert report["installed_version"] == NIGHTLY
-    assert [row["status"] for row in report["bindings"]] == [status]
+    """The first two parts of the version are the same, and T3 can refuse the client all the same."""
+    _bound(config, client, project=project)
+    assert _states(config) == [status]
     check = t3_sync.doctor_check(config)
     assert check and (check.state == "ok") is (status == "ok")
 
 
-def test_without_a_store_only_the_version_counts(config: paths.HarnessPaths) -> None:
-    _bound(config, b"// a client\n")
-    report = t3_sync.inspect_bindings(config, t3_banner="t3 v0.1.17")
-    assert report["ok"]
-
-
-def _apply(
-    config: paths.HarnessPaths, repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, Any]:
-    monkeypatch.setattr(
-        t3_sync, "installed_t3_version", lambda: (NIGHTLY, f"t3 v{NIGHTLY}")
-    )
-    real = shutil.which
-
-    def source(*_: object) -> Path:
-        return SOURCE
-
-    def which(name: str) -> str | None:
-        return None if name == "esbuild" else real(name)
-
-    monkeypatch.setattr(t3_sync, "_resolve_harness_repo", source)
-    monkeypatch.setattr(shutil, "which", which)
-    return t3_sync.sync_apply(config, t3_repo=repo)
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-def test_a_client_for_a_nightly_is_built_from_its_tag_and_then_used(
-    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@needs_node
+@pytest.mark.parametrize("left", [None, "", "[]", '{"origin": 1}', "closed"])
+def test_no_client_is_started_while_t3_is_stopped(
+    config: paths.HarnessPaths, tmp_path: Path, left: str | None
 ) -> None:
-    _store(tmp_path, "Old", "New")
-    binding = _bound(config, b'// [164,"Old"]\n')
-    done = _apply(config, _t3(tmp_path, "{states: {}}"), monkeypatch)
+    """It would bring T3's store to its own version, and the T3 that is installed may be older."""
+    said = tmp_path / ".t3/userdata/server-runtime.json"
+    if left == "closed":  # T3 has crashed, and what it said last is still there.
+        with socket.create_server(("127.0.0.1", 0)) as gone:
+            port = gone.getsockname()[1]
+        said.write_text(json.dumps({"origin": f"http://127.0.0.1:{port}"}))
+    elif left is None:
+        said.unlink()
+    else:
+        said.write_text(left)
+    started = tmp_path / "started"
+    touch = (
+        f'import {{ writeFileSync }} from "node:fs"; writeFileSync("{started}", "");\n'
+    )
+    binding = _bound(config, touch + GOOD)
+    before = binding.read_bytes()
+    assert _states(config) == ["no_answer"]
+    with pytest.raises(HarnessError, match="t3_not_running"):
+        _apply(config, _t3(tmp_path))
+    assert not started.exists() and binding.read_bytes() == before
+
+
+def test_t3_is_asked_once_for_each_client_and_project(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+
+    def answers(_client: Path, project: str) -> bool:
+        asked.append(project)
+        return project == "p"
+
+    monkeypatch.setattr(t3_sync, "_answers", answers)
+    for name, project in {"a": "p", "b": "p", "c": "q", "d": "q"}.items():
+        _bound(config, GOOD, name, project)
+    assert _states(config) == ["ok", "ok", "no_answer", "no_answer"]
+    assert asked == ["p", "q"]
+
+
+@needs_node
+def test_a_client_for_a_nightly_is_built_from_its_tag_and_then_used(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    binding = _bound(config, "throw 1;\n")
+    _bound(config, "throw 1;\n", "two", "gone")
+    assert _states(config) == ["no_answer", "no_answer"]
+    done = _apply(config, _t3(tmp_path))
     row = json.loads(binding.read_text())
     assert (row["version"], row["digest"]) == (NIGHTLY, done["digest"])
+    assert row["workspace"] == "/w" and row["projectId"] == "p"
     client = config.data / "t3-client" / done["digest"] / "deliver.mjs"
-    assert client.read_text().startswith("const __T3CODE_SERVER_ASSETS__ = {")
-    assert t3_sync.inspect_bindings(config, t3_banner=f"t3 v{NIGHTLY}")["ok"]
+    assert client.read_text().startswith(
+        t3_sync._BANNER + "const __T3CODE_SERVER_ASSETS__ = {"
+    )
+    assert "not T3's" not in client.read_text()
+    # A project that is gone keeps nobody else from the new client, and is still told.
+    assert _states(config) == ["ok", "no_answer"]
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-@pytest.mark.parametrize("answer", ["{error: 1}", "null.x"])
-def test_a_client_that_does_not_reach_t3_replaces_nothing(
-    config: paths.HarnessPaths,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    answer: str,
+@needs_node
+@pytest.mark.parametrize("answer", ["{ error: 1 }", "null.x"])
+def test_a_client_that_t3_refuses_replaces_nothing(
+    config: paths.HarnessPaths, tmp_path: Path, answer: str
 ) -> None:
-    binding = _bound(config, b"// a client\n")
+    binding = _bound(config, GOOD)
     before = binding.read_bytes()
     with pytest.raises(HarnessError, match="t3_client_unusable"):
-        _apply(config, _t3(tmp_path, answer), monkeypatch)
+        _apply(config, _t3(tmp_path, answer))
     assert binding.read_bytes() == before
     assert len(list((config.data / "t3-client").iterdir())) == 1
 
 
-def test_a_client_that_reads_nothing_beside_itself_stays_as_it_was(
-    tmp_path: Path,
+@needs_node
+def test_a_damaged_binding_keeps_no_other_from_the_new_client(
+    config: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert t3_sync._with_files(b"// nothing", tmp_path) == b"// nothing"  # pyright: ignore[reportPrivateUsage]
+    good = [_bound(config, "throw 1;\n", name) for name in ("a", "d")]
+    broken = _bound(config, "throw 1;\n", "b")
+    broken.write_text('{"workspace"')
+    linked = broken.with_name("c.json")
+    linked.symlink_to(good[0])
+    assert _states(config) == ["no_answer", "invalid", "invalid", "no_answer"]
+    check = t3_sync.doctor_check(config)
+    assert check and check.state == "fix"
+
+    repo = _t3(tmp_path)
+    args = ["--apply", "--t3-repo", str(repo), "--harness-repo", str(SOURCE)]
+    assert t3_sync.run(args) == 3
+    said = capsys.readouterr().out
+    assert "2 binding(s) updated" in said
+    for path in (broken, linked):
+        assert f"NOT updated, as it can't be read or written: {path}" in said
+    assert _states(config) == ["ok", "invalid", "invalid", "ok"]
+    assert broken.read_text() == '{"workspace"' and linked.is_symlink()
+    assert t3_sync.run(["--check"]) == 3
+    assert f"[invalid] (inbox) can't be read: {broken}" in capsys.readouterr().out
+
+
+def test_a_binding_that_cannot_be_written_is_told(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths_of = [_bound(config, GOOD, name) for name in ("a", "b", "c")]
+    write = files.atomic_write
+
+    def built(*_: object) -> tuple[bytes, bytes]:
+        return b"new", b""
+
+    def one_fails(path: Path, data: bytes) -> None:
+        if path == paths_of[1]:
+            raise OSError
+        write(path, data)
+
+    def here(*_: object) -> Path:
+        return SOURCE
+
+    monkeypatch.setattr(t3_sync, "_build_bundle", built)
+    monkeypatch.setattr(t3_sync, "_resolve_t3_repo", here)
+    monkeypatch.setattr(t3_sync, "_find_esbuild", here)
+    monkeypatch.setattr(files, "atomic_write", one_fails)
+    done = _apply(config, SOURCE)
+    assert done["updated_bindings"] == [str(paths_of[0]), str(paths_of[2])]
+    assert done["skipped_bindings"] == [str(paths_of[1])]
+
+
+def test_files_go_only_into_a_client_that_reads_them(tmp_path: Path) -> None:
+    assert t3_sync._with_files("// nothing", tmp_path) == "// nothing"
+    for tops in ("", t3_sync._BANNER * 2):
+        with pytest.raises(ValueError):
+            t3_sync._with_files(tops + t3_sync._ASSETS, tmp_path)
+
+
+def test_t3_brings_its_own_esbuild_and_the_newest_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def elsewhere(_name: str) -> str:
+        return "/elsewhere/esbuild"
+
+    monkeypatch.setattr(shutil, "which", elsewhere)
+    assert t3_sync._find_esbuild(tmp_path) == Path("/elsewhere/esbuild")
+    for version in ("0.9.7", "0.28.2", "0.27.10"):
+        _program(tmp_path, version)
+    _program(tmp_path, "0.30.0").chmod(0o600)
+    assert "esbuild@0.28.2" in str(t3_sync._find_esbuild(tmp_path))

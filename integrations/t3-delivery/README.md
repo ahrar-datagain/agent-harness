@@ -11,8 +11,18 @@ relay owns the durable queue, retry identity and receipt checks.
 installed version, also of a nightly, lets it speak to the running T3 without sending anything, and only then replaces the
 clients in use. It needs T3's source with that tag and its installed packages (`~/Documents/t3code`, or `--t3-repo`).
 
-**Run it after every switch of T3's version, while T3 runs.** The client opens T3's store itself and stops at one that a newer
-T3 has changed. Messages wait until then. `harness t3-sync --check` says `older_than_store` for such a client.
+**Run it after every switch of T3's version, while T3 runs.** The client opens T3's store itself, and T3 refuses one that is
+older or newer than the store. Messages wait until then.
+
+**While T3 is stopped, no client is started.** A client opens the store before it looks for T3, and brings a store that nobody
+holds to its own version. The client of a newer T3 would so take the store away from an older one, for example after a way
+back. Start a client only through `delivery.ask_t3`, which looks for the running T3 first. It can't cover the moment in
+which T3 stops: before a store is copied or put back, let no session of the harness run on that machine.
+
+`harness t3-sync --check` asks T3 through each client that is in use, as a delivery does, for the threads of the binding's
+project. Nothing is sent. `no_answer` means that T3 gave nothing: it does not run, it has gone to another version, or the
+project is gone. `harness doctor` shows the same. A binding that can't be read is `invalid`: `--apply` leaves it as it is,
+switches all others, names it and ends with 3.
 
 By hand:
 

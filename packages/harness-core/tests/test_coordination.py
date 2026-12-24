@@ -1395,7 +1395,9 @@ def test_team_client_is_distinct_from_existing_inbox(
         assert json.loads(payload)["inspect"] is True
         return b'{"items":[]}'
 
+    running = [True, False]
     monkeypatch.setattr(delivery, "invoke_client", probe)
+    monkeypatch.setattr(delivery, "t3_runs", lambda: running.pop(0))
     with pytest.raises(HarnessError, match="team_binding"):
         delivery.client(p.store, "project")
     assert not calls
@@ -1416,10 +1418,14 @@ def test_team_client_is_distinct_from_existing_inbox(
     assert not calls
     assert delivery.client(p.store, "project")({"inspect": True}) == {"items": []}
     assert calls == ["t3", "node"]
+    # While T3 is stopped, a client would bring T3's store to its own version.
+    with pytest.raises(HarnessError, match="team_transport"):
+        delivery.client(p.store, "project")({"inspect": True})
+    assert calls == ["t3", "node", "t3"]
     files.atomic_write(directory / "deliver.mjs", b"changed")
     with pytest.raises(HarnessError, match="team_bundle"):
         delivery.client(p.store, "project")
-    assert calls == ["t3", "node"]
+    assert calls == ["t3", "node", "t3"]
     assert original.read_bytes() == b'{"legacy":"single"}'
 
 
