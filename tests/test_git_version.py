@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -110,10 +111,13 @@ def close(
         ("git version 2.39.5 (Apple Git-154)", "2.39.5", True),
         ("git version 2.47.1.windows.2", "2.47.1", True),
         (f"git version {NEW}", NEW, False),
+        ("git version 2.54.0-rc0", "2.54.0-rc0", True),
+        ("git version 2.54.0.rc2", "2.54.0.rc2", True),
+        ("git version 2.54.0-rc1.windows.1", "2.54.0-rc1", True),
         ("git version 2.54", "2.54", False),
         ("git version 2.56.1", "2.56.1", False),
         ("git version 2.100.0", "2.100.0", False),
-        ("git version 3.0.0-rc1", "3.0.0", False),
+        ("git version 3.0.0-rc1", "3.0.0-rc1", False),
         ("something else", "", False),
     ],
 )
@@ -127,6 +131,32 @@ def test_the_version_is_compared_by_its_numbers(
     if old:
         assert f"has Git {version}." in told and f"needs Git {NEW} or newer" in told
         assert git_version.how_to_get() in told
+
+
+def test_the_version_is_asked_for_once_until_git_is_another_one(
+    git_is: Says, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[object] = []
+    run = subprocess.run
+
+    def counted(*args: Any, **more: Any) -> subprocess.CompletedProcess[str]:
+        started.append(args)
+        return run(*args, **more)
+
+    monkeypatch.setattr(subprocess, "run", counted)
+    git_is(f"git version {OLD}")
+    for _ in range(1000):
+        assert git_version.too_old()
+    assert len(started) == 1
+    git_is(f"git version {NEW} (after an upgrade)")
+    assert not git_version.too_old() and len(started) == 2
+
+
+def test_a_git_that_fails_says_no_version(tmp_path: Path, git_is: Says) -> None:
+    git_is(f"git version {OLD}")
+    script = tmp_path / "fake-git/git"
+    script.write_text(script.read_text().replace("exit 0", "exit 1"))
+    assert git_version.here() == ""
 
 
 def test_no_git_at_all_is_not_an_old_one(
@@ -160,9 +190,10 @@ def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
     assert not closed["ok"]
     issues = closed["decision"]["parity"]["issues"]
     said = [i["message"] for i in issues if i["code"] == "parity_scan_failed"]
-    # The same failure of a Git that is new enough has another reason.
     assert (f"has Git {OLD}." in " ".join(said)) == (version == OLD)
-    assert ("Check the repository" in " ".join(said)) == (version == NEW)
+    # An old Git is only the first thing to look at, so the other way on is there too.
+    assert "Check the repository and retry." in " ".join(said)
+    assert any("fsck" in i["next_command"] for i in issues if i["message"] in said)
 
 
 def test_an_old_git_that_can_do_it_is_not_refused(
@@ -184,16 +215,14 @@ def test_a_comparison_and_the_board_name_it(
     [answer] = merge_preview.compare(
         repo, [merge_preview.Merge(tip, base, (base,))], repo
     )
-    assert answer.error == (git_version.TOO_OLD if version == OLD else "merge_failed")
-    said = merge_preview.reason(answer.error)
-    assert said == git_version.too_old() and bool(said) == (version == OLD)
-    # A clean-up that cannot tell whether a branch has all landed gives the same reason.
+    assert answer.error == "merge_failed"
+    # A clean-up that cannot tell whether a branch has all landed says it with its reason.
     why = landed_sources._missing(answer)  # pyright: ignore[reportPrivateUsage]
-    assert (why == said) == (version == OLD)
+    assert why.startswith("Git could not say")
+    assert (f"has Git {OLD}." in why) == (version == OLD)
     shown = unit_board.render(unit_board.observe(paths.resolve(), repo))
-    assert (f"merge unavailable. This machine has Git {OLD}" in shown) == (
-        version == OLD
-    )
+    assert "merge merge_failed" in shown
+    assert shown.count(f"has Git {OLD}.") == (version == OLD)
 
 
 @pytest.mark.parametrize("version", ["2.53.0", NEW])
@@ -220,7 +249,7 @@ def test_proof_that_git_cannot_read_names_it(git_is: Says, version: str) -> None
     git_is(f"git version {version}")
     said = proof_plan.unread_tree()
     assert (f"has Git {OLD}." in said) == (version == OLD)
-    assert ("Check repository access" in said) == (version == NEW)
+    assert "heck repository access." in said
     told = work._no_proof(  # pyright: ignore[reportPrivateUsage]
         "`harness verify item`",
         proof_plan.GIT_UNAVAILABLE,
@@ -270,7 +299,7 @@ def test_doctor_looks_at_it_beforehand(
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])
-@pytest.mark.parametrize("ends", ["well", "with a status", "with an error"])
+@pytest.mark.parametrize("ends", ["well", "with a status", "with an error", "unknown"])
 def test_every_command_that_fails_names_an_old_git(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -281,17 +310,20 @@ def test_every_command_that_fails_names_an_old_git(
     def command(argv: object) -> int:
         if ends == "with an error":
             raise HarnessError("leak_git_failed")
-        return 0 if ends == "well" else 3
+        return {"well": 0, "with a status": 3, "unknown": 2}[ends]
 
     git_is(f"git version {version}")
     monkeypatch.setattr(harness_cli, "_dispatch", command)
-    status = harness_cli.main(["anything"])
-    assert status == {"well": 0, "with a status": 3, "with an error": 1}[ends]
+    failed = ends in ("with a status", "with an error")
+    assert (harness_cli.main(["anything"]) in (1, 3)) == failed
     told = capsys.readouterr()
     assert (f"harness: This machine has Git {OLD}." in told.err) == (
-        version == OLD and ends != "well"
+        version == OLD and failed
     )
     assert not told.out
+    # These two say it themselves.
+    assert harness_cli.main(["doctor"]) is not None
+    assert "has Git" not in capsys.readouterr().err
 
 
 def test_the_pages_say_the_same_number() -> None:

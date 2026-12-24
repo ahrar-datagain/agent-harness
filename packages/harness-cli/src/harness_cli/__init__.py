@@ -180,8 +180,10 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    status = value_free_main(lambda: _dispatch(sys.argv[1:] if argv is None else argv))
-    if status not in (0, 130):
+    given = sys.argv[1:] if argv is None else argv
+    status = value_free_main(lambda: _dispatch(given))
+    # 2 is a command that does not exist like this. And these two say it themselves.
+    if status not in (0, 2, 130) and given[0] not in ("doctor", "onboard"):
         value_free_main(_name_an_old_git)
     return status
 

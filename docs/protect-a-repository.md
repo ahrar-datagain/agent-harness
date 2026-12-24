@@ -37,7 +37,7 @@ protection to check the branch's entire available history.
 
 The harness needs Git 2.54.0 or newer. `harness doctor` checks it. With an
 older one most commands still work. One that fails names the version it found
-and the one it needs. These parts came last:
+and the one it needs. A release candidate counts as older. These parts came last:
 
 | Since | What uses it |
 | --- | --- |

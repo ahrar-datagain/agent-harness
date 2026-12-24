@@ -1196,12 +1196,11 @@ def render(board: Row) -> str:
             out.append(
                 f"  ? {_text(issue['scope'])} merge unavailable because the preview scratch directory is missing."
             )
-        elif issue["reason"] == git_version.TOO_OLD:
-            out.append(
-                f"  ? {_text(issue['scope'])} merge unavailable. {git_version.too_old()}"
-            )
         else:
             out.append(
                 f"  ? {_text(issue['scope'])} {issue['field']} {issue['reason']}"
             )
+    if any(i["reason"] == "merge_failed" for i in board["unknowns"]):
+        if old := git_version.too_old():
+            out.append("  " + old)
     return "\n".join(out)

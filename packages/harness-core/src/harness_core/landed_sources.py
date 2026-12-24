@@ -20,7 +20,7 @@ from itertools import accumulate
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import landings, merge_preview, parity
+from harness_core import git_version, landings, merge_preview, parity
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines
 from harness_core.parity import Row
@@ -318,8 +318,8 @@ def _ask(
 def _missing(answer: merge_preview.Preview) -> str:
     """Why the root may not have it any more, where this merge changes the root."""
     if answer.error:
-        why = _UNASKED.get(answer.error) or merge_preview.reason(answer.error)
-        return why or _UNSAID
+        why = _UNASKED.get(answer.error) or merge_preview.no_scratch(answer.error)
+        return why or f"{_UNSAID} {git_version.too_old()}".rstrip()
     if answer.tree:
         return (
             "The root does not have all of it any more: a later commit took back or"

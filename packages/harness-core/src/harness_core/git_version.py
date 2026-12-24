@@ -2,12 +2,16 @@
 
 This is the only place with the number. `harness doctor` looks at it beforehand. Everybody else
 asks only after Git has failed: most of the harness works with an older one, so nothing is refused
-for its version alone.
+for its version alone. After a failure an old Git is the first thing to look at, and never shown
+to be the reason. So whoever says it also says what else it can be.
 """
 
 import re
+import shutil
 import subprocess
 import sys
+from functools import lru_cache
+from pathlib import Path
 
 from harness_core.leak.repository import offline
 
@@ -16,15 +20,26 @@ from harness_core.leak.repository import offline
 #   2.51  %(objectmode) of `git cat-file`: which files a proof stands for
 #   2.45  trees in place of commits for `git merge-tree`: what a close compares
 NEEDED = "2.54.0"
-TOO_OLD = "git_too_old"
-_VERSION = re.compile(r"git version (\d+(?:\.\d+)+)")
+_VERSION = re.compile(r"git version (\d+(?:\.\d+)+(?:[.-]rc\d+)?)")
 
 
 def here() -> str:
     """The version of the Git that a command finds here, or nothing where it does not say one."""
     try:
-        said = subprocess.run(
+        program = shutil.which("git") or ""
+        file = Path(program).stat()
+    except OSError:
+        return ""
+    return _of(program, (file.st_dev, file.st_ino, file.st_size, file.st_mtime_ns))
+
+
+@lru_cache(maxsize=8)
+def _of(program: str, file: tuple[int, ...]) -> str:
+    """Asked once, however many rows failed. Another Git in the same place is another file."""
+    try:
+        done = subprocess.run(
             ["git", "--version"],
+            executable=program,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -32,33 +47,43 @@ def here() -> str:
             env=offline(None),
             timeout=10,
             check=False,
-        ).stdout
+        )
     except OSError, subprocess.SubprocessError:
         return ""
-    found = _VERSION.match(said)
-    return found[1] if found else ""
+    found = _VERSION.match(done.stdout)
+    return found[1] if found and not done.returncode else ""
 
 
-def _older(version: str) -> bool:
-    have, need = ([int(n) for n in v.split(".")] for v in (version, NEEDED))
-    return have + [0] * (len(need) - len(have)) < need
+def _order(version: str) -> tuple[list[int], bool]:
+    """2.54 is 2.54.0. A release candidate of it comes before it."""
+    numbers, _, candidate = re.sub("[.-]rc", " ", version).partition(" ")
+    parts = [int(n) for n in numbers.split(".")]
+    return parts + [0] * (3 - len(parts)), not candidate
 
 
 def how_to_get() -> str:
     if sys.platform == "darwin":
         return "Run brew install git, and make sure that your shell finds the new one."
     return (
-        "On Ubuntu, sudo add-apt-repository ppa:git-core/ppa and then sudo apt install git"
-        " bring it. For others see https://git-scm.com/install/linux."
+        "On Ubuntu: sudo add-apt-repository ppa:git-core/ppa, sudo apt update, then sudo apt"
+        " install git. For others see https://git-scm.com/install/linux."
     )
+
+
+def older() -> str:
+    """Which Git is here and which one is needed, where it is older. Nothing where it is not."""
+    version = here()
+    if not version or _order(version) >= _order(NEEDED):
+        return ""
+    return f"This machine has Git {version}. The harness needs Git {NEEDED} or newer."
 
 
 def too_old() -> str:
-    """What to say where this Git is older than needed. Nothing where it is not, or does not say."""
-    version = here()
-    if not version or not _older(version):
-        return ""
-    return (
-        f"This machine has Git {version}. The harness needs Git {NEEDED} or newer."
-        f" {how_to_get()}"
-    )
+    """The same with the way to a newer one."""
+    return f"{old} {how_to_get()}" if (old := older()) else ""
+
+
+def or_else(way: str) -> str:
+    """What to do after Git has failed: with an old one first that, and then `way`."""
+    old = too_old()
+    return f"{old} If that is not the reason: {way}" if old else way
