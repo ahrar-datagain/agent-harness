@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 
+from harness_core.leak.repository import offline
+
 # The smallest version with which everything works. What needs the newest ones:
 #   2.54  a check of commits that is set up in Git's configuration, and `git hook list -z`
 #   2.51  %(objectmode) of `git cat-file`: which files a proof stands for
@@ -27,6 +29,7 @@ def here() -> str:
             capture_output=True,
             text=True,
             errors="replace",
+            env=offline(None),
             timeout=10,
             check=False,
         ).stdout

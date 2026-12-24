@@ -16,6 +16,7 @@ from harness_core import (
     git_version,
     landed_sources,
     merge_preview,
+    parity,
     paths,
     proof_plan,
     radar,
@@ -84,7 +85,9 @@ def change(repo: Path, text: str) -> str:
     return git(repo, "rev-parse", "HEAD").decode().strip()
 
 
-def close(config: paths.HarnessPaths, tmp_path: Path) -> dict[str, Any]:
+def close(
+    config: paths.HarnessPaths, tmp_path: Path, first: Callable[[], None]
+) -> dict[str, Any]:
     """A close that has to compare trees: the work goes on from a commit that is not on the line."""
     root, area = repository(tmp_path / "root"), tmp_path / "area"
     git(root, "worktree", "add", "-qb", "topic", str(area))
@@ -94,6 +97,7 @@ def close(config: paths.HarnessPaths, tmp_path: Path) -> dict[str, Any]:
     )["item"]["id"]
     change(area, "mine\n2\n3\n4\nolder\n")
     git(root, "update-ref", LINE, change(root, "mine\n2\n3\n4\n5\n"))
+    first()
     return work.done_work(config, root, WRITER, work_id=wid)
 
 
@@ -140,25 +144,31 @@ def test_how_to_get_a_newer_one_fits_the_system(
     assert ("brew install git" in git_version.how_to_get()) == (platform == "darwin")
 
 
+# The first one has an answer of its own, the other one the general answer of a close.
+@pytest.mark.parametrize("cannot", ["merge-tree", "rev-list"])
 @pytest.mark.parametrize("version", [OLD, NEW])
-def test_a_close_that_cannot_compare_says_which_git_it_needs(
-    config: paths.HarnessPaths, tmp_path: Path, git_is: Says, version: str
+def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    git_is: Says,
+    version: str,
+    cannot: str,
 ) -> None:
-    git_is(f"git version {version}", cannot="merge-tree")
-    closed = close(config, tmp_path)
+    closed = close(
+        config, tmp_path, lambda: git_is(f"git version {version}", cannot=cannot)
+    )
     assert not closed["ok"]
-    [issue] = closed["decision"]["parity"]["issues"]
-    assert issue["code"] == "parity_scan_failed"
+    issues = closed["decision"]["parity"]["issues"]
+    said = [i["message"] for i in issues if i["code"] == "parity_scan_failed"]
     # The same failure of a Git that is new enough has another reason.
-    assert (f"has Git {OLD}." in issue["message"]) == (version == OLD)
-    assert ("Check the repository" in issue["message"]) == (version == NEW)
+    assert (f"has Git {OLD}." in " ".join(said)) == (version == OLD)
+    assert ("Check the repository" in " ".join(said)) == (version == NEW)
 
 
 def test_an_old_git_that_can_do_it_is_not_refused(
     config: paths.HarnessPaths, tmp_path: Path, git_is: Says
 ) -> None:
-    git_is(f"git version {OLD}")
-    assert close(config, tmp_path)["ok"]
+    assert close(config, tmp_path, lambda: git_is(f"git version {OLD}"))["ok"]
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])
@@ -221,6 +231,18 @@ def test_proof_that_git_cannot_read_names_it(git_is: Says, version: str) -> None
     assert told.endswith(
         ("Then run" if version == OLD else "Run") + " `harness verify item`."
     )
+
+
+@pytest.mark.parametrize("version", [OLD, NEW])
+def test_a_landing_and_a_verification_name_it(
+    tmp_path: Path, git_is: Says, version: str
+) -> None:
+    git_is(f"git version {version}")
+    said = parity.unreadable(tmp_path)
+    assert (f"has Git {OLD}." in said) == (version == OLD)
+    # Nothing shows which of the two it is, so an old Git does not hide the other one.
+    assert "an object is missing or cannot be opened" in said and "fsck" in said
+    assert ("If that is not the reason," in said) == (version == OLD)
 
 
 @pytest.mark.parametrize(

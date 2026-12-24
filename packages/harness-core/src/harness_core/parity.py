@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any, Literal, NamedTuple, cast
 
-from harness_core import paths, radar, workspace_policy
+from harness_core import git_version, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines, oid
 from harness_core.processes import finish_group
@@ -381,10 +381,13 @@ def checked_workspace(workspace: Path, *, children: bool = True) -> Path:
 def unreadable(repo: Path) -> str:
     """What is so where Git cannot answer from the store of this repository, and the way on."""
     look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
-    return (
-        "Git cannot read a part of the history here: an object is missing or cannot be"
-        f" opened. `{look}` names it."
-    )
+    damaged = f"an object is missing or cannot be opened. `{look}` names it."
+    if old := git_version.too_old():
+        return (
+            f"Git cannot answer from the history here. {old} If that is not the reason,"
+            f" {damaged}"
+        )
+    return f"Git cannot read a part of the history here: {damaged}"
 
 
 def history_cut(repo: Path) -> bool:
