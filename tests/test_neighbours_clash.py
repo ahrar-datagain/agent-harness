@@ -205,7 +205,7 @@ def all_asks(
     repo = str(one.root / ".git")
 
     def lies(at: Path) -> dict[str, Any]:
-        loose = own_changes.loose(at, languages)
+        loose = own_changes.loose(at, languages, Path(repo), {})
         return {"checkouts": [[str(at), repo]], "loose": {str(at): loose}}
 
     def made(at: Path) -> dict[str, list[str]]:

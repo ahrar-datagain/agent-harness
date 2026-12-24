@@ -85,6 +85,8 @@ class Machine:
         self.id = f"environment-{name}"
         self.root = self.home / "Documents/project"
         self.config = paths.resolve({"HOME": str(self.home)})
+        # What the process that stays knows from one look to the next.
+        self.memory = neighbours_look.Memory()
         t3 = self.home / ".t3/userdata"
         t3.mkdir(parents=True)
         (t3 / "environment-id").write_text(self.id)
@@ -175,9 +177,9 @@ class Machine:
     def look(self, now: float | None = None) -> bool:
         """One look, and what the process that stays asks of Git after it."""
         self.here()
-        memory = neighbours_look.Memory()
-        news = neighbours_look.look(self.config, now, memory=memory)
-        neighbours_clash.settle(self.config.state, memory.git)
+        self.memory.git = neighbours_list.Asked()
+        news = neighbours_look.look(self.config, now, memory=self.memory)
+        neighbours_clash.settle(self.config.state, self.memory.git)
         return news
 
     def ask(self, at: Path) -> None:

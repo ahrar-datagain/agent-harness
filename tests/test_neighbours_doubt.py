@@ -1128,10 +1128,10 @@ def test_a_worktree_that_cannot_be_read_keeps_its_changes_and_is_named(
     assert before["alpha"] and before["beta"]
     real = own_changes.loose
 
-    def fails(checkout: Path, languages: str) -> Any:
+    def fails(checkout: Path, *more: Any) -> Any:
         if checkout == Path(os.path.realpath(b)):
             raise HarnessError("leak_git_failed")
-        return real(checkout, languages)
+        return real(checkout, *more)
 
     def lines() -> list[str]:
         return one.seen("alpha")["machines"][0]["unread"]
@@ -1176,10 +1176,10 @@ def test_one_repository_of_several_that_fails_stays_named(
     one.look(now)
     real = own_changes.loose
 
-    def fails(checkout: Path, languages: str) -> Any:
+    def fails(checkout: Path, *more: Any) -> Any:
         if checkout.name == "web":
             raise HarnessError("leak_git_failed")
-        return real(checkout, languages)
+        return real(checkout, *more)
 
     monkeypatch.setattr(own_changes, "loose", fails)
     for later, name in ((5, "web"), (10, "api")):
@@ -1316,10 +1316,10 @@ def test_what_failed_and_is_gone_is_forgotten(
     """A folder that was taken away, and a thread that was settled."""
     real = own_changes.loose
 
-    def fails(checkout: Path, languages: str) -> Any:
+    def fails(checkout: Path, *more: Any) -> Any:
         if checkout.name in ("beta", "gamma"):
             raise HarnessError("leak_git_failed")
-        return real(checkout, languages)
+        return real(checkout, *more)
 
     monkeypatch.setattr(own_changes, "loose", fails)
     one.thread("alpha")
@@ -1388,11 +1388,11 @@ def test_what_rests_in_a_folder_costs_nothing_when_somebody_works_beside_it(
     real, whole = own_changes.loose, neighbours_look._repository  # pyright: ignore[reportPrivateUsage]
     read, tried = list[str](), list[str]()
 
-    def fails(checkout: Path, languages: str) -> Any:
+    def fails(checkout: Path, *more: Any) -> Any:
         if checkout.name == "bad":
             tried.append("bad")
             raise HarnessError("leak_git_failed")
-        return real(checkout, languages)
+        return real(checkout, *more)
 
     def counted(memory: Any, asked: Any, *more: Any) -> Any:
         read.append(asked.git.parent.name)
@@ -1551,8 +1551,8 @@ def test_many_files_after_a_failure_wait_no_longer_than_others(
     swap(one, a, names, "found = 0", "found = 9")
     clock = time.monotonic
 
-    def slow(checkout: Path, languages: str) -> Any:
-        found = real(checkout, languages)
+    def slow(*asked: Any) -> Any:
+        found = real(*asked)
         monkeypatch.setattr(time, "monotonic", lambda: clock() + 20)
         return found
 

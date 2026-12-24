@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from functools import partial
+from functools import lru_cache, partial
 from itertools import batched
 from pathlib import Path
 from typing import Any, Final
@@ -56,6 +56,7 @@ from harness_core.neighbours_meet import (
     ERRORS,
     LIFE_S,
     LIMIT_S,
+    LINES,
     ONCE_MORE_S,
     PAUSE,
     RARELY_S,
@@ -188,7 +189,8 @@ def _code(exc: Exception) -> str:
     return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
 
 
-def _counts(path: str, ignore: Sequence[str]) -> bool:
+@lru_cache(16_384)
+def _counts(path: str, ignore: tuple[str, ...]) -> bool:
     name = path.rpartition("/")[2]
     return not any(fnmatchcase(path, one) or fnmatchcase(name, one) for one in ignore)
 
@@ -199,9 +201,9 @@ class Memory:
 
     # What the last comparison wants to know of Git.
     git: Asked = Asked()
-    # Of each log the size and the time of the file, and what it says.
-    logs: dict[Path, tuple[tuple[int, int], own_changes.Log]] = field(
-        default_factory=dict[Path, tuple[tuple[int, int], own_changes.Log]]
+    # Of each log the sign of the file, and what it says.
+    logs: dict[Path, tuple[object, own_changes.Log]] = field(
+        default_factory=dict[Path, tuple[object, own_changes.Log]]
     )
     # By repository: commits that are on no branch any more, or that are gone, and what the published lines have.
     old: dict[str, dict[str, own_changes.Commit | None]] = field(
@@ -210,14 +212,44 @@ class Memory:
     copies: dict[str, tuple[list[str], set[str]]] = field(
         default_factory=dict[str, tuple[list[str], set[str]]]
     )
+    # What Git has said of the open files, and by repository of the open commits: for which published lines and branches.
+    diffs: own_changes.Diffs = field(default_factory=dict[Path, Any])
+    open: dict[str, tuple[list[str], set[str], dict[str, own_changes.Commit]]] = field(
+        default_factory=dict[str, tuple[list[str], set[str], Any]]
+    )
+    # How far the clock is from the one that nobody can set.
+    clock: float = field(default_factory=lambda: time.time() - time.monotonic())
+
+    def forgets(self) -> None:
+        """If somebody has set the clock, no time says any more whether a file is still the same."""
+        clock = time.time() - time.monotonic()
+        if abs(clock - self.clock) > 1:
+            self.clock = clock
+            self.logs.clear()
+            self.diffs.clear()
+
+    def commits(
+        self, main: Path, heads: Iterable[str], tips: list[str]
+    ) -> dict[str, own_changes.Commit]:
+        """The open commits of these branches."""
+        wanted, key = {*heads} - {""}, str(main)
+        last, before, known = self.open.pop(key, (tips, set[str](), {}))
+        found: dict[str, own_changes.Commit] | None = None
+        if before and last == tips:
+            # What was thrown away may be gone.
+            with suppress(HarnessError):
+                found = own_changes.commits(main, wanted, tips, before, known)
+        if found is None:
+            found = own_changes.commits(main, wanted, tips)
+        self.open[key] = tips, wanted, found
+        return found
 
     def log(self, at: Path) -> own_changes.Log:
         from harness_core import parity
 
         try:
-            info = at.stat()
-            now = info.st_size, info.st_mtime_ns
-            if at not in self.logs or self.logs[at][0] != now:
+            now = own_changes.sign(at, time.time_ns())
+            if now is None or at not in self.logs or self.logs[at][0] != now:
                 self.logs[at] = now, own_changes.read_log(parity.moves_in(at))
         except OSError, ValueError:
             return own_changes.Log({}, {})
@@ -281,7 +313,7 @@ def _repository(
     mark = digest([own_changes.READER, tips, open_])
     if mark == kept.get("mark"):
         return {**kept, "published": sorted(done & said)}
-    found = own_changes.commits(main, [c.head for c in open_], tips)
+    found = memory.commits(main, [c.head for c in open_], tips)
     logs: dict[str, own_changes.Log] = {}
     beside = parity.store(main) / "logs"
     for ref in parity.ref_inventory(main)[0]:
@@ -360,7 +392,7 @@ class _Work:
     def people(self, at: str, checkout: str, path: str) -> list[Address]:
         """Who has changed a file in a folder. In one's own it is the one who has the folder, unless somebody else that
         works there as well has edited it. In the folder of a project nobody can say it of the others."""
-        if not _counts(path, self.settings[at]["of"][checkout]["ignore"]):
+        if not _counts(path, tuple(self.settings[at]["of"][checkout]["ignore"])):
             return []
         folder = self.who[at]
         if folder.own and len(folder.people) == 1:
@@ -427,11 +459,13 @@ def look(
 ) -> bool:
     """Read what has changed here, and compare. True if there is something that other machines do not know yet. What is to
     be asked of Git is in the memory then: no look waits for it."""
+    memory = memory or Memory()
+    memory.forgets()
     one = _Look(
         config,
         time.time() if now is None else now,
         neighbours.asked(config.state) if asked is None else asked,
-        memory or Memory(),
+        memory,
     )
     try:
         return one.run()
@@ -842,7 +876,8 @@ class _Look:
             stayed = since is not None and self.stayed(since)
             if not known or not inside or meant or stayed or self.again(checkout):
                 read.append(git)
-                ask = partial(_loose, Path(checkout), languages, said)
+                diffs = self.memory.diffs
+                ask = partial(_loose, Path(checkout), languages, Path(git), diffs, said)
                 new = self.tries(checkout, ask, said)
                 if known and not stayed and len(new.keys() - said.keys()) > AT_ONCE:
                     # Of now, because this look may have begun long ago.
@@ -859,11 +894,15 @@ class _Look:
         }
 
 
-def _loose(checkout: Path, languages: str, last: Row) -> Row:
+def _loose(
+    checkout: Path, languages: str, store: Path, known: own_changes.Diffs, last: Row
+) -> Row:
     """What is in no commit in one checkout. What has the same content as before keeps its time."""
     return {
         path: own_changes.dated(when, places, last.get(path, {}))
-        for path, (when, places) in own_changes.loose(checkout, languages).items()
+        for path, (when, places) in own_changes.loose(
+            checkout, languages, store, known
+        ).items()
     }
 
 
@@ -997,7 +1036,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
                 memory.git = neighbours_clash.settle(state, memory.git, time.time())
                 cost = _spent() - before
                 compared += cost
-                rests = time.monotonic() + min(PAUSE * cost, ALL_S)
+                rests = time.monotonic() + min(LINES * cost, ALL_S)
             if now >= ready:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
