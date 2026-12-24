@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import harness_cli
+from harness_cli import t3_sync
 from harness_core import files, paths, skills
 
 
@@ -211,7 +212,7 @@ def test_doctor_pin_checkout_no_guard_nag_and_t3_bridge_check(
     assert all("guard show" not in (c["next"] or "") for c in data["checks"])
     assert codes["t3.delivery_bridge"]["state"] == "fix"
 
-    # t3-sync --check reports drift (exit 3), then passes (exit 0) when binding matches 0.1.17.
+    # t3-sync --check reports drift (exit 3), then passes (exit 0) when binding matches 0.1.17 and T3 answers.
     assert harness_cli.main(["t3-sync", "--check", "--json"]) == 3
     sync_bad = json.loads(capsys.readouterr().out)
     assert (
@@ -233,6 +234,14 @@ def test_doctor_pin_checkout_no_guard_nag_and_t3_bridge_check(
             + "\n"
         ).encode(),
     )
+    assert harness_cli.main(["t3-sync", "--check", "--json"]) == 3
+    silent = json.loads(capsys.readouterr().out)
+    assert silent["bindings"][0]["status"] == "no_answer"
+
+    def answers(*_: object) -> bool:
+        return True
+
+    monkeypatch.setattr(t3_sync, "_answers", answers)
     assert harness_cli.main(["t3-sync", "--check", "--json"]) == 0
     sync_ok = json.loads(capsys.readouterr().out)
     assert sync_ok["ok"] is True
