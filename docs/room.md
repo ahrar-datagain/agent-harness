@@ -374,6 +374,9 @@ any = true                        # they may go there with `--on any` too. Witho
 shell = "wsl.exe -- bash -ls"     # starts bash, which takes its commands from its input. No other shell will do
 ```
 
+`numbers = true` has nothing to do with runs: that machine
+[gives the numbers of migrations](migrations.md#on-several-machines) for this one.
+
 `folder` has to lie in the file system of Linux, not below `/mnt/c`. On the drive
 of Windows every file counts as a program, so no file would be as in the commit.
 
