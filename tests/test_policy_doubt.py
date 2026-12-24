@@ -660,7 +660,9 @@ def filled(call: Callable[..., Any], world: World, **known: object) -> object:
         "list": [],
         "Collection": ["x"],
         "Call": walks.Call(
-            *(paths.resolve(), world.here, world.here, "a-walk"), say=lambda _: None
+            *(paths.resolve(), world.here, world.here, "a-walk"),
+            check=True,
+            say=lambda _: None,
         ),
     }
     given: dict[str, object] = {}
@@ -746,8 +748,8 @@ def test_no_reader_gives_the_rules_of_the_wrong_file(
         and (POLICY, "only_shows") not in set(function.used())
         # A command. Those are run above.
         and not function.module.startswith("harness_cli.")
-        # The second half of `walks.publish`, which has asked for the same setting before it begins this one.
-        and key != ("walks", "_run")
+        # The inner halves of `walks.publish`. It has asked for a setting before it takes the walk that they get.
+        and key not in {("walks", "_run"), ("walks", "_screen")}
     }
     assert {
         ("consult", "load_policy"),
