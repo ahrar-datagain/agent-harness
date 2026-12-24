@@ -75,7 +75,7 @@ on, and goes forward or back from there.
 | --- | --- |
 | Commits, staged, open and new files | Yes, each in the state it had |
 | Stashes | No, they stay in the list where they are. The thread hears how many were made on its branch and what they are called, before it leaves and on arrival. Apply and commit one that it needs, or name its number in the conversation |
-| Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay and are named |
+| Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay. Those whose name has the thread's branch, its number or one of its open work items in it are named, as a project can have a thousand names of other work |
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |
 | Files with secrets: `.env`, `.undo`, keys, notes with a password in them | **No.** Each is named with the reason and the line in it, before the thread leaves and on arrival. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |
@@ -85,15 +85,16 @@ on, and goes forward or back from there.
 | Pictures in the conversation | No. T3 takes only text, the newest 2,000 messages |
 | Schedules, pull request watches, folders of finished helpers | No. They are named |
 
-**An open [work item](work-tickets.md) stays open on the machine where it was started**, with its contract and its proof.
-The command names it before the thread leaves, and the thread reads the same on arrival, with the command that closes the
-item. Over there `harness work` doesn't know it. Don't start it again there: the ticket would have two open items, and the
-second one can be closed without the contract of the first. To close it, bring its new commits to the machine that has the
-item, for example with a push and a fetch, and run the named `harness work … land ITEM --sha=COMMIT --allow-cross-thread`
-there. Don't run `harness work done` in its place, also if a message suggests it: it can judge the old files. `--sha` names
-the commit of one repository. If an item has files in several, the others are judged as they lie there, so check out their
-new commits first, or hand all of it in with `harness work submit` from a folder that has them. If the item has a contract,
-its proof has to be made there too, and the command says what is missing.
+**An open [work item](work-tickets.md) stays open on the machine where it was started**, with its contract and its
+proof. The command names it before the thread leaves, and the thread reads the same on arrival, with the command that
+closes the item. Over there `harness work` doesn't know it. Don't start it again there: the ticket would have two open
+items. If it has a contract, [the start is refused](work-close.md#a-ticket-whose-contract-another-item-has). To close
+it, bring its new commits to the machine that has the item, for example with a push and a fetch, and run the named
+`harness work … land ITEM --sha=COMMIT --allow-cross-thread` there. Don't run `harness work done` in its place, also if
+a message suggests it: it can judge the old files. `--sha` names the commit of one repository. If an item has files in
+several, the others are judged as they lie there, so check out their new commits first, or hand all of it in with
+`harness work submit` from a folder that has them. If the item has a contract, its proof has to be made there too, and
+the command says what is missing.
 
 Old full paths in scripts and notes keep working: a link leads from the old folder's path to the new one. It replaces
 nothing, except a link of ours that leads nowhere any more.
@@ -137,7 +138,9 @@ machine the thread left. The old folder can go once you no longer need it: the r
 compared over there.
 
 T3 always lets the thread begin at once there, with its own sentence "Continue where it left off". If it should stand
-still, its last answer before the move has to say so.
+still, its last answer before the move has to say so. A thread that was settled before is asked to settle itself again at
+the end of that turn, unless something is open or it has answered since. After a click nobody asks it, as it could have
+got new work in the meantime.
 
 ### The order of the conversation
 

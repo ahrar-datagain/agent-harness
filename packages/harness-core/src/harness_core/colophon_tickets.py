@@ -46,7 +46,7 @@ MAX_ASSIGNEE_CHARS: Final = 254
 MAX_OPTIONS_SHOWN: Final = 12
 FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 _LABEL_RE: Final = re.compile(r"[^\s,]{1,64}")
-# What Colophon's client takes as the conversation a ticket was made in: exactly these members beside `kind`.
+# What Colophon's client takes as a conversation: exactly these members beside `kind`, and for a session its machine.
 _ADDRESS_RE: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")
 _CONVERSATIONS: Final = {
     "t3": {"environment_id": _ADDRESS_RE, "thread_id": _ADDRESS_RE},
@@ -1052,6 +1052,8 @@ def takes_conversation(ref: Mapping[str, Any]) -> bool:
     The number of a delegated T3 thread has a `%` in it and can be too long.
     """
     members = _CONVERSATIONS.get(str(ref.get("kind")))
+    if members and ref["kind"] == "native" and "device" in ref:
+        members = {**members, "device": _ADDRESS_RE}
     return (
         members is not None
         and set(ref) == {"kind", *members}
@@ -1256,6 +1258,8 @@ def edit_issue(
     timeout: int = 15,
 ) -> dict[str, Any]:
     """Edit fields or active working conversation on a Colophon issue (leak-screened)."""
+    if isinstance(working_in, Mapping) and not takes_conversation(working_in):
+        raise HarnessError("work_conversation_invalid")
     pairs = list((sets or {}).items())
     ensure_no_leaks([(f"field:{k}", str(v)) for k, v in pairs], ruleset=ruleset)
     args = ["issue", "edit", issue_key]

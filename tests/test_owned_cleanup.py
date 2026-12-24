@@ -560,6 +560,24 @@ def test_stage_denies_unreadable_directory_and_leaves_no_open_handles(
     assert (child / "keep").read_text() == "protected"
 
 
+def test_a_folder_that_nobody_may_read_goes_only_if_that_is_asked(
+    tmp_path: Path,
+) -> None:
+    from harness_core import fs
+
+    stage, other = tmp_path / "stage", tmp_path / "other"
+    (stage / "shut/in/deep").mkdir(parents=True)
+    (stage / "shut/in/deep/file").touch()
+    other.mkdir()
+    (other / "keep").touch()
+    (stage / "shut/link").symlink_to(other)
+    for folder in ("shut/in/deep", "shut/in", "shut", ""):
+        (stage / folder).chmod(0)
+    with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+        area.remove_tree("stage", stage.stat(), stage=True, shut=True)
+    assert not stage.exists() and (other / "keep").exists()
+
+
 def test_stage_walk_only_visits_selected_subtree(tmp_path: Path) -> None:
     import os
     import subprocess

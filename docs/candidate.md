@@ -218,8 +218,11 @@ has the same tip on both lines.
 
 * **Status** reads local refs and the last attempt. It can show a previous pass
   while disconnected. Always use **check** before publishing.
-* **Run** starts a fresh attempt in the workspace receipts database. Each step
-  uses `harness run --on` with the exact commit, a time limit and a new private
+* **Run** starts a fresh attempt in the workspace receipts database. All steps
+  begin at once, and each one waits for room by itself. So a short check doesn't
+  hold up the tests, and one attempt shows everything that fails. A line on the
+  terminal says how a step ended as soon as it has. Each step uses
+  `harness run --on` with the exact commit, a time limit and a new private
   report file. The machine reserves room, prepares and checks its own copy and
   cleans up. An unconfirmed cleanup appears separately. The lead can't submit a
   report file. Reports and the workspace database are trusted to the extent

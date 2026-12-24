@@ -5,7 +5,10 @@ import shlex
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
@@ -38,35 +41,55 @@ def latest(store: Store) -> Row:
             raise HarnessError("candidate_corrupt") from None
 
 
-def _invoke(repo: Path, args: list[str]) -> int:
-    # harness run owns the deadline, process tree and cancellation acknowledgement.
-    with subprocess.Popen(
-        args,
-        cwd=repo,
-        stdin=subprocess.DEVNULL,
-        stdout=sys.stderr,
-        start_new_session=True,
-    ) as child:
-        cancelled = False
+class _Runs:
+    """The runs of one attempt, all at the same time. A signal to this process ends each of them, and none starts later."""
 
-        def cancel(_signum: int, _frame: FrameType | None) -> None:
-            nonlocal cancelled
-            cancelled = True
-            child.terminate()
+    def __init__(self) -> None:
+        # A signal handler runs in the main thread, which may hold it just then.
+        self.lock = threading.RLock()
+        self.open: set[subprocess.Popen[bytes]] = set()
+        self.cancelled = False
 
-        old = {
-            s: signal.signal(s, cancel)
-            for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-        }
+    def cancel(self, _signum: int = 0, _frame: FrameType | None = None) -> None:
+        with self.lock:
+            self.cancelled = True
+            for child in self.open:
+                child.terminate()
+
+    @contextmanager
+    def by_signal(self) -> Generator[None]:
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        old = {s: signal.signal(s, self.cancel) for s in signals}
         try:
-            code = child.wait()
-            return 130 if cancelled else code
+            yield
         finally:
             for sig, handler in old.items():
                 signal.signal(sig, handler)
 
 
-def _step(repo: Path, step: Row, target: Row, machine: str) -> Row:
+def _invoke(repo: Path, args: list[str], runs: _Runs) -> int:
+    # harness run owns the deadline, process tree and cancellation acknowledgement.
+    with runs.lock:
+        if runs.cancelled:
+            return 130
+        child = subprocess.Popen(
+            args,
+            cwd=repo,
+            stdin=subprocess.DEVNULL,
+            stdout=sys.stderr,
+            start_new_session=True,
+        )
+        runs.open.add(child)
+    with child:
+        try:
+            code = child.wait()
+        finally:
+            with runs.lock:
+                runs.open.remove(child)
+    return 130 if runs.cancelled else code
+
+
+def _step(repo: Path, step: Row, target: Row, machine: str, runs: _Runs) -> Row:
     from harness_core import candidate_results as policy
 
     reader = getattr(results, "read_report", None)
@@ -88,7 +111,7 @@ def _step(repo: Path, step: Row, target: Row, machine: str) -> Row:
             args.extend(["--tool", step["tool"]])
         if "prepare" in step:
             args.extend(["--prepare", shlex.join(step["prepare"])])
-        code = _invoke(repo, [*args, "--", *policy.command(step)])
+        code = _invoke(repo, [*args, "--", *policy.command(step)], runs)
         try:
             report = cast(Row, reader(path))
         except HarnessError as exc:
@@ -97,6 +120,38 @@ def _step(repo: Path, step: Row, target: Row, machine: str) -> Row:
         if report.get("reason") in ("prepare_failed", "prepare_timed_out"):
             job["advice"] = step.get("prepare_hint", "Preparation failed.")
         return job
+
+
+def _all(store: Store, identity: Row, plans: Row, machine: str) -> Row:
+    """Every step at once, in the order of the plan. Each one waits for room by itself, and says how it ended.
+
+    None waits for another. So a check of a few seconds is not in front of the tests, and whoever has to mend something
+    sees all of it after one attempt.
+    """
+    # A lock of its own for what is said. Whoever cancels must never wait for a terminal that has stalled.
+    runs, turn = _Runs(), threading.Lock()
+
+    def one(key: str, step: Row) -> Row:
+        on, target = step.get("on", machine), identity["targets"][key]
+        try:
+            job = _step(store.repos[key], step, target, on, runs)
+        except BaseException:
+            # Here and at once. Below, somebody may still wait for a step that comes before this one in the plan.
+            runs.cancel()
+            raise
+        why = f": {job['message']}" if job["message"] else ""
+        with turn:
+            print(f"{key} · {step['name']} · {job['state']}{why}", file=sys.stderr)
+        return job
+
+    # An empty plan never gets here (`candidate_results.status`).
+    with runs.by_signal(), ThreadPoolExecutor(sum(map(len, plans.values()))) as pool:
+        begun = {key: [pool.submit(one, key, step) for step in plan] for key, plan in plans.items()}  # fmt: skip
+        try:
+            return {key: [job.result() for job in jobs] for key, jobs in begun.items()}
+        except BaseException:
+            runs.cancel()
+            raise
 
 
 def execute(store: Store, identity: Row, plans: Row, request: Request) -> str:
@@ -117,20 +172,8 @@ def execute(store: Store, identity: Row, plans: Row, request: Request) -> str:
             "INSERT OR REPLACE INTO candidate_attempts VALUES(?,?,?)",
             (line, token, json.dumps(row)),
         )
-    for key, plan in plans.items():
-        jobs[key] = []
-        for step in plan:
-            job = _step(
-                store.repos[key],
-                step,
-                identity["targets"][key],
-                step.get("on", machine),
-            )
-            jobs[key].append(job)
-            if job["state"] != "passed":
-                break
-        if jobs[key][-1]["state"] != "passed":
-            break
+    for key, ended in _all(store, identity, plans, machine).items():
+        jobs[key] = ended
     request.confirm()
     row["finished_at"] = datetime.now(UTC).isoformat()
     with receipts.open_db(store.config, store.workspace, write=True) as db:

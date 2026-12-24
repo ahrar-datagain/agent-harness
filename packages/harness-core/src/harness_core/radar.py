@@ -1821,7 +1821,7 @@ def snapshot(
         else []
     )
     from harness_core import locks as locks_mod
-    from harness_core import migration_view, neighbours
+    from harness_core import migration_view, neighbours, pulls
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
@@ -1913,6 +1913,7 @@ def snapshot(
         "everywhere": neighbours.overview(
             config.state, owner_ids(self_thread or ""), float(ts)
         ),
+        "pull_requests": pulls.of_project(config.state, ws),
         "alembic_warnings": alembic_warnings,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1991,9 +1992,10 @@ def format_radar_text(data: dict[str, Any]) -> str:
                 for h in col["holders"]
             )
             lines.append(f"  ! {col['path']} -> {who}")
-    from harness_core import neighbours
+    from harness_core import neighbours, pulls
 
     lines.extend(neighbours.render(data.get("everywhere", {}), time.time()))
+    lines.extend(pulls.render(data.get("pull_requests", {})))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
     if active_locks:
         bits = [
@@ -2115,6 +2117,7 @@ def build_brief(
         handoff_interval,
         neighbours,
         parity,
+        pulls,
         watchdog,
     )
     from harness_core.errors import render
@@ -2169,6 +2172,15 @@ def build_brief(
 
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
+    if data.get("checkout", "root") == "root":
+        # The lead works there. Whoever has a worktree is told of its own.
+        news += pulls.brief(
+            config.state,
+            data["pull_requests"],
+            owner_ids(self_thread or ""),
+            time.time(),
+            once=advisory,
+        )
     try:
         if kept_up := history_night.line():
             news.append(kept_up)

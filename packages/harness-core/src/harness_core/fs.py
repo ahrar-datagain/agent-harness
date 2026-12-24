@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -138,13 +139,21 @@ class SafeDir:
         os.rmdir(_name(name), dir_fd=self.fd)
 
     def remove_tree(
-        self, name: str, expected: os.stat_result, *, stage: bool = False
+        self,
+        name: str,
+        expected: os.stat_result,
+        *,
+        stage: bool = False,
+        shut: bool = False,
     ) -> None:
         """Empty only the named folder through its own handle, then check its name again.
 
         Only the holder of a private stage lock may request owner writes. A
         completed publish can leave the old name absent after a failed sync.
         Never change modes through a handle retained from before publication.
+
+        A folder that its owner may not read is protected and refused. Only
+        with `shut` it goes too: whoever is killed in a test leaves such ones.
         """
         _name(name)
         if stage:
@@ -165,7 +174,14 @@ class SafeDir:
         def descend(parent: SafeDir, child: str, original: os.stat_result) -> None:
             parent.check_folder(child, original)
             path = parent.path / child
-            fd = os.open(child, _directories.DIR, dir_fd=parent.fd)
+            try:
+                fd = os.open(child, _directories.DIR, dir_fd=parent.fd)
+            except PermissionError:
+                if not shut:
+                    raise
+                _check(original.st_dev == expected.st_dev, path)
+                _let_in(parent, child, original)
+                fd = os.open(child, _directories.DIR, dir_fd=parent.fd)
             try:
                 info = os.fstat(fd)
                 _check(
@@ -281,6 +297,21 @@ class SafeDir:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _let_in(parent: SafeDir, child: str, original: os.stat_result) -> None:
+    """Give a folder that nobody may read back to its owner. Without that right it cannot even be opened to do so."""
+    if sys.platform != "linux":
+        os.chmod(child, 0o700, dir_fd=parent.fd, follow_symlinks=False)
+        return
+    held = os.open(child, _directories.DIR | os.O_PATH, dir_fd=parent.fd)
+    try:
+        info = os.fstat(held)
+        mine = os.path.samestat(original, info) and info.st_uid == os.geteuid()
+        _check(mine, parent.path / child)
+        os.chmod(f"/proc/self/fd/{held}", 0o700)
+    finally:
+        os.close(held)
 
 
 def owned_tree(

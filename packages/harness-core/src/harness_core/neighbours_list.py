@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, neighbours, own_changes, threads
-from harness_core.neighbours import APART, CLASH, CROWD, Row, address
+from harness_core.neighbours import APART, CLASH, CROWD, READY, Row, address
 from harness_core.threads import Address
 
 SAME_S: Final = 60
@@ -34,8 +34,6 @@ two hours that was so for 273."""
 FEW: Final = 3
 """Two that change one function are told all the same, if no more threads than these change it. What more of them change is
 a large screen or a helper of many tests, as real lists show."""
-READY: Final = -1.0
-"""Stands for the time at which something was told that lies ready and was not read yet."""
 MOST: Final = 20
 """How many parts of a machine are kept in mind that did not get through the door."""
 LARGEST: Final = 1 << 25
@@ -54,6 +52,9 @@ SETTINGS: Final = "the settings of "
 """How such a line begins, and no other one. A long line is cut at its end."""
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
+_PULL: Final = re.compile(
+    r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII
+)
 
 
 class Part(NamedTuple):
@@ -215,6 +216,81 @@ def _offer(said: Any) -> Row:
     return {}
 
 
+def _url(said: object) -> str:
+    if not isinstance(said, str) or not _PULL.fullmatch(said):
+        raise ValueError("no pull request")
+    return said
+
+
+def _pull(said: Row) -> Row:
+    from harness_core.pulls import WHY
+
+    if not (why := [str(one) for one in said["why"] if one in WHY]):
+        raise ValueError("no reason")
+    return {
+        **{"url": _url(said["url"]), "repo": _texts(200)(said["repo"])},
+        **{"title": _texts(120)(said["title"]), "branch": _texts(400)(said["branch"])},
+        **{"id": _id_or_none(said["id"]), "why": why, "date": bool(said["date"])},
+        **{key: _time(said[key]) for key in ("since", "asked")},
+        "old": _number(said["old"]),
+    }
+
+
+def _those[T](said: object, one: Callable[[Any], T]) -> list[T]:
+    """Those that have the right form. A newer harness may say something more in one of them, and all others count."""
+    found: list[T] = []
+    for value in _list(said, lambda value: value):
+        with suppress(*ODD):
+            found.append(one(value))
+    return found
+
+
+def _pulls(said: Any) -> Row:
+    """The forgotten pull requests that a machine knows. In another form it says nothing of them, and all else counts."""
+    with suppress(*ODD):
+        return {
+            "of": _those(said["of"], _pull),
+            "holds": _table(said["holds"], _id_or_none, _number),
+            "covered": _table(said["covered"], _id, _time),
+            "lacks": _table(said["lacks"], _id, _texts(80)),
+            "more": _number(said["more"]),
+        }
+    return {}
+
+
+def _left(said: Any) -> Row:
+    """Which pull requests somebody has said to leave alone: until when, and when that was said."""
+
+    def one(row: Any) -> tuple[str, list[float]]:
+        url, (until, at) = row
+        return _url(url), [_time(until), _time(at)]
+
+    with suppress(*ODD):
+        return dict(_those([*said.items()], one))
+    return {}
+
+
+def _linked(said: Any) -> Row:
+    """Which threads belong to a pull request, by its address, and since when it is over."""
+
+    def one(way: Any) -> list[str]:
+        who, kind = way
+        return [_addresses(who), "thread" if kind == "thread" else "parent"]
+
+    def ways(both: Any) -> tuple[str, list[list[str]]]:
+        return _url(both[0]), _those(both[1], one)
+
+    def over(both: Any) -> tuple[str, float]:
+        return _url(both[0]), _time(both[1])
+
+    with suppress(*ODD):
+        return {
+            "to": dict(_those([*said["to"].items()], ways)),
+            "over": dict(_those([*said["over"].items()], over)),
+        }
+    return {}
+
+
 def _whose(said: Any) -> list[str]:
     """Of which repository each line of `unread` is. What does not say it can be of any."""
     with suppress(*ODD):
@@ -243,9 +319,12 @@ def plain(name: str, said: Row) -> Row:
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
                 "trouble": _texts(120)(said["trouble"]),
-                # The first harnesses with this list do not say these two.
+                # The first harnesses with this list do not say these.
                 "whose": _whose(said.get("whose", [])),
                 "offer": _offer(said.get("offer", {})),
+                "pulls": _pulls(said.get("pulls", {})),
+                "linked": _linked(said.get("linked", {})),
+                "left": _left(said.get("left", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
@@ -393,6 +472,20 @@ class World:
     )
     # By machine: what it has for new work.
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
+    # Our forgotten pull requests by their address, as they were seen last. Who has linked each, and since when it is over.
+    pulls: dict[str, Row] = field(default_factory=dict[str, Row])
+    linked: dict[str, list[list[str]]] = field(
+        default_factory=dict[str, list[list[str]]]
+    )
+    over: dict[str, float] = field(default_factory=dict[str, float])
+    left: dict[str, tuple[float, float]] = field(
+        default_factory=dict[str, tuple[float, float]]
+    )
+    # By repository: how many are on hold, when it was asked for last, and why it cannot be.
+    holds: dict[str, int] = field(default_factory=dict[str, int])
+    covered: dict[str, float] = field(default_factory=dict[str, float])
+    lacks: dict[str, str] = field(default_factory=dict[str, str])
+    more: int = 0
     # What a machine could not read, and why it knows no threads.
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     # By machine and line of these: the repositories, and an empty one if it is not known. Two can have one name.
@@ -408,6 +501,31 @@ class World:
         for place, when in places.items():
             at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
             at[place] = max(at.get(place, 0.0), when)
+
+    def add_pulls(self, name: str, shift: float, all_: Row) -> None:
+        said, linked = all_.get("pulls", {}), all_.get("linked", {})
+        for url, (until, at) in all_.get("left", {}).items():
+            # Whoever has said something last, on whichever machine.
+            new = at + shift, until
+            self.left[url] = max(new, self.left.get(url, new))
+        for row in said.get("of", ()):
+            row = {**row, "since": row["since"] + shift, "asked": row["asked"] + shift}
+            last = self.pulls.get(row["url"], row)
+            # A machine can see one of which it has no checkout. Another one that has it knows the repository.
+            id_ = row["id"] or last["id"]
+            newest = max(last, row, key=lambda one: one["asked"])
+            self.pulls[row["url"]] = {**newest, "id": id_}
+        for id_, n in said.get("holds", {}).items():
+            self.holds[id_] = max(n, self.holds.get(id_, 0))
+        for id_, when in said.get("covered", {}).items():
+            self.covered[id_] = max(when + shift, self.covered.get(id_, 0.0))
+        for id_, why in said.get("lacks", {}).items():
+            self.lacks.setdefault(id_, f"{why} on {name}")
+        self.more = max(self.more, said.get("more", 0))
+        for url, ways in linked.get("to", {}).items():
+            self.linked.setdefault(url, []).extend(ways)
+        for url, when in linked.get("over", {}).items():
+            self.over[url] = max(when + shift, self.over.get(url, 0.0))
 
 
 def world(db: Any, here: str) -> tuple[World, Found]:
@@ -478,6 +596,8 @@ def _world(
         for why, id_ in zip_longest(said["unread"], said["whose"], fillvalue=""):
             all_.whose.setdefault((machine, why), set()).add(id_)
         all_.offers[machine] = said["offer"]
+        name = machines[machine][0] if machine in machines else "another machine"
+        all_.add_pulls(name, shift, said)
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.
@@ -779,6 +899,11 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             lines = ""
         is_ = _Told(began, latest, at, settled, light, lines, warned, text(asked))
         rows.append((*key, *is_[:4], is_.said(said)))
+    from harness_core import pulls
+
+    # Also if there is none: that is an answer, and not the same as no answer.
+    for me, thing in pulls.tell(db, state, all_, here, lying, now):
+        ready[me].append(thing)
     neighbours.lay(state, ready, lying)
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
     db.executemany(

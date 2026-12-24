@@ -23,7 +23,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 ## Daily Core CLI
 
 - `harness brief` — Compact (<10-line) situational brief for session start / handoff
-- `harness radar [threads | who PATH | who --commit COMMIT]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address. Of a commit: where it was made and lies, who handed it in and which landing brought it
+- `harness radar [threads | who PATH | who --commit COMMIT | pulls [leave|again URL]]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address. Of a commit: where it was made and lies, who handed it in and which landing brought it. It also names [our own pull requests that somebody has forgotten](docs/pull-requests.md)
 - `harness work [place|start|status|spec|prove|waive|context|handoff|verify|submit|land|done|sync|config]` — [Who already holds what new work is about, and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place), and the unified Colophon work-item lifecycle with versioned acceptance contracts, structural Context Pack, offline sync, and proof-gated completion
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
@@ -35,7 +35,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
 - `harness roster [versions | upgrade | use | back | pin | release | allow | noted]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
-- `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE|here|any --commit REV --tests --parts N] -- COMMAND` / `harness machines [--set-up]` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
+- `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE|here|any|all --commit REV --tests --parts N] -- COMMAND` / `harness machines [--set-up]` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
 - `harness move [thread --to MACHINE | project FOLDER --to MACHINE | back | finish]` — Take a [T3 thread or a project to another machine](docs/move.md) with its conversation, code, open work and notes, and show what stands where
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness memory [find|add|retire|status]` — What we know or have decided, as [dated notes](docs/memory.md): a few pointers for a question and its related words, a note recorded in one call, one that no longer holds replaced or retired where it is, with a way back
@@ -50,6 +50,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/receipts.py` — Deterministic Tree-SHA verification & blind-review receipts + flake tracking
 - `packages/harness-core/src/harness_core/colophon_tickets.py` — Direct Colophon CLI ticket client with leak gating & project discovery
 - `packages/harness-core/src/harness_core/work.py` — Unified work-item lifecycle, versioned acceptance contracts, proof attempts/waivers, shared completion gate, and bounded Colophon outbox sync
+- `packages/harness-core/src/harness_core/ticket_marks.py` — Which work item has the contract of a ticket, said on the ticket for all machines
 - `packages/harness-core/src/harness_core/context_pack.py` — Single-pass structural Context Pack (`harness work context`) with blob-SHA symbol cache and leak-screened `handoff`
 - `packages/harness-core/src/harness_core/line_versions.py` — What is known of each version of a model line, what people said, and the one answer to which is used, worked out each time (`version_evidence.py`: which runs count for a version; `version_trials.py`: one look, which finds what passed and what failed, and what a person can do; `version_news.py`: what a look found, said at each session start until a person answers)
 - `packages/harness-core/src/harness_core/watchdog.py` — Lightweight (<20ms) retry-loop, edit-churn & workspace-bloat watchdog
@@ -68,10 +69,11 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & the reservations of migration numbers
 - `packages/harness-core/src/harness_core/migration_map.py` — The one map of all migrations, read from Git (`migration_view.py`: what one agent sees of it, without Git, at a turn; `migration_giver.py`: one machine gives the numbers and all others ask it)
 - `packages/harness-core/src/harness_core/neighbours.py` — Who changes the same place, on all machines: what a hook reads and a person is shown (`threads.py`: T3's open threads; `own_changes.py`: what a branch has made itself, and where; `neighbours_look.py`: one look at this machine; `neighbours_list.py`: the list and what is told once; `neighbours_clash.py`: whether the lines of two clash; `neighbours_meet.py`: the exchange; `neighbours_place.py`: where new work belongs)
+- `packages/harness-core/src/harness_core/pulls.py` — Our own forgotten pull requests: who hears of one, and the words (`pulls_ask.py`: the one question a day to GitHub, and what counts as forgotten)
 - `packages/harness-core/src/harness_core/history.py` — One run of the daily text, what holds wherever it is cut off, and forgetting (`history_t3.py`, `history_sessions.py`: what the sources hold; `history_rules.py`: what counts as said; `history_days.py`: the files, which are only added to; `history_known.py`: a secret named once goes everywhere; `history_state.py`: settings and the one state file; `history_find.py`: search and status; `history_night.py`: is it kept up, the line at session start, the timer; `user_timer.py`: what any nightly run needs from systemd)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
-- `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go
+- `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go, `spread.py` shares one set between several
 - `packages/harness-core/src/harness_core/move.py` — A thread that moves: the record, the way there and back (`move_there.py`: the other end, sent along; `move_code.py`: its code on this side; `move_t3.py`: the one request to T3; `move_projects.py`: whole projects and the table)
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
@@ -97,6 +99,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)
 - Everybody's migrations, what is red and what to do: [docs/migrations.md](docs/migrations.md)
 - Who works where, on all machines, and how they are told: [docs/neighbours.md](docs/neighbours.md)
+- Our own pull requests that somebody has forgotten: [docs/pull-requests.md](docs/pull-requests.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)

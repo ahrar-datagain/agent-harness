@@ -281,8 +281,22 @@ def stashes(row: Mapping[str, Any], where: str) -> list[str]:
     return said
 
 
-def stays(row: Mapping[str, Any]) -> list[str]:
-    """What only this machine holds of a repository and nobody has mentioned, in one line for each kind."""
+def _spelled(name: str) -> str:
+    """A name without its signs. No name in Git has a colon, and people write another sign for a slash."""
+    return f"-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}-"
+
+
+def is_named_after(ref: str, own: Iterable[str]) -> bool:
+    """Whether one of these stands in the name of a ref, as a whole."""
+    return any(_spelled(one) in _spelled(ref) for one in own if one)
+
+
+def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
+    """What only this machine holds of a repository and nobody has mentioned, in one line for each kind.
+
+    `own` is what the names of this thread's work have in them. A project can have a thousand names of other work, and
+    those stay where they are for everybody.
+    """
     repo, name = Path(row["path"]), row["name"]
     names = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
     refs = [one.split(" ", 1) for one in names.splitlines()]
@@ -298,15 +312,16 @@ def stays(row: Mapping[str, Any]) -> list[str]:
     odd = {ref: one for one, ref in refs if not ref.startswith(common)}
     goes = [row["commit"], row["open"], row["staged"], *row["named"]]
     held = goes + [one for one, ref in refs if ref not in odd]
-    alone = _alone(repo, odd.values(), held)
+    mine = {ref: one for ref, one in odd.items() if is_named_after(ref, own)}
+    alone = _alone(repo, mine.values(), held)
     said = [
         f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"
         for one in submodules(repo)
     ]
-    if kept := [ref for ref, one in odd.items() if one in alone]:
+    if kept := [ref for ref, one in mine.items() if one in alone]:
         said.append(
-            f"{name}: {len(kept)} name(s) such as {kept[-1]} hold commits that neither the conversation nor the notes "
-            "mention. They stay here"
+            f"{name}: {len(kept)} name(s) of your own work, such as {kept[-1]}, hold commits that neither the "
+            "conversation nor the notes mention. They stay here"
         )
     logged = run_git(repo, "reflog", "show", "--format=%H", "HEAD", check=False)
     ids = list(dict.fromkeys(logged.split()))[:_REFLOG]

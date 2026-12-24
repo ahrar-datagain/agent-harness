@@ -11,14 +11,17 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from harness_core import files, inbox
+from harness_core import files, inbox, paths
 from harness_core.errors import HarnessError
-from harness_core.processes import finish_group
+from harness_core.processes import alive, finish_group
 
 from .store import (
     Doc,
@@ -44,12 +47,10 @@ def compatible_version(installed: bytes | str, expected: str) -> bool:
     """Allow compatible T3 patch releases (same major.minor) without breaking delivery/routing."""
     raw = installed.encode() if isinstance(installed, str) else installed
     m_inst = _VERSION_RE.fullmatch(raw.strip())
-    m_exp = re.fullmatch(r"([0-9]+)\.([0-9]+)\.[0-9]+", expected.strip())
+    m_exp = _VERSION_RE.fullmatch(f"t3 v{expected.strip()}".encode())
     if not m_inst or not m_exp:
         return raw.strip() == f"t3 v{expected}".encode()
-    return m_inst.group(1).decode() == m_exp.group(1) and m_inst.group(
-        2
-    ).decode() == m_exp.group(2)
+    return m_inst.groups() == m_exp.groups()
 
 
 def invoke_client(
@@ -94,6 +95,53 @@ def invoke_client(
             return output
         require(child.returncode == 0, "transport")
         return output.strip()
+
+
+def _owns(place: Path) -> bool:
+    """Whether a T3 holds the store in this folder. It keeps this lock as long as it runs, and a client that gets it may
+    change the store (`serverOwnership.ts`). It is only looked at, as T3's own `isServerOwnershipHeld` does."""
+    lock = (place / "server-owner.sqlite").resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(lock, uri=True, timeout=0)) as db:
+            db.execute("SELECT 1 FROM sqlite_schema").fetchone()
+    except sqlite3.OperationalError as exc:
+        return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    return False
+
+
+def t3_runs() -> bool:
+    """Whether the T3 of this home runs and can be reached. A T3 that was killed leaves its address behind, and another
+    program can have its port or its process number by now."""
+    try:
+        place = paths.t3_home().expanduser() / "userdata"
+        said: Doc = json.loads((place / "server-runtime.json").read_bytes())
+        at = urlsplit(str(said["origin"]))
+        port = at.port or {"http": 80, "https": 443}[at.scheme]
+        # The process first: a look at the lock must not meet a T3 that is just starting.
+        if not (at.hostname and alive(said["pid"]) and _owns(place)):
+            return False
+        with socket.create_connection((at.hostname, port), timeout=5):
+            return True
+    except (
+        HarnessError,
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        OverflowError,
+        sqlite3.Error,
+    ):
+        return False
+
+
+def ask_t3(client: Path, payload: bytes, *, stream: bool = False) -> bytes:
+    """The one way to start a client, and only while T3 runs.
+
+    A client opens T3's store before it looks for T3. When no T3 holds the store, the client brings it to its own
+    version. The T3 that is installed may be older, and would then refuse its own store.
+    """
+    require(t3_runs(), "transport")
+    return invoke_client(["node", "--no-warnings", str(client)], payload, stream=stream)
 
 
 def receipts(output: bytes, notices: list[Doc]) -> Doc:
@@ -155,10 +203,8 @@ def client(store: Store, project: str) -> Transport:
 
     def send(data: Doc) -> Doc:
         stream = data.get("inspect") is False
-        raw = invoke_client(
-            ["node", "--no-warnings", str(target)],
-            canonical({**data, "stream": stream}).encode(),
-            stream=stream,
+        raw = ask_t3(
+            target, canonical({**data, "stream": stream}).encode(), stream=stream
         )
         if stream:
             return receipts(raw, data["notices"])

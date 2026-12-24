@@ -67,6 +67,8 @@ SETTINGS: Final = (
     "pause_file",
     "end",
 )
+# The only one that can be left out. A machine that says `false` takes no part in a set that is shared out to several.
+SHARED: Final = "shared_sets"
 # Some of a core is always at work, also on a machine with nothing to do. So much counts as idle for whoever needs all.
 NOISE: Final = 0.5
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
@@ -88,6 +90,7 @@ class Ceiling:
     only_on: str = ""
     keep_idle: float = 0
     disk_wait: float = math.inf
+    shared_sets: bool = True
 
 
 @dataclass(frozen=True)
@@ -142,8 +145,10 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
     if not isinstance(row, dict):
         raise _wrong("room", "not_a_table")
     room = cast(dict[str, Any], row)
-    if room.keys() - {*SETTINGS}:
+    if room.keys() - {*SETTINGS, SHARED}:
         raise _wrong("unknown_setting", "unknown_setting")
+    if type(room.get(SHARED, True)) is not bool:
+        raise _wrong(SHARED, "not_true_or_false")
     for key in SETTINGS:
         if key not in room:
             raise _wrong(key, "missing")
@@ -199,6 +204,7 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         only_on="" if only_on == OFF else only_on,
         keep_idle=kept["keep_idle_cores"],
         disk_wait=disk_wait,
+        shared_sets=room.get(SHARED, True),
     )
 
 

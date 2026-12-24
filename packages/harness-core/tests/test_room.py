@@ -257,6 +257,7 @@ def test_a_line_that_is_missing_is_never_a_wider_limit(
         (given(only_on_cpus='"0"', keep_idle_cores=1), "cores"),
         (given(4, max_load=4), "cores"),
         (given(core=3), "unknown_setting"),
+        (given(shared_sets='"no"'), "shared_sets"),
         (given(4, only_on_cpus='"0-2"'), "only_on_cpus"),
         (given(only_on_cpus='"3-0"'), "only_on_cpus"),
         (given(only_on_cpus='"0-9999"'), "only_on_cpus"),

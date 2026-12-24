@@ -134,6 +134,8 @@ elif name == "issue list":
     print(json.dumps([v for v in db["issues"].values() if not proj or v["project"] == proj]))
 elif name == "issue history":
     print(json.dumps(db.get("history", [])))
+elif name == "issue edit":
+    print(json.dumps(db["issues"][args[2]]))
 elif name == "issue view":
     issue = db["issues"].get(args[2])
     if not issue:
@@ -1121,7 +1123,8 @@ def test_ticket_answer_lost_after_commit_replays_exact_request(
     assert sync["ok"] and sync["synced_items"] == 1
     after = _state(state)
     assert after["answers"] == before["answers"]
-    assert after["calls"].count("issue view") == before["calls"].count("issue view")
+    # The request is the same. Whether another item has the ticket's contract by now is asked before each one.
+    assert after["calls"].count("issue view") - before["calls"].count("issue view") == 1
     assert after["issues"]["DEMO-1"]["version"] == 9
     assert not work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"][
         "pending_sync"
@@ -1265,6 +1268,7 @@ def test_ticket_answer_offline_create_precedes_the_frozen_move(env: AnswerEnv) -
         "issue create",
         "issue view",
         "issue move",
+        "issue view",
         "issue move",
     ]
 
@@ -1364,6 +1368,7 @@ def test_ticket_answer_one_sql_batch_per_page(
         with monkeypatch.context() as m:
             m.setattr(sqlite3, "connect", trace)
             m.setattr(colophon_tickets, "comment_issue", Mock(return_value={}))
+            m.setattr(colophon_tickets, "view_issue", Mock(return_value={}))
             statements.clear()
             result = work.sync_work(cfg, ws, actor, refresh_remote=False)
         assert result["ok"] and result["synced_items"] == min(size, 50)

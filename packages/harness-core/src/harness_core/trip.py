@@ -24,13 +24,15 @@ import os
 import re
 import select
 import shlex
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from concurrent.futures import InvalidStateError
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -67,6 +69,9 @@ _PREPARE_S: Final = (
     600.0  # For everything before the command, while the place is held already.
 )
 _LOOK_S: Final = 120.0
+_ASKED_S: Final = (
+    60.0  # Until a place knows which part it is for. After that somebody else gets it.
+)
 _REPLY_S: Final = 60.0
 _LEAVE_S: Final = 5.0  # For the clean-up after a look, whose answer is there already.
 _LARGEST: Final = 1 << 26
@@ -78,8 +83,14 @@ _ANSWER: Final = {
     "prepare": [results.PREPARED],
 }
 _CHANGED: Final = "machine_settings_changed"
+NOT_SHARED: Final = "room_not_for_shared_sets"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
-_TEMP: Final = Path("/tmp")
+# On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
+# another file system, though nobody has asked for either.
+_TEMP: Final = Path("/var/tmp")
+_BEFORE: Final = Path(
+    "/tmp"
+)  # Where it was until 24 December 2026. What was killed there is still cleared.
 # Many small databases are written several times as fast here. What lies in it counts in the memory of the run.
 _MEMORY: Final = Path("/dev/shm")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
@@ -388,8 +399,10 @@ def travel(
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
     in_memory: bool = False,
+    shared: parts.Share | None = None,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
+    heard: Callable[[parts.Gathered], None] = lambda _so_far: None,
 ) -> Arrival:
     """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
 
@@ -404,6 +417,11 @@ def travel(
     `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
     content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
     temporary files lie there.
+
+    `heard` gets what is known of the set each time a part has ended.
+
+    With `shared` other machines run parts of the same set. Then this says only how the trip has ended, and what the set
+    is worth is for whoever has `shared` them out (`harness_core.spread`).
     """
     outside()
     job = {
@@ -420,6 +438,7 @@ def travel(
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
         "in_memory": in_memory,
+        "shared": shared is not None,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
@@ -435,13 +454,26 @@ def travel(
     try:
         with _connected(machine, stop, prints=1) as line:
             line.send(b"j", json.dumps(job).encode())
+            if shared:
+                shared.queue.more.append(partial(_hint, line, b"m"))
+                shared.queue.all_in.then(partial(_hint, line, b"o"))
             # Its own limits end it long before this.
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
                 with _understood():
                     # Nothing of a set can be there before the content is.
                     if message[0] == b"p" and count and sent:
-                        shown.take(json.loads(message[1]))
+                        (shared or shown).take(json.loads(message[1]))
+                        heard(shared.so_far if shared else shown)
+                        if shared and shared.over:
+                            line.send(b"o")
+                        continue
+                    if message[0] == b"n" and shared and shared.planned:
+                        slot = json.loads(message[1])
+                        line.send(b"n", json.dumps([slot, shared.next()]).encode())
+                        if shared.queue.left and not shared.over:
+                            # One came back while it was told that there is none.
+                            line.send(b"m")
                         continue
                     said = message[1].decode()
                     # Nothing else is said, and the content is asked for once.
@@ -464,6 +496,8 @@ def travel(
                 if shown.found is not None:
                     # Of this answer only the time counts then.
                     outcome = replace(shown.end(), ran_s=outcome.ran_s)
+                elif shared and shared.planned:
+                    pass  # What its parts have shown was told.
                 elif outcome.outcome not in parts.STOPS and (count or not sent):
                     # Without the content, or before the tests of a set are named, nothing can have run.
                     raise ValueError
@@ -506,22 +540,40 @@ def travel(
         # We hung up, or it no longer heard us, though we still heard it.
         ending = "not_started" if outcome.never_began or not sent else "lost"
         outcome = replace(outcome, outcome=ending, reason=kept or "connection_one_way")
-    if not tests or (outcome.never_began and not shown.rows):
+    if shared or not tests or (outcome.never_began and not shown.rows):
         return arrival(outcome, changed)
     seen = shown.judge() if count else results.judge(results.read(text))
-    if outcome.outcome == "finished":
-        wrong = ""
-        if any(side != "only in the folder" for side, _ in changed):
-            wrong = "content_changed"
-        elif not outcome.looked:
-            wrong = "not_looked_at"
-        elif seen["wrong"]:
-            wrong = "tests"
-        if wrong:
-            outcome = replace(outcome, outcome="incomplete", reason=wrong)
-        elif seen["failed"] and not outcome.exit_code:
-            outcome = replace(outcome, exit_code=1, reason="tests_failed")
-    return arrival(outcome, changed, seen)
+    return arrival(worth(outcome, changed, seen), changed, seen)
+
+
+def worth(
+    outcome: Outcome, changed: Iterable[tuple[str, str]], seen: Mapping[str, Any]
+) -> Outcome:
+    """What a run of tests proves that came to its end."""
+    if outcome.outcome != "finished":
+        return outcome
+    wrong = ""
+    if any(side != "only in the folder" for side, _ in changed):
+        wrong = "content_changed"
+    elif not outcome.looked:
+        wrong = "not_looked_at"
+    elif seen["wrong"]:
+        wrong = "tests"
+    if wrong:
+        return replace(outcome, outcome="incomplete", reason=wrong)
+    if seen["failed"] and not outcome.exit_code:
+        return replace(outcome, exit_code=1, reason="tests_failed")
+    return outcome
+
+
+def _hint(line: Line, kind: bytes) -> None:
+    """A part is there again, or all have ended. Nobody waits for one that does not take it, or is gone."""
+
+    def send() -> None:
+        with suppress(Gone):
+            line.send(kind)
+
+    threading.Thread(target=send, daemon=True).start()
 
 
 def _give(line: Line, blocks: Generator[bytes], stop: Stop) -> str:
@@ -595,6 +647,14 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         except HarnessError as error:
             return {"unreachable": error.code, "obstacle": error.code}
     trouble, stop = list[str](), Stop()
+    turn: parts.Turn | None = None
+    if job["shared"]:
+
+        def ask(slot: int) -> None:
+            with suppress(Gone):  # Then the end of the line answers it.
+                line.send(b"n", json.dumps(slot).encode())
+
+        turn = parts.Turn(ask)
 
     def listen() -> None:
         """Take the content, then the word that the answer has arrived. Whatever ends this ends the run.
@@ -604,7 +664,10 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         try:
             with (own / "pack").open("xb") as stream:
                 while (message := line.receive())[0] != b"k":
-                    if trouble:
+                    if turn and message[0] in (b"n", b"m", b"o"):
+                        turn.hear(*message)
+                        continue
+                    if message[0] != b"c" or trouble:
                         continue
                     try:
                         if message[1]:
@@ -616,16 +679,18 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
                         trouble.append(type(error).__name__)
                         stop.set()
         except Gone:
-            stop.set()
-        except OSError as error:
-            trouble.append(type(error).__name__)
-            stop.set()
+            pass
+        except (OSError, ValueError, TypeError, LookupError, InvalidStateError) as error:  # fmt: skip
+            trouble.append(type(error).__name__)  # Also a message that does not fit.
         finally:
+            stop.set()
             kept.set()
+            if turn:
+                turn.end()
 
     threading.Thread(target=listen, daemon=True).start()
     try:
-        done = _run(line, own, job, stop, trouble)
+        done = _run(line, own, job, stop, trouble, turn)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
         done = never_made(error)
@@ -650,7 +715,12 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
 
 
 def _run(
-    line: Line, own: Path, job: Mapping[str, Any], stop: Stop, trouble: Sequence[str]
+    line: Line,
+    own: Path,
+    job: Mapping[str, Any],
+    stop: Stop,
+    trouble: Sequence[str],
+    turn: parts.Turn | None,
 ) -> Outcome:
     """Get a place, then ask for the content. The rest is done by one service, with its limits and its end.
 
@@ -687,7 +757,9 @@ def _run(
         call = [sys.executable, "-I", "-c", _STEP, str(own), name, str(into)]
         return Step(name, call, own, env, counts)
 
-    def place(work: Work, label: str, begun: Callable[[], None]) -> Outcome:
+    def place(
+        work: Work, label: str, begun: Callable[[], None], stop: Stop = stop
+    ) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
             done = Room(paths.resolve()).run(
@@ -707,6 +779,8 @@ def _run(
     def ask() -> None:
         line.send(b"s", b"content")
 
+    if turn and not Room(paths.resolve()).limits.shared_sets:
+        raise HarnessError(NOT_SHARED)
     argv, limit, label = job["argv"], job["limit"], job["label"]
     source = own / "src"
     prepare = (ours("prepare", counts=True),) if job["prepare"] else ()
@@ -724,6 +798,8 @@ def _run(
         env: dict[str, str],
         label: str,
         begun: Callable[[], None],
+        names: Path | None = None,
+        mine: Stop | None = None,
     ) -> Outcome:
         """The first one makes everything ready and finds the tests. After each other one somebody looks what it left."""
         command = Step("command", argv, source, always | env)
@@ -731,7 +807,11 @@ def _run(
         if name == parts.FIND:
             return place(Work(command, limit, ready, _PREPARE_S), title, ask)
         after = (ours("look", own / "parts" / name),)
-        return place(Work(command, limit, after=after, after_s=_LOOK_S), title, begun)
+        first = (ours("names", names),) if names else ()
+        work = Work(command, limit, first, _ASKED_S, after, _LOOK_S)
+        if mine:
+            stop.then(mine.set)
+        return place(work, title, begun, mine or stop)
 
     def say(row: Mapping[str, Any]) -> None:
         try:
@@ -748,6 +828,7 @@ def _run(
         place=part,
         say=say,
         seconds=job["seconds"],
+        turn=turn,
     )
 
 
@@ -778,6 +859,11 @@ def step(folder: str, name: str, into: str) -> int:
         return 0
     if name == "prepare":
         return _prepare(job, source, Path(into, name))
+    if name == "names":
+        # Which tests a place is for is asked once it has room. Without any there is nothing to do.
+        while not Path(into).exists():
+            time.sleep(0.05)
+        return int(not json.loads(Path(into).read_text()))
     rows = json.loads(want.read_text())
     files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}  # fmt: skip
     changed = content.differences(source, files)
@@ -843,7 +929,7 @@ def forget(place: Path) -> None:
         clear(area, _FOLDER, (), _remove)
         packages = area.info("packages", directory=True)
         if packages is not None and os.listdir(area.fd) == ["packages"]:
-            area.remove_tree("packages", packages, stage=True)
+            area.remove_tree("packages", packages, stage=True, shut=True)
 
 
 def _made(own: Path) -> tuple[str, list[int]]:
@@ -859,10 +945,10 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
 
     Nobody else uses them any more, so what a test has left without the right to change it goes as well. If the
-    temporary one cannot be removed, the trip stays too, for the next one to try again: only it says where that is.
+    temporary one cannot be removed, the note of the trip stays, for the next one to try again: only it says where that is.
     """
     short, made = _made(area.path / name)
-    for where in (_TEMP, _MEMORY):
+    for where in (_TEMP, _MEMORY, _BEFORE):
         if not short or not where.is_dir():
             continue
         with fs.SafeDir.open(where, root=where) as temp:
@@ -870,5 +956,21 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
             with suppress(HarnessError):  # It is a link by now, or something else.
                 found = temp.info(short, directory=True)
             if found is not None and [found.st_dev, found.st_ino] == made:
-                temp.remove_tree(short, found, stage=True)
-    area.remove_tree(name, info, stage=True)
+                try:
+                    temp.remove_tree(short, found, stage=True, shut=True)
+                except HarnessError, OSError:
+                    _empty(area.path / name)
+                    raise
+    area.remove_tree(name, info, stage=True, shut=True)
+
+
+def _empty(own: Path) -> None:
+    """Remove all of a trip but its note. The checkout and its environment are large, and nobody needs them any more."""
+    with suppress(HarnessError, OSError), fs.SafeDir.open(own, root=own) as area:
+        for name in os.listdir(area.fd):
+            with suppress(HarnessError, OSError):
+                info = os.stat(name, dir_fd=area.fd, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    area.remove_tree(name, info, stage=True, shut=True)
+                elif name != "short":
+                    os.unlink(name, dir_fd=area.fd)

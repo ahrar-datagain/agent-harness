@@ -35,6 +35,7 @@ from harness_core import (
     radar,
     receipts,
     t3_runs,
+    ticket_marks,
     ui_proof,
     verify,
     work,
@@ -623,6 +624,16 @@ def test_an_item_that_names_no_files_is_covered_by_no_review(
         " <paths>`, then ask for a code review of them: `harness consult --work-id"
         f" {wid} -- <paths>`."
     ]
+
+
+@pytest.fixture(autouse=True)
+def _nobody_else_has_a_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ticket is reached in each close here. What is read there: test_ticket_marks.py."""
+
+    def look(*_: object) -> ticket_marks.Look:
+        return ticket_marks.Look({}, held={})
+
+    monkeypatch.setattr(work, "look_at_ticket", look)
 
 
 def _at_the_command_line(monkeypatch: pytest.MonkeyPatch, group: Path) -> list[str]:
@@ -8648,10 +8659,14 @@ def _follow_what_is_said_about_a_waiting_ticket(me: _Person) -> None:
                 patch.setattr(colophon_tickets, "whoami", Mock(return_value=signed))
                 patch.setattr(colophon_tickets, "list_projects", Mock(return_value=[]))
                 patch.setattr(colophon_tickets, "list_issues", Mock(return_value=[]))
+                # Nobody could look at the ticket for the close, so this is done before it is sent.
+                seen = Mock(return_value={"key": ticket})
+                patch.setattr(colophon_tickets, "view_issue", seen)
                 posted = Mock()
                 patch.setattr(colophon_tickets, "comment_issue", posted)
                 me.follow(notice, wid)
                 assert posted.call_count == 1 and posted.call_args.args[0] == ticket
+                assert seen.call_args_list[0].args == (ticket,)
         else:
             # Settlement is an alternative to delivery. Follow it on a separate close.
             settle = notice[notice.index("harness work sync --settle") :].removesuffix(
@@ -8660,6 +8675,37 @@ def _follow_what_is_said_about_a_waiting_ticket(me: _Person) -> None:
             me.follow(f"`{settle}`", wid)
         item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
         assert work.is_closed(item) and not item["pending_sync"]
+    # The third ticket has the contract of an item on another machine, and nobody could see that at the close.
+    wid = me.item(["a.txt"], ticket="DEMO-93", criteria=[])
+    me.types(0, "work", "done", wid, "--keep-resources")
+    mark = {"body": ticket_marks.has("0123456789ab").replace("unknown", "env-b")}
+    issue: dict[str, Any] = {"key": wid, "summary": "x", "status": "Open"}
+    issue["version"] = 1
+    issue |= {"comments": {"items": [mark], "next": None}}
+    answers: dict[str, Any] = {
+        "whoami": colophon_tickets.ColophonStatus(True, True, True),
+        "list_projects": [],
+        "list_issues": [],
+        "view_issue": issue,
+        "edit_issue": {},
+    }
+    with me.patch.context() as patch:
+        for name, answer in answers.items():
+            patch.setattr(colophon_tickets, name, Mock(return_value=answer))
+
+        def comment(_: str, body: str, **__: object) -> dict[str, Any]:
+            issue["comments"]["items"].insert(0, {"body": body})
+            return {}
+
+        patch.setattr(colophon_tickets, "comment_issue", comment)
+        said = me.types(3, "work", "sync")
+        me.follow(_one(said, "a contract that this item doesn't have", wid), wid)
+        item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+        assert not work.is_closed(item)
+        # It is the item for this ticket now, because it has said so, and its close goes out.
+        assert len(issue["comments"]["items"]) == 2
+        issue["transitions"] = [{"id": "1", "name": "Done", "to": {"category": "done"}}]
+        me.types(0, "work", "done", wid, "--keep-resources")
 
 
 def _follow_what_is_said_about_a_run(me: _Person) -> None:

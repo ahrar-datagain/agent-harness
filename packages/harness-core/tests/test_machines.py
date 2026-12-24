@@ -46,6 +46,7 @@ def git(folder: Path, *argv: str) -> None:
         (GOOD.replace("big", "'Big One'"), "name"),
         (GOOD.replace("big", "here"), "name"),
         (GOOD.replace("big", "any"), "name"),
+        (GOOD.replace("big", "all"), "name"),
         (GOOD + 'any = "yes"\n', "any"),
         (GOOD + "port = 3\n", "unknown_setting"),
         (GOOD + "shell = true\n", "shell"),
@@ -140,6 +141,35 @@ def test_the_first_with_room_that_takes_work_unasked(
     if len(asked) > 1:
         assert why["other"] == "machine_not_for_this_checkout"
         assert why.get("big", "").startswith("connection") == (said["big"] is None)
+
+
+def test_a_helper_exists_only_for_the_checkouts_that_its_entry_names(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """Whoever reads `[machines]` may use what is in it, for any project. So it stands in a table of its own."""
+    code, other = tmp_path / "code", tmp_path / "other"
+    for folder in (code, other):
+        git(tmp_path, "init", "-q", str(folder))
+    helper = GOOD.replace("machines.big", "helpers.extra") + "any = true\n"
+    nobody = helper.replace("extra", "idle").replace('["~/code"]', "[]")
+    config.host_toml.write_text(GOOD + "any = true\n" + helper + nobody)
+    assert {*machines.load(config)} == {"big"}
+    assert machines.for_checkout(config, "extra", code).reach[-1] == "alias"
+    assert [*machines.unasked(config, code)] == ["here", "big", "extra"]
+    assert [*machines.unasked(config, other)] == ["here"]
+    for name, folder in (("extra", other), ("idle", code)):
+        with pytest.raises(HarnessError, match="machine_unknown"):
+            machines.for_checkout(config, name, folder)
+    # One without `any` is there by name only, and one name means one machine.
+    config.host_toml.write_text(GOOD + helper.replace("any = true\n", ""))
+    assert [*machines.unasked(config, code)] == ["here"]
+    assert machines.for_checkout(config, "extra", code)
+    # And what only a machine in the other table can do is refused here, not passed over.
+    more = ("numbers = true\n", "move_without_click = true\n")
+    for wrong in (helper.replace("extra", "big"), *(helper + one for one in more)):
+        config.host_toml.write_text(GOOD + wrong)
+        with pytest.raises(HarnessError, match="machine_settings_invalid"):
+            machines.for_checkout(config, "big", code)
 
 
 @pytest.mark.parametrize(
