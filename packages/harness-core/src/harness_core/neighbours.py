@@ -284,7 +284,23 @@ def take(state: Path, thread: str) -> list[Row]:
     return json.loads(said)
 
 
-def news(state: Path, me: Iterable[str], now: float) -> str:
+def _read(state: Path, thread: str) -> Path:
+    return _news(state) / f"{slot(thread)}.read"
+
+
+def read_at(state: Path, thread: str) -> float:
+    """When a thread has read of its pull requests last, for the one that writes it down. Nothing if nobody knows it."""
+    mark = _read(state, thread)
+    try:
+        when = mark.stat().st_mtime
+    except FileNotFoundError:
+        return 0.0
+    # harness: allow-private-unlink A mark in our own private state, for the one process that takes it.
+    mark.unlink(missing_ok=True)
+    return when
+
+
+def news(state: Path, me: Collection[str], now: float) -> str:
     """What this thread has not been told yet. It is told once, whichever hook asks first."""
     said = [one for thread in me for one in take(state, thread)]
     # A crowd is no longer told, but may still lie there from before.
@@ -306,8 +322,9 @@ def news(state: Path, me: Iterable[str], now: float) -> str:
         from harness_core import pulls
 
         out += pulls.told(forgotten, now)
-        # When it was read counts for the next day, so it is written down soon.
-        leaves_over(state)
+        # When it was read counts for the next day, and the next comparison may be long after it.
+        for thread in me:
+            _read(state, thread).touch(0o600)
     return "\n".join(out)
 
 

@@ -32,6 +32,7 @@ ALL_S: Final = 120
 """How long GitHub may take for one question, and for all of one day. On a busy machine 29 questions, one after the other,
 took between 42 seconds and more than 50."""
 AT_ONCE: Final = 4
+GOES_ON_S: Final = 7 * DAY_S
 OFTEN_S: Final = 60
 PAGES: Final = 4
 LARGEST: Final = 32 << 20
@@ -48,15 +49,17 @@ _OPEN: Final = """query($after: String) { viewer { login
       number url title body isDraft createdAt mergeable reviewDecision headRefName
       repository { nameWithOwner viewerPermission } headRepository { nameWithOwner }
       labels(first: 20) { nodes { name } } reviewRequests { totalCount }
-      commits(last: 10) { nodes { commit { committedDate author { user { login } } } } }
+      commits(last: 20) { totalCount
+        nodes { commit { committedDate author { user { login } } committer { user { login } } } } }
       comments(last: 20) { totalCount nodes { createdAt viewerDidAuthor } }
       reviews(last: 20) { totalCount nodes { createdAt viewerDidAuthor } }
-      statusCheckRollup { state contexts(first: 50) { totalCount
+      statusCheckRollup { contexts(first: 100) {
         nodes { __typename ... on CheckRun { conclusion } ... on StatusContext { state } } } }
     } } } }"""
-# How a repository is called on GitHub, from the address of a remote. With several accounts the host can have an alias.
+# How a repository is called on GitHub, from the address of a remote. With several accounts the host can have an alias. A
+# GitHub of a company is another one, and nobody asks there.
 _REMOTE: Final = re.compile(
-    r"(?:[a-z+]+://)?(?:[^@/]+@)?[\w.-]*github[\w.-]*(?::\d+/|[:/])/*([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+    r"(?:[a-z+]+://)?(?:[^@/]+@)?(?:[\w-]*github[\w-]*|(?:www\.|ssh\.)?github\.com(?:[-_][\w.-]*)?)(?::\d+/|[:/])/*([\w.-]+/[\w.-]+?)(?:\.git)?/?",
     re.IGNORECASE,
 )
 _RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
@@ -161,22 +164,43 @@ def _when(text: object) -> float:
     return datetime.fromisoformat(str(text)).timestamp()
 
 
+def _nodes(node: Row, kind: str) -> list[Row]:
+    """GitHub may leave out any of them, or all."""
+    of: Row = node.get(kind) or {}
+    many: list[Row | None] = of.get("nodes") or []
+    return [one for one in many if one]
+
+
 def _ours(node: Row, login: str) -> float:
     """When we did something about it last: a commit, a comment or a review. What others do, a label for example, does not
     count, and GitHub's own time of the last change counts that as well."""
+
+    def made(commit: Row) -> bool:
+        """Whoever puts the commit of somebody else on the branch has done it as well. One without an account is by whoever
+        has pushed, and that is most often one of us."""
+        by: list[Row] = [commit["author"] or {}, commit["committer"] or {}]
+        users: list[Row] = [one["user"] for one in by if one.get("user")]
+        return not users or login.lower() in [
+            str(one["login"]).lower() for one in users
+        ]
+
+    commits: list[Row] = [one["commit"] for one in _nodes(node, "commits")]
+    all_ = {
+        "commits": [(_when(one["committedDate"]), made(one)) for one in commits],
+        **{
+            kind: [
+                (_when(one["createdAt"]), bool(one["viewerDidAuthor"]))
+                for one in _nodes(node, kind)
+            ]
+            for kind in ("comments", "reviews")
+        },
+    }
     times = [_when(node["createdAt"])]
-    for one in node["commits"]["nodes"]:
-        author: Row = one["commit"]["author"] or {}
-        user: Row = author.get("user") or {"login": login}
-        # A commit without an account is by whoever has pushed, and that is most often one of us.
-        if user["login"] == login:
-            times.append(_when(one["commit"]["committedDate"]))
-    for kind in ("comments", "reviews"):
-        said = node[kind]["nodes"]
-        mine = [_when(one["createdAt"]) for one in said if one["viewerDidAuthor"]]
-        if not mine and node[kind]["totalCount"] > len(said):
+    for kind, said in all_.items():
+        mine = [when for when, ours in said if ours]
+        if not mine and said and node[kind]["totalCount"] > len(said):
             # Ours may stand before the ones that were read. Then nobody says more than what is certain.
-            mine = [min(_when(one["createdAt"]) for one in said)]
+            mine = [min(when for when, _ in said)]
         times += mine
     return max(times)
 
@@ -196,18 +220,17 @@ def hold(text: str, labels: Iterable[str]) -> tuple[float, bool]:
 
 
 def _red(node: Row) -> bool:
-    """Whether a check has failed. One that a maintainer has to release first has not, and none that was skipped."""
-    if not (said := node["statusCheckRollup"]):
-        return False
-    of = said["contexts"]
-    if any((one.get("conclusion") or one.get("state")) in _RED for one in of["nodes"]):
-        return True
-    return said["state"] in _RED and of["totalCount"] > len(of["nodes"])
+    """Whether a check has failed. One that a maintainer has to release first has not, and none that was skipped. GitHub
+    calls all of them together failed for one that was only called off, so each is looked at for itself."""
+    checks = _nodes(node["statusCheckRollup"] or {}, "contexts")
+    return any((one.get("conclusion") or one.get("state")) in _RED for one in checks)
 
 
 def judge(node: Row, login: str, rule: Row, now: float) -> tuple[Row | None, bool]:
     """What is to be said of an open pull request of ours, if anything, and whether it is on hold."""
-    until, wrong = hold(node["body"], [one["name"] for one in node["labels"]["nodes"]])
+    labels = [one["name"] for one in _nodes(node, "labels")]
+    until, wrong = hold(node["body"] or "", labels)
+    reviews: Row = node["reviewRequests"] or {}
     if until > now:
         return None, True
     since = max(_ours(node, login), until)
@@ -220,16 +243,19 @@ def judge(node: Row, login: str, rule: Row, now: float) -> tuple[Row | None, boo
     if not why:
         others = (
             node["reviewDecision"] == "REVIEW_REQUIRED"
-            or node["reviewRequests"]["totalCount"]
+            or reviews.get("totalCount")
             or node["repository"]["viewerPermission"] not in _WRITES
         )
         if node["isDraft"]:
             why = ["draft"]
         elif node["reviewDecision"] == "CHANGES_REQUESTED":
             why = ["changes"]
+        elif others:
+            why = ["approved" if node["reviewDecision"] == "APPROVED" else "review"]
         else:
-            why = ["review" if others else "ready"]
-        limit = rule["review_days" if why == ["review"] else "quiet_days"] * DAY_S
+            why = ["ready"]
+        waits = why[0] in pulls.OTHERS
+        limit = rule["review_days" if waits else "quiet_days"] * DAY_S
     if now - since < limit:
         return None, False
     return {
@@ -249,9 +275,11 @@ def _rule(at: Path) -> Row:
     return pulls.validate({})
 
 
-def ask(gits: Mapping[str, str], last: Row, now: float) -> tuple[Row, bool]:
+def ask(
+    gits: Mapping[str, str], last: Row, now: float, off: Collection[str] = ()
+) -> tuple[Row, bool]:
     """What is to be known of all of them. `gits` has the repositories of the projects here with what they are called in the
-    list. And whether GitHub is still working out something."""
+    list, and `off` the folders of those that somebody has switched off. And whether GitHub is still working out something."""
     ends = time.monotonic() + ALL_S
     known: dict[str, tuple[str, Path]] = {}
     places: list[tuple[str, Path, set[str]]] = []
@@ -260,6 +288,13 @@ def ask(gits: Mapping[str, str], last: Row, now: float) -> tuple[Row, bool]:
         if Path(git).name == ".git" and id_ and (its := names(at)):
             places.append((id_, at, its))
             known |= {name: (id_, at) for name in its - known.keys()}
+    # Their account may be asked for another project.
+    hidden = {
+        name
+        for folder in off
+        for at, _ in own_changes.around(Path(folder))
+        for name in names(at)
+    } - known.keys()
     silent: list[object] = []
 
     def tries[T](question: Callable[[], T]) -> T | str:
@@ -307,7 +342,10 @@ def ask(gits: Mapping[str, str], last: Row, now: float) -> tuple[Row, bool]:
         try:
             unknown |= node["mergeable"] == "UNKNOWN"
             ways: list[Row] = [node["repository"], node["headRepository"] or {}]
-            its = (known.get(str(one.get("nameWithOwner")).lower()) for one in ways)
+            both = [str(one.get("nameWithOwner")).lower() for one in ways]
+            if not hidden.isdisjoint(both):
+                continue
+            its = (known.get(name) for name in both)
             id_, at = next(filter(None, its), ("", Path()))
             if id_ and at not in rules:
                 rules[at] = _rule(at)
@@ -319,17 +357,20 @@ def ask(gits: Mapping[str, str], last: Row, now: float) -> tuple[Row, bool]:
         except KeyError, TypeError, ValueError, AttributeError:
             # In a form that nobody has thought of. It is said that there is one.
             more += 1
-    if silent:
-        # What was known of those goes on, with the time at which it was seen.
-        new = {row["url"] for row in found}
-        found += [
-            row
-            for row in last.get("of", ())
-            if row["id"] not in asked and row["url"] not in new
-        ]
-        holds = {**last.get("holds", {}), **holds}
-        asked = {**last.get("covered", {}), **asked}
     lacks = {id_: why for id_, why in lacks.items() if id_ not in asked}
+    # What was known of those that cannot be asked for today goes on for a while, with the time at which it was seen.
+    new = {row["url"] for row in found}
+    found += [
+        row
+        for row in last.get("of", ())
+        if (row["id"] in lacks or silent and not row["id"])
+        and row["url"] not in new
+        and now - row["asked"] < GOES_ON_S
+    ]
+    holds |= {id_: n for id_, n in last.get("holds", {}).items() if id_ in lacks}
+    # When each was seen last says whether anybody has to know that it cannot be seen today.
+    covered = {id_: at for id_, at in last.get("covered", {}).items() if id_ in lacks}
+    asked = covered | asked
     said: Row = {"of": found, "holds": holds, "covered": asked, "lacks": lacks}
     return {**said, "more": more}, unknown
 
@@ -351,17 +392,25 @@ class Asker:
         now = time.time()
         with neighbours.writing(self.state) as db:
             kept = migration_view.kept(db, "offer", "pulls")
-            gits: dict[str, str] = kept.get("offer", {}).get("ids", {})
+            offer: Row = kept.get("offer", {})
+            gits: dict[str, str] = offer.get("ids", {})
             last: Row = kept.get("pulls", {})
             if not gits or not (second := due(last, now)):
                 return
             keep(db, now, pulls={**last, "tried": now, "again": 0})
-        self.now = self.pool.submit(self._asks, gits, last, now, second == "again")
+        off: list[str] = offer.get("off", [])
+        again = second == "again"
+        self.now = self.pool.submit(self._asks, gits, off, last, now, again)
 
     def _asks(
-        self, gits: Mapping[str, str], last: Row, now: float, second: bool
+        self,
+        gits: Mapping[str, str],
+        off: Collection[str],
+        last: Row,
+        now: float,
+        second: bool,
     ) -> None:
-        said, unknown = ask(gits, last, now)
+        said, unknown = ask(gits, last, now, off)
         again = now + UNKNOWN_S if unknown and not second else 0
         tried = last["tried"] if second else now
         with neighbours.writing(self.state) as db:
@@ -380,7 +429,8 @@ class Asker:
 def due(last: Row, now: float) -> str:
     """Whether somebody is to ask now: for the day, or `again` for what was not worked out."""
     tried = last.get("tried", 0.0)
-    if not 0 <= now - tried < DAY_S:
+    # A clock that was set back a little is no new day.
+    if abs(now - tried) >= DAY_S:
         return "day"
     return "again" if last.get("again") and now >= last["again"] else ""
 

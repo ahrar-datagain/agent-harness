@@ -234,11 +234,20 @@ def _pull(said: Row) -> Row:
     }
 
 
+def _those[T](said: object, one: Callable[[Any], T]) -> list[T]:
+    """Those that have the right form. A newer harness may say something more in one of them, and all others count."""
+    found: list[T] = []
+    for value in _list(said, lambda value: value):
+        with suppress(*ODD):
+            found.append(one(value))
+    return found
+
+
 def _pulls(said: Any) -> Row:
     """The forgotten pull requests that a machine knows. In another form it says nothing of them, and all else counts."""
     with suppress(*ODD):
         return {
-            "of": _list(said["of"], _pull),
+            "of": _those(said["of"], _pull),
             "holds": _table(said["holds"], _id_or_none, _number),
             "covered": _table(said["covered"], _id, _time),
             "lacks": _table(said["lacks"], _id, _texts(80)),
@@ -266,10 +275,16 @@ def _linked(said: Any) -> Row:
         who, kind = way
         return [_addresses(who), "thread" if kind == "thread" else "parent"]
 
+    def ways(both: Any) -> tuple[str, list[list[str]]]:
+        return _url(both[0]), _those(both[1], one)
+
+    def over(both: Any) -> tuple[str, float]:
+        return _url(both[0]), _time(both[1])
+
     with suppress(*ODD):
         return {
-            "to": _table(said["to"], _url, lambda ways: _list(ways, one)),
-            "over": _table(said["over"], _url, _time),
+            "to": dict(_those([*said["to"].items()], ways)),
+            "over": dict(_those([*said["over"].items()], over)),
         }
     return {}
 
@@ -494,7 +509,10 @@ class World:
         for row in said.get("of", ()):
             row = {**row, "since": row["since"] + shift, "asked": row["asked"] + shift}
             last = self.pulls.get(row["url"], row)
-            self.pulls[row["url"]] = max(last, row, key=lambda one: one["asked"])
+            # A machine can see one of which it has no checkout. Another one that has it knows the repository.
+            id_ = row["id"] or last["id"]
+            newest = max(last, row, key=lambda one: one["asked"])
+            self.pulls[row["url"]] = {**newest, "id": id_}
         for id_, n in said.get("holds", {}).items():
             self.holds[id_] = max(n, self.holds.get(id_, 0))
         for id_, when in said.get("covered", {}).items():
@@ -882,7 +900,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     if all_.pulls or all_.lacks or migration_view.kept(db, "pulls_shown"):
         from harness_core import pulls
 
-        for me, thing in pulls.tell(db, all_, here, lying, now):
+        for me, thing in pulls.tell(db, state, all_, here, lying, now):
             ready[me].append(thing)
     neighbours.lay(state, ready, lying)
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)

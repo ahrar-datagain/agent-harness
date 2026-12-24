@@ -10,7 +10,8 @@ At its next turn, once a day, one line for each:
 > Your pull request https://github.com/OWNER/NAME/pull/12 "Its title" has conflicts and has red checks. No commit or
 > comment from us for 38 h, seen 3 h ago. Go on with it, close it, or write `on hold until YYYY-MM-DD` into its text.
 
-Nobody is woken for it, and nothing is ever written on GitHub.
+Nobody is woken for it, and nothing is ever written on GitHub. It is said again a day later at the earliest, and only if
+GitHub was asked meanwhile: what was seen yesterday may be repaired today.
 
 | Who hears it | When |
 | --- | --- |
@@ -46,7 +47,8 @@ say different things, the later one counts. `harness radar` counts those that ar
 | Nothing wrong and nobody goes on: a draft, changes that somebody asked for, one that could be merged | 3 days |
 | Nothing wrong, and it waits for a review or for somebody who may merge | 7 days |
 
-**The time runs from our own last commit, comment or review.** GitHub's own time of the last change also counts a label
+**The time runs from our own last commit, comment or review.** To put the commit of somebody else on the branch counts as
+well, as a rebase does. GitHub's own time of the last change also counts a label
 that somebody else has put there. Since when there are conflicts GitHub does not say, so the line does not either. A
 check that was skipped or called off, or that a maintainer has to release first, has not failed. The first two numbers
 come from 47 merged pull requests of ours: 46 of them were merged within eight hours.
@@ -73,7 +75,7 @@ nothing, and the line says that. `harness radar` counts those that are on hold.
 - **Once a day, and each account once**, however many checkouts use it: a short question for each checkout, and one for the
   open pull requests of the account. That costs a few of the 5,000 points that an account has in an hour.
 - If GitHub is still working out whether there are conflicts, it is asked a second time five minutes later, and no third.
-- If GitHub refuses, nobody tries again before the next day. What was known goes on, and says how old it is.
+- If GitHub refuses, nobody tries again before the next day. What was known goes on for a week, and says how old it is.
 - It happens beside the looks at [who works where](neighbours.md), so only on a machine where somebody works, and none of
   them waits for it. With 26 checkouts and three accounts it took 42 seconds one after the other on a busy machine, so now
   four are asked at a time, and after two minutes at the latest it is over for that day. The other machines hear it with
@@ -81,8 +83,9 @@ nothing, and the line says that. `harness radar` counts those that are on hold.
 - Only up to 200 open pull requests of an account are read. `harness radar` says how many more there are, and how many
   came in a form that nobody could read.
 
-**A project that cannot be asked for is named** in `harness radar`, with the reason: no `gh` there, or `gh` is not signed in
-for it. Not if another machine can. `harness radar config --disable` in a project leaves all of it out.
+**A project that cannot be asked for is named** in `harness radar`, with the reason: no `gh` there, `gh` is not signed in for
+it, or GitHub has not answered. Not if another machine can, and not in the first two days if it was possible before.
+`harness radar config --disable` in a project leaves all of it out, also if its account is asked for another project.
 
 ## What is never said
 

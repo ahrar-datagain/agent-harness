@@ -67,9 +67,15 @@ def iso(when: float) -> str:
     return datetime.fromtimestamp(when, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def commit(when: float, login: str | None = "me") -> dict[str, Any]:
-    user = {"login": login} if login else None
-    return {"commit": {"committedDate": iso(when), "author": {"user": user}}}
+def commit(when: float, *by: str) -> dict[str, Any]:
+    """By whom it was written, and who has put it on the branch."""
+    people = [{"user": {"login": login}} for login in by] or [{"user": None}, None]
+    about = {"author": people[0], "committer": people[-1]}
+    return {"commit": {"committedDate": iso(when), **about}}
+
+
+def commits(*of: dict[str, Any], more: int = 0) -> dict[str, Any]:
+    return {"totalCount": len(of) + more, "nodes": [*of]}
 
 
 def comments(*of: tuple[float, bool], more: int = 0) -> dict[str, Any]:
@@ -96,7 +102,7 @@ def pull(
         "headRepository": {"nameWithOwner": repo},
         "labels": {"nodes": []},
         "reviewRequests": {"totalCount": 0},
-        "commits": {"nodes": [commit(now - ago)]},
+        "commits": commits(commit(now - ago, "me")),
         **dict(comments=comments(), reviews=comments(), statusCheckRollup=None),
         **more,
     }
@@ -119,8 +125,8 @@ THEIRS = {"nameWithOwner": "theirs/tool", "viewerPermission": "READ"}
         (25, {"statusCheckRollup": checks("FAILURE", "SUCCESS", "FAILURE")}, ["red"]),
         (25, {"statusCheckRollup": checks("ERROR", "TIMED_OUT")}, ["red"]),
         (25, {**BAD, "statusCheckRollup": checks("FAILURE", "FAILURE"), "isDraft": True}, ["conflicts", "red"]),
-        # Failed among those that were not read.
-        (25, {"statusCheckRollup": checks("FAILURE", "SUCCESS", more=60)}, ["red"]),
+        # What has failed among more than were read may only have been called off.
+        (71, {"statusCheckRollup": checks("FAILURE", "SUCCESS", more=60)}, None),
         # A maintainer has to release it first, or it was skipped or called off. Nothing of that has failed.
         (71, {"statusCheckRollup": checks("FAILURE", "ACTION_REQUIRED", "SKIPPED", "CANCELLED")}, None),
         # GitHub is still working it out.
@@ -135,6 +141,10 @@ THEIRS = {"nameWithOwner": "theirs/tool", "viewerPermission": "READ"}
         (7 * 24 - 1, {"reviewRequests": {"totalCount": 1}}, None),
         (7 * 24 - 1, {"repository": THEIRS}, None),
         (7 * 24 + 1, {"repository": THEIRS}, ["review"]),
+        (7 * 24 + 1, {"repository": THEIRS, "reviewDecision": "APPROVED"}, ["approved"]),
+        (73, {"reviewDecision": "APPROVED"}, ["ready"]),
+        # GitHub may leave out any of these.
+        (25, {**BAD, "labels": None, "reviews": None, "reviewRequests": None, "comments": {"totalCount": 5, "nodes": []}, "commits": {"totalCount": 1, "nodes": [None, commit(NOW - 25 * HOUR, "me")]}}, ["conflicts"]),
     ],
 )  # fmt: skip
 def test_what_counts_as_forgotten(
@@ -147,11 +157,15 @@ def test_what_counts_as_forgotten(
     ("more", "said"),
     [
         # Somebody else has done something, and we have not.
-        ({"commits": {"nodes": [commit(NOW - 40 * HOUR), commit(NOW - HOUR, "them")]}}, True),
+        ({"commits": commits(commit(NOW - 40 * HOUR, "me"), commit(NOW - HOUR, "them"))}, True),
         ({"comments": comments((NOW - HOUR, False))}, True),
         ({"reviews": comments((NOW - HOUR, False))}, True),
         # We have, in each way there is. A commit without an account is one of ours.
-        ({"commits": {"nodes": [commit(NOW - HOUR, None)]}}, False),
+        ({"commits": commits(commit(NOW - HOUR))}, False),
+        # We have put the commit of somebody else on the branch, as a rebase does.
+        ({"commits": commits(commit(NOW - HOUR, "them", "Me"))}, False),
+        ({"commits": commits(commit(NOW - HOUR, "them"), more=20)}, False),
+        ({"commits": commits(commit(NOW - 30 * HOUR, "them"), more=20)}, True),
         ({"comments": comments((NOW - 2 * HOUR, True), (NOW - HOUR, False))}, False),
         ({"reviews": comments((NOW - HOUR, True))}, False),
         ({"createdAt": iso(NOW - HOUR)}, False),
@@ -291,6 +305,9 @@ def shown(machine: Machine, at: Path | None = None) -> str:
         ("nucleus:Documents/project", None),
         ("/srv/github/ours/project", None),
         ("https://gitlab.com/ours/project.git", None),
+        ("ssh://git@ssh.github.com:443/ours/project.git", "ours/project"),
+        # The GitHub of a company is another one.
+        ("git@github.corp.example:ours/project.git", None),
     ],
 )
 def test_the_name_on_github_comes_from_the_remotes(
@@ -394,6 +411,37 @@ def test_whoever_is_ended_while_asking_asks_no_more_today(
     assert not hub.asked() and not kept(one).get("of")
 
 
+def test_what_cannot_be_asked_for_is_said_after_two_days(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also if it could be asked for once, and what was known goes on meanwhile."""
+    on_github(one)
+    one.thread("alpha")
+    one.look()
+    real, at = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + at[0])
+    held = due(2, body="on hold until 2099-01-01")
+    hub.says(due(1), held)
+    asks(one)
+    why = {1: "GitHub has not answered", 4: "gh is not signed in for it"}
+    for day, code in ((1, 1), (2, 4), (3, 1), (8, 4)):
+        at[0] = day * DAY + day * 60
+        hub.says(**{"*": {"code": code}})
+        asks(one)
+        text = shown(one)
+        assert (f"are not looked at: {why[code]}" in text) is (day > 1), day
+        # For a week, and it says how old it is.
+        assert ("/pull/1 " in text) is ("on hold: 1" in text and day < 7), day
+        assert (f"seen {day * 24} h ago" in text or f"seen {day} days ago" in text) is (day < 7), day  # fmt: skip
+
+
+def test_a_clock_that_was_set_back_a_little_is_no_new_day() -> None:
+    assert pulls_ask.due({"tried": NOW + 5}, NOW) == ""
+    assert pulls_ask.due({"tried": NOW + 5, "again": NOW - 1}, NOW) == "again"
+    for tried in (NOW - DAY, NOW + 400 * DAY):
+        assert pulls_ask.due({"tried": tried}, NOW) == "day"
+
+
 def test_what_github_works_out_is_asked_for_once_more(
     one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -433,14 +481,14 @@ def test_an_answer_in_another_form_stops_nothing(one: Machine, hub: Hub) -> None
     on_github(one)
     git = {str(one.root / ".git"): "id"}
     one.here()
-    hub.says({"url": "x"}, due(2, commits=None), due(3))
+    hub.says({"url": "x"}, due(2, createdAt=None), due(3))
     said, _ = pulls_ask.ask(git, {}, time.time())
     assert [row["title"] for row in said["of"]] == ["Part 3"]
     assert said["more"] == 2, "that there are two more is said"
     (hub.at / "gh.py").write_text("print('[1, 2]')")
     said, _ = pulls_ask.ask(git, said, time.time())
     assert [row["title"] for row in said["of"]] == ["Part 3"]
-    assert "id" in said["covered"] and not said["lacks"], "it was seen before"
+    assert said["covered"] and said["lacks"] == {"id": "GitHub has not answered"}
 
 
 # ---- Who hears of it ----------------------------------------------------------------------------------------------------
@@ -574,10 +622,108 @@ def test_which_of_many_threads_hears_it() -> None:
     # A child that has done its task has no next turn, and the one that it worked for has.
     done = person(9, finished=True, parent="b")
     assert hears({"a": done, "b": b}, "a")[0] == "b"
+    # That one can have moved as well.
+    assert hears({"a": done, "c": c}, "a", b="c")[0] == "c"
     # The same branch counts only in the same repository, and in a worktree of one's own.
     assert hears({"a": person(1, branch="part-1")})[0] == "a"
     for other in ({"repos": ["another"]}, {"own": False}, {"finished": True}):
         assert hears({"a": person(1, branch="part-1", **other)})[0] == "", other
+
+
+def test_whoever_has_the_checkout_knows_the_project(
+    one: Machine, hub: Hub, another: Callable[[str], Machine]
+) -> None:
+    """Two machines have the same account, and the one that asks later has never seen the repository."""
+    two = another("two")
+    on_github(one)
+    on_github(two, "ours/other")
+    one.thread("alpha")
+    one.thread("heir", branch="part-1")
+    two.thread("beta")
+    one.look()
+    two.look()
+    hub.says(due())
+    asks(one)
+    time.sleep(0.02)
+    asks(two)
+    assert not kept(two)["of"][0]["id"] and kept(two)["of"][0]["asked"] > kept(one)["of"][0]["asked"]  # fmt: skip
+    one.meets(two)
+    one.look(time.time() + 90)
+    assert "/pull/1 " in shown(one) and "The pull request of your branch" in one.told("heir")  # fmt: skip
+
+
+class Mark(type(Path())):
+    """A mark with the time of the test, and not with that of the disk."""
+
+    def touch(self, *_: Any, **__: Any) -> None:
+        self.write_text("")
+        os.utime(self, (time.time(), time.time()))
+
+
+@pytest.mark.parametrize("hours", [1, 5, 14, 23])
+def test_it_is_said_every_day_whenever_the_thread_reads_it(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch, hours: int
+) -> None:
+    """Most read it many hours after GitHub was asked. The day after it is said again, and never twice in one day."""
+    on_github(one)
+    one.thread("alpha", **links(1))
+    one.look()
+    real, later = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + later[0])
+
+    def mark(state: Path, _: str) -> Path:
+        return Mark(state / "mark")
+
+    monkeypatch.setattr(neighbours, "_read", mark)
+    reads = list[float]()
+    for day in range(3):
+        # GitHub is asked at the beginning of the day, and the thread works for one hour of it.
+        for hour in (0.1, hours, hours + 0.9):
+            later[0] = (24 * day + hour) * HOUR
+            hub.says(due())
+            asks(one)
+            one.look()
+            if hour > 0.1 and one.told("alpha"):
+                reads.append(24 * day + hour)
+    assert reads == [hours + 24 * day for day in range(3)]
+    if hours == 23:
+        # Whoever works through the night has read the one of yesterday an hour ago, and today's waits until evening.
+        for hour, says in ((24 * 3 + 0.1, False), (24 * 3 + 20, True)):
+            later[0] = hour * HOUR
+            hub.says(due())
+            asks(one)
+            one.look()
+            assert bool(one.told("alpha")) is says, hour
+
+
+def test_a_project_that_is_switched_off_is_left_out_whoever_asks(
+    one: Machine, hub: Hub
+) -> None:
+    """Another project has the same account."""
+    on_github(one)
+    off = one.home / "off"
+    one.git("clone", "-q", str(one.root), str(off))
+    one.git("remote", "add", "hub", "git@github.com:client/off.git", at=off)
+    one.sql("INSERT INTO projection_projects VALUES('off', 'Off', ?, NULL, NULL)", str(off))  # fmt: skip
+    one.here()
+    assert not harness_cli.main(["radar", "--workspace", str(off), "config", "--disable"])  # fmt: skip
+    one.thread("alpha")
+    one.look()
+    hub.says(due(1), due(2, repo="client/off"), due(3, repo="client/unknown"))
+    asks(one)
+    assert [row["title"] for row in kept(one)["of"]] == ["Part 1", "Part 3"]
+    assert "of no project here: 1" in shown(one)
+
+
+def test_a_thread_in_another_form_stops_nothing(one: Machine, hub: Hub) -> None:
+    on_github(one)
+    wrong: list[Any] = [None, 7, {"url": None}, {"url": 1, "snapshot": [1]}]
+    url = "https://github.com/OURS/Project/pull/1"
+    one.thread("alpha", pullRequests=[*wrong, {"url": url, "snapshot": "x"}], branchPullRequest=[1])  # fmt: skip
+    one.look()
+    hub.says(due())
+    asks(one)
+    assert "Your pull request" in one.told("alpha"), "big letters are the same"
 
 
 def test_no_name_goes_to_another_project(one: Machine, hub: Hub) -> None:
@@ -825,18 +971,28 @@ def test_what_comes_from_another_machine_goes_through_the_door() -> None:
 
     assert through(pulls=whole)["pulls"] == whole
     evil = 'https://github.com/a/b/pull/1" `run`', "javascript:x", None, 7
+    others = "https://github.corp.example/a/b/pull/1"
     for wrong in (
-        *({"of": [{**row, "url": url}]} for url in evil),
-        *({"of": [{**row, "why": why_}]} for why_ in ([], ["<b>"])),
-        {"of": [{**row, "since": "x"}]},
-        {"more": -1},
+        *({"url": url} for url in (*evil, others)),
+        *({"why": why_} for why_ in ([], ["<b>"], None)),
+        {"since": "x"},
     ):
-        assert through(pulls={**whole, **wrong})["pulls"] == {}, wrong
+        # That one goes, and all others stay.
+        said = through(pulls={**whole, "of": [{**row, **wrong}, None, row]})
+        assert said["pulls"] == whole, wrong
+    newer = {**row, "why": ["from tomorrow", "red"], "more": 1}
+    assert through(pulls={**whole, "of": [newer]})["pulls"] == whole
+    assert through(pulls={**whole, "more": -1})["pulls"] == {}
     address = str(row["url"])
     ways = {address: [["m\tt", "thread"], ["m\tu", "?"]]}
     said = through(linked={"to": ways, "over": {}})["linked"]["to"]
     assert said[address] == [["m\tt", "thread"], ["m\tu", "parent"]]
-    assert through(linked={"to": {"x": []}, "over": {}})["linked"] == {}
+    mixed = {"to": {"x": [], address: [["m\tt", "thread"], 5]}, "over": {"y": 1}}
+    assert through(linked=mixed)["linked"] == {
+        "to": {address: [["m\tt", "thread"]]},
+        "over": {},
+    }
+    assert through(linked={"to": 1})["linked"] == {}
     assert through(left={address: [5, 1.0]})["left"] == {address: [5, 1.0]}
     for wrong in ({"x": [1, 2]}, {address: [1]}, {address: "x"}, {address: ["x", 1]}):
         assert through(left=wrong)["left"] == {}
@@ -876,6 +1032,7 @@ def test_the_process_that_stays_asks_beside_its_looks(one: Machine, hub: Hub) ->
     hub.says(due())
     one.here()
     one.patch.setattr(neighbours_look, "STAYS_S", 0.5)
+    one.patch.setattr(neighbours_look, "PAUSE", 0)
 
     def nothing(_: int) -> int:
         return 0

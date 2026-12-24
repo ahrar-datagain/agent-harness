@@ -32,7 +32,8 @@ line together: nobody does something about each of them, and in lines of their o
 FOR_GOOD: Final = 9e10
 LONGEST: Final = 365
 AGAIN_S: Final = 20 * 3600
-"""What GitHub says is a day newer each time, give or take what a process takes to begin."""
+"""Nobody hears the same one again before that, and only if GitHub was asked meanwhile. What was seen yesterday may be
+repaired today."""
 OLD_S: Final = 2 * 86_400
 KEPT_S: Final = 30 * 86_400
 MOST: Final = 3
@@ -45,8 +46,10 @@ WHY: Final = {
     "draft": "is still a draft",
     "changes": "was sent back with changes to make",
     "ready": "could be merged and is not",
-    "review": "is in order and waits for a review",
+    "review": "waits for a review",
+    "approved": "is approved and waits for somebody who may merge it",
 }
+OTHERS: Final = ("review", "approved")
 
 
 def validate(raw: Mapping[str, Any]) -> Row:
@@ -131,7 +134,9 @@ def hearer(all_: World, row: Row) -> tuple[Address | None, str]:
         return who, "the thread on its branch"
     above = [one for one, kind in ways if kind == "parent"]
     above += [
-        (one[0], all_.people[one]["parent"]) for one, _ in ways if one in all_.people
+        threads.follow(all_.moved, (one[0], all_.people[one]["parent"]))
+        for one, _ in ways
+        if one in all_.people
     ]
     if who := latest(above):
         return who, "the thread that its closed thread worked for"
@@ -140,15 +145,24 @@ def hearer(all_: World, row: Row) -> tuple[Address | None, str]:
 
 
 def tell(
-    db: sqlite3.Connection, all_: World, here: str, lying: Collection[str], now: float
+    db: sqlite3.Connection,
+    state: Path,
+    all_: World,
+    here: str,
+    lying: Collection[str],
+    now: float,
 ) -> Iterator[tuple[str, Row]]:
     """What is to lie ready for the threads of this machine, and for `harness radar` what there is."""
     ask = "SELECT me, url, at FROM pulls"
     told = {(me, url): at for me, url, at in db.execute(ask).fetchall()}
-    for (me, url), at in told.items():
-        if at == READY and neighbours.slot(me) not in lying:
-            # What lay ready and is gone was read.
-            told[me, url] = now
+    # What lay ready and is gone was read, and the hook has left the time.
+    gone = [
+        key
+        for key, at in told.items()
+        if at == READY and neighbours.slot(key[0]) not in lying
+    ]
+    times = {me: neighbours.read_at(state, me) or now for me in {me for me, _ in gone}}
+    told |= {(me, url): times[me] for me, url in gone}
     shown: list[Row] = []
     # The latest first: something can still be done about it.
     for url, row in sorted(all_.pulls.items(), key=lambda one: -one[1]["since"]):
@@ -165,7 +179,8 @@ def tell(
         )
         if who and who[0] == here:
             key = who[1], url
-            if told.get(key, 0.0) > 0 and row["asked"] - told[key] < AGAIN_S:
+            at = told.get(key, 0.0)
+            if at > 0 and (row["asked"] <= at or 0 <= now - at < AGAIN_S):
                 continue
             told[key] = READY
             yield who[1], {**row, "peer": "", "pull": url, "how": how}
@@ -220,10 +235,9 @@ def told(things: list[Row], now: float) -> list[str]:
             "its thread": "Your pull request",
             "the thread on its branch": "The pull request of your branch",
         }.get(one["how"], "The pull request of a closed thread that worked for you")
-        rest = "Nothing is broken, it is only not to be forgotten."
-        out.append(
-            f"{whose} {_what(one, now)} {rest if one['why'] == ['review'] else way}"
-        )
+        rest = "It is only said so that nobody forgets it."
+        waits = one["why"][0] in OTHERS
+        out.append(f"{whose} {_what(one, now)} {rest if waits else way}")
     if len(things) > MOST:
         out.append(
             f"{len(things) - MOST} more pull requests of yours: `harness radar pulls`."
@@ -233,7 +247,7 @@ def told(things: list[Row], now: float) -> list[str]:
 
 def _of_project(state: Path, ws: Path) -> Row:
     """What `tell` has left for a project, by the repositories that lie in its folder."""
-    from harness_core import radar
+    from harness_core import own_changes, radar
 
     with neighbours.opened(state, 0.1) as db:
         if not db:
@@ -243,11 +257,13 @@ def _of_project(state: Path, ws: Path) -> Row:
     if not shown:
         return {}
     root = Path(os.path.realpath(radar.canonical_workspace(ws)))
+    # A folder of several can have only a link to one of them.
+    roots = [root, *map(Path, own_changes.linked(root))]
     gits: dict[str, str] = kept.get("offer", {}).get("ids", {})
     ids = {
         id_: Path(git).parent.name
         for git, id_ in gits.items()
-        if id_ and Path(git).parent.is_relative_to(root)
+        if id_ and any(Path(git).parent.is_relative_to(at) for at in roots)
     }
     # What was said here just now counts at once, also before the next look.
     now, mine = time.time(), left(state)

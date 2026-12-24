@@ -702,11 +702,12 @@ class _Look:
         try:
             projects, links = threads.for_work()
             # In a project that somebody has switched off nothing is read.
-            wanted = [
-                one
-                for one in projects
-                if not _quiet(self.config, radar.canonical_workspace(Path(one[1])))
+            off = [
+                folder
+                for _, folder in projects
+                if _quiet(self.config, radar.canonical_workspace(Path(folder)))
             ]
+            wanted = [one for one in projects if one[1] not in off]
             with self.step():
                 said, ids = neighbours_place.offer(
                     wanted, links, last["ids"], self.failed
@@ -714,7 +715,7 @@ class _Look:
         except ERRORS:
             # Then this machine is named as one that says nothing of its room. The list does not wait for it.
             return {**last, "said": {}}
-        return {"said": said, "ids": ids}
+        return {"said": said, "ids": ids, "off": off}
 
     def linked(
         self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]

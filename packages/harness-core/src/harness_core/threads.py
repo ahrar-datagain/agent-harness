@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import paths, t3_runs
 from harness_core.errors import HarnessError
@@ -213,6 +213,12 @@ def follow(moved: Mapping[Address, Address], address: Address) -> Address:
     return address
 
 
+def _tables(said: object) -> list[dict[str, Any]]:
+    """One or many, as T3 keeps them. What has another form is none."""
+    many = cast(list[object], said) if isinstance(said, list) else [said]
+    return [cast(dict[str, Any], one) for one in many if isinstance(one, dict)]
+
+
 def linked(
     urls: Collection[str],
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, float]]:
@@ -232,23 +238,26 @@ def linked(
             rows = db.execute(_LINKED).fetchall()
     except OSError, sqlite3.Error, HarnessError:
         return ways, over
+    # GitHub takes big and small letters for the same.
+    same = {url.lower(): url for url in urls}
     for id_, many, one, about in rows:
         archived, deleted, settled, parent, state, there, thread = json.loads(about)
         gone = state == "departed" and there and thread
         closed = not gone and (archived or deleted or settled == "settled")
-        found: list[dict[str, Any]] = json.loads(many or "[]")
-        found += [json.loads(one)] if one else []
         way = (there, thread) if gone else (here, parent if closed else id_)
-        for url in {str(pull.get("url")) for pull in found} & {*urls}:
+        for pull in _tables(json.loads(many or "[]")) + _tables(
+            json.loads(one or "[]")
+        ):
+            if not (url := same.get(str(pull.get("url")).lower())):
+                continue
             # One that is closed is named also without a parent. So nobody says that there was none.
             its = ways.setdefault(url, [])
-            if all(way):
-                its.append(("\t".join(way), "parent" if closed else "thread"))
-        for pull in found:
-            seen: dict[str, Any] = pull.get("snapshot") or {}
-            if pull.get("url") in urls and seen.get("state") in ("merged", "closed"):
-                when = _seconds(seen.get("syncedAt"))
-                over[str(pull["url"])] = max(over.get(str(pull["url"]), 0.0), when)
+            kind = "parent" if closed else "thread"
+            if all(way) and (said := ("\t".join(way), kind)) not in its:
+                its.append(said)
+            for seen in _tables(pull.get("snapshot")):
+                if seen.get("state") in ("merged", "closed"):
+                    over[url] = max(over.get(url, 0.0), _seconds(seen.get("syncedAt")))
     return ways, over
 
 
