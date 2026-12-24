@@ -476,12 +476,13 @@ class Teller:
         return found
 
 
-def compare_here(state: Path) -> None:
+def compare_here(state: Path, waits: bool = False) -> None:
+    """`waits` says that somebody from another machine waits for it. Then Git is asked later, by whoever looks here."""
     now = time.time()
     with neighbours.writing(state) as db:
         here = _here(db)
         asks = compare(db, state, here, now)
-    neighbours_clash.settle(state, here, now, asks)
+    neighbours_clash.settle(state, here, now, asks, waits)
 
 
 def serve(argv: Sequence[str] = ()) -> int:
@@ -536,7 +537,7 @@ def _answer(
     with neighbours.writing(state) as db:
         new = _take(db, theirs, given, mine["id"], time.time())
     if new and not neighbours.hands_over(state, time.time()):
-        compare_here(state)
+        compare_here(state, waits=True)
     with neighbours.writing(state) as db:
         now = time.time()
         # What was said here meanwhile.
@@ -565,4 +566,4 @@ def _look_again(config: paths.HarnessPaths) -> None:
             from harness_core import neighbours_look
 
             # What was noted here is for the one that also tells the other machines.
-            neighbours_look.look(config, asked=())
+            neighbours_look.look(config, asked=(), waits=True)

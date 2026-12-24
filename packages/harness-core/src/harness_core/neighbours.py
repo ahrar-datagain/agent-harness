@@ -165,6 +165,11 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
     )
 
 
+def numbered(thing: Row) -> bool:
+    """Whether it is one number for two migrations."""
+    return thing["place"].startswith("migration ")
+
+
 def _lines(things: Collection[Row]) -> str:
     """What Git says of the lines of two threads, and no more than that."""
     if clash := [thing for thing in things if thing.get("lines") == CLASH]:
@@ -281,7 +286,7 @@ def news(state: Path, me: Iterable[str], now: float) -> str:
 
     # Where an answer is expected comes first. The rest is only named once.
     def rank(of: list[Row]) -> tuple[bool, ...]:
-        number = any(thing["place"].startswith("migration ") for thing in of)
+        number = any(map(numbered, of))
         clash = any(thing.get("lines") == CLASH for thing in of)
         return all(thing.get("light") for thing in of), not number, not clash
 
@@ -384,6 +389,14 @@ def alive(state: Path) -> None:
     mark.write_text(str(os.getpid()))
 
 
+def goes_on(state: Path) -> None:
+    """Before something that takes a while. Only whoever stays has said that it is here, and only that one says it again."""
+    mark = _alive(state)
+    with suppress(FileNotFoundError):
+        if mark.read_text() == str(os.getpid()):
+            os.utime(mark)
+
+
 def leaves(state: Path) -> None:
     # harness: allow-private-unlink The mark in our own private state of the look that ends here.
     _alive(state).unlink(missing_ok=True)
@@ -427,6 +440,11 @@ def hands_over(state: Path, now: float) -> bool:
         return mark.exists()
     except FileNotFoundError:
         return False
+
+
+def leaves_over(state: Path) -> None:
+    """Something is to be compared again by the next one that looks here, also if nobody does just now."""
+    _handed(state).touch(0o600)
 
 
 def handed_over(state: Path) -> bool:

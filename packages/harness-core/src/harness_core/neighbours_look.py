@@ -420,13 +420,16 @@ def look(
     now: float | None = None,
     asked: Sequence[str] | None = None,
     memory: Memory | None = None,
+    waits: bool = False,
 ) -> bool:
-    """Read what has changed here, and compare. True if there is something that other machines do not know yet."""
+    """Read what has changed here, and compare. True if there is something that other machines do not know yet. `waits`
+    says that somebody from one of them waits for it."""
     one = _Look(
         config,
         time.time() if now is None else now,
         neighbours.asked(config.state) if asked is None else asked,
         memory or Memory(),
+        waits,
     )
     try:
         return one.run()
@@ -461,6 +464,7 @@ class _Look:
     now: float
     asked: Sequence[str]
     memory: Memory
+    waits: bool = False
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
     # The repositories of which something was read that is in no part yet, also by a look that was cut off.
     due: set[str] = field(default_factory=set[str])
@@ -619,7 +623,7 @@ class _Look:
                 if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S
                 else []
             )
-        neighbours_clash.settle(state, seen.machine, now, asks)
+        neighbours_clash.settle(state, seen.machine, now, asks, self.waits)
         return news
 
     def blind(self, folders: Mapping[str, Row]) -> list[tuple[str, str]]:
@@ -689,7 +693,8 @@ class _Look:
             if news:
                 keep(db, self.now, news=self.now)
                 asks = compare(db, self.config.state, seen.machine, self.now)
-        neighbours_clash.settle(self.config.state, seen.machine, self.now, asks)
+        state = self.config.state
+        neighbours_clash.settle(state, seen.machine, self.now, asks, self.waits)
         return news
 
     def folders(

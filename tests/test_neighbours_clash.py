@@ -1,5 +1,6 @@
 """Whether the lines of two threads would clash: what Git says of it, and what the two are told."""
 
+import os
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
@@ -9,8 +10,10 @@ import pytest
 from tests.test_neighbours import Machine, holds, much_else, questions, unknown
 from tests.test_neighbours import another as another
 from tests.test_neighbours import one as one
+from tests.test_neighbours_doubt import listed
 
 from harness_core import (
+    migration_view,
     neighbours,
     neighbours_clash,
     neighbours_list,
@@ -1116,3 +1119,174 @@ def test_also_while_t3_cannot_be_read_git_is_asked(
     monkeypatch.setattr(threads, "look", broken)
     one.look(now + 90)
     assert WOULD in one.told("alpha")
+
+
+@pytest.mark.parametrize("much", [False, True])
+@pytest.mark.parametrize("clash", [False, True])
+def test_a_talk_before_it_began_has_not_settled_it(
+    one: Machine,
+    both: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    clash: bool,
+    much: bool,
+) -> None:
+    """Then Git is asked on, and once one of them goes on it is said as if they had never talked."""
+    monkeypatch.setattr(neighbours_list, "SMALL", 0.0 if much else 1.0)
+    a, b = both
+    now = time.time()
+    one.wrote("alpha", one, "beta", when=now - 30)
+    one.wrote("beta", one, "alpha", when=now - 30)
+    change(one, b, 9, "20")
+    change(one, a, 9, "30")
+    one.look(now + 3)
+    assert not one.told("alpha")
+    if clash:
+        change(one, a, 9, "31", 2100)
+    else:
+        one.edits(a, "a9 = 30", "a9 = 9", "long.py", when=now + 2090)
+        change(one, a, 5, "31", 2100)
+    one.look(now + 2105)
+    told = one.told("alpha")
+    if clash:
+        assert WOULD in told
+    elif much:
+        assert MERGES in told
+    else:
+        assert not told
+    one.look(now + 2200)
+    assert not one.told("alpha")
+
+
+def test_a_clash_in_the_moment_in_which_they_talk_is_settled_with_it(
+    one: Machine, both: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, found: Calls
+) -> None:
+    monkeypatch.setattr(neighbours_list, "SMALL", 0.0)
+    a, b = both
+    now = time.time()
+    change(one, b, 9, "20")
+    change(one, a, 5, "30")
+    one.look(now + 3)
+    assert MERGES in one.told("alpha") and MERGES in one.told("beta")
+    one.wrote("alpha", one, "beta", when=now + 50)
+    one.wrote("beta", one, "alpha", when=now + 50)
+    change(one, a, 9, "31", 70)
+    one.look(now + 80)
+    # What Git says of it is not shown any more either.
+    assert lines(one, "alpha") == lines(one, "beta") == {""}
+    change(one, a, 9, "32", 3600)
+    one.look(now + 3605)
+    assert not one.told("alpha") and not one.told("beta")
+
+
+def test_nobody_from_another_machine_waits_for_git(
+    one: Machine,
+    another: Callable[[str], Machine],
+    both: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is asked by the one process that looks here, so that no answer comes after a later one."""
+    two = another("two")
+    [c] = much_else(two, "gamma")
+    two.edits(c, "found += row", "found += 5 * row")
+    two.look()
+    a, b = both
+    change(one, b, 9, "20")
+    change(one, a, 9, "30")
+    with monkeypatch.context() as patch:
+        patch.setattr(neighbours_clash, "settle", nobody_asks)
+        one.look()
+
+    def answered() -> bool:
+        with neighbours.writing(one.config.state) as db:
+            return "clash" in migration_view.kept(db, "clash")
+
+    # Nobody looks here just now, so the one that answers compares by itself.
+    neighbours.handed_over(one.config.state)
+    neighbours.leaves(one.config.state)
+    with monkeypatch.context() as patch:
+        patch.setattr(Machine, "compares", nobody_asks)
+        # The other end is a process of its own.
+        two.meets(one)
+    assert "gamma" in listed(one) and not answered()
+    assert not one.told("alpha")
+    # Whoever looks here next sees that something is left.
+    one.compares()
+    assert answered() and WOULD in one.told("alpha")
+
+
+def test_a_look_for_another_machine_leaves_git_to_the_next(
+    one: Machine, both: tuple[Path, Path], found: Calls
+) -> None:
+    a, b = both
+    change(one, b, 9, "20")
+    change(one, a, 9, "30")
+    neighbours_look.look(one.config, waits=True)
+    assert not found
+    one.compares()
+    assert found and WOULD in one.told("alpha")
+
+
+@pytest.mark.parametrize("stays", [True, False])
+def test_while_git_is_asked_nobody_else_begins_to_look(
+    one: Machine, both: tuple[Path, Path], found: Calls, stays: bool
+) -> None:
+    """Only the process that stays has said that it is here, and no other one says it for it."""
+    a, b = both
+    change(one, b, 9, "20")
+    change(one, a, 9, "30")
+    mark = neighbours.store(one.config.state).parent / "alive"
+    mark.unlink(missing_ok=True)
+    neighbours.alive(one.config.state)
+    if not stays:
+        mark.write_text("1")
+    late = time.time() - neighbours.ALIVE_S - 1
+    os.utime(mark, (late, late))
+    begins = list[bool]()
+    found.meanwhile = lambda: begins.append(
+        neighbours.starts(one.config.state, time.time())
+    )
+    one.look()
+    assert begins == [not stays]
+
+
+def test_many_files_in_one_repository_hold_up_only_that_one(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two folders, each with two repositories, and one number for two migrations."""
+    monkeypatch.setattr(neighbours_look, "AT_ONCE", 2)
+    tops = [one.home / f"Documents/{name}" for name in ("left", "right")]
+    for repo in ("api", "web"):
+        main = one.home / f"main/{repo}"
+        main.mkdir(parents=True)
+        (main / "long.py").write_text(LONG)
+        one.git("init", "-q", "-b", "main", at=main)
+        one.git("add", "-A", at=main)
+        one.git("commit", "-qm", repo, at=main)
+        for top in tops:
+            at = str(top / repo)
+            one.git("worktree", "add", "-q", "-b", f"{top.name}", at, at=main)
+    for name, top in zip(("alpha", "beta"), tops, strict=True):
+        one.thread(name, folder=top)
+    now = time.time()
+    one.look(now)
+    left, right = tops
+    change(one, left / "api", 9, "20")
+    for n in range(4):
+        (left / f"web/new{n}.py").write_text(LONG)
+    one.ask(left / "web")
+    change(one, right / "api", 9, "30")
+    one.look(now + 3)
+    assert WOULD.replace("project", "api") in one.told("beta")
+    # Where the lines are not known yet, this one is told all the same.
+    change(one, left / "web", 9, "20", 10)
+    change(one, right / "web", 9, "30", 10)
+    for top in tops:
+        file = top / f"web/alembic/versions/0007_{top.name}.py"
+        file.parent.mkdir(parents=True)
+        file.write_text(f"revision = '{top.name}'\n")
+        os.utime(file, (now + 10, now + 10))
+    with monkeypatch.context() as patch:
+        patch.setattr(neighbours_clash, "settle", nobody_asks)
+        one.look(now + 40)
+    told = one.told("beta")
+    assert "migration 0007" in told and "long" not in told

@@ -33,10 +33,11 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
     has another way to merge in `.gitattributes`, or no answer from Git. Nor if one of them works right beside a line that
     the other one only took over from others: then it could be a clash with somebody else. Then of one function both are
     told "Write to it only if your lines meet", and nobody waits for an answer.
-  - Nothing new is said to two threads while Git is asked for them. A clash that begins later is told, once for each pair
-    and place. That it is over is only shown in `harness radar`. Once the two have talked, nothing more is said of it.
-  - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never
-    answered comes first. No hook waits for it.
+  - Nothing new is said to two threads while Git is asked for them, except one number for two migrations. A clash that begins
+    later is told, once for each pair and place. That it is over is only shown in `harness radar`. Once the two have talked
+    about it, nothing more is said of it. A talk from before it began does not count.
+  - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never answered comes
+    first. No hook and no other machine waits for it: only the one process that looks here asks Git.
 - **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
   other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then
   those who were at it last.

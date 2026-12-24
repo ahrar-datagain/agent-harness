@@ -489,22 +489,38 @@ def _lies(
     return {path: new.get(path) for path in plain if path in new or path not in loose}
 
 
-def settle(state: Path, here: str, now: float, asks: Sequence[Ask]) -> None:
+def settle(
+    state: Path, here: str, now: float, asks: Sequence[Ask], waits: bool = False
+) -> None:
     """Ask Git, and then compare again with the answers. What cannot be known is said as nothing, and then the line is as
-    it would be without Git. What was never answered comes first, and what is too much waits for the next look."""
+    it would be without Git. What was never answered comes first, and what is too much waits for the next look.
+
+    Only the one process that looks here asks, so no answer comes after a later one. If somebody from another machine
+    `waits`, it is left to that one."""
     if not asks:
         return
+    if waits:
+        neighbours.leaves_over(state)
+        return
+    neighbours.goes_on(state)
     names = {f"folder:{folder}" for ask in asks for folder in ask.folders}
     with neighbours.opened(state) as db:
         kept = migration_view.kept(db, "ids", *names) if db else {}
         folders: dict[str, Row] = {name[7:]: kept[name] for name in names & kept.keys()}
         gits = {f"repo:{git}" for of in folders.values() for _, git in of["checkouts"]}
         repos = migration_view.kept(db, *gits).values() if db else ()
+    own = {
+        checkout: {oid: changed for _, oid, changed in made.values()}
+        for repo in repos
+        for checkout, made in repo["own"].items()
+    }
+    known = Here(folders, kept.get("ids", {}), own)
     # Where many files have changed at once, nobody knows yet whether what lies there will stay.
+    many = {one for folder in folders.values() for one in folder.get("many", ())}
     asks = [
         ask
         for ask in sorted(asks, key=lambda ask: ask.last)
-        if not any(folders.get(at, {}).get("many") for at in ask.folders)
+        if many.isdisjoint(known.checkout(at, ask.repository)[0] for at in ask.folders)
     ]
     pairs: dict[tuple[str, ...], list[Ask]] = defaultdict(list)
     for ask in asks:
@@ -517,14 +533,9 @@ def settle(state: Path, here: str, now: float, asks: Sequence[Ask]) -> None:
         some += of
     if not some:
         return
-    own = {
-        checkout: {oid: changed for _, oid, changed in made.values()}
-        for repo in repos
-        for checkout, made in repo["own"].items()
-    }
     languages = own_changes.attributes(files_beside(state))
     with repository.within(ASK_S):
-        found = find(some, Here(folders, kept.get("ids", {}), own), languages)
+        found = find(some, known, languages)
     said = {"\t".join(ask.key): [*ask.times, now, found[ask.key]] for ask in some}
     with neighbours.writing(state) as db:
         keep(db, now, clash=said)

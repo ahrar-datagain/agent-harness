@@ -622,7 +622,7 @@ def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bo
             by = all_.changes.get((thing.partition("\t")[0], path), {})
             for n, who in enumerate(((here, me), address(peer))):
                 whole = 1 if place else len(by.get(who, ()))
-                number = place.startswith("migration ")
+                number = neighbours.numbered(one.said)
                 shared[me, peer][n] += LARGEST if number else whole
     much = {
         (me, peer)
@@ -709,7 +709,8 @@ def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
         key = me, peer, thing
         was = old.get(key, _Told(now))
         began, last, at, settled, light, before, warned, _ = was
-        if (me, peer) in open_:
+        # For one number for two migrations no line has to be known.
+        if (me, peer) in open_ and not neighbours.numbered(said):
             if at == READY:
                 who = _named(all_, here, me, peer, last_)
                 ready[me].append({**who, **said, "light": light, "lines": before})
@@ -723,10 +724,12 @@ def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
         latest = max(mine, theirs)
         again = latest > max(base, last + SAME_S)
         lines, asked = lines_.get(key, ("", []))
+        both = (here, me), address(peer)
+        talked = min(all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0))
         new = at == 0 and again or bool(light and real.get(key))
-        # Whoever was told something else hears it once if their lines begin to clash.
+        # Whoever was told something else hears it once if their lines begin to clash. Not if they have talked since.
         if lines == CLASH and not warned and (light or before == APART):
-            new = True
+            new = new or not (at and talked > began)
         if new:
             # Also if it is much only now, or they clash only now. So far nobody was asked to write.
             at = None
@@ -734,13 +737,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
             # It begins when it is told. Until then it is only listed.
             began, settled = now, 0
         # Once they have talked about it, it stays settled. T3's messages are read only for a day.
-        settled, talked = int(settled == 1), 0.0
-        if peer and not settled:
-            both = (here, me), address(peer)
-            talked = min(
-                all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0)
-            )
-            settled = int(talked > began - TALK_S)
+        settled = int(settled == 1 or bool(peer) and talked > began - TALK_S)
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         # What lies ready stays there, whatever becomes of it: the other one may have been told.
@@ -758,6 +755,9 @@ def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
             who = _named(all_, here, me, peer, last_)
             ready[me].append({**who, **said, "light": light, "lines": lines})
             at, warned = READY, int(warned or lines == CLASH)
+        if settled and at:
+            # They know it of each other, and nobody asks Git any more.
+            lines = ""
         is_ = _Told(began, latest, at, settled, light, lines, warned, text(asked))
         rows.append((*key, *is_[:4], is_.said(said)))
     neighbours.lay(state, ready, lying)
@@ -802,10 +802,11 @@ def _of_lines(
         if not peer or address(peer)[0] != here:
             continue
         was = old.get(key, _Told(now))
-        # What is only listed is told if it clashes, to whoever can still do something. So a talk settles only what was told.
+        # What is only listed is told if it clashes, to whoever can still do something. So a talk settles only what was told,
+        # and not what began after it.
         if (
             was.settled == 1
-            and was.at is not None
+            and was.at
             or key not in real
             and all_.people[here, me]["finished"]
         ):

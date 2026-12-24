@@ -110,8 +110,10 @@ class Machine:
                 ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"), f"@{int(when)} +0000"
             )
         who = ("-c", "user.name=a", "-c", "user.email=a@example.org")
+        # A newer Git would tidy up after a commit in the background, and have a file of its own there for a moment.
+        calm = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
         ran = subprocess.run(
-            ["git", *who, *args],
+            ["git", *who, *calm, *args],
             cwd=at or self.root,
             env=env,
             capture_output=True,
