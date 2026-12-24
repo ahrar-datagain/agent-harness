@@ -3020,6 +3020,18 @@ def _shadow_status(conn: sqlite3.Connection | None, actor: Actor) -> str:
         return "unavailable"
 
 
+def _moved_here(folder: Path) -> str:
+    """Completes the folder of a thread that has just come from another machine, and says where its work is now."""
+    from harness_core import move_there
+
+    try:
+        return move_there.welcome(folder)
+    except Exception as exc:
+        # Whatever it is, a session starts without this line rather than not at all.
+        print("warning moved thread " + type(exc).__name__, file=sys.stderr)
+        return ""
+
+
 def context(
     event: str,
     data: dict[str, Any],
@@ -3036,6 +3048,11 @@ def context(
     raw_cwd = data.get("cwd")
     start = (
         Path(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd.strip() else Path.cwd()
+    )
+    came = (
+        _moved_here(start)
+        if event == "SessionStart" and not data.get("agent_id")
+        else ""
     )
     ws = resolve_workspace(start, config=cfg)
 
@@ -3063,7 +3080,7 @@ def context(
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
         if not ws_settings["enabled"]:
-            return ""
+            return came
         shadow = _shadow_status(conn, actor) if probe and target_ws == ws else ""
     target_settings = ws_settings
     if target_ws != ws:
@@ -3084,7 +3101,7 @@ def context(
             try:
                 warning = workspace_policy.validate(ws)
             except HarnessError as exc:
-                return _policy_warning(str(exc))
+                return "\n".join(filter(None, (came, _policy_warning(str(exc)))))
             brief_text, _ = build_brief(
                 cfg,
                 ws,
@@ -3094,7 +3111,10 @@ def context(
                 advisory=True,
             )
             return "\n".join(
-                filter(None, (f"Warning: {warning}" if warning else "", brief_text))
+                filter(
+                    None,
+                    (came, f"Warning: {warning}" if warning else "", brief_text),
+                )
             )
 
     if event != "PostToolUse":
