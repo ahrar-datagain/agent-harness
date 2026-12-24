@@ -720,10 +720,6 @@ _MADE = re.compile(
 )
 # About a rebase, which makes all that lies above the commit it names.
 _REBASED = re.compile(r"(rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
-# And about a move to a commit that was there already, whoever made that.
-_MOVED = re.compile(
-    r"[Bb]ranch: |reset: |(merge|pull|fetch|cherry-pick)\b.*fast-forward$", re.I
-)
 
 
 class _Around(NamedTuple):
@@ -936,7 +932,7 @@ class _Comparisons:
         remotes = parity.read(self.repo, "rev-parse", *apart, "--remotes").decode()
         items = self.around.items
         others = [*items.handed_in, *self.around.tips, *remotes.split()]
-        done = self.made[0] | {*self.around.given}
+        done = self.made | {*self.around.given}
         own = done - self.history.below(*self.starts).keys() | self.claimed
         # Git reads only the branches that have any of what is not published here.
         parents, new = self.history.parents, self.unpublished
@@ -951,7 +947,7 @@ class _Comparisons:
     @property
     def claimed(self) -> set[str]:
         """What the item handed in and its branch made. No other item can take that away."""
-        return self.made[0] & {*self.around.given}
+        return self.made & {*self.around.given}
 
     def _graph(self, tips: Collection[str], *how: str) -> dict[str, list[str]]:
         """What these have and the line does not, latest first, each with its parents."""
@@ -970,7 +966,7 @@ class _Comparisons:
         if not self.older:
             return set()
         (from_here, there), spans = self.elsewhere, self.around.items.open
-        there = from_here | there - self.made[0]
+        there = from_here | there - self.made
         older, theirs, claimed = {*self.older}, set[str](), self.claimed
         for commit in reversed(self.older):
             when, below = self.history.times[commit], self.history.parents[commit]
@@ -981,51 +977,33 @@ class _Comparisons:
         return theirs
 
     @cached_property
-    def made(self) -> tuple[set[str], bool]:
-        """What the item's own branches made by Git's logs, and whether those say all of it.
+    def made(self) -> set[str]:
+        """What the item's own branches made by Git's logs.
 
         A move to a commit that was there does not say who made that. A merge makes only its
         own, and a rebase what it put above the commit that it names and had not found there.
         """
-        made, whole, rebased = set[str](), True, list[tuple[str, str, str]]()
+        made, rebased = set[str](), list[tuple[str, str, str]]()
         for name in self.around.mine:
             moves = parity.ref_moves(self.repo, "refs/heads/" + name)
-            whole = whole and bool(moves) and not moves[0][0].strip("0")
             for before, after, _, why in moves:
                 if _MADE.match(why):
                     made.add(after)
                 elif found := _REBASED.match(why):
                     rebased.append((before, after, found[2]))
-                elif before.strip("0") and not _MOVED.match(why):
-                    whole = False
         if rebased:
             above = self._graph({c for one in rebased for c in one})
             for before, after, onto in rebased:
                 made |= _below(above, after).keys() - _below(above, before, onto).keys()
-        return made, whole
+        return made
 
     def strange(self) -> list[str]:
         """What nobody has published and can be somebody else's, latest first.
 
         That is what was there before the start, and what came from another branch since.
         """
-        found = {*self.older} | self.elsewhere[1] - self.made[0]
+        found = {*self.older} | self.elsewhere[1] - self.made
         return [c for c in self.history.parents if c in self.unpublished & found]
-
-    def can_go(self, commit: str, place: _Folder) -> bool:
-        """Whether a rebase of this folder can leave out this commit and all below it.
-
-        Somebody else has all of that now, and no log shows any of it as made here. Nor does
-        a merge lie above it: a rebase drops those, with what was solved in them.
-        """
-        made, whole = self.made
-        moves = parity.ref_moves(Path(place.checkout), "HEAD")
-        made = made | {after for _, after, _, why in moves if _MADE.match(why)}
-        below = self.history.below(commit).keys()
-        above = self.history.below(place.commit).keys() - below
-        merged = any(len(self.history.parents[c]) > 1 for c in above)
-        goes = self.unpublished & below
-        return whole and not merged and goes <= self.elsewhere[1] - made
 
     def _leave_out_what_was_there(self) -> None:
         """What the target has had is no difference, also where the same lines changed again after it.
@@ -1263,7 +1241,7 @@ def check_submission(
             join = shlex.join(["git", "-C", str(here), "merge", "-s", "ours", pin])
             raise UnclearSource(
                 key,
-                f"item_source_unclear: {key}. The earlier hand-in at {pin} is missing from this folder. Inspect it with `{show}` and hand in from the folder that has it. If this one replaces it on purpose, record that with `{join}` and submit again.",
+                f"item_source_unclear: {key}. The earlier hand-in at {pin} is missing from this folder. Inspect it with `{show}` and hand in from the folder that has it. If this one replaces it on purpose, record that with `{join}` and submit again. The changes of the earlier one are then no longer asked for.",
             )
         opened = {folder for folder, what in _open(repo, root, part) if what == "own"}
         start = next(iter(check.starts), "")
@@ -1549,20 +1527,24 @@ def _member_issues(
         return {commit: title for commit, _, title in (r.partition(" ") for r in rows)}
 
     def with_it(commit: str) -> str:
-        """What else is published with a commit, and the way without what is not the item's."""
+        """What else is published with a commit, and what to do where it is not the item's.
+
+        No command takes any of that out of a branch. Whose it is can be a guess here.
+        """
         under = checks.history.below(commit)
         along = [other for other in strange() if other in under]
-        own = [c for c in along if c in checks.made[0] and c not in checks.theirs]
+        own = [c for c in along if c in checks.made and c not in checks.theirs]
         others = [c for c in along if c not in own]
         unverified = escape and f"close unverified with a reason using `{escape}`"
         said = ""
         if others:
-            without, stops = without_them(commit, others)
-            without += f", or {unverified}" if unverified else ""
+            log = shlex.join(["git", "-C", str(root), "log", f"{label}..{commit}"])
+            without = f", or {unverified}" if unverified else ""
             said = (
                 " With it come commits from before the start or from another branch that"
-                f" {label} does not have: {titles(others)}."
-                f" If they are somebody else's, {without}.{stops}"
+                f" {label} does not have: {titles(others)}. Look whose they are with"
+                f" `{log}`. What is the item's own among them has to be published too."
+                f" If they are somebody else's, hand in a commit without them{without}."
             )
         if own:
             said += (
@@ -1575,42 +1557,6 @@ def _member_issues(
 
     def titles(commits: Sequence[str]) -> str:
         return landed_sources.named([strange()[commit][:60] for commit in commits])
-
-    def without_them(commit: str, others: Sequence[str]) -> tuple[str, str]:
-        """How to leave these out, and what to do where Git stops at a conflict.
-
-        No command takes a commit out of a branch that can have been made for the item, and
-        none goes into a branch that is not the item's.
-        """
-        heads = checks.history.latest(others, commit)
-        own = (p for p in places if p.branch in checks.around.mine and may_merge(p))
-        folder = next((p for p in own if holds(p.commit, commit)), None)
-        if (
-            not folder
-            or len(heads) != 1
-            or heads[0] == commit
-            or not checks.can_go(heads[0], folder)
-        ):
-            too = " What is the item's own among them has to be published too."
-            return "hand in a commit without them", too
-        there = ["git", "-C", folder.checkout]
-        cut = shlex.join([*there, "rebase", "--onto", label, heads[0]])
-        goes_on = shlex.join([*there, "-c", "core.editor=true", "rebase", "--continue"])
-        first, inside = "", root.relative_to(workspace)
-        # Git lets new files be, and submodules.
-        if changed := [
-            d["path"]
-            for d in repo["dirty"]
-            if d["checkout"] == folder.checkout and d["code"] != "??"
-            if not Path(folder.checkout, Path(d["path"]).relative_to(inside)).is_dir()
-        ]:
-            what = landed_sources.named(changed)
-            first = f"commit what is open there first ({what}), then "
-        return (
-            f"{first}leave them out with `{cut}` and hand in the result",
-            " If Git stops at a conflict there, keep the line's text with the item's"
-            f" change alone, `git add` the file and go on with `{goes_on}`.",
-        )
 
     def advice(commit: str) -> tuple[str, str]:
         how = f" Have the lead publish {commit} on {label}, then name it."

@@ -202,15 +202,13 @@ below it: an item or a branch that was started on top of it, or a copy on the re
 not count in 1 and 3. Only where Git's log of a branch in this repository says that the branch
 was at the commit before, that branch counts in 3.
 
-The close names somebody else's commits and goes through. Wherever a refusal sends somebody to
-publish commits from before the start or from another branch, it names them, and prints the
-way without them: a `git rebase --onto` in the item's folder and a new hand-in, or a close as
-unverified. It prints the rebase only for a folder on the item's own branch, and only where
-somebody else has every commit that this leaves out now: another branch or folder, a remote or
-the hand-in of another item. Git's logs must not show any of them as made in the item's branch
-or in that folder. Where a log is gone, or says something that is not known here, or a merge of
-the item lies above them, it prints none. What the item's own branch made before the start is
-named apart, as work that has to be published too.
+The close goes through without somebody else's commits, and names the files in which the line
+lacks something of them. Wherever a refusal sends somebody to publish commits from before the
+start or from another branch, it names them, and prints a `git log` to look whose they are. The
+way on is to publish them too, or a hand-in without them, or the unverified close. No command
+that takes them out is printed: whose a commit is stays a guess where no log says it, and only
+somebody who knows takes work out of a branch. What the item's own branch made before the start
+is named apart, as work that has to be published too.
 
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count.
