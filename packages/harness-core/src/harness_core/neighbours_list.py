@@ -630,7 +630,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
             # It begins when it is told. Until then it is only listed.
             began, settled = now, 0
         # Once they have talked about it, it stays settled. T3's messages are read only for a day.
-        settled = int(settled == 1)
+        settled, talked = int(settled == 1), 0.0
         if peer and not settled:
             both = (here, me), address(peer)
             talked = min(
@@ -640,7 +640,13 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         # What lies ready stays there, whatever becomes of it: the other one may have been told.
-        if peer and (at == READY or at is None and (me, peer, thing) in real):
+        tells = at == READY or at is None and (me, peer, thing) in real
+        if tells and settled:
+            # The two are in touch, and nobody has to do anything. If that was before this began, it may have been about
+            # something else. Then it is said once they have not talked for a while and one of them changes it again.
+            # Both machines have the same times of the talk and of the edits, whichever of them hears what first.
+            at = now if talked > min(began, latest) else 0
+        elif tells and peer:
             begins = _begins((here, me), address(peer), *last_[me, peer])
             who = {**_about(all_, address(peer)), "begins": begins, "peer": peer}
             ready[me].append({**who, **said})
