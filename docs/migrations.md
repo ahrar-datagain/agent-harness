@@ -199,7 +199,8 @@ From then on `next`, `give`, `release` and `mark-landed` are answered there, whi
 who ask at the same moment get two numbers. The list says on which machine a number was asked for.
 
 All numbers that are known here go along with every question, also with those of the background reader below. So a file
-that somebody numbered without asking counts there too, and a list that was lost there gets its numbers back.
+that somebody numbered without asking counts there too. The answer brings a copy of the whole list. If the list is ever
+lost there, the next question from here brings it back: every number, and whose the open ones are.
 
 **If it can't be reached, there is no number.** The answer says so, exits with 3 and tells you how to go on: with a
 placeholder that is free here, or, in a project without placeholders, under any name until you join it. Then ask again.
@@ -207,12 +208,16 @@ The same holds if it does not have the repository at the same place below the ho
 it there.
 
 If only the answer was lost, ask again in the same way. You get the number that was already reserved for you, and no
-second one.
+second one. If you have found it in the list and written its file meanwhile, you get the next one.
 
 `status` asks as well. **A turn never does.** It shows the reservations of that machine as they were when they were last
 read, says how old they are, and names no next number. The reader in the background brings them at most every 15
 minutes, and only while somebody works here. Nothing is decided by this copy. Landing and `work done` don't ask either:
 a number that lands here is settled there once the line is fetched there.
+
+`harness work handoff` and `harness move` name the numbers from this copy too, and the hand-off says how old it is. A
+number that was asked for on this machine holds up a hand-off here, as before. One that was asked for on another machine
+is only named, also on the machine that has the list.
 
 What was reserved here before stays in the list here, and `release` finds it.
 

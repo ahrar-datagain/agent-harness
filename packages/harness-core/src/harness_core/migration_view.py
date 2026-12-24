@@ -113,6 +113,7 @@ def headers(
     with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
         for _, git in checkouts(folder)[:1]:
             with opened(store(state, git), wait=0.2) as db:
+                # harness: allow-loop-io one store at most, and one question for all blobs
                 rows = db.execute(asked, (READER, json.dumps([*oids]))) if db else ()
                 for oid, said in rows:
                     number, parents, *_, problem, _ = json.loads(said)
@@ -201,10 +202,10 @@ def holder(slot: Row) -> str:
     return slot["owner_thread"] + by
 
 
-def _far(slot: Row) -> str:
+def far(slot: Row) -> str:
     """On which other machine it was asked for."""
-    machine = slot.get("checkout", "").partition(" on ")[2]
-    return f" on {machine}" if machine else ""
+    _, on, machine = slot.get("checkout", "").rpartition(" on ")
+    return on + machine if on else ""
 
 
 def whose(r: Row) -> str:
@@ -313,7 +314,7 @@ def four(m: Row, me: Collection[str]) -> Row:
     said += [
         (
             False,
-            f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile{_far(s)}",
+            f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile{far(s)}",
         )
         for s in left[len(left) if last is None else last :]
         if not s["given_by"] and s["owner_thread"] not in ids
@@ -440,7 +441,7 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     refs = ", ".join(line["ref"] for line in m["lines"])
     out = [
         f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · next free {mine['next']}"
-        + _copied(m, time.time())
+        + copied(m.get("giver"), time.time())
     ]
     out.append(f"You ({place or 'on no branch here'}): {in_line(mine, own)}")
     if not whole:
@@ -586,9 +587,9 @@ def nexts(state: Path, at: Path, git: Path) -> dict[str, str]:
     return {m["folder"]: m["next"] for m in _told(state, at, git)[0] or ()}
 
 
-def _copied(m: Row, now: float) -> str:
+def copied(there: Row | None, now: float) -> str:
     """How old the reservations of the machine are that gives the numbers, if that is not this one."""
-    if not (there := m.get("giver")) or now - there["at"] < 60:
+    if not there or now - there["at"] < 60:
         return ""
     old = f"{int(now - there['at']) // 60} min ago" if there["at"] else "not read yet"
     return f" · reservations of {there['machine']}: {old}"
@@ -641,7 +642,7 @@ def _tell(
     minutes = int(max(0, now - m["at"])) // 60
     text = f"Migrations{'' if m['folder'] in FOLDERS else ' in ' + m['folder']}: {in_line(mine, m)}"
     text += f" · read {minutes} min ago" if minutes else ""
-    text += _copied(m, now) if mine["reserved"] else ""
+    text += copied(m.get("giver"), now) if mine["reserved"] else ""
     if mark == seen:
         red = f" · RED: {len(mine['red'])} open, {MORE}" if mine["red"] else ""
         return mark, [text + red] if own else []

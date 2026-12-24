@@ -547,7 +547,7 @@ def collect_state(
     source: Path | None = None,
     now: int | None = None,
 ) -> Row:
-    from harness_core import handoff_interval, history_night, parity
+    from harness_core import handoff_interval, history_night, migration_giver, parity
 
     ws = radar.canonical_workspace(workspace)
     ts = int(time.time()) if now is None else now
@@ -606,20 +606,25 @@ def collect_state(
         "locks": read(
             "locks", lambda: locks.list_locks(config, ws, now=ts, strict=True), []
         ),
-        "migrations": read(
-            "migrations", lambda: locks.list_migrations(config, ws, strict=True), []
-        ),
         "unavailable": problems,
         "history": read("history", history_night.line, ""),
     }
-    # What a person has given out is written down for whoever comes next. It is nothing to finish first.
-    state["given"] = sum(bool(s["given_by"]) for s in state["migrations"])
-    state["migrations"] = [s for s in state["migrations"] if not s["given_by"]]
+    numbers, state["numbers_read"] = read(
+        "migrations",
+        lambda: migration_giver.reserved(config, ws, strict=True),
+        ([], ""),
+    )
+    # What a person has given out is written down for whoever comes next, and so is what other machines have asked for.
+    # It is nothing to finish first.
+    state["given"] = sum(bool(s["given_by"]) for s in numbers)
+    taken = [s for s in numbers if not s["given_by"]]
+    state["migrations"] = [s for s in taken if s["asked_here"]]
+    state["migrations_far"] = [s for s in taken if not s["asked_here"]]
     # Only typed identifiers use aliases. Free text and every rendered field
     # still pass through the normal handoff screen.
     for item in (*items, *open_tasks):
         item["thread_id"] = radar.actor_ref(item["thread_id"])
-    for resource in (*state["locks"], *state["migrations"]):
+    for resource in (*state["locks"], *taken):
         resource["owner_thread"] = radar.actor_ref(resource["owner_thread"])
     for repo in facts["repos"]:
         for key in ("dirty", "worktrees", "branches"):
@@ -741,9 +746,17 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
     )
     section(
         "Locks and migration slots",
-        {"locks": state["locks"], "migrations": state["migrations"]},
+        {
+            "locks": state["locks"],
+            "migrations": state["migrations"],
+            "asked for on other machines": state["migrations_far"],
+        },
     )
     rows.append(f"Numbers given out: {state['given']}, see `migration status --all`")
+    if state["numbers_read"]:
+        rows.append(
+            f"Note: {state['numbers_read']}. `migration status` reads them again"
+        )
     section("Latest verification for each HEAD", state["verification"])
     section("Safe point", verdict)
     rows.append(describe_verdict(verdict))

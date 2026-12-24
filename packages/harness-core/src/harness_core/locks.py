@@ -414,10 +414,8 @@ def remember_numbers(
         if known >= numbers:
             return known
     with open_db(config, repo, write=True) as conn:
-        conn.executemany(
-            "INSERT OR IGNORE INTO numbers(folder, number) VALUES(?, ?)",
-            [(folder, number) for number in numbers],
-        )
+        ask = "INSERT OR IGNORE INTO numbers SELECT ?, value FROM json_each(?)"
+        conn.execute(ask, (folder, json.dumps([*numbers])))
         ask = "SELECT number FROM numbers WHERE folder = ?"
         return {row["number"] for row in conn.execute(ask, (folder,))}
 
@@ -532,7 +530,8 @@ def reserve_number(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Take the next free number in one transaction. Who asks at the same moment is told apart in it, by the list of all
-    numbers, and a wish with an ID that has its number already gets the same one."""
+    numbers. A wish with an ID that has its number already gets the same one, unless that has its file by now: then the
+    wish was fulfilled, though its answer was lost, and this is the next one."""
     from harness_core import migration_view
 
     folder, ts = m["folder"], int(time.time()) if now is None else now
@@ -549,15 +548,25 @@ def reserve_number(
             if s["status"] == "reserved"
             and (s["folder"] == folder or (s["folder"], s["revision"]) in old)
         ]
-        same = [s for s in active if wish["asked"] and s["asked"] == wish["asked"]]
+        same = [
+            s
+            for s in active
+            if wish["asked"]
+            and s["asked"] == wish["asked"]
+            and s["revision"] not in wish["written"]
+        ]
         others = [{k: s[k] for k in shown} for s in active if s not in same]
-        if same:
-            return same[0] | {"others": others}
-        chained = [s["revision"] for s in active][-1:] if wish["chained"] else []
+        chained = [s["revision"] for s in others][-1:] if wish["chained"] else []
         heads = chained or wish["heads"]
         if len(heads) > 1:
             both = f"{' and '.join(heads)} are both ends"
             raise ValueError(f"not clear what to follow, {both}. {_REPAIR}")
+        if same:
+            now_ = {"parent_revision": "".join(heads), "base_ref": wish["base_ref"]}
+            row = same[0] | now_ | {"repo": main.name}
+            ask = "UPDATE migration_slots SET parent_revision = :parent_revision, base_ref = :base_ref"
+            conn.execute(f"{ask} WHERE repo = :repo AND revision = :revision", row)
+            return row | {"others": others}
         ask = "SELECT number FROM numbers WHERE folder = ?"
         taken = {row["number"] for row in conn.execute(ask, (folder,))}
         number = migration_view.free(m, taken)
@@ -579,9 +588,30 @@ def reserve_number(
     return row | {"others": others}
 
 
-def plain(text: str) -> str:
+def bring_back(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    main: Path,
+    key: str,
+    slots: Sequence[dict[str, Any]],
+) -> None:
+    """Take in open reservations that another machine still knows, if this list was lost. One that is here, also as
+    closed, stays as it is: no row is ever removed from a list, so what is missing was lost."""
+    rows = list_migrations(
+        config, workspace, repo_rel=key, include_closed=True, strict=True
+    )
+    here = {row["revision"] for row in rows}
+    if lost := [s | {"repo": main.name} for s in slots if s["revision"] not in here]:
+        said = ", ".join(f"json_extract(value, '$.{name}')" for name in lost[0])
+        ask = f"INSERT OR IGNORE INTO migration_slots({', '.join(lost[0])}) SELECT {said} FROM json_each(?)"
+        with open_db(config, main, write=True) as conn:
+            conn.execute(ask, (json.dumps(lost),))
+
+
+def plain(text: str, most: int = 200) -> str:
     """Words from outside, as they may stand in the text that every agent reads."""
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:200]
+    text = "".join(c if c.isprintable() else " " for c in text)
+    return " ".join(text.split())[:most]
 
 
 def give_migrations(
