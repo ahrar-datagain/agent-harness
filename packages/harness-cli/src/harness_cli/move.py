@@ -194,7 +194,8 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
     if own:
         print(
             f"Everything is ready on {name}. The owner has not allowed moves there without a click, so a person confirms it.\n"
-            f"Call `t3_thread_handoff` with {where}, and with what is open as continuationPrompt. Before that, tell the "
+            f"Call `t3_thread_handoff` with {where}, and with what is done and what is open as continuationPrompt: it is "
+            "the one message that surely stands last over there. Before that, tell the "
             "person the points above, if there are any. Then end your turn and change nothing more: what you commit from "
             "now on stays here."
         )

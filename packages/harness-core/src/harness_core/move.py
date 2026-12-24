@@ -263,6 +263,11 @@ _SAID: Final = f"""
      ORDER BY created_at DESC, message_id DESC LIMIT {_MOST_MESSAGES}
 """
 
+_ANSWERS: Final = f"""
+    SELECT created_at, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.text') END
+      FROM {_MESSAGES} WHERE thread_id = ? AND role = 'assistant' AND streaming = 0
+"""
+
 
 @contextmanager
 def _store() -> Generator[Any]:
@@ -317,6 +322,16 @@ def seen(thread: str) -> dict[str, Any]:
         ],
         "below": {path: title for title, path in below if path and path != folder},
     }
+
+
+def last_answer(thread: str) -> str:
+    """When the thread began its last answer."""
+    with _store() as db:
+        rows = db.execute(_ANSWERS, (thread,)).fetchall()
+    when = move_there.last_answer(
+        (datetime.fromisoformat(at), text or "") for at, text in rows
+    )
+    return when.isoformat() if when else ""
 
 
 def _task(one: Mapping[str, Any]) -> str:
@@ -569,6 +584,8 @@ def look(
     now = seen(thread)
     folder = _may_go(now)
     record["left"] = _held(config, thread, folder)
+    # Whoever waits for a person's click goes on answering after this look.
+    record["last"] = "" if card else last_answer(thread)
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
     record["items"] = open_items(config, thread, folder, repos)
@@ -773,8 +790,13 @@ def _when(at: str) -> str:
     return datetime.fromisoformat(at).astimezone().strftime("%d %b at %H:%M")
 
 
-def _secrets(text: str) -> list[str]:
-    return sorted({one.kind for one in credential_text.find(text) if one.sure})
+def _secrets(text: str) -> dict[str, int]:
+    """The kinds of secrets in it, each with the line of the first one."""
+    lines = dict[str, int]()
+    for one in credential_text.find(text):
+        if one.sure and one.kind not in lines:
+            lines[one.kind] = text.count("\n", 0, one.start) + 1
+    return dict(sorted(lines.items()))
 
 
 def _walk(root: Path) -> Generator[Path]:
@@ -822,7 +844,8 @@ def withheld(path: Path) -> tuple[str, str]:
     except OSError:
         return "", "can't be read"
     text = data.decode("utf-8", "replace")
-    return text, ", ".join(_secrets(text))
+    found = [f"{kind} in line {line}" for kind, line in _secrets(text).items()]
+    return text, f"may hold a secret: {', '.join(found)}" if found else ""
 
 
 def _note(record: Record, here: str) -> dict[str, Any]:
@@ -841,6 +864,8 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "notes": record["noted"],
         "stashes": record["stashes"],
         "items": record["items"],
+        "kept": record["kept"],
+        "last": record["last"],
         "to": record["machine"],
         "linked": record["linked"],
         "repos": [{key: row[key] for key in keep} for row in record["repos"]],
@@ -1024,6 +1049,8 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
     _may_go(now)
+    if last_answer(record["thread"]) != record["last"]:
+        raise move_code.Again("the thread has answered somebody in the meantime.")
     rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
         record["repos"],

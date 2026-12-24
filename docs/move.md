@@ -62,7 +62,8 @@ it first.
 5. **Code and notes get their place** before the agent over there reads its first word. Here the folder gets
    its open work back and lets go of its branch, so that the thread can come back to it.
 6. **The thread hears where it is**, if the harness over there has this version: from which machine it came, what has
-   arrived, and its new address. If its folder should not be complete, the same moment completes it, or tells the thread
+   arrived, which files were held back and why, its new address, and [its last answer](#the-order-of-the-conversation)
+   in its own words. If its folder should not be complete, the same moment completes it, or tells the thread
    to stop and which command to run.
 
 One move at a time holds a thread and its folder. A move that breaks off anywhere is brought to an end by the next `harness move`. It asks T3 which side the thread is
@@ -77,7 +78,7 @@ on, and goes forward or back from there.
 | Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay and are named |
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |
-| Files with secrets: `.env`, `.undo`, keys, notes with a password in them | **No.** They are named. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |
+| Files with secrets: `.env`, `.undo`, keys, notes with a password in them | **No.** Each is named with the reason and the line in it, before the thread leaves and on arrival. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |
 | What Git ignores | No, unless `--notes` names it |
 | The content of a submodule | No, `git submodule update --init` fetches it. Commits that lie only in there keep the thread here |
 | A password in the conversation | **It goes along**, as part of the conversation. The command says which kind and when it was written |
@@ -107,6 +108,19 @@ compared over there.
 
 T3 always lets the thread begin at once there, with its own sentence "Continue where it left off". If it should stand
 still, its last answer before the move has to say so.
+
+### The order of the conversation
+
+**The end of a conversation that has arrived can be old work.** T3 (0.1.17) orders messages by the number of their entry
+in a turn. A message that never got one, such as one that was sent into a running turn or an answer that a restart cut
+off, goes behind all others, whatever its time. T3 also puts the reports of helpers near the end. In one real move 23
+older entries stood behind the last answer. We can't change that order from here: T3 reads and sends the conversation
+itself, and takes no text from us for a move without a click.
+
+Each message keeps its time. So the thread hears on arrival which answer was its last one by time, at which place of the
+conversation it stands, that what T3 put behind it is no new work, and the answer itself, up to 4,000 characters. If
+somebody wrote to it after that answer, it hears that too. An older harness over there doesn't say it. Then go by the
+times, not by the places. With a card, what the thread gives as `continuationPrompt` is always the last message.
 
 ## What keeps a thread here
 

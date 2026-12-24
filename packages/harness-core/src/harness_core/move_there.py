@@ -27,6 +27,7 @@ import tarfile
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import IO, Any, Final, cast
@@ -39,6 +40,11 @@ KEPT: Final = "refs/keep/moved"
 _BLOCK: Final = 1 << 20
 _GIT_S: Final = 900.0
 _ZERO: Final = "0" * 40
+# So T3 begins what it adds to a conversation about a thread's helpers. It has the time of the move.
+_REPORTS: Final = "Subagents this thread started before it moved"
+# A session start takes about 10,000 characters from a hook.
+_QUOTED: Final = 4000
+_NAMED: Final = 10
 # A session start gives its hooks five seconds, and Radar needs some of them.
 _HOOK_S: Final = 2.5
 _OWN: Final = (
@@ -764,6 +770,8 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "laid": _lay_notes(note, stage, folder),
             "stashes": note.get("stashes", []),
             "items": note.get("items", []),
+            "kept": note.get("kept", {}),
+            "last": note.get("last", ""),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
         }
@@ -1014,6 +1022,70 @@ def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
     ]
 
 
+def last_answer(answers: Iterable[tuple[datetime, str]]) -> datetime | None:
+    """When the last answer began. T3's own reports about helpers are none, also those of an earlier move."""
+    said = [(at, text) for at, text in answers if text.strip()]
+    reports = {at for at, text in said if text.startswith(_REPORTS)}
+    return max((at for at, _ in said if at not in reports), default=None)
+
+
+def _last_answer(told: Mapping[str, Any]) -> str:
+    """Where the thread stood, in its own words.
+
+    T3 puts messages that never got a number of their own behind all others, however old they are. So the end of the
+    conversation can be old work. Each message has kept its time, and that alone counts here.
+    """
+    thread: str = told["thread"]
+    rows = _asked(
+        "SELECT message_id, role, created_at, json_extract(payload_json, '$.text')"
+        " FROM orchestration_v2_projection_messages WHERE thread_id = ?1 AND message_id GLOB ?1 || ':[0-9]*'"
+        " ORDER BY message_id",
+        thread,
+    )
+    if rows is None:
+        return (
+            "Go by the times in your conversation: T3 can put old messages behind your last answer, and which one that "
+            "is can't be read here."
+        )
+    said = [
+        (datetime.fromisoformat(at), place, role, text or "")
+        for place, (_, role, at, text) in enumerate(rows, 1)
+    ]
+    answers = {one[0]: one for one in said if one[2] == "assistant"}
+    # The machine it left knows best, if the thread had to rest for the move.
+    known = told.get("last") and datetime.fromisoformat(told["last"])
+    when = last_answer((one[0], one[3]) for one in said if one[2] == "assistant")
+    if known in answers:
+        when = known
+    if not when:
+        return ""
+    at, place, _, text = last = answers[when]
+    asked = [one for one in sorted(said) if one[2] == "user" and one > last]
+    behind = len(said) - place - sum(one[1] > place for one in asked)
+    where = f"entry {place} of {len(said)} in your conversation"
+    lines = [f"Your last answer is of {at.astimezone():%d %b at %H:%M}, {where}."]
+    if behind:
+        lines.append(
+            f"T3 put {behind} entries behind it that are OLDER, or reports of your helpers. They are no new work: don't "
+            "start any of it again."
+        )
+    if asked:
+        lines.append(
+            f"After it you were written to {len(asked)} time(s) without an answer, the last time: "
+            f"“{_cut(asked[-1][3], _QUOTED // 4)}”"
+        )
+    return f"{' '.join(lines)} In it you said:\n“{_cut(text, _QUOTED)}”"
+
+
+def _cut(text: str, most: int) -> str:
+    text = text.strip()
+    if len(text) <= most:
+        return text
+    return (
+        f"{text[:most]} […{len(text) - most} more characters stand in the conversation]"
+    )
+
+
 def hello(told: Mapping[str, Any]) -> str:
     """What a thread that has arrived hears, from the session start or from `harness move finish`."""
     where = "; ".join(
@@ -1033,8 +1105,16 @@ def hello(told: Mapping[str, Any]) -> str:
             more.append(
                 f"{one['other']} of these files were here already and are different. Yours lie in {one['beside']}."
             )
+    if kept := told.get("kept"):
+        named = [f"{path} ({why})" for path, why in kept.items()]
+        rest = len(named) - _NAMED
+        if rest > 0:
+            named[_NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
+        more.append(
+            f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}."
+        )
     more += [f"{one}." for one in old_paths(told["paths"])]
-    return " ".join(
+    about = " ".join(
         [
             f"You were moved from {told['from']} to {told.get('to') or here()}. Your code is here, complete: {where}.",
             *more,
@@ -1043,6 +1123,7 @@ def hello(told: Mapping[str, Any]) -> str:
             "If your last answer said that you were finished or waiting for somebody, say so in one line and end the turn.",
         ]
     )
+    return "\n".join(filter(None, (about, _last_answer(told))))
 
 
 # --- looking around, and whole projects ----------------------------------------------------------------------------------
