@@ -171,7 +171,7 @@ def test_double_and_unknown_results_and_half_a_line() -> None:
 def test_results_without_a_word_of_their_python_are_not_whole() -> None:
     """It is written before the first test. So a run that has none was not written by this one alone."""
     rest = [["found", "a"], ["passed", "a"], ["over", ""]]
-    for before in ([], [["with", "node 24.1.0"]]):
+    for before in ([], [["with", "node 24.1.0"]], [["with", "python "]], [["with", "python none"]]):  # fmt: skip
         assert results.judge([*before, *rest])["wrong"] == [("no versions told", "")]
     assert results.judge([[*WITH], *rest])["wrong"] == []
 
@@ -276,6 +276,10 @@ CONTRADICTIONS: list[dict[str, Any]] = [
     {"tests": TESTS | {"runtimes": {}}},
     {"tests": TESTS | {"runtimes": {"node": ["none"]}}},
     {"tests": TESTS | {"runtimes": {"python": []}}},
+    {"tests": TESTS | {"runtimes": {"python": [""]}}},
+    {"tests": TESTS | {"runtimes": {"python": ["none"]}}},
+    {"tests": TESTS | {"runtimes": {"python": ["3.15.3"], "node": [""]}}},
+    {"tests": TESTS | {"runtimes": {"python": ["3.15.3"], "node": ["often"]}}},
     {"tests": TESTS | {"runtimes": {"python": ["3.15.3", "3.15.2"]}}},
     {"tests": TESTS | {"runtimes": {"python": ["3.15.3"] * 2}}},
     # The digest of the results follows from the lists. So one that does not is of another run.
@@ -296,6 +300,8 @@ CONTRADICTIONS: list[dict[str, Any]] = [
     {"tools": {"loom-7": None}},
     {"tools": {"loom-7": "17.1.0"}},
     {"tools": {"loom-7": ""}},
+    {"tools": {"loom-7": "7"}},
+    {"tools": {"loom-7": "7.bad!"}},
     {"tools": {"loom": "7.1.0"}},
     {"prepare": {"argv": ["a"]}},
     {"prepare": [["a"]]},

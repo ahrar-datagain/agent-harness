@@ -64,7 +64,8 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         name.partition(" ") for said, name in rows if said == "with"
     ):
         versions.setdefault(program, set()).add(version)
-    if "python" not in versions:
+    runtimes = {program: sorted(those) for program, those in versions.items()}
+    if not _told(runtimes):
         # It is said before anything else. So somebody else has written this, or a part of it is gone.
         wrong.append(("no versions told", ""))
     return {
@@ -75,9 +76,23 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         "results": _digest(results),
         "not_passed": [name for end, name in results if end == "failed"],
         "skipped_names": [name for end, name in results if end == "skipped"],
-        "runtimes": {program: sorted(those) for program, those in versions.items()},
+        "runtimes": runtimes,
         "wrong": sorted(wrong),
     }
+
+
+def _told(runtimes: dict[str, list[str]]) -> bool:
+    """Whether the version of python is there, and each other one, or a word why there is none."""
+    known = tools.VERSION.fullmatch
+    pythons, every = runtimes.get("python", []), [*runtimes.values()]
+    return (
+        bool(pythons)
+        and all(map(known, pythons))
+        and all(
+            those and all(known(one) or one in ("none", "unknown") for one in those)
+            for those in every
+        )
+    )
 
 
 def ready(rows: Any, done: Outcome) -> bool:
@@ -173,8 +188,8 @@ def _fits(row: dict[str, Any]) -> bool:
         exactly({key: seen[key] for key in _COUNTED}, _COUNTED)
         and seen["wrong"] == []
         and exactly([*ran_with.values()], [[""]])
-        and "python" in ran_with
-        and all(those and those == sorted({*those}) for those in ran_with.values())
+        and _told(ran_with)
+        and all(those == sorted({*those}) for those in ran_with.values())
         and names == sorted({*names})
         and seen["names"] == _digest(names)
         and seen["tests"] == sum(counts) == len(names) > 0
