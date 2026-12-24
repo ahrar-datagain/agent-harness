@@ -909,7 +909,8 @@ def welcome(folder: Path) -> str:
     """
     if note := unfinished(folder):
         command = f"harness move finish {note['move']}"
-        argv = [sys.executable, "-m", "harness_cli", *command.split()[1:]]
+        # `-I`: from the harness itself, and never from a file of that name in the thread's folder.
+        argv = [sys.executable, "-I", "-m", "harness_cli", *command.split()[1:]]
         run = subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,

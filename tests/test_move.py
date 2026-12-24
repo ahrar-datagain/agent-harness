@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from harness_cli import move as command
+from harness_cli import review_hooks
 from harness_core import (
     locks,
     move,
@@ -1722,7 +1723,9 @@ def test_without_permission_a_person_confirms_and_the_thread_completes_its_folde
     ]
     there = Path(world.row("b", new)["worktreePath"])
     assert not (there / "api").exists()
-    told = _session(world, there)
+    for name in ("harness_cli", "json"):
+        (there / f"{name}.py").write_text("raise SystemExit('not ours')")
+    told = _registered(world, there)
     assert told.startswith("You were moved from ")
     assert (
         "api on fix/it at " in told
@@ -1802,6 +1805,25 @@ def test_the_address_is_where_the_person_sent_it(
     # A record of an earlier version has only one environment.
     del done["there_environment"]
     assert "environmentId env-b, threadId" in move.address(done)
+
+
+def _registered(world: World, folder: Path) -> str:
+    """The session-start hook as an agent runs it: the command that the installer writes, in the thread's folder."""
+    spec = review_hooks.entry(
+        "radar", "SessionStart", world.config.state / "radar", False
+    )
+    data = {"hook_event_name": "SessionStart", "session_id": "s", "cwd": str(folder)}
+    done = subprocess.run(
+        spec.entry["hooks"][0]["command"],
+        shell=True,
+        cwd=folder,
+        env={"HOME": str(world.home()), "PATH": os.environ["PATH"]},
+        input=json.dumps(data),
+        capture_output=True,
+        text=True,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+    return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
 def _session(world: World, folder: Path) -> str:
