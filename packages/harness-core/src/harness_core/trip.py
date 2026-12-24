@@ -110,7 +110,8 @@ def take(n):
     while len(b)<n: b+=os.read(0,n-len(b)) or sys.exit(1)
     return b
 code=take(int.from_bytes(take(5)[1:]))
-top=os.path.expanduser(sys.argv[1]); os.makedirs(top,0o700,exist_ok=True)
+home=os.path.expanduser('~') # Not where the shell starts: through Windows that is a folder on its drive.
+top=os.path.join(home,os.path.expanduser(sys.argv[1])); os.makedirs(top,0o700,exist_ok=True)
 up=os.open(top,os.O_RDONLY); fcntl.flock(up,fcntl.LOCK_SH)
 own=tempfile.mkdtemp(prefix='trip-',dir=top)
 try:
