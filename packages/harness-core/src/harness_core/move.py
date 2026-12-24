@@ -405,39 +405,56 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
     return left
 
 
-def open_items(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
+def open_items(
+    config: paths.HarnessPaths, thread: str, folder: Path, repos: Sequence[Path]
+) -> list[str]:
     """The open work items of this thread. An item lives on one machine, so it stays, and is closed there.
 
     Only read here. Over there `harness work` knows nothing of them, and starting one there would open it twice.
+    An item belongs to where it was started: the project, one of its repositories, or the folder around it.
     """
     from harness_core import work
 
-    where, mine = here(config), radar.owner_ids(thread)
-    try:
-        own = work.open_items_for_thread(config, folder, thread)
-        around, kept = work.items_around(config, folder)
-    except (sqlite3.Error, HarnessError, OSError) as error:
-        return [
-            f"which work items of this thread stay open on {where} can't be read ({type(error).__name__})"
-        ]
-    kept = [one for one in kept if one["thread_id"] in mine]
-    said: list[str] = []
-    for place, items in (radar.canonical_workspace(folder), own), (around, kept):
-        named = [
-            f"{one['colophon_key'] or one['id']} “{' '.join(one['title'].split())[:80]}”"
-            for one in items[: work.OPEN_ITEMS_READ]
-        ]
-        if not named:
+    where, mine, said = here(config), radar.owner_ids(thread), list[str]()
+    stores = {
+        work.db_path(config, one): radar.canonical_workspace(one)
+        for one in (folder, *repos)
+    }
+    if around := radar.around(folder):
+        stores.setdefault(around.store(config, "work"), around.folder)
+    for store, place in stores.items():
+        try:
+            # harness: allow-loop-io one small store per repository of the thread
+            items = work.open_names(config, store, mine)
+        except (sqlite3.Error, HarnessError, OSError) as error:
+            said.append(
+                f"The work items of {place} can't be read ({type(error).__name__}), so one of this thread can still be "
+                f"open on {where}"
+            )
             continue
-        more = " and more" if len(items) > len(named) else ""
-        single = len(items) == 1
-        item = str(items[0]["colophon_key"] or items[0]["id"]) if single else "ITEM"
-        close = ["harness", "work", f"--workspace={place}", "land", item]
-        close += ["--sha=COMMIT", "--allow-cross-thread"]
-        said.append(
-            f"the work item{'' if single else 's'} {', '.join(named)}{more} stay{'s' if single else ''} open on {where}. "
-            f"To close {'it' if single else 'one'}, bring its commit there and run there: `{shlex.join(close)}`"
-        )
+        if items:
+            said.append(_stay_open(items, place, where, work.OPEN_ITEMS_READ))
+    return said
+
+
+def _stay_open(
+    items: Sequence[tuple[str, str, list[str]]], place: Path, where: str, most: int
+) -> str:
+    named = ", ".join(f"{key} “{title[:80]}”" for key, title, _ in items[:most])
+    one, item = len(items) == 1, items[0][0] if len(items) == 1 else "ITEM"
+    more = " and more" if len(items) > most else ""
+    close = ["harness", "work", f"--workspace={place}", "land", item]
+    close += ["--sha=COMMIT", "--allow-cross-thread"]
+    said = (
+        f"Work item{'' if one else 's'} {named}{more} stay{'s' if one else ''} open on {where}. To close "
+        f"{'it' if one else 'one'}, first bring its new commits there. Then run there, and not `harness work done`: "
+        f"`{shlex.join(close)}`"
+    )
+    several = any(
+        len({file.split("/")[0] for file in files}) > 1 for *_, files in items
+    )
+    if several and not (place / ".git").exists():
+        said += ". That judges one repository by its commit, and the others as they lie there"
     return said
 
 
@@ -552,9 +569,9 @@ def look(
     now = seen(thread)
     folder = _may_go(now)
     record["left"] = _held(config, thread, folder)
-    record["items"] = open_items(config, thread, folder)
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
+    record["items"] = open_items(config, thread, folder, repos)
     rows = move_code.each(
         lambda one: move_code.describe(Path(one["path"]), kind),
         [{"path": str(one)} for one in repos],

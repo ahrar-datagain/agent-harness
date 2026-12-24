@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -2097,7 +2098,12 @@ def test_a_card_reaches_a_thread_below_a_home_folder_that_is_a_link(
 
 
 def _started(
-    world: World, folder: Path, title: str, thread: str = "t1", at: int | None = None
+    world: World,
+    folder: Path,
+    title: str,
+    thread: str = "t1",
+    at: int | None = None,
+    files: Sequence[str] = ("b.txt",),
 ) -> str:
     who = Actor(thread, "claude", True)
     done = work.start_work(
@@ -2106,26 +2112,31 @@ def _started(
         who,
         title=title,
         project_key="EX",
-        raw_files=["api/b.txt" if (folder / "api").is_dir() else "b.txt"],
+        raw_files=files,
         offline=True,
         now=at,
     )
     return str(done["item"]["id"])
 
 
-def _work_stores(world: World) -> dict[str, list[tuple[Any, ...]]]:
-    found: dict[str, list[tuple[Any, ...]]] = {}
-    for name in "ab":
-        stores = (world.home(name) / ".local/state/agent-harness/work").glob(
-            "*.sqlite3"
-        )
-        for store in stores:
-            with closing(sqlite3.connect(store)) as db:
-                for table in ("work_items", "work_events", "work_producers"):
-                    found[f"{name} {store.name} {table}"] = db.execute(
-                        f"SELECT * FROM {table}"
-                    ).fetchall()
-    return found
+def _work_stores(world: World) -> dict[str, bytes]:
+    return {
+        str(store.relative_to(world.base)): store.read_bytes()
+        for store in world.base.glob("*/.local/state/agent-harness/work/*.sqlite3")
+    }
+
+
+def _open(world: World, folder: Path) -> list[str]:
+    return move.open_items(world.config, "t1", folder, move_code.find(folder)[1])
+
+
+def _closes(world: World, said: str, **words: str) -> None:
+    """Run what a sentence names, in its order, as somebody who comes to that machine from outside."""
+    world.patch.delenv("T3CODE_THREAD_ID", raising=False)
+    for command_ in re.findall("`(harness work --[^`]*)`", said):
+        for word, value in words.items():
+            command_ = command_.replace(word, value)
+        assert workflow.run_work(shlex.split(command_)[2:]) == 0
 
 
 @pytest.mark.parametrize("repos", [(), ("api", "web")])
@@ -2135,9 +2146,10 @@ def test_open_work_items_stay_and_the_thread_hears_how_to_close_them(
     """The way that is named works: with the commit made over there, on the machine that has the item."""
     project = world.project("shop", *repos)
     folder = world.thread(project)
-    item = _started(world, folder, "Totals per year")
-    _started(world, folder, "Of somebody else", "t9")
-    over = _started(world, folder, "Given up")
+    file = "api/b.txt" if repos else "b.txt"
+    item = _started(world, folder, "Totals per year", files=[file])
+    _started(world, folder, "Of somebody else", "t9", files=[file])
+    over = _started(world, folder, "Given up", files=[file])
     who = Actor("t1", "claude", True)
     work.done_work(
         world.config,
@@ -2152,10 +2164,10 @@ def test_open_work_items_stay_and_the_thread_hears_how_to_close_them(
     assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
     here = move.here(world.config)
     out = capsys.readouterr().out
-    close = f"harness work --workspace={project} land {item} --sha=COMMIT --allow-cross-thread"
     said = (
-        f"the work item {item} “Totals per year” stays open on {here}. To close it, bring its commit there and run "
-        f"there: `{close}`"
+        f"Work item {item} “Totals per year” stays open on {here}. To close it, first bring its new commits there. Then "
+        f"run there, and not `harness work done`: `harness work --workspace={project} land {item} --sha=COMMIT "
+        "--allow-cross-thread`"
     )
     assert f"- {said}\n" in out and out.count("Totals per year") == 1
     assert "somebody else" not in out and "Given up" not in out
@@ -2174,51 +2186,124 @@ def test_open_work_items_stay_and_the_thread_hears_how_to_close_them(
 
     # What is said there is done now: the commit goes back, and the command closes the item.
     own, home = (there / "api", project / "api") if repos else (there, project)
-    git(own, "add", "b.txt")
     git(own, "commit", "-qm", "finished over there", "--allow-empty")
     git(home, "fetch", "-q", str(own), "HEAD:refs/heads/finished")
-    commit = git(own, "rev-parse", "HEAD")
     world.use("a")
-    words = shlex.split(close.replace("COMMIT", commit))
-    assert workflow.run_work(words[2:]) == 0, capsys.readouterr()
-    assert not work.open_items_for_thread(world.config, project, "t1")
+    _closes(world, said, COMMIT=git(own, "rev-parse", "HEAD"))
+    assert not _open(world, folder)
+
+
+def test_an_item_in_several_repositories_needs_all_its_new_commits_there(
+    world: World,
+) -> None:
+    """`--sha` names one commit. The other repositories are judged as they lie there, and the sentence says so."""
+    project = world.project("shop", "api", "web")
+    folder = world.thread(project)
+    item = _started(world, folder, "Totals", files=["api/b.txt", "web/a.txt"])
+    (said,) = _open(world, folder)
+    assert said.endswith(
+        "That judges one repository by its commit, and the others as they lie there"
+    )
+    for name, file in ("api", "b.txt"), ("web", "a.txt"):
+        repo = project / name
+        git(repo, "merge", "-q", "--ff-only", "fix/it")
+        (repo / file).write_text(f"made over there in {name}\n")
+        git(repo, "add", file)
+        git(repo, "commit", "-qm", "made over there")
+    commit = git(project / "api", "rev-parse", "HEAD")
+    _closes(world, said, COMMIT=commit)
+    with work.open_db(world.config, project) as db:
+        (row,) = db.execute("SELECT * FROM work_items WHERE id=?", (item,)).fetchall()
+    assert row["status"] == "landed" and row["landed_sha"] == commit
+
+
+@pytest.mark.parametrize(
+    ("repos", "beside", "file"),
+    [(("api", "web"), "shop/api", "b.txt"), ((), "", "shop/b.txt")],
+)
+def test_items_are_found_wherever_the_thread_started_them(
+    world: World, repos: tuple[str, ...], beside: str, file: str
+) -> None:
+    """In the project, in one of its repositories, or in the folder around it. Each is closed from there."""
+    project = world.project("shop", *repos)
+    folder = world.thread(project)
+    place = world.home() / "Documents" / beside
+    _started(
+        world,
+        folder,
+        "In the project",
+        files=[f"{repos[0]}/b.txt" if repos else "b.txt"],
+    )
+    _started(world, folder / "api" if repos else place, "Elsewhere", files=[file])
+    _started(
+        world,
+        folder / "api" if repos else place,
+        "Of somebody else",
+        "t9",
+        files=[file],
+    )
+    own, other = _open(world, folder)
+    assert "“In the project”" in own and f" --workspace={project} land " in own
+    assert "“Elsewhere”" in other and f" --workspace={place} land " in other
+    assert "somebody else" not in own + other
 
 
 def test_several_open_items_are_named_in_one_sentence(world: World) -> None:
-    """Also those kept for the folder of all projects, as far as they are this thread's and about this project."""
     folder = world.thread(world.project("shop"))
     items = [
         _started(world, folder, f"Part {at}", at=1_800_000_000 + at) for at in range(22)
     ]
-    (one,) = move.open_items(world.config, "t1", folder)
-    assert one.startswith(f"the work items {items[-1]} “Part 21”, ")
+    (one,) = _open(world, folder)
+    assert one.startswith(f"Work items {items[-1]} “Part 21”, ")
     assert one.count("“Part ") == 20 and " and more stay open on " in one
     assert "To close one, " in one and " land ITEM --sha=COMMIT " in one
 
-    around = world.home() / "Documents"
-    rows = [
-        {"colophon_key": key, "id": key, "title": "Two\n lines", "thread_id": thread}
-        for key, thread in (("EX-7", "t1"), ("EX-8", "t9"))
-    ]
 
-    def items_around(*_: object) -> tuple[Path, list[dict[str, str]]]:
-        return around, rows
-
-    world.patch.setattr(work, "items_around", items_around)
-    _, kept = move.open_items(world.config, "t1", folder)
-    assert kept.startswith("the work item EX-7 “Two lines” stays open on ")
-    assert f"--workspace={around} land EX-7 " in kept and "EX-8" not in kept
+@pytest.mark.parametrize(
+    ("harm", "said"),
+    [
+        ("ALTER TABLE work_items DROP COLUMN last_review_ref", "“Totals”"),
+        ("UPDATE work_items SET landed_on_json='{', files_json='{'", "“Totals”"),
+        ("ALTER TABLE work_items RENAME COLUMN title TO name", "“” stays open"),
+        ("ALTER TABLE work_items RENAME TO other", "can't be read (OperationalError)"),
+    ],
+)
+def test_a_store_of_another_version_or_with_damage_keeps_no_thread(
+    world: World, harm: str, said: str
+) -> None:
+    """What can be read is named. What can't be read is said, and hides no other store."""
+    project = world.project("shop", "api")
+    folder = world.thread(project)
+    _started(world, folder / "api", "In a repository")
+    item = _started(world, folder, "Totals", files=["api/b.txt"])
+    with closing(sqlite3.connect(work.db_path(world.config, folder))) as db, db:
+        db.execute("PRAGMA legacy_alter_table=ON")
+        db.executescript(
+            "".join(
+                f"DROP TRIGGER {name};"
+                for (name,) in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='trigger'"
+                )
+            )
+        )
+        db.execute(harm)
+    record = world.go()
+    assert record["stage"] == "done"
+    broken, whole = record["items"]
+    assert said in broken and "“In a repository” stays open on" in whole
+    assert (item in broken) == ("can't be read" not in said)
 
 
 def test_items_that_cannot_be_read_do_not_keep_the_thread(world: World) -> None:
     folder = world.thread(world.project("shop"))
     _started(world, folder, "Totals")
-    (store,) = (world.config.state / "work").glob("*.sqlite3")
+    store = work.db_path(world.config, folder)
     store.write_bytes(b"no database, but long enough to look at" * 40)
     record = world.go()
     assert record["stage"] == "done"
+    place, here = world.home() / "Documents/shop", move.here(world.config)
     assert record["items"] == [
-        f"which work items of this thread stay open on {move.here(world.config)} can't be read (DatabaseError)"
+        f"The work items of {place} can't be read (DatabaseError), so one of this thread can still be open on {here}"
     ]
 
 

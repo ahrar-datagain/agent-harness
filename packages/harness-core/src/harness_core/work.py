@@ -6187,21 +6187,53 @@ def open_items_for_thread(
     if not thread_id:
         return []
     with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return []
-        # One look-up in `work_active_thread` for each ID of the thread, so that its closed
-        # items are not walked. That index answers only where the statuses are written out
-        # as it has them. Asked for all IDs in one list, SQLite takes `work_items_thread`
-        # instead, which holds every item the thread ever had.
-        rows = conn.execute(
-            """SELECT w.* FROM json_each(?1) j CROSS JOIN work_items w ON w.id IN (
-                 SELECT id FROM work_items WHERE thread_id=j.value
-                   AND status NOT IN ('done', 'landed', 'closed_unverified')
-                 ORDER BY updated_at DESC, id DESC LIMIT ?2)
-               ORDER BY w.updated_at DESC, w.id DESC LIMIT ?2""",
-            (json.dumps(sorted(radar.owner_ids(thread_id))), OPEN_ITEMS_READ + 1),
-        ).fetchall()
+        rows = _open_rows(conn, radar.owner_ids(thread_id))
     return [_row_to_item(row) for row in rows]
+
+
+def _open_rows(
+    conn: sqlite3.Connection | None, threads: Iterable[str]
+) -> list[sqlite3.Row]:
+    if conn is None:
+        return []
+    # One look-up in `work_active_thread` for each ID of the thread, so that its closed
+    # items are not walked. That index answers only where the statuses are written out
+    # as it has them. Asked for all IDs in one list, SQLite takes `work_items_thread`
+    # instead, which holds every item the thread ever had.
+    return conn.execute(
+        """SELECT w.* FROM json_each(?1) j CROSS JOIN work_items w ON w.id IN (
+             SELECT id FROM work_items WHERE thread_id=j.value
+               AND status NOT IN ('done', 'landed', 'closed_unverified')
+             ORDER BY updated_at DESC, id DESC LIMIT ?2)
+           ORDER BY w.updated_at DESC, w.id DESC LIMIT ?2""",
+        (json.dumps(sorted(threads)), OPEN_ITEMS_READ + 1),
+    ).fetchall()
+
+
+def open_names(
+    config: paths.HarnessPaths, store: Path, threads: Iterable[str]
+) -> list[tuple[str, str, list[str]]]:
+    """Key, title and files of the open items in one store that these threads own, newest first.
+
+    Only to name them. So it reads a store of another version, or with a damaged row, as far as these three go.
+    """
+    with _open_store(config, store) as conn:
+        rows = _open_rows(conn, threads)
+    found: list[tuple[str, str, list[str]]] = []
+    for row in rows:
+        has = row.keys()
+        key, title, files = (
+            str((row[name] if name in has else "") or "")
+            for name in ("colophon_key", "title", "files_json")
+        )
+        try:
+            listed: object = json.loads(files)
+        except ValueError:
+            listed = []
+        named = cast(list[object], listed) if isinstance(listed, list) else []
+        title = " ".join(title.split())
+        found.append((key or str(row["id"]), title, [str(one) for one in named]))
+    return found
 
 
 # ---------------------------------------------------------------------------
