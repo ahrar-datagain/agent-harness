@@ -265,19 +265,19 @@ def _others(me: str, before: float) -> tuple[bool, set[str]]:
     projects, folders or providers it is there, and this one speaks again if it ever stops."""
     from harness_core import host, paths
 
-    config = paths.resolve()
-    part: object = {}
-    # If the file is damaged, every command that needs it says so. To say something twice is better than not at all.
+    places: list[Path] = []
+    # If the settings are damaged, every command that needs them says so. To say something twice is better than not at all.
     with suppress(HarnessError):
-        part = host.settings(config).get("waiting", {})
-    found: object = cast(Row, part).get("others") if isinstance(part, dict) else None
+        config = paths.resolve()
+        part: object = host.settings(config).get("waiting", {})
+        found = cast(Row, part).get("others") if isinstance(part, dict) else None
+        named = cast(list[object], found) if isinstance(found, list) else []
+        places = [host.place(config, str(name)) for name in named]
     alive, shown = False, set[str]()
-    for name in cast(list[object], found) if isinstance(found, list) else []:
-        file = re.sub(r"[^A-Za-z0-9._-]", "_", me) + ".json"
+    file = re.sub(r"[^A-Za-z0-9._-]", "_", me) + ".json"
+    for place in places:
         try:
-            said = json.loads(
-                (host.place(config, str(name)).expanduser() / file).read_bytes()
-            )
+            said = json.loads((place / file).read_bytes())
             last, its = float(said["last_read"]), said.get("shown")
         except FileNotFoundError:
             # Before the first look nobody can say whether it is only about to begin. The next one is soon.
@@ -373,9 +373,10 @@ def _again(
     for one in still:
         shown[one.run][1] = now
     many = "1 message" if len(still) == 1 else f"{len(still)} messages"
+    begins = threads.one_line(still[0].first, 60)
     return [
         f"{many} that you have read still wait{'s' if len(still) == 1 else ''} in T3's queue, the oldest for "
-        f'{since(now - still[0].at)}: "{threads.one_line(still[0].first, 60)}". {_ways(still[0], active)} All of them: {_call("list")}.'
+        f"{since(now - still[0].at)}{f': "{begins}"' if begins else ''}. {_ways(still[0], active)} All of them: {_call('list')}."
     ]
 
 

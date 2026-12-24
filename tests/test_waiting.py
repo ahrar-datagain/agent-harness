@@ -183,12 +183,15 @@ def test_what_only_t3_can_deliver_is_left_there(one: Machine, queue: Queue) -> N
 
 @pytest.mark.parametrize(("many", "said_"), [(1, "an attachment"), (3, "3 attachments")])  # fmt: skip
 def test_an_attachment_is_never_dropped(
-    one: Machine, queue: Queue, many: int, said_: str
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch, many: int, said_: str
 ) -> None:
     run = queue.put("", attachments=[{"type": "image"}] * many)
     said = step(one)
     assert "(without a text)" in said and f"Don't drop it: it has {said_}, and only T3 can give you" in said  # fmt: skip
     assert "cancel" not in said and f'"promote_to_steer", queuedRunId="{run}"' in said
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 11 * MIN)
+    assert "still waits in T3's queue, the oldest for 12 min. Take it" in step(one)
 
 
 def test_a_message_that_begins_with_a_path_is_no_command(
@@ -354,11 +357,21 @@ def test_without_a_t3_store_no_hook_says_a_word(
         assert len(looked) == 3 and len({*looked}) == 1, "tried once, not at each step"
 
 
-def test_a_damaged_host_file_hides_no_message(one: Machine, queue: Queue) -> None:
+@pytest.mark.parametrize("wrong", ["file", "folder", "place"])
+def test_settings_that_are_wrong_hide_no_message(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch, wrong: str
+) -> None:
+    text = '[waiting]\nothers = ["~nobody-here/folder"]\n'
     one.config.host_toml.parent.mkdir(parents=True, exist_ok=True)
-    one.config.host_toml.write_text("[waiting\n")
+    one.config.host_toml.write_text("[waiting\n" if wrong == "file" else text)
+    if wrong == "folder":
+        monkeypatch.setenv("XDG_CONFIG_HOME", "not/absolute")
     queue.put("Still here")
-    assert "Still here" in step(one)
+    said = step(one)
+    if wrong == "place":
+        assert said == "", "another hook can be about to begin"
+        said = step(one)
+    assert "Still here" in said
 
 
 def test_a_hook_that_does_the_same_is_never_repeated(
