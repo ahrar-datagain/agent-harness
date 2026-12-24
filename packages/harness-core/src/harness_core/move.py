@@ -41,6 +41,7 @@ from harness_core import (
     move_code,
     move_t3,
     move_there,
+    neighbours,
     paths,
     radar,
     t3_runs,
@@ -61,7 +62,9 @@ _STORE_S: Final = 10.0  # As long as T3 may keep us from reading its store.
 _PATIENCE_S: Final = 600.0
 LOOK_S: Final = 1.0  # Between two looks at a thread that is not at rest yet.
 _CARRY_S: Final = 1800.0
+_DAY_S: Final = 86400.0
 SPARE: Final = 1 << 30
+DELETED: Final = "it was deleted"  # The one reason not to try again to tell a lead.
 # T3 sends no more of a conversation than this.
 _MOST_MESSAGES: Final = 2000
 _LARGEST_TEXT: Final = 1 << 26
@@ -93,6 +96,10 @@ class CalledOff(No):
 
 class Incomplete(No):
     """The thread has left, and something over there is still open."""
+
+    def __init__(self, why: str, record: Record) -> None:
+        super().__init__(why)
+        self.record = record
 
 
 class Unreached(No):
@@ -224,6 +231,7 @@ _FIELDS: Final = (
     "modelSelection.model",
     "linkOrigin",
     "pullRequests",
+    "creationSource",
 )
 _ARCHIVED: Final = """
     CASE WHEN t.archived_at IS NOT NULL THEN 1
@@ -258,6 +266,7 @@ _HELPERS: Final = f"""
       FROM {_THREADS} t
      WHERE t.deleted_at IS NULL AND t.thread_id <> ?1
        AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END = ?1
+       AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.handoff.state') END IS NOT 'departed'
      ORDER BY t.thread_id
 """
 _SAID: Final = f"""
@@ -283,6 +292,19 @@ _GIVEN: Final = f"""
 """
 
 
+# Who gave a thread its work: another one here, or one of another machine.
+_LEAD: Final = f"""
+    SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent',
+           '$.lineage.parentThreadId', '$.delegatedFrom') END
+      FROM {_THREADS} WHERE thread_id = ?
+"""
+_WHERE: Final = f"""
+    SELECT t.title, t.deleted_at IS NOT NULL, {_ARCHIVED},
+           CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.handoff') END
+      FROM {_THREADS} t WHERE t.thread_id = ?
+"""
+
+
 @contextmanager
 def _store() -> Generator[Any]:
     with t3_runs.table_reader(
@@ -303,7 +325,7 @@ def seen(thread: str) -> dict[str, Any]:
         fields = json.loads(about[3]) if about[3] else [None] * len(_FIELDS)
         others: list[tuple[str, str, int]] = db.execute(_OTHERS, (thread,)).fetchall()
         below = db.execute(_HELPERS, (thread,)).fetchall()
-    folder, going, relation, account, model, origin, pulls = fields
+    folder, going, relation, account, model, origin, pulls, source = fields
     open_tasks: list[dict[str, Any]] = [
         one for raw in tasks if raw for one in json.loads(raw)
     ]
@@ -314,7 +336,10 @@ def seen(thread: str) -> dict[str, Any]:
         "folder": folder or "",
         "archived": bool(about[2]),
         "going": going or {},
-        "child": relation == "subagent",
+        # A helper that its lead's own session runs. T3 shows it as a thread, and nobody can write to it.
+        "inside": relation == "subagent" and source == "provider",
+        "helper": relation == "subagent",
+        "fork": relation == "fork",
         "account": account or "",
         "model": model or "",
         "fenced": bool(origin)
@@ -336,6 +361,38 @@ def seen(thread: str) -> dict[str, Any]:
         ],
         "below": {path: title for title, path in below if path and path != folder},
     }
+
+
+def lead_of(thread: str) -> dict[str, Any]:
+    """Who gave this helper its work, and where they are now. Empty for a thread that stands by itself.
+
+    `why` says why nobody can write to them. One that has moved is followed to where T3 says it went.
+    """
+    here = move_t3.here()
+    with _store() as db:
+        row = db.execute(_LEAD, (thread,)).fetchone()
+        relation, parent, remote = json.loads(row[0]) if row and row[0] else [None] * 3
+        lead = {"environment": here, "thread": parent, "title": parent, "why": ""}
+        if remote:
+            lead |= {"environment": remote["environmentId"], "title": remote["title"]}
+            lead["thread"] = remote["threadId"]
+        elif relation != "subagent" or not parent:
+            return {}
+        if lead["environment"] != here:
+            return lead
+        found = db.execute(_WHERE, (lead["thread"],)).fetchone()
+    if not found:
+        return lead | {"why": DELETED}
+    lead["title"] = found[0]
+    going: dict[str, str] = json.loads(found[3]) if found[3] else {}
+    # Whoever has moved is there, whatever became of the old entry here.
+    if going.get("state") == "departed":
+        lead |= {"environment": going["environmentId"], "thread": going["threadId"]}
+    elif found[1]:
+        lead["why"] = DELETED
+    elif found[2]:
+        lead["why"] = "it is archived"
+    return lead
 
 
 def last_answer(thread: str) -> str:
@@ -385,10 +442,10 @@ def _busy(now: Mapping[str, Any]) -> str:
 
 
 def _may_go(now: Mapping[str, Any]) -> Path:
-    if now["child"]:
+    if now["inside"]:
         raise No(
-            "This thread is another thread's helper, and T3 moves only threads that stand by themselves. "
-            "Start a new one over there, with a short brief."
+            "This helper runs inside its lead's own session, so it has no conversation that could go on by itself. "
+            "Its lead can start a new one over there, with a short brief."
         )
     if now["archived"]:
         raise No("The thread is archived. Take it out of the archive first.")
@@ -408,13 +465,23 @@ def _may_go(now: Mapping[str, Any]) -> Path:
         raise No(move_code.NO_FOLDER)
     if now["others"]:
         raise No(
-            f"Another open thread has the same folder: {', '.join(now['others'])}. It would lose its branch. Archive it in "
-            "T3 if it is finished."
+            f"Another open thread has the same folder: {', '.join(now['others'])}. It would lose its branch. "
+            + (
+                "T3 gives a folder of its own only to a thread that works in the project's own one, so this helper can go "
+                "once the others have gone or are archived. Or its lead starts a new one over there, with a short brief."
+                if now["helper"]
+                else "Archive it in T3 if it is finished."
+            )
         )
     folder = Path(now["folder"])
     if not folder.is_dir():
         raise No(f"The folder of this thread is not there any more: {folder}")
     return folder
+
+
+def works(thread: str) -> bool:
+    """Whether a move of this thread has to wait."""
+    return bool(_busy(seen(thread)))
 
 
 def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
@@ -580,17 +647,22 @@ def begin(
         raise No("This thread is already being moved.") from None
 
 
+def _reader() -> str:
+    """The thread that reads what this command says. Empty if that is a person."""
+    actor = current_actor()
+    return actor.thread_id if actor.steerable else ""
+
+
 def _begin(
     config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]
 ) -> Record:
     for one in bring_to_an_end(config, [thread], alone=True):
         if one["stage"] not in ("done", "stayed"):
             raise No(f"This thread is already being moved ({one['move']}).")
-    actor = current_actor()
     record: Record = {
         "move": secrets.token_hex(6),
         "at": time.time(),
-        "asked_by": actor.thread_id if actor.steerable else "a person",
+        "asked_by": _reader() or "a person",
         "machine": name,
         "thread": thread,
         "folder": seen(thread)["folder"],
@@ -613,6 +685,11 @@ def look(
     now = seen(thread)
     folder = _may_go(now)
     record["left"] = _held(config, thread, folder)
+    if now["fork"]:
+        record["left"].append(
+            "what was said before this thread was forked stays here, as T3 takes only what is its own"
+        )
+    record["lead"] = lead = lead_of(thread)
     # Whoever waits for a person's click goes on answering after this look.
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
@@ -656,8 +733,11 @@ def look(
             "account": now["account"],
             "model": now["model"],
             "card": card and kind == "many",
+            "lead": lead.get("environment", ""),
         },
     )
+    if lead:
+        lead |= {"reached": there["reaches"], "known": there["knows"]}
     if not there["there"] or not all(one["there"] for one in there["repos"]):
         lacks = [
             r["name"]
@@ -896,6 +976,7 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "items": record["items"],
         "kept": record["kept"],
         "last": record["last"],
+        "lead": record["lead"],
         "withdrawn": record["withdrawn"],
         "to": record["machine"],
         "linked": record["linked"],
@@ -1177,7 +1258,9 @@ def settle(
     """Ask T3 where the thread is, and bring both sides in line with that. Raises `No` if the thread has stayed."""
     state, going = _through(record["thread"], patience)
     with _alone(config, record):
-        record = record_of(config, record["move"]) if patience == 0 else record
+        now = record_of(config, record["move"])
+        if patience == 0 or now["stage"] == "done":  # Somebody else can have done it.
+            record |= now
         if state == "departed":
             return _went(config, record, going)
         ours = state == "failed" and going.get("handoffId") != record["notice"]
@@ -1253,6 +1336,9 @@ def _went(
     record["there"] = going["threadId"]
     record["there_environment"] = going["environmentId"]
     record["link"] = move_t3.link(going["environmentId"], going["threadId"])
+    record.setdefault("gone_at", time.time())
+    if record.get("lead"):
+        record["untold"] = "nobody has tried yet"
     # For whoever clears old folders: the thread is gone, and these commits are the ones that were compared there.
     save(config, record, "gone")
     record["newer"] = _thaw(record, release=True)
@@ -1264,7 +1350,8 @@ def _went(
         except No as no:
             raise Incomplete(
                 f"The thread is on {record['machine']} now: {address(record)}\nBut its folder there is not complete yet: "
-                f"{no} Try again with: harness move finish {record['move']}"
+                f"{no} Try again with: harness move finish {record['move']}",
+                record,
             ) from None
         record["arrived"] = {key: told[key] for key in ("folder", "repos", "paths")}
         record["laid"] = told.get("laid", [])
@@ -1275,6 +1362,116 @@ def _went(
     _pay(config, record)
     save(config, record, "done")
     return record
+
+
+_FAILS: Final = (No, HarnessError, OSError, sqlite3.Error)
+
+
+def tell_leads(
+    config: paths.HarnessPaths, moved: Iterable[Record], *, shown: bool = False
+) -> None:
+    """Each lead hears once where its helpers went, all of them together. What fails is tried again by the next look,
+    and keeps neither the moves nor another lead from anything.
+
+    `shown`: the command prints the new addresses, so a lead that runs it itself needs no message.
+    """
+    reader = (move_t3.here(), _reader()) if shown else ()
+    with (
+        suppress(HarnessError, OSError),
+        files.exclusive_lock(_lock(config, "leads", "telling"), timeout_s=60),
+    ):
+        groups: dict[tuple[str, ...], list[Record]] = {}
+        for one in moved:
+            with suppress(*_FAILS):
+                # Somebody else can have told it since. T3 knows by now where its lead is.
+                one["untold"] = record_of(config, one["move"]).get("untold", "")
+                if one["untold"]:
+                    # harness: allow-loop-io a lead can have moved since, and each helper names its own
+                    now = lead_of(one["thread"])
+                    lead = now or one["lead"] | {"why": "T3 has lost it"}
+                    key = (lead["environment"], lead["thread"], lead["why"])
+                    groups.setdefault(key, []).append(one)
+        for (environment, thread, gone), helpers in groups.items():
+            why = gone
+            if not why and (environment, thread) != reader:
+                why = _tell(config, environment, thread, _news(helpers))
+            for one in helpers:
+                one["untold"] = why
+                with suppress(*_FAILS):
+                    # harness: allow-loop-io one small record per helper that has just moved
+                    _write_down(config, one, "untold")
+
+
+def _write_down(config: paths.HarnessPaths, record: Record, what: str) -> None:
+    """Write one thing down about a move that is over. Another command can have written another one since."""
+    with files.exclusive_lock(_lock(config, "records", "note"), timeout_s=30):
+        now = record_of(config, record["move"])
+        save(config, now | {what: record[what]})
+
+
+def _news(helpers: Sequence[Record]) -> str:
+    head = (
+        f"{len(helpers)} of your helpers have moved. They stand by themselves there, with their conversation and their work:"
+        if len(helpers) > 1
+        else "Your helper has moved. It stands by itself there, with its conversation and its work:"
+    )
+    rows = [
+        f"- “{one['title']}” (here it was {one['thread']}) is on {one['machine']}: {address(one)}"
+        for one in helpers
+    ]
+    end = (
+        "This is only for you to know. If you have nothing to do right now, end your turn. If you have just asked a "
+        "person something, this is not the answer: ask again."
+    )
+    return "\n".join([move_there.HARNESS + head, *rows, for_a_lead(helpers), end])
+
+
+def for_a_lead(helpers: Sequence[Mapping[str, Any]]) -> str:
+    """What changes for the lead of helpers that have moved."""
+    said = (
+        "`task_status` and `task_cancel` do not reach a helper that has moved, and T3 does not tell its lead any more "
+        "when it ends a turn. `t3_thread_send` with both numbers does reach it. "
+    )
+    if older := sorted(
+        {one["machine"] for one in helpers if not one["lead"].get("known")}
+    ):
+        return (
+            f"{said}The harness on {', '.join(older)} is older than this one, so nobody has told it there who its lead is. "
+            "Write to it first, with your own address, and say that it has to report by itself."
+        )
+    return f"{said}It knows its lead's address, and writes when it is finished or needs something."
+
+
+def _tell(config: paths.HarnessPaths, environment: str, thread: str, text: str) -> str:
+    """Write to a lead, wherever it is. The answer is why that was not possible."""
+    try:
+        if environment == move_t3.here():
+            move_there.tell({"thread": thread, "text": text})
+            return ""
+        if not (name := _machine_of(config, environment)):
+            return "nobody here knows which machine of host.toml it is on"
+        machine, _ = target(config, name)
+        ask(name, machine, {"do": "tell", "thread": thread, "text": text})
+    except _FAILS as error:
+        return reason(error).removesuffix(".")
+    return ""
+
+
+def _machine_of(config: paths.HarnessPaths, environment: str) -> str:
+    """The name in host.toml of a machine that T3 knows by its number. A record can hold T3's own name for it instead."""
+    known = machines.load(config) if "machines" in host.settings(config) else {}
+    for one in reversed(records(config)):
+        went = one.get("there_environment") or one.get("environment")
+        if environment == went and one["machine"] in known:
+            return one["machine"]
+    with suppress(No, *neighbours.broken()), neighbours.opened(config.state, 0.5) as db:
+        rows = (
+            db.execute("SELECT name FROM machines WHERE id = ?", (environment,))
+            if db
+            else ()
+        )
+        return next((name for (name,) in rows if name in known), "")
+    return ""
 
 
 def _pay(config: paths.HarnessPaths, record: Record) -> None:
@@ -1358,7 +1555,7 @@ def bring_to_an_end(
                 save(config, record, "stayed")
         if record["stage"] == "done" and record.get("owes"):
             _pay(config, record)
-            save(config, record)
+            _write_down(config, record, "owes")
         if record["stage"] in ("sending", "sent", "leaving", "gone", "back", "card"):
             try:
                 record = settle(config, record, patience=0)
@@ -1366,6 +1563,14 @@ def bring_to_an_end(
                 record = read(config.state / "moves" / f"{record['move']}.json")
                 record["why"] = reason(error)
         shown.append(record)
+    if untold := [
+        one
+        for one in shown
+        if one["stage"] == "done"
+        and one.get("untold") not in (None, "", DELETED)
+        and time.time() - one.get("gone_at", one["at"]) < _DAY_S
+    ]:
+        tell_leads(config, untold)
     return shown
 
 
@@ -1426,11 +1631,19 @@ def go(config: paths.HarnessPaths, move: str, wait: float, say: Say) -> Record:
     """What the background does. If the thread has to stay, it is told so, as nobody else is listening."""
     record = record_of(config, move)
     try:
-        return leave(config, record, time.monotonic() + wait, say)
+        record = leave(config, record, time.monotonic() + wait, say)
+        if record.get("untold"):
+            tell_leads(config, [record])
+        return record
     except CalledOff, Incomplete:
         raise  # Nobody has to be told, or nobody can be: the old address takes no message any more.
     except Exception as error:
         said = f"You asked to go to {record['machine']}. You are still here: {reason(error)}"
-        with suppress(move_t3.Changed):
-            move_t3.tell(record["thread"], f"[harness move] {said}")
+        until = time.monotonic() + _CARRY_S
+        with suppress(No):
+            while move_there.asks(record["thread"]) and time.monotonic() < until:
+                time.sleep(LOOK_S)
+            move_there.tell(
+                {"thread": record["thread"], "text": move_there.HARNESS + said}
+            )
         raise

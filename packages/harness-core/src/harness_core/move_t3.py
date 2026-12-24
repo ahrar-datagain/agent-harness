@@ -257,11 +257,6 @@ def clear(thread: str, move: str) -> None:
         asked.ask("threadHandoff.cancel", about, _ANSWER_S)
 
 
-def tell(thread: str, text: str) -> None:
-    """A message into a thread of this machine, by T3's own command. It wakes a thread that rests."""
-    t3("thread", "send", thread, "-", text=text)
-
-
 def environments() -> list[dict[str, Any]]:
     """The machines that T3 is linked with, and whether each answers now."""
     try:
