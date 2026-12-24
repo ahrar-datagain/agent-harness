@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import paths, radar
+from harness_core import locks, paths, radar
 from harness_core.coordination import commands, delivery, engine, updates
 from harness_core.coordination.store import Store, actor_for_thread
 from harness_core.coordination.view import View
@@ -446,6 +446,35 @@ def test_brief_land_check_and_scratch_warnings(tmp_path: Path) -> None:
     leak_res = radar.land_check(cfg, ws, me, ["bad.py"], shm_root=empty_shm)
     assert leak_res["ok"] is False
     assert leak_res["leak_hits"]
+
+
+def test_news_never_push_out_what_can_hurt_somebody_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws = _cfg(tmp_path), tmp_path / "work"
+    _init_git(ws)
+    (ws / "shared.py").write_text("a = 1\n")
+    one, two = (radar.Actor(f"writer-{n}", "codex", True) for n in "12")
+    for writer in (one, two):
+        radar.claim_paths(cfg, ws, writer, ["shared.py"], goal="the same file")
+    locks.acquire_lock(cfg, ws, one, "deploy")
+    news = [f"Model news {n}" for n in range(6)]
+    monkeypatch.setattr(radar, "_model_reminders", lambda _config: news[:amount])
+
+    def brief() -> list[str]:
+        return radar.build_brief(cfg, ws, shm_root=tmp_path / "no")[0].splitlines()
+
+    amount = 6
+    lines = brief()
+    collision, lock, first = (
+        next(n for n, line in enumerate(lines) if line.startswith(begin))
+        for begin in ("File collision", "Active locks", "Model news")
+    )
+    assert max(collision, lock) < first and len(lines) <= 10
+    more = "4 more about model versions: harness roster"
+    assert lines[first : first + 3] == [*news[:2], more]
+    amount = 3
+    assert brief()[first : first + 3] == news[:3]
 
 
 def test_advisory_hooks_auto_claim_and_defer_collision_on_acp(

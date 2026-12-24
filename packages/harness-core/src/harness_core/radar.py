@@ -1887,21 +1887,27 @@ def build_brief(
 
     from harness_core import history_night
 
+    # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
+    news: list[str] = []
     try:
         if kept_up := history_night.line():
-            reminders.append(kept_up)
+            news.append(kept_up)
     except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
-        reminders.append("History warning · " + render(exc))
-    reminders.extend(_model_reminders(config))
+        news.append("History warning · " + render(exc))
+    models = _model_reminders(config)
+    news.extend(models if len(models) < 4 else models[:2])
+    if len(models) > 3:
+        news.append(f"{len(models) - 2} more about model versions: harness roster")
 
     from harness_core.memory import notice
 
     if not policy_error and (asking := notice.hint(config, workspace)):
-        reminders.append(asking)
+        news.append(asking)
 
     if (
         quiet_if_clean
         and not reminders
+        and not news
         and not peers
         and not collisions
         and not scratch
@@ -1973,6 +1979,7 @@ def build_brief(
             more = f" +{len(p['paths']) - 3}" if len(p["paths"]) > 3 else ""
             peer_bits.append(f"{p['thread_id']} ({sample_files}{more})")
         lines.append("Active peer threads: " + "; ".join(peer_bits) + ".")
+    lines.extend(news)
     all_worktrees = bool(repos) and all(bool(r.get("is_worktree")) for r in repos)
     if unclaimed >= 20 and not all_worktrees:
         areas = cast(list[dict[str, Any]], data["unclaimed_top_areas"])
