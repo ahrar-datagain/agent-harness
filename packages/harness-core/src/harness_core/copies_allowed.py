@@ -1,7 +1,8 @@
 """What may go into the copy of unfinished work, and what is cut out of it.
 
-Everything here is a list of what may. Whatever is on none of them stays out and is named, so a new kind of file can never
-get in unseen. What goes in is text and code. Tables, pictures, office files, dumps and archives can hold somebody's data."""
+What somebody has committed is meant for the server and for all who work on the project, so all of its text goes in. Beside it
+lie reports, exports and files of clients that nobody meant for anyone else. Of what is in no commit, or only put aside, goes in
+what is on a list: programs, settings and plain documents. What stays out is named."""
 
 import hashlib
 import re
@@ -21,9 +22,19 @@ RULE: Final = hashlib.sha256(
 """Another one as soon as anything changes that decides what may go in. Then every file is looked at anew."""
 
 SECTION: Final = "copies"
-KINDS: Final = frozenset(
-    "py pyi ts tsx mts js jsx mjs cjs css scss sh toml yml yaml md sql".split()
+PROGRAMS: Final = frozenset(
+    """py pyi ts tsx mts js jsx mjs cjs css scss sass less vue svelte astro go rs java kt kts scala groovy gradle swift m mm c h
+    cc cpp cxx hh hpp cs fs vb rb php pl pm lua r jl dart ex exs erl hs clj proto graphql gql prisma""".split()
 )
+KINDS: Final = PROGRAMS | frozenset(
+    "sh bash zsh fish ps1 bat cmd tf hcl toml yml yaml md sql".split()
+)
+NEVER: Final = frozenset(
+    """avif bmp gif heic icns ico jpeg jpg png psd tif tiff webp pdf doc docx odp ods odt ppt pptx rtf xls xlsb xlsm xlsx
+    7z bz2 gz jar rar tar tgz war whl xz zip zst m4a mov mp3 mp4 ogg wav webm eot otf ttf woff woff2
+    bak db dump parquet sqlite sqlite3""".split()
+)
+"""What stays out even if it is committed: pictures, office files, archives, recordings, fonts and dumps."""
 _NAMES: Final = frozenset(("dockerfile", "makefile"))
 _KEPT_OUT: Final = frozenset((".lead-instruments",))
 _SQL: Final = 300_000
@@ -33,12 +44,17 @@ PART: Final = "160000"
 """How Git marks a link, and a submodule."""
 
 KIND: Final = "a kind that is never copied"
+LOOSE: Final = "a kind that goes in only from a commit"
 NAMED: Final = "its name says that it holds secrets"
 LARGE: Final = "that go in"
 FULL: Final = "leave room for"
+"""How a reason ends why a file stays out."""
 NO_TEXT: Final = "no text in UTF-8"
 ROWS: Final = "sql that may hold data"
-"""How a reason ends why a file stays out."""
+MAY: Final = "may hold a password"
+"""Said of a file that goes in all the same: `credential_text.perhaps`."""
+WHOLE: Final = ("", MAY)
+"""What is said of a file that is in the copy as it is."""
 CUT: Final = "cut "
 """What was said of a file begins with this if it is in the copy without its secrets. Their kinds follow."""
 
@@ -85,8 +101,8 @@ def validate(raw: Mapping[str, Any]) -> Settings:
     return known
 
 
-def why_not(path: str, mode: str) -> str:
-    """Why a file must not go in, going by its path alone. Empty if it may."""
+def why_not(path: str, mode: str, meant: bool) -> str:
+    """Why a file must not go in, going by its path alone. Empty if it may. `meant` says that it is in a commit."""
     parts = path.lower().split("/")
     name = parts[-1]
     # Here a template stays out too. Nobody misses it, and one that somebody has filled in is no template any more.
@@ -99,10 +115,20 @@ def why_not(path: str, mode: str) -> str:
     # Of a link only goes in where it leads to.
     if mode == LINK or name in _NAMES:
         return ""
-    ending = name.rpartition(".")[2] if "." in name.lstrip(".") else ""
-    if ending in KINDS:
+    ending = _ending(name)
+    if ending in KINDS or meant and ending not in NEVER:
         return ""
-    return f"{ending or 'without an ending'}, {KIND}"
+    return f"{ending or 'without an ending'}, {KIND if ending in NEVER else LOOSE}"
+
+
+def _ending(name: str) -> str:
+    return name.rpartition(".")[2] if "." in name.lstrip(".") else ""
+
+
+def way(path: str) -> str:
+    """How the content of a file is read. The same words can be a program in one file and settings in another."""
+    ending = _ending(path.lower().rpartition("/")[2])
+    return ending if ending == "sql" else "program" if ending in PROGRAMS else "text"
 
 
 def too_large(size: int, limit_mb: float) -> str:
@@ -111,21 +137,24 @@ def too_large(size: int, limit_mb: float) -> str:
     return f"{size / 1_000_000:.1f} MB, more than the {limit_mb:g} MB {LARGE}"
 
 
-def content(data: bytes, sql: bool) -> tuple[bytes, str]:
-    """What of a file may go in, and what is to be said of it: nothing, `CUT` with what was cut out, or why it stays out."""
+def content(data: bytes, how: str) -> tuple[bytes, str]:
+    """What of a file may go in, and what is to be said of it: one of `WHOLE`, `CUT` with what was cut out, or why it stays
+    out. `how` is the `way` of its path."""
     try:
         text = data.decode()
     except UnicodeDecodeError:
         return b"", NO_TEXT
     if "\0" in text:
         return b"", NO_TEXT
-    if sql and (len(data) > _SQL or not only_defines(text)):
+    if how == "sql" and (len(data) > _SQL or not only_defines(text)):
         return b"", ROWS
     found = credential_text.in_code(text)
+    rest = credential_text.without(text, found)
+    may = [MAY] if credential_text.perhaps(rest, how == "program") else []
     if not found:
-        return data, ""
-    kinds = ", ".join(sorted({one.kind for one in found}))
-    return credential_text.without(text, found).encode(), CUT + kinds
+        return data, "".join(may)
+    kinds = ", ".join([*sorted({one.kind for one in found}), *may])
+    return rest.encode(), CUT + kinds
 
 
 # --- sql --------------------------------------------------------------------------------------------------------------

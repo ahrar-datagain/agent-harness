@@ -23,6 +23,7 @@ import stat
 import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import date
 from pathlib import Path
@@ -40,8 +41,18 @@ from harness_core import (
     threads,
     workspace_policy,
 )
-from harness_core.copies_allowed import CUT, LINK, PART, RULE, SECTION, Settings
+from harness_core.copies_allowed import (
+    CUT,
+    LINK,
+    MAY,
+    PART,
+    RULE,
+    SECTION,
+    WHOLE,
+    Settings,
+)
 from harness_core.copies_pieces import (
+    BRANCH,
     CHANGED,
     FOLDER,
     GONE,
@@ -54,9 +65,10 @@ from harness_core.copies_pieces import (
     Piece,
     Work,
 )
-from harness_core.copies_text import COMMITTED, IN, OPEN, OUT, PATCH, File
+from harness_core.copies_text import COMMITTED, IN, KEPT, OPEN, OUT, PATCH, File
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
+from harness_core.leak.repository import within
 
 type Row = dict[str, Any]
 
@@ -64,6 +76,7 @@ FORM: Final = 1
 FREE_GB: Final = 20
 """With less room on the disk nothing more is copied."""
 
+ALL: Final = "all"
 _STATE: Final = "state.json"
 _LOCK: Final = ".lock"
 _NOW: Final = ".now"
@@ -158,16 +171,18 @@ class _Store:
         limit: float,
         read: Callable[[str], bytes | None],
         *,
+        meant: bool = False,
         keep: bool = True,
     ) -> _Look:
-        """Whether this version may go in, and what is cut out of it. With `keep` it is in the copy afterwards."""
-        if why := copies_allowed.why_not(path, mode):
+        """Whether this version may go in, and what is cut out of it. With `keep` it is in the copy afterwards. `meant` says
+        that it is in a commit."""
+        if why := copies_allowed.why_not(path, mode, meant):
             return _Look(OUT, why, 0)
-        sql = _sql(path)
-        mark = f"{oid}.sql" if sql else oid
+        how = copies_allowed.way(path)
+        mark = f"{oid}.{how}"
         said, size = self.seen.get(mark, (None, 0))
         whole, cut = f"{oid}.txt", f"{oid}{_CUTS}"
-        lies = said == "" and whole in self.have
+        lies = said in WHOLE and whole in self.have
         lies = lies or bool(said) and (not said.startswith(CUT) or cut in self.have)
         if said is None or keep and not lies:
             if size and (why := copies_allowed.too_large(size, limit)):
@@ -179,15 +194,15 @@ class _Store:
             if why := copies_allowed.too_large(size, limit):
                 self.seen[mark] = [None, size]
                 return _Look(OUT, why, size)
-            clean, said = copies_allowed.content(data, sql)
+            clean, said = copies_allowed.content(data, how)
             self.seen[mark] = [said, size]
-            if keep and (not said or said.startswith(CUT)):
-                self._write(cut if said else whole, clean)
+            if keep and (said in WHOLE or said.startswith(CUT)):
+                self._write(whole if said in WHOLE else cut, clean)
         if why := copies_allowed.too_large(size, limit):
             return _Look(OUT, why, size)
         if said.startswith(CUT):
             return _Look(copies_text.CUT, said.removeprefix(CUT), size)
-        return _Look(OUT if said else IN, said, size)
+        return _Look(IN if said in WHOLE else OUT, said, size)
 
     def text(self, one: File) -> bytes:
         """A version as it is in the copy."""
@@ -204,15 +219,13 @@ class _Store:
             for part in ("pieces", "lines", "old")
             for at in sorted((self.root / part).rglob("*.files"))
         ]
-        known: dict[str, set[bool]] = defaultdict(set)
+        known: dict[str, set[str]] = defaultdict(set)
         for at in tables:
             for one in copies_text.rows(at.read_bytes()):
-                if one.state in _THERE and not copies_allowed.why_not(
-                    one.path, one.mode
-                ):
-                    known[one.oid].add(_sql(one.path))
+                if one.state in _THERE and not _why_not(one):
+                    known[one.oid].add(copies_allowed.way(one.path))
         self.seen.clear()
-        said: dict[tuple[str, bool], str] = {}
+        said: dict[tuple[str, str], str] = {}
         away: list[str] = []
         ids = (name.removesuffix(".txt").removesuffix("-cut") for name in self.have)
         for oid in sorted({*ids}):
@@ -221,15 +234,16 @@ class _Store:
         def now(one: File) -> File:
             if one.state not in _THERE:
                 return one
-            why = copies_allowed.why_not(one.path, one.mode)
-            why = why or said.get((one.oid, _sql(one.path)), _AWAY)
-            if not why:
-                return one
+            key = one.oid, copies_allowed.way(one.path)
+            why = _why_not(one) or said.get(key, _AWAY)
+            if why in WHOLE:
+                return one._replace(state=IN, why=why)
             if not why.startswith(CUT):
                 return one._replace(state=OUT, why=why)
             kinds = {*why.removeprefix(CUT).split(", ")}
             kinds |= {*one.why.split(", ")} if one.state == copies_text.CUT else set()
-            why = ", ".join(sorted(kinds - {""}))
+            may = [MAY] if MAY in why else []
+            why = ", ".join([*sorted(kinds - {"", MAY}), *may])
             return one._replace(state=copies_text.CUT, why=why)
 
         for at in tables:
@@ -239,23 +253,23 @@ class _Store:
             self.drop(name)
 
     def _anew(
-        self, oid: str, kinds: Collection[bool], away: list[str]
-    ) -> dict[tuple[str, bool], str]:
-        """What the rule of today says of one version, for a file for a database and for another one."""
+        self, oid: str, ways: Collection[str], away: list[str]
+    ) -> dict[tuple[str, str], str]:
+        """What the rule of today says of one version, for each way in which it is read."""
         whole, cut = f"{oid}.txt", f"{oid}{_CUTS}"
         from_ = whole if whole in self.have else cut
-        data = self._at(from_).read_bytes() if kinds else b""
-        said: dict[tuple[str, bool], str] = {}
-        for sql in kinds:
-            clean, why = copies_allowed.content(data, sql)
+        data = self._at(from_).read_bytes() if ways else b""
+        said: dict[tuple[str, str], str] = {}
+        for how in sorted(ways):
+            clean, why = copies_allowed.content(data, how)
             if from_ == whole:
-                self.seen[f"{oid}.sql" if sql else oid] = [why, len(data)]
-            elif not why:
-                why = CUT
+                self.seen[f"{oid}.{how}"] = [why, len(data)]
+            elif why in WHOLE:
+                why = CUT + why
             if why.startswith(CUT) and (from_ == whole or clean != data):
                 self._write(cut, clean)
-            said[oid, sql] = why
-        away += [whole] if "" not in said.values() else []
+            said[oid, how] = why
+        away += [whole] if not {*WHOLE} & {*said.values()} else []
         away += [cut] if not any(one.startswith(CUT) for one in said.values()) else []
         return said
 
@@ -265,9 +279,8 @@ _CUTS: Final = "-cut.txt"
 _THERE: Final = (IN, copies_text.CUT)
 
 
-def _sql(path: str) -> bool:
-    """A file for a database is read in another way than the same words elsewhere."""
-    return path.lower().endswith(".sql")
+def _why_not(one: File) -> str:
+    return copies_allowed.why_not(one.path, one.mode, one.where == COMMITTED)
 
 
 def _texts_again(root: Path, repos: Mapping[str, Row]) -> None:
@@ -384,7 +397,10 @@ class _Repo:
         if not row.oid:
             return File(where, GONE, "", "", "", "", row.path), 0
         size = self.settings.file_mb
-        look = self.store.look(row.path, row.mode, row.oid, size, self.blob)
+        meant = where == COMMITTED
+        look = self.store.look(
+            row.path, row.mode, row.oid, size, self.blob, meant=meant
+        )
         found = File(
             where, _how(row), row.mode, row.oid, look.state, look.why, row.path
         )
@@ -395,7 +411,8 @@ class _Repo:
         one = self.work.shared[line]
         left = copies_text.missing(found) + [_LOST] * lost
         text = f"lines/{self.place}/{line[:12]}"
-        said = copies_text.common(self.name, line, one.stands, one.base, left)
+        may = copies_text.doubtful(found)
+        said = copies_text.common(self.name, line, one.stands, one.base, left, may)
         said += copies_text.commits(self.work.commits, one.own)
         said += copies_text.names(found)
         about = self.about | {"commit": line, "tree": one.pair[1], "base": one.base}
@@ -437,12 +454,13 @@ class _Repo:
         return f"{size / 1_000_000:.1f} MB, more than the {most} {copies_allowed.FULL}"
 
     def _piece(self, piece: Piece, rows: list[copies_pieces.Row] | None) -> None:
-        kept = [*((COMMITTED, row) for row in rows or ()), *piece.aside]
+        main = COMMITTED if piece.kind in (BRANCH, FOLDER) else KEPT
+        kept = [*((main, row) for row in rows or ()), *piece.aside]
         if piece.kind == OLD:
             year, week, _ = date.fromtimestamp(piece.when).isocalendar()
             found, _ = self._within(kept, 0)
             if rows is None:
-                found.append(File(COMMITTED, CHANGED, "", "", OUT, _LOST, "."))
+                found.append(File(KEPT, CHANGED, "", "", OUT, _LOST, "."))
             self.weeks[f"{year}-{week:02}"].append((piece, found))
             return
         # What is in no commit goes first: nobody else has it.
@@ -453,7 +471,7 @@ class _Repo:
             plain.append(f"its open files ({piece.checkout.trouble})")
         row = self._row(piece, last)
         row["lacks"] = self._lacks(found, *plain)
-        own = {one.path for one in found if one.where in (COMMITTED, OPEN)}
+        own = {one.path for one in found if one.where in (main, OPEN)}
         below = self.below.get(row["line"], {}).items()
         tip = self.work.commits.get(piece.tip)
         about = self.about | {
@@ -468,6 +486,7 @@ class _Repo:
             row,
             plain + copies_text.missing(found),
             copies_text.missing(one for path, one in below if path not in own),
+            copies_text.doubtful(found),
         )
         said += copies_text.commits(self.work.commits, piece.own)
         said += copies_text.names(found)
@@ -570,7 +589,7 @@ class _Repo:
         mode = LINK if link else "100755" if info.st_mode & 0o100 else "100644"
         out = out._replace(mode=mode)
         limit = self.settings.file_mb
-        why = copies_allowed.why_not(one.path, mode)
+        why = copies_allowed.why_not(one.path, mode, False)
         if not why and not link and not stat.S_ISREG(info.st_mode):
             why = "no file, or a repository of its own"
         why = why or copies_allowed.too_large(info.st_size, limit)
@@ -596,24 +615,24 @@ class _Repo:
         if loose := [one for one in job.files if one.where == OPEN]:
             text += f"\n--- {copies_text.WHERE[OPEN]}\n"
             text += self._between(job.checkout, loose)
-        if job.rows:
-            text += f"\n--- {copies_text.WHERE[COMMITTED]}\n"
-        state = {one.path: one for one in job.files if one.where == COMMITTED}
+        state = {one.path: one for one in job.files if one.where in (COMMITTED, KEPT)}
+        for where in {one.where: "" for one in state.values()}:
+            text += f"\n--- {copies_text.WHERE[where]}\n"
         for row in job.rows:
             one = state[row.path]
             said = patch.get(row.path, "")
             if one.state == copies_text.CUT or one.state == OUT:
                 said = f"Its lines are not shown: {one.why}"
-            elif row.before and not self._clean(row):
+            elif row.before and not self._clean(row, one.where == COMMITTED):
                 said = "Its lines are not shown, because of what stood there before."
             text += copies_text.change(row.path, one.how, said)
         self.store.put(f"{job.text}.txt", _bytes(text))
 
-    def _clean(self, row: copies_pieces.Row) -> bool:
+    def _clean(self, row: copies_pieces.Row, meant: bool) -> bool:
         """Whether nothing has to be cut out of what a file was before."""
         limit = self.settings.file_mb
         look = self.store.look(
-            row.path, row.was, row.before, limit, self.blob, keep=False
+            row.path, row.was, row.before, limit, self.blob, meant=meant, keep=False
         )
         return look.state == IN
 
@@ -652,7 +671,7 @@ class _Repo:
         data = self.blob(oid) or b""
         if copies_allowed.too_large(len(data), self.settings.file_mb):
             return b""
-        return copies_allowed.content(data, _sql(path))[0]
+        return copies_allowed.content(data, copies_allowed.way(path))[0]
 
 
 def _gone_since(path: Path) -> float:
@@ -736,20 +755,63 @@ def _settings(main: Path) -> tuple[Settings, list[str], list[str]]:
     return settings, lasting, []
 
 
+class _Answer(NamedTuple):
+    """What the servers of one repository say at this moment, if somebody wants them asked."""
+
+    at: float
+    lines: dict[str, str]
+    silent: list[str]
+
+
+ASK_S: Final = 40.0
+_ASKED_AT_ONCE: Final = 8
+
+
+def _asked(
+    mains: Mapping[str, Path], lasting: Mapping[str, list[str]], mine: Collection[str]
+) -> dict[str, _Answer]:
+    """Ask the servers of these repositories where their lines stand, several at once and all of them within `ASK_S`. One that
+    does not answer keeps nothing back: then what is known counts."""
+
+    def ask(name: str) -> _Answer:
+        now = time.time()
+        return _Answer(
+            now, *copies_pieces.ask_servers(mains[name], lasting[name], mine)
+        )
+
+    with within(ASK_S), ThreadPoolExecutor(_ASKED_AT_ONCE) as pool:
+        waits = {name: pool.submit(ask, name) for name in mains}
+        found: dict[str, _Answer] = {}
+        for name, one in waits.items():
+            try:
+                found[name] = one.result()
+            except _ERRORS:
+                found[name] = _Answer(0, {}, ["the server"])
+    return found
+
+
 def _one(
     store: _Store,
     name: str,
     main: Path,
     before: Row,
     titles: Mapping[str, str],
-    told: Collection[str],
+    told: Mapping[str, float],
     mine: Collection[str],
+    settings_: tuple[Settings, list[str], list[str]],
+    answer: _Answer,
 ) -> Row:
-    settings, lasting, trouble = _settings(main)
+    settings, lasting, trouble = settings_
     was: Row = before.get("pieces", {})
     gone: Row = before.get("gone", {})
     tips = {one["tip"] for one in (*was.values(), *gone.values()) if one["tip"]}
-    work = copies_pieces.read(main, lasting, settings.old, told, mine, tips)
+    # What was said last counts, by a server for each of its lines and by a person for the repository.
+    known = copies_pieces.Known(
+        before.get("asked", {})
+        | {line: (oid, answer.at) for line, oid in answer.lines.items()},
+        told or before.get("told", {}),
+    )
+    work = copies_pieces.read(main, lasting, settings.old, known, mine, tips)
     found = _Repo(store, name, work, settings, titles, was).run()
     now = time.time()
     gone = {key: one | {"since": now} for key, one in was.items()} | gone
@@ -760,7 +822,10 @@ def _one(
         "at": now,
         **found,
         "gone": gone,
-        "server": work.server,
+        "server": {line: [*stand] for line, stand in work.server.items()},
+        "asked": known.lines,
+        "told": known.told,
+        "silent": answer.silent,
         "held": work.held,
         "others": work.others,
         "wanted": list(settings.paths),
@@ -790,14 +855,18 @@ def _chosen(places: _Places, only: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _known(told: Collection[str], mains: Iterable[Path]) -> None:
-    """Refuse a commit that none of these repositories has. Whoever names it relies on it."""
-    if left := {*told}:
-        for main in mains:
-            with suppress(*_ERRORS):
-                left -= copies_pieces.behind(main, left).keys()
-        if left:
-            raise HarnessError("copies_commit_unknown")
+def _told(told: Collection[str], mains: Mapping[str, Path]) -> dict[str, list[str]]:
+    """Which of these commits each repository has. One that none of them has is refused: whoever names it relies on it."""
+    found: dict[str, list[str]] = {}
+    left = {*told}
+    for name, main in mains.items() if told else ():
+        with suppress(*_ERRORS):
+            its = copies_pieces.behind(main, told)
+            found[name] = sorted({*its.values()})
+            left -= its.keys()
+    if left:
+        raise HarnessError("copies_commit_unknown")
+    return found
 
 
 def write(
@@ -805,8 +874,10 @@ def write(
     only: Sequence[str] = (),
     to: Path | None = None,
     told: Sequence[str] = (),
+    ask: Sequence[str] = (),
 ) -> tuple[Path, Row]:
-    """Bring the copy up to date, of all repositories or of some. The list goes over all of them either way."""
+    """Bring the copy up to date, of all repositories or of some. The list goes over all of them either way. `ask` names the
+    repositories whose server may be asked, or `ALL`. Nobody else is asked anything."""
     root, began = _root(config, to), time.time()
     with files.exclusive_lock(root / _LOCK, timeout_s=0):
         before = state_of(root)
@@ -816,7 +887,9 @@ def write(
         more += [Path(one).absolute() for one in only if Path(one).is_dir()]
         places = _places(more)
         chosen = _chosen(places, only)
-        _known(told, [places.main[name] for name in chosen])
+        asks = chosen if ALL in ask else _chosen(places, ask) if ask else []
+        chosen = list(dict.fromkeys([*chosen, *asks]))
+        at_server = _told(told, {name: places.main[name] for name in chosen})
         store = _Store(root, before.get("seen", {}))
         if before and before["rule"] != RULE:
             store.again()
@@ -830,13 +903,28 @@ def write(
         rows = machines.load(config)
         mine = {"localhost", platform.node(), *rows}
         mine |= {str(row["ssh"]).rpartition("@")[2] for row in rows.values()}
+        settings = {name: _settings(places.main[name]) for name in chosen}
+        answers = _asked(
+            {name: places.main[name] for name in asks},
+            {name: settings[name][1] for name in asks},
+            mine,
+        )
+        nobody = _Answer(0, {}, [])
         for name in chosen:
             was = repos.get(name, {})
             try:
                 if shutil.disk_usage(root).free < FREE_GB * 1e9:
                     raise HarnessError("file_no_space")
                 repos[name] = _one(
-                    store, name, places.main[name], was, places.titles, told, mine
+                    store,
+                    name,
+                    places.main[name],
+                    was,
+                    places.titles,
+                    dict.fromkeys(at_server.get(name, ()), began),
+                    mine,
+                    settings[name],
+                    answers.get(name, nobody),
                 )
             except _ERRORS as exc:
                 repos[name] = _EMPTY | was | {"trouble": [_said(exc, bool(was))]}
@@ -878,10 +966,10 @@ def _counted_again(root: Path, repo: Row) -> None:
                 one["lacks"] = plain | copies_text.lacks(copies_text.reasons(its))
 
 
-_PARTS: Final = "pieces lines old gone server others lacks shared".split()
+_PARTS: Final = "pieces lines old gone server others lacks shared asked told".split()
 _EMPTY: Final[Row] = {
     **{key: {} for key in _PARTS},
-    **{"at": 0, "held": 0, "wanted": [], "trouble": []},
+    **{"at": 0, "held": 0, "may": 0, "wanted": [], "trouble": [], "silent": []},
 }
 
 

@@ -44,6 +44,14 @@ def run(argv: Sequence[str]) -> int:
         metavar="COMMIT",
         help="a commit that is at the server, for a machine that does not know the server. Repeat for more",
     )
+    write.add_argument(
+        "--ask",
+        action="append",
+        default=[],
+        metavar="PROJECT",
+        help="ask the server of this project where its lines stand, if this machine may do that. `all` asks for each. Nothing "
+        "is fetched. Repeat for more",
+    )
     status = what.add_parser(
         "status", allow_abbrev=False, help="how old the copy is, and what is missing"
     )
@@ -56,7 +64,9 @@ def run(argv: Sequence[str]) -> int:
     config = paths.resolve()
     try:
         if args.what == "write":
-            root, state = copies.write(config, args.project, args.to, args.at_server)
+            root, state = copies.write(
+                config, args.project, args.to, args.at_server, args.ask
+            )
         else:
             root, state = copies.look(config, args.to)
     except HarnessError as exc:

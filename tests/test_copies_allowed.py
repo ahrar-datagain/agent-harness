@@ -1,22 +1,25 @@
 """What may go into the copy of unfinished work, and what is cut out of it."""
 
 import json
+import time
 
 import pytest
 from tests.test_credential_text import BODY, KEY
 
 from harness_core import copies_allowed, credential_text
-from harness_core.copies_allowed import CUT, LINK, NO_TEXT, PART
+from harness_core.copies_allowed import CUT, LINK, MAY, NO_TEXT, PART
 from harness_core.errors import HarnessError
 
 IN = """
 a.py a.pyi a.ts a.tsx a.mts a.js a.jsx a.mjs a.cjs a.css a.scss a.sh a.toml a.yml a.yaml a.md a.sql A.PY
+a.go a.rs a.java a.kt a.kts a.vue a.proto
 Dockerfile dir/Makefile .github/workflows/ci.yml .harness.toml app/auth.py docs/env.md .prettierrc.js
 """
-OUT = """
-a.json a.txt a.csv a.tsv a.xlsx a.pdf a.png a.svg a.zip a.gz a.dump a.sqlite3 a.log a.lock a.html a.ipynb a.xml
-LICENSE .gitignore .python-version a.py.bak a. .py dir.py/file
+LOOSE = """
+a.json a.txt a.csv a.tsv a.svg a.log a.lock a.html a.ipynb a.xml a.conf a.unheard-of
+LICENSE .gitignore .python-version a. .py dir.py/file
 """
+OUT = "a.xlsx a.pdf a.png a.zip a.gz a.dump a.sqlite3 a.db a.docx a.woff2 a.mp4 a.py.bak A.PDF"
 SECRET = """
 .env .env.example dir/.env.local .env.d/a.py .envrc .ENV id_rsa a.pem secrets.yml .ssh/a.py home/.ssh/known.sh
 .aws/config.toml .gnupg/a.py x/.lead-instruments/run.py credentials.json
@@ -24,27 +27,99 @@ SECRET = """
 
 
 @pytest.mark.parametrize("path", IN.split())
-def test_text_and_code_goes_in(path: str) -> None:
-    assert not copies_allowed.why_not(path, "100644")
+@pytest.mark.parametrize("meant", [True, False])
+def test_text_and_code_goes_in(path: str, meant: bool) -> None:
+    assert not copies_allowed.why_not(path, "100644", meant)
+
+
+@pytest.mark.parametrize("path", LOOSE.split())
+def test_other_text_goes_in_only_from_a_commit(path: str) -> None:
+    """Of what is in no commit it is a list of what may, so also a kind that nobody has thought of stays out."""
+    assert not copies_allowed.why_not(path, "100644", True)
+    said = copies_allowed.why_not(path, "100644", False)
+    assert said.endswith("a kind that goes in only from a commit")
 
 
 @pytest.mark.parametrize("path", OUT.split())
-def test_every_other_kind_stays_out(path: str) -> None:
-    """Also one that nobody has thought of. It is a list of what may."""
-    assert copies_allowed.why_not(path, "100644").endswith(
-        "a kind that is never copied"
-    )
+@pytest.mark.parametrize("meant", [True, False])
+def test_some_kinds_stay_out_always(path: str, meant: bool) -> None:
+    said = copies_allowed.why_not(path, "100644", meant)
+    assert said.endswith("a kind that is never copied")
 
 
 @pytest.mark.parametrize("path", SECRET.split())
 @pytest.mark.parametrize("mode", ["100644", LINK])
-def test_what_is_named_like_a_secret_stays_out(path: str, mode: str) -> None:
-    assert "its name says" in copies_allowed.why_not(path, mode)
+@pytest.mark.parametrize("meant", [True, False])
+def test_what_is_named_like_a_secret_stays_out(
+    path: str, mode: str, meant: bool
+) -> None:
+    assert "its name says" in copies_allowed.why_not(path, mode, meant)
 
 
 def test_a_link_goes_in_as_where_it_leads_to_and_a_submodule_not_at_all() -> None:
-    assert not copies_allowed.why_not("data/report.pdf", LINK)
-    assert "a repository of its own" in copies_allowed.why_not("vendor/lib.py", PART)
+    for meant in (True, False):
+        assert not copies_allowed.why_not("data/report.pdf", LINK, meant)
+        said = copies_allowed.why_not("vendor/lib.py", PART, meant)
+        assert "a repository of its own" in said
+
+
+@pytest.mark.parametrize(
+    ("path", "how"),
+    [
+        ("a/b.SQL", "sql"),
+        ("a.py", "program"),
+        ("a.json", "text"),
+        ("a.yml", "text"),
+        ("a.sh", "text"),
+        ("Dockerfile", "text"),
+        (".py", "text"),
+    ],
+)
+def test_how_a_file_is_read(path: str, how: str) -> None:
+    assert copies_allowed.way(path) == how
+
+
+@pytest.mark.parametrize(
+    ("text", "program", "settings"),
+    [
+        ('password = "Winter-26"', True, True),
+        ('login("kim", password="Winter-26")', True, True),
+        ("'password': 'Winter-26',", True, True),
+        ('password: str = "Winter-26"', True, True),
+        ('API_KEY = "abc123xyz"', True, True),
+        ("DB_PASSWORD=Winter-26", False, True),
+        ("  db.password: Winter-26", False, True),
+        ("export TOKEN=abc123xyz", False, True),
+        ("password=Winter-26\r", False, True),
+        ("password: Winter-26  # for the test", False, True),
+        # The name of a value, a place where it stands, a sentence, and what somebody else has to fill in.
+        ("password: str = field()", False, False),
+        ("password = os.environ['DB_PASSWORD']", False, False),
+        ('password = "password"', False, False),
+        ('password = "${DB_PASSWORD1}"', False, False),
+        ("DB_PASSWORD=${DB_PASSWORD1}", False, False),
+        ("DB_PASSWORD=", False, False),
+        ('token = "https://a.example/1"', False, False),
+        ("password: must have 8 letters", False, False),
+        ("# password", False, False),
+    ],
+)
+def test_a_file_that_may_hold_a_password_goes_in_and_is_named(
+    text: str, program: bool, settings: bool
+) -> None:
+    data = f"a = 1\n{text}\nb = 2\n".encode()
+    for how, may in (("program", program), ("text", settings), ("sql", settings)):
+        if how != "sql":
+            assert copies_allowed.content(data, how) == (data, MAY if may else "")
+        assert credential_text.perhaps(data.decode(), how == "program") == may
+
+
+def test_the_search_for_a_password_grows_with_the_text_and_no_faster() -> None:
+    for line in ("a" * 80, 'password="', "password " * 9, "token=" + "x" * 70):
+        begin = time.monotonic()
+        credential_text.perhaps((line + " ") * 40_000, False)
+        credential_text.perhaps((line + "\n") * 40_000, False)
+        assert time.monotonic() - begin < 5, line
 
 
 @pytest.mark.parametrize(
@@ -77,15 +152,15 @@ def test_a_link_goes_in_as_where_it_leads_to_and_a_submodule_not_at_all() -> Non
 )
 def test_sql_goes_in_only_if_it_brings_no_rows(sql: str, fine: bool) -> None:
     assert copies_allowed.only_defines(sql) == fine
-    data, said = copies_allowed.content(sql.encode(), True)
+    data, said = copies_allowed.content(sql.encode(), "sql")
     assert (data == sql.encode() and not said) if fine else (data == b"" and said)
     # The same words elsewhere are code or a text about it.
-    assert copies_allowed.content(sql.encode(), False) == (sql.encode(), "")
+    assert copies_allowed.content(sql.encode(), "text") == (sql.encode(), "")
 
 
 def test_a_large_file_for_a_database_stays_out() -> None:
     many = "CREATE TABLE a (b int);\n" * 20_000
-    assert copies_allowed.content(many.encode(), True) == (
+    assert copies_allowed.content(many.encode(), "sql") == (
         b"",
         "sql that may hold data",
     )
@@ -93,19 +168,22 @@ def test_a_large_file_for_a_database_stays_out() -> None:
 
 @pytest.mark.parametrize("data", [b"\xff\xfe", b"a\0b", "ü".encode("latin-1")])
 def test_what_is_no_text_stays_out(data: bytes) -> None:
-    assert copies_allowed.content(data, False) == (b"", NO_TEXT)
+    assert copies_allowed.content(data, "text") == (b"", NO_TEXT)
 
 
 def test_a_secret_is_cut_out_and_the_rest_stays() -> None:
     address = "postgres://shop:" + "tr0ub4dor-and-3" + "@db.example/shop"
     code = f'A = """{KEY}"""\nURL = "{address}"\npassword: str = field()\n'
-    data, said = copies_allowed.content(code.encode(), False)
+    data, said = copies_allowed.content(code.encode(), "program")
     text = data.decode()
     assert said.startswith(CUT) and "private key" in said
     assert not [line for line in (*BODY, "tr0ub4dor") if line[:12] in text]
     assert text.endswith("password: str = field()\n") and "db.example/shop" in text
     # What was cut out once has nothing more to cut out.
-    assert copies_allowed.content(data, False) == (data, "")
+    assert copies_allowed.content(data, "program") == (data, "")
+    # One that only may be there is said of what is left.
+    more = code + 'token = "Winter-26"\n'
+    assert copies_allowed.content(more.encode(), "program")[1] == f"{said}, {MAY}"
 
 
 def test_places_that_touch_are_one() -> None:

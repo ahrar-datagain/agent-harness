@@ -9,7 +9,8 @@ from harness_core.leak.builtins import path_classes
 # Whole names and endings, never words in a name: `secrets-plan.md` and `kubeconfig-howto.md` only tell of such files.
 _HOLDS: Final = re.compile(
     r"""
-      \.env(\..+|[_-][^.]+)? | \.envrc | .+\.env | \.dev\.vars
+      \.env(\..+|[_-][^.]+)? | .*\.envrc | .+\.env | \.dev\.vars | \.flaskenv
+    | env(\.(local|dev|development|test|qa|staging|prod|production))?
     | .+\.env\.(?!(.+\.)?([cm]?[jt]sx?|py|md|rst|html)$).+  # `prod.env.local`. `prod.env.js` is code.
     | .+\.(undo|pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx|gpg|ovpn|tfstate|tfvars)
     | private\.asc  # Public keys and signatures have this ending too.
@@ -20,7 +21,14 @@ _HOLDS: Final = re.compile(
     | auth\.json | oauth_creds\.json | \.claude\.json | antigravity-oauth-token
     | token\.json | (sa|gcp)-key\.json | local\.settings\.json
     | (.+[._-])?service[_-]?account([_-]?key)?([._-].+)?\.json | (.+[._-])?firebase-adminsdk([._-].+)?\.json
-    | client_secret([._-].+)?\.json
+    | (.+[._-])?client_secret([._-].+)?\.json
+    | passwords? | passwd | creds? | secrets?
+    | (.+[._-])?(passwords|passwd|creds?|credentials?|secrets?)\.(txt|csv|tsv)
+    | ((db|database|postgres|postgresql|pg|mysql|mariadb|redis|root|admin|user|vault)[._-])?password\.(txt|csv|tsv)
+    | \.?vault[_-]pass(word)?(\.txt)? | userlist\.txt  # That one is of pgbouncer.
+    | wg\d+\.conf | rclone\.conf
+    # What a browser or a shell keeps: who is signed in, and what somebody typed.
+    | (.+[._-])?cookies\.txt | cookies\.json | (.+[._-])?storage[_-]?state\.json | .+\.har | \.\w+_history
     | (.+\.)?kubeconfig(\.ya?ml)? | secrets?(\.[^.]+)?\.(ya?ml|json|toml|ini)
     """,
     re.I | re.X | re.S,

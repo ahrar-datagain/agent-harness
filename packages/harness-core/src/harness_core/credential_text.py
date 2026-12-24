@@ -37,6 +37,7 @@ __all__ = [
     "in_code",
     "joined",
     "note",
+    "perhaps",
     "taught",
     "without",
 ]
@@ -116,6 +117,20 @@ def in_code(text: str) -> list[Found]:
     text, low = _prepared(text)
     found = [*_certain(text), *_addresses(text, low), *_flags(text, low)]
     return joined(one for one in found if one.sure)
+
+
+def perhaps(text: str, program: bool) -> bool:
+    """Whether a file may hold a short password: something in quotes beside such a name, as in `password = "Winter-26"`. In
+    what is no program it needs no quotes: `password=Winter-26`. Most of them are inventions of a test or an example, so
+    `in_code` leaves them alone, and a reader can only name the file."""
+    shapes = [_IN_QUOTES] if program else [_IN_QUOTES, _BARE]
+    return any(
+        any(c.isalpha() for c in m["v"])
+        and any(c.isdigit() or c in _SIGNS for c in m["v"])
+        and not _NOT_A_VALUE.fullmatch(m["v"])
+        for shape in shapes
+        for m in shape.finditer(text)
+    )
 
 
 def joined(found: Iterable[Found]) -> list[Found]:
@@ -416,12 +431,24 @@ def _stated(text: str, low: str) -> Iterator[Found]:
         yield Found(start, done, "password", True)
 
 
+_SIGNS: Final = "!@#$%^&*?+=~"
+# The value can have a type before it, as in `password: str = "…"`.
+_CALLED: Final = rf"(?:{_PASSWORD}|secret|token|api_?key)"
+_BARE: Final = re.compile(
+    rf"(?im)^[^\n:=#]{{0,80}}?{_CALLED}[\"']?[ \t]{{0,3}}[:=][ \t]{{0,3}}(?P<v>[^\s\"']{{6,64}})[ \t\r]*(?:[ \t]#.*)?$"
+)
+_IN_QUOTES: Final = re.compile(
+    rf"(?i){_CALLED}[\"']?\s{{0,3}}(?::\s{{0,3}}\w[\w.| \[\]]{{0,40}}=|[:=]|=>)\s{{0,3}}"
+    r"(?P<q>[\"'])(?P<v>[^\s\"']{6,64})(?P=q)"
+)
+
+
 def _looks_random(value: str) -> bool:
     if _NOT_A_VALUE.fullmatch(value) or _NUMBERISH.fullmatch(value) or "/" in value:
         return False
     letters = any(c.isalpha() for c in value)
     digits = any(c.isdigit() for c in value)
-    signs = any(c in "!@#$%^&*?+=~" for c in value)
+    signs = any(c in _SIGNS for c in value)
     return letters and (digits or signs) and "_" not in value.strip("_")
 
 

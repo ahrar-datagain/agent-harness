@@ -111,7 +111,7 @@ def brings_back(repo: Repo, work: Work) -> None:
     pairs |= {line.pair for line in work.shared.values()}
     tables = dict(copies_pieces.changes(repo.at, pairs)) | {("", ""): []}
     atserver = (
-        {*repo("rev-list", *work.server.values()).split()}
+        {*repo("rev-list", *(one.oid for one in work.server.values())).split()}
         if work.server
         else set[str]()
     )
@@ -198,8 +198,9 @@ def test_a_project_and_the_call_can_name_more_that_is_at_the_server(repo: Repo) 
     for name in ("origin/next", "refs/remotes/origin/next"):
         work = copies_pieces.read(repo.at, [name])
         assert not work.pieces and {*work.server} == {"origin/main", "origin/next"}
-    work = copies_pieces.read(repo.at, told=[tip, "0" * 39 + "1"])
-    assert not work.pieces and work.server["what the call says"] == tip
+    known = copies_pieces.Known(told={tip: 7.0, "0" * 39 + "1": 7.0})
+    work = copies_pieces.read(repo.at, known=known)
+    assert not work.pieces and work.server[f"commit {tip[:12]}"] == (tip, 7, "told")
 
 
 def test_what_many_branches_share_is_there_once(repo: Repo) -> None:
@@ -212,7 +213,7 @@ def test_what_many_branches_share_is_there_once(repo: Repo) -> None:
     repo("branch", "last")
     work = copies_pieces.read(repo.at)
     assert [*work.shared] == [line]
-    assert work.shared[line].base == work.server["origin/main"]
+    assert work.shared[line].base == work.server["origin/main"].oid
     assert work.shared[line].own == [line]
     assert pieces(work)["b0"].stands == line and len(pieces(work)["b0"].own) == 1
     # One that has nothing else is named all the same: the server lacks it.
@@ -233,12 +234,14 @@ def test_a_common_line_holds_only_what_comes_on_top_of_the_next(repo: Repo) -> N
     # The lowest stands first, so whoever goes through them knows what is below.
     assert [*work.shared] == [first, second, third]
     assert [one.stands for one in work.shared.values()] == [
-        work.server["origin/main"],
+        work.server["origin/main"].oid,
         first,
         second,
     ]
     assert work.shared[third].own == line[:19:-1]
-    assert {one.base for one in work.shared.values()} == {work.server["origin/main"]}
+    assert {one.base for one in work.shared.values()} == {
+        work.server["origin/main"].oid
+    }
     tables = dict(
         copies_pieces.changes(repo.at, [one.pair for one in work.shared.values()])
     )
@@ -261,7 +264,7 @@ def test_every_stash_with_what_was_staged_and_what_is_new(repo: Repo) -> None:
     assert {first.kind, second.kind} == {STASH}
     said = [work.commits[one.tip].said for one in (first, second)]
     assert said == ["On main: first", "On main: second"]
-    assert first.own == [first.tip] and first.stands == work.server["origin/main"]
+    assert first.own == [first.tip] and first.stands == work.server["origin/main"].oid
     aside = [
         (kind, row.path, repo("cat-file", "-p", row.oid)) for kind, row in first.aside
     ]

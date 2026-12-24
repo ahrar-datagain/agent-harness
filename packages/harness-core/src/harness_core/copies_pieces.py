@@ -1,4 +1,5 @@
-"""What counts as unfinished work in one repository, and what each piece of it changed. It only reads, and asks nobody else.
+"""What counts as unfinished work in one repository, and what each piece of it changed. It only reads. Only `ask_servers` asks
+somebody else, and only whoever calls it decides that.
 
 A piece is a branch, a stash, a folder without a branch, or an old state that the project keeps under a name. The files of a
 folder that are in no commit yet belong to its piece. A commit counts as finished only if it is in a lasting line of the
@@ -26,7 +27,7 @@ from typing import Final, NamedTuple
 from harness_core import own_changes, parity
 from harness_core.errors import HarnessError
 from harness_core.leak.model import LeakError
-from harness_core.leak.repository import GIT_S, lines, offline, within
+from harness_core.leak.repository import GIT_S, OID, git, lines, offline, within
 
 SHARED: Final = 5
 """A commit on which so many branches stand belongs to the common line and to none of them."""
@@ -44,6 +45,10 @@ _HEADS: Final = "refs/heads/"
 _REMOTES: Final = "refs/remotes/"
 _STASH: Final = "refs/stash"
 _MAIN: Final = ("main", "master")
+ASKED: Final = "asked"
+FETCHED: Final = "fetched"
+TOLD: Final = "told"
+"""How it is known where a lasting line stands: the server said it, a fetch brought it here, or somebody said it."""
 _BUSY: Final = {
     "rebase-merge": "a rebase",
     "rebase-apply": "a rebase",
@@ -134,6 +139,24 @@ class Line(NamedTuple):
     """The commits in between, the newest first."""
 
 
+class Stand(NamedTuple):
+    """Where a lasting line stands, as far as this machine knows."""
+
+    oid: str
+    when: float
+    """When the server said it, when a fetch last moved the line here, or when somebody said it. 0 if Git doesn't know."""
+    how: str
+
+
+class Known(NamedTuple):
+    """What is known of the servers beside what was fetched."""
+
+    lines: Mapping[str, tuple[str, float]] = {}
+    """Where each line stood when its server was last asked for it, and when that was. Empty if the server had no such line."""
+    told: Mapping[str, float] = {}
+    """Commits of which somebody said that they are at the server, and when."""
+
+
 @dataclass
 class Work:
     """The unfinished work of one repository at one moment."""
@@ -143,8 +166,8 @@ class Work:
     pieces: list[Piece]
     shared: dict[str, Line]
     """The common line, from the server up."""
-    server: dict[str, str]
-    """The lasting lines that this machine knows, by name, and where each stood when it was last asked."""
+    server: dict[str, Stand]
+    """The lasting lines that this machine knows, by name."""
     lost: list[str]
     """What cannot be read, because Git lacks a part of it."""
     held: int
@@ -333,6 +356,56 @@ def _servers(repo: Path, mine: Collection[str]) -> list[str]:
     return found
 
 
+def _wanted(servers: Collection[str], lasting: Collection[str]) -> set[str]:
+    """The names of the lines that last: the main one of each server, and those that somebody names."""
+    named = {one.removeprefix(_REMOTES) for one in lasting}
+    return {f"{at}/{line}" for at in servers for line in _MAIN} | {
+        one for one in named if one.partition("/")[0] in servers
+    }
+
+
+def ask_servers(
+    repo: Path, lasting: Collection[str], mine: Collection[str]
+) -> tuple[dict[str, str], list[str]]:
+    """Where the lasting lines stand at the servers at this moment, and which servers did not answer. A line that its server
+    does not have stands nowhere. Nothing is fetched, and nobody is asked for a password."""
+    servers = _servers(repo, mine)
+    wanted = _wanted(servers, lasting)
+    env = parity.git_environment(repo)
+    del env["GIT_ALLOW_PROTOCOL"]
+    if allowed := os.environ.get("GIT_ALLOW_PROTOCOL"):
+        env["GIT_ALLOW_PROTOCOL"] = allowed
+    env |= {"GIT_ASKPASS": "false", "SSH_ASKPASS": "false"}
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    found: dict[str, str] = {}
+    silent: list[str] = []
+    for at in servers:
+        begin = f"{at}/"
+        refs = {
+            _HEADS + one.removeprefix(begin): one
+            for one in wanted
+            if one.startswith(begin)
+        }
+        try:
+            raw = git(repo, "ls-remote", "--refs", "--", at, *sorted(refs), env=env)
+        except HarnessError:
+            silent.append(at)
+            continue
+        found |= dict.fromkeys(refs.values(), "")
+        for row in raw.decode(errors="replace").splitlines():
+            oid, _, ref = row.partition("\t")
+            if ref in refs and OID.fullmatch(oid):
+                found[refs[ref]] = oid
+    return found, silent
+
+
+def _fetched(repo: Path, line: str) -> float:
+    """When a fetch last moved this line here. 0 if Git doesn't say it. A fetch that brings nothing new leaves no trace."""
+    how = "log", "-g", "-1", "--date=unix", "--format=%gd", _REMOTES + line, "--"
+    said = re.search(r"@\{(\d+)", own_changes.ask(repo, *how))
+    return float(said[1]) if said else 0.0
+
+
 def behind(repo: Path, wanted: Collection[str]) -> dict[str, str]:
     """The commit behind each of these names or numbers. One that is not here has none."""
     asked_ = sorted({*wanted})
@@ -478,22 +551,21 @@ def read(
     repo: Path,
     lasting: Collection[str] = (),
     old: Collection[str] = (),
-    told: Collection[str] = (),
+    known: Known = Known(),
     mine: Collection[str] = (),
     was: Collection[str] = (),
 ) -> Work:
     """The unfinished work of the repository whose main folder this is.
 
     `lasting` are the lines of the server that last, beside its main one, such as `origin/next`. `old` are the beginnings of
-    names that keep old states. `told` are commits of which somebody says that they are at the server, `mine` are the addresses
-    of our own machines, and `was` are commits that were unfinished earlier."""
+    names that keep old states. `mine` are the addresses of our own machines, and `was` are commits that were unfinished
+    earlier."""
     raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
     refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
     servers = _servers(repo, mine)
-    wanted = {f"{at}/{line}" for at in servers for line in _MAIN}
-    named = {one.removeprefix(_REMOTES) for one in lasting}
-    wanted |= {one for one in named if one.partition("/")[0] in servers}
-    lines_ = {one: refs[_REMOTES + one] for one in wanted if _REMOTES + one in refs}
+    wanted = _wanted(servers, lasting)
+    here = {one: refs[_REMOTES + one] for one in wanted if _REMOTES + one in refs}
+    said = {one: known.lines[one] for one in wanted if one in known.lines}
     begins = tuple(one.rstrip("/") + "/" for one in old)
     olds = {
         name: oid for name, oid in refs.items() if begins and name.startswith(begins)
@@ -511,17 +583,30 @@ def read(
 
     at = behind(
         repo,
-        {*heads.values(), *olds.values(), *stashes, *lines_.values(), *told, *was}
+        {*heads.values(), *olds.values(), *stashes, *known.told, *was}
+        | {*here.values(), *(oid for oid, _ in said.values() if oid)}
         | {one.head for one in folders if one.head},
     )
-    server = {name: at[oid] for name, oid in lines_.items() if oid in at}
-    server |= {"what the call says": at[one] for one in told if one in at}
+    server: dict[str, Stand] = {}
+    for one in sorted(wanted):
+        oid, asked = said.get(one, ("", -1.0))
+        if oid in at:
+            server[one] = Stand(at[oid], asked, ASKED)
+        if (got := here.get(one, "")) in at:
+            when = _fetched(repo, one)
+            # What a fetch brought before the server was asked is out of date. Work that the server has dropped since then
+            # would count as safe. If its answer is a commit that is not here, there is nothing better.
+            if when > asked or oid and oid not in at:
+                server[one] = Stand(at[got], when, FETCHED)
+    for one, when in known.told.items():
+        if one in at:
+            server[f"commit {at[one][:12]}"] = Stand(at[one], when, TOLD)
     tips = {at[one] for one in (*heads.values(), *stashes) if one in at}
     tips |= {at[one.head] for one in folders if one.head in at}
     states = {at[oid]: name for name, oid in sorted(olds.items()) if oid in at}
     before = {at[one] for one in was if one in at}
     commits, edge, broken = _walk(
-        repo, sorted({*tips, *states, *before}), {*server.values()}
+        repo, sorted({*tips, *states, *before}), {one.oid for one in server.values()}
     )
     order = [
         *TopologicalSorter({a: b.parents for a, b in commits.items()}).static_order()
@@ -621,9 +706,9 @@ def read(
 
     # Each comes after the one that it stands on.
     shared = {oid: line(oid) for oid in order if oid in stood}
-    known = _HEADS, _REMOTES, _STASH, *begins
+    counted = _HEADS, _REMOTES, _STASH, *begins
     others = Counter(
-        "/".join(name.split("/")[:2]) for name in refs if not name.startswith(known)
+        "/".join(name.split("/")[:2]) for name in refs if not name.startswith(counted)
     )
     others |= Counter(
         _REMOTES + name.removeprefix(_REMOTES).partition("/")[0]
@@ -633,7 +718,15 @@ def read(
     )
     reached = {oid for oid in before - broken if not lacks(oid)}
     return Work(
-        repo, commits, pieces, shared, server, lost, held, dict(others), reached
+        repo,
+        commits,
+        pieces,
+        shared,
+        server,
+        lost,
+        held,
+        dict(others),
+        reached,
     )
 
 

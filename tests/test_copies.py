@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import suppress
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -75,8 +76,10 @@ def repo(tmp_path: Path, t3: T3) -> Repo:
     return made
 
 
-def copied(*only: str, told: tuple[str, ...] = ()) -> tuple[Path, dict[str, Any]]:
-    return copies.write(paths.resolve(), only, told=told)
+def copied(
+    *only: str, told: tuple[str, ...] = (), ask: tuple[str, ...] = ()
+) -> tuple[Path, dict[str, Any]]:
+    return copies.write(paths.resolve(), only, told=told, ask=ask)
 
 
 def the(state: dict[str, Any], name: str = "~/work/shop") -> dict[str, Any]:
@@ -433,7 +436,7 @@ def test_each_file_is_in_the_copy_or_named(
         at = rnd.choice(folders)
         change(repo, rnd, at)
         if rnd.random() < 0.3:
-            repo.commit(f"data{rnd.randrange(3)}.json", str(rnd.random()), at)
+            repo.commit(f"data{rnd.randrange(3)}.zip", str(rnd.random()), at)
     for at in folders[::2]:
         change(repo, rnd, at)
         repo(
@@ -493,7 +496,7 @@ def test_each_file_is_in_the_copy_or_named(
     assert {one[2:].partition(": ")[0] for one in missing(root)[1:]} == out
     (its,) = copies_text.lacking(state).values()
     assert sum(its.values()) == len(out)
-    assert "json file" in (root / "LIST.txt").read_text()
+    assert "archive" in (root / "LIST.txt").read_text()
 
 
 def seen(at: Path) -> dict[str, tuple[Any, ...]]:
@@ -580,8 +583,8 @@ def test_the_list_begins_with_what_is_missing(
     listed = (root / "LIST.txt").read_text()
     assert listed.splitlines()[1] == "Everything is in it."
     assert 'branch work, 1 commit: "Repair the till"' in listed
-    repo.commit("docs/a.json", "1\n", folder)
-    repo.commit("docs/b.json", "1\n", folder)
+    repo.commit("docs/a.zip", "1\n", folder)
+    repo.commit("docs/b.zip", "1\n", folder)
     repo.commit("c.pdf", "1\n", folder)
     repo.commit("later.pdf", "1\n", folder)
     repo.commit("huge.py", "x" * 2_000_001, folder)
@@ -592,22 +595,22 @@ def test_the_list_begins_with_what_is_missing(
     assert run(["write"]) == 1
     listed = (root / "LIST.txt").read_text()
     assert listed.splitlines()[1] == "5 things are not in it, see below."
-    assert "  ~/work/shop: 2 PDFs, 2 json files, 1 file over the limit\n" in listed
+    assert "  ~/work/shop: 2 PDFs, 2 archives, 1 file over the limit\n" in listed
     # One line for each piece, and below it what that one lacks. The names are in the second file.
     assert "\n~/work/shop: 2 pieces, 1 not complete\n" in listed
     rows = listed.splitlines()
     (at,) = (n for n, one in enumerate(rows) if "  branch work, " in one)
     assert rows[at].endswith('  branch work, 6 commits: "Repair the till"')
-    said = "NOT IN IT: 2 PDFs, 2 json files, 1 file over the limit"
+    said = "NOT IN IT: 2 PDFs, 2 archives, 1 file over the limit"
     assert rows[at + 1].strip() == said
     assert "1 piece without a folder: done" in listed
-    assert "b.json" not in listed
+    assert "b.zip" not in listed
     kind = "a kind that is never copied [branch work]"
     assert missing(root) == [
         "~/work/shop",
         f"  c.pdf: pdf, {kind}",
-        f"  docs/a.json: json, {kind}",
-        f"  docs/b.json: json, {kind}",
+        f"  docs/a.zip: zip, {kind}",
+        f"  docs/b.zip: zip, {kind}",
         "  huge.py: 2.0 MB, more than the 2 MB that go in [branch work]",
         f"  later.pdf: pdf, {kind}",
     ]
@@ -620,13 +623,21 @@ def test_the_list_begins_with_what_is_missing(
     assert text(root, work).startswith(
         f"NOT COMPLETE. Not in the copy, or not as it is: {said}.\n"
     )
-    assert "docs/: 2 files, json, a kind that is never copied" in lacks(root, work)
+    assert "docs/: 2 files, zip, a kind that is never copied" in lacks(root, work)
     assert "+1\n" in text(root, work)
+
+
+def test_every_kind_that_stays_out_always_has_a_word_of_its_own() -> None:
+    for end in copies_allowed.NEVER:
+        why = copies_allowed.why_not(f"a.{end}", "100644", True)
+        one = copies_text.File("committed", "new", "100644", "1", "out", why, "a")
+        (said,) = copies_text.lacks(copies_text.reasons([one]))
+        assert not said.startswith(f"{end} "), end
 
 
 def test_what_many_branches_share_and_lack_is_said_once(repo: Repo) -> None:
     for name in "abc":
-        repo.commit(f"{name}.json", "1\n")
+        repo.commit(f"{name}.zip", "1\n")
     repo.commit("key.py", f"URL = '{ADDRESS}'\n")
     for n in range(8):
         repo("branch", f"n{n}")
@@ -635,28 +646,30 @@ def test_what_many_branches_share_and_lack_is_said_once(repo: Repo) -> None:
     repo.commit("key.py", "clean = 1\n", folder)
     for n in range(8):
         repo.commit(f"p{n}.pdf", "1\n", folder)
-        repo.commit(f"p.x{n}", "1\n", folder)
+    for end in ("png", "docx", "xlsx", "zip", "mp4", "woff2", "db"):
+        repo.commit(f"q.{end}", "1\n", folder)
     root, state = copied()
     listed = (root / "LIST.txt").read_text()
-    shared = "3 json files, 1 file with a password or key cut out"
+    shared = "3 archives, 1 file with a password or key cut out"
     assert "\n~/work/shop: 10 pieces, 1 not complete\n" in listed
     assert f"  What many of them share, NOT IN IT: {shared}\n" in listed
-    assert listed.count("3 json files") == 2
-    said = "NOT IN IT: 8 PDFs, 1 x0 file, 1 x1 file, 1 x2 file, 1 x3 file, 1 x4 file and 3 more\n"
+    assert listed.count("3 archives") == 1
+    assert "  ~/work/shop: 8 PDFs, 4 archives, 1 database file, " in listed
+    said = "NOT IN IT: 8 PDFs, 1 archive, 1 database file, 1 font, 1 office file, 1 picture and 2 more\n"
     assert said in listed
     under = text(root, the(state)["work"]).partition("COMMON LINE THAT IT STANDS ON\n")
     assert under[2].partition("\n\n")[0].strip() == (
-        "./: 3 files, json, a kind that is never copied"
+        "./: 3 files, zip, a kind that is never copied"
     )
-    assert "  a.json: json, a kind that is never copied [what many branches share]" in (
+    assert "  a.zip: zip, a kind that is never copied [what many branches share]" in (
         missing(root)
     )
 
 
 def test_what_a_piece_lacks_of_all_common_lines_below_it(repo: Repo) -> None:
     lines = [
-        ("old.json", "1\n"),
-        ("again.json", "1\n"),
+        ("old.zip", "1\n"),
+        ("again.zip", "1\n"),
         ("key.py", f"U = '{ADDRESS}'\n"),
     ]
     for path, said in lines:
@@ -664,11 +677,11 @@ def test_what_a_piece_lacks_of_all_common_lines_below_it(repo: Repo) -> None:
     for n in range(5):
         repo("branch", f"low{n}")
     repo.commit("key.py", "clean = 1\n")
-    repo.commit("new.json", "1\n")
+    repo.commit("new.zip", "1\n")
     for n in range(5):
         repo("branch", f"high{n}")
     folder = repo.branch("work")
-    repo("rm", "-q", "again.json", at=folder)
+    repo("rm", "-q", "again.zip", at=folder)
     repo("commit", "-q", "-m", "less", at=folder)
     root, state = copied()
     assert len(state["repos"]["~/work/shop"]["lines"]) == 2
@@ -677,7 +690,7 @@ def test_what_a_piece_lacks_of_all_common_lines_below_it(repo: Repo) -> None:
     assert "\n~/work/shop: 12 pieces\n" in (root / "LIST.txt").read_text()
     # What a later line cleaned up or the piece took away is no longer missing.
     under = said.partition("COMMON LINE THAT IT STANDS ON\n")[2].partition("\n\n")[0]
-    assert under.strip() == "./: 2 files, json, a kind that is never copied"
+    assert under.strip() == "./: 2 files, zip, a kind that is never copied"
     under = text(root, the(state)["low1"]).partition("THAT IT STANDS ON\n")[2]
     assert "key.py: a password or key was cut out" in under and "2 files" in under
 
@@ -685,15 +698,96 @@ def test_what_a_piece_lacks_of_all_common_lines_below_it(repo: Repo) -> None:
 def test_a_branch_without_a_folder_that_lacks_something_has_its_line(
     repo: Repo,
 ) -> None:
-    for name, path in (("whole", "a.py"), ("part", "a.json")):
+    for name, path in (("whole", "a.py"), ("part", "a.zip")):
         repo("checkout", "-q", "-b", name, "origin/main")
         repo.commit(path, "1\n")
     repo("checkout", "-q", "main")
     root, _ = copied()
     rows = (root / "LIST.txt").read_text().splitlines()
     (at,) = (n for n, one in enumerate(rows) if "  branch part, 1 commit" in one)
-    assert rows[at + 1].strip() == "NOT IN IT: 1 json file"
+    assert rows[at + 1].strip() == "NOT IN IT: 1 archive"
     assert rows[at + 2].endswith("1 piece without a folder: whole")
+
+
+def test_of_a_commit_all_text_goes_in_and_of_the_rest_what_is_on_the_list(
+    repo: Repo,
+) -> None:
+    """Whoever commits a file means it for others. What lies about in a folder or was put aside can be anything."""
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    folder = repo.branch("work")
+    base = repo("rev-parse", "HEAD")
+    names = ("a.json", "a.csv", "LICENSE", "a.go", "a.png")
+    for name in names:
+        repo.write(f"kept/{name}", f"KEPT {name}\n", folder)
+        repo.write(name, f"STASH {name}\n")
+    repo("stash", "push", "-q", "-u", "-m", "s", "--", *names)
+    repo("add", "kept", at=folder)
+    repo("commit", "-q", "-m", "x", at=folder)
+    repo("update-ref", "refs/keep/one", "HEAD", at=folder)
+    repo("reset", "-q", "--hard", base, at=folder)
+    for name in names:
+        repo.commit(name, f"COMMIT {name}\n", folder)
+    for name in names:
+        repo.write(f"open/{name}", f"OPEN {name}\n", folder)
+        repo.write(name, f"CHANGED {name}\n", folder)
+        repo.write(f"staged/{name}", f"STAGED {name}\n", folder)
+        repo("add", f"staged/{name}", at=folder)
+        repo.write(f"staged/{name}", f"LATER {name}\n", folder)
+    root, state = copied()
+    stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+    for name in names[:4]:
+        assert f"COMMIT {name}\n".encode() in stored
+    assert b"COMMIT a.png" not in stored
+    for word in ("OPEN", "CHANGED", "STAGED", "LATER", "STASH", "KEPT"):
+        its = [name for name in names if f"{word} {name}\n".encode() in stored]
+        assert its == ["a.go"], word
+    # Not even its lines are shown, and everybody hears of it.
+    for at, data in everything(root):
+        if "files" not in at.parts:
+            assert b"CHANGED a.json" not in data and b"KEPT a.csv" not in data, at
+    said = "json, a kind that goes in only from a commit"
+    named = "\n".join(missing(root))
+    for path in ("a.json", "open/a.json", "staged/a.json", "kept/a.json"):
+        assert f"  {path}: {said} [" in named
+    assert "  a.png: png, a kind that is never copied [" in named
+    # Of what is gone a new rule asks the tables alone, and they know what was meant for others.
+    before = seen(root / "files")
+    repo("worktree", "remove", "--force", str(folder))
+    repo("branch", "-q", "-D", "work")
+    state["rule"] = "before"
+    (root / "state.json").write_text(json.dumps(state))
+    copied()
+    assert {*seen(root / "files")} == {*before}
+
+
+def test_a_file_that_may_hold_a_password_is_there_and_named(repo: Repo) -> None:
+    for n in range(5):
+        repo("branch", f"n{n}") if n else repo.commit("ci.yml", "token: Winter-26\n")
+    folder = repo.branch("work")
+    repo.commit("tests/a.py", 'password = "Winter-26"\n', folder)
+    repo.commit("fine.py", "password: str\n", folder)
+    cut = f"U = '{ADDRESS}'\npassword = 'Winter-26'\n"
+    repo.commit("both.py", cut, folder)
+    repo.write("open.py", 'password = "Winter-26"\n', folder)
+    root, state = copied()
+    # It is there as it is, so it doesn't count as missing.
+    assert left(state) == {"~/work/shop": ["1 file with a password or key cut out"]}
+    title = "IN THE COPY AS IT IS, BUT MAY HOLD A PASSWORD\n"
+    said = text(root, the(state)["work"]).partition(title)[2].partition("\n\n")[0]
+    assert said.split() == ["open.py", "both.py", "tests/a.py"]
+    title = "IN THE COPY AS THEY ARE, BUT THEY MAY HOLD A PASSWORD\n\n"
+    listed = (root / "LIST.txt").read_text().partition(title)[2]
+    assert listed.startswith("  ~/work/shop: 4 files\n")
+    names = (root / "MISSING.txt").read_text().partition(title)[2]
+    assert names.splitlines() == [
+        "~/work/shop",
+        "  both.py [branch work]",
+        "  ci.yml [what many branches share]",
+        "  open.py [branch work]",
+        "  tests/a.py [branch work]",
+    ]
+    stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+    assert stored.count(b"Winter-26") == 3 and b"tr0ub4dor" not in stored
 
 
 def test_a_file_that_is_gone_says_when(repo: Repo) -> None:
@@ -705,7 +799,7 @@ def test_a_file_that_is_gone_says_when(repo: Repo) -> None:
 
 def test_a_table_that_somebody_took_away_is_named(repo: Repo, t3: T3) -> None:
     other = Repo(repo.at.parent / "other")
-    other.commit("a.json", "1\n")
+    other.commit("a.zip", "1\n")
     t3.projects.append(other.at)
     root, state = copied()
     at = f"{the(state, '~/work/other')['main']['text']}.files"
@@ -713,7 +807,7 @@ def test_a_table_that_somebody_took_away_is_named(repo: Repo, t3: T3) -> None:
     copied("shop")
     assert missing(root)[1] == f"  somebody took {at} away [branch main]"
     copied()
-    assert missing(root)[1].startswith("  a.json: ")
+    assert missing(root)[1].startswith("  a.zip: ")
 
 
 def test_repositories_that_no_project_knows_are_named(
@@ -789,7 +883,7 @@ def test_what_is_gone_and_lacks_something_is_said_on_top_and_by_name(
     repo: Repo,
 ) -> None:
     folder = repo.branch("dropped")
-    repo.commit("only.json", "1\n", folder)
+    repo.commit("only.zip", "1\n", folder)
     repo.commit("a.py", "1\n", repo.branch("fine"))
     copied()
     for name in ("dropped", "fine"):
@@ -802,11 +896,9 @@ def test_what_is_gone_and_lacks_something_is_said_on_top_and_by_name(
     assert "\nEverything is in it.\n" in said
     top = "Of 2 pieces that are no longer on this machine, 1 lacks something."
     assert top in said.partition("THE WORK")[0]
-    assert "NOT IN IT: 1 json file" in said.partition("NO LONGER")[2]
-    kind = "json, a kind that is never copied"
-    assert missing(root)[1:] == [
-        f"  only.json: {kind} [branch dropped, no longer here]"
-    ]
+    assert "NOT IN IT: 1 archive" in said.partition("NO LONGER")[2]
+    kind = "zip, a kind that is never copied"
+    assert missing(root)[1:] == [f"  only.zip: {kind} [branch dropped, no longer here]"]
 
 
 def test_what_is_the_matter_with_a_whole_piece_is_in_both_lists(
@@ -901,20 +993,20 @@ def test_old_states_by_week(repo: Repo) -> None:
         repo.clock += 4 * 86_400
         repo("update-ref", f"refs/keep/s{n}", repo.commit(f"{n}.py", f"{n}\n", folder))
         repo("reset", "-q", "--hard", base, at=folder)
-    repo("update-ref", "refs/keep/json", repo.commit("a.json", "1\n", folder))
+    repo("update-ref", "refs/keep/zip", repo.commit("a.zip", "1\n", folder))
     repo("reset", "-q", "--hard", base, at=folder)
     root, state = copied()
     old = state["repos"]["~/work/shop"]["old"]
     assert sum(week["states"] for week in old.values()) == 5 and len(old) in (2, 3)
     last = max(old)
-    assert old[last]["lacks"] == {"json file*": 1}
+    assert old[last]["lacks"] == {"archive*": 1}
     listed = (root / "LIST.txt").read_text()
     assert (
         f"~/work/shop, {last}: {old[last]['states']} states -> {old[last]['text']}.txt"
-        "  NOT IN IT: 1 json file\n" in listed
+        "  NOT IN IT: 1 archive\n" in listed
     )
     said = (root / f"{old[last]['text']}.txt").read_text()
-    assert "refs/keep/json" in said and "a kind that is never copied" in said
+    assert "refs/keep/zip" in said and "a kind that is never copied" in said
 
 
 # ---- The folder ----------------------------------------------------------------------------------------------------------------
@@ -1018,6 +1110,165 @@ def test_a_commit_that_the_call_puts_at_the_server(repo: Repo) -> None:
     assert the(state)["main"]["commits"] == 1 and the(state)["main"]["base"] == tip
     with pytest.raises(HarnessError, match="copies_commit_unknown"):
         copied(told=("0123456",))
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> Iterator[tuple[Repo, str]]:
+    """A server that Git really asks, and its address."""
+    bare = tmp_path / "server"
+    made = Repo(bare / "shop")
+
+    class Handler(SimpleHTTPRequestHandler):
+        def __init__(self, *args: Any) -> None:
+            super().__init__(*args, directory=str(bare))
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+        thread = threading.Thread(target=http.serve_forever, args=(0.02,))
+        thread.start()
+        yield made, f"http://127.0.0.1:{http.server_port}/shop/.git"
+        http.shutdown()
+        thread.join()
+
+
+def test_the_server_is_asked_only_if_the_call_says_so(
+    repo: Repo, server: tuple[Repo, str]
+) -> None:
+    there, url = server
+    there("fetch", "-q", str(repo.at), "refs/remotes/origin/main:refs/heads/main", "-u")
+    repo("remote", "set-url", "origin", url)
+    repo.write(".harness.toml", '[copies]\nlines = ["origin/next"]\n')
+    folder = repo.branch("work")
+    one = repo.commit("a.py", "1\n", folder)
+    repo.commit("b.py", "2\n", folder)
+    base = repo("rev-parse", "origin/main")
+
+    def stands(line: str, oid: str = "") -> None:
+        there("fetch", "-q", str(repo.at), "+refs/heads/*:refs/tmp/*")
+        there("update-ref", *([f"refs/heads/{line}", oid] if oid else ["-d", line]))
+        there("update-server-info")
+
+    def fetched(line: str, oid: str, when: int) -> None:
+        """As a fetch leaves it here."""
+        log = repo.at / ".git/logs/refs/remotes/origin" / line
+        log.parent.mkdir(parents=True, exist_ok=True)
+        repo("update-ref", f"refs/remotes/origin/{line}", oid)
+        log.write_text(f"{'0' * 40} {oid} A <a@b> {when} +0000\tfetch\n")
+
+    def run(*ask: str) -> tuple[dict[str, tuple[str, str]], list[str]]:
+        root, state = copied(ask=ask)
+        its = state["repos"]["~/work/shop"]["server"]
+        left = [row[-1] for row in table(root, the(state)["work"]["text"])]
+        return {line: (oid, how) for line, (oid, _, how) in its.items()}, left
+
+    now = int(time.time())
+    fetched("main", base, now - 90_000)
+    stands("main", one)
+    before = seen(repo.at)
+    assert run() == ({"origin/main": (base, "fetched")}, ["a.py", "b.py"])
+    # What the server has since then is no unfinished work any more. Nothing is fetched for that, and later runs know it.
+    for ask in ("shop",), ():
+        assert run(*ask) == ({"origin/main": (one, "asked")}, ["b.py"])
+    assert seen(repo.at) == before
+    listed = " ".join((copied()[0] / "LIST.txt").read_text().split())
+    assert f"origin/main at {one[:12]}, as the server said on " in listed
+    # The server goes on, to a commit that is not here. Then what was fetched counts, because there is nothing better.
+    stands("main", there.commit("c.py", "3\n"))
+    for ask in ("all",), ():
+        assert run(*ask) == ({"origin/main": (base, "fetched")}, ["a.py", "b.py"])
+    # A line that the server does not have any more does not last, although an earlier fetch still shows it.
+    stands("main", base)
+    fetched("next", one, now - 90_000)
+    for ask in ("shop",), ():
+        assert run(*ask) == ({"origin/main": (base, "asked")}, ["a.py", "b.py"])
+    # Nor does what somebody has taken back from a line there.
+    stands("next", base)
+    for ask in ("shop",), ():
+        said, left = run(*ask)
+        assert said["origin/next"] == (base, "asked") and left == ["a.py", "b.py"]
+    # What a fetch brings after the answer is newer.
+    fetched("next", one, now + 90)
+    said, left = run()
+    assert said["origin/next"] == (one, "fetched") and left == ["b.py"]
+    # If Git does not know when it came, the answer counts.
+    (repo.at / ".git/logs/refs/remotes/origin/next").unlink()
+    assert run()[0]["origin/next"] == (base, "asked")
+
+
+def test_a_line_that_nobody_asked_for_counts_as_it_was_fetched(
+    repo: Repo, server: tuple[Repo, str]
+) -> None:
+    there, url = server
+    base = repo("rev-parse", "origin/main")
+    there("fetch", "-q", str(repo.at), f"{base}:refs/heads/main", "-u")
+    there("update-server-info")
+    repo("remote", "set-url", "origin", url)
+    tip = repo.commit("a.py", "1\n", repo.branch("work"))
+    copied(ask=("shop",))
+    # The project names this line only now. The earlier answer says nothing about it.
+    repo("update-ref", "refs/remotes/origin/next", tip)
+    repo.write(".harness.toml", '[copies]\nlines = ["origin/next"]\n')
+    _, state = copied()
+    assert state["repos"]["~/work/shop"]["server"]["origin/next"][::2] == [
+        tip,
+        "fetched",
+    ]
+
+
+def test_a_server_that_does_not_answer_is_named_and_holds_nothing_up(
+    repo: Repo,
+) -> None:
+    repo("remote", "set-url", "origin", "http://127.0.0.1:9/shop.git")
+    repo.commit("a.py", "1\n", repo.branch("work"))
+    begin = time.monotonic()
+    root, state = copied(ask=("all",))
+    assert time.monotonic() - begin < 10
+    assert state["repos"]["~/work/shop"]["silent"] == ["origin"]
+    listed = (root / "LIST.txt").read_text()
+    assert "origin did not answer" in listed and [*the(state)] == ["work"]
+    with pytest.raises(HarnessError, match="copies_project_unknown"):
+        copied(ask=("nobody",))
+
+
+def test_what_somebody_said_of_the_server_is_remembered(repo: Repo) -> None:
+    repo("remote", "remove", "origin")
+    first = repo.commit("a.py", "1\n")
+    second = repo.commit("b.py", "2\n", repo.branch("work"))
+    root, state = copied()
+    listed = (root / "LIST.txt").read_text()
+    # Without a server the list says at the top that all work is in it.
+    top = "For 1 repository no server is known here, so all of their work is in this list."
+    assert top in listed.partition("THE WORK")[0]
+    # A call that names none goes on with what the last one said. So a wrong commit can be put right.
+    copied(told=(first, second))
+    _, state = copied()
+    assert not the(state)
+    copied(told=(first,))
+    root, state = copied()
+    assert [*the(state)] == ["work"]
+    known = state["repos"]["~/work/shop"]["server"]
+    assert [one[::2] for one in known.values()] == [[first, "told"]]
+    listed = " ".join((root / "LIST.txt").read_text().split())
+    assert f"commit {first[:12]}, as somebody said on " in listed
+    assert "no server is known" not in listed
+
+
+def test_what_is_known_from_earlier_days_is_said_at_the_top(repo: Repo) -> None:
+    repo.commit("a.py", "1\n", repo.branch("work"))
+    log = repo.at / ".git/logs/refs/remotes/origin/main"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    oid = repo("rev-parse", "origin/main")
+    log.write_text(f"{'0' * 40} {oid} A <a@b> 1750000000 +0000\tfetch\n")
+    root, state = copied()
+    known = state["repos"]["~/work/shop"]["server"]
+    assert known == {"origin/main": [oid, 1_750_000_000, "fetched"]}
+    listed = (root / "LIST.txt").read_text()
+    top = "For 1 repository the last news of the server is more than two days old"
+    assert top in listed.partition("THE WORK")[0]
+    end = listed.partition("COUNTS AS THE SERVER")[2]
+    assert "last moved by a fetch on 15 Jun 2025" in end
 
 
 def test_the_number_of_processes_does_not_grow(

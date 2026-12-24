@@ -22,6 +22,10 @@ key.properties keystore.properties .s3cfg .boto wp-config.php private.asc htpass
 .env.test .env.ci id_rsa~.bak wp-config.php~ a.pem.~1~
 .env.backup backend.env.backup .env~ .env.bak.2 id_rsa.bak a.pem.old .netrc.orig kubeconfig.save
 .env.example.local .env.example.bak .env.example~
+prod.envrc .flaskenv env env.production oauth_client_secret.json secret passwd creds passwords
+cred.txt dev_credentials.txt secrets.csv passwords.txt password.txt postgres_password.txt db-password.txt
+.vault_pass vault-password.txt .vault-password userlist.txt wg0.conf rclone.conf
+cookies.txt shop.example_cookies.txt cookies.json storageState.json admin.storage-state.json a.har .bash_history .psql_history
 """
 SHOWN = """
 .env.defaults .dev.vars.example local.settings.example.json wp-config-sample.php
@@ -30,6 +34,8 @@ release.asc KEYS.asc gradle.properties serviceAccountKeys.md tokens.json token.j
 credentials.json.example secrets.example.yml prod.tfvars.example service-account-example.json
 id_rsa.pub id_ed25519_sk.pub a.crt
 secrets-plan.md .env-moved-to-the-vault.txt secrets.md kubeconfig-howto.md credentials.md client_secret.md service_account.py prod.env.md
+dev_credentials.txt.example secrets.example.txt forgot_password.txt reset-password.txt password_reset.txt no-secrets-here.txt
+cookies.md cookies.ts en.cookies.json state.json stats_history.csv history.json app.conf wg.md env.md env.example environment
 prod.env.js vite.env.d.ts env.py environment.yml credentials.py auth.py auth-en.json auth.en.json secrets.py secrets.prod.ts key.py keys.md monkey package.json tokens.css
 """
 
