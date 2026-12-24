@@ -991,9 +991,14 @@ def test_whoever_only_asks_hears_what_is_in_the_way(
     stand.fixed = [held(3)]
     assert place.view(Size(1, GIB, 0))["obstacle"] == ""
     assert place.view(Size(2, GIB, 0))["obstacle"] == "cores_taken"
-    assert place.view(Size(99, GIB, 0))["obstacle"] == "cores_taken"
+    # What this machine could never give is said before anything else. So nobody is sent here in vain.
+    assert place.view(Size(99, GIB, 0))["obstacle"] == "room_too_large"
+    place.cpus = frozenset({0})
+    assert place.view(Size(2, GIB, 0))["obstacle"] == "room_too_few_processors"
+    place.settle()
     with place._ticket("check"):  # pyright: ignore[reportPrivateUsage]
         assert place.view(Size(1, GIB, 0))["obstacle"] == "in_line"
+        assert place.view(Size(99, GIB, 0))["obstacle"] == "room_too_large"
     config.host_toml.unlink()
     assert room.look(config)["obstacle"] == "room_not_set"
 

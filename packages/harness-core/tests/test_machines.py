@@ -48,6 +48,9 @@ def git(folder: Path, *argv: str) -> None:
         (GOOD.replace("big", "any"), "name"),
         (GOOD + 'any = "yes"\n', "any"),
         (GOOD + "port = 3\n", "unknown_setting"),
+        (GOOD + "shell = true\n", "shell"),
+        (GOOD + 'shell = ""\n', "shell"),
+        (GOOD + 'shell = "bash\\n-s"\n', "shell"),
         (GOOD.replace('uv = "uv"\n', ""), "uv"),
         (GOOD.replace('"python3"', "3"), "python"),
         (GOOD.replace('"alias"', '""'), "ssh"),
@@ -79,6 +82,8 @@ def test_only_a_listed_checkout_and_its_worktrees_may_go(
     git(tmp_path / "copy", "remote", "set-url", "origin", "https://example.org/code")
     for folder in ("code", "tree"):
         assert machines.for_checkout(config, "big", tmp_path / folder).reach[-1] == "alias"  # fmt: skip
+    config.host_toml.write_text(GOOD + 'shell = "linux -- bash -ls"\n')
+    assert machines.for_checkout(config, "big", code).argv()[-2:] == ["alias", "linux -- bash -ls"]  # fmt: skip
     with pytest.raises(HarnessError, match="machine_not_for_this_checkout"):
         machines.for_checkout(config, "big", tmp_path / "copy")
     with pytest.raises(HarnessError, match="machine_unknown"):

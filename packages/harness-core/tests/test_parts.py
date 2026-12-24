@@ -283,7 +283,7 @@ def test_a_part_that_finds_other_tests_is_named() -> None:
     text = lines(*names, ["over", ""])
     shown.take({"parts": [["a", "b"], ["c"]], "found": text, "outcome": end})
     for number, found in ((1, ["a", "b", "c"]), (2, ["c"])):
-        rows = [["found", name] for name in found]
+        rows = [["with", "python 3.15.2"], *(["found", name] for name in found)]
         rows += [["passed", name] for name in shown.parts[number - 1]]
         text = lines(*rows, ["over", ""])
         shown.take({"part": number, "outcome": end, "rows": text, "changed": []})

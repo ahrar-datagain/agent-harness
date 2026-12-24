@@ -30,7 +30,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -75,6 +75,7 @@ _ANSWER: Final = {
     "tools": [["", ""]],
     "prepare": [results.PREPARED],
 }
+_CHANGED: Final = "machine_settings_changed"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 _TEMP: Final = Path("/tmp")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
@@ -135,7 +136,8 @@ sys.exit(trip.step(own,name,into))
 class Machine:
     """`reach` is what stands before a command to run it there, such as ssh and its options.
 
-    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones.
+    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones. Where SSH
+    does not end in a shell of Linux, `shell` starts bash there, and what we want to run is the first that it reads.
     """
 
     reach: tuple[str, ...]
@@ -143,10 +145,13 @@ class Machine:
     uv: str
     folder: str
     silence: float = 0
+    shell: str = ""
+
+    def start(self) -> str:
+        return "exec " + shlex.join([self.python, "-I", "-c", _START, self.folder])
 
     def argv(self) -> list[str]:
-        there = [self.python, "-I", "-c", _START, self.folder]
-        return [*self.reach, "exec " + shlex.join(there)]
+        return [*self.reach, self.shell or self.start()]
 
 
 @dataclass(frozen=True)
@@ -199,8 +204,11 @@ class Line:
             self.sink = -1
 
     def send(self, kind: bytes, body: bytes = b"") -> None:
+        self.write(kind + len(body).to_bytes(4) + body)
+
+    def write(self, data: bytes) -> None:
         """In pieces that never block, so an end that has stalled is noticed."""
-        rest = memoryview(kind + len(body).to_bytes(4) + body)
+        rest = memoryview(data)
         with self.lock:
             while rest:
                 if self.sink < 0:
@@ -310,6 +318,9 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
     line.silence = machine.silence or line.silence
     process.stdin.close()
     try:
+        if machine.shell:
+            # Bash takes no more of a pipe than this one command. All that follows is for what it starts.
+            line.write(machine.start().encode() + b"\n")
         line.send(b"h", code)
         yield line
     finally:
@@ -384,16 +395,15 @@ def travel(
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
-    sent, shown = False, parts.Gathered()
+    sent, kept, shown = False, "", parts.Gathered()
 
     def agreed() -> bool:
         with suppress(HarnessError):
             return may() == machine
         return False
 
-    refused = nothing("not_started", "machine_settings_changed")
     if not agreed():
-        return Arrival(refused)
+        return Arrival(nothing("not_started", _CHANGED))
     try:
         with _connected(machine, stop, prints=1) as line:
             line.send(b"j", json.dumps(job).encode())
@@ -407,16 +417,15 @@ def travel(
                         continue
                     said = message[1].decode()
                     # Nothing else is said, and the content is asked for once.
-                    if message[0] != b"s" or (sent and said == "content"):
+                    if message[0] != b"s" or ((sent or kept) and said == "content"):
                         raise ValueError
                 if said == "content":
-                    if not agreed():
-                        # Its folder is there already, and nobody waits to hear that it is gone.
-                        return Arrival(replace(refused, removed=False))
-                    for block in _packed(repo, tree, stop):
-                        line.send(b"c", block)
-                    if not line.last(b"c", stop):
-                        raise Gone("cancelled")
+                    blocks = _packed(repo, tree, stop)
+                    if kept := _give(line, blocks, stop) if agreed() else _CHANGED:
+                        # A service holds the place there by now. So hang up, which ends it, and hear how it ended.
+                        line.close()
+                        most = _REPLY_S
+                        continue
                     sent = True
                 tell(said)
             with _understood():
@@ -441,6 +450,11 @@ def travel(
                 whole = [*had] == [*needs] and begun == asked
                 if not known or not (whole or outcome.exit_code is None):
                     raise ValueError
+                # A tool of another version is none that was asked for. And nothing is prepared without the content.
+                if not all(tools.fits(*one) for one in had.items()) or (
+                    begun and not sent
+                ):
+                    raise ValueError
                 if not results.ready(ready, outcome):
                     raise ValueError
             removed = False
@@ -451,7 +465,8 @@ def travel(
                 removed = line.receive(_REPLY_S)[0] == b"d"
     except Gone as gone:
         so_far = shown.judge() if shown.rows else None
-        done = Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
+        why = kept or f"connection_{gone}"
+        done = Outcome("lost" if sent else "not_started", reason=why)
         if stop.is_set():
             done = Outcome("cancelled", reason="" if sent else "before_the_command")
         return Arrival(done, tests=so_far)
@@ -461,9 +476,9 @@ def travel(
     if outcome.reason == "comparison_failed" and changed:
         outcome = replace(outcome, reason="content_differs")
     if outcome.outcome == "cancelled" and not stop.is_set():
-        # It no longer heard us, though we still heard it.
+        # We hung up, or it no longer heard us, though we still heard it.
         ending = "not_started" if outcome.never_began or not sent else "lost"
-        outcome = replace(outcome, outcome=ending, reason="connection_one_way")
+        outcome = replace(outcome, outcome=ending, reason=kept or "connection_one_way")
     if not tests or (outcome.never_began and not shown.rows):
         return arrival(outcome, changed)
     seen = shown.judge() if count else results.judge(results.read(text))
@@ -480,6 +495,16 @@ def travel(
         elif seen["failed"] and not outcome.exit_code:
             outcome = replace(outcome, exit_code=1, reason="tests_failed")
     return arrival(outcome, changed, seen)
+
+
+def _give(line: Line, blocks: Iterable[bytes], stop: Stop) -> str:
+    """Send the content to its end, or say what has kept it. The answer may still come, also over a line that broke."""
+    try:
+        for block in blocks:
+            line.send(b"c", block)
+        return "" if line.last(b"c", stop) else "cancelled"
+    except Gone as gone:
+        return f"connection_{gone}"
 
 
 def _packed(repo: Path, tree: str, stop: Stop) -> Generator[bytes]:
@@ -533,8 +558,10 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     if job.get("look"):
         kept.set()
         try:
-            for name in job["tools"]:
-                tools.find(paths.resolve(), name)
+            # The same as before a run, so that nobody is sent here in vain.
+            tools.first(
+                [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
+            )
             return look_here(paths.resolve(), Size(*job["look"]))
         except HarnessError as error:
             return {"unreachable": error.code, "obstacle": error.code}

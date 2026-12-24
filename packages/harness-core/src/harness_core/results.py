@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files
+from harness_core import files, tools
 from harness_core.errors import HarnessError
 from harness_core.run_service import OUTCOME, Outcome, exactly
 
@@ -64,6 +64,9 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         name.partition(" ") for said, name in rows if said == "with"
     ):
         versions.setdefault(program, set()).add(version)
+    if "python" not in versions:
+        # It is said before anything else. So somebody else has written this, or a part of it is gone.
+        wrong.append(("no versions told", ""))
     return {
         "tests": len(found),
         **{end: sum(row[0] == end for row in results) for end in ENDS},
@@ -146,12 +149,15 @@ def _fits(row: dict[str, Any]) -> bool:
     end = Outcome.read({key: row[key] for key in OUTCOME})
     if row["proof"] not in ("tests", "exit_code"):
         return False
-    if "commit" in row or "machine" in row:
+    # Results are counted only on a clean copy of a commit, on a machine that has a name.
+    if row["proof"] == "tests" or "commit" in row or "machine" in row:
         sent = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", row["commit"])
         if not sent or type(row["machine"]) is not str or not row["machine"]:
             return False
-    had = row.get("tools", {})
+    had, changed = row.get("tools", {}), row.get("changed", [])
     if not exactly([*had, *had.values()], [""]) or not ready(row.get("prepare", []), end):  # fmt: skip
+        return False
+    if not all(tools.fits(*one) for one in had.items()) or not exactly(changed, [["", ""]]):  # fmt: skip
         return False
     if row["proof"] == "exit_code" or end.outcome != "finished":
         return True
@@ -159,10 +165,16 @@ def _fits(row: dict[str, Any]) -> bool:
     seen = row["tests"]
     counts = [seen[key] for key in ENDS]
     names, others = seen["collected_names"], seen["not_passed"] + seen["skipped_names"]
+    ends = [["failed", name] for name in seen["not_passed"]]
+    ends += [["skipped", name] for name in seen["skipped_names"]]
+    ends += [["passed", name] for name in {*names} - {*others}]
+    ran_with = seen["runtimes"]
     return (
         exactly({key: seen[key] for key in _COUNTED}, _COUNTED)
         and seen["wrong"] == []
-        and exactly([*seen["runtimes"].values()], [[""]])
+        and exactly([*ran_with.values()], [[""]])
+        and "python" in ran_with
+        and all(those and those == sorted({*those}) for those in ran_with.values())
         and names == sorted({*names})
         and seen["names"] == _digest(names)
         and seen["tests"] == sum(counts) == len(names) > 0
@@ -170,6 +182,12 @@ def _fits(row: dict[str, Any]) -> bool:
         and len({*names} & {*others}) == len(others)
         and len(seen["not_passed"]) == seen["failed"]
         and len(seen["skipped_names"]) == seen["skipped"]
+        and all(
+            seen[key] == sorted(seen[key]) for key in ("not_passed", "skipped_names")
+        )
+        and seen["results"] == _digest(sorted(ends))
+        # With a file of the commit changed it would be `incomplete`.
+        and all(side == "only in the folder" for side, _ in row["changed"])
         and end.looked
         and not (seen["failed"] and not end.exit_code)
     )

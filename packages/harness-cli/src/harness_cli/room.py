@@ -54,6 +54,9 @@ _ENDED = {
     "machine_settings_changed": "host.toml has changed meanwhile, so the content was not sent",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
     "room_not_set": "that machine has no [room] yet, see `harness machines`",
+    "room_too_large": "it asks for more than that machine gives to runs",
+    "room_too_few_processors": "it asks for more cores than it may use there",
+    "room_disk_never_enough": "the whole disk there is too small for it",
     "room_run_unknown": "nobody can say what one of the runs there takes, see above",
     "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
     "tool_unknown": "[tools] in its host.toml has no such line",
@@ -413,8 +416,8 @@ def _because(reason: str) -> str:
 
 
 def _finish(done: Outcome) -> int:
-    # Where a service was made, something of it may be left, also if the command has not begun.
-    unseen = not done.ended and (bool(done.run) or not done.never_began)
+    # Also if the command has not begun: the service that holds its place may have been there. Where none was, `ended` is true.
+    unseen = not done.ended
     if unseen:
         _say(
             "nobody has seen the end of all that it started. What still runs keeps its place"

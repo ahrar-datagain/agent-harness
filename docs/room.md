@@ -368,6 +368,12 @@ checkouts = ["~/code/project"]    # whose commits may go there, with all their w
 any = true                        # they may go there with `--on any` too. Without this line: only by name
 ```
 
+**A Linux inside Windows** needs one line more, because SSH ends in Windows there:
+
+```toml
+shell = "wsl.exe -- bash -ls"     # starts bash, which takes its commands from its input. No other shell will do
+```
+
 **List only a machine that you trust to tell the truth.** What runs there is proven
 by our own program, but that machine runs the program. All checks here are
 against faults, broken lines and answers that do not add up. None of them helps
@@ -377,9 +383,10 @@ against a machine that lies.
 and once more right before the content goes, because hours of waiting may lie
 between. If the machine, its folder or programs, this checkout or, with `--on any`,
 `any = true` is no longer the same, the content stays here and the run is
-`not_started` with `machine_settings_changed`. Other changes in the file do not
-matter. **After the first byte of the content nothing can be taken back.** Whoever
-removes the entry then does not end the run. A cancel does.
+`not_started` with `machine_settings_changed`. By then something holds the place
+there. It is ended, and `ended` is true only if that was heard. Other changes in
+the file do not matter. **After the first byte of the content nothing can be taken
+back.** Whoever removes the entry then does not end the run. A cancel does.
 
 A checkout is known by its folder and not by the address of its remote, which
 anyone can change in a clone. The other machine needs Linux with systemd, a user
@@ -464,8 +471,8 @@ can take a pass away. It never makes one.**
 
 | Where this machine stands | "It ended so" | "It never began" | Silence, a broken line, something unknown | You cancel |
 | --- | --- | --- | --- | --- |
-| Before the end of the content | not believed: `not_started` | believed. Nothing can have run | `not_started` | `cancelled` |
-| After it | believed if it adds up, otherwise `lost` | **only said** | `lost` | `cancelled` as soon as it answers. Without an answer `ended` is false, and the exit is 70 |
+| Before the end of the content | not believed: `not_started` | believed. Nothing can have run | `not_started` | `cancelled` as soon as it answers. Without an answer `ended` is false, and the exit is 70 |
+| After it | believed if it adds up, otherwise `lost` | **only said** | `lost` | the same as above |
 | Parts of a set have come in | worked out here, as soon as every part is heard, also those that were never tried | only if every part says so | `lost`, with all results so far and the tests without one | the same as above |
 | The result is there | it stays | it stays | it stays, `removed` is false | it stays |
 
@@ -490,8 +497,8 @@ done before you start it again.
   same user may put it into any other group of theirs. It is then neither ended
   nor counted, and it could still write into the content between two steps. Only
   an account of its own for runs would prevent that. What leaves only `work` and
-  stays within the run is noticed, and no further step begins. Missed is what
-  leaves `work`, goes back and leaves it again between these looks, on purpose.
+  stays within the run is noticed, and no further step begins. Missed is only
+  what moves at least twice between these looks, on purpose.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.

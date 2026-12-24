@@ -399,9 +399,8 @@ class Room:
         self.services: Services = services or UserServices(self.folder, self.cpus)
         self.read = read or partial(read_machine, cpus=self.cpus)
 
-    def _possible(self, ask: Ask) -> None:
+    def _possible(self, size: Size, folder: Path) -> None:
         """Refuse what this machine could never give, so that nobody waits for it."""
-        size, folder = ask.size, ask.folder
         if not folder.is_dir():
             raise HarnessError("room_no_such_folder", paths=[folder])
         most = self.limits.size
@@ -543,7 +542,7 @@ class Room:
             raise HarnessError("room_label_invalid")
         if not (math.isfinite(work.longest) and work.limit > 0 and ask.wait >= 0):
             raise HarnessError("room_time_invalid")
-        self._possible(ask)
+        self._possible(ask.size, ask.folder)
         stop, asked = stop or Stop(), time.monotonic()
         held: list[Started] = []
         try:
@@ -614,7 +613,7 @@ class Room:
             # Somebody may just be writing the file. It is a refusal when the patience ends.
             self.unsettled = error
             return "settings_invalid", before
-        self._possible(ask)
+        self._possible(ask.size, ask.folder)
         with self._pause() as free:
             if not free:
                 return "paused", before
@@ -651,6 +650,10 @@ class Room:
             paused = not free
         known = {run.name for run in held}
         first = "paused" if paused else "in_line" if waiting else ""
+        try:
+            self._possible(size, self.folder)
+        except HarnessError as error:
+            first = error.code
         minute = self._minute(now, keep=False)
         blocked = [way_out(unknown(run)) for run in held if run.unknown]
         held = [run for run in held if not run.unknown]

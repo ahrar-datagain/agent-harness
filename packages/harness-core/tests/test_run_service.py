@@ -627,7 +627,7 @@ def test_an_end_that_is_seen_too_late_is_none(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The look itself can take long. The time counts when it is over."""
-    look = "            alone = os.pread"
+    look = "            alone = self.alone()\n"
     text = changed(look, f"            time.sleep(self.count and 0.6)\n{look}")
     text = text.replace("SETTLE_S = 10.0", "SETTLE_S = 0.5")
     (world.folder / "_room_worker.py").write_text(text)
@@ -721,7 +721,7 @@ def test_whoever_goes_back_between_the_looks_is_seen(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Somebody beside the steps, who is in `work` by the time that one looks beside them. One move is enough for that."""
-    look = "            alone = os.pread"
+    look = "            alone = self.alone()\n"
     enter = "lambda: open(f'{self.group}/work/cgroup.procs', 'w').write('0')"
     comes = f"self.count and subprocess.Popen(['sleep', '90'], preexec_fn={enter})"
     (world.folder / "_room_worker.py").write_text(
@@ -1551,6 +1551,95 @@ def test_nothing_begins_for_a_caller_that_leaves_between_two_steps(
     said = record(tmp_path)
     assert (said["outcome"], said["reason"]) == ("cancelled", "before_the_command")
     assert not ran.exists()
+
+
+@real
+def test_nobody_gets_past_the_looks_between_two_steps_with_one_move(
+    tmp_path: Path,
+) -> None:
+    """It sits in a group beside ours, and moves next to the supervisor right after that place was read."""
+    looked, moved, ran = (tmp_path / name for name in ("looked", "moved", "ran"))
+    env = {"PATH": os.environ["PATH"]}
+    script = f"""
+g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/../..; mkdir $g/other
+setsid sh -c 'echo $$ > '$g'/other/cgroup.procs; touch {tmp_path}/there
+until [ -e {looked} ]; do sleep .01; done
+echo $$ > '$g'/cgroup.procs; rmdir '$g'/other; touch {moved}; exec sleep 40' &
+until [ -e {tmp_path}/there ]; do sleep .01; done
+"""
+    first = Step("first", ["sh", "-c", script], Path("/"), env)
+    work = Work(Step("more", ["touch", str(ran)], Path("/"), env), 30, before=(first,), before_s=30)  # fmt: skip
+    look = "            below = [row.name"
+    held = f"""            if self.count:
+                open({str(looked)!r}, "w").close()
+                while not os.path.exists({str(moved)!r}): time.sleep(.01)
+"""
+    text = changed(look, held + look)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        with supervisor(tmp_path, subprocess.PIPE, sock, text) as process:
+            assert process.stdin is not None
+            process.stdin.write(work.job() + b"\n")
+            process.stdin.flush()
+            assert process.wait(30) == 1
+    assert moved.exists() and not ran.exists()
+    said = record(tmp_path)
+    assert (said["outcome"], said["reason"]) == ("not_started", "first_failed")
+
+
+PLACES = ("in it", "beside it", "in another")
+
+
+@pytest.mark.parametrize("to", PLACES)
+@pytest.mark.parametrize("start", PLACES[1:])
+def test_the_looks_have_an_order_that_no_single_move_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str, to: str
+) -> None:
+    """Every place, and every moment between two looks. What was in our group at the beginning has been ended."""
+    from harness_core import _room_worker as worker
+
+    monkeypatch.setattr(worker, "SETTLE_S", 0.05)
+    group = tmp_path / "group"
+    (group / "work").mkdir(parents=True)
+    kill, events, procs = (group / name for name in ("work/kill", "work/events", "procs"))  # fmt: skip
+    kill.touch()
+
+    def put(place: str) -> None:
+        events.write_text(f"populated {int(place == PLACES[0])}\nfrozen 0\n")
+        procs.write_text(f"{os.getpid()}\n" + "1\n" * (place == PLACES[1]))
+        if (place == PLACES[2]) != (group / "other").exists():
+            (group / "other").mkdir() if place == PLACES[2] else (group / "other").rmdir()  # fmt: skip
+
+    def settled(first: str, then: str, moment: int) -> tuple[bool, int]:
+        looks = 0
+
+        def look(real: Any) -> Any:
+            def looking(*given: Any) -> Any:
+                nonlocal looks
+                if looks == moment:
+                    put(then)
+                looks += 1
+                return real(*given)
+
+            return looking
+
+        put(first)
+        steps = object.__new__(worker.Steps)
+        steps.group = str(group)
+        fds = [os.open(kill, os.O_WRONLY), *(os.open(at, os.O_RDONLY) for at in (events, procs))]  # fmt: skip
+        steps.kill, steps.events, steps.beside = fds
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "pread", look(os.pread))
+            patch.setattr(os, "scandir", look(os.scandir))
+            try:
+                return steps.settled(), looks
+            finally:
+                for fd in fds:
+                    os.close(fd)
+
+    good, looks = settled("gone", "gone", 0)
+    assert good and looks == 5
+    # At the last moment it has not moved before all looks are over, so the others have to have seen it.
+    assert not any(settled(start, to, moment)[0] for moment in range(looks + 1))
 
 
 @real
