@@ -179,7 +179,8 @@ judged them, a place of the item is compared in full as well: the work can have 
 in it before.
 
 An item can be started on top of commits that nobody has published, on a parent branch for
-example. Whose they are is decided in this order:
+example. What it handed in itself is its own, if Git's log says that its branch made it, also
+where another item handed in the same commit. Whose the others are is decided in this order:
 
 1. Another item handed the commit in from the same folder or branch, or was open there when it
    was made: it is that item's.

@@ -3011,6 +3011,46 @@ def test_who_got_a_commit_from_the_item_does_not_say_whose_it_is(
     assert " rebase " not in issue["message"]
 
 
+@pytest.mark.parametrize("open_then", [False, True])
+@pytest.mark.parametrize("closes", [0, 1])
+def test_two_items_that_handed_in_the_same_commit_are_no_proof_for_each_other(
+    config: paths.HarnessPaths, tmp_path: Path, closes: int, open_then: bool
+) -> None:
+    """One commit can do the work of two items. Nobody has published it."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "a peer's", "other"))
+    git(root, "worktree", "add", "-qb", "topic", str(area), LINE)
+    own, wids = "" if open_then else change(area, "the work of both"), list[str]()
+    for title in ("one", "two"):
+        begun = work.start_work(
+            config, area, WRITER, title=title, raw_files=["item"], offline=True
+        )
+        wids.append(begun["item"]["id"])
+        own = own or change(area, "the work of both")
+        submit(config, area, wids[-1])
+    git(root, "update-ref", LINE, change(root, "of a peer", "more"))
+    closed = work.done_work(config, root, WRITER, work_id=wids[closes])
+    assert wids[0] != wids[1] and not closed["ok"]
+    assert "does not contain it" in str(closed["decision"]["parity"]["issues"])
+    git(root, "merge", "-q", "--no-edit", own)
+    git(root, "update-ref", LINE, "main")
+    assert work.done_work(config, root, WRITER, work_id=wids[closes])["ok"]
+
+
+def test_an_item_does_not_take_over_what_it_was_only_started_on(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """It changed nothing itself, and its hand-in names the unpublished commit of a parent."""
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "parent", str(above))
+    change(above, "unfinished")
+    git(root, "worktree", "add", "-qb", "topic", str(area), "parent")
+    wid = start(config, area, "item")
+    submit(config, area, wid)
+    git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
 def test_the_printed_rebase_goes_into_the_folder_of_the_item(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:

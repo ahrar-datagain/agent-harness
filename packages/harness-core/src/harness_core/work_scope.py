@@ -929,23 +929,29 @@ class _Comparisons:
         """What other items handed in from a place of this one, and what anybody else has.
 
         Whoever has work that the item made or handed in since its start got from there what
-        lies below it, if no log of a branch says that the branch was at it before.
+        lies below it, if no log of a branch says that the branch was at it before. The same
+        goes for what it handed in of the older work of its own branch.
         """
         apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
         remotes = parity.read(self.repo, "rev-parse", *apart, "--remotes").decode()
         items = self.around.items
         others = [*items.handed_in, *self.around.tips, *remotes.split()]
         done = self.made[0] | {*self.around.given}
-        since = done - self.history.below(*self.starts).keys()
+        own = done - self.history.below(*self.starts).keys() | self.claimed
         # Git reads only the branches that have any of what is not published here.
         parents, new = self.history.parents, self.unpublished
         first = [c for c in parents if c in new and not new & {*parents[c]}]
         near = (f"--ancestry-path={c}" for c in first)
         found = self._graph(others, *near) if first else {}
-        there = {c: up for c, up in found.items() if c not in since}
+        there = {c: up for c, up in found.items() if c not in own}
         refs = ["refs/heads/" + name for name in self.around.names]
         were = [move[1] for ref in refs for move in parity.ref_moves(self.repo, ref)]
         return {*_below(there, *items.from_here)}, {*_below(there, *others, *were)}
+
+    @property
+    def claimed(self) -> set[str]:
+        """What the item handed in and its branch made. No other item can take that away."""
+        return self.made[0] & {*self.around.given}
 
     def _graph(self, tips: Collection[str], *how: str) -> dict[str, list[str]]:
         """What these have and the line does not, latest first, each with its parents."""
@@ -957,18 +963,18 @@ class _Comparisons:
     def _theirs(self) -> set[str]:
         """What was there before the start, is not published, and is somebody else's.
 
-        First what other items of the same folder or branch say: one handed it in from there,
-        or was open when it was made. Then whether the item's own branch made it, and who
-        else has it.
+        Never what this item handed in, if its own branch made it. First what other items of
+        the same folder or branch say: one handed it in from there, or was open when it was
+        made. Then whether the item's own branch made it, and who else has it.
         """
         if not self.older:
             return set()
         (from_here, there), spans = self.elsewhere, self.around.items.open
         there = from_here | there - self.made[0]
-        older, theirs = {*self.older}, set[str]()
+        older, theirs, claimed = {*self.older}, set[str](), self.claimed
         for commit in reversed(self.older):
             when, below = self.history.times[commit], self.history.parents[commit]
-            open_here = any(a <= when <= b for a, b in spans)
+            open_here = any(a <= when <= b for a, b in spans) and commit not in claimed
             # On top of the item's own work it cannot be left out alone.
             if (commit in there or open_here) and older.intersection(below) <= theirs:
                 theirs.add(commit)
