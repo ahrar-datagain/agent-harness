@@ -163,6 +163,24 @@ def test_a_program_with_a_home_of_the_test_starts(tmp_path: Path, body: str) -> 
     assert code == 0 and (tmp_path / "ran").exists(), said
 
 
+def test_two_threads_may_meet_a_folder_that_was_made_anew(tmp_path: Path) -> None:
+    body = """import conftest
+    at, real = tmp_path / "at", conftest.stat
+    at.mkdir()
+    (at / "one").touch()
+    at.rename(tmp_path / "old")
+
+    def stat(path):
+        conftest._folders_seen.pop(path, None)  # the other thread was faster
+        return real(path)
+
+    monkeypatch.setattr(conftest, "stat", stat)
+    at.mkdir()
+    (at / "two").touch()"""
+    code, said, _ = _guarded(tmp_path, body)
+    assert code == 0, said
+
+
 @pytest.mark.parametrize("known_by", ["HOME", "XDG_CONFIG_HOME", "a relative one", "the password database"])  # fmt: skip
 def test_a_run_during_which_the_settings_here_change_is_red(
     tmp_path: Path, known_by: str

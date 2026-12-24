@@ -152,7 +152,8 @@ def _leads_to(path: str, left: list[None]) -> str:
                 return known[0]
         except OSError:
             pass
-        del _folders_seen[path]
+        # Another thread can have found the same.
+        _folders_seen.pop(path, None)
     above, _, name = path.rpartition("/")
     folder = _leads_to(above, left)
     if name in ("", "."):

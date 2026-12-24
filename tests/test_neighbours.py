@@ -1719,6 +1719,7 @@ def test_a_list_that_is_just_being_made_is_none_yet(
     monkeypatch.setattr(files, "open_sqlite", watched)
     with neighbours.writing(one.config.state):
         pass
+    look("when it is made")
     assert len(seen) == 2 and 0 in seen, "nothing, and then all of it"
 
 

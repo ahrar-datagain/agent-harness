@@ -70,9 +70,13 @@ def writing(
         files.share_sqlite(db)
         # Both lists can be read again, so nobody waits for the disk. They stay whole all the same.
         db.execute("PRAGMA synchronous=NORMAL")
-        db.executescript(f"BEGIN;{_DDL}{also}COMMIT;")
         at.chmod(0o600)
-        db.execute("BEGIN IMMEDIATE")
+        # Mostly all tables are there. One that an update adds is made under the lock that every writer takes here, by
+        # whoever gets it first, and nobody waits twice.
+        names = json.dumps(re.findall(r"IF NOT EXISTS (\w+)", tables := _DDL + also))
+        lacks = "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT name FROM sqlite_schema)"
+        missing = db.execute(lacks, (names,)).fetchall()
+        db.executescript(f"BEGIN IMMEDIATE;{tables if missing else ''}")
         try:
             yield db
         except BaseException:
