@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Collection, Generator, Mapping
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, neighbours, t3_runs, threads
+from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
 EVENTS: Final = ("PostToolBatch", "PostToolUse")
@@ -253,7 +255,10 @@ def _others(me: str, before: float) -> tuple[bool, set[str]]:
     from harness_core import host, paths
 
     config = paths.resolve()
-    part: object = host.settings(config).get("waiting", {})
+    part: object = {}
+    # If the file is damaged, every command that needs it says so. To say something twice is better than not at all.
+    with suppress(HarnessError):
+        part = host.settings(config).get("waiting", {})
     found: object = cast(Row, part).get("others") if isinstance(part, dict) else None
     alive, shown = False, set[str]()
     for name in cast(list[object], found) if isinstance(found, list) else []:
@@ -421,6 +426,19 @@ def _look(
     return "\n\n".join([*said, *out])
 
 
+def _in_time(ask: Callable[[], str]) -> str:
+    """The answer, or nothing. A T3 that is not there, is busy or has another form is no trouble of this step, so not a
+    word about it here: the radar names it."""
+
+    def quiet() -> str:
+        try:
+            return ask()
+        except sqlite3.Error, HarnessError:
+            return ""
+
+    return migration_view.in_time(quiet, "Waiting messages")
+
+
 def _helper(payload: Mapping[str, Any]) -> bool:
     """A helper inside the turn. Its thread would never read what it was told."""
     root = payload.get("rootConversationId")
@@ -437,10 +455,7 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     always = event in ("PostToolBatch", "PreInvocation", STEP)
     begins = event == "UserPromptSubmit" or payload.get("invocationNum") == 0
     room = ROOM["claude" if event == "PostToolBatch" else ""]
-    return migration_view.in_time(
-        lambda: _look(state, me, room, time.time(), always, begins),
-        "Waiting messages",
-    )
+    return _in_time(lambda: _look(state, me, room, time.time(), always, begins))
 
 
 # ---- Whoever has sent one -----------------------------------------------------------------------------------------------
@@ -631,11 +646,9 @@ def hook() -> None:
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
     elif me and neighbours.switched_on():
-        text = migration_view.in_time(
-            lambda: _sent(payload, state, me, time.time()), "Waiting messages"
-        )
+        text = _in_time(lambda: _sent(payload, state, me, time.time()))
         if acp and text and not _helper(payload):
-            migration_view.in_time(lambda: _later(state, me, text), "Waiting messages")
+            _in_time(lambda: _later(state, me, text))
     from harness_core import inbox
 
     if acp:

@@ -271,11 +271,61 @@ def test_whatever_is_wrong_with_t3_the_step_goes_on(
         assert "(without a text)" in said and "nobody can read here what it is" in said
         assert "cancel" not in said
         return
-    assert said == "" and "Waiting messages not shown" in capsys.readouterr().err
+    assert said == "" and not capsys.readouterr().err, "that is the radar's part"
     if wrong == "index":
         one.look()
         [here] = one.seen("alpha")["machines"]
         assert here["unread"] == ["could not read which messages wait in T3's queue"]
+
+
+@pytest.mark.parametrize("kind", ["step", "codex", "turn", "model", "sent", "acp"])
+def test_without_a_t3_store_no_hook_says_a_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A thread is named, and there is no T3 on this machine, or not yet."""
+    state = tmp_path / ".local/state/agent-harness"
+    answer = json.dumps({"threadId": "mcp:beta", "runId": "r", "delivery": "queued"})
+    said: dict[str, Any] = {"cwd": str(tmp_path), "prompt": "go on"}
+    feature: review_hooks.Feature = "waiting"
+    event, codex_, acp = "PostToolBatch", False, False
+    if kind == "codex":
+        event, codex_ = waiting.STEP, True
+    elif kind == "turn":
+        feature, event = "scale", "UserPromptSubmit"
+    elif kind == "model":
+        feature, event, acp = "scale", "PreInvocation", True
+        said |= {"conversationId": "c", "invocationNum": 3}
+    elif kind == "sent":
+        event = "PostToolUse"
+        said |= {"tool_name": "t3_thread_send", "tool_input": {}, "tool_response": answer}  # fmt: skip
+    elif kind == "acp":
+        event, acp = "PostToolUse", True
+        said |= {"toolCall": {"name": "t3_thread_send", "args": {}}, "result": answer}
+    made = review_hooks.entry(feature, event, state / feature, codex_, acp).entry
+    command = made.get("hooks", [made])[0]["command"]
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "T3CODE_THREAD_ID": ME}
+    looked: list[float] = []
+    for _ in range(3):
+        ran = subprocess.run(
+            ["sh", "-c", command],
+            input=json.dumps({"hook_event_name": event, **said}).encode(),
+            env=env,
+            capture_output=True,
+            timeout=20,
+        )
+        assert not ran.returncode and not ran.stderr, ran.stderr
+        assert ran.stdout.strip() == (b"{}" if acp else b"")
+        at = waiting.folder(state) / f"{ME}.next"
+        looked += [at.stat().st_mtime] if at.exists() else []
+    if kind in ("step", "codex", "model"):
+        assert len(looked) == 3 and len({*looked}) == 1, "tried once, not at each step"
+
+
+def test_a_damaged_host_file_hides_no_message(one: Machine, queue: Queue) -> None:
+    one.config.host_toml.parent.mkdir(parents=True, exist_ok=True)
+    one.config.host_toml.write_text("[waiting\n")
+    queue.put("Still here")
+    assert "Still here" in step(one)
 
 
 def test_a_hook_that_does_the_same_is_never_repeated(
