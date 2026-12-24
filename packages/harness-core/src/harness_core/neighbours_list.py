@@ -47,6 +47,8 @@ AGAIN_S: Final = 3600
 """After so long a part that did not fit is tried again. The harness may be a newer one by then."""
 LATEST: Final = 1e11
 """No time is as late as this, in seconds."""
+GOES_ON: Final = ", the last ones go on"
+"""How a line about settings ends that could not be read. Nothing is missing then."""
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
@@ -210,6 +212,13 @@ def _offer(said: Any) -> Row:
     return {}
 
 
+def _whose(said: Any) -> list[str]:
+    """Of which repository each line of `unread` is. What does not say it can be of any."""
+    with suppress(*ODD):
+        return _list(said, _id_or_none)
+    return []
+
+
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -231,7 +240,8 @@ def plain(name: str, said: Row) -> Row:
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
                 "trouble": _texts(120)(said["trouble"]),
-                # The first harness with this list does not say it.
+                # The first harnesses with this list do not say these two.
+                "whose": _whose(said.get("whose", [])),
                 "offer": _offer(said.get("offer", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -382,6 +392,10 @@ class World:
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
     # What a machine could not read, and why it knows no threads.
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    # By machine and line of these: the repositories, and an empty one if it is not known. Two can have one name.
+    whose: dict[tuple[str, str], set[str]] = field(
+        default_factory=dict[tuple[str, str], set[str]]
+    )
     # The parts that did not fit, if any were found just now: machine, name, number and the reason.
     odd: list[list[Any]] = field(default_factory=list[list[Any]])
 
@@ -458,6 +472,8 @@ def _world(
             both = (machine, to), address(sender)
             all_.heard[both] = max(all_.heard.get(both, 0.0), when + shift)
         all_.unread[machine] = [*filter(None, [said["trouble"]]), *said["unread"]]
+        for why, id_ in zip(said["unread"], said["whose"], strict=False):
+            all_.whose.setdefault((machine, why), set()).add(id_)
         all_.offers[machine] = said["offer"]
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}

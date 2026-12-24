@@ -253,24 +253,54 @@ def test_a_name_that_several_repositories_have_is_not_taken_for_one(
     assert not answer["machines"][0]["not"]
 
 
+def test_a_repository_is_told_apart_from_another_one_of_its_name(one: Machine) -> None:
+    """One of them fails, and each project asks."""
+    one.thread("alpha", own=False)
+    other = one.home / "other/project"
+    other.mkdir(parents=True)
+    (other / "app.py").write_text("def total():\n    return 1\n")
+    one.git("init", "-q", "-b", "main", at=other)
+    one.git("add", "-A", at=other)
+    one.git("commit", "-qm", "another", at=other)
+    one.thread("beta", folder=other)
+    has(one)
+    mine = one.root
+    assert mine.name == other.name
+    for at in (mine, other):
+        one.root = at
+        assert ask(one, "app.py")["answer"] == "free", at
+    (other / ".git/config").write_text("[")
+    one.ask(other)
+    has(one)
+    why = "could not read project (leak_git_failed)"
+    for at, lacks in ((mine, []), (other, [why])):
+        one.root = at
+        said = ask(one, "app.py")["lacks"]
+        assert [line.partition(": ")[2] for line in said] == lacks, at
+
+
 def test_what_cannot_be_read_elsewhere_is_no_matter_here() -> None:
+    """Two projects can each have a repository of one name, so the name says nothing."""
     all_ = neighbours_list.World({"here": ("here", 0.0, 9.0)})
-    all_.names = {"r": "project", "s": "other"}
+    all_.names = {"s": "backend"}
     named = dict(asked="a.py", path="a.py", id="r", like=1)
     asked = dict(what="x", ticket="", files=[named], by="")
 
-    def answer(why: str) -> str:
-        all_.unread = {"here": [why]}
+    def answer(why: str, *whose: str) -> str:
+        all_.unread, all_.whose = {"here": [why]}, {}
+        if whose:
+            all_.whose["here", why] = {*whose}
         found = neighbours_place.place(all_, "here", {"r"}, asked, 9.0, [])
+        assert bool(found["lacks"]) == (found["answer"] == "unknown")
         return found["answer"]
 
-    broken = "could not read the settings of project (toml), the last ones go on"
-    assert answer(broken) == answer("could not read other (OSError)") == "free"
-    assert answer("could not read project (OSError)") == "unknown"
-    all_.names["s"] = "project"
-    assert answer("could not read project (OSError)") == "unknown"
+    failed = "could not read backend (leak_git_failed)"
+    broken = "could not read the settings of backend (toml), the last ones go on"
+    assert answer(failed, "s") == answer(broken, "") == answer(broken) == "free"
+    # Of this one, of both, of one that nobody has ever read, and from a harness that does not say it.
+    for whose in (["r"], ["r", "s"], ["s", ""], [""], []):
+        assert answer(failed, *whose) == "unknown", whose
     assert answer("T3 could not be read") == "unknown"
-    assert answer("could not read something-new (OSError)") == "unknown"
 
 
 def test_the_ticket_counts_before_the_files_and_live_work_before_what_is_done(

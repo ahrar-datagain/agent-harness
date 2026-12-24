@@ -1031,6 +1031,37 @@ def test_the_last_rule_goes_on_while_its_file_cannot_be_read(one: Machine) -> No
     assert "could not read" not in shown
 
 
+def test_a_worktree_that_is_gone_says_nothing_about_the_rule(one: Machine) -> None:
+    """Where there is no folder there is no rule, and what one folder says holds in all."""
+    rule = one.root / ".harness.toml"
+    good = '[neighbours]\nignore = ["*"]\n'
+    rule.write_text(good)
+    folders = {name: one.thread(name) for name in ("alpha", "beta", "gamma")}
+    for n, at in enumerate(folders.values()):
+        one.edits(at, "found = 0", f"found = {n + 2}")
+    now = time.time()
+    one.look(now)
+    rule.write_text("[neighbours")
+    one.ask(folders["alpha"])
+    one.look(now + 700)
+    for gone in ("gamma", "beta"):
+        rule.write_text(good)
+        shutil.rmtree(folders[gone])
+        one.look(now + 705)
+        people = listed(one)
+        assert not any(row["changes"] for row in people.values()), gone
+        # And it is read again in spite of that.
+        assert not one.seen("alpha")["machines"][0]["unread"], gone
+        rule.write_text("[neighbours")
+        one.ask(folders["alpha"])
+        one.look(now + 1400)
+    # Not every repository is beside its `.git`. Of one that is elsewhere only the folder itself can say it.
+    git, last = str(one.home / "modules/part"), {"ignore": ["*"], "lines": []}
+    asked = [[str(folders["gamma"]), git]]
+    [said] = neighbours_look._rules(asked, {}, {git: last}).values()  # pyright: ignore[reportPrivateUsage]
+    assert said["ignore"] == ["*"] and said["broken"]
+
+
 def test_a_new_rule_holds_in_all_worktrees_at_once(one: Machine) -> None:
     for n in range(12):
         one.edits(one.thread(f"t{n}"), "found = 0", f"found = {n + 2}")
@@ -1049,6 +1080,130 @@ def test_a_new_rule_holds_in_all_worktrees_at_once(one: Machine) -> None:
     one.ask(late)
     assert one.look()
     assert not any(row["changes"] for row in listed(one).values())
+
+
+def test_a_repository_that_cannot_be_read_is_named_until_it_can(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = one.thread("alpha")
+    one.edits(at, "found = 0", "found = 7")
+    now = time.time()
+    one.look(now)
+
+    def fails(*_: object) -> Any:
+        raise HarnessError("leak_git_failed")
+
+    def lines() -> list[str]:
+        return one.seen("alpha")["machines"][0]["unread"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(neighbours_look, "_repository", fails)
+        one.ask(at)
+        one.look(now + 5)
+        why = ["could not read project (leak_git_failed)"]
+        assert lines() == why
+        # Neither a look that reads nothing new nor one that compares forgets it.
+        for later in (10, 15, 70):
+            one.look(now + later)
+            assert lines() == why, later
+    # It is tried again after a minute, though nobody works there.
+    one.runs("alpha", "completed", ago=60)
+    one.look(now + 75)
+    assert lines() == why
+    one.look(now + 135)
+    assert not lines() and listed(one)["alpha"]["changes"]
+
+
+def test_a_worktree_that_cannot_be_read_keeps_its_changes_and_is_named(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git can fail in one folder only. Whoever hears nothing of it takes its files for free."""
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.edits(a, "found = 0", "found = 7")
+    one.edits(b, "found = 0", "found = 8")
+    now = time.time()
+    one.look(now)
+    before = {name: row["changes"] for name, row in listed(one).items()}
+    assert before["alpha"] and before["beta"]
+    real = own_changes.loose
+
+    def fails(checkout: Path, languages: str) -> Any:
+        if checkout == Path(os.path.realpath(b)):
+            raise HarnessError("leak_git_failed")
+        return real(checkout, languages)
+
+    def lines() -> list[str]:
+        return one.seen("alpha")["machines"][0]["unread"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(own_changes, "loose", fails)
+        one.ask(b)
+        one.look(now + 5)
+        assert {n: row["changes"] for n, row in listed(one).items()} == before
+        why = "could not read beta of project (leak_git_failed)"
+        assert lines() == [why]
+        # Who edits in another folder changes nothing about that.
+        one.ask(a)
+        one.look(now + 10)
+        assert lines() == [why]
+        with neighbours.opened(one.config.state) as db:
+            all_, _ = neighbours_list.world(db, one.id)
+        [whose] = all_.whose.values()
+        assert whose == {next(iter(all_.names))}
+    # It is tried again after a minute, though nobody works there.
+    one.runs("beta", "completed", ago=60)
+    for later in (70, 75, 80):
+        one.look(now + later)
+    assert not lines()
+
+
+def test_one_repository_of_several_that_fails_stays_named(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit in another one of the same folder says nothing about it."""
+    box = one.home / "Documents/box"
+    for name in ("api", "web"):
+        at = box / name
+        at.mkdir(parents=True)
+        (at / "app.py").write_text(CODE)
+        one.git("init", "-q", "-b", "main", at=at)
+        one.git("add", "-A", at=at)
+        one.git("commit", "-qm", name, at=at)
+    one.thread("alpha", folder=box)
+    one.edits(box / "web", "found = 0", "found = 7")
+    now = time.time()
+    one.look(now)
+    real = own_changes.loose
+
+    def fails(checkout: Path, languages: str) -> Any:
+        if checkout.name == "web":
+            raise HarnessError("leak_git_failed")
+        return real(checkout, languages)
+
+    monkeypatch.setattr(own_changes, "loose", fails)
+    for later, name in ((5, "web"), (10, "api")):
+        one.ask(box / name)
+        one.look(now + later)
+        assert one.seen("alpha")["machines"][0]["unread"] == [
+            "could not read web (leak_git_failed)"
+        ]
+        assert listed(one)["alpha"]["changes"], name
+    # Neither can the folder itself be read. Then all in it is as it was.
+    real_ones = own_changes.checkouts
+
+    def gone(folder: Path) -> Any:
+        raise HarnessError("leak_git_failed")
+
+    monkeypatch.setattr(own_changes, "checkouts", gone)
+    one.ask(box)
+    one.look(now + 15)
+    assert len(one.seen("alpha")["machines"][0]["unread"]) == 2
+    assert listed(one)["alpha"]["changes"]
+    monkeypatch.setattr(own_changes, "checkouts", real_ones)
+    monkeypatch.setattr(own_changes, "loose", real)
+    one.ask(box)
+    one.look(now + 20)
+    assert not one.seen("alpha")["machines"][0]["unread"]
 
 
 def test_a_first_look_that_is_cut_off_goes_on_from_there(

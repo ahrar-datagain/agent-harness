@@ -18,7 +18,7 @@ from typing import Any, Final
 from harness_core import migration_view, neighbours, neighbours_list, own_changes
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
-from harness_core.neighbours_list import World
+from harness_core.neighbours_list import GOES_ON, World
 from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
 
@@ -267,14 +267,11 @@ def place(
         for id_, (name, _, heard) in all_.machines.items()
         if id_ != here and now - heard > FRESH_S
     ]
-    # Two projects can each have a repository of this name. Then it may be the one here.
-    others = {name for id_, name in all_.names.items() if id_ not in ids}
-    others -= {name for id_, name in all_.names.items() if id_ in ids}
     for id_, of in all_.unread.items():
         lacks += [
             f"{_machine(all_, id_)[0]}: {why}"
             for why in of
-            if not _is_apart(why, others)
+            if not _is_apart(why, all_.whose.get((id_, why)), ids)
         ]
     lacks += silent
     for one in files_:
@@ -306,10 +303,11 @@ def place(
     return answer
 
 
-def _is_apart(why: str, others: Collection[str]) -> bool:
-    """Whether what a machine could not read is no matter here: another repository, or settings, of which the last go on."""
-    what, _, _ = why.removeprefix("could not read ").rpartition(" (")
-    return what in others or why.startswith("could not read the settings of ")
+def _is_apart(why: str, whose: set[str] | None, ids: Collection[str]) -> bool:
+    """Whether what a machine could not read is no matter here: surely another repository, or settings, of which the last
+    ones go on. A name says nothing, because two projects can each have a repository of that name."""
+    surely = bool(whose) and "" not in whose and whose.isdisjoint(ids)
+    return surely or why.endswith(GOES_ON)
 
 
 def _machine(all_: World, id_: str) -> tuple[str, float, float]:

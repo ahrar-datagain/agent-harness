@@ -30,6 +30,7 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
+    GOES_ON,
     REPOSITORY,
     SAME_S,
     THREADS,
@@ -146,20 +147,21 @@ def _rules(
     """What the policy that holds for each repository says: which files count for nobody, and which lines are published.
     All worktrees of a repository have the same, so it is asked for once. `was` has the last ones by repository: they go
     on for as long as the file cannot be read, because somebody may just be writing it."""
-    from harness_core import migration_map, radar, workspace_policy
+    from harness_core import migration_map, workspace_policy
 
     found: dict[str, Row] = {}
     for checkout, git in inside:
         if git not in known:
-            main = Path(checkout)
-            with suppress(OSError):
-                main = radar.repo_owner(main) or main
+            # A worktree can go at any time, and all others have the rule of this one.
+            main = Path(git).parent if Path(git).name == ".git" else Path(checkout)
             rule: Row = {"ignore": [], "lines": [], **was.get(git, {}), "broken": ""}
             try:
                 with workspace_policy.only_shows():
                     raw = workspace_policy.load_section(main, "neighbours")
                     ignore = neighbours.validate(raw)["ignore"]
                     line = migration_map.settings_of(main)
+                if not main.is_dir():
+                    raise FileNotFoundError
                 lines = [line[key] for key in ("live", "qa") if line[key]]
                 rule |= {"ignore": ignore, "lines": lines}
             except ERRORS as exc:
@@ -495,7 +497,11 @@ class _Look:
             for git, repo in kept.get("repos", (0.0, {}))[1].items()
             if git in of_git
         }
-        touched = sorted((self.due | of_git.keys() - short.keys()) & of_git.keys())
+        # Why a repository could not be read, and when. It is tried again after a minute.
+        failed: dict[str, list[Any]] = kept.get("failed", (0.0, {}))[1]
+        failed = {git: one for git, one in failed.items() if git in of_git}
+        again = {git for git, (_, at) in failed.items() if not 0 <= now - at < ALL_S}
+        touched = (self.due | again | of_git.keys() - short.keys()) & of_git.keys()
         told: dict[str, set[str]] = defaultdict(set)
         open_: dict[str, set[str]] = defaultdict(set)
         with neighbours.writing(state) as db:
@@ -505,18 +511,16 @@ class _Look:
                 for about in said.get("people", {}).values():
                     open_[said["id"]].update(about["keys"])
             last = migration_view.kept(db, *(f"repo:{git}" for git in touched))
-        unread: dict[str, str] = kept.get("unread", (0.0, {}))[1]
-        unread = {git: why for git, why in unread.items() if git in of_git}
         repos: dict[str, Row] = {}
-        for git in touched:
+        for git in sorted(touched):
             before = last.get(f"repo:{git}", {})
             names = [*lines[git]]
             asked = _Asked(Path(git), of_git[git], names, told, open_, self.loose)
-            unread.pop(git, "")
+            failed.pop(git, None)
             try:
                 repo = _repository(self.memory, asked, before, now, languages)
             except ERRORS as exc:
-                unread[git] = f"could not read {Path(git).parent.name} ({_code(exc)})"
+                failed[git] = [_code(exc), now]
                 repo = before
             if repo:
                 repos[git] = repo
@@ -541,16 +545,30 @@ class _Look:
         ]
         rules = [rule for one in settings.values() for rule in one["of"].values()]
         broken = {
-            f"could not read {rule['broken']}, the last ones go on"
+            f"could not read {rule['broken']}{GOES_ON}"
             for rule in rules
             if rule.get("broken")
         }
+        blind = {
+            (git, Path(git).parent.name, code) for git, (code, _) in failed.items()
+        }
+        for one in folders.values():
+            of_ = dict(one["checkouts"])
+            for checkout, code in _failed(one).items():
+                git, what = of_.get(checkout, ""), Path(checkout).name
+                main = Path(git).parent.name if git else what
+                what += f" of {main}" if main != what else ""
+                blind.add((git, what, code))
         offer = self.offer(kept)
         with neighbours.writing(state) as db:
-            cannot_ = [*unread.values(), *sorted(broken)]
+            cannot_ = [
+                (f"could not read {what} ({code})", short.get(git, {}).get("id", ""))
+                for git, what, code in sorted(blind)
+            ]
+            cannot_ += [(why, "") for why in sorted(broken)]
             news = _say_all(db, work, repos, short, heard, cannot_, offer["said"])
             here = {"id": seen.machine}
-            keep(db, now, here=here, heard=heard, repos=short, unread=unread, due=[])
+            keep(db, now, here=here, heard=heard, repos=short, failed=failed, due=[])
             if offer is not kept.get("offer", (0.0, {}))[1]:
                 keep(db, now, offer=offer)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
@@ -588,6 +606,7 @@ class _Look:
             "heard": {},
             "lines": {},
             "unread": [],
+            "whose": [],
         }
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
@@ -711,23 +730,34 @@ class _Look:
         found |= {at for at in who if f"folder:{at}" not in kept}
         late = {
             at: abs(self.now - kept[f"folder:{at}"][0])
-            / (ALL_S if who[at].active else RARELY_S)
+            / (
+                ALL_S
+                if who[at].active or _failed(kept[f"folder:{at}"][1])
+                else RARELY_S
+            )
             for at in who.keys() - found
         }
         waits = sorted((at for at in late if late[at] >= 1), key=lambda at: -late[at])
         return found | {*waits[:ALSO]}
 
 
+def _failed(folder: Row) -> dict[str, str]:
+    """The checkouts there that could not be read, with the reason. A harness before this one does not say it."""
+    return folder.get("failed", {})
+
+
 def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
     """What a folder holds, and what is in no commit there. If something inside was named, only that repository is read
-    again. `read` has the ones that were."""
+    again. `read` has the ones that were. Of what cannot be read the last goes on, and `failed` says why."""
     inside = [one for one in named if one.is_relative_to(at)]
-    checkouts: list[list[str]] = []
-    links: list[str] = []
-    with suppress(*ERRORS):
+    failed: dict[str, str] = {}
+    try:
         links = own_changes.linked(Path(at))
         found = own_changes.checkouts(Path(at))
         checkouts = [[os.path.realpath(one), str(git)] for one, git in found]
+    except ERRORS as exc:
+        links, checkouts = before.get("links", []), before.get("checkouts", [])
+        failed = dict.fromkeys([one for one, _ in checkouts] or [at], _code(exc))
     loose: Row = {}
     read: list[str] = []
     for checkout, git in checkouts:
@@ -736,17 +766,24 @@ def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
             for one in inside
         )
         if before and inside and not meant and [checkout, git] in before["checkouts"]:
-            loose |= {checkout: said} if (said := before["loose"].get(checkout)) else {}
+            for of, was in ((loose, before["loose"]), (failed, _failed(before))):
+                of |= {checkout: was[checkout]} if checkout in was else {}
             continue
         read.append(git)
-        with suppress(*ERRORS):
-            last = before.get("loose", {}).get(checkout, {})
+        last = before.get("loose", {}).get(checkout, {})
+        try:
             if said := own_changes.loose(Path(checkout), languages):
                 loose[checkout] = {
                     path: own_changes.dated(when, places, last.get(path, {}))
                     for path, (when, places) in said.items()
                 }
-    return {"checkouts": checkouts, "links": links, "loose": loose, "read": read}
+        except ERRORS as exc:
+            failed[checkout] = _code(exc)
+            loose |= {checkout: last} if last else {}
+    return {
+        **{"checkouts": checkouts, "links": links, "loose": loose},
+        **{"failed": failed, "read": read},
+    }
 
 
 def _this_machine(db: Any, here: str, now: float) -> None:
@@ -763,7 +800,7 @@ def _say_all(
     repos: Mapping[str, Row],
     short: Mapping[str, Row],
     heard: Row,
-    unread: list[str],
+    unread: Sequence[tuple[str, str]],
     offer: Row,
 ) -> bool:
     """Put what was read into parts. True if one has changed that others should know soon."""
@@ -802,7 +839,8 @@ def _say_all(
         "lines": {
             repo["id"]: repo["lines"] for repo in short.values() if repo["lines"]
         },
-        "unread": unread,
+        "unread": [why for why, _ in unread],
+        "whose": [id_ for _, id_ in unread],
         "trouble": "",
         "offer": offer,
     }
