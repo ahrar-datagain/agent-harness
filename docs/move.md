@@ -4,9 +4,9 @@ One command takes a T3 thread to another of your machines: its conversation, its
 open in them, and its notes. It goes on working there, and here everything stays as it was.
 
 ```sh
-harness move thread --to agents-1                      # this thread, from inside it
-harness move thread --to agents-1 --thread ADDRESS     # another thread of this machine that rests
-harness move project ~/Documents/shop --to agents-1    # set a project up there. Can be repeated
+harness move thread --to big                           # this thread, from inside it
+harness move thread --to big --thread ADDRESS          # another thread of this machine that rests
+harness move project ~/Documents/shop --to big         # set a project up there. Can be repeated
 harness move                                           # what stands where, and what is on its way
 ```
 
@@ -18,8 +18,8 @@ The machine a thread leaves has to know the other one. Its `host.toml` (`~/.conf
 lines, the same ones that [runs on another machine](room.md) use:
 
 ```toml
-[machines.agents-1]
-ssh = "agents-1"                             # as you would type it after `ssh`. It must work without a password
+[machines.big]
+ssh = "big"                                  # as you would type it after `ssh`. It must work without a password
 folder = "~/check-room"
 python = "/Users/me/.local/bin/python3.15"
 uv = "/Users/me/.local/bin/uv"

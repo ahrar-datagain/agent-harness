@@ -598,7 +598,7 @@ def test_versioned_acceptance_contract_anti_weakening_waivers_and_invalidation(
         writer,
         work_id=wid,
         replace=True,
-        approved_by="owner-ahrar",
+        approved_by="owner-acme",
         criteria=[
             {
                 "code": "AC-1",
@@ -822,7 +822,7 @@ def test_versioned_acceptance_contract_anti_weakening_waivers_and_invalidation(
         ws,
         writer,
         work_id=wid,
-        approved_by="owner-ahrar",
+        approved_by="owner-acme",
         criteria=[
             {
                 "code": "AC-4",
@@ -1010,7 +1010,7 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
             ws,
             writer,
             work_id=wid,
-            approved_by="owner-ahrar",
+            approved_by="owner-acme",
             criteria=[
                 {
                     "code": "AC-1",

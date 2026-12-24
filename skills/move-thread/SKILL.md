@@ -1,6 +1,6 @@
 ---
 name: "move-thread"
-description: "Use when the owner or a lead says to move a T3 thread or a project to another machine, 'continue on agents-1', or that a machine is full. Skip moving files, branches or a deployment."
+description: "Use when the owner or a lead says to move a T3 thread or a project to another machine, 'continue on the other machine', or that a machine is full. Skip moving files, branches or a deployment."
 ---
 
 # Move a thread to another machine

@@ -89,7 +89,7 @@ Agents don't read a board. After an edit, a command or a new message, the hook g
 there is something to know:
 
 ```
-Same place, another thread: "Export by batch" on agents-2 (running) also changes total in app/export.py (backend).
+Same place, another thread: "Export by batch" on big (running) also changes total in app/export.py (backend).
 Write to it only if your lines meet: t3_thread_send(…)
 ```
 
@@ -110,7 +110,7 @@ More: [who works where](docs/neighbours.md) · [migrations](docs/migrations.md)
 - **`harness run --cores 4 --memory 6 --limit 20m -- COMMAND`** waits until there is room, starts the command and
   ends all of it at the limit. With `--on any --commit REV` that commit goes to a machine that has room. Releases
   go first. (Linux)
-- **`harness move thread --to agents-2`** takes a conversation to another machine, with its branches, its
+- **`harness move thread --to big`** takes a conversation to another machine, with its branches, its
   unsaved changes and its notes. If anything goes wrong before it leaves, both machines are as before.
 
 More: [room for heavy commands](docs/room.md) · [moving](docs/move.md)

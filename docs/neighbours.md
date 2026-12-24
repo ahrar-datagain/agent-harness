@@ -11,7 +11,7 @@ settle it with each other.
 After an edit, a shell command (Claude) or at the start of a turn, two lines for each other thread:
 
 ```
-Same place, another thread: "Export by batch" on agents-2 (running) also changes total in app/export.py (backend).
+Same place, another thread: "Export by batch" on big (running) also changes total in app/export.py (backend).
 Settle it directly with that thread, and copy the lead only on a decision. Write to it now: `t3_thread_send(…)`
 ```
 
@@ -123,8 +123,8 @@ The pause after it is then 25 to 60 seconds, and what is edited meanwhile waits 
 uses:
 
 ```toml
-[machines.agents-2]
-ssh = "me@agents-2"
+[machines.big]
+ssh = "me@big"
 folder = "~/.cache/harness-trips"
 python = "python3"
 uv = "~/.local/bin/uv"
