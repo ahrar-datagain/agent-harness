@@ -801,7 +801,7 @@ def test_of_many_pairs_a_few_are_asked_for_at_a_time(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Who was never answered comes first, whoever goes on meanwhile. Until all of a pair is answered nothing is said."""
-    monkeypatch.setattr(neighbours_clash, "PAIRS", 2)
+    monkeypatch.setattr(neighbours_clash, "FILES", 2)
     names = [f"n{n}" for n in range(5)]
     folders = much_else(one, *names)
     for n, at in enumerate(folders):
@@ -822,6 +822,38 @@ def test_of_many_pairs_a_few_are_asked_for_at_a_time(
     assert [len(some) for some in pairs] == [2] * 5
     assert len(set[tuple[str, ...]]().union(*pairs)) == 10
     assert all(text.count("would clash") == 4 for text in news.values())
+
+
+def test_two_that_share_very_much_take_no_answer_from_the_others(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They take all the time that there is, and alone."""
+    monkeypatch.setattr(neighbours_clash, "FILES", 3)
+    files = [f"f{n}.py" for n in range(5)]
+    for file in files:
+        (one.root / file).write_text(LONG)
+    one.git("add", "-A")
+    one.git("commit", "-qm", "files")
+    one.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    names = "a", "b", "c", "d"
+    folders = much_else(one, *names)
+    now, real = time.time(), neighbours_clash.Merger.merge
+    for n, at in enumerate(folders):
+        for file in files if n < 2 else ["app.py"]:
+            old = "a5 = 5" if n < 2 else "found += row"
+            one.edits(at, old, f"{old} + {n}", file, when=now + 9 - n)
+
+    def slow(self: Any, asked: Any, *how: str, **more: Any) -> Any:
+        if len(asked) > 3:
+            raise HarnessError("leak_git_failed")
+        return real(self, asked, *how, **more)
+
+    monkeypatch.setattr(neighbours_clash.Merger, "merge", slow)
+    one.look(now + 10)
+    one.look(now + 75)
+    said = {name: one.told(name) for name in names}
+    assert "would clash" in said["c"] and "would clash" in said["d"]
+    assert "f0.py" in said["a"] and "clash" not in said["a"]
 
 
 def test_git_is_asked_as_often_for_many_files_and_threads_as_for_one(

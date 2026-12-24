@@ -35,7 +35,7 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
     told "Write to it only if your lines meet", and nobody waits for an answer.
   - Nothing new is said to two threads while Git is asked for them. A clash that begins later is told, once for each pair
     and place. That it is over is only shown in `harness radar`. Once the two have talked, nothing more is said of it.
-  - Each place is asked for once a minute at most, for up to 100 pairs of folders and 15 seconds in one go. Who was never
+  - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never
     answered comes first. No hook waits for it.
 - **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
   other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then

@@ -30,8 +30,9 @@ from harness_core.neighbours_list import Ask, compare, files_beside, keep
 
 ASK_S: Final = 15
 """How long Git may take for all that is asked in one go. Less than `ALIVE_S`, or another process would begin to look."""
-PAIRS: Final = 100
-"""So many pairs of folders are looked at in one go. The others wait for the next look."""
+FILES: Final = 300
+"""So many files are merged in one go, which takes some seconds. The other pairs of folders wait for the next look. One that
+has more by itself is asked for alone, so that it takes no answer from the others."""
 COMMITS: Final = 20_000
 """So far back somebody's own work is told from that of others."""
 LARGE: Final = 2 << 20
@@ -505,8 +506,15 @@ def settle(state: Path, here: str, now: float, asks: Sequence[Ask]) -> None:
         for ask in sorted(asks, key=lambda ask: ask.last)
         if not any(folders.get(at, {}).get("many") for at in ask.folders)
     ]
-    pairs = list(dict.fromkeys(tuple(sorted(ask.folders)) for ask in asks))[:PAIRS]
-    some = [ask for ask in asks if tuple(sorted(ask.folders)) in pairs]
+    pairs: dict[tuple[str, ...], list[Ask]] = defaultdict(list)
+    for ask in asks:
+        pairs[tuple(sorted(ask.folders))].append(ask)
+    some, files_ = list[Ask](), 0
+    for of in pairs.values():
+        files_ += len({(ask.repository, ask.path) for ask in of})
+        if some and files_ > FILES:
+            break
+        some += of
     if not some:
         return
     own = {
