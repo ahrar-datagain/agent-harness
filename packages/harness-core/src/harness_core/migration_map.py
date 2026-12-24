@@ -1151,7 +1151,9 @@ def of_workspace(
     """The maps of every repository of a workspace that has migrations, or of one of them."""
     ws = radar.canonical_workspace(ws)
     found: list[Row] = []
-    for repo in parity.members(ws):
+    # Where only a worktree of a repository lies here, the map is that of the repository.
+    mains = [radar.repo_owner(repo) or repo for repo in parity.members(ws)]
+    for repo in dict.fromkeys(mains):
         if only in ("", repo.name, radar.repo_key(repo, ws)) and git in (
             None,
             parity.store(repo),

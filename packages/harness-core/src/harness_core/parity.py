@@ -409,10 +409,12 @@ def members(workspace: Path) -> list[Path]:
     """
     ws = workspace.resolve()
     found = radar.discover_repos(ws)
-    if ws not in found or len(found) == 1:
-        return found
-    parts = submodules(ws, [repo.name for repo in found if repo != ws])
-    return [repo for repo in found if repo == ws or repo.name not in parts]
+    if ws in found and len(found) > 1:
+        parts = submodules(ws, [repo.name for repo in found if repo != ws])
+        found = [repo for repo in found if repo == ws or repo.name not in parts]
+    # A worktree beside its main checkout, or in it, is no other repository. The main one lists it.
+    mains = {repo: radar.repo_owner(repo) for repo in found}
+    return [repo for repo in found if mains[repo] == repo or mains[repo] not in mains]
 
 
 def git_environment(repo: Path) -> dict[str, str]:
