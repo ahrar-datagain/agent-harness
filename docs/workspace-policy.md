@@ -19,6 +19,34 @@ If you roll back, restore the previous policy file first, then the previous
 harness build. A linked checkout cannot supply its own policy when the
 owner has none.
 
+## Which folder is the workspace
+
+Claims, locks, work items and these settings belong to a workspace. For a
+session in a repository that is one of two folders: the repository or the
+plain folder around it. The folder around it is the workspace if one of these
+holds:
+
+- **It has a mark:** a `.git`, a `t3.json` or an enrolled team.
+- **Its repositories belong together:** it holds at least two different ones
+  and does not merely hold projects beside each other.
+
+A folder without a mark merely holds projects if one of these holds. Then each
+repository in it is a workspace of its own:
+
+- It is the home folder, or its `Documents`, `Desktop` or `Downloads`.
+- Something in it is a workspace of its own: a folder with several
+  repositories, a plain folder with a `t3.json`, or an enrolled team. Linked
+  worktrees do not count, they belong to their main checkout.
+- It holds more than 10,000 entries in its folders. Nobody looks further.
+
+A `.harness.toml` in a folder with several repositories always keeps them
+together. **One case cannot be told apart:** single repositories in a folder
+such as `~/code`, unrelated and with nothing else beside them, count as one
+workspace.
+
+A claim that was made from the folder around a repository is seen in the
+repository too, and whoever made it can release it there.
+
 ## When nobody can say which file holds
 
 The harness knows a folder of repositories only by its repositories. If one

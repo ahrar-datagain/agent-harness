@@ -20,7 +20,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache
@@ -39,6 +39,10 @@ from harness_core.errors import HarnessError
 EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
 # What the folder for threads from other machines is called, after the name of its project.
 MOVED: Final = "_moved"
+# Folders that everybody has in their home folder. What lies in one has nothing to do with each other.
+_HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
+# How much is looked at to see whether a folder merely holds projects. One with more in it is no single project.
+_MOST_INSIDE: Final = 10_000
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
@@ -377,11 +381,81 @@ def _canonical_workspace(
         return r
     # Multi-repo T3 Task Folder: child repos are linked worktrees pointing back to sibling repos
     # under one canonical parent workspace folder.
+    around: Path | None = None
     for child in children(r):
         main = owner(child)
         if main is not None and main != child and main.name == child.name:
-            return main.parent
-    return r
+            if around is not None:
+                return around
+            around = main.parent
+    # A single one shows a task folder only of a workspace. What merely holds projects has none.
+    return r if around is None or merely_holds(around) else around
+
+
+def _teams(state: Path) -> frozenset[str]:
+    """The folders that are enrolled as teams, by their identity."""
+    try:
+        names = os.listdir(state / "teams")
+    except OSError:
+        return frozenset()
+    return frozenset(
+        n for n in names if (state / "teams" / n / "work.sqlite3").is_file()
+    )
+
+
+def _says_so(folder: Path, teams: frozenset[str]) -> bool:
+    """It has a mark that makes it a workspace, whatever is in it."""
+    return (
+        os.path.exists(folder / ".git")
+        or os.path.isfile(folder / "t3.json")
+        or (bool(teams) and inbox.identity(folder) in teams)
+    )
+
+
+def merely_holds(folder: Path, teams: frozenset[str] | None = None) -> bool:
+    """Whether a folder only holds projects beside each other, and so is no workspace.
+
+    One with a mark is a workspace. So is one without, if its repositories belong together. They do not if something in it
+    is a workspace of its own: it is enrolled, a plain folder with a ``t3.json``, or it holds several repositories. A
+    linked checkout is none of those, it belongs to its main one.
+    """
+    enrolled = _teams(paths.resolve().state) if teams is None else teams
+    if _says_so(folder, enrolled) or os.path.isfile(folder / ".harness.toml"):
+        return False
+    home = Path.home().resolve()
+    if folder == home or (folder.parent == home and folder.name in _HOME_FOLDERS):
+        return True
+    return _once("holds", folder, lambda: _has_a_workspace_in_it(folder, enrolled))
+
+
+def _has_a_workspace_in_it(folder: Path, enrolled: frozenset[str]) -> bool:
+    left = _MOST_INSIDE
+    try:
+        beside = folders_in(folder)
+    except OSError:
+        return False
+    for entry in beside:
+        if not _can_be_project(entry):
+            continue
+        if enrolled and inbox.identity(Path(entry)) in enrolled:
+            return True
+        if os.path.isfile(f"{entry.path}/t3.json") and not os.path.exists(
+            f"{entry.path}/.git"
+        ):
+            return True
+        repositories = 0
+        with suppress(OSError), os.scandir(entry) as inside:
+            for one in inside:
+                left -= 1
+                if _can_be_project(one) and _is_folder(one):
+                    repositories += os.path.isdir(f"{one.path}/.git")
+                if repositories > 1 or left < 0:
+                    return True
+    return False
+
+
+def _can_be_project(entry: os.DirEntry[str]) -> bool:
+    return not entry.name.startswith(".") and entry.name not in _SKIP_DIRS
 
 
 def _multiple_repositories(
@@ -445,31 +519,16 @@ def resolve_workspace(
     children = cache(_child_git_repos)
     # 1. If an enrolled Harness team workspace exists on this path or an ancestor, anchor there.
     #    Check enrolled team IDs once via a single listdir so we never stat /tmp or / children!
-    teams_dir = cfg.state / "teams"
-    enrolled_ids: set[str] = set()
-    if teams_dir.is_dir():
-        try:
-            enrolled_ids = set(os.listdir(teams_dir))
-        except OSError:
-            enrolled_ids = set()
-    if enrolled_ids:
+    teams = _teams(cfg.state)
+    if teams:
         for folder in (base, *base.parents):
-            if _is_container_excluded(folder):
-                continue
-            direct_id = inbox.identity(folder)
-            if (
-                direct_id in enrolled_ids
-                and (teams_dir / direct_id / "work.sqlite3").is_file()
+            if not _is_container_excluded(folder) and (
+                inbox.identity(folder) in teams
+                or inbox.identity(_canonical_workspace(folder, owner, children))
+                in teams
             ):
                 return folder
-            wid = inbox.identity(_canonical_workspace(folder, owner, children))
-            if (
-                wid != direct_id
-                and wid in enrolled_ids
-                and (teams_dir / wid / "work.sqlite3").is_file()
-            ):
-                return folder
-    # 2. Prefer an explicit parent or one holding distinct repositories.
+    # 2. Prefer an explicit parent or one whose distinct repositories belong together.
     nearest_git: Path | None = None
     for folder in (base, *base.parents):
         if (folder / ".git").exists():
@@ -481,9 +540,11 @@ def resolve_workspace(
             parent != nearest_git
             and not _is_container_excluded(parent)
             and (
-                (parent / ".git").exists()
-                or (parent / "t3.json").is_file()
-                or _multiple_repositories(children(parent), owner)
+                _says_so(parent, teams)
+                or (
+                    _multiple_repositories(children(parent), owner)
+                    and not merely_holds(parent, teams)
+                )
             )
         ):
             return parent
@@ -607,14 +668,17 @@ def _db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
     return config.state / "radar" / (workspace_id(workspace) + ".sqlite3")
 
 
-@contextmanager
 def open_db(
     config: paths.HarnessPaths,
     workspace: Path,
     *,
     write: bool = False,
 ) -> Any:
-    path = _db_path(config, workspace)
+    return _open_store(config, _db_path(config, workspace), write=write)
+
+
+@contextmanager
+def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) -> Any:
     if not write and not path.is_file():
         yield None
         return
@@ -968,6 +1032,11 @@ def claim_paths(
         ).fetchall()
         peers, contact = _claim_records(conn, rows, ts, actor.thread_id)
     _record_thread_workspace(config, actor.thread_id, ws)
+    peers += [
+        c
+        for c in claims_from_around(config, ws, now=ts)
+        if c.path in normalized and c.thread_id != actor.thread_id
+    ]
     holders, me = reported_claims(peers, viewer=actor.thread_id, viewer_host=contact)
     return normalized, [c for c in holders if c.thread_id != me]
 
@@ -989,11 +1058,10 @@ def _release_claims(
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
     ws = workspace.resolve()
-    if not _db_path(config, ws).is_file():
-        return 0
     owners = json.dumps(sorted(ids))
     query = "DELETE FROM claims WHERE thread_id IN (SELECT value FROM json_each(?))"
     args = [owners]
+    normalized: list[str] = []
     if raw_paths:
         normalized = sorted(
             {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
@@ -1002,6 +1070,16 @@ def _release_claims(
             return 0
         query += " AND path IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(normalized))
+    released = 0
+    main = canonical_workspace(ws)
+    if mine := [
+        f"{main.name}/{c.path}"
+        for c in claims_from_around(config, ws)
+        if not normalized or c.path in normalized
+    ]:
+        released = _release_claims(config, main.parent, ids, mine)
+    if not _db_path(config, ws).is_file():
+        return released
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         cur = conn.execute(query, args)
@@ -1016,7 +1094,7 @@ def _release_claims(
                 WHERE NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value))""",
             (owners,),
         )
-        return cur.rowcount
+        return released + cur.rowcount
 
 
 def prune_claim_rows(
@@ -1080,22 +1158,57 @@ def _read_claims(
 ) -> tuple[list[ClaimRecord], dict[str, Any], str]:
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
+    around = claims_from_around(config, ws, now=ts)
     with open_db(config, ws, write=False) as conn:
         cfg = effective_settings(conn)
         if conn is None:
-            return [], cfg, ""
-        cutoff = ts - int(cfg["lease_minutes"]) * 60
-        rows = conn.execute(
-            """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
-               FROM claims c
-               JOIN threads t ON t.thread_id = c.thread_id
-               LEFT JOIN meta m ON m.key='contact:'||c.thread_id AND m.value=c.thread_id
-               WHERE c.updated_at >= ?
-               ORDER BY c.updated_at DESC, c.path, c.thread_id""",
-            (0 if include_expired else cutoff,),
-        ).fetchall()
-        claims, contact = _claim_records(conn, rows, ts, viewer)
+            return around, cfg, ""
+        cutoff = 0 if include_expired else ts - int(cfg["lease_minutes"]) * 60
+        claims, contact = _claims_since(conn, cutoff, ts, viewer)
+    here = {(c.path, c.thread_id) for c in claims}
+    claims += [c for c in around if (c.path, c.thread_id) not in here]
     return claims, cfg, contact
+
+
+def _claims_since(
+    conn: sqlite3.Connection, cutoff: int, ts: int, viewer: str = "", below: str = ""
+) -> tuple[list[ClaimRecord], str]:
+    rows = conn.execute(
+        """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
+           FROM claims c
+           JOIN threads t ON t.thread_id = c.thread_id
+           LEFT JOIN meta m ON m.key='contact:'||c.thread_id AND m.value=c.thread_id
+           WHERE c.updated_at >= ? AND substr(c.path, 1, length(?)) = ?
+           ORDER BY c.updated_at DESC, c.path, c.thread_id""",
+        (cutoff, below, below),
+    ).fetchall()
+    return _claim_records(conn, rows, ts, viewer)
+
+
+def claims_from_around(
+    config: paths.HarnessPaths, workspace: Path, *, now: int | None = None
+) -> list[ClaimRecord]:
+    """What is claimed in this workspace by those who work in the folder around it, as if it had been claimed in here.
+
+    A claim belongs to its file. It must not matter that a session began in the folder of all projects, or that this folder
+    counted as a workspace when the claim was made and does not any more.
+    """
+    main = canonical_workspace(workspace)
+    store = config.state / "radar" / (inbox.identity(main.parent) + ".sqlite3")
+    with _open_store(config, store) as conn:
+        if conn is None or main.parent == main:
+            return []
+        ts = int(time.time()) if now is None else now
+        cutoff = ts - int(effective_settings(conn)["lease_minutes"]) * 60
+        claims, _ = _claims_since(conn, cutoff, ts, below=main.name + "/")
+    return [
+        replace(
+            c,
+            path=c.path.removeprefix(main.name + "/"),
+            checkout=c.checkout and str(Path(c.checkout) / main.name),
+        )
+        for c in claims
+    ]
 
 
 def _claim_records(

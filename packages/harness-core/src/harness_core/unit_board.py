@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
+from collections.abc import Collection
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -639,8 +640,13 @@ def _landed(board: _Board, landed: dict[str, landings.Records]) -> None:
 
 
 def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
+    held: dict[tuple[str, str], tuple[Any, ...]] = {
+        (c.thread_id, c.path): (c.thread_id, c.path, c.checkout, c.updated_at)
+        for c in radar.claims_from_around(config, ws, now=board.now)
+    }
     with radar.open_db(config, ws) as db:
         if db is None:
+            _claimed(board, ws, held.values())
             return
         _begin(db)
         if not any(r[1] == "checkout" for r in db.execute("PRAGMA table_info(claims)")):
@@ -658,6 +664,12 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
         if records.damaged:
             board.issue("landing", "invalid_marker", repos[name])
     _landed(board, landed)
+    held |= {(row[0], row[1]): tuple(row) for row in claims}
+    _claimed(board, ws, held.values())
+
+
+def _claimed(board: _Board, ws: Path, claims: Collection[tuple[Any, ...]]) -> None:
+    repos = {r["repo"]: r for r in board.repos}
     line_paths = {
         (member, path): branch
         for (member, branch), registrations in board.line_checkouts.items()
