@@ -109,8 +109,10 @@ def test_each_message_is_shown_in_full_once_and_then_only_counted(
     assert "your user, typed in T3, 3 min ago" in said
     for run in (first, second):
         assert f'`t3_queue(action="promote_to_steer", queuedRunId="{run}", targetRunId="run:alpha")`' in said  # fmt: skip
-        assert f'`t3_queue(action="cancel", queuedRunId="{run}")`' in said
-    assert "don't do it twice" in said
+    # What is dropped is gone from the thread. Nobody drops what the user has typed.
+    assert f'If it is of no use any more: `t3_queue(action="cancel", queuedRunId="{first}")`' in said  # fmt: skip
+    assert said.count("cancel") == 1 and "your user would no longer find it" in said
+    assert "don't do it twice" in said and "has left the queue" in said
     assert step(one) == "", "only once"
     third = queue.put("One more")
     assert "One more" in (said := step(one)) and "Stop the walk" not in said
@@ -148,7 +150,7 @@ def test_what_does_not_fit_comes_at_the_next_step(one: Machine, queue: Queue) ->
     for _ in range(12):
         # Without a wait: the rest is not held back for another 20 seconds.
         said = step(one, wait=0.01)
-        assert len(said) <= 10_000
+        assert len(said) <= waiting.ROOM["claude"], "with all that stands around them"
         seen += [n for n in map(str, range(31)) if f"<{n}>" in said]
         if len(seen) == 31:
             break
