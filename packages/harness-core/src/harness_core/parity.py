@@ -122,26 +122,34 @@ class UnsafeCheckout(HarnessError):
         }
 
 
-def checked_path(path: Path, *, allow_missing: bool = False) -> Path:
-    """Check each original component *before* folding '..' or consulting Git."""
-    absolute = path.absolute()
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
+def checked_path(
+    path: Path, *, allow_missing: bool = False, below: Path | None = None
+) -> Path:
+    """Check each original component *before* folding '..' or consulting Git.
+
+    What leads to `below` was checked a moment ago, and is not asked again for each of many paths in it.
+    """
+    # Plain text. There can be thousands of paths, and a Path for each component costs ten times as much.
+    written, start = str(path if path.is_absolute() else path.absolute()), "/"
+    if below is not None and written.startswith(f"{below}/"):
+        start = str(below)
+    current = start
+    for part in filter(None, written[len(start) :].split("/")):
         if part == "..":
-            current = current.parent
+            current = os.path.dirname(current)
             continue
-        current = current / part
+        current = os.path.join(current, part)
         try:
-            mode = current.lstat().st_mode
+            mode = os.lstat(current).st_mode
         except FileNotFoundError as exc:
             if allow_missing:
                 continue
-            raise UnsafeCheckout(current, "registration path missing") from exc
+            raise UnsafeCheckout(Path(current), "registration path missing") from exc
         except OSError as exc:
-            raise UnsafeCheckout(current, "registration path unreadable") from exc
+            raise UnsafeCheckout(Path(current), "registration path unreadable") from exc
         if stat.S_ISLNK(mode):
-            raise UnsafeCheckout(current, "symlink in checkout path")
-    return current
+            raise UnsafeCheckout(Path(current), "symlink in checkout path")
+    return Path(current)
 
 
 def _pointer(path: Path, *, prefix: str = "", allow_missing: bool = False) -> Path:
@@ -326,9 +334,9 @@ def checked_checkout(path: Path, *, main: Path | None = None) -> Path:
         slots = dot / "worktrees"
         if slots.is_dir():
             for slot in slots.iterdir():
-                checked_path(slot)
+                checked_path(slot, below=slots)
                 for key in ("HEAD", "commondir", "gitdir"):
-                    checked_path(slot / key, allow_missing=True)
+                    checked_path(slot / key, allow_missing=True, below=slot)
         return root
     slot = _pointer(dot, prefix="gitdir: ")
     store = slot.parent.parent
@@ -1415,6 +1423,8 @@ def _scan(
     except UnsafeCheckout as exc:
         result["issues"].append(exc.issue())
     except (HarnessError, OSError, ValueError, KeyError) as exc:
+        # What is in here by now is no answer about this repository.
+        result["unread"] = True
         issue(
             "scan_failed",
             status,

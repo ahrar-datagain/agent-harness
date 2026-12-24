@@ -8,15 +8,17 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from collections import defaultdict
 from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from harness_core import files
+from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
     import sqlite3
@@ -32,6 +34,9 @@ CREATE TABLE IF NOT EXISTS kept(
 ) STRICT, WITHOUT ROWID;
 COMMIT;
 """
+READER: Final = f"4-{sys.version_info.major}.{sys.version_info.minor}"
+"""What a file says depends on the rules in `migration_map.facts` and on the Python that takes it apart. Raise it with
+the rules."""
 FOLDERS: Final = ("alembic/versions", "migrations/versions")
 """Where a repository that nobody has read yet can have migrations. The same as in `sensors`, which a turn need not load."""
 FRESH_S: Final = 60
@@ -86,6 +91,29 @@ def kept(db: sqlite3.Connection, *names: str) -> Row:
     return {
         name: json.loads(said) for name, said in db.execute(ask, (json.dumps(names),))
     }
+
+
+def headers(
+    state: Path, folder: Path, oids: Collection[str]
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Number and parents of the migrations with these blobs, as far as the map has read them.
+
+    It keeps only what its last look needed. So one that is missing here can be a migration all the same, and whoever asks
+    reads it. The same goes for one of which the map could not read everything.
+    """
+    import sqlite3
+
+    found: dict[str, tuple[str, tuple[str, ...]]] = {}
+    asked = "SELECT oid, said FROM facts WHERE reader = ? AND oid IN (SELECT value FROM json_each(?))"
+    with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+        for _, git in checkouts(folder)[:1]:
+            with opened(store(state, git), wait=0.2) as db:
+                rows = db.execute(asked, (READER, json.dumps([*oids]))) if db else ()
+                for oid, said in rows:
+                    number, parents, *_, problem, _ = json.loads(said)
+                    if number and not problem:
+                        found[oid] = number, tuple(parents)
+    return found
 
 
 def listed(names: Sequence[str], most: int = 3) -> str:

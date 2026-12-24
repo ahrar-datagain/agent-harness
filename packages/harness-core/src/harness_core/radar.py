@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -1744,7 +1744,10 @@ def snapshot(
         [
             f.to_dict()
             for f in sensors_mod.scan_alembic_dirs(
-                ws, dirty_alembic_dirs, touched_files=dirty_alembic_files
+                ws,
+                dirty_alembic_dirs,
+                touched_files=dirty_alembic_files,
+                known=partial(migration_view.headers, config.state),
             )
         ]
         if dirty_alembic_dirs
@@ -2042,8 +2045,11 @@ def build_brief(
     if not policy_error and (asking := notice.hint(config, workspace)):
         news.append(asking)
 
+    silent = {r["repo"] for r in data["leftovers"]["repos"] if r.get("unread")}
+    issues = [i for i in issues if i["repo"] not in silent]
     if (
         quiet_if_clean
+        and not silent
         and not reminders
         and not news
         and not peers
@@ -2067,7 +2073,10 @@ def build_brief(
 
     lines: list[str] = []
     repo_str = (
-        ", ".join(_format_repo_chip(r) for r in repos)
+        ", ".join(
+            f"{r['name']} (not read)" if r["name"] in silent else _format_repo_chip(r)
+            for r in repos
+        )
         if repos
         else Path(str(data["workspace"])).name
     )
@@ -2075,6 +2084,11 @@ def build_brief(
     if data.get("checkout", "root") != "root":
         ws_tag = f"{ws_tag} ({data['checkout']})"
     lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
+    if silent:
+        lines.append(
+            f"Git did not answer in time or failed for {', '.join(sorted(silent))}, so branch and uncommitted files are "
+            "missing here. `harness brief` looks again."
+        )
     lines.extend(reminders)
     if issues:
         lines.append(
@@ -2755,7 +2769,7 @@ def _scan_post_edit_whispers(
     claimed_paths: Sequence[str],
 ) -> tuple[str, list[str], dict[str, str]]:
     """Run fast single-file AST sensors on edited source files; silent on clean edits."""
-    from harness_core import sensors, telemetry
+    from harness_core import migration_view, sensors, telemetry
 
     ws = workspace.resolve()
     scannable: list[str] = []
@@ -2773,7 +2787,8 @@ def _scan_post_edit_whispers(
     if not scannable:
         return "", [], {}
 
-    findings = sensors.scan_paths(ws, scannable)
+    known = partial(migration_view.headers, config.state)
+    findings = sensors.scan_paths(ws, scannable, known=known)
     by_path: dict[str, list[Any]] = {}
     for f in findings:
         by_path.setdefault(f.path, []).append(f)
@@ -3248,6 +3263,38 @@ def acp_context(
     return "\n\n".join(notices)
 
 
+def _is_ours(importer: str | None, _name: str, _wanted: object) -> bool:
+    return bool(importer) and importer.startswith("harness_core")
+
+
+@contextmanager
+def _loading_late() -> Generator[None]:
+    """In here each of our modules is loaded when something in it is used, and not when another one names it at its top.
+
+    A hook is a new process that somebody waits for, and it needs a small part of what our modules name.
+    """
+    before = sys.get_lazy_imports(), sys.get_lazy_imports_filter()
+    sys.set_lazy_imports_filter(_is_ours)
+    sys.set_lazy_imports("all")
+    try:
+        yield
+    finally:
+        sys.set_lazy_imports(before[0])
+        sys.set_lazy_imports_filter(before[1])
+
+
+@contextmanager
+def _start_in_time(event: str) -> Generator[None]:
+    """The start of a session is ended after `START_S`. Without an answer from Git before that, it says the rest."""
+    if event != "SessionStart":
+        yield
+        return
+    from harness_core.leak import repository
+
+    with repository.within(START_S / 2):
+        yield
+
+
 def hook() -> None:
     """Advisory-only hook entrypoint invoked by Claude, Codex, and Antigravity."""
     event = sys.argv[2]
@@ -3260,7 +3307,8 @@ def hook() -> None:
         data = json.load(sys.stdin.buffer)
         if isinstance(data, dict):
             handler = acp_context if acp else context
-            message = handler(event, cast(dict[str, Any], data), Path(sys.argv[3]))
+            with _loading_late(), _start_in_time(event):
+                message = handler(event, cast(dict[str, Any], data), Path(sys.argv[3]))
     except (
         OSError,
         ValueError,

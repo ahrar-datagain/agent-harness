@@ -5,10 +5,13 @@ import re
 import signal
 import subprocess
 import tarfile
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Final
 
 from harness_core.errors import HarnessError
 
@@ -40,6 +43,28 @@ def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
     }
 
 
+GIT_S: Final = 120
+_ends: float | None = None
+
+
+@contextmanager
+def within(seconds: float) -> Generator[None]:
+    """In here Git has so many seconds, for all questions together. One that it has not answered by then has failed.
+
+    For a hook that is ended at a fixed moment. It can still say what it knows, and what it could not ask.
+    """
+    global _ends
+    before, _ends = _ends, time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _ends = before
+
+
+def _time_left() -> float:
+    return GIT_S if _ends is None else max(0.0, min(GIT_S, _ends - time.monotonic()))
+
+
 def git(
     cwd: Path,
     *args: str,
@@ -60,7 +85,7 @@ def git(
             env=offline(env),
         ) as proc:
             try:
-                out, _ = proc.communicate(data, timeout=120)
+                out, _ = proc.communicate(data, timeout=_time_left())
             except BaseException:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)

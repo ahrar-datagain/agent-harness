@@ -22,7 +22,7 @@ import fnmatch
 import json
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -798,10 +798,19 @@ def parse_alembic_source(
     return alembic_header(tree)[:2]
 
 
-def _git_untracked_and_origin_names(
+type Headers = Mapping[str, tuple[str, tuple[str, ...]]]
+"""Revision and parents of migrations, by the blob that Git has of them."""
+type KnownHeaders = Callable[[Path, Collection[str]], Headers]
+"""What somebody has read of these blobs in this folder. One that is not in the answer is read here."""
+
+
+def _git_names(
     folder: Path,
-) -> tuple[frozenset[str], frozenset[str], str]:
-    """Return (untracked_basenames, origin_basenames, origin_ref) for an Alembic folder."""
+) -> tuple[frozenset[str], frozenset[str], str, dict[str, str]]:
+    """Return (untracked_basenames, origin_basenames, origin_ref, blobs) for an Alembic folder.
+
+    `blobs` has the files in it that are on disk as they are in the index.
+    """
     # Hooks load this module alone, so it takes nothing else along at the top.
     from harness_core.leak.repository import offline
 
@@ -815,15 +824,17 @@ def _git_untracked_and_origin_names(
             check=False,
         )
     except OSError, subprocess.SubprocessError:
-        return frozenset(), frozenset(), ""
+        return frozenset(), frozenset(), "", {}
     if top_proc.returncode != 0:
-        return frozenset(), frozenset(), ""
+        return frozenset(), frozenset(), "", {}
     repo_root = Path(top_proc.stdout.strip()).resolve()
     try:
         rel_dir = folder.resolve().relative_to(repo_root).as_posix()
     except ValueError:
-        return frozenset(), frozenset(), ""
+        return frozenset(), frozenset(), "", {}
     untracked: set[str] = set()
+    blobs: dict[str, str] = {}
+    changed: set[str] = set()
     try:
         uproc = subprocess.run(
             [
@@ -831,6 +842,9 @@ def _git_untracked_and_origin_names(
                 "-C",
                 str(repo_root),
                 "ls-files",
+                # Each file with a letter: H is on disk as in the index. With -v one that Git was told not to look at has
+                # a small letter, so it is none of those.
+                *("-v", "-z", "--stage", "--cached", "--modified"),
                 "--others",
                 "--exclude-standard",
                 "--",
@@ -838,17 +852,27 @@ def _git_untracked_and_origin_names(
             ],
             capture_output=True,
             text=True,
+            errors="surrogateescape",
             timeout=3,
             env=offline(),
             check=False,
         )
         if uproc.returncode == 0:
-            for line in uproc.stdout.splitlines():
-                name = Path(line.strip()).name
-                if name:
-                    untracked.add(name)
+            for entry in filter(None, uproc.stdout.split("\0")):
+                about, _, path = entry.partition("\t")
+                if about.startswith("? "):
+                    untracked.add(entry[2:].rpartition("/")[2])
+                    continue
+                letter, _, oid, stage = about.split(" ")
+                name = path.removeprefix(rel_dir + "/")
+                if letter == "H" and stage == "0":
+                    blobs[name] = oid
+                else:
+                    changed.add(name)
     except OSError, subprocess.SubprocessError:
         pass
+    for name in changed:
+        blobs.pop(name, None)
     origin_names: set[str] = set()
     origin_ref = ""
     if untracked:
@@ -898,24 +922,31 @@ def _git_untracked_and_origin_names(
                 break
             except OSError, subprocess.SubprocessError:
                 continue
-    return frozenset(untracked), frozenset(origin_names), origin_ref
+    return frozenset(untracked), frozenset(origin_names), origin_ref, blobs
 
 
-def parse_alembic_dir(folder: Path) -> AlembicGraph:
-    """Parse an entire Alembic versions directory via Python AST (accurate multi-line & typed headers)."""
+def parse_alembic_dir(folder: Path, known: KnownHeaders | None = None) -> AlembicGraph:
+    """Parse an entire Alembic versions directory via Python AST (accurate multi-line & typed headers).
+
+    There can be hundreds of files, and mostly one of them is new. `known` may answer for the others.
+    """
     revs: dict[str, AlembicRevision] = {}
     referenced: set[str] = set()
     if not folder.is_dir():
         return AlembicGraph(folder, revs, (), frozenset(), frozenset(), "")
-    untracked, origin_names, origin_ref = _git_untracked_and_origin_names(folder)
+    untracked, origin_names, origin_ref, blobs = _git_names(folder)
+    read: Headers = known(folder, blobs.values()) if known and blobs else {}
     for py in sorted(folder.glob("*.py")):
         if py.name == "__init__.py":
             continue
-        try:
-            text = py.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        rev, downs = parse_alembic_source(text, filename=py.name)
+        if header := read.get(blobs.get(py.name, "")):
+            rev, downs = header
+        else:
+            try:
+                text = py.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            rev, downs = parse_alembic_source(text, filename=py.name)
         if not rev:
             continue
         revs[rev] = AlembicRevision(
@@ -942,6 +973,7 @@ def scan_alembic_dirs(
     *,
     touched_files: Sequence[str] = (),
     config: SensorConfig | None = None,
+    known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
     """Scan Alembic directories for multi-head forks and untracked parent chaining."""
     ws = workspace.resolve()
@@ -955,7 +987,7 @@ def scan_alembic_dirs(
     for folder in sorted(migration_dirs):
         if not folder.is_dir():
             continue
-        graph = parse_alembic_dir(folder)
+        graph = parse_alembic_dir(folder, known)
         try:
             rel_dir = folder.resolve().relative_to(ws).as_posix()
         except ValueError:
@@ -1019,6 +1051,7 @@ def scan_paths(
     rel_paths: Sequence[str],
     *,
     config: SensorConfig | None = None,
+    known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
     """Run all enabled architectural sensors on the specified workspace-relative paths."""
     ws = workspace.resolve()
@@ -1058,7 +1091,11 @@ def scan_paths(
     if alembic_dirs:
         findings.extend(
             scan_alembic_dirs(
-                ws, alembic_dirs, touched_files=touched_migrations, config=cfg
+                ws,
+                alembic_dirs,
+                touched_files=touched_migrations,
+                config=cfg,
+                known=known,
             )
         )
 

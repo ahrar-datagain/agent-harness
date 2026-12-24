@@ -5,7 +5,7 @@ Nothing here changes a note, an index file or what a command exits with.
 """
 
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -27,7 +27,10 @@ def hint(config: paths.HarnessPaths, workspace: Path) -> str:
     not valid is said here and stops neither of the two."""
     try:
         given = _given(config, workspace, stores.caller())
-        count = sum(len(_listing(store).notes) for store in given)
+        # Every session waits for this. It counts names and shows none, so the quick look at them is enough.
+        count = sum(
+            len(_listing(store, notes.credential_word).notes) for store in given
+        )
     except HarnessError as exc:
         if exc.code.startswith("workspace_policy"):
             return "Notes warning · " + render(exc)
@@ -48,9 +51,11 @@ def _given(
     return [s for s in found if s.present and stores.may_read(s, provider)]
 
 
-def _listing(store: stores.Store) -> folders.Listing:
+def _listing(
+    store: stores.Store, closed: Callable[[str], bool] = notes.credential_named
+) -> folders.Listing:
     with folders.opened(store) as top:
-        return folders.listing(top)
+        return folders.listing(top, closed)
 
 
 @dataclass(frozen=True)
