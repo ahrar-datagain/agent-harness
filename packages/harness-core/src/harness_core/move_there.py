@@ -774,6 +774,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "items": note.get("items", []),
             "kept": note.get("kept", {}),
             "last": note.get("last", ""),
+            "withdrawn": note.get("withdrawn", []),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
         }
@@ -1034,8 +1035,9 @@ def last_answer(answers: Iterable[tuple[datetime, str]]) -> datetime | None:
 def _last_answer(told: Mapping[str, Any]) -> str:
     """Where the thread stood, in its own words.
 
-    T3 puts messages that never got a number of their own behind all others, however old they are. So the end of the
-    conversation can be old work. Each message has kept its time, and that alone counts here.
+    T3 puts messages that never got a number of their own behind all others, however old they are: those that somebody
+    took back from the queue, and an answer that was cut off. So the end of the conversation can be old work. Each
+    message has kept its time, and that alone counts here.
     """
     thread: str = told["thread"]
     rows = _asked(
@@ -1062,14 +1064,19 @@ def _last_answer(told: Mapping[str, Any]) -> str:
     if not when:
         return ""
     at, place, _, text = last = answers[when]
-    asked = [one for one in sorted(said) if one[2] == "user" and one > last]
+    withdrawn = {datetime.fromisoformat(one) for one in told.get("withdrawn", ())}
+    asked = [
+        one
+        for one in sorted(said)
+        if one[2] == "user" and one > last and one[0] not in withdrawn
+    ]
     behind = len(said) - place - sum(one[1] > place for one in asked)
     where = f"entry {place} of {len(said)} in your conversation"
     lines = [f"Your last answer is of {at.astimezone():%d %b at %H:%M}, {where}."]
     if behind:
         lines.append(
-            f"T3 put {behind} entries behind it that are OLDER, or reports of your helpers. They are no new work: don't "
-            "start any of it again."
+            f"T3 put {behind} entries behind it that are OLDER, reports of your helpers, or taken back before you got "
+            "them. They are no new work: don't start any of it again."
         )
     if asked:
         # These came after the answer, wherever they stand, so they are no old work.
@@ -1081,6 +1088,11 @@ def _last_answer(told: Mapping[str, Any]) -> str:
         lines.append(
             f"OPEN: after your last answer you were written to {len(asked)} time(s), and nobody has answered yet"
             f"{last_ones}: {shown}."
+            + (
+                ""
+                if known
+                else " One that was taken back from the queue looks the same."
+            )
         )
     return f"{' '.join(lines)} In it you said:\n“{_cut(text, _QUOTED)}”"
 

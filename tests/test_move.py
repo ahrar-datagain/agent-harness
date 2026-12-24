@@ -109,7 +109,8 @@ class World:
         self.mode, self.one = "good", threading.Lock()
         self.before: Callable[[], None] = lambda: None
         self.asked: list[str] = []
-        # What T3 has no number for in a conversation, and what helpers reported to a thread.
+        # What T3 has no number for in a conversation, as with a message that was taken back from the queue, and what
+        # helpers reported to a thread.
         self.loose, self.reports = set[str](), list[str]()
         tools = base / "tools"
         tools.mkdir()
@@ -237,11 +238,21 @@ class World:
         self.count += 1
         if loose:
             self.loose.add(f"m{self.count}")
+        if loose and role == "user":
+            self.ask(
+                self.here,
+                "INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, status, payload_json) VALUES(?, ?, ?, ?)",
+                f"r{self.count}",
+                thread,
+                "cancelled",
+                json.dumps({"startedAt": None}),
+            )
         self.ask(
             self.here,
-            "INSERT INTO orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json, streaming)"
-            " VALUES(?, ?, ?, ?, ?, 0)",
+            "INSERT INTO orchestration_v2_projection_messages(message_id, run_id, thread_id, role, created_at, payload_json,"
+            " streaming) VALUES(?, ?, ?, ?, ?, ?, 0)",
             f"m{self.count}",
+            f"r{self.count}",
             thread,
             role,
             at,
@@ -2406,15 +2417,16 @@ def test_many_files_that_were_held_back_do_not_fill_the_greeting(world: World) -
 
 
 def _long_ago(world: World) -> None:
-    """A thread as it was in reality: steers and a cut-off answer without a number, helpers, and a last answer."""
+    """A thread as it was in reality: taken back and cut off without a number, a steer, helpers, and a last answer."""
     old, now = "2026-12-23T12:{:02d}:00.000Z", "2026-12-24T11:{:02d}:00.000Z"
     world.say("t1", "build the tool", "user", old.format(0))
     for at in range(1, 4):
-        world.say("t1", f"STEER {at}", "user", old.format(at), loose=True)
+        world.say("t1", f"TAKEN BACK {at}", "user", old.format(at), loose=True)
     world.say("t1", "helper is done", "user", old.format(9), loose=True, notification=1)
     world.say("t1", "cut off by a rest", at="2026-12-24T05:35:00.000Z", loose=True)
     world.say("t1", "move to b", "user", now.format(5))
     world.say("t1", "I look around first.", at=now.format(6))
+    world.say("t1", "STEER: be quick", "user", now.format(7))
     world.say(
         "t1", "Released. OPEN: the pull request. I wait for you.", at=now.format(8)
     )
@@ -2440,16 +2452,14 @@ def test_the_last_answer_is_said_whatever_t3_puts_behind_it(world: World) -> Non
     assert [text[:9] for (text,) in rows[-4:]] == [
         "Subagents",
         "## A seco",
-        "STEER 3",
+        "TAKEN BAC",
         "cut off b",
     ]
     told = _session(world, Path(record["arrived"]["folder"]))
     assert LAST in told
-    assert "entry 4 of 10 in your conversation" in told
-    assert (
-        "T3 put 6 entries behind it that are OLDER, or reports of your helpers" in told
-    )
-    assert "without an answer" not in told and "STEER" not in told
+    assert "entry 5 of 11 in your conversation" in told
+    assert "T3 put 6 entries behind it that are OLDER, reports of your helpers" in told
+    assert "OPEN: after" not in told and "TAKEN BACK" not in told
 
 
 def test_a_thread_that_came_by_a_click_hears_what_it_said_after_it_was_made_ready(
@@ -2498,20 +2508,30 @@ def test_what_nobody_answered_and_a_long_answer_are_said_in_short(world: World) 
 def test_what_came_after_the_last_answer_is_open_and_never_called_old(
     world: World,
 ) -> None:
-    """Also between old entries, and with the reports of helpers behind it."""
+    """Also between old entries, and with the reports of helpers behind it. What was taken back is not open."""
     world.thread(world.project("shop", "api"))
     _long_ago(world)
     world.say("t1", "Which one is it?", "user", "2026-12-24T11:09:00.000Z")
-    world.say("t1", "Please answer.", "user", "2026-12-24T11:10:00.000Z", loose=True)
+    world.say("t1", "Do that", "user", "2026-12-24T11:10:00.000Z", loose=True)
+    world.say("t1", "Please answer.", "user", "2026-12-24T11:11:00.000Z", loose=True)
+    # Somebody gave this one to the running turn instead of taking it back.
+    world.ask(
+        "a",
+        "INSERT INTO orchestration_v2_projection_turn_items VALUES(?, ?, ?)",
+        "t1",
+        "user_message",
+        json.dumps({"messageId": f"m{world.count}"}),
+    )
     record = world.go()
     world.use("b")
     told = _session(world, Path(record["arrived"]["folder"]))
-    # Of the 8 behind it, 4 are old and 2 are reports.
-    assert "entry 4 of 12 in your conversation. T3 put 6 entries behind it" in told
+    # Of the 9 behind it, 4 are old, 2 are reports, and one was taken back.
+    assert "entry 5 of 14 in your conversation. T3 put 7 entries behind it" in told
     old, _, still = told.partition("OPEN: ")
-    assert "written to 2 time(s), and nobody has answered yet: entry 5 of" in still
-    assert "“Which one is it?”; entry 12 of" in still and "“Please answer.”" in still
-    assert "Which one" not in old and "STEER" not in told and LAST in still
+    assert "written to 2 time(s), and nobody has answered yet: entry 6 of" in still
+    assert "looks the same" not in told and "Do that" not in told
+    assert "“Which one is it?”; entry 14 of" in still and "“Please answer.”" in still
+    assert "Which one" not in old and "TAKEN BACK" not in told and LAST in still
 
 
 def test_a_thread_that_answers_while_it_is_being_sent_is_sent_again(

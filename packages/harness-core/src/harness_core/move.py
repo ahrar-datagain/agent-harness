@@ -187,6 +187,7 @@ _THREADS: Final = "orchestration_v2_projection_threads"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _ACCOUNTS: Final = "orchestration_v2_projection_provider_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
+_ITEMS: Final = "orchestration_v2_projection_turn_items"
 _PROJECTS: Final = "projection_projects"
 _TIMES: Final = "scheduled_tasks"
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
@@ -201,11 +202,13 @@ _COLUMNS: Final[dict[str, dict[str, str]]] = {
         ),
         "TEXT",
     ),
-    _RUNS: {"thread_id": "TEXT", "status": "TEXT"},
+    _RUNS: dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT"),
+    _ITEMS: dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"),
     _ACCOUNTS: {"thread_id": "TEXT", "payload_json": "TEXT"},
     _MESSAGES: {
         **dict.fromkeys(
-            ("message_id", "thread_id", "role", "created_at", "payload_json"), "TEXT"
+            ("message_id", "thread_id", "run_id", "role", "created_at", "payload_json"),
+            "TEXT",
         ),
         "streaming": "INTEGER",
     },
@@ -266,6 +269,16 @@ _SAID: Final = f"""
 _ANSWERS: Final = f"""
     SELECT created_at, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.text') END
       FROM {_MESSAGES} WHERE thread_id = ? AND role = 'assistant' AND streaming = 0
+"""
+# What somebody took back while it still waited, and what was then given to the running turn instead.
+_NEVER_BEGUN: Final = f"""
+    SELECT m.message_id, m.created_at FROM {_MESSAGES} m JOIN {_RUNS} r ON r.run_id = m.run_id
+     WHERE m.thread_id = ?1 AND r.thread_id = ?1 AND m.role = 'user' AND r.status = 'cancelled'
+       AND CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') IS NULL END
+"""
+_GIVEN: Final = f"""
+    SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.messageId') END
+      FROM {_ITEMS} WHERE thread_id = ? AND type = 'user_message'
 """
 
 
@@ -332,6 +345,20 @@ def last_answer(thread: str) -> str:
         (datetime.fromisoformat(at), text or "") for at, text in rows
     )
     return when.isoformat() if when else ""
+
+
+def taken_back(thread: str, since: str) -> list[str]:
+    """When messages were written after the last answer that somebody took back before the thread got them."""
+    after = datetime.fromisoformat(since) if since else None
+    with _store() as db:
+        rows = [
+            (one, datetime.fromisoformat(at))
+            for one, at in db.execute(_NEVER_BEGUN, (thread,))
+        ]
+        if late := {one: at for one, at in rows if not after or at > after}:
+            for (one,) in db.execute(_GIVEN, (thread,)):
+                late.pop(one, None)
+    return [at.isoformat() for at in late.values()]
 
 
 def _task(one: Mapping[str, Any]) -> str:
@@ -586,6 +613,7 @@ def look(
     record["left"] = _held(config, thread, folder)
     # Whoever waits for a person's click goes on answering after this look.
     record["last"] = "" if card else last_answer(thread)
+    record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
     record["items"] = open_items(config, thread, folder, repos)
@@ -866,6 +894,7 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "items": record["items"],
         "kept": record["kept"],
         "last": record["last"],
+        "withdrawn": record["withdrawn"],
         "to": record["machine"],
         "linked": record["linked"],
         "repos": [{key: row[key] for key in keep} for row in record["repos"]],

@@ -112,7 +112,7 @@ still, its last answer before the move has to say so.
 ### The order of the conversation
 
 **The end of a conversation that has arrived can be old work.** T3 (0.1.17) orders messages by the number of their entry
-in a turn. A message that never got one, such as one that was sent into a running turn or an answer that a restart cut
+in a turn. A message that never got one, such as one that was taken back from the queue or an answer that a restart cut
 off, goes behind all others, whatever its time. T3 also puts the reports of helpers near the end. In one real move 23
 older entries stood behind the last answer. We can't change that order from here: T3 reads and sends the conversation
 itself, and takes no text from us for a move without a click.
