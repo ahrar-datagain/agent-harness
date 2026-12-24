@@ -395,7 +395,17 @@ def hook() -> None:
         said = migration_view.at_event(event, payload, state)
         # After an edit Antigravity can take no text.
         others = neighbours.at_event(payload, state, not acp or event != "PostToolUse")
-        message = "\n\n".join(filter(None, (message, said, others)))
+        # Claude has a hook of its own for this after every step. Codex has this one after an edit.
+        waits = ""
+        if os.environ.get("T3CODE_THREAD_ID") and (
+            event in ("UserPromptSubmit", "PreInvocation")
+            or event == "PostToolUse"
+            and payload.get("tool_name") == "apply_patch"
+        ):
+            from harness_core import waiting
+
+            waits = waiting.at_event(event, payload, state)
+        message = "\n\n".join(filter(None, (message, said, others, waits)))
     if message or acp:
         from harness_core import inbox
 

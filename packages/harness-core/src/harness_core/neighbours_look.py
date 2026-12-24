@@ -28,7 +28,10 @@ from harness_core import (
     neighbours_place,
     own_changes,
     paths,
+    pulls,
+    pulls_ask,
     threads,
+    waiting,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
@@ -597,8 +600,11 @@ class _Look:
         touched = (self.due | again | never) & of_git.keys()
         told: dict[str, set[str]] = defaultdict(set)
         open_: dict[str, set[str]] = defaultdict(set)
+        forgotten = kept.get("pulls", (0.0, {}))[1]
+        pulls_ = {row["url"] for row in forgotten.get("of", ())}
         with neighbours.writing(state) as db:
             for machine, *_, said in parts(db):
+                pulls_ |= {row["url"] for row in said.get("pulls", {}).get("of", ())}
                 for id_, tips in said.get("lines", {}).items():
                     told[id_].update(tips if machine != seen.machine else ())
                 for about in said.get("people", {}).values():
@@ -641,16 +647,30 @@ class _Look:
         broken = {f"{rule['broken']}{GOES_ON}" for rule in rules if rule.get("broken")}
         blind = self.blind(folders)
         offer = self.offer(kept)
+        linked = self.linked(kept, pulls_)
+        more = {"offer": offer["said"], "linked": linked}
+        more["pulls"] = pulls_ask.said(forgotten)
+        try:
+            more["waits"] = waiting.everywhere(state)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read which messages wait in T3's queue")
+        try:
+            more["left"] = pulls.left(state)
+        except ValueError, OSError:
+            # Somebody has decided it, so nobody writes over it and it is named.
+            broken.add("could not read which pull requests are to be left alone")
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
-            news = _say_all(db, work, repos, short, heard, cannot_, offer["said"])
+            news = _say_all(db, work, repos, short, heard, cannot_, more)
             here = {"id": seen.machine}
             keep(
                 db, now, here=here, heard=heard, repos=short, failed=self.failed, due=[]
             )
             if offer is not kept.get("offer", (0.0, {}))[1]:
                 keep(db, now, offer=offer)
+            if linked is not kept.get("linked", (0.0, {}))[1]:
+                keep(db, now, linked=linked)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
             # Who runs and who rests is said in a line as well, and need not be of this second.
             if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
@@ -687,19 +707,31 @@ class _Look:
         try:
             projects, links = threads.for_work()
             # In a project that somebody has switched off nothing is read.
-            wanted = [
-                one
-                for one in projects
-                if not _quiet(self.config, radar.canonical_workspace(Path(one[1])))
+            off = [
+                folder
+                for _, folder in projects
+                if _quiet(self.config, radar.canonical_workspace(Path(folder)))
             ]
+            wanted = [one for one in projects if one[1] not in off]
             with self.step():
-                said, ids = neighbours_place.offer(
+                said, ids, unread = neighbours_place.offer(
                     wanted, links, last["ids"], self.failed
                 )
         except ERRORS:
             # Then this machine is named as one that says nothing of its room. The list does not wait for it.
             return {**last, "said": {}}
-        return {"said": said, "ids": ids}
+        return {"said": said, "ids": ids, "off": off, "unread": unread}
+
+    def linked(
+        self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]
+    ) -> Row:
+        """Which threads here have linked the pull requests that somebody has forgotten. It is read once in a minute."""
+        at, last = kept.get("linked", (0.0, {}))
+        fresh = 0 <= self.now - at < ALL_S and last.get("urls") == sorted(urls)
+        if fresh or not urls and not last:
+            return last
+        ways, over = threads.linked(urls)
+        return {"to": ways, "over": over, "urls": sorted(urls)}
 
     def troubled(self, seen: threads.Look) -> bool:
         """T3 is here and cannot be read. The threads stay as they were known last, and everybody is told why."""
@@ -921,7 +953,7 @@ def _say_all(
     short: Mapping[str, Row],
     heard: Row,
     unread: Sequence[tuple[str, str]],
-    offer: Row,
+    more: Row,
 ) -> bool:
     """Put what was read into parts. True if one has changed that others should know soon."""
     here, now = work.seen.machine, work.now
@@ -962,7 +994,7 @@ def _say_all(
         "unread": [why for why, _ in unread],
         "whose": [id_ for _, id_ in unread],
         "trouble": "",
-        "offer": offer,
+        **more,
     }
     changed = say(db, here, {**new, THREADS: said}, now)
     # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one.
@@ -1010,7 +1042,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
     nobody else knows."""
     state = config.state
     _whole(state)
-    teller, memory = Teller(config), Memory()
+    teller, memory, asker = Teller(config), Memory(), pulls_ask.Asker(config)
     # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
     stays = files.open_sqlite(neighbours.store(state))
     try:
@@ -1051,8 +1083,9 @@ def _reads(config: paths.HarnessPaths) -> bool:
                     ready = time.monotonic() + pause
                     with neighbours.writing(state) as db:
                         keep(db, time.time(), cost=round(cost, 3))
-            over = now - began > LIFE_S
-            idle = now - last > STAYS_S and now >= ready
+            asker.goes()
+            over = now - began > LIFE_S and not asker.busy()
+            idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and teller.due() == float("inf")):
                 neighbours.leaves(state)
                 # Whoever noted something in this moment took this one for alive.
@@ -1066,6 +1099,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
         neighbours.leaves(state)
         raise
     finally:
+        asker.ends()
         teller.ends()
         stays.close()
     if teller.new.is_set():

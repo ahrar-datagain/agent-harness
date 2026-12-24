@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from harness_core import compact as compact_core
-from harness_core import paths, radar, scale
+from harness_core import paths, radar, scale, waiting
 from harness_core.guard import codex, settings
 
 from . import hooks
@@ -19,12 +19,13 @@ from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
 from .probes import Check
 
-Feature = Literal["scale", "ux", "radar"]
+Feature = Literal["scale", "ux", "radar", "waiting"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
     "ux": "harness_core.ux.hooks",
     "radar": "harness_core.radar",
+    "waiting": "harness_core.waiting",
 }
 
 
@@ -35,6 +36,11 @@ def marker_name(feature: Feature) -> str:
 def limit(event: str) -> int:
     """After how many seconds a provider ends a hook. Only the start of a session has more to say than fits in five."""
     return radar.START_S if event == "SessionStart" else 5
+
+
+def native(event: str) -> str:
+    """What the provider calls it."""
+    return "PostToolUse" if event == waiting.STEP else event
 
 
 def entry(
@@ -59,7 +65,9 @@ def entry(
         argv.append("acp")
     if not all(s.isprintable() for s in argv):
         raise ValueError
-    command = f"# {marker}\nexec " + shlex.join(argv)
+    # Whatever runs after every step ends in the shell nearly always, before Python starts.
+    gate = waiting.gate(root) if event in ("PostToolBatch", waiting.STEP) else ""
+    command = f"# {marker}\n{gate}exec " + shlex.join(argv)
     handler: dict[str, Any] = {
         "type": "command",
         "command": command,
@@ -77,9 +85,13 @@ def entry(
         spec["matcher"] = "^apply_patch$" if is_codex else "^(Edit|MultiEdit|Write)$"
         if acp:
             spec["matcher"] = "^(write_file|edit_file)$"
+        if feature == "waiting":
+            # Each provider puts something of its own before the name of T3's tool.
+            spec["matcher"] = f"^.*({'|'.join((*waiting.SENDS, waiting.CALLS))})$"
     return settings.Registration(
-        event,
-        (marker_name(feature), load),
+        native(event),
+        # Codex has two of these for one event, so each is known by the whole of its name.
+        (marker,) if feature == "waiting" else (marker_name(feature), load),
         spec,
         marker if acp else "hooks",
     )
@@ -127,7 +139,11 @@ def bind(
     return spec
 
 
-def events_for(feature: Feature, acp: bool) -> tuple[str, ...]:
+def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
+    if feature == "waiting":
+        if is_codex:
+            return waiting.CODEX_EVENTS
+        return waiting.ACP_EVENTS if acp else waiting.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
     events = scale.ACP_EVENTS if acp else scale.EVENTS
@@ -148,7 +164,7 @@ def for_home(
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
     preview = action == "show" or dry
-    events = events_for(feature, acp)
+    events = events_for(feature, acp, is_codex)
     runtime = (
         None if remove or feature == "ux" else installed_runtime(config.home, feature)
     )
@@ -176,7 +192,7 @@ def for_home(
             print(ev, label)
             if not remove:
                 spec = bind(build(ev, root, is_codex, acp), runtime)
-                print(settings.compact({spec.container: {ev: [spec.entry]}}))
+                print(settings.compact({spec.container: {spec.event: [spec.entry]}}))
         return True
     if action in ("add", "remove"):
         for ev in order:
@@ -226,7 +242,7 @@ def for_home(
                 and row.get("handlerType") == "command"
                 and row.get("async") is False
                 and row.get("enabled") is True
-                and row.get("eventName") == ev[0].lower() + ev[1:]
+                and row.get("eventName") == native(ev)[0].lower() + native(ev)[1:]
                 and (row.get("matcher") or "") == spec.get("matcher", "")
                 and row.get("trustStatus") == "trusted"
             )
@@ -307,7 +323,7 @@ def manage(
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
-    family: Literal["radar", "scale", "compact"],
+    family: Literal["radar", "scale", "compact", "waiting"],
     repair: bool,
 ) -> tuple[Check, bool]:
     from . import compact
@@ -318,7 +334,8 @@ def _runtime_check(
     code = f"hooks.{family}.{binary}.runtime"
     name = f"{label} {family}"
     cli = '"$HOME/.local/bin/harness" '
-    command = cli + ("radar hooks" if family == "radar" else family)
+    # The waiting messages come and go with the radar.
+    command = cli + ("radar hooks" if family in ("radar", "waiting") else family)
     fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
     show = command + " show --agent " + binary
     changed = False
@@ -335,7 +352,11 @@ def _runtime_check(
         ), False
     try:
         conf = compact.load(root) if family == "compact" else {}
-        events = compact_core.EVENTS if family == "compact" else events_for(family, acp)
+        events = (
+            compact_core.EVENTS
+            if family == "compact"
+            else events_for(family, acp, binary == "codex")
+        )
 
         def plan(event: str) -> settings.Change:
             if family == "compact":
@@ -347,7 +368,8 @@ def _runtime_check(
             return settings.plan(path, root / event, registration=bind(spec, runtime))
 
         plans = {ev: plan(ev) for ev in events}
-        if not any(c.existing or c.planned_stage for c in plans.values()):
+        absent = not any(c.existing or c.planned_stage for c in plans.values())
+        if absent and family != "waiting":
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
@@ -451,12 +473,13 @@ def inspect_runtime_hooks(
                 )
             )
             continue
-        for family in ("radar", "scale", "compact"):
+        for family in ("radar", "waiting", "scale", "compact"):
             if family == "compact" and target.provider != "claude":
                 continue
+            shown = "radar" if family == "waiting" else family
             if (
-                f"agent-harness-{family}-" not in text
-                and f"from harness_core.{family} import hook" not in text
+                f"agent-harness-{shown}-" not in text
+                and f"from harness_core.{shown} import hook" not in text
             ):
                 continue
             check, changed = _runtime_check(config, target, family, repair)

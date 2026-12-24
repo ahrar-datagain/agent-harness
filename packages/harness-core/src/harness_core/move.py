@@ -232,6 +232,7 @@ _FIELDS: Final = (
     "linkOrigin",
     "pullRequests",
     "creationSource",
+    "settledOverride",
 )
 _ARCHIVED: Final = """
     CASE WHEN t.archived_at IS NOT NULL THEN 1
@@ -325,7 +326,7 @@ def seen(thread: str) -> dict[str, Any]:
         fields = json.loads(about[3]) if about[3] else [None] * len(_FIELDS)
         others: list[tuple[str, str, int]] = db.execute(_OTHERS, (thread,)).fetchall()
         below = db.execute(_HELPERS, (thread,)).fetchall()
-    folder, going, relation, account, model, origin, pulls, source = fields
+    folder, going, relation, account, model, origin, pulls, source, settled = fields
     open_tasks: list[dict[str, Any]] = [
         one for raw in tasks if raw for one in json.loads(raw)
     ]
@@ -335,6 +336,7 @@ def seen(thread: str) -> dict[str, Any]:
         "root": about[1] or "",
         "folder": folder or "",
         "archived": bool(about[2]),
+        "settled": settled == "settled",
         "going": going or {},
         # A helper that its lead's own session runs. T3 shows it as a thread, and nobody can write to it.
         "inside": relation == "subagent" and source == "provider",
@@ -520,8 +522,9 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
 
 def open_items(
     config: paths.HarnessPaths, thread: str, folder: Path, repos: Sequence[Path]
-) -> list[str]:
-    """The open work items of this thread. An item lives on one machine, so it stays, and is closed there.
+) -> tuple[list[str], list[str]]:
+    """The open work items of this thread, as sentences and as numbers. An item lives on one machine, so it stays, and is
+    closed there.
 
     Only read here. Over there `harness work` knows nothing of them, and starting one there would open it twice.
     An item belongs to where it was started: the project, one of its repositories, or the folder around it.
@@ -529,6 +532,7 @@ def open_items(
     from harness_core import work
 
     where, mine, said = here(config), radar.owner_ids(thread), list[str]()
+    keys: list[str] = []
     stores = {
         work.db_path(config, one): radar.canonical_workspace(one)
         for one in (folder, *repos)
@@ -547,7 +551,8 @@ def open_items(
             continue
         if items:
             said.append(_stay_open(items, place, where, work.OPEN_ITEMS_READ))
-    return said
+            keys += [key for key, _, _ in items]
+    return said, keys
 
 
 def _stay_open(
@@ -692,12 +697,14 @@ def look(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
         )
     record["lead"] = lead = lead_of(thread)
+    # Whoever waits for a person's click can get new work until then.
+    record["settled"] = not card and now["settled"]
     # Whoever waits for a person's click goes on answering after this look.
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
-    record["items"] = open_items(config, thread, folder, repos)
+    record["items"], keys = open_items(config, thread, folder, repos)
     rows = move_code.each(
         lambda one: move_code.describe(Path(one["path"]), kind),
         [{"path": str(one)} for one in repos],
@@ -713,7 +720,10 @@ def look(
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
-        return [*move_code.stays(row), *_open_secrets(row)]
+        # The last part of an address is its own number, or only which one it was of several that were started at once.
+        last = thread.rsplit(":", 1)[-1]
+        own = (row["branch"], thread, last if len(last) > 3 else "", *keys)
+        return [*move_code.stays(row, own), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]
     record["stashes"] = [
@@ -979,6 +989,7 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "kept": record["kept"],
         "last": record["last"],
         "lead": record["lead"],
+        "settled": record["settled"],
         "withdrawn": record["withdrawn"],
         "to": record["machine"],
         "linked": record["linked"],
@@ -1174,6 +1185,8 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
         raise move_code.Again("the thread has answered somebody in the meantime.")
     if taken_back(record["thread"], record["last"]) != record["withdrawn"]:
         raise move_code.Again("somebody has taken a message back in the meantime.")
+    if seen(record["thread"])["settled"] != record["settled"]:
+        raise move_code.Again("somebody has settled it, or taken it out of that.")
     folder = Path(record["folder"])
     record["top"] = move_code.top_of(folder) if record["kind"] == "many" else None
     save(config, record, "leaving")

@@ -24,7 +24,6 @@ from contextlib import closing
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,6 +40,7 @@ from harness_core import (
     move_projects,
     move_t3,
     move_there,
+    neighbours,
     paths,
     radar,
     work,
@@ -1590,7 +1590,9 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     lost = git(web, "rev-parse", "--short", "HEAD")
     git(web, "reset", "-q", "--hard", "HEAD~1")
     kept = git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "kept")
-    git(web, "update-ref", "refs/keep/two", kept)
+    # Two of them have the name of its branch. Other work of the project holds the others, and that is no warning.
+    for name in "fix-it_saved", "fix/it", "fix/it2", "other":
+        git(web, "update-ref", f"refs/keep/{name}", kept)
     _submodule(world, web)
     (web / ".env").write_text("KEY=1")
     (folder / "tools").symlink_to(world.base / "tools")
@@ -1599,12 +1601,23 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     assert os.readlink(there / "tools") == str(world.base / "tools")
     assert record["left"] == [
         "web: the submodule sub comes there empty, until `git submodule update --init`",
-        "web: 1 name(s) such as refs/keep/two hold commits that neither the conversation nor the notes mention. They "
+        "web: 2 name(s) of your own work, such as refs/keep/fix/it, hold commits that neither the conversation nor the notes mention. They "
         "stay here",
         "web: 1 earlier state(s) that only the history of this folder (reflog) knows stay here, the newest is "
         f"{lost} “taken back”",
         "web/.env goes along as open work, and such files hold secrets",
     ]
+
+
+def test_a_place_in_a_row_is_no_name_of_a_thread(world: World) -> None:
+    """Threads that were started at once have the same address, and 0, 1, 2 at its end."""
+    folder = world.thread(world.project("shop", "api"), "thread:mcp:0a1b:2c3d:1")
+    kept = git(folder / "api", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "kept")
+    for name in "other-phase-1", "thread-mcp-0a1b-2c3d-1":
+        git(folder / "api", "update-ref", f"refs/keep/{name}", kept)
+    said = [one for one in world.go("thread:mcp:0a1b:2c3d:1")["left"] if "own" in one]
+    assert len(said) == 1
+    assert "1 name(s) of your own work, such as refs/keep/thread-mcp-" in said[0]
 
 
 def test_stashes_stay_and_the_thread_hears_of_them_before_and_after(
@@ -2162,8 +2175,8 @@ def test_machines_have_the_names_that_people_use(world: World, name: str) -> Non
         assert state == world.home("a") / ".local/state/agent-harness"
         return name
 
-    ours = SimpleNamespace(name_here=name_here)
-    world.patch.setitem(sys.modules, "harness_core.neighbours", ours)
+    # Only this one answer: others in the same process need the rest of it.
+    world.patch.setattr(neighbours, "name_here", name_here)
     folder = world.thread(world.project("shop", "api"))
     there = Path(world.go()["arrived"]["folder"])
     world.use("b")
@@ -2219,7 +2232,7 @@ def _work_stores(world: World) -> dict[str, bytes]:
 
 
 def _open(world: World, folder: Path) -> list[str]:
-    return move.open_items(world.config, "t1", folder, move_code.find(folder)[1])
+    return move.open_items(world.config, "t1", folder, move_code.find(folder)[1])[0]
 
 
 def _closes(world: World, said: str, **words: str) -> None:
@@ -2964,6 +2977,92 @@ def test_ones_own_thread_does_not_go_with_others(
     assert command.run(["thread", "--thread", "t1", "--thread", "t2", "--to", "b"]) == 1
     assert "Move the others first" in capsys.readouterr().err
     assert move.records(world.config) == []
+
+
+@pytest.mark.parametrize(
+    ("ref", "own", "is_own"),
+    [
+        ("refs/keep/fix-it_saved", "fix/it", True),
+        ("refs/keep/pre_fix-it", "fix/it", True),
+        ("refs/keep/fix/it/2", "fix/it", True),
+        ("refs/keep/sp-123_wip", "SP-123", True),
+        ("refs/keep/mcp-launch-0a1b", "mcp:launch:0a1b", True),
+        ("refs/keep/0a1b/tip", "0a1b", True),
+        ("refs/keep/sp-1234", "SP-123", False),
+        ("refs/keep/prefix-it", "fix/it", False),
+        ("refs/keep/other", "", False),
+    ],
+)
+def test_a_name_is_the_threads_own_however_its_signs_are_written(
+    ref: str, own: str, is_own: bool
+) -> None:
+    assert move_code.is_named_after(ref, ["", own]) is is_own
+
+
+SETTLE = "say so in one line, call `t3_thread_organize` with `action: settle`"
+
+
+@pytest.mark.parametrize("late", ["", "asked", "answered"])
+def test_a_thread_that_was_settled_is_asked_to_settle_again(
+    world: World, late: str
+) -> None:
+    """T3 lets everybody who arrives begin a turn. Whoever was needed again since then stays open."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    world.set("a", "t1", settledOverride="settled")
+    world.say("t1", "I am finished.")
+    if late == "asked":
+        world.say("t1", "one more thing", "user", "2026-12-24T04:00:00.000Z")
+
+    def answers() -> None:
+        """In the last moment, when T3 has been asked already."""
+        world.say("t1", "one more", "user", "2026-12-24T04:00:00.000Z")
+        world.say("t1", "Next I will do it.", at="2026-12-24T04:01:00.000Z")
+
+    if late == "answered":
+        world.before = answers
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert ("Something is OPEN" in told) is (late == "asked")
+    assert (SETTLE in told, "action: settle" in told) == (not late, not late)
+    assert "Next I will do it." in told or late != "answered"
+
+
+def test_a_thread_that_is_taken_out_of_settled_while_it_is_sent_stays_open(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    world.set("a", "t1", settledOverride="settled")
+    world.say("t1", "I am finished.")
+    real = move.send
+
+    def send(*args: Any) -> None:
+        real(*args)
+        world.set("a", "t1", settledOverride="active")
+
+    world.patch.setattr(move, "send", send)
+    record = world.go()
+    assert any("taken it out of that" in one for one in world.asked)
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "I am finished." in told and "action: settle" not in told
+
+
+def test_a_thread_that_came_by_a_click_is_not_asked_to_settle(world: World) -> None:
+    """It can have got new work between the command and the click, and nobody here knows."""
+    _commit_all(world.thread(world.project("shop", "api")) / "api")
+    world.set("a", "t1", settledOverride="settled")
+    _off(world)
+    record = move.card(world.config, move.begin(world.config, "b", "t1", []))
+    world.set("a", "t1", settledOverride="active")
+    _click(world, record["project_id"])
+    world.use("b")
+    ((new,),) = world.ask(
+        "b", "SELECT thread_id FROM orchestration_v2_projection_threads"
+    )
+    told = _session(world, Path(world.row("b", new)["worktreePath"]))
+    assert "You were moved from" in told and "action: settle" not in told
 
 
 def test_a_fork_is_told_what_stays_here(world: World) -> None:

@@ -6,11 +6,11 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import paths, t3_runs
 from harness_core.errors import HarnessError
@@ -82,6 +82,12 @@ _HEARD: Final = f"""
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.updated_at >= ?2 AND m.role = 'user' AND coalesce(here, there) IS NOT NULL
      GROUP BY 1, 2, 3, 4
+"""
+_LINKED: Final = f"""
+    SELECT t.thread_id, {_json("t", "pullRequests")} many, {_json("t", "branchPullRequest")} one,
+           {_json("t", "archivedAt", "deletedAt", "settledOverride", "lineage.parentThreadId", "handoff.state", "handoff.environmentId", "handoff.threadId")}
+      FROM {_THREADS} t
+     WHERE coalesce(many, '[]') <> '[]' OR one IS NOT NULL
 """
 _QUOTES: Final = str.maketrans('`"', "''")
 _TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
@@ -205,6 +211,54 @@ def follow(moved: Mapping[Address, Address], address: Address) -> Address:
     while (then := moved.get(address)) and then not in seen:
         seen.add(address := then)
     return address
+
+
+def _tables(said: object) -> list[dict[str, Any]]:
+    """One or many, as T3 keeps them. What has another form is none."""
+    many = cast(list[object], said) if isinstance(said, list) else [said]
+    return [cast(dict[str, Any], one) for one in many if isinstance(one, dict)]
+
+
+def linked(
+    urls: Collection[str],
+) -> tuple[dict[str, list[tuple[str, str]]], dict[str, float]]:
+    """Of these pull requests the threads that have linked them in T3, each by its address and whether it is the `thread` or
+    the `parent` of one that is closed. And which are merged or closed, and since when T3 knows it."""
+    ways: dict[str, list[tuple[str, str]]] = {}
+    over: dict[str, float] = {}
+    if not urls or not (here := machine()):
+        return ways, over
+    columns: Mapping[str, str] = {"thread_id": "TEXT", "payload_json": "TEXT"}
+    try:
+        with t3_runs.table_reader(
+            {_THREADS: columns},
+            {},
+            functions=("coalesce", "json_extract", "json_valid"),
+        ) as db:
+            rows = db.execute(_LINKED).fetchall()
+    except OSError, sqlite3.Error, HarnessError:
+        return ways, over
+    # GitHub takes big and small letters for the same.
+    same = {url.lower(): url for url in urls}
+    for id_, many, one, about in rows:
+        archived, deleted, settled, parent, state, there, thread = json.loads(about)
+        gone = state == "departed" and there and thread
+        closed = not gone and (archived or deleted or settled == "settled")
+        way = (there, thread) if gone else (here, parent if closed else id_)
+        for pull in _tables(json.loads(many or "[]")) + _tables(
+            json.loads(one or "[]")
+        ):
+            if not (url := same.get(str(pull.get("url")).lower())):
+                continue
+            # One that is closed is named also without a parent. So nobody says that there was none.
+            its = ways.setdefault(url, [])
+            kind = "parent" if closed else "thread"
+            if all(way) and (said := ("\t".join(way), kind)) not in its:
+                its.append(said)
+            for seen in _tables(pull.get("snapshot")):
+                if seen.get("state") in ("merged", "closed"):
+                    over[url] = max(over.get(url, 0.0), _seconds(seen.get("syncedAt")))
+    return ways, over
 
 
 def for_work() -> tuple[list[tuple[str, str]], list[str]]:
