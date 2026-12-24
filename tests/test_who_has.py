@@ -227,6 +227,7 @@ def test_the_same_words_in_the_same_second_are_still_two_commits(
     now = next(day.clock)
     day.clock = itertools.repeat(now)
     one, two = (day.commit(day.folder(name), name, "wip") for name in ("b1", "b2"))
+    of_other_words = day.commit(day.folder("b5"), "b5", "tidy")
     with monkeypatch.context() as other:
         other.setenv("GIT_AUTHOR_NAME", "Somebody else")
         of_another = day.commit(day.folder("b3"), "b3", "wip")
@@ -234,6 +235,7 @@ def test_the_same_words_in_the_same_second_are_still_two_commits(
     a_second_later = day.commit(day.folder("b4"), "b4", "wip")
     assert where(day, of_another) == "Made on 'b3'. On 'b3'."
     assert where(day, a_second_later) == "Made on 'b4'. On 'b4'."
+    assert where(day, of_other_words) == "Made on 'b5'. On 'b5'."
     assert where(day, one) == f"Made on 'b1'. {ALIKE} 'b2'. On 'b1'."
     assert where(day, two) == f"Made on 'b2'. {ALIKE} 'b1'. On 'b2'."
     day.commit(day.root, "ahead")
