@@ -133,18 +133,19 @@ def git_packs_check(changes: list[str] | None = None) -> Check | None:
         )
     if now.value is None:
         if changes is None:
-            why = git_packs.hindrance()
+            hindered = git_packs.hindrance()
             way = (
-                f"The harness can't set it for you: {why} Run `{git_packs.SET}`, or set it where you keep it."
-                if why
+                f"The harness can't set it for you: {hindered.why} {hindered.way}"
+                if hindered
                 else f"Run harness doctor --fix, or yourself `{git_packs.SET}`."
             )
-            return said("you" if why else "fix", f"{danger}: {name} is not set.", way)
-        if trouble := git_packs.write():
+            state = "you" if hindered else "fix"
+            return said(state, f"{danger}: {name} is not set.", way)
+        if hindered := git_packs.write():
             return said(
                 "you",
-                f"{danger}: {name} is not set, and nothing was written. {trouble}",
-                f"Run `{git_packs.SET}`, or set it where you keep it.",
+                f"{danger}: {name} is not set, and nothing was written. {hindered.why}",
+                hindered.way,
             )
         now = git_packs.setting()
         changes.append(

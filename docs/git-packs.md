@@ -53,11 +53,18 @@ change nothing. A shallow or partial clone lacks commits on purpose, and nothing
 | --- | --- |
 | Names of one remote, such as `refs/remotes/origin/…` | `git fetch origin` |
 | Names of several remotes | Take the empty names away: `git update-ref -d NAME COMMIT`. The next `git fetch` of each remote brings them back |
-| Anything else, also a branch that is checked out | `git fetch ADDRESS +COMMIT:refs/keep/NAME`, from any repository that still has the commit |
-| A commit that nobody has any more | `git update-ref -d NAME COMMIT`. This loses nothing more, as the commit is already gone |
+| Anything else, also a branch that is checked out, or the `HEAD` of a worktree | `git fetch ADDRESS +COMMIT:refs/keep/NAME`, from any repository that still has the commit |
 
 Git refuses a fetch as long as any other name is still broken. So bring back all names of one remote in one command, and
 take the others away first.
+
+If nobody has the commit any more, only its empty name is left to take away. This loses nothing more:
+
+| What it is | What to run |
+| --- | --- |
+| A name that is checked out nowhere | `git update-ref -d NAME COMMIT` |
+| A branch that is checked out | First `git switch` to another branch in that folder, then the same command. The other way round, the next commit there would begin a new history without the old one |
+| The `HEAD` of a worktree | `git switch` to a branch in that folder. If the folder is gone, `git worktree prune` |
 
 ## Set on purpose
 
@@ -65,7 +72,8 @@ take the others away first.
 | --- | --- |
 | `repack.packKeptObjects` in your own Git settings, whatever the value | Leaves it. If it is `false`, `harness doctor` names the file |
 | `false` in one repository | Leaves it. `harness doctor --workspace PATH` names the repository |
-| Your settings file is a link, or can't be written | Writes nothing, and says why. Run the command above, or add the line where you keep the file |
+| `false` for some folders only, with `includeIf` in your settings | Writes nothing, as a line for all could override yours. Set it to true yourself, above that `includeIf` |
+| Your settings file or a folder on the way to it is a link, or it can't be written | Writes nothing, and says why. Run the command above, or add the line where you keep the file |
 | `maintenance.auto` or `gc.auto` | Never looks at it, never changes it |
 
 To take the setting back: `git config --global --unset repack.packKeptObjects`.

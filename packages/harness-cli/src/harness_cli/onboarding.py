@@ -727,16 +727,18 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 )
             )
 
+    everywhere = git_packs.setting().value
     for repo in repos:
         # harness: allow-loop-io a repository has settings and names of its own
-        own_value = git_packs.setting(repo)
-        if own_value.value is False and own_value.scope in ("local", "worktree"):
+        here = git_packs.setting(repo)
+        # False for the whole machine is said there, once.
+        if here.value is False and everywhere is not False:
             checks.append(
                 Check(
                     "workspace",
                     "workspace.kept_packs",
                     "you",
-                    f"{repo.name}: {git_packs.SETTING} is false in this repository, so Git can lose a commit that several"
+                    f"{repo.name}: {git_packs.SETTING} is false here ({here.where}), so Git can lose a commit that several"
                     " fetches bring at the same moment.",
                     "Somebody has set it there, so the harness leaves it.",
                     note=True,

@@ -1883,9 +1883,8 @@ def snapshot(
             for r in repos
         ],
         "leftovers": inventory,
-        "lost_commits": git_packs.said(
-            [Path(r["path"]) for r in inventory["repos"] if not r.get("unread")]
-        ),
+        # Also of one that could not be read: a missing commit can be the reason.
+        "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
         "around_missing": [

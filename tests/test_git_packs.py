@@ -110,7 +110,7 @@ def test_the_setting_keeps_a_commit_that_is_fetched_again_while_git_packs(
         x.with_suffix(".keep") for x in packs(shop) - before if x.suffix == ".pack"
     )
     if protected:
-        assert git_packs.write() == ""
+        assert git_packs.write() is None
     wrap = tmp_path / "exec"
     wrap.mkdir()
     for file in Path(git(shop, "--exec-path")).iterdir():
@@ -190,7 +190,9 @@ def test_what_somebody_has_set_stays(
     assert found["note"] or found["state"] == "ok"
 
 
-@pytest.mark.parametrize("how", ["file", "folder", "gone", "named"])
+@pytest.mark.parametrize(
+    "how", ["file", "folder", "gone", "named", "config", "xdg", "named folder", "far"]
+)
 def test_settings_behind_a_link_are_left_and_said(
     home: Path,
     tmp_path: Path,
@@ -199,9 +201,20 @@ def test_settings_behind_a_link_are_left_and_said(
     how: str,
 ) -> None:
     kept = tmp_path / "dotfiles"
-    kept.mkdir()
-    (kept / "config").write_text("[user]\n\tname = x\n")
-    if how == "folder":
+    (kept / "git").mkdir(parents=True)
+    for file in (kept / "config", kept / "git/config"):
+        file.write_text("[user]\n\tname = x\n")
+    if how in ("config", "xdg"):
+        # Everything of this person's `.config` is kept elsewhere.
+        link = home / (".config" if how == "config" else "mine")
+        link.symlink_to(kept)
+        if how == "xdg":
+            monkeypatch.setenv("XDG_CONFIG_HOME", str(link))
+    elif how in ("named folder", "far"):
+        link = (home if how == "named folder" else tmp_path) / "linked"
+        link.symlink_to(kept)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(link / "config"))
+    elif how == "folder":
         (home / ".config").mkdir()
         (home / ".config/git").symlink_to(kept)
     elif how == "named":
@@ -214,8 +227,82 @@ def test_settings_behind_a_link_are_left_and_said(
         assert found["state"] == "you" and not changed
         assert "is a link to" in found["message"] + found["next"]
         assert git_packs.SET in found["next"]
-    assert (kept / "config").read_text() == "[user]\n\tname = x\n"
+    for file in (kept / "config", kept / "git/config"):
+        assert file.read_text() == "[user]\n\tname = x\n"
     assert not (kept / "none").exists()
+
+
+def test_a_relative_folder_for_settings_is_nobodys(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is another one for each folder that Git runs in, so it can't hide what the home has."""
+    (tmp_path / "here/git").mkdir(parents=True)
+    (tmp_path / "here/git/config").write_text("[user]\n\tname = x\n")
+    (home / ".gitconfig").symlink_to(tmp_path / "none")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "here")
+    hindered = git_packs.write()
+    assert hindered and str(home / ".gitconfig") in hindered.why
+    assert not (tmp_path / "none").exists()
+
+
+def test_a_home_that_is_a_link_itself_is_no_reason(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "way").symlink_to(home)
+    monkeypatch.setenv("HOME", str(tmp_path / "way"))
+    assert git_packs.write() is None and (home / ".gitconfig").is_file()
+
+
+def test_settings_that_a_variable_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "mine")
+    Path("mine").write_text("[repack]\n\tpackKeptObjects = false\n")
+    assert git_packs.setting() == git_packs.Setting(False, str(tmp_path / "mine"))
+    Path("mine").write_text("")
+    assert git_packs.write() is None and git_packs.setting().value
+    assert "packKeptObjects = true" in Path("mine").read_text()
+    # An empty one switches the person's settings off.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "")
+    for words in (["doctor"], ["doctor", "--fix"]):
+        found, changed = doctor(capsys, *words)
+        assert found["state"] == "you" and not changed
+        assert "GIT_CONFIG_GLOBAL is empty" in found["message"] + found["next"]
+
+
+@pytest.mark.parametrize("value", ["false", "true", "", "maybe"])
+def test_a_value_for_some_folders_is_not_overridden(
+    home: Path,
+    two: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    _, shop = two
+    file = home / ".gitconfig"
+    text = f'[includeIf "gitdir:{shop.parent}/"]\n\tpath = work\n'
+    file.write_text(text)
+    lines = f"[repack]\n\tpackKeptObjects = {value}\n" if value else "[user]\n"
+    (home / "work").write_text(lines)
+    for words in (["doctor"], ["doctor", "--fix"]):
+        found, changed = doctor(capsys, *words)
+        if value in ("true", ""):
+            continue
+        assert found["state"] == "you" and not changed and file.read_text() == text
+        assert "above the `includeIf`" in found["next"]
+        assert str(home / "work") in found["next"]
+    if value in ("true", ""):
+        assert changed and git_packs.setting().value and git_packs.setting(shop).value
+    if value == "false":
+        assert git_packs.setting(shop).value is False
+
+
+def test_the_harness_writes_only_what_nobody_has_set(home: Path) -> None:
+    file = home / ".gitconfig"
+    file.write_text("[repack]\n\tpackKeptObjects = false\n")
+    assert git_packs.write() == git_packs.Hindrance(f"It is false in {file}.")
+    assert file.read_text() == "[repack]\n\tpackKeptObjects = false\n"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can write everywhere")
@@ -299,6 +386,116 @@ def test_a_missing_commit_is_told_and_the_way_brings_it_back(
     git(shop, "rev-list", "--objects", "--quiet", "--all")
 
 
+GONE = "12345678" * 5
+
+
+@pytest.mark.parametrize(
+    "ref", ["refs/remotes/origin/main", "refs/heads/main", "refs/stash", "HEAD"]
+)
+def test_it_is_told_also_where_the_repository_cannot_be_read_for_it(
+    two: tuple[Path, Path], ref: str
+) -> None:
+    """Ahead and behind can't be counted without these. Then "not read" would be all that anybody hears."""
+    _, shop = two
+    (shop / ".git" / ref).write_text(GONE + "\n")
+    assert "bad object" in git(shop, "fetch", "origin", "main:refs/heads/x", ok=False)
+    gone = git_packs.lost(shop)
+    assert gone and [(one.ref, one.oid) for one in gone.names] == [(ref, GONE)]
+    text, data = radar.build_brief(paths.resolve(), shop, quiet_if_clean=True)
+    assert data["lost_commits"] == [f"{gone} {gone.way}"]
+    assert data["lost_commits"][0] in text.splitlines()
+    assert f"MISSING COMMIT {gone}" in radar.format_radar_text(data)
+
+
+@pytest.mark.parametrize("folder", ["there", "gone"])
+def test_the_head_of_another_worktree_counts(
+    two: tuple[Path, Path], tmp_path: Path, folder: str
+) -> None:
+    _, shop = two
+    other = tmp_path / "other"
+    git(shop, "worktree", "add", "-q", "--detach", str(other))
+    assert git_packs.lost(shop) is None
+    (shop / ".git/worktrees/other/HEAD").write_text(GONE + "\n")
+    if folder == "gone":
+        shutil.rmtree(other)
+    gone = git_packs.lost(shop)
+    assert gone and str(gone).startswith(f"shop: the commit of HEAD of {other} (")
+    last = gone.way.split("`")[3].replace("BRANCH", "-c next main")
+    assert ("worktree prune" in last) is (folder == "gone")
+    subprocess.run(last.split(), check=True, cwd="/")
+    assert git_packs.lost(shop) is None
+    git(shop, "fetch", "-q", "origin")
+
+
+def test_a_branch_that_is_checked_out_is_left_before_its_name_goes(
+    two: tuple[Path, Path],
+) -> None:
+    """Else the next commit on it would begin a history of its own."""
+    _, shop = two
+    git(shop, "switch", "-qc", "mine")
+    (shop / ".git/refs/heads/mine").write_text(GONE + "\n")
+    gone = git_packs.lost(shop)
+    assert gone
+    _, fetch, _, switch, _, take, _ = gone.way.split("`")
+    assert fetch == f"git -C {shop} fetch ADDRESS +{GONE}:refs/keep/{GONE[:12]}"
+    # From any folder, as everybody reads it where they are.
+    for command in (switch.replace("BRANCH", "main"), take):
+        subprocess.run(command.split(), check=True, cwd="/", capture_output=True)
+    assert git_packs.lost(shop) is None
+    assert git(shop, "status", "--short") == ""
+
+
+@pytest.mark.parametrize(
+    ("refspec", "ref", "remote"),
+    [
+        ("+refs/heads/*:refs/remotes/origin/*", "refs/remotes/origin/a", "origin"),
+        (
+            "+refs/heads/main:refs/remotes/origin/main",
+            "refs/remotes/origin/main",
+            "origin",
+        ),
+        ("+refs/heads/main:refs/remotes/origin/main", "refs/remotes/origin/main2", ""),
+        (
+            "+refs/heads/x*y:refs/remotes/origin/x*y",
+            "refs/remotes/origin/x1y",
+            "origin",
+        ),
+        ("+refs/heads/x*y:refs/remotes/origin/x*y", "refs/remotes/origin/x1", ""),
+        ("+refs/heads/special:", "refs/heads/mine", ""),
+        ("refs/heads/special", "refs/heads/mine", ""),
+        ("^refs/heads/special", "refs/heads/mine", ""),
+    ],
+)
+def test_a_remote_brings_back_only_what_it_fills(
+    two: tuple[Path, Path], refspec: str, ref: str, remote: str
+) -> None:
+    _, shop = two
+    git(shop, "config", "remote.origin.fetch", refspec)
+    (shop / ".git" / ref).write_text(GONE + "\n")
+    gone = git_packs.lost(shop)
+    assert gone and gone.remote == remote
+
+
+@pytest.mark.parametrize(
+    ("line", "told"),
+    [
+        *(
+            (f"promisor = {no}", True)
+            for no in ("false", "False", "no", "off", "0", "")
+        ),
+        *((f"promisor{yes}", False) for yes in (" = true", " = yes", " = 1", "")),
+    ],
+)
+def test_only_a_remote_that_promises_is_silent(
+    two: tuple[Path, Path], line: str, told: bool
+) -> None:
+    _, shop = two
+    with (shop / ".git/config").open("a") as file:
+        file.write(f'[remote "origin"]\n\t{line}\n')
+    (shop / ".git/refs/heads/mine").write_text(GONE + "\n")
+    assert (git_packs.lost(shop) is not None) is told
+
+
 def test_a_name_that_its_remote_has_dropped_goes_as_the_page_says(
     two: tuple[Path, Path],
 ) -> None:
@@ -329,7 +526,7 @@ def test_a_commit_that_no_single_remote_has_is_fetched_under_a_name(
     assert git_packs.lost(shop) is None
 
 
-def test_many_names_are_counted_and_cost_two_questions(
+def test_many_names_are_counted_and_cost_three_questions(
     two: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source, shop = two
@@ -347,10 +544,11 @@ def test_many_names_are_counted_and_cost_two_questions(
     monkeypatch.setattr(git_packs, "git", counted)
     gone = git_packs.lost(shop)
     assert gone and len(gone.names) == 301 and "and 298 more is missing" in str(gone)
-    assert asked == ["for-each-ref", "cat-file", "config"]
+    assert asked == ["for-each-ref", "worktree", "cat-file", "config"]
     git(shop, "fetch", "-q")
     asked.clear()
-    assert git_packs.lost(shop) is None and asked == ["for-each-ref", "cat-file"]
+    assert git_packs.lost(shop) is None
+    assert asked == ["for-each-ref", "worktree", "cat-file"]
 
 
 @pytest.mark.parametrize("kind", ["--depth=1", "--filter=blob:none", "--filter=tree:0"])
@@ -378,10 +576,10 @@ def test_an_empty_repository_and_none_at_all(tmp_path: Path) -> None:
 
 
 def test_a_repository_that_turns_it_off_is_named_and_left(
-    two: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    home: Path, two: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _, shop = two
-    assert git_packs.write() == ""
+    assert git_packs.write() is None
 
     def notes() -> list[dict[str, str]]:
         harness_cli.main(["doctor", "--fix", "--workspace", str(shop), "--json"])
@@ -393,6 +591,17 @@ def test_a_repository_that_turns_it_off_is_named_and_left(
     (note,) = notes()
     assert note["message"].startswith("shop: ") and note["note"]
     assert git(shop, "config", "--local", git_packs.SETTING) == "false"
+    git(shop, "config", "--unset", git_packs.SETTING)
+    # The person's own settings can turn it off for some folders.
+    more = home / "work"
+    more.write_text("[repack]\n\tpackKeptObjects = false\n")
+    only = f"includeIf.gitdir:{shop.parent}/.path"
+    subprocess.run(["git", "config", "--global", only, str(more)], check=True)
+    (note,) = notes()
+    assert str(more) in note["message"]
+    # What is false everywhere is said once, for the machine.
+    git(shop, "config", "--global", git_packs.SETTING, "false")
+    assert notes() == []
 
 
 def test_the_pages_say_what_the_harness_does() -> None:
