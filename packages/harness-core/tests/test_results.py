@@ -132,9 +132,12 @@ def lines(*rows: tuple[str, str]) -> str:
     return "".join(json.dumps(row) + "\n" for row in rows)
 
 
+WITH = ("with", "python 3.15.3")
+
+
 def test_two_tests_of_one_name_are_never_taken_for_one() -> None:
     """One of them has passed and the other has said nothing. Only the number found shows it."""
-    text = lines(("found", "a"), ("found", "a"), ("passed", "a"), ("over", ""))
+    text = lines(WITH, ("found", "a"), ("found", "a"), ("passed", "a"), ("over", ""))
     assert results.judge(results.read(text))["wrong"] == [("found more than once", "a")]
 
 
@@ -148,19 +151,29 @@ def test_two_tests_of_one_name_are_never_taken_for_one() -> None:
 )
 @pytest.mark.parametrize("where", ["before the end", "after it"])
 def test_what_somebody_else_has_written_is_no_proof(other: str, where: str) -> None:
-    text, end = lines(("found", "a"), ("passed", "a")), lines(("over", ""))
+    text, end = lines(WITH, ("found", "a"), ("passed", "a")), lines(("over", ""))
     assert results.judge(results.read(text + end))["wrong"] == []
     text += f"{other}\n{end}" if where == "before the end" else f"{end}{other}\n"
     assert results.judge(results.read(text))["wrong"] == [("broke off", "")]
 
 
 def test_double_and_unknown_results_and_half_a_line() -> None:
-    text = lines(("found", "a"), ("passed", "a"), ("failed", "a"), ("passed", "x"))
+    text = lines(
+        WITH, ("found", "a"), ("passed", "a"), ("failed", "a"), ("passed", "x")
+    )
     assert results.judge(results.read(text + '["over", "'))["wrong"] == [
         ("broke off", ""),
         ("more than one result", "a"),
         ("result of an unknown test", "x"),
     ]
+
+
+def test_results_without_a_word_of_their_python_are_not_whole() -> None:
+    """It is written before the first test. So a run that has none was not written by this one alone."""
+    rest = [["found", "a"], ["passed", "a"], ["over", ""]]
+    for before in ([], [["with", "node 24.1.0"]]):
+        assert results.judge([*before, *rest])["wrong"] == [("no versions told", "")]
+    assert results.judge([[*WITH], *rest])["wrong"] == []
 
 
 REPORT: dict[str, Any] = {
@@ -171,8 +184,10 @@ REPORT: dict[str, Any] = {
     "proof": "tests",
     "machine": "big",
     "commit": "a" * 40,
+    "changed": [],
     "tests": results.judge(
-        [["with", "python 3.15.3"], ["found", "a"], ["found", "b"]]
+        [["with", "python 3.15.3"], ["with", "node none"]]
+        + [["found", "a"], ["found", "b"]]
         + [["passed", "a"], ["skipped", "b"], ["over", ""]]
     ),
 }
@@ -196,9 +211,14 @@ def test_a_whole_report_is_read_however_the_run_ended(tmp_path: Path) -> None:
     times = {key: REPORT[key] for key in ("schema", "started_at", "finished_at")}
     assert reads(tmp_path, REPORT) == ""
     # A bad end is a good report. A later field is let through, and a run here has no commit.
-    bad = results.judge([["found", "a"], ["failed", "a"], ["over", ""]])
+    bad = results.judge([["with", "python 3.15.3"], ["found", "a"], ["failed", "a"], ["over", ""]])  # fmt: skip
     assert reads(tmp_path, REPORT | {"exit_code": 1, "tests": bad}) == ""
     assert reads(tmp_path, REPORT | {"later": [None]}) == ""
+    # What a build has made is named and allowed. And without `--tests` a changed file is only named.
+    made = ["only in the folder", "built/"]
+    assert reads(tmp_path, REPORT | {"changed": [made]}) == ""
+    row = REPORT | {"proof": "exit_code", "changed": [made, ["differs", "a.py"]]}
+    assert reads(tmp_path, row) == ""
     here = {key: REPORT[key] for key in REPORT if key not in ("machine", "commit")}
     assert reads(tmp_path, here | {"proof": "exit_code", "tests": None}) == ""
     assert reads(tmp_path, times | {"outcome": "refused", "reason": "x"}) == ""
@@ -253,11 +273,30 @@ CONTRADICTIONS: list[dict[str, Any]] = [
     {"tests": TESTS | {"skipped_names": ["c"]}},
     {"tests": TESTS | {"runtimes": {"python": "3.15.3"}}},
     {"tests": TESTS | {"runtimes": []}},
+    {"tests": TESTS | {"runtimes": {}}},
+    {"tests": TESTS | {"runtimes": {"node": ["none"]}}},
+    {"tests": TESTS | {"runtimes": {"python": []}}},
+    {"tests": TESTS | {"runtimes": {"python": ["3.15.3", "3.15.2"]}}},
+    {"tests": TESTS | {"runtimes": {"python": ["3.15.3"] * 2}}},
+    # The digest of the results follows from the lists. So one that does not is of another run.
+    {"tests": TESTS | {"results": "a" * 64}},
+    {"tests": TESTS | {"skipped_names": ["a"]}},
+    {"tests": TESTS | {"passed": 0, "failed": 1, "not_passed": ["a"]}, "exit_code": 1},
+    # It passes for tests, so no file of the commit was changed.
+    {"changed": [["differs", "a.py"]]},
+    {"changed": [["only in the folder", "b"], ["only in the commit", "a.py"]]},
+    {"changed": [["unreadable", "a.py"]]},
+    {"changed": [["differs"]]},
+    {"changed": {}},
+    {"changed": None},
     {"tests": results.judge([["over", ""]]) | {"wrong": []}},
     {"tests": TESTS | {"passed": 0, "failed": 1, "not_passed": ["a"]}},
     # The command has ended. So every tool was there, and every preparation had gone well.
     {"tools": ["loom-7"]},
     {"tools": {"loom-7": None}},
+    {"tools": {"loom-7": "17.1.0"}},
+    {"tools": {"loom-7": ""}},
+    {"tools": {"loom": "7.1.0"}},
     {"prepare": {"argv": ["a"]}},
     {"prepare": [["a"]]},
     {"prepare": [{"argv": ["a"], "exit_code": 0}]},
@@ -291,6 +330,23 @@ def test_a_report_says_what_was_there_and_how_the_preparations_ended(
 @pytest.mark.parametrize("schema", [2, True, "1", None])
 def test_a_report_of_another_schema_is_none(tmp_path: Path, schema: Any) -> None:
     assert reads(tmp_path, REPORT | {"schema": schema}) == "unknown_schema"
+
+
+def test_lists_in_another_order_are_no_report(tmp_path: Path) -> None:
+    """No run writes them so. Two that did would have two digests for the same results."""
+    for end, key in (("skipped", "skipped_names"), ("failed", "not_passed")):
+        rows = [["with", "python 3.15.3"], ["found", "a"], ["found", "b"]]
+        seen = results.judge([*rows, [end, "a"], [end, "b"], ["over", ""]])
+        row = REPORT | {"exit_code": int(end == "failed"), "tests": seen}
+        assert reads(tmp_path, row) == ""
+        row["tests"] = seen | {key: ["b", "a"]}
+        assert reads(tmp_path, row) == "malformed"
+
+
+def test_neither_commit_nor_machine_is_no_proof_of_tests(tmp_path: Path) -> None:
+    for less in ({"commit"}, {"machine"}, {"commit", "machine"}):
+        row = {key: value for key, value in REPORT.items() if key not in less}
+        assert reads(tmp_path, row) == "malformed", less
 
 
 def test_a_report_without_one_of_its_fields_is_none(tmp_path: Path) -> None:

@@ -193,10 +193,11 @@ def test_a_job_goes_where_there_is_room(
     row = read_report(report)
     assert (row["machine"], row["outcome"]) == ("big", "finished")
     assert row["proof"] == "exit_code" and "only its exit code says how it went" in err
-    # It is asked for this size, and has two cores to give.
+    # It is asked for this size, and has two cores to give at most. So it is said that waiting would be in vain.
     assert harness_cli.main([*ask, "--cores", "3", "--", "true"]) == 70
     err = capfd.readouterr().err
-    assert "it waits here" in err and "big: the cores for runs are taken" in err
+    assert "it waits here" in err
+    assert "big: it asks for more than that machine gives to runs" in err
     # With room here, nobody else is asked.
     (base / "asked").unlink()
     settings.write_text(settings.read_text() + ROOM)

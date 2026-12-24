@@ -124,12 +124,16 @@ def test_what_is_typed_is_what_is_asked(monkeypatch: pytest.MonkeyPatch) -> None
         (over("no_room", reason="settings_invalid"), 75, "host.toml is not valid"),
         (over("timed_out"), 124, "time limit"),
         (over("cancelled"), 130, "cancelled"),
-        # Nothing can be left of what never began. Of anything else somebody has to have seen the end.
-        (Outcome("cancelled", reason="before_the_command"), 130, "it had not begun"),
+        # Somebody has to have seen the end, also of what never began: a service held its place.
+        (over("cancelled", reason="before_the_command"), 130, "it had not begun"),
         (Outcome("cancelled"), 70, "nobody has seen the end"),
-        # A service was made, and it may be there still, though the command has not begun.
         (
-            Outcome("cancelled", reason="before_the_command", run="x"),
+            Outcome("cancelled", reason="before_the_command"),
+            70,
+            "nobody has seen the end",
+        ),
+        (
+            Outcome("not_started", reason="connection_closed"),
             70,
             "nobody has seen the end",
         ),

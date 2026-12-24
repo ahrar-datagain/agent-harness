@@ -154,6 +154,7 @@ class World:
             str(self.there),
         )
         options: dict[str, Any] = {
+            "may": lambda: machine,
             "size": Size(1, GIB // 4, 0),
             "purpose": "check",
             "limit": 60,
@@ -164,7 +165,6 @@ class World:
             self.repo,
             content.tree_of(self.repo, "HEAD"),
             ["sh", "-c", f"{script} # {self.mark}"],
-            may=lambda: machine,
             stop=self.stop,
             tell=self.heard.append,
             **{**options, **more},
@@ -366,19 +366,47 @@ def test_it_ends_while_it_waits_for_a_place(
     assert world.nothing_left()
 
 
-def test_a_cancel_right_before_the_end_of_the_content(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("count", [0, 2])
+@pytest.mark.parametrize("moment", ["before", "in the middle", "at the end", "changed"])
+def test_who_keeps_the_content_back_hears_how_it_ended_there(
+    world: World, monkeypatch: pytest.MonkeyPatch, moment: str, count: int
 ) -> None:
-    whole = trip._packed  # pyright: ignore[reportPrivateUsage]
+    """A service holds the place there by then. So `ended` has to be true at once, and not a little later."""
+    whole, asked = trip._packed, list[int]()  # pyright: ignore[reportPrivateUsage]
+    if moment == "in the middle":
+        (world.repo / "large").write_bytes(os.urandom(LARGE))
+        world.commit()
 
     def packed(*given: Any) -> Iterator[bytes]:
-        yield from whole(*given)
+        assert len(world.live()) == 1
+        blocks = whole(*given)
+        if moment == "in the middle":
+            yield next(blocks)
+        if moment != "at the end":
+            world.stop.set()
+        yield from blocks
         world.stop.set()
 
+    def may() -> trip.Machine:
+        asked.append(len(world.live()))
+        if len(asked) > 1:
+            raise HarnessError("machine_not_for_this_checkout")
+        return trip.Machine(
+            (sys.executable, "-I", str(world.base / "relay.py"), str(world.cut), "whole", "0"),
+            sys.executable, world.uv, str(world.there),
+        )  # fmt: skip
+
     monkeypatch.setattr(trip, "_packed", packed)
-    assert ended(world.go("exit 0"))[0] == "cancelled"
-    assert not Path(f"{world.cut}.end").exists()
-    wait_for(world.nothing_left)
+    more: dict[str, Any] = {"may": may} if moment == "changed" else {}
+    done = world.go("exit 0", tests=bool(count), count=count, **more)
+    assert world.nothing_left()
+    assert (done.outcome.ended, done.outcome.removed) == (True, True)
+    kept = ("not_started", "machine_settings_changed")
+    assert ended(done) == (
+        kept if moment == "changed" else ("cancelled", "before_the_command")
+    )
+    assert asked == ([0, 1] if moment == "changed" else [])
+    assert not Path(f"{world.cut}.end").exists() and done.tests is None
 
 
 @pytest.mark.parametrize("how", ["closed", "deaf", "cancelled"])
@@ -711,7 +739,8 @@ def rows(*pairs: tuple[str, str]) -> str:
 FINE = Outcome("finished", 0, run="x", ended=True, looked=True).to_dict()
 OTHER = Outcome("lost", run="x", ended=True).to_dict()
 TWO = rows(("found", "a"), ("found", "b"))
-ONE_TEST = rows(("found", "a"), ("passed", "a"))
+WITH = ("with", "python 3.15.2")
+ONE_TEST = rows(WITH, ("found", "a"), ("passed", "a"))
 EARLY = ("no_room", "not_started", "cancelled")
 type Said = tuple[bytes, bytes] | trip.Gone | None
 
@@ -727,7 +756,7 @@ def plan(cut: Any = (["a"], ["b"]), found: Any = TWO, **more: Any) -> Said:
 
 def part(number: Any, name: str, text: Any = None, **more: Any) -> Said:
     if text is None:
-        text = rows(("found", name), ("passed", name))
+        text = rows(WITH, ("found", name), ("passed", name))
     none = list[Any]()
     row = {"part": number, "outcome": FINE | more, "rows": text, "changed": none}
     return b"p", json.dumps(row).encode()
@@ -834,6 +863,8 @@ TALKS: dict[str, tuple[int, list[Said], tuple[str, str]]] = {
     "a part that breaks off": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("passed", "a")).rpartition('["over')[0]), B, result()], ("incomplete", "tests")),
     "results of a part that never began": (2, [CONTENT, PLAN, part(1, "a", outcome="no_room", exit_code=None, looked=False)], ("lost", UNKNOWN)),
     "results of a run that never began": (0, [CONTENT, result("not_started", tests=ONE_TEST)], ("lost", UNKNOWN)),
+    "a pass without a version": (0, [CONTENT, result(tests=rows(("found", "a"), ("passed", "a")))], ("incomplete", "tests")),
+    "a part without a version": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("passed", "a"))), B, result()], ("incomplete", "tests")),
     # Another type is not understood, and nothing breaks.
     "a plan without tests": (2, [CONTENT, plan(found=None)], ("lost", UNKNOWN)),
     "a plan of names": (2, [CONTENT, plan(["a", "b"])], ("lost", UNKNOWN)),
@@ -881,6 +912,7 @@ class Talk:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, said: list[Said]) -> None:
         self.left, self.stop, self.sent, self.met = [*said], Stop(), list[bytes](), 0
+        self.closed, self.breaks = 0, False
 
         @contextmanager
         def connected(*_args: object, **_more: object) -> Generator[Talk]:
@@ -895,11 +927,17 @@ class Talk:
         monkeypatch.setattr(trip, "_packed", packed)
 
     def send(self, kind: bytes, _body: bytes = b"") -> None:
+        if kind == b"c" and self.breaks:
+            raise trip.Gone("closed")
         self.sent.append(kind)
 
-    def last(self, kind: bytes, _stop: Stop) -> bool:
-        self.sent.append(kind)
-        return True
+    def last(self, kind: bytes, stop: Stop) -> bool:
+        if not stop.is_set():
+            self.sent.append(kind)
+        return not stop.is_set()
+
+    def close(self) -> None:
+        self.closed += 1
 
     def receive(self, _within: float) -> tuple[bytes, bytes]:
         while (now := self.left.pop(0) if self.left else CLOSED) is STOP:
@@ -964,6 +1002,7 @@ ANSWERS: dict[str, tuple[Said, tuple[str, str]]] = {
     "one tool less": (result(tools=HAD[:1], prepare=READY), ("lost", UNKNOWN)),
     "another tool": (result(tools=[HAD[0], ["ink-2", "2.0"]], prepare=READY), ("lost", UNKNOWN)),
     "one more tool": (result(tools=[*HAD, ["ink-2", "2.0"]], prepare=READY), ("lost", UNKNOWN)),
+    "a tool of another version": (result(tools=[["loom-7", "17.1.0"], HAD[1]], prepare=READY), ("lost", UNKNOWN)),
     "a tool without a version": (result(tools=[HAD[0], ["dye-2"]], prepare=READY), ("lost", UNKNOWN)),
     "a preparation less": (result(tools=HAD, prepare=READY[:1]), ("lost", UNKNOWN)),
     "another preparation": (result(tools=HAD, prepare=[READY[0], done(["c"])]), ("lost", UNKNOWN)),
@@ -1020,6 +1059,49 @@ def test_the_settings_hold_when_something_leaves(
     assert done.outcome.removed == (look != 1)
     # Before the job goes, and before the first byte of the content.
     assert asked == [0, 1][: look + 1]
+
+
+EARLY_END = result("cancelled", "before_the_command")
+HUNG_UP: dict[str, tuple[list[Said], bool, bool]] = {
+    "heard": ([EARLY_END, REMOVED], True, True),
+    "heard late": ([WAITS, EARLY_END, REMOVED], True, True),
+    "not removed": ([EARLY_END, CLOSED], True, False),
+    "it may go on": ([result("cancelled", "before_the_command", ended=False), REMOVED], False, True),
+    "no answer": ([CLOSED], False, False),
+    "silent": ([trip.Gone("silent")], False, False),
+    "it says it has run": ([result(), REMOVED], False, False),
+    "it wants the content again": ([CONTENT, EARLY_END, REMOVED], False, False),
+    "it says it has prepared something": ([result("cancelled", "before_the_command", prepare=READY[:1]), REMOVED], False, False),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", HUNG_UP)
+@pytest.mark.parametrize("why", ["changed", "cancelled", "broken"])
+def test_the_end_of_what_got_no_content_is_only_what_was_heard_of_it(
+    monkeypatch: pytest.MonkeyPatch, why: str, name: str
+) -> None:
+    """Something holds the place there. That it is gone is never said without a word of it."""
+    said, is_over, removed = HUNG_UP[name]
+    talk, looks = Talk(monkeypatch, [CONTENT, *said]), list[int]()
+    talk.breaks = why == "broken"
+
+    def may() -> trip.Machine:
+        looks.append(1)
+        if len(looks) == 2 and why == "cancelled":
+            talk.stop.set()
+        other = "elsewhere" if len(looks) == 2 and why == "changed" else ""
+        return trip.Machine((), "", "", other)
+
+    came = talk.go(0, may, prepare=[["a", "1"]])
+    how = {
+        "changed": ("not_started", "machine_settings_changed"),
+        "cancelled": ("cancelled", "before_the_command"),
+        "broken": ("not_started", "connection_closed"),
+    }
+    assert ended(came) == how[why]
+    assert (came.outcome.ended, came.outcome.removed) == (is_over, removed)
+    # Hung up at once, and before anybody listened for the end.
+    assert talk.closed == 1 and talk.sent.count(b"c") == (why == "cancelled")
 
 
 def test_only_a_result_says_who_has_room(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1186,6 +1268,15 @@ def test_a_machine_without_the_tool_has_nothing_to_give(world: World) -> None:
     asked = Size(1, GIB // 4, 0)
     assert trip.look(machine, asked, ["loom-7"])["obstacle"] == ""
     assert trip.look(machine, asked, ["loom-7", "loom-8"])["obstacle"] == "tool_unknown"
+    # One that has them and could not use them together would be chosen in vain. So would one that is too small for ever.
+    dye = tool(world, "dye-2", "2.0.1")
+    assert trip.look(machine, asked, ["loom-7", "dye-2"])["obstacle"] == ""
+    hides = world.base / "loom-7/bin/dye"
+    hides.write_text(dye.read_text())
+    hides.chmod(0o755)
+    assert trip.look(machine, asked, ["loom-7", "dye-2"])["obstacle"] == "tool_hidden"
+    large = Size(99, GIB // 4, 0)
+    assert trip.look(machine, large, ["loom-7"])["obstacle"] == "room_too_large"
 
 
 def test_a_preparation_runs_once_after_the_build_and_before_the_comparison(

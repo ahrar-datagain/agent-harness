@@ -26,6 +26,12 @@ class Tool:
     version: str
 
 
+def fits(name: str, version: str) -> bool:
+    """Whether a program of this version is what `name` asks for."""
+    named = NAME.fullmatch(name)
+    return bool(named) and version.partition(".")[0] == named[2]
+
+
 def find(config: paths.HarnessPaths, name: str) -> Tool:
     """Where this machine has it, and its whole version. Otherwise the error says what is missing."""
     table = host.settings(config).get("tools", {})
@@ -34,12 +40,12 @@ def find(config: paths.HarnessPaths, name: str) -> Tool:
     place = cast(dict[str, object], table).get(name)
     if not isinstance(place, str):
         raise _missing("tool_unknown", name)
-    program, _, major = name.rpartition("-")
+    program = name.rpartition("-")[0]
     path = host.place(config, place)
     if not path.is_absolute() or path.name != program or not shutil.which(path):
         raise _missing("tool_missing", name)
     version = _version(path)
-    if version.partition(".")[0] != major:
+    if not fits(name, version):
         raise _missing("tool_wrong_version", name, version=version or "none")
     return Tool(path, version)
 

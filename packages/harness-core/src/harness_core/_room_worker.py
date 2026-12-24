@@ -99,12 +99,16 @@ class Steps:
     def empty(self) -> bool:
         return b"populated 0" in os.pread(self.events, 4096, 0).splitlines()
 
+    def alone(self) -> bool:
+        return os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
+
     def settled(self) -> bool:
         """End what the steps have left running, and see that nobody is left.
 
-        Only this process starts others, and each of them enters `work` before it becomes a step. Whoever is beside it all
-        the same has moved there. So that is read next, and then `work` once more, for whoever has gone back meanwhile.
-        Only what goes out, in and out again between these reads is missed.
+        Only this process starts others, and each of them enters `work` before it becomes a step. Whoever is somewhere else
+        all the same has moved there: beside it, or into a group beside it. So these are read next. Then `work` and the
+        place beside it are read once more. In this order nobody gets past with one move, wherever they are and whenever
+        it is. Only who moves twice between these reads is missed.
         """
         until = time.monotonic() + SETTLE_S
         try:
@@ -113,9 +117,9 @@ class Steps:
                 if time.monotonic() > until:
                     return False
                 time.sleep(0.01)
-            alone = os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
+            alone = self.alone()
             below = [row.name for row in os.scandir(self.group) if row.is_dir()]
-            alone = alone and below == ["work"] and self.empty()
+            alone = alone and below == ["work"] and self.empty() and self.alone()
         except OSError:
             return False
         return alone and time.monotonic() <= until
