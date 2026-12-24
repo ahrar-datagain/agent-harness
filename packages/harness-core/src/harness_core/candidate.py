@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import os
-import re
 import shlex
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
+from itertools import batched
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
@@ -31,19 +31,9 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, oid
 from harness_core.leak.repository import lines as git_lines
 
-_FILES = (
-    "diff-tree --stdin -r -m --no-commit-id --no-renames --name-only"
-    " --ignore-submodules=none -z"
-).split()
-# Each commit with the lines that it changes in these files, whatever is set for Git here.
-_PATCHES = (
-    "--literal-pathspecs log --stdin --full-history --sparse --topo-order --reverse"
-    " --no-show-signature --no-color --no-renames -p -U0 --inter-hunk-context=0"
-    " --diff-merges=first-parent --no-ext-diff --no-textconv"
-    " --full-index --submodule=short --ignore-submodules=none"
-).split()
-# Where the lines are, and which files these were. Of a binary file Git says only that.
-_PLACE = re.compile(r"^(?:@@ .*|index \S+(?: \d+)?\n(?!Binary ))", re.M)
+# Of each commit its ID, its parents, its title, and then what a copy of it keeps.
+_COMMITS = "log --no-show-signature --topo-order --reverse -z --stdin".split()
+_COMMITS.append("--format=%H%x00%P%x00%h %s%x00%an%x00%ae%x00%aI%x00%B")
 
 
 class Clash(work.LocalRefusal):
@@ -153,12 +143,12 @@ def _resolve(repos: dict[str, Path], sources: Sequence[str]) -> dict[str, str]:
     return resolved
 
 
-def _merged(repo: Path, asks: Sequence[str]) -> list[merge_preview.Preview]:
+def _merged(repo: Path, asks: Sequence[str], *how: str) -> list[merge_preview.Preview]:
     """Each `base -- ours theirs` in one Git call."""
     raw = parity.read(
         repo,
         *("merge-tree", "--stdin", "--write-tree", "--name-only", "--no-messages"),
-        "-z",
+        *("-z", *how),
         data="".join(ask + "\n" for ask in asks).encode("ascii"),
     )
     try:
@@ -245,7 +235,8 @@ def _piece(
         raise work.LocalRefusal(
             "candidate_not_linear",
             f"{member.unit} has a merge commit in {key}. In the writer's checkout run "
-            f"`git rebase {target}` to use the Build on commit and hand in again.",
+            f"`git rebase --reapply-cherry-picks {target}` to use the Build on commit and hand in again. "
+            "That leaves out what was made in the merge commit itself.",
         )
     if comes.conflicts or comes.clashing:
         raise _conflict(repo, key, member, earlier, published, comes, release=release)
@@ -295,113 +286,88 @@ def _dependency(exc: HarnessError) -> bool:
     }
 
 
-def _rechained(what: str) -> bool:
-    """A replay adds this commit itself. With anything else in it, it is somebody's work."""
-    *_, message, patch = what.split("\0", 4)
-    return message.strip() == land.RECHAINED and all(
-        "down_revision" in line or line.startswith(("diff ", "--- ", "+++ "))
-        for line in filter(None, patch.split("\n"))
+type Commit = tuple[str, ...]
+type Ask = tuple[str, Commit, str]
+
+
+def _lacking(repo: Path, asks: list[Ask], *how: str) -> set[tuple[str, Commit]]:
+    """The commits that add to a line, both alone and with what follows up to the end asked for."""
+    if not asks:
+        return set()
+    lines = list(dict.fromkeys(on for on, _, _ in asks))
+    merges = [f"{on} -- {on} {on}" for on in lines]
+    merges += [f"{c[1].split()[0]} -- {on} {end}" for on, c, end in asks]
+    # What they make is thrown away. The preview of a hand-in is such a place already.
+    with _preview(repo) if (repo / ".git").exists() else nullcontext(repo) as area:
+        trees = [reply.tree for reply in _merged(area, merges, *how)]
+    own, made = dict(zip(lines, trees, strict=False)), trees[len(lines) :]
+    same = {a[:2] for a, tree in zip(asks, made, strict=True) if tree == own[a[0]]}
+    return {ask[:2] for ask in asks} - same
+
+
+def _lost(repo: Path, record: Candidate, key: str, old: str, *kept: str) -> str | None:
+    """Name what the line of this record lacks of the commits in `kept..old`, if there are any.
+
+    Only the resulting line counts, never who has a commit. It has one that adds nothing to it,
+    and a later version of one that it had, if that never since goes back in without a clash.
+    """
+    if merge_preview.GitControls(repo).external_driver:
+        raise HarnessError("candidate_external_merge_driver")
+
+    def commits(*ends: str) -> list[Commit]:
+        said = os.fsdecode(parity.read(repo, *_COMMITS, data=git_lines(ends)))
+        return list(batched(said.split("\0")[:-1], 7, strict=True))
+
+    base, tip = record.base[key], record.tips()[key]
+    gone = commits(old, *("^" + c for c in (base, *kept)))
+    if not gone:
+        return None
+    fork = parity.read(repo, "merge-base", old, base).decode().strip()
+    line = commits(tip, base, "^" + fork)
+    copies = {row[3:]: at for at, row in enumerate(line)}
+    # Whose each commit of the line is. A unit that adds none ends where the one before does.
+    units = [m for m in reversed(record.members) if key in m.sources]
+    ends = {m.sources[key].testing: m.unit for m in units}
+    ends[base] = by = "the published line"
+    whose = {on: (by := ends.get(on, by)) for on, *_ in reversed(line)}
+    lacks = _lacking(repo, [(tip, c, end) for c in gone for end in {c[0], old}])
+    missing = [c for c in gone if (tip, c) in lacks]
+    undone = {c: "" for c in missing if c[3:] not in copies}
+    # A change beside it can hide that it went, and a rename where. Ask at every commit since.
+    asks: list[Ask] = []
+    for c in missing:
+        for at in range(copies.get(c[3:], len(line)), len(line)):
+            end = [g[0] for g in gone if copies.get(g[3:], at + 1) <= at][-1]
+            asks += [(line[at][0], c, one) for one in {c[0], end}]
+    lacks = _lacking(repo, asks, "-Xours")
+    suspects = {c for _, c in lacks}
+    differs = _lacking(repo, [ask for ask in asks if ask[1] in suspects])
+    for on, c, _ in asks:
+        if (on, c) in lacks:
+            undone.setdefault(c, whose[on])
+        elif (on, c) not in differs:
+            undone.pop(c, None)
+    lost: dict[str, list[str]] = {}
+    for c, by in undone.items():
+        lost.setdefault(by, []).append(c[2][:60])
+    return " ".join(
+        f"The line in {key} no longer has {landed_sources.named(names)}, {by} undid it."
+        if by
+        else f"Nobody else brings {landed_sources.named(names)} to the line in {key}."
+        for by, names in lost.items()
     )
 
 
-def _lost(
-    repo: Path,
-    graph: Graph,
-    record: Candidate,
-    key: str,
-    others: list[Member],
-    old: str,
-    new: str,
-    among: Collection[str],
-) -> str:
-    """Name those of `among` whose change the old tip has, and neither the new one nor others.
-
-    A replay and a writer's own rebase copy a commit under another ID. The copy has the
-    same author, date, message and changed lines, whatever is around those. Whoever has
-    the commit or a copy can have undone it since. So its change has to be there at that
-    tip still. Only what was undone on the published line was decided there.
-    """
-
-    def below(tip: str) -> set[str]:
-        found, ahead = set[str](), [tip]
-        while ahead:
-            if (commit := ahead.pop()) in graph and commit not in found:
-                found.add(commit)
-                ahead += graph[commit]
-        return found
-
-    under, stays = below(old), below(new)
-    on_line = set(record.published.get(key, ()))
-    gone = (under - stays - on_line).intersection(among)
-    if not gone:
-        return ""
-    sources = [m.sources[key] for m in others if key in m.sources]
-    holders = [(new, stays), *((s.tip, {*s.commits}) for s in sources)]
-    forks = {p for c in under for p in graph[c]} - graph.keys()
-    known = on_line.union(*(commits for _, commits in holders)) & graph.keys()
-    mark = token_hex(16)
-    form = f"--format={mark}%H%x00%h %s%x00%an%x00%ae%x00%aI%x00%B%x00"
-    data = git_lines([record.base[key], *gone, *known, *("^" + c for c in forks)])
-    names = os.fsdecode(parity.read(repo, *_FILES, data=git_lines([*gone])))
-    files = names.split("\0")[:-1]
-    said = os.fsdecode(parity.read(repo, *_PATCHES, form, "--", *files, data=data))
-    rows = [
-        _PLACE.sub("", row).rstrip("\n").split("\0", 2) for row in said.split(mark)[1:]
-    ]
-    whats = {c: what for c, _, what in rows}
-    # What Git shows and the graph lacks is on the published line.
-    line = {what for c, what in whats.items() if c in on_line or c not in graph}
-    having: dict[str, set[str]] = {}
-    for tip, commits in holders:
-        for c in commits & whats.keys():
-            having.setdefault(whats[c], set()).add(tip)
-    lost = {
-        c: name[:60]
-        for c, name, what in rows
-        if c in gone and what not in line and not _rechained(what)
-    }
-    # Merge each one with a tip that had it, alone and with what follows it here from there.
-    # Then a unit can have changed its own lines twice. If that adds nothing, it is all there.
-    asks: list[tuple[str, str, str]] = []
-    last: dict[str, str] = {}
-    for c in reversed(lost):
-        last = {tip: last.get(tip, c) for tip in having.get(whats[c], ())}
-        asks += [(c, tip, to) for tip, end in last.items() for to in {c, end}]
-    if asks:
-        if merge_preview.GitControls(repo).external_driver:
-            raise HarnessError("candidate_external_merge_driver")
-        tips = list(dict.fromkeys(tip for _, tip, _ in asks))
-        merges = [f"{tip} -- {tip} {tip}" for tip in tips]
-        merges += [f"{graph[c][0]} -- {tip} {to}" for c, tip, to in asks]
-        # What they make is thrown away. A preview of a hand-in has a place for that already.
-        checkout = (repo / ".git").exists()
-        with _preview(repo) if checkout else nullcontext(repo) as area:
-            replies = _merged(area, merges)
-        own = {tip: reply.tree for tip, reply in zip(tips, replies, strict=False)}
-        for (c, tip, _), reply in zip(asks, replies[len(tips) :], strict=True):
-            if reply.tree == own[tip]:
-                lost.pop(c, None)
-    return landed_sources.named([*lost.values()])
-
-
 def _way_out(
-    repo: Path,
-    graph: Graph,
-    record: Candidate,
-    key: str,
-    unit: str,
-    others: list[Member],
-    old: str,
-    new: str,
+    repo: Path, record: Candidate, key: str, unit: str, old: str, new: str
 ) -> str:
-    """The rebase of a unit's branch, or what that would take from the only one who has it."""
-    lost = _lost(repo, graph, record, key, others, old, new, graph)
-    if not lost:
-        return f"Run `git rebase --onto {new} {old}` on {unit}'s branch."
+    """The rebase of a unit's branch, or what the line would lack after it."""
+    look = f" `git log --oneline {new}..{old}` shows all that this leaves out."
+    if not (lost := _lost(repo, record, key, old, new)):
+        return f"Run `git rebase --onto {new} {old}` on {unit}'s branch.{look}"
     return (
-        f"{unit}'s branch also has {lost}. If that goes, neither the published line nor"
-        " another unit has that change as it is, so no command is printed here. Hand it"
-        f" in with {unit}, or take it out on purpose."
+        f"{lost} So no rebase is printed. Take out on purpose what can go, keep the rest on"
+        f" {unit}'s branch, and settle with the others what they undid.{look}"
     )
 
 
@@ -490,6 +456,7 @@ def _assemble(
             can_wait = all(s.testing for s in member.sources.values()) and (
                 bool(withdrawn) or member.blocked or moved
             )
+            command = ""
             issues: list[str] = []
             for name, issue in problems.items():
                 if isinstance(issue, Clash):
@@ -527,37 +494,50 @@ def _assemble(
             if not can_wait:
                 # The child fitted this same base and did not change. Only
                 # report its parent when this request replaced that parent.
-                child = member.sources[key]
-                parent = next(
-                    (
-                        m.sources[key]
-                        for m in built
-                        if m.unit == child.origin and key in m.sources
-                    ),
-                    None,
-                )
-                was = known.get((child.origin, key))
-                if (
-                    isinstance(problem, Clash)
-                    and not moved
-                    and not member.blocked
-                    and parent
-                    and was
-                    and parent.tip != was[0].tip
-                    and (member.unit, key) in known
-                    and known[member.unit, key][0] == child
-                    and child.parent in (was[0].tip, was[0].testing, was[0].release)
-                ):
-                    problem.report["units"] = [child.origin, member.unit]
-                    way = _way_out(
-                        *(repos[key], graphs[key], old, key, member.unit),
-                        *(proposed.members, child.parent, parent.tip),
+                parents: dict[str, tuple[Clash, Source]] = {}
+                for k, issue in problems.items():
+                    child = member.sources[k]
+                    was = known.get((child.origin, k))
+                    for m in built:
+                        if (
+                            isinstance(issue, Clash)
+                            and m.unit == child.origin
+                            and was
+                            and (parent := m.sources.get(k))
+                            and parent.tip != was[0].tip
+                            and (member.unit, k) in known
+                            and known[member.unit, k][0] == child
+                            and child.parent
+                            in (was[0].tip, was[0].testing, was[0].release)
+                        ):
+                            parents[k] = (issue, parent)
+                if parents.keys() == problems.keys() and not (moved or member.blocked):
+                    # The line with the correction. This unit is set aside there.
+                    rest = _assemble(
+                        *(repos, old, proposed, history, graphs, member.unit),
+                        preview=preview,
                     )
-                    problem.said = (
-                        f"{child.origin} was not changed. {member.unit} stands on it and clashes "
-                        f"with the correction in {key} ({', '.join(map(repr, problem.report['paths']))}). "
-                        f"{way} Resolve conflicts and submit {member.unit} first. Then retry {child.origin}."
+                    origin = member.sources[key].origin
+                    said = [f"{origin} was not changed. {member.unit} stands on it."]
+                    for k, (issue, parent) in parents.items():
+                        way = _way_out(
+                            *(repos[k], rest, k, member.unit),
+                            *(member.sources[k].parent, parent.tip),
+                        )
+                        said.append(
+                            f"It clashes with the correction in {k} ({', '.join(map(repr, issue.report['paths']))}). {way}"
+                        )
+                    together = (
+                        f" with `{command}`, all sources together and each corrected branch in place of BRANCH"
+                        if command
+                        else ""
                     )
+                    said.append(
+                        f"Resolve conflicts and submit {member.unit} first{together}. Then retry {origin}."
+                    )
+                    first, _ = parents[key]
+                    first.report["units"] = [origin, member.unit]
+                    first.said = " ".join(said)
                 raise problem
             for k in problems:
                 origin = prepared[k].origin
@@ -923,9 +903,7 @@ def _start(
                 if prior and not current.members[pos].blocked
                 else current.base[key]
             )
-            # The hand-in takes the place of what the unit has now, so that keeps nothing.
-            others = [m for m in current.members if m.unit != unit]
-            way = _way_out(repo, graph, current, key, unit, others, commit, onto)
+            way = _way_out(repo, current, key, unit, commit, onto)
             raise work.LocalRefusal(
                 "candidate_takes_unit",
                 f"{unit} includes {owner} ({commit[:12]}), which comes after it in {key}. "
@@ -952,9 +930,16 @@ def _start(
             incoming.add(commit)
         commits.append(commit)
         if len(parents) != 1:
+            base = current.base[key]
+            merge = (
+                f" That leaves out what was made in the merge commit {commit[:12]} itself."
+                f" `git log --merges --cc {base}..{tip}` shows it."
+                if parents
+                else ""
+            )
             raise work.LocalRefusal(
                 "candidate_not_linear",
-                f"{unit} needs linear history in {key}. Run `git rebase {current.base[key]}` on the writer’s branch and hand in again.",
+                f"{unit} needs linear history in {key}. Run `git rebase --reapply-cherry-picks {base}` on the writer’s branch and hand in again.{merge}",
             )
         parent = commit = parents[0]
     if not commits:
@@ -1056,8 +1041,8 @@ def _members(
     pinned: bool,
     owners: Owners,
     ends: Owners,
-) -> tuple[list[Member], Row]:
-    notes: Row = {}
+    notes: Row,
+) -> list[Member]:
     members = current.members.copy()
     pos = next((i for i, m in enumerate(members) if m.unit == unit), len(members))
     found = members[pos] if pos < len(members) else None
@@ -1098,27 +1083,17 @@ def _members(
                 and found.owner == named
                 and found.rechain == rechain
             ):
-                return members, notes
+                return members
             if action == "accept" and (not again or (retry and not pinned)):
                 command = _accept_command(
                     unit, named, tips, rechain, current.generation
                 )
-                others = [m for m in members if m is not found]
-                leaves = "".join(
-                    f"In {key} neither the new tip, the published line nor another unit has the change of {lost}. "
-                    for key, tip in tips.items()
-                    if (s := found.sources.get(key))
-                    if (
-                        lost := _lost(
-                            *(repos[key], graphs[key], current, key),
-                            *(others, s.tip, tip, s.commits),
-                        )
-                    )
-                )
-                raise work.LocalRefusal(
-                    "candidate_changed_source",
-                    f"{unit} · {found.owner} {old} → {named} {updated}. {leaves}To replace it run {command}.",
-                )
+                # It is tried out all the same, to say what the line lacks then.
+                notes["replace"] = [
+                    f"{unit} · {found.owner} {old} → {named} {updated}.",
+                    f"To replace it run {command}.",
+                ]
+                retry = bool(found.blocked and found.needs)
             tips = updated
         elif again:
             raise HarnessError("candidate_unknown_unit")
@@ -1187,7 +1162,23 @@ def _members(
             members[pos] = replace(found, hold="", held_by="")
         else:
             raise HarnessError("candidate_invalid_action")
-    return members, notes
+    return members
+
+
+@contextmanager
+def _tried(notes: Row) -> Generator[None]:
+    """Without --again a replacement is only tried out. Its answer is the command, whatever comes of it."""
+    try:
+        yield
+    except HarnessError as exc:
+        if "replace" not in notes:
+            raise
+        why = exc.said if isinstance(exc, work.LocalRefusal) else exc.code
+        if why:
+            notes["replace"].insert(1, f"What goes could not be checked: {why}")
+        raise work.LocalRefusal(
+            "candidate_changed_source", " ".join(notes["replace"])
+        ) from None
 
 
 def _answer(record: Candidate, *, preview: bool = False) -> Row:
@@ -1482,34 +1473,26 @@ def run(
         for key, rows in pairs.items():
             history[key].extend(rows)
     owners, ends = _intake(existing)
-    members, notes = _members(
-        repos,
-        graphs,
-        replace(
-            old,
-            members=existing,
-            base=bases,
-            published={
-                k: [
-                    p.source_oid
-                    for p in rows
-                    if isinstance(p, landings.Published) and p.commit in published[k]
-                ]
-                for k, rows in history.items()
-            },
-        ),
-        action,
-        unit,
-        owner,
-        tips,
-        reason,
-        again,
-        rechain,
-        actor,
-        bool(expected),
-        owners,
-        ends,
+    notes: Row = {}
+    current = replace(
+        old,
+        members=existing,
+        base=bases,
+        published={
+            k: [
+                p.source_oid
+                for p in rows
+                if isinstance(p, landings.Published) and p.commit in published[k]
+            ]
+            for k, rows in history.items()
+        },
     )
+    with _tried(notes):
+        members = _members(
+            *(repos, graphs, current, action, unit, owner, tips, reason, again),
+            *(rechain, actor, bool(expected), owners, ends, notes),
+        )
+    writing = writing and "replace" not in notes
     active = set(repos) if single else {k for m in members for k in m.sources}
     proposed = Candidate(
         token_hex(16),
@@ -1540,7 +1523,7 @@ def run(
                     raise HarnessError("candidate_changed")
                 store.refs(old, "prune")
         return _answer(old, preview=not writing) | notes
-    with ExitStack() as stack:
+    with _tried(notes), ExitStack() as stack:
         targets: dict[str, Path] = {}
         for key in proposed.base:
             repo = repos[key]
@@ -1556,6 +1539,15 @@ def run(
             unit if action == "withdraw" else "",
             preview=not writing,
         )
+        if "replace" in notes:
+            (was,) = (m.sources for m in existing if m.unit == unit)
+            for k in was.keys() & tips.keys():
+                tip, s = tips[k], was[k]
+                lost = _lost(targets[k], prepared, k, s.tip, tip, s.parent)
+                if lost is not None:
+                    look = f"`git log --oneline {tip}..{s.tip}` shows all that goes."
+                    notes["replace"][1:1] = filter(None, [lost, look])
+            raise work.LocalRefusal("candidate_changed_source", "")
     if _published(ws, repos) != (lines, bases) or _resolve(local, sources) != tips:
         raise HarnessError("candidate_inputs_changed")
     if writing:

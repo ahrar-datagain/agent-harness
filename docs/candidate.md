@@ -43,21 +43,15 @@ harness candidate withdraw mapping
   unit's work starts. A repeated acceptance with the same range is a no-op.
   For a correction, run accept again without flags first. The reply shows
   the old and proposed tips and a command with `--again` and
-  `--expect GENERATION`. It also names the accepted commits that would go:
-  those whose change neither the new tip, the published line nor another
-  unit has.
+  `--expect GENERATION`. The replacement is tried out for this, and the reply
+  names the accepted commits that the line would lack.
   The replacement keeps the unit's place and hold, with the retry exception
   below. A source may be a branch, ref or commit
   ID. Migration re-chaining requires `--rechain-migrations`.
 * A branch based on another unit’s end starts after that end. The candidate
   remembers previously shown ends while the unit is listed. If an earlier
   unit tries to take a later unit’s end, acceptance gives a rebase command.
-  Where that would drop a commit that neither the published line nor another
-  unit has, it names the commit and gives no command. Hand that commit in
-  with the unit, or take it out on purpose. An unchanged copy under another
-  ID counts too. The change has to be there still at the tip of the unit that
-  has it: one that was undone or changed further there is named. What was
-  undone on the published line was decided there.
+  See [what a printed command leaves out](#what-a-printed-command-leaves-out).
   A partial overlap stays in both submitted ranges. The first unit on a
   line supplies it once. Accept lists what it added and what another unit
   or a publication already supplied. A change of supplier is reported.
@@ -116,6 +110,30 @@ names the sole supplier and the commit that will leave with it. An ordinary
 retry or a correction in a sibling preserves the saved start. Lifting the
 supplier's hold restores the original contributions without another hand-in.
 
+## What a printed command leaves out
+
+A printed `git rebase --onto` takes commits out of a branch, and so does the
+replacement of an accepted source. Before one is printed, the harness looks at
+the line as it will be afterwards. Only that counts, never which unit has a
+commit. A commit is on the line if merging it there adds nothing. A commit
+that the line had, and that was changed further since, counts as well.
+
+The reply names every other one and prints no rebase:
+
+* **Nobody else brings it to the line.** Hand it in with the unit, or take it
+  out on purpose. A unit that is set aside brings nothing.
+* **The line no longer has it, and a unit undid it.** Settle that with the unit.
+  Handing the commit in again may not bring it back.
+
+Next to each such command stands a `git log`, which shows everything that the
+command leaves out. One day goes without a word: a unit undoes a change and
+changes the line right beside it in the same commit. That cannot be told from a
+later version. When a published unit is retired, nothing says yet that its
+change was undone on the line before.
+
+The plain `git rebase` onto a commit of the line leaves out what was made in a
+merge commit itself. The reply names that commit and shows how to look at it.
+
 ## When a line moves or a command stops
 
 The command reads the published line selected by the workspace parity policy.
@@ -146,8 +164,8 @@ and run `accept ... --again` with the current generation.
 If a correction to an earlier unit conflicts with a later unit that used to
 fit, the original hand-in remains unchanged. Follow the printed rebase on
 the later writer’s branch. Submit that resolution first, then retry the
-earlier correction. If the correction dropped or amended a commit that now
-only the later branch has, the reply names that commit instead.
+earlier correction. Where both clash in several repositories, the reply has
+one part for each and one command for all of them.
 
 For clashes in several repositories, submit all corrections in one command.
 Replace each `BRANCH` in the printed command with the corrected branch in

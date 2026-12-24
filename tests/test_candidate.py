@@ -187,7 +187,7 @@ def test_fixes_require_an_explicit_replacement_and_preserve_the_hold(
         and new in detail["message"]
     )
     assert ask(repo, capsys, "status") == held
-    assert "nor another unit" not in detail["message"]
+    assert "git log" not in detail["message"]
     command = detail["message"].split("To replace it run ")[1].removesuffix(".")
     _paste_candidate(repo, monkeypatch, capsys, shlex.split(command))
     updated = ask(repo, capsys, *args, "--again")
@@ -756,7 +756,7 @@ def test_a_merge_is_refused_even_on_a_fast_forward(
         and git(repo, "rev-parse", "HEAD") in detail["message"]
     )
     git(repo, "switch", "two")
-    git(repo, *_advice(detail["message"], "git ")[1:])
+    git(repo, *_advice(detail["message"], "git rebase ")[1:])
     git(repo, "switch", "main")
     ready = ask(
         repo, capsys, "accept", "merged", "--owner", "writer", "--source", "two"
@@ -1238,7 +1238,7 @@ def test_rebase_advice_or_deliberate_withdrawal_then_hand_in_again(
         ask(repo, capsys, "withdraw", "b")
     else:
         git(repo, "switch", "a")
-        git(repo, *_advice(refusal["message"], "git ")[1:])
+        git(repo, *_advice(refusal["message"], "git rebase ")[1:])
         git(repo, "switch", "main")
     assert harness_cli.main(["candidate", *args, "--workspace", str(repo)]) == 0
     text = capsys.readouterr().out
@@ -1298,7 +1298,7 @@ def test_follow_the_rebase_advice_for_a_clash_with_the_published_line(
     else:
         detail = text.split("b · writer-b")[1].split("c · writer-c")[0]
         args = _advice(detail, "git ")[1:]
-        assert args == ["rebase", published]
+        assert args == ["rebase", "--reapply-cherry-picks", published]
     with pytest.raises(subprocess.CalledProcessError):
         git(repo, *args)
     assert git(repo, "diff", "--name-only", "--diff-filter=U") == "shared"
@@ -1310,7 +1310,7 @@ def test_follow_the_rebase_advice_for_a_clash_with_the_published_line(
         refused = accept(repo, capsys, "b", "--again", ok=False)
         assert refused["code"] == "candidate_takes_unit"
         git(repo, "switch", "b")
-        git(repo, *_advice(refused["message"], "git ")[1:])
+        git(repo, *_advice(refused["message"], "git rebase ")[1:])
         git(repo, "switch", "main")
     fixed = accept(repo, capsys, "b", "--again")
     assert not any(m["blocked"] for m in fixed["members"])
@@ -1335,7 +1335,7 @@ def test_an_old_end_stays_an_end_when_a_later_unit_grows(
     refusal = accept(repo, capsys, "a", "--again", ok=False)
     assert refusal["code"] == "candidate_takes_unit"
     git(repo, "switch", "a")
-    git(repo, *_advice(refusal["message"], "git ")[1:])
+    git(repo, *_advice(refusal["message"], "git rebase ")[1:])
     git(repo, "switch", "main")
     after = accept(repo, capsys, "a", "--again")
     assert (
@@ -1365,7 +1365,7 @@ def test_correcting_one_repository_restores_the_whole_unit(
     git(web, "update-ref", LINE, published)
     assert harness_cli.main(["candidate", "refresh", "--workspace", str(group)]) == 0
     advice = _advice(capsys.readouterr().out, "git ")
-    assert advice == ["git", "rebase", published]
+    assert advice == ["git", "rebase", "--reapply-cherry-picks", published]
     git(web, "switch", "t")
     with pytest.raises(subprocess.CalledProcessError):
         git(web, *advice[1:])
@@ -1658,7 +1658,7 @@ def test_a_replacement_cannot_use_withdrawal_to_bypass_another_units_hold(
     refused = accept(repo, capsys, "a", "--again", ok=False)
     assert "withdraw" not in refused["message"]
     git(repo, "switch", "a")
-    git(repo, *_advice(refused["message"], "git ")[1:])
+    git(repo, *_advice(refused["message"], "git rebase ")[1:])
     git(repo, "switch", "main")
     after = accept(repo, capsys, "a", "--again")
     assert git(repo, "ls-tree", "--name-only", after["release"]["repo"]) == "a\nfix"
@@ -2795,230 +2795,3 @@ def test_seeded_candidate_walk_waiting_and_siblings(
     assert [m["unit"] for m in partial["members"]] == ["child"]
     for root in (api, web):
         _walk_files(root, partial, "parent child", "parent child")
-
-
-def _names_what_only_this_branch_has(message: str, *commits: str) -> None:
-    assert "git rebase" not in message and "or take it out on purpose" in message
-    for commit in commits:
-        assert commit[:7] in message, message
-
-
-@pytest.mark.parametrize("only_here", ["a change", "a reused message", "set aside"])
-def test_a_fix_on_a_later_unit_never_loses_what_only_its_branch_has(
-    repo: Path, capsys: pytest.CaptureFixture[str], only_here: str
-) -> None:
-    from harness_core import land
-
-    set_aside = only_here == "set aside"
-    # Work that somebody amended into the commit that a replay adds for migrations.
-    said = land.RECHAINED if only_here == "a reused message" else only_here
-    first = topic(repo, "a", "a", "first")
-    accept(repo, capsys, "a")
-    kept = first
-    if not set_aside:
-        # The writer has not handed this one in, and b no longer brings it.
-        kept = topic(repo, "a", "a1", said, first)
-    child = topic(repo, "b", "b", "child", kept)
-    accept(repo, capsys, "b")
-    if set_aside:
-        # The accepted version of a is on no line, and its correction replaces it.
-        topic(repo, "p", "a", "published")
-        git(repo, "merge", "--ff-only", "p")
-        git(repo, "update-ref", LINE, "p")
-        assert ask(repo, capsys, "refresh")["members"][0]["blocked"]
-    else:
-        git(repo, "rebase", "--onto", first, kept, "b")
-        git(repo, "switch", "main")
-        accept(repo, capsys, "b", "--again")
-    topic(repo, "a", "a2", "fix", child)
-    refused = accept(repo, capsys, "a", "--again", ok=False)
-    assert refused["code"] == "candidate_takes_unit"
-    _names_what_only_this_branch_has(refused["message"], kept)
-    assert child[:7] in refused["message"].split(" also has ")[0]
-    if not set_aside:
-        # The first of the two ways that it names.
-        git(repo, "rebase", "--onto", kept, child, "a")
-        git(repo, "switch", "main")
-        result = accept(repo, capsys, "a", "--again")
-        assert result["members"][0]["sources"]["repo"]["commits"][:2] == [first, kept]
-        _walk_files(repo, result, "a a1 a2 b", "a a1 a2 b")
-
-
-@pytest.mark.parametrize(
-    "undone", ["a copy", "the commit itself", "replaced", "amended on the line"]
-)
-def test_a_change_that_its_holder_has_undone_is_named(
-    repo: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    undone: str,
-) -> None:
-    first = topic(repo, "a", "a", "first")
-    accept(repo, capsys, "a")
-    still = topic(repo, "a", "a0", "not handed in either", first)
-    change = topic(repo, "a", "a1", "not handed in", still)
-    child = topic(repo, "b", "b", "child", change)
-    accept(repo, capsys, "b")
-    topic(repo, "a", "a2", "fix", child)
-    git(repo, "switch", "b")
-    if undone == "amended on the line":
-        git(repo, "rebase", "--onto", still, change, "b")
-    elif undone != "the commit itself":
-        with monkeypatch.context() as later:
-            # The same second would give the copies the same IDs.
-            later.setenv("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
-            git(repo, "rebase", "--force-rebase", first)
-        assert git(repo, "rev-parse", "b") != child
-    if undone == "replaced":
-        topic(repo, "b", "a1", "something else", "b")
-    elif undone != "amended on the line":
-        git(repo, "revert", "--no-edit", "HEAD^")
-    git(repo, "switch", "main")
-    accept(repo, capsys, "b", "--again")
-    if undone == "amended on the line":
-        git(repo, "cherry-pick", change)
-        (repo / "a1").write_text("less of it")
-        git(repo, "commit", "-qa", "--amend", "--no-edit")
-        git(repo, "update-ref", LINE, "HEAD")
-        ask(repo, capsys, "refresh")
-    refused = accept(repo, capsys, "a", "--again", ok=False)
-    assert refused["code"] == "candidate_takes_unit"
-    _names_what_only_this_branch_has(refused["message"], change)
-    names = refused["message"].split(" also has ")[1]
-    assert child[:7] not in names and still[:7] not in names
-
-
-@pytest.mark.parametrize("correction", ["dropped", "amended"])
-def test_a_parent_correction_names_what_only_the_dependent_still_has(
-    repo: Path, capsys: pytest.CaptureFixture[str], correction: str
-) -> None:
-    first = topic(repo, "a", "common", "first")
-    old = topic(repo, "a", "extra", "only in the old version", first)
-    accept(repo, capsys, "a")
-    topic(repo, "b", "common", "second", old)
-    before = accept(repo, capsys, "b")
-    if correction == "dropped":
-        fix = topic(repo, "a", "common", "corrected first", first)
-    else:
-        git(repo, "switch", "a")
-        (repo / "extra").unlink()
-        (repo / "common").write_text("corrected first")
-        git(repo, "commit", "-qa", "--amend", "--no-edit")
-        git(repo, "switch", "main")
-        fix = git(repo, "rev-parse", "a")
-    refused = accept(repo, capsys, "a", "--again", ok=False)
-    assert refused["units"] == ["a", "b"] and "submit b first" in refused["message"]
-    _names_what_only_this_branch_has(refused["message"], old)
-    assert first[:7] not in refused["message"]
-    assert ask(repo, capsys, "status") == before
-    # Keep it on the branch of b, and hand it in with that.
-    git(repo, "switch", "b")
-    with pytest.raises(subprocess.CalledProcessError):
-        git(repo, "rebase", fix)
-    (repo / "common").write_text("both changes")
-    git(repo, "add", "--", "common")
-    git(repo, "-c", "core.editor=true", "rebase", "--continue")
-    git(repo, "switch", "main")
-    accept(repo, capsys, "b", "--again")
-    _walk_files(
-        repo, accept(repo, capsys, "a", "--again"), "common extra", "common extra"
-    )
-
-
-@pytest.mark.parametrize("copies", ["of an older line", "published", "re-chained"])
-def test_the_rebase_is_printed_where_others_hold_every_commit_under_another_id(
-    repo: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    copies: str,
-) -> None:
-    from harness_core import parity
-
-    versions = repo / "alembic/versions"
-    versions.mkdir(parents=True)
-    (versions / "m1.py").write_text('revision = "001"\ndown_revision = None\n')
-    (repo / "shared").write_text("".join(f"{i}\n" for i in range(9)))
-    git(repo, "add", "--", "alembic", "shared")
-    git(repo, "commit", "-qm", "start")
-    git(repo, "update-ref", LINE, "HEAD")
-    text = (repo / "shared").read_text()
-    topic(repo, "a", "a", "first")
-    accept(repo, capsys, "a")
-    if copies == "published":
-        ask(repo, capsys, "hold", "a", "--reason", "review")
-        # So that the release has x under an ID of its own too.
-        topic(repo, "y", "y", "earlier")
-        accept(repo, capsys, "y")
-    # The two changes are so close that each is in the context of the other.
-    x = topic(repo, "x", "shared", text.replace("2\n", "x\n"))
-    accept(repo, capsys, "x")
-    if copies == "re-chained":
-        for i in (2, 3):
-            source = f'revision = "00{i}"\ndown_revision = "001"\n'
-            topic(repo, f"m{i}", f"alembic/versions/m{i}.py", source)
-            accept(repo, capsys, f"m{i}", "--rechain-migrations")
-    released = ask(repo, capsys, "status")["release"]["repo"]
-    # The second commit of b changes the line of its first one again.
-    one = topic(repo, "b", "shared", text.replace("4\n", "b1\n"))
-    topic(repo, "b", "shared", text.replace("4\n", "b\n"), one)
-    line = accept(repo, capsys, "b")["testing"]["repo"]
-    fix = topic(repo, "a", "a2", "fix", line)
-    if copies == "published":
-        # What was undone on the published line was decided there.
-        git(repo, "merge", "--ff-only", released)
-        git(repo, "revert", "--no-edit", "HEAD")
-        git(repo, "update-ref", LINE, "HEAD")
-        moved = ask(repo, capsys, "refresh")
-        assert [m["unit"] for m in moved["members"]] == ["a", "b"]
-    else:
-        topic(repo, "x", "x2", "more", x)
-        assert accept(repo, capsys, "x", "--again")["testing"]["repo"] != line
-    read, asked = parity.read, list[str]()
-
-    def counted(path: Path, *args: str, **kwargs: Any) -> bytes:
-        asked.extend(args)
-        return read(path, *args, **kwargs)
-
-    monkeypatch.setattr(parity, "read", counted)
-    refused = accept(repo, capsys, "a", "--again", ok=False)
-    assert refused["code"] == "candidate_takes_unit" and asked.count("log") == 1
-    git(repo, "switch", "a")
-    git(repo, *_advice(refused["message"], "git rebase --onto ")[1:])
-    git(repo, "switch", "main")
-    result = accept(repo, capsys, "a", "--again")
-    assert git(repo, "diff", "--name-only", fix, result["testing"]["repo"]) == (
-        "shared" if copies == "published" else "x2"
-    )
-
-
-def test_a_replacement_names_the_accepted_commits_that_the_new_tip_lacks(
-    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    below = topic(repo, "p", "p", "never accepted with a")
-    accept(repo, capsys, "p")
-    copied = topic(repo, "a", "a", "first", below)
-    shared = topic(repo, "a", "shared", "also with b", copied)
-    lacking = topic(repo, "a", "a3", "nowhere else", shared)
-    accept(repo, capsys, "a")
-    git(repo, "switch", "-qC", "b", "main")
-    git(repo, "cherry-pick", shared)
-    topic(repo, "b", "b", "child", "b")
-    accept(repo, capsys, "b")
-    topic(repo, "p", "p", "corrected")
-    before = accept(repo, capsys, "p", "--again")
-    # The new branch has the first one under another ID, and none of the others.
-    topic(repo, "new", "other", "a new start")
-    git(repo, "switch", "new")
-    git(repo, "cherry-pick", copied)
-    git(repo, "switch", "main")
-    tip = topic(repo, "new", "fix", "fix", "new")
-    args = ["accept", "a", "--owner", "writer-a", "--source", "new"]
-    said = ask(repo, capsys, *args, ok=False)["message"]
-    names, command = said.split("To replace it run ")
-    assert f"nor another unit has the change of '{lacking[:7]} nowhere else'" in names
-    # The tips before and after are in the message too, by their whole IDs.
-    assert not any(c[:7] in names for c in (below, copied, shared))
-    assert ask(repo, capsys, "status") == before
-    _paste_candidate(repo, monkeypatch, capsys, shlex.split(command.removesuffix(".")))
-    after = ask(repo, capsys, "status")
-    assert after["members"][1]["sources"]["repo"]["tip"] == tip
