@@ -560,6 +560,7 @@ def test_store_reads_one_and_a_thousand_members_in_the_same_two_queries(
     store = Store(cfg, repo, {"repo": repo})
     raw, current = store.read()
     assert current
+    assert json.loads(raw)["version"] == 4
     connect = sqlite3.connect
     queries: list[str] = []
 
@@ -580,11 +581,14 @@ def test_store_reads_one_and_a_thousand_members_in_the_same_two_queries(
     many = [replace(current.members[0], unit=f"member{i}") for i in range(1000)]
     store.swap(raw, replace(current, generation="f" * 32, members=many))
     assert count(1000) == 2
-    with work.open_db(cfg, repo, write=True) as db:
-        db.execute("""UPDATE candidate SET value='{"version":999}'""")
-    refused = ask(repo, capsys, "status", ok=False)
-    assert refused["code"] == "candidate_version_unknown"
-    assert "written by another version" in refused["message"]
+    for version in (1, 2, 3, 999):
+        with work.open_db(cfg, repo, write=True) as db:
+            db.execute(
+                "UPDATE candidate SET value=?", (json.dumps({"version": version}),)
+            )
+        refused = ask(repo, capsys, "status", ok=False)
+        assert refused["code"] == "candidate_version_unknown"
+        assert "written by another version" in refused["message"]
 
 
 @pytest.mark.parametrize("resubmit", [False, True])
@@ -2625,14 +2629,22 @@ def test_a_substituted_output_commit_cannot_claim_the_submitted_changes(
     assert ask(repo, capsys, "status") == previous
 
 
-def test_a_plan_without_publication_rows_keeps_the_same_git_calls(repo: Path) -> None:
+def test_a_plan_without_publication_rows_keeps_the_same_git_calls(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from unittest.mock import patch
 
     from harness_core import land, landings
 
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_DATE", "2026-01-01T00:00:00Z")
     first = topic(repo, "one", "first", "one")
     last = topic(repo, "two", "second", "two", first)
-    target = topic(repo, "root", "first", "one")
+    # A landing may make the same tree in the same second under a different ID.
+    target = git(
+        repo, "commit-tree", first + "^{tree}", "-p", "main", "-m", "landed one"
+    )
+    assert first != target
     prior = landings.Landing("one", target, first, ["one"], applied=True)
 
     def plan(lookup: bool) -> tuple[land.Incoming, list[Any]]:

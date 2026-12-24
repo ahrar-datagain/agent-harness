@@ -17,6 +17,9 @@ from harness_core.leak.repository import oid
 
 type Row = dict[str, Any]
 
+# Earlier readers accept formats 1–3, which lack the per-line replay evidence.
+_FORMAT = 4
+
 
 @dataclass(frozen=True)
 class Replay:
@@ -244,7 +247,7 @@ class Store:
     def _parse(raw: str) -> Candidate | None:
         try:
             data: Row = json.loads(raw)
-            if type(data["version"]) is not int or data["version"] != 1:
+            if type(data["version"]) is not int or data["version"] != _FORMAT:
                 raise HarnessError("candidate_version_unknown")
             return _decode(data["current"])
         except ValueError, KeyError, TypeError, AttributeError, IndexError:
@@ -329,7 +332,7 @@ class Store:
     def swap(self, expected: str, new: Candidate) -> None:
         # Use the same bytes and reader as a subsequent status, before creating refs.
         try:
-            value = json.dumps({"version": 1, "current": asdict(new)})
+            value = json.dumps({"version": _FORMAT, "current": asdict(new)})
             if self._parse(value) != new:
                 raise ValueError
         except HarnessError, ValueError, TypeError:

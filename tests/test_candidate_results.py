@@ -1,4 +1,4 @@
-"""Real Git candidates, with only the machine process and report reader replaced."""
+"""Real Git candidates, with simulated machines and a check of the runner interface."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import candidate_results, results
+from harness_core import candidate_results, parts, results, tools
 from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment", "candidate_enabled")
@@ -85,6 +85,7 @@ must_pass = ["tests/test_a.py::test_needed"]
 """
 RUN = ("run", "release", "--on", "here")
 ACCEPT = ("accept", "a", "--owner", "writer", "--source", "feature")
+CHECKLIST = Path(__file__).resolve().parents[1] / "docs" / "candidate-plan.toml"
 RENAME = "This candidate changes this step. Publish the plan first, then the rename."
 
 
@@ -143,6 +144,28 @@ def test_published_plan_has_no_repository_defaults() -> None:
     assert [s["name"] for s in steps[:2]] == ["quality", "all"]
     assert candidate_results.validate({}) == []
     assert candidate_results.validate({"required_checks": ["legacy"]}) == []
+
+
+@pytest.mark.parametrize(
+    "name", ["example-cli-22", "c++-2", "tool-12345", "a" * 32 + "-1", 42]
+)
+def test_plan_accepts_the_runners_tool_names(name: object) -> None:
+    policy = tomllib.loads(PLAN)["candidate"]
+    policy["steps"][0]["tool"] = name
+    if isinstance(name, str) and tools.NAME.fullmatch(name):
+        assert candidate_results.validate(policy)[0]["tool"] == name
+    else:
+        with pytest.raises(HarnessError):
+            candidate_results.validate(policy)
+
+
+def test_plan_uses_the_runners_part_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    policy = tomllib.loads(PLAN)["candidate"]
+    monkeypatch.setattr(parts, "MOST", 2)
+    assert candidate_results.validate(policy)[1]["parts"] == 2
+    policy["steps"][1]["parts"] = 3
+    with pytest.raises(HarnessError):
+        candidate_results.validate(policy)
 
 
 class Machine:
@@ -236,7 +259,7 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
 
     fake = Machine()
     monkeypatch.setattr(candidate_runs, "_invoke", fake.invoke)
-    monkeypatch.setattr(results, "read_report", fake.read, raising=False)
+    monkeypatch.setattr(results, "read_report", fake.read)
     return fake
 
 
@@ -701,9 +724,8 @@ def test_stale_evidence_never_follows_the_tree_alone(
     assert "message" not in old_job
 
 
-def test_our_published_checklist_and_all_listed_exceptions_are_accounted_for() -> None:
-    root = Path(__file__).resolve().parents[1]
-    doc = tomllib.loads((root / ".harness.toml").read_text())
+def test_our_release_checklist_and_all_listed_exceptions_are_accounted_for() -> None:
+    doc = tomllib.loads(CHECKLIST.read_text())
     plan = candidate_results.validate(doc["candidate"])
     steps = {step["name"]: step for step in plan}
     assert set(steps) == {
@@ -755,6 +777,94 @@ def test_our_published_checklist_and_all_listed_exceptions_are_accounted_for() -
     assert all("-c" not in step["command"] for step in plan)
 
 
+def test_release_checklist_round_trips_through_the_runner(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the CLI parser, Git resolution, report writer, reader and candidate gate real."""
+    from harness_cli import room
+    from harness_core import candidate_runs, machines, trip
+    from harness_core.run_service import Outcome
+
+    publish(repo, CHECKLIST.read_text())
+    plan = candidate_results.approved(repo, "main")
+    current = ask(repo, capsys, *ACCEPT)
+    tree = git(repo, "rev-parse", current["release"]["repo"] + "^{tree}")
+    calls: list[Path] = []
+
+    def invoke(folder: Path, args: list[str]) -> int:
+        assert folder == repo and args[:5] == [
+            sys.executable,
+            "-I",
+            "-m",
+            "harness_cli",
+            "run",
+        ]
+        calls.append(Path(args[args.index("--report") + 1]))
+        return room.run(args[5:])
+
+    def travel(
+        _machine: object, folder: Path, tested: str, argv: list[str], **opts: Any
+    ) -> trip.Arrival:
+        step = plan[len(calls) - 1]
+        assert folder == repo and tested == tree
+        assert argv == [*step["command"], *step.get("must_pass", [])]
+        assert opts["purpose"] == "release" and opts["limit"] == step.get(
+            "limit_s", 2700
+        )
+        assert opts["count"] == step.get("parts", 0)
+        versions = {k: k.rsplit("-", 1)[1] + ".1.0" for k in opts["needs"]}
+        prepared = [dict(argv=a, exit_code=0, ran_s=0.25) for a in opts["prepare"]]
+        outcome = Outcome(
+            "finished",
+            exit_code=0,
+            run=f"{len(calls):016x}",
+            ended=True,
+            looked=True,
+            removed=True,
+        )
+        seen = None
+        if opts["tests"]:
+            skipped = step.get("allow_skips", [])
+            ids = step.get("must_pass", ["test_run", *skipped])
+            rows = [["with", "python 3.15.2"], ["with", "uv 0.13.7"]]
+            rows.extend(["with", f"node {v}"] for v in versions.values())
+            rows.extend(["found", i] for i in ids)
+            rows.extend(["skipped" if i in skipped else "passed", i] for i in ids)
+            seen = results.judge([*rows, ["over", ""]])
+            if n := opts["count"]:
+                seen.update(
+                    of=n,
+                    rest=[],
+                    parts=[
+                        dict(
+                            part=i + 1,
+                            tests=len(ids[i::n]),
+                            outcome="finished",
+                            exit_code=0,
+                            failed=0,
+                        )
+                        for i in range(n)
+                    ],
+                )
+        return trip.Arrival(outcome, tests=seen, tools=versions, prepare=prepared)
+
+    def no_host(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(candidate_runs, "_invoke", invoke)
+    monkeypatch.setattr(machines, "for_checkout", no_host)
+    monkeypatch.setattr(trip, "travel", travel)
+    passed = ask(repo, capsys, *RUN)
+    assert passed["release_state"] == "passed"
+    assert ask(repo, capsys, "check", "release")["checks"] == passed["checks"]
+    assert len(calls) == len(plan) == 18
+    assert len(set(calls)) == len(calls)
+    assert all(not path.parent.exists() for path in calls)
+
+
 def test_a_publication_change_while_running_cannot_leave_a_local_pass(
     repo: Path,
     machine: Machine,
@@ -795,9 +905,7 @@ def test_history_preparation_gets_a_non_tip_commit_without_touching_refs(
     capsys: pytest.CaptureFixture[str],
     machine: Machine,
 ) -> None:
-    policy = tomllib.loads(
-        (Path(__file__).resolve().parents[1] / ".harness.toml").read_text()
-    )
+    policy = tomllib.loads(CHECKLIST.read_text())
     history = next(s for s in policy["candidate"]["steps"] if s["name"] == "history")
     assert history["on"] == "here" and "{repo}" in history["prepare"]
     assert history["prepare"][-1] == "6731eabaa555dbc283bf1e021b2e85ab1fa8883b"

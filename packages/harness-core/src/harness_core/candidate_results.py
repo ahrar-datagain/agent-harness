@@ -7,9 +7,10 @@ import tomllib
 from pathlib import Path
 from typing import cast
 
-from harness_core import candidate_runs, parity, receipts, workspace_policy
+from harness_core import candidate_runs, parity, parts, receipts, tools
 from harness_core.candidate_store import Row, Store
 from harness_core.errors import HarnessError
+from harness_core.workspace_policy import invalid
 
 DEFAULT_TIMEOUT = 10.0
 _KEYS = set(
@@ -54,12 +55,13 @@ def _valid(s: Row) -> bool:
         and ("prepare_hint" not in s or "prepare" in s and _word(s["prepare_hint"]))
         and (
             "tool" not in s
-            or re.fullmatch(r"[a-z][a-z0-9_]*-[0-9]+", str(s["tool"])) is not None
+            or isinstance(s["tool"], str)
+            and tools.NAME.fullmatch(s["tool"]) is not None
         )
         and type(limit) is int
         and 0 < limit <= 999999
         and type(count) is int
-        and 0 < count <= 200
+        and 0 < count <= parts.MOST
         and scope in ("full", "selection", "required", "command")
         and (scope != "full" or s["command"] in _FULL)
         and (scope != "command" or not {"runtimes", "parts"}.intersection(s))
@@ -79,7 +81,7 @@ def _valid(s: Row) -> bool:
 def validate(section: object) -> list[Row]:
     data = cast(Row, section)
     if type(data) is not dict:
-        raise workspace_policy.invalid(".harness.toml", "candidate", "expected_table")
+        raise invalid(".harness.toml", "candidate", "expected_table")
     if (
         not data
         or data.keys() == {"required_checks"}
@@ -87,18 +89,16 @@ def validate(section: object) -> list[Row]:
     ):
         return []
     if data.keys() != {"steps"} or type(data["steps"]) is not list:
-        raise workspace_policy.invalid(".harness.toml", "candidate", "expected_steps")
+        raise invalid(".harness.toml", "candidate", "expected_steps")
     steps = cast(list[Row], data["steps"]).copy()
     names: set[str] = set()
     for i, step in enumerate(steps):
         if type(step) is not dict or not _valid(step) or step["name"] in names:
-            raise workspace_policy.invalid(".harness.toml", f"candidate.steps.{i}")
+            raise invalid(".harness.toml", f"candidate.steps.{i}")
         names.add(step["name"])
     full = [i for i, s in enumerate(steps) if s.get("scope") == "full"]
     if len(full) != 1:
-        raise workspace_policy.invalid(
-            ".harness.toml", "candidate.steps", "expected_full"
-        )
+        raise invalid(".harness.toml", "candidate.steps", "expected_full")
     ids: set[str] = {x for s in steps for x in s.get("must_pass", [])}
     step = steps[full[0]]
     ids.update(step.get("platform_only", ()))
