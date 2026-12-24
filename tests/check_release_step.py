@@ -17,7 +17,7 @@ def main(step: str, *args: str) -> None:
             os.dup2(observations.fileno(), 0)
         os.execv(sys.executable, [sys.executable, "-I", "-B", *args[1:]])
     if step == "frames":
-        scanner = Path("skills/video-walkthrough/scripts/frame_scan.py")
+        scanner = Path("skills/walkthrough/scripts/frame_scan.py")
         with TemporaryFile() as script:
             with scanner.open("rb") as source:
                 for _ in range(4):

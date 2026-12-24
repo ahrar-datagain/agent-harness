@@ -165,7 +165,7 @@ every unit that returned to Build on. A cycle, stale generation or failed
 replay leaves the old candidate intact. Check status again before retrying.
 
 The canonical workspace work database owns one candidate row. This build
-reads only format 1. It refuses records written by another version. The
+reads only format 4. It refuses records written by another version. The
 last exact result stays available for status and publication. If a
 published unit shared commits with a remaining unit, the candidate keeps
 evidence for the shared IDs. A squash under another ID needs a confirmed
@@ -214,6 +214,10 @@ base, tip, tree or plan requires another complete attempt. After review and the
 other release checks, publish only the exact Release commits that passed.
 
 ### Define the plan
+
+Only after every machine runs this version, replace the legacy `[candidate]`
+table in `.harness.toml` with the [prepared steps](candidate-plan.toml) and
+publish the change.
 
 Each participating repository supplies its steps in the **published**
 `.harness.toml`. A proposed change to the plan is reported, and takes effect
