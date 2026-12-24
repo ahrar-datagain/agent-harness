@@ -1770,7 +1770,8 @@ def test_who_can_give_a_given_number_back(world: World) -> None:
     belongs = {"1190": "1190 belongs to me, given by lead"}
     assert give(world, "lead", "1190 = you")["left"] == belongs
     assert give(world, "lead", "1190 = me")["ok"]
-    assert [line[:4] for line in listed(world)] == ["1190", "1192"]
+    # The list goes by time, and this one has been given a moment later.
+    assert sorted(line[:4] for line in listed(world)) == ["1190", "1192"]
 
 
 @pytest.mark.parametrize(
