@@ -561,6 +561,15 @@ def test_a_known_failure_that_falls_hides_no_later_one(two: Story, kind: str) ->
     assert "is used, although" in two.look(90).alarm()
 
 
+def test_what_a_person_knew_stays_known_when_a_run_is_deleted(two: Story) -> None:
+    """The failure was on record when they chose it. One more bad run is no second one."""
+    two.run("x", "v2", "broke", 20).run("y", "v2", "broke", 40).look(50)
+    two.say("use", "v2", 60).look(70).gone("x").run("z", "v2", "broke", 80)
+    assert two.look(90).gives() == ("v2", "chosen") and two.alarm() == ""
+    # Two after the word are one.
+    assert "is used, although" in two.run("zz", "v2", "broke", 95).look(99).alarm()
+
+
 def test_a_choice_by_a_clock_that_was_ahead_hides_no_failure(two: Story) -> None:
     two.run("x", "v2", "broke", 20).run("y", "v2", "broke", 30).look(40)
     two.say("use", "v2", 30 * DAY).look(50)

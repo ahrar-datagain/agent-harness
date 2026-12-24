@@ -288,7 +288,10 @@ class World:
                 of(m, kinds, v.forgiven)
                 for kinds in ("broke", "dead", "ended clean broke")
             )
-            every, had = [*mine, *self.others], v.failed
+            # A failure to start rests on a run of another version between two of them too.
+            ends = [r.at for r in dead]
+            beside = [r for r in self.runs if ends and min(ends) < r.at < max(ends)]
+            every, had = [*mine, *self.others, *beside], v.failed
             corrected = any(r.corrected for r in every if r.event > v.forgiven)
             if fails(m, v.forgiven):
                 v.failed = "yes"
@@ -564,12 +567,12 @@ class World:
             return
         t = self.truth[line]
         t.said = True
-        if (
-            word in ("use", "pin", "allow")
-            and m not in t.known
-            and m in (t.listed or ())
-        ):
-            t.last[m] = (t.listed or {})[m]  # that list could be read just now
+        new = word in ("use", "pin") and m not in t.known
+        if t.listed is not None and (new or word == "allow"):
+            # What is written of this version is what T3 lists now. That is the last list
+            # that could be read, also if no look could judge since then.
+            t.last.pop(m, None)
+            t.last |= {x: old for x, old in t.listed.items() if x == m}
         if word in ("use", "pin"):
             # It chooses, and changes nothing else.
             t.known.setdefault(m, Known(self.event_, self.now))
