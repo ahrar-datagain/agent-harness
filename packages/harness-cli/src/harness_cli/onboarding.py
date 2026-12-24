@@ -7,6 +7,7 @@ describe the last observation, changes only the work of this invocation.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -25,6 +26,8 @@ from harness_core import (
     catalog,
     colophon_tickets,
     gc,
+    git_packs,
+    git_version,
     line_versions,
     parity,
     paths,
@@ -47,7 +50,14 @@ from harness_core.skills.snapshot import Visit
 from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
-from .probes import Check, agent_checks, git_checks, git_version_check, t3_check
+from .probes import (
+    Check,
+    agent_checks,
+    git_checks,
+    git_packs_check,
+    git_version_check,
+    t3_check,
+)
 
 VALIDATE = "Run uv run harness skills validate for details."
 RETRY = "Run uv run harness onboard."
@@ -718,6 +728,13 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 )
             )
 
+    for repo in repos:
+        with contextlib.suppress(HarnessError):  # Said below, with all else.
+            # harness: allow-loop-io one question for each repository
+            if gone := git_packs.lost(repo):
+                code = "workspace.lost_commits"
+                checks.append(Check("workspace", code, "you", str(gone), gone.way))
+
     # 1. Nested .git trap. A submodule is a part of the root and no trap.
     unread = ""
     own = child_repos
@@ -1032,6 +1049,8 @@ def inspect(
 ) -> Inspection:
     result = Inspection()
     result.checks.append(git_version_check())
+    if git_version.here():
+        result.checks.append(git_packs_check())
     verified = None
     root = None
     try:

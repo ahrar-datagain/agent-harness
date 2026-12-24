@@ -1821,8 +1821,8 @@ def snapshot(
         if include_scratch
         else []
     )
+    from harness_core import git_packs, migration_view, neighbours, pulls
     from harness_core import locks as locks_mod
-    from harness_core import migration_view, neighbours, pulls
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
@@ -1884,6 +1884,8 @@ def snapshot(
             for r in repos
         ],
         "leftovers": inventory,
+        # Also of one that could not be read: a missing commit can be the reason.
+        "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
         "around_missing": [
@@ -1968,6 +1970,7 @@ def format_radar_text(data: dict[str, Any]) -> str:
         )
     for issue in inventory.get("issues", []):
         lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
+    lines.extend(f"MISSING COMMIT {one}" for one in data.get("lost_commits", []))
     repos = cast(list[dict[str, Any]], data["repos"])
     if repos:
         lines.append("Repos: " + " | ".join(_format_repo_chip(r) for r in repos))
@@ -2129,7 +2132,7 @@ def build_brief(
         data["everywhere"], time.time(), always=not (quiet_if_clean or advisory)
     )
 
-    reminders: list[str] = []
+    reminders: list[str] = [*data["lost_commits"]]
     if work_summary:
         reminders.extend(work_summary.get("waiting_tickets", []))
     if data.get("team_error"):

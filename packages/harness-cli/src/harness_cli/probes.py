@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
-from harness_core import git_version
+from harness_core import git_packs, git_version
 from harness_core.processes import finish_group
 from harness_core.skills import Home
 
@@ -101,6 +101,23 @@ def git_version_check() -> Check:
         "git.version",
         "ok",
         f"Git {version} has all that the harness uses (from {git_version.NEEDED} on).",
+    )
+
+
+def git_packs_check() -> Check:
+    """Git's setting against the loss of commits. The harness reads it, and the person sets it."""
+    value = git_packs.setting()
+    if value:
+        said = f"{git_packs.SETTING} is set, so Git keeps commits with a name when several fetches bring them at once."
+        return Check("checkout", "git.kept_packs", "ok", said)
+    return Check(
+        "checkout",
+        "git.kept_packs",
+        "you",
+        f"Git can lose a commit that several fetches bring at the same moment: {git_packs.SETTING} is"
+        f" {'not set' if value is None else 'false'}.",
+        f"Run `{git_packs.SET}`.",
+        note=value is False,  # Somebody has decided it.
     )
 
 

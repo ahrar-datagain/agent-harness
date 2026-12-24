@@ -213,7 +213,8 @@ def test_a_name_that_is_not_there_is_said_with_what_was_looked_for(
         (
             [absent],
             "invalid_source",
-            f"Commit {absent} is not in root. Fetch it first.",
+            f"Commit {absent} is not in root. Fetch it with a name, also if you have fetched it before:"
+            " `git fetch ADDRESS +SOURCE:refs/heads/NAME`. Git can lose one without.",
         ),
         (
             ["topic:"],

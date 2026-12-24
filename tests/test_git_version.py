@@ -299,7 +299,9 @@ def test_doctor_looks_at_it_beforehand(
     assert probes.git_version_check().state == state
     harness_cli.main(["doctor", "--json"])
     [row] = [
-        c for c in json.loads(capsys.readouterr().out)["checks"] if "git." in c["code"]
+        c
+        for c in json.loads(capsys.readouterr().out)["checks"]
+        if c["code"].startswith("git.version")
     ]
     assert row["state"] == state and NEW in row["message"]
 
