@@ -30,6 +30,7 @@ from harness_core import (
     t3_runs,
     waiting,
 )
+from harness_core.guard import codex, settings
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 ME = "mcp:alpha"
@@ -322,7 +323,10 @@ def test_each_reason_has_its_own_words(one: Machine, queue: Queue) -> None:
     queue.leaves(mine)
     assert sends(one, mine) == "", "it has gone in meanwhile"
     answer = json.dumps({"threadId": "mcp:beta", "runId": "r", "delivery": "steered"})
-    assert not waiting._sent({"tool_response": answer}, one.config.state, ME, 0)  # pyright: ignore[reportPrivateUsage]
+    # Also if it goes to another machine, where nobody can look.
+    for args in ({}, {"environmentId": "elsewhere"}):
+        said = {"tool_response": answer, "tool_input": args}
+        assert not waiting._sent(said, one.config.state, ME, 0)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_thread_on_another_machine_is_named_with_the_way_to_it(
@@ -549,6 +553,83 @@ def test_codex_reads_it_by_the_entries_that_are_trusted_already(
     assert "During the turn" not in runs("PostToolUse", tool_name="Edit")
     assert "During the turn" in runs("PostToolUse", tool_name="apply_patch")
     assert not waiting.everywhere(one.config.state)["reads"], "not at every step"
+
+
+def test_codex_reads_it_after_every_tool_once_that_is_trusted(
+    one: Machine,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two entries for one event. Those that are trusted already keep their place and every letter."""
+    monkeypatch.setattr(
+        review_hooks,
+        "installed_runtime",
+        lambda *_: (sys.executable, str(Path(waiting.__file__).parents[1])),  # type: ignore[misc]
+    )
+    home = one.home / ".codex"
+    home.mkdir()
+    rows: list[dict[str, Any]] = []
+
+    def listing(_: Path) -> dict[str, Any]:
+        return {"hooks": rows}
+
+    monkeypatch.setattr(codex, "listing", listing)
+    theirs = {"hooks": [{"type": "command", "command": "echo theirs"}]}
+    (home / "hooks.json").write_text(json.dumps({"hooks": {"PostToolUse": [theirs]}}))
+    root = one.config.state / "radar"
+    for event in ("PostToolUse", "SessionStart"):
+        made = review_hooks.entry("radar", event, root, True)
+        change = settings.plan(home / "hooks.json", root / event, registration=made)  # fmt: skip
+        one.config.ensure_state_dir(change.state)
+        change.save()
+
+    def groups() -> list[dict[str, Any]]:
+        return json.loads((home / "hooks.json").read_text())["hooks"]["PostToolUse"]
+
+    before = groups()
+    add = ["radar", "hooks", "add", "--agent", "codex"]
+    assert harness_cli.main(add) == 3, "nobody has trusted it yet"
+    after = groups()
+    assert after[:2] == before and len(after) == 4
+    assert [g.get("matcher") for g in after] == [None, "^apply_patch$", None, "^.*t3_thread_send$"]  # fmt: skip
+    for event, all_ in json.loads((home / "hooks.json").read_text())["hooks"].items():
+        rows += [
+            {
+                **{"source": "user", "sourcePath": str(home / "hooks.json")},
+                **{"handlerType": "command", "async": False, "enabled": True},
+                **{"eventName": event[0].lower() + event[1:], "trustStatus": "trusted"},
+                **{"matcher": g.get("matcher"), "command": g["hooks"][0]["command"]},
+            }
+            for g in all_
+        ]
+    capsys.readouterr()
+    assert not harness_cli.main(["radar", "hooks", "status", "--agent", "codex"])
+    assert "AfterStep enabled and trusted" in capsys.readouterr().out
+    queue.put("After any tool")
+
+    def runs(n: int, **more: Any) -> str:
+        said = {"hook_event_name": "PostToolUse", "cwd": str(one.root), **more}
+        ran = subprocess.run(
+            ["sh", "-c", after[n]["hooks"][0]["command"]],
+            input=json.dumps(said).encode(),
+            env={**os.environ, "HOME": str(one.home), "T3CODE_THREAD_ID": ME},
+            capture_output=True,
+            timeout=20,
+        )
+        assert not ran.returncode and not ran.stderr, ran.stderr
+        return ran.stdout.decode()
+
+    said = json.loads(runs(2, tool_name="Bash"))["hookSpecificOutput"]
+    assert said["hookEventName"] == "PostToolUse"
+    assert "After any tool" in said["additionalContext"]
+    assert waiting.everywhere(one.config.state)["reads"] == [ME]
+    mine = queue.put("Mine", to="beta", ago=0)
+    answer = json.dumps({"threadId": "mcp:beta", "runId": mine, "delivery": "queued"})
+    sent = runs(3, tool_input={"threadId": "mcp:beta"}, tool_response={"content": [{"type": "text", "text": answer}]})  # fmt: skip
+    assert "T3 has queued your message" in sent
+    assert harness_cli.main(["radar", "hooks", "remove", "--agent", "codex"]) == 0
+    assert "agent-harness" not in (home / "hooks.json").read_text()
 
 
 def test_antigravity_reads_at_the_next_call_what_became_of_its_message(

@@ -25,6 +25,9 @@ EVENTS: Final = ("PostToolBatch", "PostToolUse")
 """Claude: once after all calls that ran side by side, and after a message was sent."""
 ACP_EVENTS: Final = ("PostToolUse",)
 """Antigravity takes no text after a tool. It is kept for the next call of the model, which `scale` brings along."""
+STEP: Final = "AfterStep"
+"""Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
+CODEX_EVENTS: Final = (STEP, "PostToolUse")
 SENDS: Final = "t3_thread_send"
 EVERY_S: Final = 20
 AGAIN_S: Final = 600
@@ -32,7 +35,7 @@ BLOCKS_S: Final = 300
 """T3's own limit: from then on it queues every automatic message to the thread."""
 OLD_S: Final = 900
 KEPT_S: Final = 30 * 86_400
-ROOM: Final = {"claude": 9000, "": 7000}
+ROOM: Final = {"claude": 9000, "": 6000}
 """How many letters a hook may say. Claude cuts at 10,000, and Codex at about 2,500 tokens."""
 MOST: Final = 20
 
@@ -401,7 +404,7 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or _helper(payload) or not neighbours.switched_on():
         return ""
-    always = event in ("PostToolBatch", "PreInvocation")
+    always = event in ("PostToolBatch", "PreInvocation", STEP)
     begins = event == "UserPromptSubmit" or payload.get("invocationNum") == 0
     room = ROOM["claude" if event == "PostToolBatch" else ""]
     return migration_view.in_time(
@@ -562,7 +565,7 @@ def brief(rows: Collection[Row], now: float, most: int = 3) -> list[str]:
 
 
 def hook() -> None:
-    """After a step of Claude, and after a message was sent. It can only say something, and never stops anything."""
+    """After a step of Claude or Codex, and after a message was sent. It can only say something, and never stops anything."""
     event, state = sys.argv[2], Path(sys.argv[3]).parent
     acp = sys.argv[4:] == ["acp"]
     payload: Row = {}
@@ -571,7 +574,7 @@ def hook() -> None:
         payload = cast(Row, said) if isinstance(said, dict) else {}
     me = os.environ.get("T3CODE_THREAD_ID", "")
     text = ""
-    if event == "PostToolBatch":
+    if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
     elif me and neighbours.switched_on():
         text = migration_view.in_time(
@@ -584,7 +587,8 @@ def hook() -> None:
     if acp:
         print("{}")
     elif text:
-        inbox.emit("waiting", payload, inbox.context(event, False, text))
+        name = "PostToolUse" if event == STEP else event
+        inbox.emit("waiting", payload, inbox.context(name, False, text))
 
 
 def _later(state: Path, me: str, text: str) -> str:

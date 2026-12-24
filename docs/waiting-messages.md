@@ -25,7 +25,10 @@ have left the queue, T3 lets automatic messages through again.
 | --- | --- | --- |
 | Claude | After each step, once for all calls that ran side by side | `PostToolBatch` |
 | Antigravity | Before each call of the model | none, `scale` brings it along |
-| Codex | At the beginning of a turn, and after each edit | none, `scale` brings it along |
+| Codex | After each tool. Hosted ones such as web search start no hook | `PostToolUse` for every tool. **Its user has to trust it once under `/hooks`** |
+
+Until somebody has trusted that entry, Codex reads at the beginning of a turn and after each edit: entries of `scale` that are
+trusted already bring it along.
 
 - T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between a line of shell ends the
   hook after about 1 ms, before Python starts. A step that does ask costs about 0.1 s.
@@ -41,7 +44,7 @@ have left the queue, T3 lets automatic messages through again.
 
 If T3 answers `queued` to `t3_thread_send`, the sender hears at once why, as far as T3 lets anybody know, and gets the call that
 makes the message part of the turn. Whether the recipient reads it by itself at its next step is said only if a hook has done
-that for this thread before, here or on its machine. Otherwise it says that nobody can know it. Codex does not have this yet.
+that for this thread before, here or on its machine. Otherwise it says that nobody can know it. In Codex this is an entry of its own as well, which has to be trusted.
 
 ## What everybody sees
 

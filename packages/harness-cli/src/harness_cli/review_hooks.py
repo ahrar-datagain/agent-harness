@@ -38,6 +38,11 @@ def limit(event: str) -> int:
     return radar.START_S if event == "SessionStart" else 5
 
 
+def native(event: str) -> str:
+    """What the provider calls it."""
+    return "PostToolUse" if event == waiting.STEP else event
+
+
 def entry(
     feature: Feature, event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
@@ -61,7 +66,7 @@ def entry(
     if not all(s.isprintable() for s in argv):
         raise ValueError
     # Whatever runs after every step ends in the shell nearly always, before Python starts.
-    gate = waiting.gate(root) if event == "PostToolBatch" else ""
+    gate = waiting.gate(root) if event in ("PostToolBatch", waiting.STEP) else ""
     command = f"# {marker}\n{gate}exec " + shlex.join(argv)
     handler: dict[str, Any] = {
         "type": "command",
@@ -84,8 +89,9 @@ def entry(
             # Each provider puts something of its own before the name of T3's tool.
             spec["matcher"] = f"^.*{waiting.SENDS}$"
     return settings.Registration(
-        event,
-        (marker_name(feature), load),
+        native(event),
+        # Codex has two of these for one event, so each is known by the whole of its name.
+        (marker,) if feature == "waiting" else (marker_name(feature), load),
         spec,
         marker if acp else "hooks",
     )
@@ -136,7 +142,7 @@ def bind(
 def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
     if feature == "waiting":
         if is_codex:
-            return ()
+            return waiting.CODEX_EVENTS
         return waiting.ACP_EVENTS if acp else waiting.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
@@ -159,8 +165,6 @@ def for_home(
     remove = action == "remove"
     preview = action == "show" or dry
     events = events_for(feature, acp, is_codex)
-    if not events:
-        return True
     runtime = (
         None if remove or feature == "ux" else installed_runtime(config.home, feature)
     )
@@ -188,7 +192,7 @@ def for_home(
             print(ev, label)
             if not remove:
                 spec = bind(build(ev, root, is_codex, acp), runtime)
-                print(settings.compact({spec.container: {ev: [spec.entry]}}))
+                print(settings.compact({spec.container: {spec.event: [spec.entry]}}))
         return True
     if action in ("add", "remove"):
         for ev in order:
@@ -238,7 +242,7 @@ def for_home(
                 and row.get("handlerType") == "command"
                 and row.get("async") is False
                 and row.get("enabled") is True
-                and row.get("eventName") == ev[0].lower() + ev[1:]
+                and row.get("eventName") == native(ev)[0].lower() + native(ev)[1:]
                 and (row.get("matcher") or "") == spec.get("matcher", "")
                 and row.get("trustStatus") == "trusted"
             )
@@ -348,7 +352,11 @@ def _runtime_check(
         ), False
     try:
         conf = compact.load(root) if family == "compact" else {}
-        events = compact_core.EVENTS if family == "compact" else events_for(family, acp)
+        events = (
+            compact_core.EVENTS
+            if family == "compact"
+            else events_for(family, acp, binary == "codex")
+        )
 
         def plan(event: str) -> settings.Change:
             if family == "compact":
@@ -467,8 +475,6 @@ def inspect_runtime_hooks(
             continue
         for family in ("radar", "waiting", "scale", "compact"):
             if family == "compact" and target.provider != "claude":
-                continue
-            if family == "waiting" and target.provider == "codex":
                 continue
             shown = "radar" if family == "waiting" else family
             if (
