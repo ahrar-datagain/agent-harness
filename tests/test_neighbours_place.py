@@ -431,11 +431,18 @@ def test_a_machine_that_cannot_take_it_gets_no_call(
     assert found["held"][0]["machine"] == "there" and found["lacks"] == [
         "there: no list"
     ]
+    # Right after an installation a machine does not know yet which ones it is linked with.
+    machines |= {"there": ("there", 0.0, now), "new": ("new", 0.0, now)}
+    all_.machines, offers["there"] = machines, {**offer}
+    found = neighbours_place.place(all_, "new", {"r"}, asked, now, [])
+    why_ = {row["id"]: row["not"] for row in found["machines"]}
+    assert "does not say yet with which it is linked" in why_["there"]
+    del machines["there"], machines["new"]
     # And if there is no other one, there is no call at all.
     offers["here"]["disk"] = 1
     found = neighbours_place.place(all_, "here", {"r"}, asked, now, [])
     assert not found["start"]
-    assert "No machine has room now." in neighbours_place.render(found, now)
+    assert "No machine says that it has room." in neighbours_place.render(found, now)
 
 
 def test_nothing_of_the_account_leaves_the_machine_nor_of_a_project_switched_off(
