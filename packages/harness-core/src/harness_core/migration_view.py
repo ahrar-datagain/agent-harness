@@ -44,6 +44,8 @@ MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
 _ORDER: Final = "held ring clash alike numbers function far out parent older again table unseen".split()
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
+MOVED: Final = "_moved"
+"""As `radar.MOVED`, which a turn loads only where it is needed."""
 
 
 class Late(BaseException):
@@ -509,8 +511,18 @@ def _open(r: Row) -> str:
     return " · ".join(filter(None, parts))
 
 
+def _is_for_arrivals(main: Path) -> bool:
+    """Whether this is the empty repository into whose folders the threads of a project come from other machines."""
+    if not main.name.endswith(MOVED):
+        return False
+    from harness_core import radar
+
+    return radar.canonical_workspace(main) != main
+
+
 def checkouts(folder: Path) -> list[tuple[Path, Path]]:
-    """The checkouts that a folder lies in or holds, each with its Git folder. Read from files, without Git."""
+    """The checkouts that a folder lies in or holds, each with its Git folder. Read from files, without Git. The folder of
+    a thread that has arrived is one itself, of an empty repository, and what the thread works in lies in it."""
 
     def found(at: Path) -> list[tuple[Path, Path]]:
         dot = at / ".git"
@@ -523,17 +535,20 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
         except OSError:
             return []
 
+    def held(at: Path) -> list[tuple[Path, Path]]:
+        names = sorted(name for name in os.listdir(at) if name[0] != ".")
+        return [one for name in names for one in found(at / name)]
+
     if not folder.is_dir():
         return []
     for at in (folder, *folder.parents):
         if os.path.lexists(at / ".git"):
-            return found(at)
-    return [
-        one
-        for name in sorted(os.listdir(folder))
-        if name[0] != "."
-        for one in found(folder / name)
-    ]
+            own = found(at)
+            if own and _is_for_arrivals(own[0][1].parent):
+                with suppress(OSError):
+                    return held(at) or own
+            return own
+    return held(folder)
 
 
 def away(code: str, *args: str) -> None:
