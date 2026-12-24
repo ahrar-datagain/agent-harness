@@ -374,6 +374,56 @@ def test_who_shares_only_a_small_part_is_named_and_not_asked_to_write(
     assert "Not settled yet" in str(neighbours.short(one.seen("alpha"), time.time()))
 
 
+def test_whoever_takes_away_the_whole_file_takes_all_of_it(one: Machine) -> None:
+    """All that one of them does is in a file that the other one deletes. It is one place to Git."""
+    a, b = much_else(one)
+    for at in (a, b):
+        one.git("reset", "-q", "--hard", "main", at=at)
+    more = "".join(f"\n\ndef more{n}(x):\n    return x + {n}\n" for n in range(12))
+    for name in ("big.py", "far.py"):
+        (one.root / name).write_text(CODE + more)
+        one.git("add", name)
+    one.git("commit", "-qm", "both")
+    one.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    for at in (a, b):
+        one.git("reset", "-q", "--hard", "main", at=at)
+    one.look()
+    for n in range(12):
+        one.edits(a, f"x + {n}\n", f"x - {n}\n", "big.py")
+        one.edits(b, f"x + {n}\n", f"x - {n}\n", "far.py")
+    (b / "big.py").unlink()
+    os.utime(b, (time.time() + 9, time.time() + 9))
+    one.ask(b)
+    one.look()
+    for name in ("alpha", "beta"):
+        said = one.told(name)
+        assert "big.py (project)" in said and "Settle it directly" in said, name
+
+
+def test_what_was_small_and_is_not_any_more_is_said_once_more(one: Machine) -> None:
+    a, b = much_else(one)
+    one.edits(a, "found += row", "found += 2 * row")
+    one.edits(b, "found += row", "found += 3 * row")
+    one.look()
+    for name in ("alpha", "beta"):
+        assert "get in each other's way" in one.told(name)
+    # The rest of what one of them did is gone. Now this is all that it changes.
+    one.git("reset", "-q", "--soft", "main", at=a)
+    one.git("rm", "-qf", "a.py", at=a)
+    one.edits(a, "found += 2 * row", "found += 4 * row")
+    one.look()
+    for name in ("alpha", "beta"):
+        assert "Settle it directly" in one.told(name), name
+    # And that stays so, however much is added again.
+    for n in range(12):
+        (a / f"new{n}.py").write_text(f"def f{n}():\n    pass\n")
+        os.utime(a / f"new{n}.py", (time.time() + 3, time.time() + 3))
+    one.edits(a, "found += 4 * row", "found += 5 * row")
+    one.look()
+    assert not one.told("alpha") and not one.told("beta")
+    assert "Not settled yet" in str(neighbours.short(one.seen("alpha"), time.time()))
+
+
 def test_without_functions_the_file_is_the_place(one: Machine) -> None:
     a, b = one.thread("alpha"), one.thread("beta")
     one.look()

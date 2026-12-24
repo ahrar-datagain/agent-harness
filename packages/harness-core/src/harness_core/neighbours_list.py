@@ -552,19 +552,24 @@ def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
 
 
 def _small(all_: World, found: Found, here: str) -> set[tuple[str, str]]:
-    """The pairs that share little of what either of them changes. One number for two migrations is never little."""
+    """The pairs that share little of what either of them changes. One number for two migrations is never little. And
+    where the whole file is the place, all that the two do in it is shared."""
     size: dict[Address, int] = defaultdict(int)
     for by in all_.changes.values():
         for who, places in by.items():
             size[who] += len(places)
-    shared: dict[tuple[str, str], int] = defaultdict(int)
-    for (me, peer, _), (_, _, said) in found.items():
-        always = said["place"].startswith("migration ")
-        shared[me, peer] += LARGEST if always else 1
+    shared: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    for (me, peer, thing), (_, _, said) in found.items():
+        if peer:
+            by = all_.changes.get((thing.partition("\t")[0], said["path"]), {})
+            for n, who in enumerate(((here, me), address(peer))):
+                whole = len(by.get(who, ())) if not said["place"] else 1
+                number = said["place"].startswith("migration ")
+                shared[me, peer][n] += LARGEST if number else whole
     return {
         (me, peer)
-        for (me, peer), many in shared.items()
-        if peer and many < SMALL * min(size[here, me], size[address(peer)])
+        for (me, peer), (mine, theirs) in shared.items()
+        if mine < SMALL * size[here, me] and theirs < SMALL * size[address(peer)]
     }
 
 
@@ -574,16 +579,19 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
-    ask = "SELECT me, peer, thing, since, latest, at, settled FROM told"
+    ask = """SELECT me, peer, thing, since, latest, at, settled, coalesce(said ->> 'small', 0) FROM told"""
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
-    old: dict[tuple[str, str, str], tuple[float, float, float | None, int]] = {}
+    old: dict[
+        tuple[str, str, str], tuple[float, float, float | None, int, bool | None]
+    ] = {}
     renamed: list[tuple[str, str, str]] = []
-    for me, peer, thing, began, latest, at, settled in db.execute(ask).fetchall():
+    for me, peer, thing, *before, little in db.execute(ask).fetchall():
+        began, latest, at, settled = before
         if at == READY:
             at = None if neighbours.slot(me) in lying else now
         to = join(threads.follow(all_.moved, address(peer))) if peer else ""
-        old[me, to, thing] = began, latest, at, settled
+        old[me, to, thing] = began, latest, at, settled, bool(little)
         if to != peer:
             renamed.append((me, peer, thing))
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", renamed)
@@ -600,7 +608,14 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
             since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
         )
         latest = max(mine, theirs)
-        began, last, at, settled = old.get((me, peer, thing), (now, 0.0, 0.0, 0))
+        began, last, at, settled, little = old.get(
+            (me, peer, thing), (now, 0.0, 0.0, 0, None)
+        )
+        # What was not small once stays so, or it would be said again and again around the limit.
+        is_small = (me, peer) in small and little is not False
+        if little and not is_small and at:
+            # So far nobody was asked to write.
+            began, at = now, None
         again = latest > max(base, last + SAME_S)
         if at == 0 and again:
             at = None
@@ -612,7 +627,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
                 all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0)
             )
             settled = int(talked > began - TALK_S)
-        said = {**said, "small": (me, peer) in small}
+        said = {**said, "small": is_small}
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         if at is None:

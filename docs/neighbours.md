@@ -17,6 +17,8 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
 
 - **Who shares only a small part is named in one line, and nobody is asked to write.** That is less than a tenth of what
   the smaller of the two changes. Most threads of a large project share something small with many others.
+  Whoever takes away or rewrites a whole file shares every place in it. A small part that grows is said once more, now
+  with the request to write.
 - **Both are told**, each by its own machine, and once for each pair and place. More edits there are no new reason.
 - **Only one of the two is asked to write**, the one whose change made them meet. The other one reads "It has been told
   to write to you, so answer there", and the call for the case that nothing comes by its next turn.
