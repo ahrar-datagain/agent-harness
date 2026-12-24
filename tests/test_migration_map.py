@@ -2281,6 +2281,13 @@ def test_a_turn_in_the_folder_of_a_thread_that_has_arrived(
     at = str(other / world.repo.name)
     world.git("worktree", "add", "-q", "-b", "other", at, at=world.repo)
     assert [at for at, _ in migration_view.checkouts(other)] == [other]
+    # So is one whose Git folder only lies in the empty one.
+    apart = tmp_path / "threads/apart"
+    store = tmp_path / "shop_moved/apart.git"
+    world.git("init", "-q", f"--separate-git-dir={store}", str(apart))
+    at = str(apart / world.repo.name)
+    world.git("worktree", "add", "-q", "-b", "apart", at, at=world.repo)
+    assert migration_view.checkouts(apart) == [(apart, store)]
 
 
 def test_full_at_the_first_turn_and_when_something_changed(

@@ -511,9 +511,11 @@ def _open(r: Row) -> str:
     return " · ".join(filter(None, parts))
 
 
-def _is_for_arrivals(main: Path) -> bool:
-    """Whether this is the empty repository into whose folders the threads of a project come from other machines."""
-    if not main.name.endswith(MOVED):
+def _is_for_arrivals(git: Path) -> bool:
+    """Whether this is the Git folder of the empty repository into whose folders the threads of a project come from other
+    machines."""
+    main = git.parent
+    if git.name != ".git" or not main.name.endswith(MOVED):
         return False
     from harness_core import radar
 
@@ -544,7 +546,7 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
     for at in (folder, *folder.parents):
         if os.path.lexists(at / ".git"):
             own = found(at)
-            if own and _is_for_arrivals(own[0][1].parent):
+            if own and _is_for_arrivals(own[0][1]):
                 with suppress(OSError):
                     return held(at) or own
             return own
