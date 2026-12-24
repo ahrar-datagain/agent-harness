@@ -1150,13 +1150,9 @@ def _scan_commit_sensors(
                 [],
                 f"failed to extract archive for AST scan on {source_sha[:12]}: {exc}",
             )
-        cfg_file = repo / ".harness-sensors.json"
-        if cfg_file.is_file():
-            try:
-                (root / ".harness-sensors.json").write_bytes(cfg_file.read_bytes())
-            except OSError:
-                pass
-        return [f.to_dict() for f in sensors.scan_paths(root, existing_scannable)], ""
+        config = sensors.load_config(repo)
+        found = sensors.scan_paths(root, existing_scannable, config=config)
+        return [f.to_dict() for f in found], ""
 
 
 def _state(

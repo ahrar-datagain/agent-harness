@@ -32,7 +32,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn, cast
 from urllib.parse import unquote, urlparse
 
-from harness_core import files, fs, paths, radar, sensors, t3_runs
+from harness_core import (
+    files,
+    fs,
+    paths,
+    radar,
+    sensors,
+    t3_runs,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import offline
 
@@ -499,18 +507,12 @@ def _policy_hash(workspace: Path) -> str:
     # Older readers predate plan signatures. Separate their lookup keys too.
     h.update(b"mapped-inputs-v2\n")
     h.update(("rules:" + ",".join(sensors.ALL_RULES) + "\n").encode("utf-8"))
-    for candidate in (
-        ws / ".harness-sensors.json",
-        radar.canonical_workspace(ws) / ".harness-sensors.json",
-    ):
-        if candidate.is_file():
-            try:
-                h.update(b"sensors:")
-                h.update(candidate.read_bytes())
-                h.update(b"\n")
-                break
-            except OSError:
-                continue
+    for root in (ws, radar.canonical_workspace(ws)):
+        if os.path.lexists(root / sensors.CONFIG):
+            # One that is refused is another state than none, so what was proven with either is not taken for the other.
+            said = workspace_policy.beside(root, sensors.CONFIG)
+            h.update(b"sensors:" + (said or b"") + b"\n")
+            break
     return h.hexdigest()[:32]
 
 

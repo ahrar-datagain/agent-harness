@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import quote
 
 from harness_core.errors import HarnessError
@@ -371,7 +371,7 @@ def _roots(
 def _held(root: Path, name: str) -> Path:
     """The settings file that a folder has. T3 puts links to all that a project has into the folder of a thread, beside the
     checkouts of its repositories. If those all come from the project whose own file such a link leads to, it is that file.
-    Any other link stays one, and `_read` refuses it: otherwise a folder could take over what another project allows."""
+    Any other link stays one, and `_opened` refuses it: otherwise a folder could take over what another project allows."""
     from harness_core import radar
 
     path = root / name
@@ -479,18 +479,54 @@ def discover_policy(workspace: Path) -> Path | None:
     return location(workspace).path
 
 
+def _refused(path: Path, reason: str = "") -> HarnessError:
+    more = {"reason": reason} if reason else {}
+    return HarnessError(
+        "workspace_policy_unreadable", detail={"file": path.name, **more}
+    )
+
+
+@contextmanager
+def _opened(path: Path) -> Generator[BinaryIO]:
+    """A settings file. All of them are opened here, and none through a link, whether the file is one or a folder above
+    it."""
+    leads = Path(os.path.realpath(path))
+    if leads != path:
+        _warn(
+            f"{shown(path)} is a link to {shown(leads)}, and only the folder of a thread may link to settings, to those of "
+            "its own project. Put a file there, or take the link out"
+        )
+        raise _refused(path, "link")
+    try:
+        # Refuse a link or FIFO substituted between discovery and open.
+        with open(path, "rb", opener=_open_policy) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise _refused(path, "not_regular")
+            yield stream
+    except OSError:
+        raise _refused(path) from None
+
+
+def beside(root: Path, name: str) -> bytes | None:
+    """What a settings file holds that is no part of the policy, such as that of the sensors. None if there is none, or if
+    it is refused like any other. A command says so then."""
+    path = _held(root, name)
+    try:
+        if not _present(path):
+            return None
+        with _opened(path) as stream:
+            return stream.read()
+    except HarnessError as exc:
+        _warn(f"{shown(path)} does not count: {exc}")
+        return None
+
+
 def _read(path: Path) -> dict[str, Any]:
     scope = _invocation.get()
     if scope is not None and path in scope.documents:
         return scope.documents[path]
     try:
-        # Refuse a link or FIFO substituted between discovery and open.
-        with open(path, "rb", opener=_open_policy) as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise HarnessError(
-                    "workspace_policy_unreadable",
-                    detail={"file": path.name, "reason": "not_regular"},
-                )
+        with _opened(path) as stream:
             data: object = (
                 json.load(stream) if path.suffix == ".json" else tomllib.load(stream)
             )
@@ -505,17 +541,6 @@ def _read(path: Path) -> dict[str, Any]:
                 "file": path.name,
                 "line": exc.object[: exc.start].count(b"\n") + 1,
             },
-        ) from None
-    except OSError:
-        reason: dict[str, str] = {}
-        if path.is_symlink():
-            reason = {"reason": "link"}
-            _warn(
-                f"{shown(path)} is a link to {shown(Path(os.path.realpath(path)))}, and those are not the settings of the "
-                "project that this folder belongs to. Put a file there, or take the link out"
-            )
-        raise HarnessError(
-            "workspace_policy_unreadable", detail={"file": path.name, **reason}
         ) from None
     if not isinstance(data, dict):
         raise HarnessError(

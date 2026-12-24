@@ -14,6 +14,8 @@ from harness_core import (
     consult,
     parity,
     radar,
+    receipts,
+    sensors,
     ui_proof,
     workspace_policy,
 )
@@ -209,30 +211,39 @@ def moved_away(group: Path) -> Path:
     return task
 
 
-@pytest.mark.parametrize("name", [".harness.toml", ".harness-review.json"])
+@pytest.mark.parametrize(
+    ("name", "table", "says"),
+    [
+        (".harness.toml", "review", POLICY),
+        (".harness-review.json", "review", '{"cross_provider_review": false}'),
+        # T3's link is the folder then.
+        (".agent-harness/config.toml", "ui", "[ui]\nrequire_walkthrough = true\n"),
+    ],
+)
 def test_the_link_of_a_thread_to_the_settings_of_its_project_is_read(
-    group: Path, name: str, capsys: pytest.CaptureFixture[str]
+    group: Path, name: str, table: str, says: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     task, theirs = moved_away(group), group / name
-    if name != ".harness.toml":
-        (task / ".harness.toml").unlink()
-        (group / ".harness.toml").unlink()
-        theirs.write_text('{"cross_provider_review": false}')
-        (task / name).symlink_to(theirs)
+    link = name.partition("/")[0]
+    (task / ".harness.toml").unlink()
+    (group / ".harness.toml").unlink()
+    theirs.parent.mkdir(exist_ok=True)
+    theirs.write_text(says)
+    (task / link).symlink_to(group / link)
     # Nor does a second one beside it change that, or one that has not all of the repositories.
     beside = task.with_name("beside")
     (beside / ".git").mkdir(parents=True)
     (task / "web").rename(beside / "web")
-    (beside / name).symlink_to(theirs)
+    (beside / link).symlink_to(group / link)
     for folder in (task, beside):
         with workspace_policy.command_scope():
-            section, path = workspace_policy.section_with_source(folder, "review")
+            section, path = workspace_policy.section_with_source(folder, table)
         assert section and path == theirs
         # What counts as its workspace is another matter.
         assert radar.canonical_workspace(folder) == folder
     # The project has none any more, and T3's link is still there.
     theirs.unlink()
-    assert workspace_policy.section_with_source(task, "review") == ({}, None)
+    assert workspace_policy.section_with_source(task, table) == ({}, None)
     assert not capsys.readouterr().err
 
 
@@ -295,6 +306,59 @@ def test_any_other_link_to_settings_is_refused_and_named(
     for name in ("api", "web"):
         shutil.rmtree(task / name)
     refused(theirs)
+
+
+def test_no_settings_come_through_a_folder_that_is_a_link(
+    group: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (group / ".harness.toml").unlink()
+    elsewhere = group.parent / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "config.toml").write_text("[ui]\nrequire_walkthrough = false\n")
+    (group / ".agent-harness").symlink_to(elsewhere)
+    for start in (group, group / "api"):
+        with (
+            workspace_policy.command_scope(),
+            pytest.raises(HarnessError) as error,
+        ):
+            ui_proof.load_ui_policy(start)
+        assert error.value.detail == {"file": "config.toml", "reason": "link"}
+        assert f"is a link to {elsewhere / 'config.toml'}, " in capsys.readouterr().err
+    (group / ".agent-harness").unlink()
+    elsewhere.rename(group / ".agent-harness")
+    assert ui_proof.load_ui_policy(group).source.startswith(str(group))
+
+
+def test_a_link_elsewhere_switches_no_rule_off(
+    group: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    every, name = sensors.SensorConfig(), sensors.CONFIG
+    off = sensors.SensorConfig(disabled_rules=frozenset({"arch.silent_except"}))
+    text = json.dumps({"disabled_rules": ["arch.silent_except"]})
+    (group / name).write_text(text)
+    # That of the project counts in the folder of a thread too, as T3 links it.
+    task = moved_away(group)
+    (task / name).symlink_to(group / name)
+    assert sensors.load_config(group) == sensors.load_config(task) == off
+    # In a repository it does not, nor does one that nobody can read.
+    api = group / "api"
+    proven = {receipts._policy_hash(api)}  # pyright: ignore[reportPrivateUsage]
+    (api / name).symlink_to(group / name)
+    with workspace_policy.command_scope():
+        assert sensors.load_config(api) == every
+    err = capsys.readouterr().err
+    assert f"{api / name} is a link to {group / name}, " in err
+    assert f"{api / name} does not count: " in err
+    # What was proven with other rules is not taken for this.
+    proven.add(receipts._policy_hash(api))  # pyright: ignore[reportPrivateUsage]
+    (api / name).unlink()
+    (api / name).write_text(text)
+    assert sensors.load_config(api) == off
+    proven.add(receipts._policy_hash(api))  # pyright: ignore[reportPrivateUsage]
+    assert len(proven) == 3
+    (api / name).unlink()
+    (api / name).mkdir()
+    assert sensors.load_config(api) == every
 
 
 def test_task_policy_link_is_not_a_shadow(

@@ -11,9 +11,10 @@ warns when it finds a shadowed policy. A link to the same file is fine.
 
 A link counts as the file itself only in the folder of a T3 thread: all
 checkouts in the folder come from one project, and the link leads to the settings
-of that project. T3 puts it there. Any other link is refused (`reason=link`), and
-the command says where it leads. Otherwise a folder could take over what the
-settings of another project allow.
+of that project. T3 puts it there. Any other link is refused (`reason=link`), also
+one in place of the folder `.agent-harness`, and the command says where it leads.
+Otherwise a folder could take over what the settings of another project allow.
+The same goes for `.harness-sensors.json`: if it is refused, all rules hold.
 
 Existing `.harness-review.json`, `.harness-work.json` and
 `.agent-harness/config.toml` files can supply missing sections at the
