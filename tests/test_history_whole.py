@@ -1269,6 +1269,27 @@ def test_a_helper_stays_out_although_files_above_it_are_gone(
     assert _words(garden) == Counter(["w2", "w3"]) and garden.run().written == 0
 
 
+def test_a_missing_file_is_counted_although_its_thread_was_deleted(
+    garden: Garden,
+) -> None:
+    """Of a helper, and of the session of the thread itself. For the text they are gone like the thread: nobody can write
+    their files again."""
+    garden.thread("t1", _sid(1))
+    garden.session(1, ("u1", "w1"))
+    garden.session(2, ("u1", "w2"), parent_thread_id=_sid(1))
+    garden.session(3, ("u1", "w3"), parent_thread_id=_sid(1))
+    garden.run()
+    for n in (1, 2):
+        (path,) = garden.root.rglob(f"*{key_of(f'codex:{_sid(n)}')}*")
+        path.unlink()
+    garden.sql(f"UPDATE {_T3}threads SET deleted_at='x' WHERE thread_id='t1'")
+    assert len(garden.run().unread) == 2
+    assert _words(garden) == Counter(["w3"]) and "gone since" in garden.text(
+        f"codex:{_sid(3)}", "2026-03-09"
+    )
+    assert garden.run().written == 0 and len(garden.run().unread) == 2
+
+
 def test_only_helpers_go_with_a_deleted_thread(garden: Garden) -> None:
     """A fork goes on by itself. So does a helper that T3 has a thread for, with those that work for it."""
     garden.thread("t1", _sid(1))

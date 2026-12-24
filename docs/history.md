@@ -170,7 +170,8 @@ wherever else it stands, also in the text of a source that is long gone.
     (`sshpass -p …`, `curl -u name:…`), or in an address before its host. A key, token or secret needs 16 characters.
     "Use … to log in", a table, or a value below its name is not direct.
   - *An ordinary name* is made of words and numbers. So "Garden2026" is hidden behind "password:" and stays where it
-    stands alone, and "Garden2026!" goes everywhere.
+    stands alone, and "Garden2026!" goes everywhere. A password that a program made of words, such as
+    "Tulip-Garden-7-River", is such a name too.
   - It has 8 to 200 characters without a blank, with three of these four: small letters, capitals, digits, signs.
 - **Why not more.** A wrong hit costs one word in one message. A wrong memory takes that word out of everything, and no
   command takes a single value off the list.
@@ -217,7 +218,7 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 A message that T3's thread already has, or one of the sessions from which this one was forked, with the same id,
 speaker and words, is not written again. Otherwise it stands twice. A session that T3 ran without a thread is
 left out, and `status` counts it. A thread deleted in T3 does not come back through its session or the helpers
-of that one, also if a file between them is gone.
+of that one, also if a file between them is gone. What was written of them before counts as gone, like the thread.
 
 ## Forgetting
 

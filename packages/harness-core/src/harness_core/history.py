@@ -356,7 +356,6 @@ class _Run:
                 _note(state.links, sid, links)
             live = [tid for tid, gone in links.items() if not gone]
             if links and not live:
-                self.here.add(key_of(sid))
                 continue
             rev = _revision([history_sessions.mark(source), sorted(links.items())])
             jobs.append(_Job(sid, rev, source, live))
@@ -380,6 +379,8 @@ class _Run:
         # be gone. A fork goes on by itself, and so does whatever has a thread in T3.
         helpers = {k: above for k, above in state.helpers.items() if k not in living}
         deleted = _family(deleted, (), helpers)
+        # For the text they are gone, as the thread itself is.
+        self.here -= deleted
         self._forget()
         unwanted = deleted | state.forgotten.keys()
         return [job for job in jobs if job.key not in unwanted]
