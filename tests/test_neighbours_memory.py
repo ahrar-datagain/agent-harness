@@ -585,7 +585,7 @@ def test_two_lines_of_one_thread_become_one_in_either_order() -> None:
 
 
 def test_while_two_threads_lead_to_each_other_nothing_is_lost(tmp_path: Path) -> None:
-    """It has come back, and the machine that it left first has not said so yet."""
+    """T3 never says so, because a thread has a new ID after each move. But the lists come from other machines."""
     on = Moves(tmp_path / "state")
     on.look(-60, [on.A], [])
     on.knows(on.B, -50, 0, 0)
@@ -597,6 +597,18 @@ def test_while_two_threads_lead_to_each_other_nothing_is_lost(tmp_path: Path) ->
     on.look(20, [on.A, on.B], [on.A, on.B], third=on.B)
     assert not on.news(22)
     assert on.told() == [(on.B, 1, 0, 0)]
+
+
+def test_a_thread_that_leads_in_a_circle_and_works_is_told_of(tmp_path: Path) -> None:
+    """Whatever a list says of where it went: where it is open and changes the same place, nobody may miss it."""
+    on = Moves(tmp_path / "state")
+    on.look(-60, [on.A], [])
+    every = [on.A, on.B, on.C]
+    on.look(5, every, every, other=on.C, third=on.B)
+    assert on.news(7)
+    on.look(10, every, every, other=on.C, third=on.B)
+    assert not on.news(12)
+    assert [row[:3] for row in on.told()] == [(on.B, 1, 0), (on.C, 1, 0)]
 
 
 def test_where_a_thread_is_now() -> None:

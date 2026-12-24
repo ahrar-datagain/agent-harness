@@ -134,8 +134,7 @@ of the radar say it. In a worktree of its own, what nobody has claimed belongs t
 A repository that a worktree only links to is such a shared folder.
 
 A settled, archived or deleted thread holds nothing. A thread that has moved to another machine keeps what it made, under
-its new address. Whoever was told of it before is not told again. While two machines say of each other that a thread is
-there, one of them has old news: until that is over, it is on neither.
+its new address. Whoever was told of it before is not told again.
 
 ## Several machines
 

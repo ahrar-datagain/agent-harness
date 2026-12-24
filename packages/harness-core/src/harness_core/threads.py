@@ -206,8 +206,8 @@ def look(since: float) -> Look | None:
 
 
 def follow(moved: Mapping[Address, Address], address: Address) -> Address:
-    """Where a thread is now, however often it moved. While two machines say of each other that it is there, one of them has
-    old news and nobody knows which. Until then it stays where it was."""
+    """Where a thread is now, however often it moved. T3 gives it a new ID each time, also on its way back, so this comes to
+    an end. If a list of another machine leads in a circle all the same, a thread stays under the address that it has."""
     now, seen = address, {address}
     while then := moved.get(now):
         if then in seen:
