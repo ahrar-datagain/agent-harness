@@ -42,6 +42,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError, render
+from harness_core.stopping import listening
 
 from . import leak as leak_cli
 from . import place as place_cli
@@ -4239,22 +4240,24 @@ def run_ui(argv: Sequence[str]) -> int:
 
     if action == "publish":
         say = list[str]().append if as_json else partial(print, flush=True)
-        if opts.due:
-            looked = walks.due(config, ws, say)
+        # Up to its last word, so that a signal cuts off nothing that this says.
+        with listening() as stopping:
+            if opts.due:
+                done = walks.due(config, ws, say, stopping)
+            else:
+                asked = (opts.folder, opts.subject, opts.check, opts.everyone)
+                done = walks.publish(
+                    walks.Call(
+                        *(config, ws, *asked),
+                        whose=opts.pictures_show_data_of,
+                        who=opts.every_picture_looked_at_by,
+                        say=say,
+                        stopping=stopping,
+                    )
+                )
             if as_json:
-                print(json.dumps(looked, indent=2))
-            return 0 if looked["state"] == "looked" else 3
-        sent = walks.publish(
-            walks.Call(
-                *(config, ws, opts.folder, opts.subject, opts.check, opts.everyone),
-                whose=opts.pictures_show_data_of,
-                who=opts.every_picture_looked_at_by,
-                say=say,
-            )
-        )
-        if as_json:
-            print(json.dumps(sent, indent=2))
-        return 0 if sent["state"] in ("proven", "checked") else 3
+                print(json.dumps(done, indent=2), flush=True)
+        return 0 if done["state"] in ("proven", "checked", "looked") else 3
 
     # status
     rcpt_arg = str(getattr(opts, "receipt", "") or "")

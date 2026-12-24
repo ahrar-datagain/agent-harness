@@ -8,11 +8,11 @@ signed-out request with its gate.
 from __future__ import annotations
 
 import base64
-import contextlib
 import errno
 import hashlib
 import http.server
 import json
+import linecache
 import os
 import re
 import select
@@ -29,9 +29,12 @@ import time
 import uuid
 import zlib
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from gc import collect
 from pathlib import Path
+from types import FrameType
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -42,6 +45,7 @@ from harness_core import (
     colophon_tickets,
     creds,
     files,
+    fs,
     gc,
     paths,
     receipts,
@@ -50,6 +54,7 @@ from harness_core import (
     walks,
 )
 from harness_core.errors import HarnessError
+from harness_core.stopping import Stopping
 
 KEY = "colo_test_" + "k" * 24
 
@@ -598,15 +603,17 @@ def _stopped(
 ) -> tuple[int, str]:
     """Run the command as a person does, and stop it when the service sees ``moment``."""
     started: list[subprocess.Popen[str]] = []
+    late: list[str] = []
     ready = threading.Event()
 
     def act(now: str) -> None:
         if now.endswith(moment) and ready.wait(5) and started[0].poll() is None:
             stop(started[0].pid)
-            # Nothing goes on here before the run has ended. Only one that fetches files waits for this answer first.
-            most = 1 if moment == "/files/walk.css" else 20
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                started[0].wait(most)
+            # Nothing goes on here before the run has ended, so one that waits for this answer first is too late.
+            try:
+                started[0].wait(20)
+            except subprocess.TimeoutExpired:
+                late.append(now)
 
     here.colophon.at = act
     command = [sys.executable, "-m", "harness_cli", *here.command(*given)]
@@ -631,6 +638,7 @@ def _stopped(
     ready.set()
     said = started[0].communicate(timeout=60)[0]
     here.colophon.at = lambda now: None
+    assert not late, said
     # A killed group is gone in a moment. That nothing arrived is checked by what the service stored.
     until = time.monotonic() + 5
     while any(_alive(ran["pid"]) for ran in here.colophon.ran):
@@ -639,11 +647,6 @@ def _stopped(
     return started[0].returncode, said
 
 
-# Python's own library prints this about a half-built answer or socket, when a signal comes while it builds one.
-_NOT_OURS = re.compile(
-    r"^Exception ignored while finalizing file <.*?(?=^(?:Exception ignored|NOT ))",
-    re.M | re.S,
-)
 MOMENTS = [
     "GET /api/v1/whoami",
     "before the publish is stored",
@@ -669,23 +672,167 @@ def test_a_run_killed_anywhere_is_finished_by_the_same_command(
     assert _copies() == []
 
 
+SIGNS = [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT]
+
+
 @pytest.mark.parametrize("moment", MOMENTS)
-@pytest.mark.parametrize(
-    "sign", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT]
-)
+@pytest.mark.parametrize("sign", SIGNS)
 def test_a_run_that_is_told_to_stop_ends_its_upload_and_clears_its_copy(
     here: Here, moment: str, sign: signal.Signals
 ) -> None:
     # To this one process, as `timeout` and a task manager do it, not to all that it started.
     code, said = _stopped(here, moment, lambda pid: os.kill(pid, sign))
-    assert code == 3 and "It was stopped." in said and _copies() == []
-    assert "May be deleted" not in said
-    assert "Traceback" not in _NOT_OURS.sub("", said), said
+    assert code == 3 and _copies() == [], said
+    assert "May be deleted" not in said and "Traceback" not in said, said
     left = "NOT SENT" if moment == MOMENTS[0] else "NOT FINISHED"
-    assert f"{left}. It was stopped." in said
+    assert f"{left}. It was stopped." in said, said
     if moment in MOMENTS[:2]:
         time.sleep(0.3)
         assert not here.colophon.sites
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+def test_a_signal_that_wakes_nobody_ends_the_run_all_the_same(
+    here: Here, moment: str
+) -> None:
+    """One that comes just before a wait does not end the wait, as if another thread had got it: so that is sent here."""
+    struck: list[float] = []
+    over = threading.Event()
+
+    def strike(now: str) -> None:
+        if now.endswith(moment) and not struck:
+            struck.append(time.monotonic())
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+            over.wait(10)
+
+    here.colophon.at = strike
+    code, said = here.run()
+    assert time.monotonic() - struck[0] < 5, said
+    over.set()
+    assert code == 3 and "It was stopped." in said and _copies() == [], said
+
+
+@pytest.mark.parametrize("sign", SIGNS)
+def test_a_second_signal_cuts_neither_the_clean_up_nor_the_last_words(
+    here: Here, sign: signal.Signals
+) -> None:
+    def stop(pid: int) -> None:
+        for one in (sign, *SIGNS, *SIGNS):
+            os.kill(pid, one)
+            time.sleep(0.01)
+
+    code, said = _stopped(here, "after the publish is stored", stop)
+    # Once the last word is said, the command is over. A signal then ends the process as it ends any other.
+    assert code in (3, 130, *(-one for one in SIGNS)) and _copies() == [], said
+    assert "NOT FINISHED. It was stopped." in said, said
+    assert "run the same command again.\n" in said, said
+
+
+type Step = tuple[str, str, str]
+
+
+@dataclass
+class Strikes:
+    """Sends this process a signal at exact steps of its main thread, one after the other.
+
+    A step is a file, a function in it, and its "call", its "return" or one of its lines.
+    """
+
+    steps: list[Step]
+    sign: signal.Signals
+    missed: int = 0  # Signals that the command had left to whoever started it.
+
+    def __call__(self, frame: FrameType, event: str, arg: object) -> Any:
+        if self.steps:
+            file, function, moment = self.steps[0]
+            code = frame.f_code
+            if code.co_name == function and code.co_filename.endswith(f"/{file}"):
+                line = linecache.getline(code.co_filename, frame.f_lineno).strip()
+                if moment in (event, line if event == "line" else ""):
+                    step = self.steps.pop(0)
+                    if step not in BEFORE:
+                        signal.raise_signal(self.sign)
+        return self
+
+
+# What has to come first. No signal is sent there.
+SENDS: Step = ("walks.py", "_send", "call")
+FETCHES: Step = ("walks.py", "live", "call")
+PROVEN: Step = ("walks.py", "_run", "return")
+BEFORE = [SENDS, FETCHES, PROVEN]
+# The program that uploads runs, and nothing here knows its number yet.
+STARTED: Step = ("subprocess.py", "_execute_child", "return")
+# A lock of Python's own is given back for a moment. An exception there breaks it: "cannot release un-acquired lock".
+LET_GO: Step = ("threading.py", "wait", "gotit = False")
+CLEARS: Step = ("fs.py", "remove_tree", "call")
+SAYS: Step = ("walks.py", "_reason", "return")
+OLD_ONES: Step = ("walk_due.py", "look", "call")
+
+
+@pytest.mark.parametrize("sign", SIGNS)
+@pytest.mark.parametrize(
+    ("steps", "code", "says"),
+    [
+        ([SENDS, STARTED], 3, "NOT FINISHED. It was stopped."),
+        ([FETCHES, LET_GO], 3, "NOT FINISHED. It was stopped."),
+        ([FETCHES, LET_GO, CLEARS], 3, "NOT FINISHED. It was stopped."),
+        ([FETCHES, LET_GO, SAYS], 3, "NOT FINISHED. It was stopped."),
+        ([PROVEN, CLEARS], 0, "May be deleted here: 6 of 6 files"),
+        ([PROVEN, OLD_ONES], 0, "Older versions were not looked at. Later:"),
+    ],
+)
+def test_a_signal_strikes_no_step_in_the_middle(
+    here: Here, steps: list[Step], code: int, says: str, sign: signal.Signals
+) -> None:
+    strikes = Strikes([*steps], sign)
+
+    def outside(number: int, frame: object) -> None:
+        strikes.missed += 1
+
+    # Slow enough that the main thread has to wait for what the others fetch.
+    here.colophon.at = lambda now: time.sleep(0.2 if "/files" in now else 0)
+    before = {one: signal.signal(one, outside) for one in SIGNS}
+    sys.settrace(strikes)
+    try:
+        got, said = here.run()
+    finally:
+        sys.settrace(None)
+        for one, handler in before.items():
+            signal.signal(one, handler)
+    left = Path(f"/proc/self/task/{threading.get_native_id()}/children").read_text()
+    assert not [pid for pid in left.split() if _alive(int(pid))], said
+    assert not strikes.steps and not strikes.missed, said
+    assert got == code and says in said and _copies() == [], said
+    assert ("NOT " in said) == (code == 3), said
+
+
+def test_a_signal_after_the_end_of_the_walk_cuts_off_no_json(here: Here) -> None:
+    strikes = Strikes([PROVEN, ("json/__init__.py", "dumps", "call")], signal.SIGTERM)
+    sys.settrace(strikes)
+    try:
+        code, said = here.run("--json")
+    finally:
+        sys.settrace(None)
+    assert not strikes.steps and code == 0 and json.loads(said)["state"] == "proven"
+
+
+def test_a_private_copy_that_stays_is_named_and_the_walk_is_finished_all_the_same(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = fs.owned_tree
+    calls: list[Path] = []
+
+    def owned_tree(path: Path, *, root: Path) -> None:
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "x")
+        real(path, root=root)
+
+    monkeypatch.setattr(fs, "owned_tree", owned_tree)
+    code, said = here.run()
+    assert code == 0 and "May be deleted here: 6 of 6" in said and "NOT " not in said
+    assert "The private copy of this walk stays here" in said and "errno=EIO" in said
+    monkeypatch.undo()
 
 
 def test_a_run_that_was_told_to_ignore_a_closed_terminal_goes_on(
@@ -1593,6 +1740,7 @@ def test_an_answer_in_a_form_that_is_new_to_us_ends_in_a_sentence(
     here.colophon.replies = {end: answer}
     code, said = here.run()
     assert code == 3 and says in said and "Delete nothing here." in said
+    collect()  # An answer that was left open would be complained about here.
 
 
 def test_a_site_that_goes_away_while_it_is_read_is_not_finished(here: Here) -> None:
@@ -1634,6 +1782,7 @@ def test_a_key_that_no_longer_holds_is_said(here: Here) -> None:
     keep(b"old")
     code, said = here.run()
     assert code == 3 and "NOT SENT. Colophon answers 401 to the key" in said
+    collect()  # An answer that was left open would be complained about here.
     here.colophon.ran.clear()
 
 
@@ -2026,13 +2175,13 @@ def test_a_file_that_turns_into_something_else_is_not_waited_for(
 ) -> None:
     real = walk_folder._copy  # pyright: ignore[reportPrivateUsage]
 
-    def turn(source: Path, target: Path) -> object:
+    def turn(source: Path, target: Path, look: Callable[[], None]) -> object:
         if source.name == "walk.mp4" and what == "a pipe":
             source.unlink()
             os.mkfifo(source)
         elif source.name == "walk.mp4":
             _grow(source)
-        return real(source, target)
+        return real(source, target, look)
 
     monkeypatch.setattr(walk_folder, "_copy", turn)
     code, said = here.run()
@@ -2448,15 +2597,15 @@ def test_a_wrong_setting_stops_with_its_name(here: Here) -> None:
 def test_a_slow_answer_of_the_storage_is_waited_for_and_said(
     there: Here, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run: Callable[..., Any] = subprocess.run
+    run: Callable[..., Any] = Stopping.run
     waited: dict[str, float] = {}
 
-    def look(args: list[str], **more: Any) -> Any:
+    def look(stopping: Stopping, args: list[str], **more: Any) -> Any:
         if "storage" in args:
             waited[args[args.index("storage") + 1]] = more["timeout"]
-        return run(args, **more)
+        return run(stopping, args, **more)
 
-    monkeypatch.setattr(subprocess, "run", look)
+    monkeypatch.setattr(Stopping, "run", look)
     code, said = there.run()
     assert code == 0 and waited["list"] >= 300 and waited["add"] >= 300, waited
     asked = said.index("Asking Colophon for your bucket. It is slow to answer")

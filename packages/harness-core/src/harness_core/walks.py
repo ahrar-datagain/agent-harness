@@ -16,14 +16,12 @@ import http.client
 import json
 import re
 import secrets
-import signal
 import sqlite3
 import subprocess
 import threading
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -45,6 +43,7 @@ from harness_core.errors import HarnessError, render
 from harness_core.leak import media
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.scan import regular_reader
+from harness_core.stopping import Stopping
 from harness_core.walk_due import day, number
 from harness_core.walk_folder import (
     MIB,
@@ -108,6 +107,7 @@ class Call:
     whose: str = ""
     who: str = ""
     say: Callable[[str], None] = print
+    stopping: Stopping = field(default_factory=Stopping)
 
 
 def _key(config: paths.HarnessPaths) -> str:
@@ -151,14 +151,15 @@ class Live(NamedTuple):
 class Service:
     """The calls this command needs. Each is a GET, so none of them can change or delete anything."""
 
-    def __init__(self, config: paths.HarnessPaths) -> None:
+    def __init__(self, config: paths.HarnessPaths, stopping: Stopping) -> None:
+        self.stopping = stopping
         self._origin = colophon_tickets.service_address()
         self.key = _key(config)
         self.workspace, self.date = "", ""
         self._over = threading.Event()
 
     def pause(self, seconds: float) -> None:
-        self._over.wait(seconds)
+        self.stopping.wait_for(partial(self._over.wait, seconds))
 
     def get[T](
         self, url: str, use: Callable[[http.client.HTTPResponse], T], key: str = ""
@@ -177,30 +178,35 @@ class Service:
             headers["Authorization"] = f"Bearer {key}"
             if self.workspace:
                 headers["Colophon-Workspace-Id"] = self.workspace
-        while not self._over.is_set():
+
+        def once() -> tuple[T] | list[int]:
+            """What ``use`` made of the answer, or how long to wait before each further try."""
             line = connect(parts.hostname or "", parts.port, timeout=60)
-            left = waits
             try:
                 line.request("GET", url.partition(parts.netloc)[2], headers=headers)
-                answer = line.getresponse()
-                if answer.status == 429:
-                    left = busy
-                    asked = answer.getheader("Retry-After") or ""
-                    if busy and asked.isdigit():
-                        busy[0] = min(int(asked), 60)
-                elif key and answer.status in (401, 403):
-                    raise Stop(
-                        f"Colophon answers {answer.status} to the key. Does it still hold? {NEW_KEY}"
-                    )
-                elif answer.status < 500:
-                    return use(answer)
+                with line.getresponse() as answer:
+                    if answer.status == 429:
+                        asked = answer.getheader("Retry-After") or ""
+                        if busy and asked.isdigit():
+                            busy[0] = min(int(asked), 60)
+                        return busy
+                    if key and answer.status in (401, 403):
+                        raise Stop(
+                            f"Colophon answers {answer.status} to the key. Does it still hold? {NEW_KEY}"
+                        )
+                    return waits if answer.status >= 500 else (use(answer),)
             except OSError, http.client.HTTPException:
-                pass  # Tried again, and said below when that does not help.
+                return waits  # Said below when trying again does not help.
             finally:
                 line.close()
-            if not left:
+
+        while not self._over.is_set():
+            got = self.stopping.wait_for(once)
+            if isinstance(got, tuple):
+                return got[0]
+            if not got:
                 break
-            self.pause(left.pop(0))
+            self.pause(got.pop(0))
         raise Stop("Colophon does not answer.")
 
     def json(self, path: str) -> dict[str, Any]:
@@ -258,7 +264,9 @@ class Service:
             return False
         is_page = media.suffix(name) == "html"
         digest, size, page = hashlib.sha256(), 0, bytearray()
-        while not self._over.is_set() and (piece := answer.read(MIB)):
+        while not (self._over.is_set() or self.stopping.asked):
+            if not (piece := answer.read(MIB)):
+                break
             digest.update(piece)
             size += len(piece)
             page += piece if is_page else b""
@@ -334,14 +342,17 @@ class Service:
             path = f"sites/{site_id}/files/{name}"
             return self.read(path, name, sent[name], site_id)
 
+        def all_of_them() -> list[bool]:
+            with ThreadPoolExecutor(4) as pool:
+                try:
+                    return list(pool.map(same, both))
+                except BaseException:
+                    self._over.set()  # No request goes on after a run that was stopped.
+                    raise
+
         version, there = sizes()
         both = [name for name in sent if name in there]
-        with ThreadPoolExecutor(4) as pool:
-            try:
-                good = list(pool.map(same, both))
-            except BaseException:
-                self._over.set()  # No request goes on after a run that was stopped.
-                raise
+        good = self.stopping.wait_for(all_of_them)
         if {version, sizes()[0]} != {site["live_version_id"]}:
             raise Stop("Somebody else published here in the meantime.")
         return Live(
@@ -350,29 +361,6 @@ class Service:
             [name for name, well in zip(both, good, strict=True) if not well],
             [name for name in there if name not in sent],
         )
-
-
-@contextmanager
-def _ended_like_ctrl_c() -> Generator[None]:
-    """Let whatever else ends a run stop it as Ctrl-C does: the upload ends and the private copy goes, once."""
-
-    def end(number: int, frame: object) -> None:
-        for one in before:
-            signal.signal(one, signal.SIG_IGN)
-        raise KeyboardInterrupt
-
-    before = {
-        one: signal.getsignal(one)
-        for one in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-        if signal.getsignal(one) != signal.SIG_IGN  # `nohup` wants a run to go on.
-    }
-    for one in before:
-        signal.signal(one, end)
-    try:
-        yield
-    finally:
-        for one, was in before.items():
-            signal.signal(one, was)
 
 
 # A full disk, a file that went away, or an answer of Colophon in a form that is new to us, beside our own.
@@ -395,13 +383,16 @@ def _reason(error: BaseException) -> tuple[str, ...]:
 
 
 def due(
-    config: paths.HarnessPaths, workspace: Path, say: Callable[[str], None] = print
+    config: paths.HarnessPaths,
+    workspace: Path,
+    say: Callable[[str], None],
+    stopping: Stopping,
 ) -> dict[str, Any]:
     """Name every version and recording of this project's walks that may go at Colophon. Only reads."""
     result: dict[str, Any] = {"state": "not_looked", "due": []}
     try:
         if runs := receipts.walks(config, workspace):
-            service = Service(config)
+            service = Service(config, stopping)
             service.workspace = service.json("whoami")["tenant"]["id"]
             result["due"] = walk_due.look(service, runs)
         else:
@@ -435,7 +426,7 @@ def publish(call: Call) -> dict[str, Any]:
             raise Stop(wrong)
         base = call.config.ensure_state_dir(call.config.state / "walks")
         lock = files.exclusive_lock(base / f"{subject}.lock", timeout_s=0)
-        with _ended_like_ctrl_c(), lock:
+        with lock:
             area = base / subject
             fs.owned_tree(area, root=base)  # Left by a run that was killed.
             try:
@@ -445,6 +436,7 @@ def publish(call: Call) -> dict[str, Any]:
                     recordings_apart=workspace_policy.recordings_in_bucket(
                         call.workspace
                     ),
+                    look=call.stopping.look,
                 )
                 service = _run(call, walk, last, result, say)
             finally:
@@ -462,7 +454,11 @@ def publish(call: Call) -> dict[str, Any]:
                     say(line)
         except _FAULTS:
             say("Older versions were not looked at. Later: harness ui publish --due")
-    if said:
+    if said and result["state"] == "proven":
+        say(
+            f"The private copy of this walk stays here: {said[0]}. harness gc names it."
+        )
+    elif said:
         sent = result["state"] == "not_finished"
         for line in said[:20]:
             say(f"{'NOT FINISHED' if sent else 'NOT SENT'}. {line}")
@@ -642,7 +638,7 @@ def _run(
     say: Callable[[str], None],
 ) -> Service:
     rules = _screen(call, walk, say)
-    service = Service(call.config)
+    service = Service(call.config, call.stopping)
     place = service.json("whoami")["tenant"]
     service.workspace = place["id"]
     access = "unlisted" if call.everyone else "private"
@@ -836,6 +832,7 @@ def _send(
             name=site["name"] if site else walk.title or call.subject,
             visibility=access,
             key=service.key,
+            stopping=call.stopping,
             timeout=300 + sum(size for size, _ in walk.files.values()) // 1_000_000,
         )
         said, refused = service.understood(done, rules)

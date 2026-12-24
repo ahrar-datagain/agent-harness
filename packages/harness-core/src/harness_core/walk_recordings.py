@@ -82,7 +82,9 @@ class Recordings:
         self._wait(
             "Asking Colophon for your bucket. It is slow to answer, that can take a minute or more."
         )
-        done = colophon_tickets.storage(["list"], self._service.workspace)
+        done = colophon_tickets.storage(
+            ["list"], self._service.workspace, stopping=self._service.stopping
+        )
         said, _ = self._service.understood(done, self._rules)
         if done.returncode:
             if "unknown command" in said or "--workspace-id is for" in said:
@@ -118,6 +120,7 @@ class Recordings:
                 done = colophon_tickets.storage(
                     args,
                     self._service.workspace,
+                    stopping=self._service.stopping,
                     timeout=300 + size // 1_000_000,
                 )
                 said, refused = self._service.understood(done, self._rules)
