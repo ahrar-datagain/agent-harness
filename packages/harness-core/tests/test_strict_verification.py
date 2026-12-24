@@ -464,14 +464,17 @@ def test_a_repository_that_goes_away_during_the_run_is_no_folder_without_git(
     )
     git(repo / "api", "commit", "-qam", "a test that moves it away")
     words = "web/more/words.txt"
-    for more in ((), ("README.md",)):
+    for more in ((), ("README.md",), ("README.md", "t3.json", "test_tool.py")):
         check = ["land-check", "--strict", "api/api.py", words, *more]
         said = _invoke(capsys, repo, *check, expected=3)
         (failure,) = said["actionable_failures"]
         assert failure["rule"] == "strict.git_unavailable"
+        assert failure["path"] == words
+        assert f"git -C {repo / 'web'} " in failure["fix"]
         # From now on it has none, and the check says so.
         said = _invoke(capsys, repo, *check, expected=0)
-        assert _beside(*more, words) in said["strict_note"]
+        named = _beside(*more[:3], *[words][: 3 - len(more)], more=" and 1 more" * (len(more) == 3))  # fmt: skip
+        assert named in said["strict_note"]
         # That run says nothing about the repository when it is back.
         (repo / "web/gone").rename(repo / "web/.git")
         _invoke(capsys, repo, *check, expected=3)

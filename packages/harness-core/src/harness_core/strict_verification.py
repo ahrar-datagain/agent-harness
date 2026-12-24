@@ -267,12 +267,7 @@ class StrictCheck:
                     )
         if not self.required and not self.note:
             self.note = "The current strict rules require no test for these targets."
-        self.beside = beside = sorted(
-            (repo / name).relative_to(ws).as_posix()
-            for repo, names in grouped.items()
-            if verify_inputs.without_git(repo)
-            for name in names
-        )
+        self.beside = beside = self._without_git()
         if beside:
             more = f" and {len(beside) - 3} more" if len(beside) > 3 else ""
             self.note = (
@@ -282,6 +277,15 @@ class StrictCheck:
         self.failures: list[dict[str, Any]] = []
         self.selected_imports: dict[str, set[str]] = {}
         self.satisfied = not self.required
+
+    def _without_git(self) -> list[str]:
+        """The files of this check that are in a folder without Git now."""
+        return sorted(
+            (repo / name).relative_to(self.ws).as_posix()
+            for repo, names in self.grouped.items()
+            if verify_inputs.without_git(repo)
+            for name in names
+        )
 
     def validate(
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
@@ -338,6 +342,8 @@ class StrictCheck:
         proof = proof_plan.describe(reason, {"proof_plan": plan})
         names = cast(list[str], proof["paths"])
         if unread:
+            # A repository that has gone away since the start is the reason, not what was beside it.
+            names = [n for n in self._without_git() if n not in self.beside] or names
             message = (
                 "Git could not read the tree, so nothing shows that the tests read what is"
                 " being checked."
