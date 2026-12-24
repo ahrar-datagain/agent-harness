@@ -4,12 +4,13 @@ The machines and threads are the invented ones of `test_neighbours`."""
 
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import time
 import zlib
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -20,6 +21,7 @@ from tests.test_neighbours import one as one
 
 from harness_core import (
     files,
+    machines,
     neighbours,
     neighbours_list,
     neighbours_look,
@@ -28,6 +30,7 @@ from harness_core import (
     radar,
     threads,
 )
+from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -98,6 +101,64 @@ def test_a_part_of_another_form_is_left_out_and_named(
     assert "other" in "\n".join(neighbours.short(one.seen(), time.time()))
 
 
+def bent(said: Any, wrong: object) -> Iterator[Any]:
+    """The same once for each value in it, however deep, with that one replaced."""
+    keys = [*cast(dict[Any, Any], said)] if isinstance(said, dict) else None
+    said = cast(Any, said)
+    for key in range(len(said)) if keys is None else keys:
+        value: object = said[key]
+        deeper = bent(value, wrong) if isinstance(value, dict | list) else ()
+        for other in (wrong, *deeper):
+            copy = said.copy()
+            copy[key] = other
+            yield copy
+
+
+@pytest.mark.parametrize("wrong", [[], {}, None, 0, False, "", 1.5, ["a"], {"a": 1}])
+def test_whatever_stands_in_a_field_is_refused_or_can_be_used(
+    one: Machine, wrong: object
+) -> None:
+    a = one.thread("alpha")
+    one.look()
+    one.edits(a, "found = 0", "found = 7")
+    one.look()
+    (id_,) = [said["id"] for said in kept_parts(one) if "published" in said]
+    keys = {"k": [1.0, {"app.py": {"total": 1.0}}]}
+    person = {"keys": keys, "loose": {"app.py": {"total": 1.0}}}
+    repo = {**REPO, "id": id_, "published": ["c"], "people": {"other\tmcp:a": person}}
+    more = dict(moved={"mcp:b": "other\tmcp:a"}, heard={"mcp:a\tm\tmcp:b": 1.0})
+    said = {**SAID, **more, "lines": {"r": ["c"]}, "unread": ["x"]}
+    machine = dict(name="m", heard=1.0, parts={"threads": 1})
+    hello = dict(id="other", name="other", machines={"other": machine})
+    parts = {"threads": said, "repo:x": repo}
+    state, now = one.config.state, time.time()
+    cases: list[tuple[str, dict[str, Any]]] = [("", {})]
+    cases += [(name, bad) for name, good in parts.items() for bad in bent(good, wrong)]
+    assert len(cases) > 30
+    for number, (name, bad) in enumerate(cases, 2):
+        rows = [
+            ["other", key, number, 0, neighbours_list.packed(part, 1.0).hex()]
+            for key, part in {**parts, name: bad}.items()
+        ]
+        with neighbours.writing(state) as db:
+            at = now, now
+            db.execute("INSERT OR REPLACE INTO machines VALUES('other', 'o', ?, ?)", at)
+            neighbours_list.take_in(db, rows, "other", one.id, now)
+            neighbours_list.compare(db, state, one.id, now)
+        if not name:
+            assert one.seen("alpha")["overlaps"], "the two do meet"
+        assert "alpha" in listed(one) and neighbours.render(one.seen("alpha"), now)
+    for bad in bent(hello, wrong):
+        with suppress(ValueError):
+            assert isinstance(neighbours_list.greeting(bad)["id"], str)
+
+
+def kept_parts(machine: Machine) -> list[dict[str, Any]]:
+    with neighbours.opened(machine.config.state) as db:
+        assert db
+        return [row[3] for row in neighbours_list.parts(db)]
+
+
 def test_texts_of_another_machine_become_one_plain_line(one: Machine) -> None:
     """Also if that machine has not looked at them itself."""
     row = {**THREAD, "title": EVIL, "branch": EVIL, "project": EVIL, "folder": EVIL}
@@ -153,6 +214,12 @@ def test_no_name_can_add_a_line_or_a_command(
     shown = "\n".join(neighbours.render(one.seen("alpha"), time.time()))
     assert all(c.isprintable() or c == "\n" for c in said + shown)
     assert "a'b" in first and path not in str(listed(one)["beta"]["changes"])
+
+
+def test_a_command_with_the_name_of_a_file_does_only_what_it_says() -> None:
+    crowd = dict(peer="", crowd=30, repo="project", place="", path="app.py; x | sh")
+    (said,) = neighbours.about([crowd], time.time())
+    assert "`harness radar who 'app.py; x | sh'`" in said
 
 
 def test_a_copied_disk_is_no_second_machine_and_not_the_first_one(
@@ -221,9 +288,18 @@ def test_a_list_that_was_just_lost_takes_nothing_from_the_others(
     one.look()
     one.meets(two)
     shutil.rmtree(neighbours.store(one.config.state).parent)
-    # It says something again before anybody has looked there.
+    # It says something again before anybody has looked there, or could look.
+    before = listed(two)
     one.meets(two)
-    assert set(listed(two)) == {"alpha", "beta"}
+    one.sql("ALTER TABLE orchestration_v2_projection_threads RENAME TO newer")
+    one.look()
+    for machine, other in ((one, two), (two, one)):
+        machine.meets(other)
+        assert {n: r["changes"] for n, r in listed(two).items()} == {
+            n: r["changes"] for n, r in before.items()
+        }
+    assert before["alpha"]["changes"]
+    one.sql("ALTER TABLE newer RENAME TO orchestration_v2_projection_threads")
     one.look()
     one.meets(two)
     assert listed(two)["alpha"]["changes"] == {"project": {"app.py": ["total"]}}
@@ -240,6 +316,121 @@ def test_a_list_that_was_just_lost_takes_nothing_from_the_others(
 
 
 # ---- Hooks, and those who do not use it ---------------------------------------------------------------------------------
+
+
+def reads(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process that stays, which does not stay here."""
+
+    def nothing(_limit: int) -> None:
+        pass
+
+    machine.here()
+    monkeypatch.setattr(neighbours_look, "STAYS_S", 0)
+    monkeypatch.setattr(neighbours_look, "quietly", nothing)
+    monkeypatch.setattr(neighbours_look, "PAUSE", 0)
+    monkeypatch.setattr(neighbours, "begin", lambda: None)
+    try:
+        neighbours_look.reader()
+    finally:
+        signal.alarm(0)
+
+
+def breaks(machine: Machine) -> None:
+    store = neighbours.store(machine.config.state)
+    for end in ("-wal", "-shm"):
+        Path(f"{store}{end}").unlink(missing_ok=True)
+    store.write_bytes(b"no list" * 1000)
+
+
+def test_a_broken_list_is_made_anew_by_whoever_reads_or_answers(
+    one: Machine, another: Callable[[str], Machine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two = another("two")
+    a, _ = pair(one, two)
+    one.edits(a, "found = 0", "found = 7")
+    breaks(one)
+    reads(one, monkeypatch)
+    assert listed(one)["alpha"]["changes"]
+    breaks(two)
+    one.meets(two)
+    assert not one.problems and "beta" in listed(two)
+
+
+def test_a_reader_that_fails_leaves_nothing_behind(
+    one: Machine, another: Callable[[str], Machine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two = another("two")
+    a, _ = pair(one, two)
+    made: list[neighbours_meet.Teller] = []
+    lines: list[subprocess.Popen[bytes]] = []
+
+    class Seen(neighbours_meet.Teller):
+        def ends(self) -> None:
+            made.append(self)
+            self.pool.shutdown()
+            lines.extend(line.proc for line in self.open.values())
+            super().ends()
+
+    def busy(*_: object, **__: object) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    with neighbours.writing(one.config.state) as db:
+        db.execute("DELETE FROM lines")
+    go = neighbours_meet.Teller.go
+
+    def goes(self: neighbours_meet.Teller) -> None:
+        go(self)
+        monkeypatch.setattr(neighbours_look, "look", busy)
+        one.ask(a)
+
+    monkeypatch.setattr(Seen, "go", goes)
+    monkeypatch.setattr(neighbours_look, "Teller", Seen)
+    one.ask(a)
+    with pytest.raises(sqlite3.OperationalError):
+        reads(one, monkeypatch)
+    assert made and lines and all(proc.poll() is not None for proc in lines)
+    assert neighbours.wants(one.config.state, str(a), time.time()), "nobody is there"
+
+
+def test_whoever_is_not_in_the_settings_any_more_is_forgotten(
+    one: Machine, another: Callable[[str], Machine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two = another("two")
+    pair(one, two)
+    (two.home / ".local/bin/harness").unlink()
+    one.meets(two)
+
+    def wrong(_: object) -> dict[str, Any]:
+        raise HarnessError("machine_settings_invalid")
+
+    def none(_: object) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(machines, "load", wrong)
+    one.exchanges()
+    found = one.seen()
+    assert {row["name"] for row in found["not_reached"]} == {"two", "host.toml"}
+    said = {**found, "machines": [{**m, "unread": ["x"]} for m in found["machines"]]}
+    (text,) = [t for t in neighbours.short(said, time.time()) if "missing" in t]
+    assert text.count("two") == 1 and " more" not in text
+    monkeypatch.setattr(machines, "load", none)
+    one.exchanges()
+    assert not one.seen()["not_reached"]
+
+
+def test_where_nobody_can_look_it_is_said(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.thread("alpha")
+    one.look()
+
+    def refuses(*_: object, **__: object) -> None:
+        raise HarnessError("state_lock_unsupported")
+
+    monkeypatch.setattr(files, "exclusive_lock", refuses)
+    reads(one, monkeypatch)
+    ((name, why),) = [(r["name"], r["problem"]) for r in one.seen()["not_reached"]]
+    assert (name, why) == ("this machine", "state_lock_unsupported")
 
 
 def test_a_list_that_is_locked_or_broken_stops_nobody(one: Machine) -> None:

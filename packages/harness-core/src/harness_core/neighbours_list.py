@@ -85,6 +85,10 @@ def _id(said: object) -> str:
     return said
 
 
+def _id_or_none(said: object) -> str:
+    return "" if said == "" else _id(said)
+
+
 def _time(said: object) -> float:
     if (
         isinstance(said, bool)
@@ -151,7 +155,7 @@ def _thread(said: Row) -> Row:
         **{"project": short(said["project"]), "branch": long(said["branch"])},
         **{"folder": long(said["folder"]), "last": _time(said["last"])},
         **{key: bool(said[key]) for key in ("finished", "own")},
-        "parent": said["parent"] and _id(said["parent"]),
+        "parent": _id_or_none(said["parent"]),
         "repos": _ids(said["repos"]),
     }
 
@@ -193,7 +197,7 @@ def greeting(said: Row) -> Row:
 
     try:
         return {
-            "id": said["id"] and _id(said["id"]),
+            "id": _id_or_none(said["id"]),
             "name": _texts(60)(said["name"]),
             "machines": _table(said["machines"], _id, machine),
         }
@@ -249,8 +253,13 @@ def packed(said: Row, made: float) -> bytes:
     return zlib.compress(text({**said, "made": made}).encode())
 
 
-def say(db: Any, machine: str, said: Mapping[str, Row], now: float) -> set[str]:
-    """Keep parts of what this machine says, each with a new number if it is not what it said last. Those are returned."""
+def say(
+    db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0
+) -> set[str]:
+    """Keep parts of what this machine says, each with a new number if it is not what it said last. Those are returned.
+
+    The `first` number of a part comes from the clock, so that it counts more than what was said before a list was lost.
+    Whoever knows less than was known then gives 1."""
     before = own(db, machine)
     rows: list[tuple[str, str, int, float, bytes]] = []
     for name, one in said.items():
@@ -260,7 +269,7 @@ def say(db: Any, machine: str, said: Mapping[str, Row], now: float) -> set[str]:
             continue
         # A new list begins above all that an older one here has given, unless the clock was set back. For that see
         # `_goes_on` in `neighbours_meet`.
-        number = number + 1 if number else int(now * 1000)
+        number = number + 1 if number else first or int(now * 1000)
         rows.append((machine, name, number, now, packed(one, now)))
     db.executemany(
         """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)

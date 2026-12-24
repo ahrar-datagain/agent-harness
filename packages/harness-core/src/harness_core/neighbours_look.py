@@ -44,6 +44,7 @@ from harness_core.neighbours_meet import (
     PAUSE,
     RARELY_S,
     Teller,
+    cannot,
     compare_here,
     cpu,
     my_name,
@@ -396,13 +397,28 @@ def look(
     try:
         return one.run()
     except sqlite3.DatabaseError as exc:
-        if isinstance(exc, sqlite3.OperationalError):
-            raise
-        # The list is broken. All of it can be read again, and what was told before is then only listed.
-        for end in ("", "-wal", "-shm"):
-            # harness: allow-private-unlink The list in our own private state, which nobody can read any more.
-            Path(f"{neighbours.store(config.state)}{end}").unlink(missing_ok=True)
+        _anew(config.state, exc)
         return one.run()
+
+
+def _anew(state: Path, exc: sqlite3.DatabaseError) -> None:
+    """Take a broken list away. All of it can be read again, and what was told before is then only listed."""
+    if isinstance(exc, sqlite3.OperationalError):
+        raise exc
+    for end in ("", "-wal", "-shm"):
+        # harness: allow-private-unlink The list in our own private state, which nobody can read any more.
+        Path(f"{neighbours.store(state)}{end}").unlink(missing_ok=True)
+
+
+def _whole(state: Path) -> None:
+    """See to it that the list can be read, before anybody relies on it for ten minutes."""
+    try:
+        with neighbours.writing(state) as db:
+            said = db.execute("PRAGMA quick_check(1)").fetchone()[0]
+            if said != "ok":
+                raise sqlite3.DatabaseError(said)
+    except sqlite3.DatabaseError as exc:
+        _anew(state, exc)
 
 
 @dataclass
@@ -519,9 +535,9 @@ class _Look:
         }
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
-            _, last = own(db, seen.machine).get(THREADS, (0, empty))
-            said = {**last, "trouble": seen.trouble}
-            news = bool(say(db, seen.machine, {THREADS: said}, self.now))
+            number, last = own(db, seen.machine).get(THREADS, (0, empty))
+            said = {THREADS: {**last, "trouble": seen.trouble}}
+            news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
             if news:
                 keep(db, self.now, news=self.now)
@@ -712,12 +728,29 @@ def reader() -> None:
     minute. It never stays for long, or a new harness would not come to anything."""
     quietly(LIMIT_S)
     config = paths.resolve()
-    state, beside = config.state, files_beside(config.state)
-    # Somebody from another machine may just be looking. That is over soon.
-    with files.exclusive_lock(beside / "look.lock", timeout_s=ANSWER_S):
-        teller, memory = Teller(config), Memory()
-        # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
-        stays = files.open_sqlite(neighbours.store(state))
+    state, lock = config.state, files_beside(config.state) / "look.lock"
+    try:
+        # Somebody from another machine may just be looking. That is over soon.
+        with files.exclusive_lock(lock, timeout_s=ANSWER_S):
+            more = _reads(config)
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            with neighbours.writing(state) as db:
+                cannot(db, "this machine", exc.code)
+        return
+    if more and neighbours.starts(state, time.time()):
+        neighbours.begin()
+
+
+def _reads(config: paths.HarnessPaths) -> bool:
+    """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
+    nobody else knows."""
+    state = config.state
+    _whole(state)
+    teller, memory = Teller(config), Memory()
+    # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
+    stays = files.open_sqlite(neighbours.store(state))
+    try:
         stays.execute("SELECT count(*) FROM kept").fetchone()
         began = last = time.monotonic()
         ready = next_ = used = compared = 0.0
@@ -758,11 +791,13 @@ def reader() -> None:
                     break
                 teller.new.set()
             time.sleep(LOOKS_S)
+    except BaseException:
+        # Or nobody would begin again until the mark is old.
+        neighbours.leaves(state)
+        raise
+    finally:
         teller.ends()
-        if teller.new.is_set():
-            compare_here(state)
         stays.close()
-    # What nobody has looked at yet, or nobody knows, is for the next one.
-    more = neighbours.noted(state) or teller.due() < float("inf")
-    if more and neighbours.starts(state, time.time()):
-        neighbours.begin()
+    if teller.new.is_set():
+        compare_here(state)
+    return bool(neighbours.noted(state)) or teller.due() < float("inf")
