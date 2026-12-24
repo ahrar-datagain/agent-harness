@@ -179,21 +179,28 @@ judged them, a place of the item is compared in full as well: the work can have 
 in it before.
 
 An item can be started on top of commits that nobody has published, on a parent branch for
-example. Whose they are is decided in this order:
+example. What it handed in itself is its own, if Git's log says that its branch made it, also
+where another item handed in the same commit. Whose the others are is decided in this order:
 
-1. Another item handed the commit in, or was open in the same folder or branch when it was
-   made: it is that item's.
+1. Another item handed the commit in from the same folder or branch, or was open there when it
+   was made: it is that item's.
 2. Git's log of this item's own branch says that it was made there, by a commit, a rebase, a
    cherry-pick, a revert or a patch: it is this item's, whoever else has it by now, for example
-   an integration branch. A move to a commit that was there already says nothing about whose it
-   is: a fast-forward, a reset, and what a rebase was put on. Of a merge only its own commit
-   counts, and not what it brought.
-3. Another branch has it, also one that is only on the remote, or another folder: it stays
-   there. The branch that is named like the line does not count, because a clone puts there
-   whatever it finds.
+   an integration branch or an item that was started on it. A move to a commit that was there
+   already says nothing about whose it is: a fast-forward, a reset, and what a rebase was put
+   on. Of a merge only its own commit counts, and not what it brought.
+3. Another branch has it, also one that is only on the remote, or another folder, or another
+   item handed it in: it stays there. The branch that is named like the line does not count,
+   because a clone puts there whatever it finds. Where no log shows who made a commit, a copy
+   of this item's own branch looks the same here.
 4. Nobody else has it, or not any more: it counts as this item's. A parent branch that was
    rebased or deleted meanwhile cannot say it was there, and a log that says nothing never
    means that a commit is somebody else's.
+
+Whoever has work that this item made or handed in since its start got from there what lies
+below it: an item or a branch that was started on top of it, or a copy on the remote. That does
+not count in 1 and 3. Only where Git's log of a branch in this repository says that the branch
+was at the commit before, that branch counts in 3.
 
 The close names somebody else's commits and goes through. Wherever a refusal sends somebody to
 publish commits from before the start or from another branch, it names them, and prints the

@@ -2289,7 +2289,8 @@ def test_history_cost_follows_unshared_work(
                 )
                 assert not projected["ok"] and tip in str(projected["issues"])
             counts[common, size] = runs.call_count
-    assert walks == [1, 1000, 1, 1000] and len(set(counts.values())) == 1
+    # Each close reads its own work, and nothing of a branch that has none of that.
+    assert walks == [1, 0, 1000, 0] * 2 and len(set(counts.values())) == 1
     print(
         "Source Git calls by shared and unshared counts", counts, "commits read", walks
     )
@@ -2669,6 +2670,7 @@ def leave_out_older_commits(said: str, area: Path, *, solved: str = "") -> None:
 STACKED = {
     "is as it was": "certified",
     "has gone on": "certified",
+    "has taken over the item's work": "certified",
     "is gone, and its item handed the commit in": "certified",
     "is only on the remote": "certified",
     "was rebased": "refused",
@@ -2709,6 +2711,9 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     git(root, "update-ref", LINE, line)
     if "gone on" in parent:
         change(above, "2\n")
+    elif "taken over" in parent:
+        # A fast-forward. Only the log of that branch still says that it had its commit before.
+        git(above, "merge", "-q", "--ff-only", "topic")
     elif parent == "was rebased":
         git(above, "commit", "-q", "--amend", "-m", "rebased")
     elif "gone" in parent or "remote" in parent:
@@ -2937,6 +2942,113 @@ def test_no_printed_command_takes_out_what_was_made_for_the_item(
     # What nobody can take out by a command can be the item's too. Then it is work to publish.
     unsure = "If they are somebody else's" in said and not ways
     assert ("What is the item's own among them has to be published" in said) == unsure
+
+
+def finished_before(root: Path, area: Path, made: str) -> str:
+    """The branch of an item with a commit from before the start, which its log can show."""
+    first = area if "branch" in made else area.with_name("made")
+    how = ["-b", "topic"] if first == area else ["--detach"]
+    git(root, "worktree", "add", "-q", *how, str(first), LINE)
+    own = change(first, "1\n2\nown\n4\n5\n")
+    if first != area:
+        git(first, "switch", "-qc", "topic")
+        git(root, "worktree", "remove", "--", str(first))
+        git(root, "worktree", "add", "-q", str(area), "topic")
+    return own
+
+
+# Who has the item's older commit by now, and where that was made. Where the log or the folder is
+# gone, no log shows it.
+NO_LOG = ("in a branch whose log is gone", "in a folder that is gone")
+BY_NOW = [
+    *((has, "in the branch") for has in ("an item on it", "a branch on it")),
+    *(
+        (has, made)
+        for has in ("an item on top", "a branch on top", "a remote copy")
+        for made in ("in the branch", *NO_LOG)
+    ),
+]
+
+
+@pytest.mark.parametrize("alone", [True, False])
+@pytest.mark.parametrize(("has", "made"), BY_NOW)
+def test_who_got_a_commit_from_the_item_does_not_say_whose_it_is(
+    config: paths.HarnessPaths, tmp_path: Path, has: str, made: str, alone: bool
+) -> None:
+    """The line has the item's second change alone, or nothing. The first is published nowhere."""
+    root, area, above = remote(tmp_path), tmp_path / "area", tmp_path / "above"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    own = finished_before(root, area, made)
+    wid = start(config, area, "item")
+    tip = change(area, "mine\n2\nown\n4\n5\n")
+    submit(config, area, wid)
+    if "remote" in has:
+        git(root, "update-ref", "refs/remotes/origin/next", tip)
+    else:
+        git(
+            root,
+            "worktree",
+            "add",
+            "-qb",
+            "next",
+            str(above),
+            tip if "top" in has else own,
+        )
+        later = work.start_work(
+            config, above, WRITER, title="on top", raw_files=["item"], offline=True
+        )
+        assert later["item"]["id"] != wid
+        change(above, (above / "item").read_text().replace("5", "on top"))
+        if "item" in has:
+            submit(config, above, later["item"]["id"])
+    if "log is gone" in made:
+        git(root, "reflog", "expire", "--expire=now", "--all")
+    line = "mine\n2\n3\n4\n5\n" if alone else "1\n2\n3\n4\nof a peer\n"
+    git(root, "update-ref", LINE, change(root, line))
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    assert not closed["ok"] and own[:7] in issue["message"]
+    assert " rebase " not in issue["message"]
+
+
+@pytest.mark.parametrize("open_then", [False, True])
+@pytest.mark.parametrize("closes", [0, 1])
+def test_two_items_that_handed_in_the_same_commit_are_no_proof_for_each_other(
+    config: paths.HarnessPaths, tmp_path: Path, closes: int, open_then: bool
+) -> None:
+    """One commit can do the work of two items. Nobody has published it."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "a peer's", "other"))
+    git(root, "worktree", "add", "-qb", "topic", str(area), LINE)
+    own, wids = "" if open_then else change(area, "the work of both"), list[str]()
+    for title in ("one", "two"):
+        begun = work.start_work(
+            config, area, WRITER, title=title, raw_files=["item"], offline=True
+        )
+        wids.append(begun["item"]["id"])
+        own = own or change(area, "the work of both")
+        submit(config, area, wids[-1])
+    git(root, "update-ref", LINE, change(root, "of a peer", "more"))
+    closed = work.done_work(config, root, WRITER, work_id=wids[closes])
+    assert wids[0] != wids[1] and not closed["ok"]
+    assert "does not contain it" in str(closed["decision"]["parity"]["issues"])
+    git(root, "merge", "-q", "--no-edit", own)
+    git(root, "update-ref", LINE, "main")
+    assert work.done_work(config, root, WRITER, work_id=wids[closes])["ok"]
+
+
+def test_an_item_does_not_take_over_what_it_was_only_started_on(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """It changed nothing itself, and its hand-in names the unpublished commit of a parent."""
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "parent", str(above))
+    change(above, "unfinished")
+    git(root, "worktree", "add", "-qb", "topic", str(area), "parent")
+    wid = start(config, area, "item")
+    submit(config, area, wid)
+    git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
 
 
 def test_the_printed_rebase_goes_into_the_folder_of_the_item(
