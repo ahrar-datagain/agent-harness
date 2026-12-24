@@ -130,7 +130,7 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
             )
     head = run_git(repo, "rev-parse", f"{commit}^{{tree}}")
     index = _git_folder(repo) / "index"
-    own = index.with_name("harness-move-look")
+    own = index.with_name(f"harness-move-look.{os.getpid()}")
     try:
         shutil.copyfile(index, own)
         staged = run_git(repo, "write-tree", env={"GIT_INDEX_FILE": str(own)})
@@ -291,15 +291,20 @@ def thaw(row: Mapping[str, Any], *, release: bool) -> str:
         return ""
     kept = _git_folder(repo) / _KEPT_INDEX
     head = run_git(repo, "rev-parse", "HEAD")
-    branch = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
     if kept.exists():
+        branch = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
+        # HEAD goes first. As long as the kept index lies there, whoever comes next sees that there is more to do.
         if head == row["open"] and not branch:
-            os.replace(kept, kept.with_name("index"))
             _back(repo, row)
             head = row["commit"]
-            branch = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
+        # Only the index that `freeze` made gives way. Any other is the first one still, or somebody staged since.
+        made = run_git(repo, "rev-parse", f"{row['open']}^{{tree}}")
+        if head == row["commit"] and run_git(repo, "write-tree", check=False) == made:
+            os.replace(kept, kept.with_name("index"))
         else:
             kept.unlink()
+    for left in kept.parent.glob(f"{_KEPT_INDEX}.*"):
+        left.unlink()
     if head != row["commit"]:
         return f"{row['name']} has newer commits here, up to {head[:10]}. They did not go along."
     if release:
@@ -340,7 +345,7 @@ def cover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) -> N
     """Put a Git folder on top that holds nothing but the note."""
     path, ref = folder / NOTE, f"refs/heads/{note['label']}"
     if before["made"]:
-        fresh = folder / f".{_MARK}.{os.getpid()}"
+        fresh = folder / f".{_MARK}.git"
         shutil.rmtree(fresh, ignore_errors=True)
         run_git(
             folder,
@@ -362,7 +367,7 @@ def cover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) -> N
     if "*" not in (exclude.read_text().splitlines() if exclude.exists() else []):
         exclude.write_text("*\n")
     text = _text(note)
-    path.write_text(text)
+    _lay(path, text)
     blob = run_git(folder, "hash-object", "-w", "--stdin", data=text)
     tree = run_git(folder, "mktree", data=f"100644 blob {blob}\t{NOTE}\n")
     commit = run_git(
@@ -379,26 +384,37 @@ def _text(note: Mapping[str, Any]) -> str:
     return json.dumps(note, indent=1) + "\n"
 
 
+def _lay(path: Path, text: str) -> None:
+    """The note as a whole or not at all: half of one could not be told from a stranger's file."""
+    fresh = path.with_name(f"{path.name}.new")
+    fresh.write_text(text)
+    fresh.replace(path)
+
+
 def uncover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) -> None:
-    """Take the Git folder off again, if it is still ours."""
+    """Take the Git folder off again, if it is still ours. The mark of what is still to do goes last each time."""
     inside, path = folder / ".git", folder / NOTE
     if before["made"]:
+        fresh = folder / f".{_MARK}.git"
         if read_text(inside / _MARK) == note["move"]:
-            shutil.rmtree(inside)
+            shutil.rmtree(fresh, ignore_errors=True)
+            inside.rename(fresh)
+        shutil.rmtree(fresh, ignore_errors=True)
     elif is_repo(folder):
         now = run_git(folder, "symbolic-ref", "--quiet", "HEAD", check=False)
         if now == f"refs/heads/{note['label']}":
+            run_git(folder, "read-tree", before["tip"])
             if before["head"]:
                 run_git(folder, "symbolic-ref", "HEAD", before["head"])
             else:
                 run_git(folder, "update-ref", "--no-deref", "HEAD", before["tip"])
-            run_git(folder, "read-tree", "HEAD")
         run_git(folder, "update-ref", "-d", f"refs/heads/{note['label']}", check=False)
     if read(path).get("move") == note["move"]:
         if before["note"]:
-            path.write_text(_text(before["note"]))
+            _lay(path, _text(before["note"]))
         else:
             path.unlink()
+    path.with_name(f"{NOTE}.new").unlink(missing_ok=True)
 
 
 def read_text(path: Path) -> str:

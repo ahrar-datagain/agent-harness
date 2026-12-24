@@ -559,10 +559,10 @@ def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(
     )
     assert all(one["right"] and not one["said"] for one in record["arrived"]["repos"])
     assert record["kept"] == {f"{notes}/.env": "such files hold secrets"}
-    assert (
-        record["link"]
-        == f"https://app.t3.codes/threads/env-b/{record['there'].replace(':', '%3A')}"
-    )
+    assert move.address(record).split("\n    ") == [
+        f"https://app.t3.codes/threads/env-b/{record['there'].replace(':', '%3A')}",
+        f"environmentId env-b, threadId {record['there']}",
+    ]
     # Here nothing is lost, and the branch is free for the way back.
     assert {one: one.read_bytes() for one in files} == files
     assert git(folder / "api", "status", "--porcelain").splitlines() == [
@@ -675,6 +675,30 @@ def test_two_threads_go_at_the_same_moment(world: World) -> None:
     assert len(folders) == 2
     works(Path(found["t1"]["arrived"]["folder"]), "fix/one")
     works(Path(found["t2"]["arrived"]["folder"]), "fix/two")
+
+
+def test_a_folder_that_somebody_just_makes_over_there_does_not_stop_it(
+    world: World,
+) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    other = world.home("b") / "Documents/shop/api"
+    git(other, "worktree", "add", "-qb", "new", str(world.base / "new"))
+    head = other / ".git/worktrees/new/HEAD"
+    right = head.read_text()
+    head.write_text("0" * 40 + "\n")  # As Git leaves it for a moment.
+
+    def finish() -> None:
+        asked = world.base / "asked"
+        while not (asked.exists() and "prepare" in asked.read_text()):
+            time.sleep(0.05)
+        time.sleep(0.6)
+        head.write_text(right)
+
+    maker = threading.Thread(target=finish, daemon=True)
+    maker.start()
+    works(Path(world.go()["arrived"]["folder"]))
+    maker.join(5)
+    works(folder, branch="")
 
 
 def test_a_branch_without_anything_new_goes_too(world: World) -> None:
@@ -842,6 +866,121 @@ def test_whoever_dies_in_the_middle_leaves_it_to_the_next_look(
     else:
         assert (world.picture("a"), world.picture("b")) == before
         works(Path(world.go()["arrived"]["folder"]))
+
+
+def _killed(at: int, work: Callable[[], object]) -> bool:
+    """Do the work in a process of its own, which is gone before its n-th change, or with that file opened and still
+    empty. Says whether it came to that."""
+    if pid := os.fork():
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        assert code in (0, 9)
+        return code == 9
+    left = at
+
+    def heard(event: str, args: tuple[Any, ...]) -> None:
+        nonlocal left
+        # A number is a pipe to Git, not a file.
+        file = event == "open" and not isinstance(args[0], int)
+        writes = file and args[1] in ("w", "wb")
+        looks = {"rev-parse", "--quiet", "status"}
+        runs = event == "subprocess.Popen" and not looks & set(args[1])
+        if writes or runs or event in ("os.rename", "os.remove", "os.rmdir"):
+            left -= 1
+            if not left:
+                if writes:
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                    os.close(os.open(str(args[0]), flags, 0o666))
+                os._exit(9)
+
+    sys.addaudithook(heard)
+    try:
+        work()
+        os._exit(0)
+    finally:  # Whatever happens, the child may not come back into the tests.
+        os._exit(1)
+
+
+def _state(folder: Path) -> dict[str, object]:
+    """Everything about the folder and its repository that holding still touches, leftovers included."""
+    found: dict[str, object] = {"files": sorted(os.listdir(folder))}
+    for one in (folder / "api", folder):
+        if (one / ".git").exists():
+            inside = Path(git(one, "rev-parse", "--absolute-git-dir"))
+            found[f"{one}"] = (
+                (inside / "HEAD").read_text(),
+                git(one, "ls-files", "--stage"),
+                git(one, "status", "--porcelain=v2"),
+                git(one, "for-each-ref"),
+                sorted(x for x in os.listdir(inside) if "harness" in x),
+            )
+    note = folder / move_there.NOTE
+    return found | {"note": note.read_text() if note.exists() else ""}
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["first", "again"])
+def test_killed_at_any_change_the_next_look_puts_everything_back(
+    tmp_path: Path, moved: bool
+) -> None:
+    """The first move of a folder that stays after all, and a later one, whose thread has left."""
+    home, folder = tmp_path / "api", tmp_path / "t1"
+    home.mkdir()
+    git(home, "init", "-qb", "main")
+    for name in ("both", "gone", "open", "staged"):
+        (home / name).write_text("one\n")
+    git(home, "add", ".")
+    git(home, "commit", "-qm", "first")
+    git(home, "worktree", "add", "-qb", "fix/it", str(folder / "api"))
+    for name in ("both", "staged", "new"):
+        (folder / "api" / name).write_text("staged\n")
+        git(folder / "api", "add", name)
+    for name in ("both", "open", "other"):
+        (folder / "api" / name).write_text("open\n")
+    (folder / "api/gone").unlink()
+    if moved:
+        move_code.cover(
+            folder, {"move": "0", "label": "of/0"}, move_code.top_of(folder)
+        )
+    row = move_code.describe(folder / "api", "many")
+    note, top = {"move": "1", "label": "of/1"}, move_code.top_of(folder)
+    first = _state(folder)
+
+    def hold() -> None:
+        move_code.freeze(row)
+        move_code.cover(folder, note, top)
+
+    def loosen(release: bool = moved) -> str:
+        move_code.uncover(folder, note, top)
+        return move_code.thaw(row, release=release)
+
+    held = loosened = 0
+    while _killed(held := held + 1, hold):
+        assert (loosen(False), _state(folder)) == ("", first), (
+            f"held up to change {held}"
+        )
+    assert _state(folder) != first
+    while _killed(loosened := loosened + 1, loosen):
+        assert loosen() == ""
+        if moved:
+            assert not git(folder / "api", "branch", "--show-current")
+            git(folder / "api", "symbolic-ref", "HEAD", "refs/heads/fix/it")
+        assert _state(folder) == first, f"loosened up to change {loosened}"
+        hold()
+    assert held > 10 and loosened > 6
+
+
+def test_what_somebody_staged_after_a_death_stays_staged(world: World) -> None:
+    folder = world.thread(world.project("shop", "api", "web")) / "api"
+    row = move_code.describe(folder, "many")
+    inside = Path(git(folder, "rev-parse", "--absolute-git-dir"))
+    shutil.copy2(inside / "index", inside / "harness-move-index")
+    (folder / "later.txt").write_text("staged after it")
+    git(folder, "add", "later.txt")
+    assert move_code.thaw(row, release=False) == ""
+    assert git(folder, "diff", "--cached", "--name-only").split() == [
+        "later.txt",
+        "s.txt",
+    ]
+    assert not (inside / "harness-move-index").exists()
 
 
 def test_a_repository_that_cannot_be_sent_keeps_all_three_here(world: World) -> None:
@@ -1237,7 +1376,8 @@ def test_without_permission_a_person_confirms_and_the_thread_completes_its_folde
     assert told.startswith("You were moved from ")
     assert (
         "api on fix/it at " in told
-        and f"https://app.t3.codes/threads/env-b/{new.replace(':', '%3A')}" in told
+        and f"https://app.t3.codes/threads/env-b/{new.replace(':', '%3A')} (environmentId env-b, threadId {new})."
+        in told
     )
     assert (there / "api/n w.txt").exists() and (there / "RULES.md").is_symlink()
     assert "You were moved" not in _session(world, there)
@@ -1247,6 +1387,25 @@ def test_without_permission_a_person_confirms_and_the_thread_completes_its_folde
     ]
     assert done["there"] == new
     assert not (folder / ".git").exists()
+
+
+def test_the_address_is_where_the_person_sent_it(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The card names one machine, and in T3 a person can choose another."""
+    _commit_all(world.thread(world.project("shop", "api", "web")) / "api")
+    _off(world)
+    move.card(world.config, move.begin(world.config, "b", "t1", []))
+    going = {"handoffId": "h1", "environmentId": "env-c", "label": "c"}
+    gone = {"state": "departed", "threadId": "thread:import:77"}
+    world.set("a", "t1", handoff=going | gone)
+    (done,) = move.bring_to_an_end(world.config)
+    assert (done["stage"], done["machine"]) == ("done", "c")
+    assert (
+        "is on c: https://app.t3.codes/threads/env-c/thread%3Aimport%3A77\n"
+        "    environmentId env-c, threadId thread:import:77\n    old address t1"
+        in _shown(capsys)
+    )
 
 
 def _session(world: World, folder: Path) -> str:

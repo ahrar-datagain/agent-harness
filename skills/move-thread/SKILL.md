@@ -41,13 +41,14 @@ harness move thread --to MACHINE --thread ADDRESS --notes PATH
 ```
 
 It waits until the thread rests and wakes nobody here. **Its last answer decides what it does over there.** If that says
-"next I will ...", it does so. Give its lead the new address that the command prints: nobody can write to the old one.
+"next I will ...", it does so. Give its lead the new address as the command prints it, link and both numbers: nobody can
+write to the old one.
 
 ## Over there
 
-The first thing you hear is where you are and what has arrived. Begin your answer with your new address. If it says that
-your folder isn't complete, run the command it names before anything else. Then make one check of your project run, and
-tell your lead that you are here.
+The first thing you hear is where you are and what has arrived. Begin your answer with your new address, link and both
+numbers. If it says that your folder isn't complete, run the command it names before anything else. Then make one check
+of your project run, and tell your lead that you are here.
 
 ## A project that isn't there yet
 

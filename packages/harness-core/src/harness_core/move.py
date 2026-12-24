@@ -992,6 +992,12 @@ def _thaw(record: Record, *, release: bool) -> list[str]:
     return [one for one in said if one]
 
 
+def address(record: Mapping[str, Any]) -> str:
+    """Where a thread lives now: for a person to press, and for an agent to write to."""
+    ids = f"environmentId {record['there_environment']}, threadId {record['there']}"
+    return f"{record['link']}\n    {ids}"
+
+
 def _went(
     config: paths.HarnessPaths, record: Record, going: Mapping[str, Any]
 ) -> Record:
@@ -1002,6 +1008,7 @@ def _went(
         _return(config, record)
         record["machine"] = going["label"]
     record["there"] = going["threadId"]
+    record["there_environment"] = going["environmentId"]
     record["link"] = move_t3.link(going["environmentId"], going["threadId"])
     # For whoever clears old folders: the thread is gone, and these commits are the ones that were compared there.
     save(config, record, "gone")
@@ -1013,7 +1020,7 @@ def _went(
             told = ask(record["machine"], machine, job | {"wait": 30}, seconds=300)
         except No as no:
             raise Incomplete(
-                f"The thread is on {record['machine']} now: {record['link']}\nBut its folder there is not complete yet: "
+                f"The thread is on {record['machine']} now: {address(record)}\nBut its folder there is not complete yet: "
                 f"{no} Try again with: harness move finish {record['move']}"
             ) from None
         record["arrived"] = {key: told[key] for key in ("folder", "repos", "paths")}

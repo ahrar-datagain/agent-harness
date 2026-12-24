@@ -83,9 +83,11 @@ nothing, except a link of ours that leads nowhere any more.
 
 ## Afterwards
 
-The command prints the new address. **Nobody can write to the old one any more**, T3 refuses it. `harness move` keeps the
-list of old and new addresses, in `~/.local/state/agent-harness/moves` on the machine the thread left. The old folder can
-go once you no longer need it: the record names the commits that were compared over there.
+The command prints the new address: a link that opens the thread in T3, on a computer and on a phone, and below it the
+`environmentId` and `threadId` that an agent needs to write to it. **Nobody can write to the old one any more**, T3
+refuses it. `harness move` keeps the list of old and new addresses, in `~/.local/state/agent-harness/moves` on the
+machine the thread left. The old folder can go once you no longer need it: the record names the commits that were
+compared over there.
 
 T3 always lets the thread begin at once there, with its own sentence "Continue where it left off". If it should stand
 still, its last answer before the move has to say so.

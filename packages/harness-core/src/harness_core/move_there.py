@@ -313,23 +313,28 @@ def _moved_id(note: Mapping[str, Any]) -> str:
     return _project_id(moved(Path(note["project"])), _projects())
 
 
+def _fetch(repo: Path, bundle: Path, area: str) -> None:
+    """Git checks what it fetched against every folder of the repository, and fails while somebody just makes one: another
+    thread that arrives, or a new one of T3. A moment later it works."""
+    quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+    for wait in (0.2, 0.5, 1.5, 0):
+        try:
+            # harness: allow-loop-io the same fetch again, four times at most
+            run_git(repo, "fetch", *quiet, str(bundle), f"+{area}/*:{area}/*")
+            return
+        except No:
+            if not wait:
+                raise
+            time.sleep(wait)
+
+
 def _build(note: Mapping[str, Any], stage: Path, number: int) -> None:
     """One repository: its commits under hidden names, and for a project of several the finished checkout."""
     row = note["repos"][number]
     repo, area = Path(row["home"]), f"{AREA}/{note['move']}/{number}"
     bundle = stage / f"{number}.bundle"
     if bundle.exists():
-        every = f"+{area}/*:{area}/*"
-        run_git(
-            repo,
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--no-recurse-submodules",
-            str(bundle),
-            every,
-        )
+        _fetch(repo, bundle, area)
         bundle.unlink()
     wanted: dict[str, str] = {
         "commit": row["commit"],
@@ -365,7 +370,7 @@ def _build(note: Mapping[str, Any], stage: Path, number: int) -> None:
 def work_tree(folder: Path) -> str:
     """The files of a checkout as they lie there, as the number of a tree. Its own index stays as it is."""
     index = Path(run_git(folder, "rev-parse", "--absolute-git-dir")) / "index"
-    own = index.with_name("harness-move-look")
+    own = index.with_name(f"harness-move-look.{os.getpid()}")
     try:
         shutil.copyfile(index, own)
         env = {"GIT_INDEX_FILE": str(own)}
@@ -628,6 +633,7 @@ def complete(
             "thread": thread,
             "old_thread": note["thread"],
             "link": _link(thread),
+            "environment": _environment(),
             "folder": str(folder),
             "repos": repos,
             "notes": note["notes"],
@@ -844,7 +850,8 @@ def _hello(told: Mapping[str, Any]) -> str:
         [
             f"You were moved from {told['from']} to {socket.gethostname()}. Your work is here, complete: {where}.",
             *more,
-            f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']}",
+            f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']} "
+            f"(environmentId {told['environment']}, threadId {told['thread']}).",
             "If your last answer said that you were finished or waiting for somebody, say so in one line and end the turn.",
         ]
     )

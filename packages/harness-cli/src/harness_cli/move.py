@@ -232,8 +232,7 @@ def _told(record: Mapping[str, Any]) -> None:
 
 
 def _show(record: Mapping[str, Any]) -> None:
-    print(f"The thread is on {record['machine']}: {record['link']}")
-    print(f"environmentId {record['environment']}, threadId {record['there']}")
+    print(f"The thread is on {record['machine']}: {move.address(record)}")
     arrived = cast(dict[str, Any], record.get("arrived") or {})
     for one in arrived.get("repos", []):
         right = "" if one["right"] else " (NOT the commit that was looked at)"
@@ -345,7 +344,7 @@ def _row(one: Mapping[str, Any]) -> None:
     when = time.strftime("%d %b %H:%M", time.localtime(one["at"]))
     match one["stage"]:
         case "done":
-            said = f"is on {one['machine']}: {one['link']}\n    old address {one['thread']}"
+            said = f"is on {one['machine']}: {move.address(one)}\n    old address {one['thread']}"
         case "stayed":
             said = f"stayed here. {one.get('why', '')}"
         case stage:

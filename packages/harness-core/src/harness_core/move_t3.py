@@ -275,4 +275,6 @@ def here() -> str:
 
 
 def link(environment: str, thread: str) -> str:
+    """The address that T3's own "Copy link" gives. In a message of T3 it is a thread to press, on a computer and on a
+    phone. Anywhere else it still opens the app, which `t3-thread:` links do not."""
     return f"https://app.t3.codes/threads/{environment}/{quote(thread, safe='')}"
