@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -92,12 +91,15 @@ def lose(source: Path, shop: Path, *branches: str) -> list[str]:
     return new
 
 
-def run(command: str, **words: object) -> None:
+def run(command: str, code: int = 0, **words: object) -> str:
     """A command as it is printed, with the words in capitals filled in, from a folder that is none of these."""
     for word, value in words.items():
         command = command.replace(word, str(value))
-    done = subprocess.run(shlex.split(command), cwd="/", capture_output=True, text=True)
-    assert not done.returncode, done.stderr
+    done = subprocess.run(
+        ["sh", "-c", command], cwd="/", capture_output=True, text=True
+    )
+    assert done.returncode == code, done.stderr
+    return done.stdout + done.stderr
 
 
 def page(start: str) -> str:
@@ -260,7 +262,8 @@ def test_the_way_back_loses_nothing(
         run(gone.way.split("`")[1], ADDRESS=tmp_path / "safe")
         assert git(shop, "rev-parse", f"{new}^") == old
     elif where in ("main", "linked"):
-        run(page("reset"), FOLDER=folder)
+        run(page("update-ref HEAD"), FOLDER=folder)
+        run(page("read-tree"), FOLDER=folder)
         assert git(folder, "rev-parse", "HEAD") == old
         assert not git(folder, "diff", "--cached", "--name-only")
         status = git(folder, "status", "--short").splitlines()
@@ -270,7 +273,7 @@ def test_the_way_back_loses_nothing(
         ]
     elif detached:
         way = page("worktree" if where == "gone" else "update-ref -d")
-        run(way, FOLDER=shop, REF="refs/agents/one")
+        run(way, FOLDER=shop, REF="refs/agents/one", GONE=folder)
     else:
         run(page("update-ref refs"), FOLDER=shop, BRANCH="mine")
         assert git(shop, "rev-parse", "mine") == old
@@ -280,6 +283,82 @@ def test_the_way_back_loses_nothing(
         git(folder, "add", ".")
         git(folder, "commit", "-qm", "again")
         assert files(folder) == had and not git(folder, "status", "--short")
+
+
+@pytest.mark.parametrize("doing", ["", "merge", "cherry-pick", "rebase"])
+def test_the_way_back_keeps_what_is_staged_and_what_had_stopped(
+    two: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doing: str
+) -> None:
+    _, shop = two
+    monkeypatch.setenv("GIT_EDITOR", "true")
+
+    def change(message: str, **texts: str) -> None:
+        for name, text in texts.items():
+            (shop / name).write_text(text)
+        git(shop, "commit", "-qam", message)
+
+    git(shop, "switch", "-qc", "side")
+    change("side", f5="side")
+    git(shop, "switch", "-qc", "mine", "main")
+    change("own", f0="own")
+    before = objects(shop)
+    change("lost", f1="lost", f5="mine")
+    lost = objects(shop) - before
+    if doing:
+        assert "CONFLICT" in run(f"git -C {shop} {doing} side", 1)
+    if doing == "rebase":
+        # It stands on a commit of its own.
+        new = git(shop, "rev-parse", "HEAD")
+        lost = {shop / ".git/objects" / new[:2] / new[2:]}
+    (shop / "f2").write_text("staged")
+    git(shop, "add", "f2")
+    (shop / "f1").write_text("later")
+    (shop / "f2").write_text("later")
+    for file in lost:
+        file.unlink()
+    had, keep = files(shop), tmp_path / "keep"
+    assert git_packs.lost(shop)
+
+    told = run(page("diff-files"), 1, FOLDER=shop, KEEP=keep)
+    assert ("unable to read" in told) is (doing != "rebase")
+    assert ("f5 is unmerged" in told) is bool(doing)
+    assert files(keep) == ({"f1": "lost"} if doing == "rebase" else {}) | {
+        "f2": "staged"
+    }
+    run(page("update-ref HEAD"), FOLDER=shop)
+    run(page("read-tree"), FOLDER=shop)
+    assert git_packs.lost(shop) is None and files(shop) == had
+    if not doing:
+        run(page("diff --check"), FOLDER=shop)
+        return
+    assert "f5:1: leftover conflict marker" in run(page("diff --check"), 2, FOLDER=shop)
+    (shop / "f5").write_text("both")
+    git(shop, "add", ".")
+    git(shop, doing, "--continue")
+    assert files(shop) == had | {"f5": "both"} and not git(shop, "status", "--short")
+    said = git(shop, "log", "-1", "--format=%s").split()[0]
+    assert said == {"merge": "Merge", "cherry-pick": "side", "rebase": "lost"}[doing]
+    parents = git(shop, "log", "-1", "--format=%P").split()
+    assert len(parents) == (2 if doing == "merge" else 1)
+
+
+def test_only_the_worktree_that_is_meant_is_forgotten(
+    two: tuple[Path, Path], tmp_path: Path
+) -> None:
+    _, shop = two
+    gone, away = tmp_path / "gone", tmp_path / "away"
+    for folder in (gone, away):
+        git(shop, "worktree", "add", "-q", "--detach", str(folder))
+    (away / "new").write_text("staged")
+    git(away, "add", "new")
+    away.rename(tmp_path / "elsewhere")
+    shutil.rmtree(gone)
+    (shop / ".git/worktrees/gone/HEAD").write_text(GONE + "\n")
+    assert refused(shop)
+    run(page("worktree"), FOLDER=shop, GONE=gone)
+    assert git_packs.lost(shop) is None and not refused(shop)
+    (tmp_path / "elsewhere").rename(away)
+    assert git(away, "status", "--short") == "A  new"
 
 
 @pytest.mark.parametrize(
