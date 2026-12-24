@@ -224,10 +224,13 @@ def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int, str]]:
     The oldest first.
 
     Only what Git still has in its log. The commit before the first line is all zeros while
-    that line is the one that made the ref.
+    that line is the one that made the ref. Every checkout has a HEAD of its own.
     """
+    at = store(repo)
+    if ref == "HEAD" and (link := repo / ".git").is_file():
+        at = _pointer(link, prefix="gitdir: ")
     try:
-        text = (store(repo) / "logs" / ref).read_bytes()
+        text = (at / "logs" / ref).read_bytes()
     except FileNotFoundError, NotADirectoryError:
         return []
     moves: list[tuple[str, str, int, str]] = []
