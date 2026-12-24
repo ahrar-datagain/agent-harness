@@ -1,5 +1,7 @@
 """Which files are known by their name to hold secrets. A wrong yes leaves work behind, a wrong no lets a secret go."""
 
+import time
+
 import pytest
 
 from harness_core import secret_files
@@ -14,10 +16,16 @@ credentials credentials.json .credentials.json .claude.json auth.json oauth_cred
 service_account.json gcp-service-account.json service-account-prod.json client_secret.json client_secret_1-a.apps.json
 kubeconfig kubeconfig.yaml prod.kubeconfig secret.yaml secrets.yml secrets.prod.yaml secrets.toml
 terraform.tfstate terraform.tfstate.1700000000.backup prod.tfvars
+serviceAccountKey.json serviceAccountKey-prod.json shop-firebase-adminsdk-x1y2z-0a1b2c3d4e.json firebase-adminsdk-x-1.json
+application_default_credentials.json credentials.tfrc.json .terraformrc terraform.rc .dev.vars local.settings.json
+key.properties keystore.properties .s3cfg .boto wp-config.php private.asc htpasswd .secrets token.json sa-key.json gcp-key.json
+.env.test .env.ci id_rsa~.bak wp-config.php~ a.pem.~1~
 .env.backup backend.env.backup .env~ .env.bak.2 id_rsa.bak a.pem.old .netrc.orig kubeconfig.save
 .env.example.local .env.example.bak .env.example~
 """
 SHOWN = """
+.env.defaults .dev.vars.example local.settings.example.json wp-config-sample.php
+release.asc KEYS.asc gradle.properties serviceAccountKeys.md tokens.json token.js local.settings.md .secretsrc
 .env.example .env.sample .env.template .env.dist .env-example .env.local.example .envrc.example prod.env.sample
 credentials.json.example secrets.example.yml prod.tfvars.example service-account-example.json
 id_rsa.pub id_ed25519_sk.pub a.crt
@@ -34,6 +42,49 @@ def test_a_name_that_says_so(name: str) -> None:
 @pytest.mark.parametrize("name", SHOWN.split())
 def test_templates_public_keys_and_texts_about_secrets_are_shown(name: str) -> None:
     assert not secret_files.by_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["id_rsa\n", "\n.env", "a\nb.pem", "id_rsa ", "a\n.env.local"]
+)
+def test_a_line_break_hides_no_name(name: str) -> None:
+    assert secret_files.by_name(name)
+    assert secret_files.by_path(f"sub\n/{name}")
+
+
+PLACES = """
+.kube/config .aws/config home/me/.AWS/credentials .docker/config.json app/.docker/config.json .gnupg/pubring.kbx
+.ssh/config .codex/config.toml sub/id_rsa /home/me/.kube/cache/a.json
+"""
+
+
+@pytest.mark.parametrize("path", PLACES.split())
+def test_a_folder_that_says_so(path: str) -> None:
+    assert secret_files.by_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    "config app/config.json docker/config.json .docker/a.yml kube/config aws/config id_rsa/a.py".split(),
+)
+def test_other_folders_say_nothing(path: str) -> None:
+    assert not secret_files.by_path(path)
+
+
+def test_a_very_long_name_takes_no_longer_than_it_has_to() -> None:
+    began = time.process_time()
+    for name in (
+        ".1" * 100_000 + "x",
+        "~" * 200_000 + "x",
+        "id_rsa" + ".bak~" * 50_000,
+    ):
+        secret_files.by_name(name)
+    assert time.process_time() - began < 1
+
+
+def test_what_the_leak_scan_takes_for_an_example_is_one_here_too() -> None:
+    for name in builtins._PRODUCT_EXAMPLES:  # pyright: ignore[reportPrivateUsage]
+        assert not secret_files.by_name(name), name
 
 
 def test_a_file_that_the_leak_scan_knows_by_its_name_alone_is_known_here() -> None:

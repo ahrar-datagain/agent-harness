@@ -52,7 +52,7 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
         for repo in repos
         # harness: allow-loop-io one entry per repository of the project
         for name in run_git(repo, "ls-files", "-z").split("\0")
-        if secret_files.by_name(name.rsplit("/", 1)[-1])
+        if secret_files.by_path(name)
     }
     goes, stays, size = list[Path](), list[str](), 0
     for folder, below, names in project.walk():
@@ -69,8 +69,11 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
             if ".git" in inside:
                 if name.endswith(".lock"):
                     continue
-            elif secret_files.by_name(name) and str(path) not in tracked:
-                stays.append(str(path.relative_to(project)))
+            elif (
+                secret_files.by_path(its := str(path.relative_to(project)))
+                and str(path) not in tracked
+            ):
+                stays.append(its)
                 continue
             goes.append(path)
             size += path.lstat().st_size

@@ -632,6 +632,8 @@ def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(
     (notes / "sub/state.md").write_text(f"goes on from {kept[:9]}")
     (notes / ".env").write_text("KEY=1")
     (notes / ".netrc").write_text("nothing in it tells")
+    (notes / ".kube").mkdir()
+    (notes / ".kube/config").write_text("its folder tells")
     (notes / "secrets-plan.md").write_text("only a text about it")
     radar.claim_paths(
         world.config, folder / "api", Actor("t1", "claude", True), ["a.txt"]
@@ -662,7 +664,8 @@ def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(
     )
     assert all(one["right"] and not one["said"] for one in record["arrived"]["repos"])
     assert record["kept"] == {
-        f"{notes}/{one}": "such files hold secrets" for one in (".env", ".netrc")
+        f"{notes}/{one}": "such files hold secrets"
+        for one in (".env", ".netrc", ".kube/config")
     }
     assert move.address(record).split("\n    ") == [
         f"https://app.t3.codes/threads/env-b/{record['there'].replace(':', '%3A')}",
@@ -1600,6 +1603,8 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     _submodule(world, web)
     (web / ".env").write_text("KEY=1")
     (web / "client_secret.json").write_text("{}")
+    (web / ".aws").mkdir()
+    (web / ".aws/config").write_text("")
     (web / ".env.local.example").write_text("KEY=")
     (folder / "tools").symlink_to(world.base / "tools")
     record = world.go()
@@ -1611,6 +1616,7 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
         "stay here",
         "web: 1 earlier state(s) that only the history of this folder (reflog) knows stay here, the newest is "
         f"{lost} “taken back”",
+        "web/.aws/config goes along as open work, and such files hold secrets",
         "web/.env goes along as open work, and such files hold secrets",
         "web/client_secret.json goes along as open work, and such files hold secrets",
     ]
@@ -3634,6 +3640,8 @@ def test_a_project_is_set_up_over_there_and_a_second_time_does_no_harm(
 ) -> None:
     root = _new_project(world)
     (root / "api/pins.undo").write_text("1234")
+    (root / "api/.docker").mkdir()
+    (root / "api/.docker/config.json").write_text("{}")
     (root / "api/id_ed25519_sk").write_text("not in the history")
     (root / "api/id_ed25519_sk.pub").write_text("meant to be shown")
     (root / "api/ignored").write_text("large, and no secret")
@@ -3652,10 +3660,12 @@ def test_a_project_is_set_up_over_there_and_a_second_time_does_no_harm(
         "api/.env",
         "api/id_ed25519_sk",
         "api/pins.undo",
+        "api/.docker/config.json",
         "web/.env",
     ]
     assert (there / "notes.txt").read_bytes() == (root / "notes.txt").read_bytes()
     assert sorted(one.name for one in (there / "api").iterdir()) == [
+        ".docker",
         ".env.example",
         ".git",
         ".gitignore",

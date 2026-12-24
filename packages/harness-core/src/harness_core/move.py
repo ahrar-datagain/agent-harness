@@ -932,9 +932,7 @@ def _open_secrets(row: Mapping[str, Any]) -> list[str]:
     repo = Path(row["path"])
     lies = run_git(repo, "ls-files", "-mo", "--exclude-standard", "-z")
     lies += "\0" + run_git(repo, "diff", "--cached", "--name-only", "-z")
-    names = sorted(
-        {x for x in lies.split("\0") if secret_files.by_name(x.rsplit("/", 1)[-1])}
-    )
+    names = sorted({one for one in lies.split("\0") if secret_files.by_path(one)})
     return [
         f"{row['name']}/{one} goes along as open work, and such files hold secrets"
         for one in names
@@ -945,7 +943,7 @@ def withheld(path: Path) -> tuple[str, str]:
     """The text of a note, and why it must not go to another machine."""
     if path.is_symlink():
         return "", ""
-    if secret_files.by_name(path.name):
+    if secret_files.by_path(str(path)):
         return "", "such files hold secrets"
     if not path.is_file():
         return "", "no plain file"
