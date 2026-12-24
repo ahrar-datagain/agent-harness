@@ -9,7 +9,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -106,8 +106,11 @@ def marks(top: int) -> Generator[int]:
         yield where
 
 
-def listing(top: int) -> Listing:
-    """Every note and every mark by name, with what changes when it is saved. No file is opened."""
+def listing(
+    top: int, closed: Callable[[str], bool] = notes.credential_named
+) -> Listing:
+    """Every note and every mark by name, with what changes when it is saved. No file is opened. `closed` says which
+    names stay away from every reader."""
     found = Listing()
     pending = [""]
     while pending:
@@ -120,7 +123,7 @@ def listing(top: int) -> Listing:
                 with os.scandir(where) as entries:
                     for entry in entries:
                         rel = f"{inside}/{entry.name}" if inside else entry.name
-                        _sort(entry, rel, found, pending)
+                        _sort(entry, rel, found, pending, closed)
         except PermissionError:
             found.unreadable += 1
     try:
@@ -139,7 +142,11 @@ def listing(top: int) -> Listing:
 
 
 def _sort(
-    entry: os.DirEntry[str], rel: str, found: Listing, pending: list[str]
+    entry: os.DirEntry[str],
+    rel: str,
+    found: Listing,
+    pending: list[str],
+    closed: Callable[[str], bool],
 ) -> None:
     if entry.name.startswith("."):
         return
@@ -151,7 +158,7 @@ def _sort(
         found.index = found.index or rel == entry.name
     elif not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".md"):
         found.other += 1
-    elif notes.credential_named(rel):
+    elif closed(rel):
         found.unopened += 1
     else:
         try:

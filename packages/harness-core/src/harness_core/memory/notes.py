@@ -122,12 +122,17 @@ def visible(text: str) -> tuple[list[str], set[int]]:
     return ["" if n in hidden else line for n, line in enumerate(lines, 1)], hidden
 
 
+def credential_word(rel: str) -> bool:
+    """The quick part of `credential_named`: enough to count names, not to show one."""
+    return bool(_CREDENTIAL_WORDS.search(rel))
+
+
 @functools.lru_cache(maxsize=1 << 14)
 def credential_named(rel: str) -> bool:
     """A file whose name, or whose folder inside the store, suggests credentials or holds one. Such a file is never
     opened or shown by name. The path is judged by a list of words and by the rule for a note's lines. A path with a
     folder in it is also put to the leak engine's own rules about where credentials live."""
-    if _CREDENTIAL_WORDS.search(rel):
+    if credential_word(rel):
         return True
     parts = {name.removesuffix(".md") for name in rel.split("/")}
     if any(credential_lines(part) for part in {rel, *parts}):

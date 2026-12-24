@@ -48,8 +48,6 @@ type Files = dict[str, str]
 type State = tuple[str, str, str, tuple[str, ...]]
 # When a branch had something, whether it was made there, and its name.
 type Home = tuple[int, bool, str]
-READER: Final = f"4-{sys.version_info.major}.{sys.version_info.minor}"
-"""What a file says depends on these rules and on the Python that takes it apart. Raise it with the rules."""
 DROPPED_S: Final = 3 * 86_400
 READER_S: Final = 60
 _HEADS: Final = "refs/heads/"
@@ -984,9 +982,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     try:
         with view.opened(store) as db:
             kept = view.kept(db, "look").get("look", {}) if db else {}
-            kept = kept if kept.get("reader") == READER else {}
+            kept = kept if kept.get("reader") == view.READER else {}
             asked = "SELECT oid, said FROM facts WHERE reader = ?"
-            for oid, said in db.execute(asked, (READER,)) if db else ():
+            for oid, said in db.execute(asked, (view.READER,)) if db else ():
                 number, parents, *rest = json.loads(said)
                 known[oid] = Facts(number, tuple(parents), *rest)
     except _ERRORS as exc:
@@ -1156,8 +1154,8 @@ def _keep(
         rows["reserved"] = {
             m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
         }
-        rows["look"] = dict(maps=maps, logs=look.logs, reader=READER)
-        facts_ = [(READER, oid, json.dumps(look.facts[oid])) for oid in look.used]
+        rows["look"] = dict(maps=maps, logs=look.logs, reader=view.READER)
+        facts_ = [(view.READER, oid, json.dumps(look.facts[oid])) for oid in look.used]
         with view.writing(config.state, store) as db:
             newer = "SELECT 1 FROM kept WHERE name = 'look' AND at > ?"
             if db.execute(newer, (maps[0]["at"],)).fetchone():
