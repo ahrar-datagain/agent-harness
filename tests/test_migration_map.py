@@ -2238,6 +2238,58 @@ def turn(world: World, at: Path, who: str = "me", later: float = 0) -> list[str]
     return migration_view.turn(world.config.state, at, [who], now).splitlines()
 
 
+def test_a_turn_in_the_folder_of_a_thread_that_has_arrived(
+    tmp_path: Path, begun: list[Path]
+) -> None:
+    """Of a project with several repositories. T3 moves a thread only into a repository, so its folder there is a checkout
+    of an empty one, and the checkouts of the project lie in it."""
+    project = tmp_path / "shop"
+    project.mkdir()
+    world = World(project)
+
+    def arrived(name: str, into: Path) -> Path:
+        world.git("init", "-q", str(into))
+        (into / ".git/info/exclude").write_text("*\n")
+        world.git("commit", "-q", "--allow-empty", "-m", "x", at=into)
+        came = tmp_path / f"threads/{name}"
+        world.git("worktree", "add", "-q", "-b", name, str(came), at=into)
+        return came
+
+    came = arrived("came", tmp_path / "shop_moved")
+    lib = project / "lib"
+    world.git("init", "-q", str(lib))
+    world.git("commit", "-q", "--allow-empty", "-m", "x", at=lib)
+    assert turn(world, came, "before") == []
+    for main in (world.repo, lib):
+        at = str(came / main.name)
+        world.git("worktree", "add", "-q", "-b", "came", at, at=main)
+    world.add(came / world.repo.name, "1158_mine", "UPDATE a SET b = 1")
+    world.map()
+    (came / "notes").mkdir()
+    (said, *_) = turn(world, came, "thread")
+    assert "yours 1158" in said
+    assert turn(world, came / "notes", "below")[0] == said
+    assert turn(world, came / world.repo.name, "in the repository")[0] == said
+    # Nobody may list it. Then it says what it said before, and that is no error.
+    came.chmod(0o300)
+    try:
+        assert turn(world, came, "closed") == []
+    finally:
+        came.chmod(0o700)
+    # A repository that only has such a name is one like any other, also with a checkout in it.
+    other = arrived("other", tmp_path / "else_moved")
+    at = str(other / world.repo.name)
+    world.git("worktree", "add", "-q", "-b", "other", at, at=world.repo)
+    assert [at for at, _ in migration_view.checkouts(other)] == [other]
+    # So is one whose Git folder only lies in the empty one.
+    apart = tmp_path / "threads/apart"
+    store = tmp_path / "shop_moved/apart.git"
+    world.git("init", "-q", f"--separate-git-dir={store}", str(apart))
+    at = str(apart / world.repo.name)
+    world.git("worktree", "add", "-q", "-b", "apart", at, at=world.repo)
+    assert migration_view.checkouts(apart) == [(apart, store)]
+
+
 def test_full_at_the_first_turn_and_when_something_changed(
     world: World, begun: list[Path]
 ) -> None:

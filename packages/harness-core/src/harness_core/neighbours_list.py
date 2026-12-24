@@ -50,6 +50,8 @@ LATEST: Final = 1e11
 """No time is as late as this, in seconds."""
 GOES_ON: Final = ", the last ones go on"
 """How a line about settings ends that could not be read. Nothing is missing then."""
+SETTINGS: Final = "the settings of "
+"""How such a line begins, and no other one. A long line is cut at its end."""
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 

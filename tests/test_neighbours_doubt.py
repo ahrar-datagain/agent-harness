@@ -1016,7 +1016,7 @@ def test_the_last_rule_goes_on_while_its_file_cannot_be_read(one: Machine) -> No
     rule.write_text('[neighbours]\nignore = ["*\n')
     changes, shown = seen(610)
     assert not changes
-    assert "could not read the settings of project (" in shown
+    assert "the settings of project could not be read (" in shown
     assert "the last ones go on" in shown
     # Also in a worktree that begins only now.
     b = one.thread("beta")

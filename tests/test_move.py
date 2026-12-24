@@ -33,6 +33,7 @@ from harness_cli import review_hooks, workflow
 from harness_core import (
     credential_text,
     locks,
+    migration_view,
     move,
     move_code,
     move_projects,
@@ -897,7 +898,7 @@ def test_a_thread_that_arrived_works_in_its_project(world: World) -> None:
     world.thread(world.project("shop", "api", "web"))
     there = Path(world.go()["arrived"]["folder"])
     assert radar.canonical_workspace(there) == world.home("b") / "Documents/shop"
-    assert radar.MOVED == move_there.MOVED
+    assert radar.MOVED == move_there.MOVED == migration_view.MOVED
 
 
 def test_a_move_can_be_called_off_while_the_thread_works(world: World) -> None:

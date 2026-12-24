@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import quote
 
 from harness_core.errors import HarnessError
@@ -368,6 +368,37 @@ def _roots(
     return (start,), (), asked
 
 
+def _held(root: Path, name: str) -> Path:
+    """The settings file that a folder has. T3 puts links to all that a project has into the folder of a thread, beside the
+    checkouts of its repositories. If those all come from the project whose own file such a link leads to, it is that file.
+    Any other link stays one, and `_opened` refuses it: otherwise a folder could take over what another project allows.
+    A checkout can say that it comes from anywhere, so the project has to name it as well."""
+    path = root / name
+    leads = Path(os.path.realpath(path))
+    if leads == path:
+        return path
+    # Only here. A hook asks for the sensors' settings after every edit, and seldom is there a link.
+    from harness_core import parity, radar
+
+    try:
+        inside = _repositories(root)
+    except OSError:
+        return path
+    projects: set[Path] = set()
+    for repo, closed in inside:
+        main = None if closed else radar.repo_owner(repo)
+        # In the folder of a thread a checkout has the name of its main one.
+        if main is None or main == repo or main.name != repo.name:
+            return path
+        try:
+            parity.checked_checkout(repo, main=main)
+        except HarnessError, OSError:
+            return path
+        projects.add(main.parent)
+    ours = len(projects) == 1 and leads == projects.pop() / name
+    return leads if ours else path
+
+
 def shadow_warning(shadowed: tuple[Path, ...]) -> str:
     names = ", ".join(quote(f"{p.parent.name}/{p.name}") for p in shadowed)
     return f"workspace_policy_shadowed file={names} using owning workspace policy"
@@ -409,7 +440,7 @@ def _located(workspace: Path) -> Location:
     with radar.one_look():
         roots, mirrors, asked = _roots(start)
         in_doubt = _rules_doubt(start, roots, asked)
-    files = tuple(root / _FILENAME for root in roots if _present(root / _FILENAME))
+    files = tuple(filter(_present, (_held(root, _FILENAME) for root in roots)))
     path = files[0] if files else None
     # The first TOML file owns the entire policy. Never fill missing tables
     # from a lower-priority checkout or its legacy sidecars.
@@ -455,18 +486,55 @@ def discover_policy(workspace: Path) -> Path | None:
     return location(workspace).path
 
 
+def _refused(path: Path, reason: str = "") -> HarnessError:
+    more = {"reason": reason} if reason else {}
+    return HarnessError(
+        "workspace_policy_unreadable", detail={"file": path.name, **more}
+    )
+
+
+@contextmanager
+def _opened(path: Path) -> Generator[BinaryIO]:
+    """A settings file. All of them are opened here, and none through a link, whether the file is one or a folder above
+    it."""
+    leads = Path(os.path.realpath(path))
+    # Of links that lead round in a circle the path is as good as real.
+    if leads != path or path.is_symlink():
+        _warn(
+            f"{shown(path)} is a link to {shown(leads)}, and only the folder of a thread may link to settings, to those of "
+            "its own project. Put a file there, or take the link out"
+        )
+        raise _refused(path, "link")
+    try:
+        # Refuse a link or FIFO substituted between discovery and open.
+        with open(path, "rb", opener=_open_policy) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise _refused(path, "not_regular")
+            yield stream
+    except OSError:
+        raise _refused(path) from None
+
+
+def beside(root: Path, name: str) -> bytes | None:
+    """What a settings file holds that is no part of the policy, such as that of the sensors. None if there is none, or if
+    it is refused like any other. A command says so then."""
+    path = _held(root.resolve(), name)
+    try:
+        if not _present(path):
+            return None
+        with _opened(path) as stream:
+            return stream.read()
+    except HarnessError as exc:
+        _warn(f"{shown(path)} does not count: {exc}")
+        return None
+
+
 def _read(path: Path) -> dict[str, Any]:
     scope = _invocation.get()
     if scope is not None and path in scope.documents:
         return scope.documents[path]
     try:
-        # Refuse a link or FIFO substituted between discovery and open.
-        with open(path, "rb", opener=_open_policy) as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise HarnessError(
-                    "workspace_policy_unreadable",
-                    detail={"file": path.name, "reason": "not_regular"},
-                )
+        with _opened(path) as stream:
             data: object = (
                 json.load(stream) if path.suffix == ".json" else tomllib.load(stream)
             )
@@ -481,10 +549,6 @@ def _read(path: Path) -> dict[str, Any]:
                 "file": path.name,
                 "line": exc.object[: exc.start].count(b"\n") + 1,
             },
-        ) from None
-    except OSError:
-        raise HarnessError(
-            "workspace_policy_unreadable", detail={"file": path.name}
         ) from None
     if not isinstance(data, dict):
         raise HarnessError(
@@ -711,7 +775,7 @@ def section_with_source(
             return result, loc.path
     if name in _LEGACY:
         for root in loc.roots:
-            path = root / _LEGACY[name]
+            path = _held(root, _LEGACY[name])
             if _present(path):
                 legacy = _read(path)
                 if path.suffix == ".json":

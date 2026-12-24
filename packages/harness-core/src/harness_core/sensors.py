@@ -27,6 +27,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
+from harness_core import workspace_policy
+
 ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
     "arch.silent_except",
@@ -238,6 +240,9 @@ class SensorFinding:
         return asdict(self)
 
 
+CONFIG: Final = ".harness-sensors.json"
+
+
 @dataclass(frozen=True)
 class SensorConfig:
     disabled_rules: frozenset[str] = frozenset()
@@ -246,13 +251,13 @@ class SensorConfig:
 
 
 def load_config(workspace: Path) -> SensorConfig:
-    """Load optional per-workspace `.harness-sensors.json` config."""
-    cfg_path = workspace.resolve() / ".harness-sensors.json"
-    if not cfg_path.is_file():
+    """Load optional per-workspace `.harness-sensors.json` config. Without one that counts, all rules hold."""
+    said = workspace_policy.beside(workspace.resolve(), CONFIG)
+    if said is None:
         return SensorConfig()
     try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+        raw = json.loads(said.decode())
+    except ValueError:
         return SensorConfig()
     if not isinstance(raw, dict):
         return SensorConfig()

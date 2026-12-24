@@ -21,6 +21,7 @@ from harness_core import (
     neighbours_place,
     own_changes,
     radar,
+    threads,
 )
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -340,6 +341,14 @@ def test_what_cannot_be_read_elsewhere_is_no_matter_here() -> None:
     failed = "could not read backend (leak_git_failed)"
     broken = "could not read the settings of backend (toml), the last ones go on"
     assert answer(failed, "s") == answer(broken, "") == answer(broken) == "free"
+    # The list cuts a long line at its end, and the folder of a thread has a long name.
+    long = (
+        f"the settings of t3-{'x' * 60} could not be read (workspace_policy_unreadable)"
+    )
+    cut = threads.one_line(f"{long}, the last ones go on", most=120)
+    assert not cut.endswith("go on") and answer(cut) == "free"
+    # A worktree can have any name.
+    assert answer("could not read the settings of backend (OSError)") == "unknown"
     # Of this one, of both, of one that nobody has ever read, and from a harness that does not say it.
     for whose in (["r"], ["r", "s"], ["s", ""], [""], []):
         assert answer(failed, *whose) == "unknown", whose
