@@ -168,6 +168,8 @@ class World:
             json.dumps(account | {"models": [{"slug": "opus"}]})
         )
         with closing(sqlite3.connect(data / "statev2.sqlite")) as db:
+            # As T3's own. Else a write keeps everybody from reading until it is on the disk.
+            db.execute("PRAGMA journal_mode=WAL")
             for table, columns in move._COLUMNS.items():  # pyright: ignore[reportPrivateUsage]
                 more = {"title": "TEXT", "deleted_at": "TEXT", "archived_at": "TEXT"}
                 kinds = columns | (more if table == "projection_projects" else {})
@@ -376,7 +378,9 @@ class World:
                 continue
             for one in names:
                 path = root / one
-                if one == ".git" or path.suffix in (".log", ".sqlite"):
+                # The store of T3, and what SQLite keeps beside it.
+                store = (".sqlite", ".sqlite-shm", ".sqlite-wal")
+                if one == ".git" or path.suffix in (".log", *store):
                     continue
                 found[str(inside / one)] = (
                     os.readlink(path) if path.is_symlink() else path.read_bytes()
