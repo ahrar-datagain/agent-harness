@@ -23,6 +23,7 @@ HERE: Final = "here"
 ANY: Final = "any"
 SHELL: Final = "shell"
 CLICK: Final = "move_without_click"
+NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others.
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
@@ -53,9 +54,11 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        wrong = values.keys() - {ANY, SHELL, CLICK} ^ {*_TEXTS, "checkouts"}
+        wrong = values.keys() - {ANY, SHELL, CLICK, NUMBERS} ^ {*_TEXTS, "checkouts"}
         wrong |= {
-            one for one in (ANY, CLICK) if type(values.get(one, False)) is not bool
+            one
+            for one in (ANY, CLICK, NUMBERS)
+            if type(values.get(one, False)) is not bool
         }
         wrong |= {
             key
@@ -71,11 +74,13 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         ):
             wrong.add("checkouts")
         if wrong:
-            known = {*_TEXTS, "checkouts", ANY, SHELL, CLICK}
+            known = {*_TEXTS, "checkouts", ANY, SHELL, CLICK, NUMBERS}
             key = min(wrong & known, default="unknown_setting")
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": key}
             )
+    if sum(row.get(NUMBERS, False) for row in machines.values()) > 1:
+        raise HarnessError("machine_settings_invalid", detail={"key": NUMBERS})
     return machines
 
 

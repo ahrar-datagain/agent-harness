@@ -974,14 +974,19 @@ def read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str = "") -> li
 
 
 def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[Row]:
+    from harness_core.migration_giver import giver
+
     began = time.time()
     store = view.store(config.state, parity.store(repo))
     unread: list[str] = []
     known: dict[str, Facts] = {}
     kept: Row = {}
+    copy: Row = {}
     try:
         with view.opened(store) as db:
-            kept = view.kept(db, "look").get("look", {}) if db else {}
+            rows_ = view.kept(db, "look", "giver") if db else {}
+            copy = rows_.get("giver", {})
+            kept = rows_.get("look", {})
             kept = kept if kept.get("reader") == view.READER else {}
             asked = "SELECT oid, said FROM facts WHERE reader = ?"
             for oid, said in db.execute(asked, (view.READER,)) if db else ():
@@ -1015,6 +1020,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     people = _people(config, ws, look)
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []
+    there: Row = {}
     # Whoever makes the list has the file a moment before its tables. This waits for them.
     with suppress(*_ERRORS):
         locks.remember_numbers(config, repo, min(folders), ())
@@ -1022,6 +1028,10 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         slots = locks.list_migrations(
             config, ws, repo_rel=key, include_closed=True, strict=True
         )
+        if machine := giver(config):
+            # They are shown here, and nothing is decided by them.
+            there = {"machine": machine, "at": copy.get("at", 0)}
+            slots += [slot | {"copied": True} for slot in copy.get("slots", ())]
     except _ERRORS as exc:
         look.unsure.append(f"nobody can read what is reserved ({_code(exc)})")
     before = {m["folder"]: m for m in kept.get("maps", [])}
@@ -1037,7 +1047,8 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             mine = up in folder.numbers or len(folders) == 1
             if slot["folder"] == name or (mine and not slot["folder"]):
                 here.append(slot)
-                folder.numbers |= {digits(slot["revision"])} - {""}
+                if "copied" not in slot:
+                    folder.numbers |= {digits(slot["revision"])} - {""}
         seen = folder.numbers
         try:
             seen = locks.remember_numbers(config, repo, name, seen)
@@ -1068,8 +1079,8 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                     row = None
                 elif not row["places"]:
                     # So nobody has to close it. Where nobody saw whose it is, somebody has to look once.
-                    seen_ = (
-                        slot["status"] == "reserved" and slot["revision"] in seen_open
+                    seen_ = slot["status"] == "reserved" and (
+                        slot["revision"] in seen_open or "copied" in slot
                     )
                     over["landed" if seen_ else "unseen"].append(slot["revision"])
                     if not seen_:
@@ -1090,6 +1101,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         m = dict(
             repo=key,
             folder=name,
+            giver=there,
             at=began,
             lines=[
                 dict(label=label, ref=ref, heads=folder.heads(label))
@@ -1111,7 +1123,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             unread=look.unread,
             computed=folder.computed,
         )
-        maps.append(m | {"next": view.free(m, seen)})
+        fresh = copy.get("at", 0) > began - 60
+        number = copy["next"].get(name) if there and fresh else ""
+        maps.append(m | {"next": number or view.free(m, seen)})
     if workspace_policy.doubt(ws):
         problem = "nobody knows which settings hold here, so this map is not kept"
     else:
@@ -1167,6 +1181,8 @@ def _keep(
             )
             old = "DELETE FROM kept WHERE name GLOB 'at:*' OR name IN ('look', 'ledger', 'reserved')"
             db.execute(old)
+            if not maps[0]["giver"]:
+                db.execute("DELETE FROM kept WHERE name = 'giver'")
             db.executemany(
                 "INSERT INTO kept(name, at, said) VALUES(?, ?, ?)",
                 [
@@ -1188,13 +1204,14 @@ def of_workspace(
     """The maps of every repository of a workspace that has migrations, or of one of them."""
     ws = radar.canonical_workspace(ws)
     found: list[Row] = []
-    # Where only a worktree of a repository lies here, the map is that of the repository.
-    mains = [radar.repo_owner(repo) or repo for repo in parity.members(ws)]
-    for repo in dict.fromkeys(mains):
-        if only in ("", repo.name, radar.repo_key(repo, ws)) and git in (
-            None,
-            parity.store(repo),
-        ):
+    # Where only a worktree of a repository lies here, the map is that of the repository, by either name.
+    names: dict[Path, set[str]] = {}
+    for at in parity.members(ws):
+        main = radar.repo_owner(at) or at
+        called = {n for one in (at, main) for n in (one.name, radar.repo_key(one, ws))}
+        names.setdefault(main, {""}).update(called)
+    for repo, called in names.items():
+        if only in called and git in (None, parity.store(repo)):
             found += read(config, ws, repo)
     return found
 
@@ -1208,6 +1225,8 @@ def reader() -> None:
         signal.alarm(READER_S // 10)
         raise view.Late
 
+    from harness_core.migration_giver import refresh_if_old
+
     signal.signal(signal.SIGALRM, late)
     signal.alarm(READER_S)
     os.nice(19)
@@ -1218,6 +1237,8 @@ def reader() -> None:
     files.ensure_private_dir(lock.parent, base=config.state)
     try:
         with files.exclusive_lock(lock, timeout_s=0):
+            with suppress(*_ERRORS):
+                refresh_if_old(config, radar.canonical_workspace(folder))
             of_workspace(
                 config, radar.resolve_workspace(folder, config=config), git=git
             )

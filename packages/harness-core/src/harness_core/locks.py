@@ -27,6 +27,7 @@ from harness_core.leak.repository import offline
 DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
 _SLUG_RE: Final = re.compile(r"[^a-z0-9]+")
+_REPAIR: Final = "Repair that, or name a commit to follow with --base"
 _GIVEN: Final = r"(\d{1,8})(?:\s*-\s*(\d{1,8}))?\s*[=:]\s*(?!.*\d\s*=)(\S.*)"
 
 _DDL: Final = """
@@ -58,6 +59,9 @@ CREATE INDEX IF NOT EXISTS migration_slots_status ON migration_slots(repo, statu
 CREATE INDEX IF NOT EXISTS migration_slots_owner ON migration_slots(owner_thread, status);
 CREATE TABLE IF NOT EXISTS numbers(
   folder TEXT NOT NULL, number TEXT NOT NULL, PRIMARY KEY(folder, number)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS asked(
+  id TEXT PRIMARY KEY, who TEXT NOT NULL, what TEXT NOT NULL, pid INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 """
 
@@ -92,8 +96,9 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 pass
             conn.execute("BEGIN IMMEDIATE")
             columns = conn.execute("PRAGMA table_info(migration_slots)").fetchall()
-            for name in {"folder", "given_by"} - {column["name"] for column in columns}:
-                # harness: allow-loop-io the two columns that an older list lacks
+            new = {"folder", "given_by", "asked"}
+            for name in new - {column["name"] for column in columns}:
+                # harness: allow-loop-io the few columns that an older list lacks
                 conn.execute(
                     f"ALTER TABLE migration_slots ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
@@ -432,9 +437,8 @@ def allocate_migration(
     """Reserve the next free number, the one that `migration status` names, and its parent. Where one of them is not
     certain, reserve nothing and say why.
 
-    What lies on branches and in worktrees is read before the transaction. Who asks at the same moment is told apart in
-    it, by the list of all numbers."""
-    from harness_core import migration_map, migration_view
+    What it follows is found here. The number comes from the list of the machine that gives them, mostly this one."""
+    from harness_core import migration_giver, migration_map, migration_view
 
     repo, repo_key, folder = _resolve_migration_repo(workspace, repo_rel, versions_dir)
     about = {"repo": repo_key, "versions_dir": folder or versions_dir}
@@ -453,7 +457,6 @@ def allocate_migration(
     if found["unsure"]:
         return refuse(found["next"])
     line: dict[str, Any] = [{"ref": "", "heads": ()}, *found["lines"]][-1]
-    ts = int(time.time()) if now is None else now
     checkout = radar.checkout_label(workspace)
     clean_slug = _SLUG_RE.sub("_", slug.strip().lower()).strip("_")[:60]
 
@@ -482,83 +485,98 @@ def allocate_migration(
             line = {"ref": base_ref, "heads": heads}
         published = [r for r in found["migrations"] if not (r["places"] or base_ref)]
         remember_numbers(config, main, folder, seen - {""})
-        with open_db(config, main, write=True) as conn:
-            slots = list_migrations(
-                config, workspace, repo_rel=repo_key, include_closed=True
-            )
-            # Those of before do not say their folder. The map has found out which are for this one.
-            old = {("", slot["revision"]) for slot in found["reserved"]}
-            active = [
-                s
-                for s in slots
-                if s["status"] == "reserved"
-                and (s["folder"] == folder or (s["folder"], s["revision"]) in old)
-            ]
-            if chain_reserved and active:
-                heads = [active[-1]["revision"]]
-            twice = [n for n, k in Counter(r["number"] for r in rows).items() if k > 1]
-            if twice:
-                why = f"{twice[0]} is the revision of two files"
-            elif ring := migration_view.ring([*rows, *published]):
-                why = f"{' and '.join(ring)} follow each other"
-            elif len(heads) > 1:
-                why = riddle or f"{' and '.join(heads)} are both ends"
-            else:
-                why = ""
-            if why:
-                way = "Repair that, or name a commit to follow with --base"
-                return refuse(f"not clear what to follow, {why}. {way}")
-            parent_rev = "".join(heads)
-            ask = "SELECT number FROM numbers WHERE folder = ?"
-            taken = {row["number"] for row in conn.execute(ask, (folder,))}
-            next_rev = migration_view.free(found, taken)
-            # In a repository a number can be reserved only once, whatever the folder.
-            held = {slot["revision"] for slot in slots}
-            while next_rev in held:
-                taken.add(next_rev)
-                next_rev = migration_view.free(found, taken)
-            if not next_rev.isdecimal():
-                return refuse(next_rev)
-            conn.execute("INSERT INTO numbers VALUES(?, ?)", (folder, next_rev))
-            conn.execute(
-                """INSERT INTO migration_slots(
-                     repo, revision, parent_revision, owner_thread, provider, checkout,
-                     slug, base_ref, status, created_at, updated_at, folder
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?)""",
-                (
-                    main.name,
-                    next_rev,
-                    parent_rev,
-                    actor.thread_id,
-                    actor.provider,
-                    checkout,
-                    clean_slug,
-                    line["ref"],
-                    ts,
-                    ts,
-                    folder,
-                ),
-            )
+        twice = [n for n, k in Counter(r["number"] for r in rows).items() if k > 1]
+        if twice:
+            why = f"{twice[0]} is the revision of two files"
+        elif ring := migration_view.ring([*rows, *published]):
+            why = f"{' and '.join(ring)} follow each other"
+        elif len(heads) > 1 and not chain_reserved:
+            why = riddle or f"{' and '.join(heads)} are both ends"
+        else:
+            why = ""
+        if why:
+            raise ValueError(f"not clear what to follow, {why}. {_REPAIR}")
+        wish = {"heads": heads, "slug": clean_slug, "checkout": checkout}
+        wish |= {"base_ref": line["ref"], "chained": chain_reserved, "asked": ""}
+        if migration_giver.giver(config):
+            got = migration_giver.next_number(config, main, found, actor, wish)
+        else:
+            got = reserve_number(config, ws, main, found, actor, wish, now)
+    except ValueError as exc:
+        return refuse(str(exc))
     except HarnessError as exc:
         return refuse(f"not clear, {base_ref or folder} cannot be read ({exc.code})")
     except (OSError, sqlite3.Error) as exc:
         return refuse(f"not clear, this cannot be read or written now: {exc}")
-    shown = ("revision", "parent_revision", "owner_thread", "slug")
-    filename = (
-        f"{next_rev}_{clean_slug}.py" if clean_slug else f"{next_rev}_migration.py"
-    )
     return {
         "ok": True,
         **about,
         "base_ref": line["ref"],
         "base_heads": [*line["heads"]],
-        "revision": next_rev,
-        "down_revision": parent_rev,
-        "filename": filename,
+        "revision": got["revision"],
+        "down_revision": got["parent_revision"],
+        "filename": f"{got['revision']}_{clean_slug or 'migration'}.py",
         "owner_thread": actor.thread_id,
         "checkout": checkout,
-        "other_active_reservations": [{k: r[k] for k in shown} for r in active],
+        "other_active_reservations": got["others"],
     }
+
+
+def reserve_number(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    main: Path,
+    m: dict[str, Any],
+    actor: radar.Actor,
+    wish: dict[str, Any],
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Take the next free number in one transaction. Who asks at the same moment is told apart in it, by the list of all
+    numbers, and a wish with an ID that has its number already gets the same one."""
+    from harness_core import migration_view
+
+    folder, ts = m["folder"], int(time.time()) if now is None else now
+    shown = ("revision", "parent_revision", "owner_thread", "slug")
+    with open_db(config, main, write=True) as conn:
+        slots = list_migrations(
+            config, workspace, repo_rel=m["repo"], include_closed=True, strict=True
+        )
+        # Those of before do not say their folder. The map has found out which are for this one.
+        old = {("", slot["revision"]) for slot in m["reserved"]}
+        active = [
+            s
+            for s in slots
+            if s["status"] == "reserved"
+            and (s["folder"] == folder or (s["folder"], s["revision"]) in old)
+        ]
+        same = [s for s in active if wish["asked"] and s["asked"] == wish["asked"]]
+        others = [{k: s[k] for k in shown} for s in active if s not in same]
+        if same:
+            return same[0] | {"others": others}
+        chained = [s["revision"] for s in active][-1:] if wish["chained"] else []
+        heads = chained or wish["heads"]
+        if len(heads) > 1:
+            both = f"{' and '.join(heads)} are both ends"
+            raise ValueError(f"not clear what to follow, {both}. {_REPAIR}")
+        ask = "SELECT number FROM numbers WHERE folder = ?"
+        taken = {row["number"] for row in conn.execute(ask, (folder,))}
+        number = migration_view.free(m, taken)
+        # In a repository a number can be reserved only once, whatever the folder.
+        held = {slot["revision"] for slot in slots}
+        while number in held:
+            taken.add(number)
+            number = migration_view.free(m, taken)
+        if not number.isdecimal():
+            raise ValueError(number)
+        conn.execute("INSERT INTO numbers VALUES(?, ?)", (folder, number))
+        row = {"repo": main.name, "revision": number, "parent_revision": "".join(heads)}
+        row |= {"owner_thread": actor.thread_id, "provider": actor.provider}
+        row |= {k: wish[k] for k in ("checkout", "slug", "base_ref", "asked")}
+        row |= {"folder": folder, "created_at": ts, "updated_at": ts}
+        marks = ", ".join(f":{name}" for name in row)
+        ask = f"INSERT INTO migration_slots({', '.join(row)}) VALUES({marks})"
+        conn.execute(ask, row)
+    return row | {"others": others}
 
 
 def plain(text: str) -> str:
@@ -576,14 +594,17 @@ def give_migrations(
     rest: bool = False,
     repo_rel: str = "",
     versions_dir: str = "alembic/versions",
+    at: tuple[Path, str, str] | None = None,
+    files_there: Iterable[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """Write down numbers that a person has given out. From then on they are reservations like those of `next`.
 
-    All of them or none: `left` says who has the others, and `rest` gives the rest. What has a file is `done`."""
-    from harness_core import migration_map
+    All of them or none: `left` says who has the others, and `rest` gives the rest. What has a file is `done`. For
+    another machine that asks, `at` is the repository and its folder, and `files_there` are files that only it has."""
+    from harness_core import migration_giver, migration_map
     from harness_core import migration_view as view
 
-    repo, key, folder = _resolve_migration_repo(workspace, repo_rel, versions_dir)
+    repo, key, folder = at or _resolve_migration_repo(workspace, repo_rel, versions_dir)
     wanted, given, done, left = (dict[str, str]() for _ in range(4))
     why = free = ""
     try:
@@ -593,7 +614,12 @@ def give_migrations(
         main, ws = map(radar.canonical_workspace, (repo, workspace))
         maps = migration_map.read(config, ws, main, also=folder)
         m = next(m for m in maps if m["folder"] == folder)
-        rows = {migration_map.digits(r["number"]): r for r in m["migrations"]}
+        if migration_giver.giver(config):
+            more = {"page": [*page], "by": by, "rest": rest}
+            there = migration_giver.give(config, main, m, actor, **more)
+            return there | {"repo": key, "versions_dir": folder}
+        rows = (*files_there, *m["migrations"])
+        rows = {migration_map.digits(r["number"]): r for r in rows}
         seen = remember_numbers(config, main, folder, ())
         high = m["top"] or max(map(int, seen))
         for line in filter(None, map(str.strip, page)):
@@ -694,7 +720,7 @@ def list_migrations(
             if strict:
                 raise
     found.sort(key=lambda row: (row["created_at"], row["revision"]))
-    return [{"folder": "", "given_by": "", **row} for row in found]
+    return [{"folder": "", "given_by": "", "asked": "", **row} for row in found]
 
 
 def close_migration_slot(
@@ -708,6 +734,15 @@ def close_migration_slot(
     force: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
+    from harness_core import migration_giver
+
+    there: dict[str, Any] = {"ok": True, "updated": 0}
+    if migration_giver.giver(config):
+        more = {"numbers": [revision], "status": status, "force": force}
+        there = migration_giver.close(config, workspace, repo_rel, actor, **more)
+        if not there["ok"] or there["updated"]:
+            return {**there, "revision": revision}
+    # Here can still lie one from before that machine had the list.
     result = close_migration_slots(
         config,
         workspace,

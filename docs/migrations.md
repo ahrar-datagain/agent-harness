@@ -155,7 +155,7 @@ the others. These belong to somebody else:
 
 - It is reserved or given to somebody else, also if that one has given it back.
 - Its file is on a branch of another ticket or thread.
-- It was here before, or it is on another machine. Nobody here knows whose it is.
+- It was here before. Nobody knows whose it is.
 
 **What has its file already is simply done,** and the answer lists it. A given number is settled by itself: on a branch
 the list says where it is, and on a line it leaves the list.
@@ -178,6 +178,43 @@ Reservations are kept once for each repository, whether you ask in it, in a work
 older versions stay where they are and are read along. The other way round it does not work: an older harness does not
 know the new list and can give out a number once more. So keep no older one beside it, for example in the environment of
 a project.
+
+## On several machines
+
+Two lists for one repository give one number twice. So one machine has the list, and all others ask it over ssh. On each
+of the others add one line to [its entry in `host.toml`](room.md#allow-a-machine). On the machine itself nothing
+changes:
+
+```toml
+[machines.main]
+# ... ssh, folder, python, uv and checkouts, as for runs
+numbers = true     # it gives the numbers of migrations. Only one machine can have this line
+```
+
+**Install the harness on every machine first, then add the line.** The machine that has the list has to know the
+question, and an older harness refuses a `host.toml` with a line that it does not know. So take the line out before you
+go back to an older one.
+
+From then on `next`, `give`, `release` and `mark-landed` are answered there, whichever machine they come from, and two
+who ask at the same moment get two numbers. The list says on which machine a number was asked for.
+
+All numbers that are known here go along with every question, also with those of the background reader below. So a file
+that somebody numbered without asking counts there too, and a list that was lost there gets its numbers back.
+
+**If it can't be reached, there is no number.** The answer says so, exits with 3 and tells you how to go on: with a
+placeholder that is free here, or, in a project without placeholders, under any name until you join it. Then ask again.
+The same holds if it does not have the repository at the same place below the home folder. `harness move project` puts
+it there.
+
+If only the answer was lost, ask again in the same way. You get the number that was already reserved for you, and no
+second one.
+
+`status` asks as well. **A turn never does.** It shows the reservations of that machine as they were when they were last
+read, says how old they are, and names no next number. The reader in the background brings them at most every 15
+minutes, and only while somebody works here. Nothing is decided by this copy. Landing and `work done` don't ask either:
+a number that lands here is settled there once the line is fetched there.
+
+What was reserved here before stays in the list here, and `release` finds it.
 
 ## Settings
 
@@ -216,3 +253,8 @@ Git is asked five times for any number of branches, and for each folder once mor
 number is not explained. In an invented repository with 164 branches, 82 worktrees and 588 published migrations, on a
 machine with much other work, the first look took 2.5 seconds, the next ones 0.6 and `next` about 1. A turn takes about
 50 ms longer than without migrations. If its text is not there after half a second, the turn goes on without it.
+
+Asking [another machine](#on-several-machines) takes longer. Between two of ours, with 112 worktrees and 339 branches on
+the busy one that gives the numbers, `next` took 9 to 14 seconds, and up to 30 the first time: 3 to sign in there, 5 for
+its look, 1 to start the harness, and the look here. A question is given up after a minute, and one of `status` or of
+the reader in the background after 20 seconds.

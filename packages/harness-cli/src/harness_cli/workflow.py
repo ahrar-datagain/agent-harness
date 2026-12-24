@@ -24,6 +24,7 @@ from harness_core import (
     land,
     leak,
     locks,
+    migration_giver,
     migration_map,
     migration_view,
     parity,
@@ -752,6 +753,8 @@ def run_lock(argv: Sequence[str]) -> int:
 
 
 def run_migration(argv: Sequence[str]) -> int:
+    if [*argv] == ["answer"]:
+        return migration_giver.serve()
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace", dest="sub_workspace", type=Path, default=None
@@ -862,9 +865,15 @@ def run_migration(argv: Sequence[str]) -> int:
         if bool(opts.numbers) != bool(opts.whom.strip()):
             give.error("name numbers and --for, or give a list on standard input")
         page = [f"{number} = {opts.whom}" for number in opts.numbers] or sys.stdin
-        where = {"repo_rel": repo_rel, "versions_dir": opts.versions_dir}
         res = locks.give_migrations(
-            config, ws, actor, page, by=opts.by, rest=opts.rest, **where
+            config,
+            ws,
+            actor,
+            page,
+            by=opts.by,
+            rest=opts.rest,
+            repo_rel=repo_rel,
+            versions_dir=opts.versions_dir,
         )
         end = f"next free {res['next']}" if res["ok"] else res["why"]
         said = [f"{len(res['given'])} numbers given out in {res['repo']}: {end}."]
@@ -891,12 +900,18 @@ def run_migration(argv: Sequence[str]) -> int:
             print(
                 f"Migration slot {opts.revision}: {target_status} ({res['updated']} updated)."
             )
+        elif "why" in res:
+            print(f"Nothing changed: {res['why']}.")
         else:
             print(
                 f"Refused: slot {opts.revision} is owned by {res['owner_thread']} (use --force as lead)."
             )
         return 0 if res["ok"] else 3
 
+    why = ""
+    if migration_giver.giver(config):
+        repos = migration_giver.mains(config, ws, repo_rel)
+        why = migration_giver.refresh(config, repos)
     items = locks.list_migrations(config, ws, repo_rel=repo_rel)
     maps = migration_map.of_workspace(config, ws, only=repo_rel)
     if as_json:
@@ -907,6 +922,8 @@ def run_migration(argv: Sequence[str]) -> int:
         )
         return 0
     here = Path(named or Path.cwd())
+    if why:
+        print(f"{why}.")
     for m in maps:
         place = migration_view.place_of(m, str(here.resolve()))
         whole = getattr(opts, "all", False)

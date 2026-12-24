@@ -20,3 +20,15 @@ def finish_group(
         if process.poll() is None:
             process.kill()
     process.wait(timeout=timeout)
+
+
+def alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True

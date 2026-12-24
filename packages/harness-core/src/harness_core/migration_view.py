@@ -142,6 +142,8 @@ def free(m: Row, numbers: Iterable[str]) -> str:
     """The first number above all that were ever seen, or words that say why nobody can tell.
 
     A placeholder does not count, and is never given out either."""
+    if there := m.get("giver"):
+        return f"only from {there['machine']}, with `harness migration next`"
     if m["unsure"]:
         return f"not clear, {m['unsure'][0]}"
     rules = m["rules"]
@@ -179,6 +181,7 @@ def part(m: Row, place: str) -> Row:
     near = mine | {parent for r in here for parent in r["parents"]}
     same = "folder at lines next writing rules top unsure".split()
     return {k: m[k] for k in same} | dict(
+        giver=m["giver"],
         reserved=[],
         migrations=[
             r for r in m["migrations"] if r["number"] in near or mine & {*r["parents"]}
@@ -196,6 +199,12 @@ def part(m: Row, place: str) -> Row:
 def holder(slot: Row) -> str:
     by = f", given by {slot['given_by']}" if slot["given_by"] else ""
     return slot["owner_thread"] + by
+
+
+def _far(slot: Row) -> str:
+    """On which other machine it was asked for."""
+    machine = slot.get("checkout", "").partition(" on ")[2]
+    return f" on {machine}" if machine else ""
 
 
 def whose(r: Row) -> str:
@@ -302,7 +311,10 @@ def four(m: Row, me: Collection[str]) -> Row:
     left = [s for s in m["reserved"] if not s["now"]]
     last = max((n for n, s in enumerate(left) if s["given_by"] in ids), default=None)
     said += [
-        (False, f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile")
+        (
+            False,
+            f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile{_far(s)}",
+        )
         for s in left[len(left) if last is None else last :]
         if not s["given_by"] and s["owner_thread"] not in ids
     ]
@@ -428,6 +440,7 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     refs = ", ".join(line["ref"] for line in m["lines"])
     out = [
         f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · next free {mine['next']}"
+        + _copied(m, time.time())
     ]
     out.append(f"You ({place or 'on no branch here'}): {in_line(mine, own)}")
     if not whole:
@@ -568,6 +581,19 @@ def _told(
         return [], {}
 
 
+def nexts(state: Path, at: Path, git: Path) -> dict[str, str]:
+    """The next number of each folder of migrations, as the last look has it."""
+    return {m["folder"]: m["next"] for m in _told(state, at, git)[0] or ()}
+
+
+def _copied(m: Row, now: float) -> str:
+    """How old the reservations of the machine are that gives the numbers, if that is not this one."""
+    if not (there := m.get("giver")) or now - there["at"] < 60:
+        return ""
+    old = f"{int(now - there['at']) // 60} min ago" if there["at"] else "not read yet"
+    return f" · reservations of {there['machine']}: {old}"
+
+
 def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
     """What an agent reads at the start of a turn: at most three lines, and nothing where there are no migrations."""
     who = "seen:" + min(me, default="")
@@ -615,6 +641,7 @@ def _tell(
     minutes = int(max(0, now - m["at"])) // 60
     text = f"Migrations{'' if m['folder'] in FOLDERS else ' in ' + m['folder']}: {in_line(mine, m)}"
     text += f" · read {minutes} min ago" if minutes else ""
+    text += _copied(m, now) if mine["reserved"] else ""
     if mark == seen:
         red = f" · RED: {len(mine['red'])} open, {MORE}" if mine["red"] else ""
         return mark, [text + red] if own else []

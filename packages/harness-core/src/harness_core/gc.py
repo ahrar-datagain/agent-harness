@@ -28,6 +28,7 @@ from harness_core import (
     landings,
     parity,
     paths,
+    processes,
     radar,
     receipts,
     telemetry,
@@ -42,18 +43,6 @@ _RULE_MAX_LINES: Final = 250
 _RULE_MAX_BYTES: Final = 20_480
 _CUT_OFF_WALK_AGE_S: Final = 14 * 86_400
 _SAFE_LOCK_AGE_S: Final = 86_400  # 24h before --fix removes a dead-PID lockfile
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
 
 
 def _open_paths_under(prefix: str) -> set[str]:
@@ -103,7 +92,7 @@ def _scan_stale_git_locks(
                 except FileNotFoundError:
                     continue
                 pid = int(match.group(1))
-                alive = _pid_alive(pid)
+                alive = processes.alive(pid)
                 regular = stat.S_ISREG(info.st_mode)
                 locks.append(
                     {
@@ -129,7 +118,7 @@ def _remove_lock(lock: dict[str, Any]) -> bool:
         if (
             not stat.S_ISREG(info.st_mode)
             or tree.key(info) != lock["identity"]
-            or _pid_alive(lock["pid"])
+            or processes.alive(lock["pid"])
         ):
             return False
         fs.SafeDir(path.parent, fd).remove_file(path.name, info)
