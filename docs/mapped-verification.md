@@ -379,6 +379,11 @@ that was not selected, `harness work submit --strict` refuses for that reason,
 with such files in the check or without them. `harness land-check --strict` does
 not compare those settings.
 
+A file counts as one in a folder without Git only if no `.git` of any kind stands
+between the two. A workspace sees the repositories right below it. If there is one
+further down, or a `.git` that leads nowhere, the strict check refuses its files,
+names that `.git` and says which `--workspace` to use.
+
 ## Repository commands
 
 Each batch starts in the actual checkout that owns its paths. The current

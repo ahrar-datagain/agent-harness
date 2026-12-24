@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from functools import cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -274,9 +275,11 @@ class StrictCheck:
                 f"{self.note} Not compared with a commit, because the folder has no Git: "
                 f"{', '.join(map(repr, beside[:3]))}{more}. The same goes for what tests there read."
             ).strip()
-        self.failures: list[dict[str, Any]] = []
+        self.failures = self._unseen()
+        if self.failures:
+            self.note = ""
         self.selected_imports: dict[str, set[str]] = {}
-        self.satisfied = not self.required
+        self.satisfied = not self.required and not self.failures
 
     def _without_git(self) -> list[str]:
         """The files of this check that are in a folder without Git now."""
@@ -286,6 +289,48 @@ class StrictCheck:
             if verify_inputs.without_git(repo)
             for name in names
         )
+
+    def _unseen(self) -> list[dict[str, Any]]:
+        """Refuse a file as one in a folder without Git if any `.git` stands between the two.
+
+        A workspace knows the repositories right below it, and those only by a `.git` that leads
+        somewhere. Nothing compares the files of any other.
+        """
+        clear = cache(verify_inputs.without_git)
+        inside: dict[Path, list[str]] = {}
+        for name in self.beside:
+            for folder in (self.ws / name).parents:
+                if folder in self.grouped:
+                    break
+                if not clear(folder):
+                    inside.setdefault(folder, []).append(name)
+                    break
+        return [
+            dict(
+                category="verify",
+                rule="strict.repository_unseen",
+                path=names[0],
+                line=1,
+                message=(
+                    f"{(folder / '.git').relative_to(self.ws).as_posix()!r} is there, but this "
+                    "workspace does not see a repository in that folder. So nothing compares "
+                    + (f"{len(names)} files" if len(names) > 1 else "this file")
+                    + " with a commit."
+                ),
+                fix=(
+                    "Run this check in that repository, with --workspace "
+                    f"{shlex.quote(str(folder))}. If its .git is broken, repair it first."
+                ),
+                command=shlex.join(
+                    [
+                        *("harness", "land-check", "--strict"),
+                        *("--workspace", str(folder), "--"),
+                        *((self.ws / n).relative_to(folder).as_posix() for n in names),
+                    ]
+                ),
+            )
+            for folder, names in sorted(inside.items())
+        ]
 
     def validate(
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None

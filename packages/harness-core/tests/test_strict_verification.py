@@ -1,6 +1,8 @@
 """Strict land-check must attribute actual test execution to each input."""
 
 import json
+import os
+import shlex
 import sqlite3
 import sys
 from contextlib import closing
@@ -479,6 +481,96 @@ def test_a_repository_that_goes_away_during_the_run_is_no_folder_without_git(
         (repo / "web/gone").rename(repo / "web/.git")
         _invoke(capsys, repo, *check, expected=3)
         (repo / "web/gone").rename(repo / "web/.git")
+
+
+def _broken(root: Path, how: str) -> None:
+    """Leave a `.git` there that leads to no repository."""
+    (root / ".git").rename(root.with_name("kept"))
+    if how == "link":
+        (root / ".git").symlink_to("/nonexistent/repository")
+    elif how == "empty":
+        (root / ".git").mkdir()
+    else:
+        (root / ".git").write_text("gitdir: /nonexistent/repository\n")
+
+
+@pytest.mark.parametrize("group", ["", "group"])
+@pytest.mark.parametrize("how", ["healthy", "link", "empty", "file"])
+def test_a_repository_that_the_workspace_does_not_see_is_no_folder_without_git(
+    repo: Path, capsys: pytest.CaptureFixture[str], group: str, how: str
+) -> None:
+    _repositories(repo, "api")
+    around = repo / group
+    if group:
+        around.mkdir()
+        _repositories(around, "web")
+    else:
+        (repo / "one").mkdir()
+        _repositories(repo / "one", "web")
+        (repo / "one/web").rename(repo / "web")
+    root = around / "web"
+    where = root.relative_to(repo).as_posix()
+    if how != "healthy":
+        _broken(root, how)
+    seen = how == "healthy" and not group
+    for name in ("web.py", "more/words.txt"):
+        for more in ((), ("README.md",), ("api/api.py",)):
+            check = ["land-check", "--strict", f"{where}/{name}", *more]
+            said = _invoke(capsys, repo, *check, expected=0 if seen else 3)
+            assert where not in said.get("strict_note", "")
+            if seen:
+                continue
+            if not group and how in ("empty", "file"):
+                # The workspace sees this one, and Git cannot read it.
+                assert f"git -C {root} fsck" in json.dumps(said)
+                continue
+            (failure,) = said["actionable_failures"]
+            assert failure["rule"] == "strict.repository_unseen"
+            assert failure["path"] == f"{where}/{name}"
+            assert f"'{where}/.git' is there" in failure["message"]
+            assert f"--workspace {root}." in failure["fix"]
+            advice = shlex.split(failure["command"])[1:]
+            assert harness_cli.main(advice) == (0 if how == "healthy" else 3)
+            capsys.readouterr()
+
+
+def test_the_advice_for_an_unseen_repository_compares_its_files(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "group").mkdir()
+    _repositories(repo, "api")
+    _repositories(repo / "group", "web", "shop")
+    names = ["group/web/web.py", "group/web/more/words.txt", "group/shop/shop.py"]
+    said = _invoke(capsys, repo, "land-check", "--strict", *names, expected=3)
+    shop, web = said["actionable_failures"]
+    assert (shop["path"], web["path"]) == (names[2], names[1])
+    assert "nothing compares 2 files with a commit" in web["message"]
+    test = repo / "group/web/test_web.py"
+    test.write_text("# local edit\n" + test.read_text())
+    for failure, code in ((shop, 0), (web, 3)):
+        assert harness_cli.main([*shlex.split(failure["command"])[1:]]) == code
+        assert ("strict.inputs_unbound" in capsys.readouterr().out) == bool(code)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+@pytest.mark.parametrize("mode", [0o000, 0o300, 0o600])
+@pytest.mark.parametrize("inner", ["group/web", "group"])
+def test_a_folder_on_the_way_that_cannot_be_read_does_not_pass_for_one_without_git(
+    repo: Path, capsys: pytest.CaptureFixture[str], mode: int, inner: str
+) -> None:
+    (repo / "group").mkdir()
+    _repositories(repo, "api")
+    _repositories(repo / "group", "web")
+    closed = repo / inner
+    closed.chmod(mode)
+    try:
+        for name in ("web.py", "more/words.txt"):
+            check = ["land-check", "--strict", f"group/web/{name}", "README.md"]
+            said = _invoke(capsys, repo, *check, expected=3)
+            assert "group/web" not in said.get("strict_note", "")
+            assert said["actionable_failures"][0]["path"] == f"group/web/{name}"
+    finally:
+        closed.chmod(0o700)
 
 
 def test_many_files_beside_a_repository_are_counted_and_believed_again(
