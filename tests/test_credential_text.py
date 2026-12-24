@@ -661,8 +661,6 @@ def test_a_password_goes_in_the_forms_in_which_people_type_it(line: str) -> None
         ("smtp://kim@a.example:", VALUE, "@smtp.a.example:587"),
         ("mongodb+srv://kim:", "Rq@2xTulip", "@one.example,two.example/beds"),
         ("ldaps://cn=kim,dc=a:", "Rq@2xTulip", "@people.example"),
-        ("|postgres://app:", "P@ssw0rd!2026", "@db.example:5432|kim@a.example|"),
-        ("[db](https://app:", "P@ssw0rd!2026", "@a.example)(mailto:kim@a.example)"),
         # Any sign can be in it, whatever the scheme is.
         ("sftp://kim:", "Rq#2xTulip!", "@files.example/up"),
         ("ldap://kim:", "Rq(2)xTulip", "@people.example"),
@@ -686,6 +684,26 @@ def test_a_password_in_an_address_goes_up_to_its_host(
     assert known.clean(f"use {password} ok") == "use [password removed] ok"
 
 
+@pytest.mark.parametrize(
+    "password",
+    [
+        "P§ss.word#2026",
+        "P§ss.word?2026",
+        "P§ss.word|2026",
+        "P§localhost#2026",
+        "P§db:5432#2026",
+        "Admin!99§a.b#123",
+        "K7tulip!§my.box,x9",
+        "Rq2!§my.tulip)(x9",
+    ],
+)
+def test_no_piece_of_a_password_is_left_that_looks_like_a_host(password: str) -> None:
+    """It is hidden up to the last ``@`` before a host. Where it ends is not certain then, so it is not remembered."""
+    text = f"see postgres://app:{password}§db.example:5432/beds".replace("§", "@")
+    assert clean(text) == "see [dsn secret removed]db.example:5432/beds"
+    assert not _remembered(text)
+
+
 @pytest.mark.parametrize("sign", [",", ";", ";mail=", "|"])
 def test_the_password_of_an_address_ends_before_what_follows_its_host(
     sign: str, tmp_path: Path
@@ -698,16 +716,12 @@ def test_the_password_of_an_address_ends_before_what_follows_its_host(
     assert known.use() == {"P@ss" + "w0rd!2026"}
 
 
-def test_what_only_looks_like_a_host_is_hidden_with_the_password() -> None:
-    text = "postgres://app:Rq2!§my.tulip,x9§db.example:5432/beds".replace("§", "@")
-    assert clean(text) == "[dsn secret removed]db.example:5432/beds"
-
-
 @pytest.mark.parametrize(
     "line",
     [
         "https://a.example/x?mail=kim@a.example",
         "https://a.example:8080/x@2",
+        "ldap://people.example?at=10:30&mail=kim@a.example",
         "sftp://kim:${SFTP_PASS}@files.example/up",
         "sftp://kim:$SFTP_PASS_1@files.example/up",
         "postgres://kim:%DB_PASS_1%@db.example:5432/app",
@@ -717,6 +731,30 @@ def test_what_only_looks_like_a_host_is_hidden_with_the_password() -> None:
 )
 def test_an_address_without_a_password_stays(line: str) -> None:
     assert clean(line) == line
+
+
+@pytest.mark.parametrize(
+    ("before", "password", "after"),
+    [
+        ('curl -u "kim:', "P@ss,w0rd!2026", '" https://a.example'),
+        ("curl -u kim:", "P@ss,w0rd!2026", " https://a.example"),
+        ('sshpass -p "', "P@ss(w0rd)2026", '" ssh kim@box'),
+        ("sshpass -p '", "Rq;2[x]!tulip)", "' ssh kim@box"),
+        ("mysql -u root -p'", "Rq{2}|tulip!", "' beds"),
+        ('DB_PASSWORD="', "P@ss,w0rd!2026", '"'),
+        ("DB_PASSWORD=", "P@ss,w0rd!2026", "\n"),
+        ("db_pass='", "Rq2,(tulip)", "'"),
+        ('password: "', "Ab1!cd2)", '", "user": "kim"'),
+        ("the password is `", "P@ss{2026}", "` for now"),
+        # Only the sentence says so. It has neither a digit nor a sign.
+        ("the password is '", "tulipfield.)", "' for now"),
+    ],
+)
+def test_a_comma_or_a_bracket_ends_no_password(
+    before: str, password: str, after: str
+) -> None:
+    done = clean(before + password + after)
+    assert done.startswith(before + "[") and done.endswith(" removed]" + after)
 
 
 def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> None:
@@ -875,7 +913,14 @@ _DECIDED: dict[str, tuple[list[str], list[str]]] = {
             "DB_PASS=<pw>",
             "DB_PASSWORD=<pw>",
         ]
-        + ["ADMIN_PW=<pw>", 'secret: "<token>"', "&token=<token>&x=1", "password=<pw>"],
+        + [
+            "ADMIN_PW=<pw>",
+            "db_pass=<pw>",
+            "admin_pw: <pw>",
+            'secret: "<token>"',
+            "&token=<token>&x=1",
+            "password=<pw>",
+        ],
         [
             "api_key: <pw>",
             "1password: <pw>",
@@ -1001,20 +1046,43 @@ def test_a_new_rule_that_hides_teaches_nothing(monkeypatch: pytest.MonkeyPatch) 
 
 _NAMES = """1Password KeePass2 AuthV2Service OAuth2Client TestCase123 Default123 Page2Wrapper Release-2026 PostgreSQL16
 Garden2026 Db1.internal OAuth2ClientCredentials AuthV2ServiceFactory packages/Core2/src/OAuth2Client Llama3Instruct8B
-Production! Tulip-4821-Garden""".split()
+Production! Tulip-4821-Garden Müller2026 Büro2026 Straße2026 Prüfung26 Größe2026 Übung12 Сад2026Tulip""".split()
 
 
 @pytest.mark.parametrize(
     "value",
     [*_NAMES, "$DB_PASS_1", "%DB_PASS_1%", "${Db2.Pass!}", "{{Db2.Pass!}}"]
-    + ["Settings2.pass_word()", "OAuth2Token(client!)", "Config2[Pass!]", "xX*-*.*_x"],
+    + ["Settings2.pass_word()", "OAuth2Token(client!)", "Config2[Pass!]", "xX*-*.*_x"]
+    + ["env.fetch('DB_PASS_1')", "vault.read('secret/v2')", "jwt.encode(payload,K2)"]
+    + [
+        "[YOUR_PASS_1]",
+        "(CHANGE_ME_1)",
+        "[INSERT_API_KEY_1]",
+        "(Admin,1)",
+        "(Cfg_V2)[0]",
+    ]
+    + [
+        "req.body?.pwdV2",
+        "config?.auth?.apiKeyV2",
+        "config!.dbPass1",
+        "env!.STRIPE_KEY_V2",
+    ]
+    + ["cfg.auth.apiKeyV2", "x??Default1", "!is_valid_V2", "--host=Db1.internal"]
+    + ["prefix_${DB_PASS}", "app_{{DB_PASS_1}}", "env:$DB_PASS_1", "vault:$(cat Box2)"]
+    + [
+        "beds/Kq7x9/Zz4Rw8Tq.toml",
+        "#/schemas/Password2",
+        "&dbPass1",
+        "sha256:Ab4RqF56xKtu7890Zz",
+    ]
+    + ["[A-Za-z0-9]{8,}", "^[A-Za-z0-9!@#]{8,}$", "--tls=V1.2!", "x%DB_PASS_1%"],
 )
 def test_neither_a_name_nor_a_placeholder_nor_code_is_remembered(value: str) -> None:
     """Wherever it stands. Where a rule hides it, it stays hidden."""
     places = {line for lines, _ in _DECIDED.values() for line in lines}
     for line in places:
-        if re.search("://|['\"]<", line) and re.search(r"\w[(\[]", value):
-            # In an address and between quotes a bracket can only belong to the password.
+        if "://" in line and re.search(r"\w[(\[]", value):
+            # In an address a bracket can only belong to the password.
             continue
         text = line.replace("<pw>", value).replace("<token>", value).replace("§", "@")
         assert not any(value in one or one in value for one in _remembered(text)), text
@@ -1030,6 +1098,49 @@ def test_neither_a_name_nor_a_placeholder_nor_code_is_remembered(value: str) -> 
 )
 def test_a_value_ends_before_the_code_that_follows_it(line: str) -> None:
     assert not _remembered(line) and not _remembered(f"`{line}`")
+
+
+@pytest.mark.parametrize(
+    ("line", "values"),
+    [
+        # Between quotes all of it is the value. Without them it is what stands before a comma.
+        ('password: "Ab1!cd2)"', {"Ab1!cd2)"}),
+        ('password: "P@ss{2026}"', {"P@ss" + "{2026}"}),
+        ('password: "P@ss2026."', {"P@ss" + "2026."}),
+        ('curl -u "kim:P§ss,w0rd!2026" a.co', {"P@ss" + ",w0rd!2026"}),
+        ("password: K7tulip@Rq2x,user:admin", {"K7tulip@Rq2x"}),
+        ("password: K7tulip@Rq2x;more", {"K7tulip@Rq2x"}),
+        ("password: K7tulip@Rq2x|more", {"K7tulip@Rq2x"}),
+        ("password: K7tulip@Rq2x!(staging)", set[str]()),
+        ("password: 1Password,KeePass2", set[str]()),
+        ("password: OAuth2Client,extra!", set[str]()),
+        ("password: AuthV2Service;next!", set[str]()),
+        ("password: 1Password,(manager)", set[str]()),
+        ("password: Production!,next2", set[str]()),
+        ("https://a.example:PORT?to=Kim_1§b.example", set[str]()),
+        ("https://a.example:8080**,Kim_1§b.example", set[str]()),
+        ("postgres://kim:pre_${DB_PASS}§db.example/x", set[str]()),
+        ("postgres://kim:[DB_PASS_1]§db.example/x", set[str]()),
+    ],
+)
+def test_where_a_value_ends_is_certain_or_nothing_is_remembered(
+    line: str, values: set[str]
+) -> None:
+    assert _remembered(line.replace("§", "@")) == values
+
+
+def test_a_password_that_a_computer_suggests_is_remembered() -> None:
+    """Apple's have three groups of six, one capital and one digit. Some groups read like words."""
+    r = random.Random(42)
+    for _ in range(200):
+        letters = r.choices(string.ascii_lowercase, k=18)
+        capital, digit = r.sample(range(18), 2)
+        letters[capital] = letters[capital].upper()
+        letters[digit] = r.choice(string.digits)
+        value = "-".join("".join(letters[n : n + 6]) for n in (0, 6, 12))
+        assert _remembered(f"password: {value}") == {value}
+    # As many words with more capitals are a name.
+    assert not _remembered("password: " + "Garden-Tulips-Bench7")
 
 
 def test_a_real_value_is_no_name() -> None:

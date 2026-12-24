@@ -314,13 +314,20 @@ def _end(text: str, start: int, value: str, cut: int) -> int:
 _CLOSING: Final = {"“": "”", "‘": "’"}
 
 
-def _phrase(text: str, start: int) -> int:
-    """Where several words end that stand between quotes from ``start`` on, or 0. A password can be more than one."""
-    if start and (mark := text[start - 1]) in "\"'`“‘":
-        end = text.find(_CLOSING.get(mark, mark), start, start + _LIMIT)
-        if end > start and " " in (inside := text[start:end]) and "\n" not in inside:
+def _quoted(text: str, start: int, mark: str = "") -> int:
+    """Where a value ends that stands between quotes from ``start`` on, or 0. Whatever sign is its last one belongs to it."""
+    mark = mark or text[max(0, start - 1) : start]
+    if mark and mark in "\"'`“‘":
+        end = text.find(_CLOSING.get(mark, mark), start, start + 2 * _LIMIT)
+        if end > start and "\n" not in (inside := text[start:end]):
             return start + len(inside.rstrip("\\"))
     return 0
+
+
+def _phrase(text: str, start: int) -> int:
+    """Where several words end that stand between quotes from ``start`` on, or 0. A password can be more than one."""
+    end = _quoted(text, start)
+    return end if " " in text[start:end] and end - start <= _LIMIT else 0
 
 
 def _sentence(phrase: str) -> bool:
@@ -350,7 +357,7 @@ def _stated(text: str, low: str) -> Iterator[Found]:
         if (m["pw"] or m["dash"] or m["aside"]) and not _password(value):
             # "pw" is also a name in programs, and after a dash or a bracket comes a remark.
             continue
-        done = _end(text, start, value, m.end("v"))
+        done = max(_end(text, start, value, m.end("v")), _quoted(text, start))
         yield Found(start, done, "password", True)
 
 
@@ -436,13 +443,25 @@ _FLAGS: Final = {
 }
 
 
+# The quote before a password in a command, or before the name in front of it: "kim:…".
+_OPENED: Final = re.compile(r"([\"'])(?:[^\s:\"']{1,64}:)?\Z")
+_ARGUMENT: Final = re.compile(r"[^\s\"'`]{4,400}")
+# In a query, a form or a call the next name begins there.
+_NEXT: Final = re.compile(r"[&;,](?=[\w.-]{1,64}=)")
+
+
 def _flags(text: str, low: str) -> Iterator[Found]:
     """What a command gets as its password, and the address of a Slack hook, which is one by itself."""
     for word, shape in _FLAGS.items():
         for at in _places(low, word):
             if m := shape.match(text, at):
                 start = m.start("v")
-                if end := _value(text, start, _password):
+                opened = _OPENED.search(text, max(0, start - 66), start)
+                end = _quoted(text, start, opened[1]) if opened else 0
+                if not _password(text[start:end]):
+                    value = _ARGUMENT.match(text, start)
+                    end = start + len(_clip(value[0])) if value else 0
+                if _password(text[start:end]):
                     yield Found(start, end, "password", True)
 
 
@@ -457,28 +476,27 @@ _HOST: Final = (
     r"(?:(?:\[[0-9A-Fa-f:.]{2,45}\]|localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?=[\s/?#,;:|)\]}>\"'`<\\*]|\.(?:\s|\Z)|\Z)"
     r"|[\w-]{1,63}(?=:\d|/))"
 )
-_TO_A_HOST: Final = re.compile(
-    rf"{_USER}(?P<v>[^\s/\"'`<>]{{1,1024}}?)@{_HOST}(?:[^{_HOST_ENDS}]{{0,1024}}@(?=[\w.\[-]))?"
-)
-_TO_THE_LAST: Final = re.compile(rf"{_USER}(?P<v>[^{_HOST_ENDS}]{{1,1024}})@(?=[\w.-])")
+_TO_A_HOST: Final = re.compile(rf"{_USER}(?P<v>[^\s/\"'`<>]{{1,1024}}?)@{_HOST}")
+_LOGIN: Final = re.compile(rf"{_USER}(?P<v>[^\s/\"'`<>]{{1,2048}})@(?=[\w.\[-])")
 
 
-def _logins(text: str) -> Iterator[tuple[int, re.Match[str], bool]]:
-    """Each ``scheme://name:password@host``: where it begins, and whether its host is certain. Then ``v`` is the password,
-    which can have any sign in it."""
+def _logins(text: str) -> Iterator[tuple[int, re.Match[str]]]:
+    """Each ``scheme://name:password@host``, with the place where it begins. ``v`` goes up to the last ``@`` that can stand
+    before a host, because a password can have any sign in it, and something before it can look like a host."""
     for at in _places(text, "://"):
-        if scheme := _LOGIN_SCHEME.search(text, max(0, at - 48), at):
-            certain = _TO_A_HOST.match(text, at)
-            m = certain or _TO_THE_LAST.match(text, at)
-            if m and not _PLACEHOLDER.fullmatch(m["v"]):
-                yield scheme.start(), m, certain is not None
+        if (
+            (scheme := _LOGIN_SCHEME.search(text, max(0, at - 48), at))
+            and (m := _LOGIN.match(text, at))
+            and not _PLACEHOLDER.fullmatch(m["v"])
+        ):
+            yield scheme.start(), m
 
 
 def _addresses(text: str, low: str) -> Iterator[Found]:
-    """An address with a password as people write it, up to the last ``@`` before the host ends. The shared leak rules stop
-    at the first one. That is enough to stop a push, and there more would stop harmless ones."""
-    for start, m, _ in _logins(text):
-        yield Found(start, text.rindex("@", start, m.end()) + 1, "dsn secret", True)
+    """An address with a password as people write it. The shared leak rules stop at the first ``@``. That is enough to
+    stop a push, and there more would stop harmless ones."""
+    for start, m in _logins(text):
+        yield Found(start, m.end(), "dsn secret", True)
 
 
 # --- a value below its name --------------------------------------------------------------------------------------------
@@ -607,10 +625,17 @@ def _password(value: str) -> bool:
 
 def _value(text: str, at: int, secret: Callable[[str], bool]) -> int:
     """Where the value that begins at ``at`` ends, or 0 if it is not clearly a ``secret``."""
+    quoted = _quoted(text, at)
+    if " " not in text[at:quoted] and secret(text[at:quoted]):
+        return quoted
     m = _TOKEN.match(text, at)
-    if m is None or not secret(value := _clip(m[0])):
-        return 0
-    return _end(text, at, value, m.end())
+    if m is not None and secret(value := _clip(m[0])):
+        return max(_end(text, at, value, m.end()), quoted)
+    if secret is _password and (m := _ARGUMENT.match(text, at)):
+        # A comma or a bracket can belong to a password.
+        value = _clip(_NEXT.split(m[0])[0])
+        return at + len(value) if secret(value) else 0
+    return 0
 
 
 def _beside(text: str, low: str) -> Iterator[Found]:
@@ -620,7 +645,7 @@ def _beside(text: str, low: str) -> Iterator[Found]:
             if at < done or (m := shape.match(text, at)) is None:
                 continue
             # "DB_PASS=…" is a setting, "pass: …" a test result.
-            setting = text.startswith(("_PASS", "_PW"), max(0, at - 1))
+            setting = low.startswith(("_pass", "_pw"), max(0, at - 1))
             short = not setting and _short(low, stem, at)
             secret = _varied if short else _password if stem in _PASSWORDS else _dense
             start = m.start("v")
@@ -798,7 +823,7 @@ _BEHIND: Final = (
     rf"[*_]{{0,3}}[ \t]{{0,4}}{_QUOTE}"
 )
 _NAMED: Final = re.compile(
-    rf"(?:(?P<password>(?<!\d)(?i:{_PASSWORD})|(?<=_)(?:PASS|PW))|(?i:(?<!public)(?<!public[ _-])(?:key|token|secret))){_BEHIND}"
+    rf"(?:(?P<password>(?<!\d)(?i:{_PASSWORD})|(?<=_)(?i:PASS|PW))|(?i:(?<!public)(?<!public[ _-])(?:key|token|secret))){_BEHIND}"
     r"|(?i:authorization[\"'`]{0,2}[ \t]{0,3}[:=][ \t]{0,3}[\"'`]{0,2}(?:basic|bearer|token|api-?key|key)|\bbearer)[ \t]{1,3}"
 )
 """A name with its value directly behind it, on the same line: ``password: …``, ``DB_PASSWORD=…``, ``the key is …``."""
@@ -808,14 +833,23 @@ _GIVEN: Final = re.compile(
     rf"|\b(?:mysql|mariadb)[\w-]{{0,10}}{_LINE}-p{_QUOTE}(?=\S)"
 )
 """A command up to the password it gets. ``mysql -p seeds`` asks for one, and ``seeds`` is the database."""
-_NARROW: Final = re.compile(rf"[^{_ENDS}]{{4,400}}")
 _WHOLE: Final = re.compile(r"[^\s\"`“”<>]{4,400}")
-_NEXT: Final = re.compile(r"[&;,](?=[\w.-]{1,64}=)")
-_CALL: Final = re.compile(r"[A-Za-z_][\w.]*[(\[]")
-# A call further on, or a closing bracket that nothing in the value has opened.
-_PROGRAM: Final = re.compile(r"\w[(\[]|\A[^(\[{]*[)\]}]")
-_PORT: Final = re.compile(r"\d{1,5}(?:[?#,;&|()\[\]{}]|\Z)")
+_CUT: Final = re.compile(r"[,;|\\]")
+# A sign of a program in the place of a value: a flag, a reference, a check sum or a bracket at the beginning, a path of
+# names, a variable or a template anywhere, "?.", "!." and "??", a range of letters.
+_PROGRAM: Final = re.compile(
+    r"\A(?:--|#/|[&*]\w+\Z|(?i:sha\d{1,3}[:-])|[(\[{<]|!\w*_\w*\Z|(?:[A-Za-z_]+\d{0,2}\.)+[A-Za-z_]+\d{0,2}\Z)"
+    r"|\$[{(]|\{\{|\$[A-Z][A-Z0-9_]{2,}\Z|%[A-Z][A-Z0-9_]{2,}%|[?!]\.|\?\?|a-z|A-Z|0-9"
+)
+_CALL: Final = re.compile(r"\w[(\[]")
+_PORT: Final = re.compile(r"(?i)(?:\d{1,5}|port)(?:[?#,;&|*()\[\]{}]|\Z)")
+_ENDS_THERE: Final = re.compile(r":\d{1,5}[,;|]")
 _A_WORD: Final = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_NOT_ASCII: Final = re.compile(r"[^\W\d_a-zA-Z]")
+_SUGGESTED: Final = re.compile(
+    r"(?=\D*\d\D*\Z)(?=[^A-Z]*[A-Z][^A-Z]*\Z)[A-Za-z0-9]{6}(?:-[A-Za-z0-9]{6}){2}"
+)
+"""A password as Apple suggests it. Its three groups can look like words."""
 
 
 def _like_a_name(value: str) -> bool:
@@ -824,6 +858,7 @@ def _like_a_name(value: str) -> bool:
     behind a word belongs to the sentence."""
     if re.search(r"\d", value) is None:
         value = value.rstrip("!")
+    value = _NOT_ASCII.sub(lambda m: "A" if m[0].isupper() else "a", value)
     words = _A_WORD.findall(value)
     return (
         re.fullmatch(r"[\w./:-]+", value) is not None
@@ -844,7 +879,7 @@ def taught(
     - the password in an address with a host that is certain.
 
     What is not hidden there teaches nothing. Nor does a placeholder, a shortened value, a piece of code, or what reads
-    like a name."""
+    like a name. In doubt a value is not remembered: it is hidden where it is named all the same."""
     text = _without_notes(text)
     starts = [first for first, _, _ in hidden]
     for start, end, kind in _taught(text):
@@ -855,35 +890,36 @@ def taught(
             and (kind == "password" or len(value) >= 16)
             and "…" not in value
             and not _NOT_A_VALUE.fullmatch(value)
-            and not _like_a_name(value)
+            and not _PROGRAM.search(value)
+            and (_SUGGESTED.fullmatch(value) or not _like_a_name(value))
         ):
             yield kind, value
 
 
 def _taught(text: str) -> Iterator[tuple[int, int, str]]:
-    for _, m, certain in _logins(text):
-        if certain and not _PORT.match(m["v"]):
-            yield *m.span("v"), "password"
+    for _, m in _logins(text):
+        # Another "@" behind the first host is a part of the password or something else. A port and a sign decide it.
+        if (
+            (first := _TO_A_HOST.match(text, m.start()))
+            and (first.end("v") == m.end("v") or _ENDS_THERE.match(text, first.end()))
+            and not _PORT.match(first["v"])
+        ):
+            yield *first.span("v"), "password"
     for shape in (_NAMED, _GIVEN):
         for m in shape.finditer(text):
             password = shape is _GIVEN or m["password"] is not None
-            for end in _ends(text, m):
+            if end := _named_value(text, m.end(), shape is _GIVEN):
                 yield m.end(), end, "password" if password else "secret"
 
 
-def _ends(text: str, m: re.Match[str]) -> set[int]:
-    """Where the value ends that stands behind a name. Between quotes that is plain. Otherwise a comma or bracket can
-    belong to it or not, so it can be two."""
-    start = m.end()
-    if (mark := text[start - 1]) in "\"'`“‘":
-        end = text.find(_CLOSING.get(mark, mark), start, start + 400)
-        return {start + len(_clip(text[start:end].rstrip("\\")))} if end > 0 else set()
-    if _CALL.match(text, start):
-        return set()
-    # In a query, a form or a connection string the next name begins there.
-    values = {
-        _clip(_NEXT.split(value[0])[0])
-        for shape in (_NARROW, _WHOLE)
-        if (value := shape.match(text, start))
-    }
-    return {start + len(value) for value in values if not _PROGRAM.search(value)}
+def _named_value(text: str, start: int, given: bool) -> int:
+    """Where the value ends that stands behind a name or in a command (``given``), or 0. Between quotes that is plain.
+    Otherwise it is what stands before a comma, and one with a bracket in it is code or cannot be told. In an address only
+    a password can have one."""
+    opened = _OPENED.search(text, max(0, start - 66), start) if given else None
+    if end := _quoted(text, start, opened[1] if opened else ""):
+        return 0 if _CALL.search(text, start, end) else end
+    if (m := _WHOLE.match(text, start)) is None:
+        return 0
+    value = _clip(_CUT.split(_NEXT.split(m[0])[0])[0])
+    return 0 if re.search(r"[()\[\]{}]", value) else start + len(value)
