@@ -1,6 +1,7 @@
 """One run on another machine. Here that machine is a folder of its own on this one, behind a relay instead of SSH."""
 
 import base64
+import fcntl
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import venv
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -20,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import content, paths, room, trip
+from harness_core import content, fs, paths, room, trip
 from harness_core.errors import HarnessError
 from harness_core.room import Reading, Room
 from harness_core.run_service import (
@@ -33,6 +35,7 @@ from harness_core.run_service import (
     Stop,
     UserServices,
     Work,
+    clear,
     unheld,
 )
 
@@ -289,8 +292,14 @@ def ended(done: trip.Arrival) -> tuple[str, str]:
     return done.outcome.outcome, done.outcome.reason
 
 
-def test_a_whole_trip(world: World, capfd: pytest.CaptureFixture[str]) -> None:
-    done = world.go("cat file; echo to-err >&2; env | sort; touch $HOME/x $TMPDIR/y; exit 3")  # fmt: skip
+@pytest.mark.parametrize("in_memory", [False, True])
+def test_a_whole_trip(
+    world: World, capfd: pytest.CaptureFixture[str], in_memory: bool
+) -> None:
+    done = world.go(
+        "cat file; echo to-err >&2; env | sort; touch $HOME/x $TMPDIR/y; exit 3",
+        in_memory=in_memory,
+    )
     how = done.outcome
     assert (how.outcome, how.exit_code, how.looked) == ("finished", 3, True)
     assert (done.changed, how.ended, how.removed) == ((), True, True)
@@ -305,7 +314,29 @@ def test_a_whole_trip(world: World, capfd: pytest.CaptureFixture[str]) -> None:
     assert world.nothing_left()
     # A test that opens a socket below it needs the room that is left of 107 characters.
     short = next(row for row in out.splitlines() if row.startswith("TMPDIR="))[7:]
-    assert len(short) < 25 and not Path(short).exists()
+    assert len(short) < 27 and not Path(short).exists()
+    assert short.startswith("/dev/shm/harness-" if in_memory else "/tmp/harness-")
+
+
+def test_another_version_that_is_installed_there_has_no_say(
+    world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """For some hours our machines have two. Both ends of a trip are the code of whoever asked."""
+    there = world.base / "installed"
+    venv.create(there, symlinks=True)
+    (site,) = there.glob("lib/*/site-packages")
+    for name in trip.CODE:
+        file = site / "harness_core" / f"{name}.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("raise ImportError('another version')\n")
+    asked = [there / "bin/python", "-I", "-c", "import harness_core"]
+    assert b"another version" in subprocess.run(asked, capture_output=True, check=False).stderr  # fmt: skip
+    monkeypatch.setattr(sys, "executable", str(there / "bin/python"))
+    done = world.go('echo "$PYTHONPATH"; exit 3', tests=True)
+    assert done.outcome.exit_code == 3 and done.outcome.ended
+    # The plugin that writes the results and the times came along too.
+    assert capfd.readouterr().out.startswith(f"{world.there}/trip-")
+    assert world.nothing_left()
 
 
 # --- one case for each moment at which a side can go. The moments are in docs/room.md ---------------------------------
@@ -520,20 +551,24 @@ def test_an_answer_counts_when_only_the_goodbye_is_missing(
     wait_for(world.nothing_left)
 
 
-def test_the_other_end_is_killed_and_the_next_trip_clears_up(world: World) -> None:
+@pytest.mark.parametrize("where", ["/tmp", "/dev/shm"])
+def test_the_other_end_is_killed_and_the_next_trip_clears_up(
+    world: World, where: str
+) -> None:
     def kill() -> None:
         os.kill(int((world.base / "cut.far").read_text()), signal.SIGKILL)
 
     made = world.base / "made"
     breaker = when(made.exists, kill)
     done = world.go(
-        f"cd $TMPDIR; mkdir -p kept/in; chmod 500 kept; touch {made}; sleep 70; :"
+        f"cd $TMPDIR; mkdir -p kept/in; chmod 500 kept; touch {made}; sleep 70; :",
+        in_memory=where != "/tmp",
     )
     breaker.join()
     assert ended(done) == ("lost", "connection_closed")
     wait_for(lambda: world.alive() == 0)
     (own,) = world.there.glob("trip-*")
-    short = Path("/tmp", json.loads((own / "short").read_text())[0])
+    short = Path(where, json.loads((own / "short").read_text())[0])
     assert short.is_dir()
     assert world.go("exit 0").outcome.exit_code == 0
     wait_for(world.nothing_left)
@@ -796,6 +831,25 @@ def test_a_temporary_folder_that_took_the_name_is_left(world: World, what: str) 
         finally:
             if what == "link":
                 name.unlink()
+
+
+def test_a_place_that_is_no_longer_used_is_cleared_once_nobody_is_there(
+    tmp_path: Path,
+) -> None:
+    old = tmp_path / "trips"
+    trip.forget(old)
+    assert not old.exists()
+    for name in ("trip-abcdefgh/src", "trip-held0000", "packages/wheels", "somebodys"):
+        (old / name).mkdir(parents=True)
+    hold = os.open(old / "trip-held0000", os.O_RDONLY)
+    fcntl.flock(hold, fcntl.LOCK_EX)
+    trip.forget(old)
+    left = {"trip-held0000", "packages", "somebodys"}
+    assert {path.name for path in old.iterdir()} == left
+    os.close(hold)
+    (old / "somebodys").rmdir()
+    trip.forget(old)
+    assert old.is_dir() and not [*old.iterdir()]
 
 
 def test_a_running_trip_is_not_cleared_by_the_next(world: World) -> None:
@@ -1773,11 +1827,49 @@ def test_an_end_that_cannot_unpack_our_code_leaves_nothing(tmp_path: Path) -> No
 
 
 def test_a_temporary_folder_that_nobody_could_find_again_is_removed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(trip, "_TEMP", tmp_path)
     with pytest.raises(FileNotFoundError):
-        trip._short(tmp_path / "gone")  # pyright: ignore[reportPrivateUsage]
+        trip._short(tmp_path / "gone", tmp_path)  # pyright: ignore[reportPrivateUsage]
+    assert [*tmp_path.iterdir()] == []
+
+
+@pytest.mark.parametrize("place", ["_TEMP", "_MEMORY"])
+def test_a_temporary_folder_that_cannot_be_removed_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """Only the trip's own folder says where the other is."""
+    own, temp = tmp_path / "trips/trip-abcdefgh", tmp_path / "temp"
+    own.mkdir(parents=True)
+    temp.mkdir()
+    monkeypatch.setattr(trip, place, temp)
+    short, remove = trip._short(own, temp), fs.SafeDir.remove_tree  # pyright: ignore[reportPrivateUsage]
+
+    def refuse(area: fs.SafeDir, name: str, *args: Any, **more: Any) -> None:
+        if name == short.name:
+            raise HarnessError("tree_changed")
+        remove(area, name, *args, **more)
+
+    with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        with monkeypatch.context() as patch:
+            patch.setattr(fs.SafeDir, "remove_tree", refuse)
+            clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
+        assert short.is_dir() and (own / "short").is_file()
+        clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
+    assert not short.exists() and not own.exists()
+
+
+@pytest.mark.parametrize("said", ["", "123", "{", "[]", "[1, 2, 3]", '["../x", 1, 2]', None])  # fmt: skip
+def test_a_note_that_nobody_can_read_keeps_no_trip_there(
+    tmp_path: Path, said: str | None
+) -> None:
+    """Neither the one with the note nor any after it."""
+    for name in ("trip-abcdefgh", "trip-bcdefghi"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "short").write_text(said or "")
+        (tmp_path / name / "short").chmod(0o600 if said is not None else 0)
+    with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+        clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
     assert [*tmp_path.iterdir()] == []
 
 

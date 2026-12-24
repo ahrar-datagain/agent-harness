@@ -15,7 +15,7 @@ from typing import Any, get_args
 
 import pytest
 
-from harness_core import parts
+from harness_core import parts, results
 from harness_core.errors import HarnessError
 from harness_core.run_service import ENDINGS, Ending, Outcome, nothing
 
@@ -50,6 +50,7 @@ class Stage:
         self.waiting = self.most = 0
         self.slow = 0.0
         self.shown = parts.Gathered()
+        self.seconds: dict[str, float] = {}
 
     def write(self, **files: str) -> None:
         for name, text in files.items():
@@ -107,6 +108,7 @@ class Stage:
             temp=self.temp,
             place=self.place,
             say=say,
+            seconds={results.timed(name): s for name, s in self.seconds.items()},
         )
         done = back if self.shown.found is None else self.shown.end()
         return replace(done, ran_s=back.ran_s), self.shown.judge()
@@ -122,14 +124,14 @@ def test_every_test_has_one_result_and_a_file_its_set_up_once(
 ) -> None:
     many = f"""
 import pytest
-@pytest.mark.parametrize("x", {ODD + [*range(9)]!r})
+@pytest.mark.parametrize("x", {ODD + [*range(11)]!r})
 def test_z(x): pass
 def test_y(): pytest.skip("no")
 """
     stage.write(a=SMALL, b=SMALL, c=many)
     done, seen = stage.go(3, "test_c.py", "test_b.py", "test_a.py")
     assert (done.outcome, done.exit_code, done.ended) == ("finished", 0, True)
-    assert (seen["tests"], seen["passed"], seen["skipped"]) == (21, 20, 1)
+    assert (seen["tests"], seen["passed"], seen["skipped"]) == (23, 22, 1)
     assert (seen["wrong"], seen["rest"], seen["of"]) == ([], [], 3)
     assert [row["part"] for row in seen["parts"]] == [1, 2, 3]
     # A small file is in one part, in its own order. The large one is cut.
@@ -172,6 +174,9 @@ def test_a_part_that_breaks_off_says_which_tests_are_open(stage: Stage) -> None:
     assert (done.outcome, done.exit_code) == ("finished", 0)
     assert seen["rest"] == ["test_b.py::test_2", "test_b.py::test_3"]
     assert ("broke off", "part 2") in seen["wrong"] and seen["passed"] == 4
+    # All that is needed to run that part again.
+    b = [f"test_b.py::test_{n}" for n in (1, 2, 3)]
+    assert [row.get("given") for row in seen["parts"]] == [None, b]
 
 
 @pytest.mark.parametrize(
@@ -279,7 +284,7 @@ def test_a_part_that_finds_other_tests_is_named() -> None:
     """Each test has one result all the same, so only what the part itself has found tells it."""
     shown = parts.Gathered()
     names = [["found", name] for name in "abc"]
-    end = Outcome("finished", 0, ended=True).to_dict()
+    end = Outcome("finished", 0, ended=True, looked=True).to_dict()
     text = lines(*names, ["over", ""])
     shown.take({"parts": [["a", "b"], ["c"]], "found": text, "outcome": end})
     for number, found in ((1, ["a", "b", "c"]), (2, ["c"])):
@@ -290,6 +295,7 @@ def test_a_part_that_finds_other_tests_is_named() -> None:
     seen = shown.judge()
     assert (seen["passed"], seen["rest"]) == (3, [])
     assert seen["wrong"] == [("found other tests than it was given", "part 1")]
+    assert [row.get("given") for row in seen["parts"]] == [["a", "b"], None]
 
 
 @pytest.mark.parametrize("number", [1, 2])
@@ -350,6 +356,54 @@ def test_a_large_set_is_cut_once_and_loses_nothing() -> None:
         assert (homes[f"t/test_{n}.py"] == 1) == (most <= share)
     assert all(part == sorted(part, key=at.__getitem__) for part in cut)
     assert max(map(len, cut)) <= 2 * share
+
+
+def _time(part: list[str], seconds: Mapping[str, float]) -> float:
+    return sum(seconds.get(name, 1.0) for name in part)
+
+
+def test_a_set_is_cut_by_the_time_its_tests_took() -> None:
+    """A few slow files among many quick ones. Cut by their number, one part would have most of the time."""
+    size = {"slow": (60, 5.0), "one": (3, 40.0), **{f"q{n}": (50, 0.01) for n in range(40)}}  # fmt: skip
+    seconds = {f"{file}.py::{n}": s for file, (many, s) in size.items() for n in range(many)}  # fmt: skip
+    names, share = [*seconds], sum(seconds.values()) / 10
+    cut = parts.cut(names, 10, seconds)
+    took = [_time(part, seconds) for part in cut]
+    assert sorted(n for part in cut for n in part) == sorted(names)
+    assert took == sorted(took, reverse=True) and took[0] < share * 1.5
+    assert max(_time(part, seconds) for part in parts.cut(names, 10)) > share * 5
+    # What is cut is cut into pieces, so few parts load it. Whatever fits into a part stays together.
+    homes = Counter(file for part in cut for file in {n.partition("::")[0] for n in part})  # fmt: skip
+    assert homes["slow.py"] <= 300 / share + 1.5 and homes["one.py"] == 3
+    assert {homes[f"q{n}.py"] for n in range(40)} == {1}
+
+
+@pytest.mark.parametrize("wrong", [0.0, 1e-9, 1e9])
+def test_a_wrong_or_missing_time_loses_no_test(wrong: float) -> None:
+    names = [f"{file}.py::{n}" for file in "abc" for n in range(7)]
+    for seconds in ({}, dict.fromkeys(names, wrong), {names[3]: wrong, "gone": 5.0}):
+        for count in (1, 2, 20, 200):
+            cut = parts.cut(names, count, seconds)
+            assert sorted(n for part in cut for n in part) == names and all(cut)
+            assert len(cut) <= count
+    assert parts.cut([], 3, {"gone": 5.0}) == []
+
+
+def test_a_new_test_counts_like_the_middle_one() -> None:
+    names = [f"{file}.py::1" for file in "abcde"]
+    seconds = {"a.py::1": 1.0, "b.py::1": 9.0, "c.py::1": 10.0}
+    # Two have no time and count 9. If they were free, they would share a part, and the quick one had one of its own.
+    (quick,) = [part for part in parts.cut(names, 4, seconds) if names[0] in part]
+    assert len(quick) == 2
+
+
+def test_the_longest_part_begins_first(stage: Stage) -> None:
+    stage.write(**{name: "def test_1(): pass\n" for name in "abc"})
+    stage.seconds = {"test_a.py::test_1": 1, "test_b.py::test_1": 9, "test_c.py::test_1": 5}  # fmt: skip
+    done, seen = stage.go(3)
+    assert (done.exit_code, seen["passed"], seen["wrong"]) == (0, 3, [])
+    assert [part[0][5] for part in stage.shown.parts] == ["b", "c", "a"]
+    assert {*seen["seconds"]} == {*stage.seconds}
 
 
 def test_a_full_disk_takes_nothing_from_the_parts_before(

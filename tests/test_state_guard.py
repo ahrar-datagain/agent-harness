@@ -94,6 +94,17 @@ CALLS = [
         "os.symlink(real, way); open(way / '.t3/userdata/settings.json')",
         "way = tmp_path / 'way'; way.mkdir(); (way / 'x').touch(); os.symlink(real, tmp_path / 'new'); "
         "os.rename(way, tmp_path / 'old'); os.rename(tmp_path / 'new', way); open(way / '.t3/userdata/settings.json')",
+        # The same by a program, which nobody watches.
+        "way = tmp_path / 'way'; way.mkdir(); (way / 'x').touch(); "
+        "subprocess.run(['sh', '-c', f'rm -r {way}; ln -s {real} {way}'], check=True); "
+        "open(way / '.t3/userdata/settings.json')",
+        "way = tmp_path / 'way'; (tmp_path / 'a/.t3').mkdir(parents=True); way.symlink_to('a'); (way / '.t3/x').touch(); "
+        "subprocess.run(['ln', '-sfn', real, way], check=True); open(way / '.t3/userdata/settings.json')",
+        # A program that starts there, or with a folder that is only there from where it starts.
+        "subprocess.run(['touch', 'x'], cwd=state)",
+        "subprocess.run(['true'], env={'HOME': os.path.relpath(real)})",
+        "subprocess.run(['true'], env={'HOME': str(tmp_path), 'XDG_STATE_HOME': os.path.relpath(state.parent)})",
+        "subprocess.run(['true'], env={'HOME': str(tmp_path), 'XDG_STATE_HOME': '.local/state'}, cwd=real)",
         # The code under test has other functions than the guard.
         "os.symlink(real, tmp_path / 'way'); replaced(); open(f'{tmp_path}/way/.t3/userdata/settings.json')",
     ],
@@ -104,7 +115,7 @@ def test_the_real_state_is_refused_even_if_the_code_hides_it(
     out = _run(
         tmp_path,
         f"""
-import os, sqlite3
+import os, sqlite3, subprocess
 from pathlib import Path
 import pytest
 

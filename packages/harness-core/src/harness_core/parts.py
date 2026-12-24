@@ -8,13 +8,14 @@ So a set that breaks off says which tests still have no result.
 import json
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from heapq import heapreplace
 from pathlib import Path
+from statistics import median
+from types import MappingProxyType
 from typing import Any, Final, Protocol
 
 from harness_core import fs, results
@@ -30,6 +31,8 @@ from harness_core.run_service import (
 )
 
 MOST: Final = 200
+# No test is free, also if its time says so.
+_LEAST_S: Final = 0.001
 FIND: Final = "find"
 # The reason of a part for which no start was ever sent off.
 NOT_TRIED: Final = "not_tried"
@@ -67,24 +70,45 @@ class Place(Protocol):
     ) -> Outcome: ...
 
 
-def cut(names: Sequence[str], count: int) -> list[list[str]]:
-    """A file stays together unless it has more tests than a part's share.
+def cut(
+    names: Sequence[str],
+    count: int,
+    seconds: Mapping[str, float] = MappingProxyType({}),
+) -> list[list[str]]:
+    """Parts that take about as long as each other, the longest first.
 
-    Its loading and its set-up are paid once then, and not in every part. Within a part the tests keep their order.
+    `seconds` says how long a test took before. One without a time counts like the middle one, and without any time all
+    count the same. A wrong time makes a part longer and loses no test.
+
+    A file stays together unless it takes longer than a part's share. Then it is cut into pieces of that length, so its
+    loading and its set-up are paid once for each piece. Within a part the tests keep their order.
     """
-    size = Counter(name.partition("::")[0] for name in names)
-    whole = {file for file, tests in size.items() if tests * count <= len(names)}
+    known = [seconds[name] for name in names if name in seconds]
+    usual = median(known) if known else 1.0
+    cost = {name: max(seconds.get(name, usual), _LEAST_S) for name in names}
+    share = sum(cost.values()) / count
+    files: dict[str, list[str]] = {}
+    for name in names:
+        files.setdefault(name.partition("::")[0], []).append(name)
+    pieces: list[tuple[float, list[str]]] = []
+    for tests in files.values():
+        took, piece = 0.0, list[str]()
+        for name in tests:
+            if piece and took + cost[name] > share:
+                pieces.append((took, piece))
+                took, piece = 0.0, []
+            took += cost[name]
+            piece.append(name)
+        pieces.append((took, piece))
+    pieces.sort(key=lambda one: -one[0])
+    parts = [list[str]() for _ in range(min(count, len(pieces)))]
+    shortest = [(0.0, number) for number in range(len(parts))]
+    for took, piece in pieces:
+        before, number = shortest[0]
+        parts[number] += piece
+        heapreplace(shortest, (before + took, number))
     at = {name: number for number, name in enumerate(names)}
-    groups: dict[str, list[str]] = {}
-    for name in sorted(names):
-        file = name.partition("::")[0]
-        groups.setdefault(file if file in whole else name, []).append(name)
-    parts = [list[str]() for _ in range(min(count, len(groups)))]
-    smallest = [(0, number) for number in range(len(parts))]
-    for group in groups.values():
-        number = smallest[0][1]
-        parts[number] += group
-        heapreplace(smallest, (len(parts[number]), number))
+    parts.sort(key=lambda part: -sum(cost[name] for name in part))
     return [sorted(part, key=at.__getitem__) for part in parts]
 
 
@@ -108,10 +132,13 @@ def run(
     temp: Path,
     place: Place,
     say: Callable[[Mapping[str, Any]], None],
+    seconds: Mapping[str, float] = MappingProxyType({}),
 ) -> Outcome:
     """Find the tests, cut them, and run the parts. Only one part at a time waits in line.
 
     The next one joins when that one has started. Otherwise whoever comes a minute later waits for the whole set.
+    `seconds` has the time of a test under what `results.timed` makes of its name.
+
     What comes back is only how the search ended, and the time of all. How the set ended is for the caller to say. So
     he hears of every part, also of one that was never tried. Of one that he does not hear of, nobody knows anything.
     """
@@ -160,7 +187,9 @@ def run(
     found, text, _ = one(FIND, "finding the tests", (), lambda: None)
     if found.outcome in STOPS:
         return found  # There is no plan, and this says why.
-    chosen = cut(all_found(found, text), count)
+    names = all_found(found, text)
+    both = ((name, seconds.get(results.timed(name))) for name in names)
+    chosen = cut(names, count, {name: s for name, s in both if s is not None})
     say({"parts": chosen, "found": text, "outcome": found.to_dict()})
 
     def part(number: int, begun: Callable[[], None]) -> Outcome:
@@ -218,6 +247,8 @@ class Gathered:
     wrong: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     ends: dict[int, Outcome] = field(default_factory=dict[int, Outcome])
     changed: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
+    # The parts that something in `wrong` is said of.
+    doubted: set[int] = field(default_factory=set[int])
 
     def take(self, said: Any) -> None:
         """What does not fit leaves nothing here. So what fitted before can still be told."""
@@ -253,8 +284,10 @@ class Gathered:
             for what, name in results.judge(rows)["wrong"]:
                 if what != "no result":
                     self.wrong.append((what, f"{name} in {here}" if name else here))
+                    self.doubted.add(number)
             if found and found != {*self.parts[number - 1]}:
                 self.wrong.append(("found other tests than it was given", here))
+                self.doubted.add(number)
 
     def end(self) -> Outcome:
         """How the search and its parts have ended together, from what was shown and from nothing else."""
@@ -289,6 +322,18 @@ class Gathered:
         seen = results.judge(self.rows)
         failed = {*seen["not_passed"]}
         told = ("outcome", "exit_code", "reason", "waited_s", "ran_s")
+
+        good = {
+            name for what, name in self.rows if what in ("passed", "skipped")
+        } - failed
+
+        def again(number: int, end: Outcome) -> dict[str, list[str]]:
+            """The next run is cut in another way. So whoever wants a part once more has to know what was in it."""
+            given = self.parts[number - 1]
+            ended = end.outcome == "finished" and end.exit_code == 0 and end.looked
+            passed = ended and number not in self.doubted and good.issuperset(given)
+            return {} if passed else {"given": given}
+
         return {
             **seen,
             "wrong": sorted([*seen["wrong"], *self.wrong]),
@@ -300,6 +345,7 @@ class Gathered:
                     "tests": len(self.parts[number - 1]),
                     "failed": len(failed.intersection(self.parts[number - 1])),
                     **{key: getattr(end, key) for key in told},
+                    **again(number, end),
                 }
                 for number, end in sorted(self.ends.items())
             ],

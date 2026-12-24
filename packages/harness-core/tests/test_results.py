@@ -74,6 +74,37 @@ def test_every_kind_of_end_is_counted_once(tmp_path: Path) -> None:
     assert fewer["tests"] == 2 and fewer["names"] != seen["names"]
 
 
+def test_the_time_of_a_test_has_its_set_up_and_what_it_cleans_away(
+    tmp_path: Path,
+) -> None:
+    slow = """
+import pytest, time
+@pytest.fixture
+def around(): time.sleep(0.2); yield; time.sleep(0.2)
+def test_1(around): time.sleep(0.2)
+def test_2(): pass
+def test_3(): time.sleep(0.2); assert 0
+def test_4(): pytest.skip("no")
+"""
+    _, seen = run(tmp_path, test_a=slow)
+    # One that failed or was skipped says nothing about the next time.
+    assert {*seen["seconds"]} == {"test_a.py::test_1", "test_a.py::test_2"}
+    assert 0.6 <= seen["seconds"]["test_a.py::test_1"] < 6 > seen["seconds"]["test_a.py::test_2"]  # fmt: skip
+
+
+def test_no_time_changes_a_verdict() -> None:
+    rows = [[*WITH], ["found", "a b"], ["found", "c"], ["passed", "a b"], ["failed", "c"]]  # fmt: skip
+    plain = results.judge([*rows, ["over", ""]])
+    assert (plain["wrong"], plain.pop("seconds")) == ([], {})
+    for said, kept in (
+        ("1.5 a b", {"a b": 1.5}),
+        *((f"{one} a b", {}) for one in ("nan", "inf", "-1", "soon", "")),
+        *((one, {}) for one in ("1.5 c", "1.5 unknown", "1.5", "")),
+    ):
+        seen = results.judge([*rows, ["took", said], ["over", ""]])
+        assert seen.pop("seconds") == kept and seen == plain, said
+
+
 def test_the_versions_are_those_that_a_test_finds(tmp_path: Path) -> None:
     own = tmp_path / "bin"
     own.mkdir()
@@ -360,7 +391,7 @@ def test_a_report_without_one_of_its_fields_is_none(tmp_path: Path) -> None:
         row = {name: value for name, value in REPORT.items() if name != key}
         want = "unknown_schema" if key == "schema" else "malformed"
         assert reads(tmp_path, row) == want, key
-    for key in TESTS:
+    for key in TESTS.keys() - {"seconds"}:  # Nothing depends on those.
         less = {name: value for name, value in TESTS.items() if name != key}
         assert reads(tmp_path, REPORT | {"tests": less}) == "malformed", key
 

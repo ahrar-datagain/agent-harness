@@ -8,11 +8,12 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import harness_cli
-from harness_core import content, machines, room, trip
+from harness_core import content, durations, machines, results, room, trip
 from harness_core.errors import HarnessError
 from harness_core.results import read_report
 from harness_core.run_service import Outcome, UserServices
@@ -226,7 +227,7 @@ def test_both_machines_are_shown_and_how_trips_ended(
 
 
 def test_a_set_in_parts_on_this_machine(
-    base: Path, capfd: pytest.CaptureFixture[str]
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a clean copy: what is not committed plays no part, and nothing is asked of another machine."""
     repo, settings = Path.cwd(), base / "home/.config/agent-harness/host.toml"
@@ -235,6 +236,8 @@ def test_a_set_in_parts_on_this_machine(
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "two files")
     (repo / "test_a.py").write_text("def broken(:\n")
+    state, now = (base / f"home/{at}/agent-harness" for at in (".local/state", ".cache"))  # fmt: skip
+    (state / "trips/trip-abcdefgh").mkdir(parents=True)
     report = base / "report.json"
     pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     ask = ["run", "--on", "here", "--parts", "2", "--tests", *ASK[3:]]
@@ -246,9 +249,37 @@ def test_a_set_in_parts_on_this_machine(
     row = read_report(report)
     assert (row["outcome"], row["exit_code"], row["machine"]) == ("finished", 1, "here")
     assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
+    # Enough to run the part once more that did not pass.
+    assert [part.get("given") for part in row["tests"]["parts"]] == [
+        ["test_a.py::test_1", "test_a.py::test_2"],
+        None,
+    ]
     assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
     assert not (base / "asked").exists()
-    assert not [*(base / "home/.local/state/agent-harness/trips").glob("trip-*")]
+    # Not in the state folder any more, and what a killed one had left there is gone.
+    assert (now / "trips").is_dir() and not [*now.glob("trips/trip-*")]
+    assert not [*(state / "trips").iterdir()]
+    # The next one is cut by what this one took. Without that it runs all the same, and says so.
+    passed = {"test_a.py::test_1", "test_b.py::test_1", "test_b.py::test_2"}
+    sent: list[object] = []
+    travel = trip.travel
+
+    def watched(*args: Any, **more: Any) -> trip.Arrival:
+        sent.append(more["seconds"])
+        return travel(*args, **more)
+
+    monkeypatch.setattr(trip, "travel", watched)
+    (times,) = (state / "durations").glob("*.json")
+    # What travels has the times of tests of other commits too, so it names none.
+    timed = {results.timed(name) for name in passed}
+    for text, named in ((times.read_text(), timed), ("{", set[str]())):
+        times.write_text(text)
+        assert harness_cli.main([*ask, "--", *pytest_run]) == 1
+        said = capfd.readouterr().err
+        assert {*sent.pop()} == named and "3 passed, 0 skipped, 1 failed" in said  # pyright: ignore
+        for told in ("every test counts the same (", "the tests took is not kept ("):
+            why = f"{told}error code=state_file_invalid path="
+            assert (why in said and times.name in said) == (not named), said
     ask.remove("--tests")
     assert harness_cli.main([*ask, "--", "x"]) == 2
 
@@ -360,6 +391,7 @@ WAYS = {
     "--on here --tests --parts 2": 70,
     "--on any --tests --parts 2": 70,
     "--on here --tool loom-7 --prepare x": 70,
+    "--on here --temp-in-memory": 70,
     # Without --on there is no way to these at all.
     "--commit HEAD": 2,
     "--tests": 2,
@@ -367,6 +399,7 @@ WAYS = {
     "--tests --parts 2": 2,
     "--tool loom-7": 2,
     "--prepare x": 2,
+    "--temp-in-memory": 2,
 }
 
 
@@ -415,6 +448,45 @@ def test_nothing_is_started_a_second_time(
     assert len(gone) == 1 and "not started (content_failed)" in capfd.readouterr().err
 
 
+def test_a_result_is_reported_whatever_becomes_of_the_times(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a full machine no program can be started any more, and Git has to say whose times they are."""
+    settings, report = (
+        base / "home/.config/agent-harness/host.toml",
+        base / "report.json",
+    )
+    settings.write_text(f"{ROOM}[machines]\n")
+    rows = [["with", f"python {platform.python_version()}"], ["found", "a"]]
+    rows += [["passed", "a"], ["took", "1.5 a"], ["over", ""]]
+
+    def travel(*_args: object, **more: object) -> trip.Arrival:
+        assert more["seconds"] == {}
+        end = Outcome("finished", exit_code=0, ended=True, looked=True, removed=True)
+        return trip.Arrival(end, tests=results.judge(rows) | {"of": 1, "parts": []})
+
+    def full(*_args: object) -> None:
+        raise BlockingIOError
+
+    monkeypatch.setattr(trip, "travel", travel)
+    monkeypatch.setattr(durations, "known", full)
+    monkeypatch.setattr(durations, "learn", full)
+    ask = [
+        "run",
+        "--on",
+        "here",
+        "--tests",
+        "--parts",
+        "1",
+        "--temp-in-memory",
+        *ASK[3:],
+    ]
+    assert harness_cli.main([*ask, "--report", str(report), "--", "x"]) == 0
+    row = read_report(report)
+    assert (row["tests"]["passed"], row["temp_in_memory"]) == (1, True)
+    assert capfd.readouterr().err.count("(BlockingIOError)") == 2
+
+
 def test_only_the_part_that_stopped_the_others_is_named(
     base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -427,7 +499,7 @@ def test_only_the_part_that_stopped_the_others_is_named(
     rows = [how | {"part": 1, "outcome": "no_room", "reason": "cores_taken"}]
     rows += [how | {"part": n, "reason": "not_tried"} for n in range(2, 49)]
     seen = {"of": 48, "tests": 48, "passed": 0, "skipped": 0, "failed": 0}
-    seen |= {"not_passed": [], "wrong": [], "parts": rows}
+    seen |= {"not_passed": [], "wrong": [], "parts": rows, "seconds": {}}
 
     def travel(*_args: object, **_more: object) -> trip.Arrival:
         return trip.Arrival(Outcome("no_room", reason="cores_taken"), tests=seen)

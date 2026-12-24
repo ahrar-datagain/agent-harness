@@ -35,6 +35,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from harness_core import content, fs, parts, paths, results, tools
@@ -79,6 +80,8 @@ _ANSWER: Final = {
 _CHANGED: Final = "machine_settings_changed"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 _TEMP: Final = Path("/tmp")
+# Many small databases are written several times as fast here. What lies in it counts in the memory of the run.
+_MEMORY: Final = Path("/dev/shm")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
 CODE: Final = (
     "__init__",
@@ -381,8 +384,10 @@ def travel(
     label: str = "",
     tests: bool = False,
     count: int = 0,
+    seconds: Mapping[str, float] = MappingProxyType({}),
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
+    in_memory: bool = False,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
 ) -> Arrival:
@@ -393,10 +398,12 @@ def travel(
 
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
     passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
-    size, the limit and the wait given. Then only what a part printed that did not pass comes out here.
+    size, the limit and the wait given. Then only what a part printed that did not pass comes out here. `seconds` is how
+    long each test took before, for the cut, under what `results.timed` makes of its name.
 
     `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
-    content is compared with the commit, and their time is taken off the limit of what comes next.
+    content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
+    temporary files lie there.
     """
     outside()
     job = {
@@ -409,8 +416,10 @@ def travel(
         "label": label,
         "tests": tests,
         "count": count,
+        "seconds": {**seconds} if count else {},
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
+        "in_memory": in_memory,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
@@ -654,7 +663,7 @@ def _run(
         "PATH": tools.first(had, f"{uv.parent}:/usr/local/bin:/usr/bin:/bin"),
         "LANG": "C.UTF-8",
         "HOME": str(own / "home"),
-        "TMPDIR": str(_short(own)),
+        "TMPDIR": str(_short(own, _MEMORY if job["in_memory"] else _TEMP)),
         "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
         "UV_CACHE_DIR": str(own.parent / "packages"),
         "UV_PROJECT_ENVIRONMENT": str(own / "env"),
@@ -732,7 +741,14 @@ def _run(
 
     always = env | observed
     temp = Path(env["TMPDIR"])
-    return parts.run(argv, job["count"], own=own, temp=temp, place=part, say=say)
+    return parts.run(
+        *(argv, job["count"]),
+        own=own,
+        temp=temp,
+        place=part,
+        say=say,
+        seconds=job["seconds"],
+    )
 
 
 def step(folder: str, name: str, into: str) -> int:
@@ -802,12 +818,12 @@ def _trim(store: Path, uv: Path, most: int = 3 * GIB) -> None:
                 subprocess.run(clean, check=False, timeout=60)
 
 
-def _short(own: Path) -> Path:
+def _short(own: Path, where: Path) -> Path:
     """The folder for temporary files. The path of a socket has room for 107 characters, and ours may take half of them.
 
     It is the only thing a trip makes outside of its own folder. So which one it is stands in there.
     """
-    made = Path(tempfile.mkdtemp(prefix="harness-", dir=_TEMP))
+    made = Path(tempfile.mkdtemp(prefix="harness-", dir=where))
     info = made.stat()
     try:
         (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
@@ -817,15 +833,42 @@ def _short(own: Path) -> Path:
     return made
 
 
+def forget(place: Path) -> None:
+    """Clear a folder of trips that nobody uses any more, as the next trip there would have done, and its packages too.
+
+    Another version of the harness may still have a run there. That one stays, and so do the packages then.
+    """
+    with suppress(HarnessError, OSError), fs.SafeDir.open(place, root=place) as area:
+        fcntl.flock(area.fd, fcntl.LOCK_EX)
+        clear(area, _FOLDER, (), _remove)
+        packages = area.info("packages", directory=True)
+        if packages is not None and os.listdir(area.fd) == ["packages"]:
+            area.remove_tree("packages", packages, stage=True)
+
+
+def _made(own: Path) -> tuple[str, list[int]]:
+    """The temporary folder that a trip has made: its name, and which one it was. Nothing if that cannot be read."""
+    with suppress(OSError, ValueError, TypeError):
+        name, *which = json.loads((own / "short").read_text())
+        if type(name) is str:
+            return name, which
+    return "", []
+
+
 def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
 
-    Nobody else uses them any more, so what a test has left without the right to change it goes as well.
+    Nobody else uses them any more, so what a test has left without the right to change it goes as well. If the
+    temporary one cannot be removed, the trip stays too, for the next one to try again: only it says where that is.
     """
-    with suppress(FileNotFoundError, ValueError, HarnessError):
-        short, *made = json.loads((area.path / name / "short").read_text())
-        with fs.SafeDir.open(_TEMP, root=_TEMP) as temp:
-            found = temp.info(short, directory=True)
+    short, made = _made(area.path / name)
+    for where in (_TEMP, _MEMORY):
+        if not short or not where.is_dir():
+            continue
+        with fs.SafeDir.open(where, root=where) as temp:
+            found = None
+            with suppress(HarnessError):  # It is a link by now, or something else.
+                found = temp.info(short, directory=True)
             if found is not None and [found.st_dev, found.st_ino] == made:
                 temp.remove_tree(short, found, stage=True)
     area.remove_tree(name, info, stage=True)

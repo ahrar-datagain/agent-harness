@@ -15,7 +15,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import content, files, parts, paths, room, tools, trip
+from harness_core import content, durations, files, parts, paths, room, tools, trip
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
@@ -220,6 +220,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="COMMAND",
         help="one command to run once before that, as 'npm ci'. Its time is taken off --limit. Can be repeated",
     )
+    there.add_argument(
+        "--temp-in-memory",
+        action="store_true",
+        help="keep the temporary files in memory. They count in --memory",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     return parser
 
@@ -253,9 +258,15 @@ def run(argv: Sequence[str]) -> int:
     if not command:
         parser.error("name a command after --")
     if args.on is None and (
-        args.commit is not None or args.tests or args.tool or args.prepare
+        args.commit is not None
+        or args.tests
+        or args.tool
+        or args.prepare
+        or args.temp_in_memory
     ):
-        parser.error("--commit, --tests, --tool and --prepare go with --on")
+        parser.error(
+            "--commit, --tests, --tool, --prepare and --temp-in-memory go with --on"
+        )
     if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
         parser.error("name each program with one version")
     if args.parts and not args.tests:
@@ -335,10 +346,21 @@ def _travel(
         how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
         told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
         _say(f"{how} {args.on}{told}")
+    if args.on == machines_.HERE:
+        # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
+        trip.forget(config.state / "trips")
     commit = content.commit_of(repo, args.commit or "HEAD")
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):
         _say("what is not committed does not travel")
+    seconds: dict[str, float] = {}
+    if args.parts:
+        try:
+            seconds = durations.known(config, repo)
+        except (HarnessError, OSError) as error:
+            _say(
+                f"no times of earlier runs, so every test counts the same ({_unread(error)})"
+            )
     came = trip.travel(
         machine,
         repo,
@@ -352,8 +374,10 @@ def _travel(
         label=args.label,
         tests=args.tests,
         count=args.parts,
+        seconds=seconds,
         needs=args.tool,
         prepare=args.prepare,
+        in_memory=args.temp_in_memory,
         stop=stop,
         tell=tell,
     )
@@ -361,6 +385,13 @@ def _travel(
         machines_.note(config, repo, came.outcome)
     seen = came.tests or {}
     if seen:
+        try:
+            durations.learn(config, repo, seen["seconds"])
+        except (HarnessError, OSError) as error:
+            # Nothing that is only of use may stand between the end of a run and its report.
+            _say(
+                f"how long the tests took is not kept ({_unread(error)}). The result holds"
+            )
         counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
         in_parts = f" in {seen['of']} parts" if "of" in seen else ""
         _say(f"{seen['tests']} tests found{in_parts}: {counts}")
@@ -390,7 +421,13 @@ def _travel(
         "tests": came.tests,
         "tools": came.tools,
         "prepare": came.prepare,
+        "temp_in_memory": args.temp_in_memory,
     }
+
+
+def _unread(error: HarnessError | OSError) -> str:
+    """Why, and which file it is. `docs/room.md` says that it can be deleted."""
+    return render(error) if isinstance(error, HarnessError) else type(error).__name__
 
 
 def _bad(row: Mapping[str, Any]) -> bool:

@@ -12,7 +12,7 @@ from collections.abc import Generator, Mapping
 # The guard below calls these by their own names, and nothing that looks them up in `os` again, as
 # `os.path.realpath` does. A test that replaces one of them there, to count or to break the calls of
 # the code under test, neither sees the guard nor blinds it.
-from os import PathLike, fspath, getcwd, lstat, readlink
+from os import PathLike, fspath, getcwd, lstat, readlink, stat, stat_result
 from os.path import normpath
 from pathlib import Path
 from stat import S_ISDIR, S_ISLNK
@@ -53,19 +53,31 @@ def _state(home: object, env: Mapping[str, str]) -> list[str]:
 
 # The usual folders of both homes, and those that the shell of this run names instead. As written and
 # with every link followed, so that neither way in is missed.
+_REAL: tuple[tuple[object, Mapping[str, str]], ...] = (
+    (HOME, {}),
+    (_NO_HOME, {}),
+    (HOME, os.environ),
+)
 MACHINE = tuple(
     {
         f(folder) + os.sep
-        for folder in (
-            *_state(HOME, {}),
-            *_state(_NO_HOME, {}),
-            *_state(HOME, os.environ),
-        )
+        for home, env in _REAL
+        for folder in _state(home, env)
         for f in (os.path.abspath, os.path.realpath)
     }
 )
-# A program that a test starts is not watched, so what counts is what it is given. Its name, and its environment.
-_STARTED = {"subprocess.Popen": (0, 3), "os.posix_spawn": (0, 2), "os.exec": (0, 2)}
+# The harness's settings in each of them. A run with a home of its own has to notice a change of the real ones too.
+SETTINGS = {
+    Path(env.get("XDG_CONFIG_HOME") or f"{home}/.config", "agent-harness")
+    for home, env in _REAL
+}
+# A program that a test starts is not watched, so what counts is what it is given: its name, its environment, and the
+# folder it starts in, if that is not the one of the test.
+_STARTED: dict[str, tuple[int, int, int | None]] = {
+    "subprocess.Popen": (0, 3, 2),
+    "os.posix_spawn": (0, 2, None),
+    "os.exec": (0, 2, None),
+}
 # These only speak to the manager of services, and that gives a service the real home whatever a test has set.
 _TO_THE_MANAGER = ("systemctl", "systemd-run")
 # Which arguments are paths, each with the argument that holds the folder it is relative to.
@@ -92,7 +104,8 @@ _WATCHED: dict[str, tuple[tuple[int, int | None], ...]] = {
 }
 _ENCODING = (sys.getfilesystemencoding(), sys.getfilesystemencodeerrors())
 _reached: list[str] = []
-_folders_seen: dict[str, str] = {}
+# Where a folder leads, and which one it was: its device and its number there.
+_folders_seen: dict[str, tuple[str, int, int]] = {}
 
 
 def _text(value: object) -> str:
@@ -121,13 +134,25 @@ def _path(value: object, folder: object) -> str:
         return ""  # the folder is gone, and the call finds nothing either
 
 
+def _which(info: stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
+
+
 def _leads_to(path: str, left: list[None]) -> str:
     """Where a path leads with every link followed. `left` has one item for each link that may still be followed.
 
-    Almost every file is opened in a folder that was looked at before, so folders are remembered. One can turn
-    into a link only after `os.symlink` or `os.rename`, and then all of them are forgotten."""
-    if (known := _folders_seen.get(path)) is not None or not path:
-        return known or ""
+    Almost every file is opened in a folder that was looked at before, so folders are remembered. A test or a program
+    that it has started can put a link in the place of one at any time. So each time it is asked whether the path still
+    leads to that folder, and whether that folder still stands where it was."""
+    if not path:
+        return ""
+    if (known := _folders_seen.get(path)) is not None:
+        try:
+            if _which(stat(path)) == known[1:] == _which(lstat(known[0])):
+                return known[0]
+        except OSError:
+            pass
+        del _folders_seen[path]
     above, _, name = path.rpartition("/")
     folder = _leads_to(above, left)
     if name in ("", "."):
@@ -136,8 +161,8 @@ def _leads_to(path: str, left: list[None]) -> str:
         return folder.rpartition("/")[0]
     real = f"{folder}/{name}"
     try:
-        mode = lstat(real).st_mode
-        if S_ISLNK(mode):
+        info = lstat(real)
+        if S_ISLNK(info.st_mode):
             if not left:
                 return real  # a circle, which the call refuses as well
             left.pop()
@@ -148,8 +173,8 @@ def _leads_to(path: str, left: list[None]) -> str:
     except OSError, ValueError:
         return real  # it does not exist, or not yet
     # What stands behind the number of an open file changes from one moment to the next.
-    if S_ISDIR(mode) and not real.startswith("/proc/"):
-        _folders_seen[path] = real
+    if S_ISDIR(info.st_mode) and not real.startswith("/proc/"):
+        _folders_seen[path] = (real, *_which(info))
     return real
 
 
@@ -164,8 +189,12 @@ def _refuse(name: str, how: str = "") -> None:
 def _keep_out(event: str, args: tuple[object, ...]) -> None:
     """Refuse before the call, so that even a test that does this leaves no trace."""
     if event in _STARTED:
-        program, env = (args[at] for at in _STARTED[event])
+        program, env, folder = (
+            None if at is None else args[at] for at in _STARTED[event]
+        )
         name = _text(program).rpartition("/")[2]
+        stands = _path(folder or ".", None)
+        _refuse(stands, f" ({name} was started there)")
         pairs = cast(Mapping[object, object], os.environ if env is None else env)
         given = {_text(key): _text(value) for key, value in pairs.items()}
         home = given.get("HOME")
@@ -173,12 +202,14 @@ def _keep_out(event: str, args: tuple[object, ...]) -> None:
         if name in _TO_THE_MANAGER or (name == "git" and not home):
             return
         for path in _state(home or _NO_HOME, given):
+            # One that is relative is meant from where the program stands.
+            path = path if path.startswith("/") else f"{stands}/{path}"
             _refuse(path, f" (through {name}, started without folders of its own)")
         return
     watched = _WATCHED.get(event)
     if watched is None:
         return
-    if event in ("os.symlink", "os.rename") or len(_folders_seen) > 50_000:
+    if len(_folders_seen) > 50_000:
         _folders_seen.clear()
     for at, base in watched:
         name = _path(args[at], args[base] if base is not None else None)
@@ -232,9 +263,9 @@ def pytest_configure(config: pytest.Config) -> None:
         home.cleanup()
 
     config.add_cleanup(restore)
-    folder = HOME / ".config/agent-harness"
-    for path in map(str, (folder, *folder.rglob("*"))):
-        _settings[path] = _last_change(path)
+    for folder in SETTINGS:
+        for path in map(str, (folder, *folder.rglob("*"))):
+            _settings[path] = _last_change(path)
     _leave_the_home_of_this_machine(Path(home.name))
     sys.addaudithook(_keep_out)
     config.addinivalue_line(
@@ -320,8 +351,8 @@ def no_state_of_this_machine(
     call is refused and the test fails with one line, also when the code under test hides
     the refusal. The same holds while the test files are imported and after the last test.
 
-    A program is refused too if a test starts it without `HOME`, or with one of these
-    folders: without `HOME` it finds the real home in the password database.
+    A program is refused too if a test starts it without `HOME`, in one of these folders or
+    with one of them: without `HOME` it finds the real home in the password database.
 
     This finds mistakes. It is no wall: what a program does that a test has started is not
     seen, Python does not tell when a file's status is read, and `open` does not tell which

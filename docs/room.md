@@ -210,6 +210,14 @@ Files that it writes there do not.
    where paths stay short enough for sockets. Only downloaded packages stay, up
    to 3 GB.
 
+**`--temp-in-memory`** puts that folder into `/dev/shm` instead. Tests that write
+many small databases wait for the disk more than half of their time, and there
+they do not. What lies in it counts in `--memory`, so a run that writes more than
+that ends as `out_of_memory`. All runs share `/dev/shm`, which often has half of the
+memory. If it is full before that, tests see "No space left on device". Nothing there
+waits for a disk, and it is another file system. So the report says
+`temp_in_memory`.
+
 **`--tests`** is for a pytest run that has to prove something. It is believed only
 if every test found has a name of its own and exactly one result, and the command
 left the content as it was. Otherwise the outcome is `incomplete`. A test that
@@ -289,12 +297,31 @@ harness run --on here --parts 14 --limit 5m --tests -- uv run --no-sync pytest -
 The tests are found once and cut into at most `N` parts, 200 at the most. Each
 part is a run of its own, with its own place, home and temporary folder. So
 `--cores`, `--memory`, `--limit` and `--wait` hold for one part, and as many run
-side by side as the machine has room for. A file stays in one part unless it has
-more tests than a part's share.
+side by side as the machine has room for.
+
+**The parts are cut by time.** The harness remembers how long each test took in the
+runs that you asked for on this machine, and gives every part about the same
+seconds, the longest part first. A file stays in one part unless it takes longer
+than a part's share. Then it is cut into pieces, so few parts load it. A new test
+counts like the middle one, and without any times all count the same. A time
+decides the cut and never the verdict. So about as many parts as the machine has
+cores for you are enough. Only the first run of a repository needs more.
+
+The times are in `durations/` in the state folder, one file for all worktrees of a
+repository. It has a digest instead of each test's name, because the name can hold
+values and all of these times go along with the content. Each goes half the way to
+the new one, and one that is 30 days old is forgotten. Only tests that passed are
+measured. If the file cannot be read, the run names it and goes on without it. Delete
+it then.
+
+**To repeat a part that did not pass**, take `given` in its row of the report: its
+tests, in their order. Written into a file, one on each line, they run again with
+`pytest @FILE`. A new run of the set is cut in another way.
 
 **`--on here`** does the same on this machine: on a clean copy of the commit and
 not in your folder. It is a trip like any other, so it needs a `[machines]` in
-`host.toml` too. An empty one is enough.
+`host.toml` too. An empty one is enough. Its folder is in
+`~/.cache/agent-harness/trips`.
 
 ### Wherever there is room
 
@@ -508,9 +535,9 @@ done before you start it again.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.
-- With `--on`, a short temporary folder is made in `/tmp`, for programs that need a
-  short path. If the machine kills the trip between making it and noting its name,
-  that empty folder stays in `/tmp`.
+- With `--on`, a short temporary folder is made in `/tmp` or `/dev/shm`, for
+  programs that need a short path. If the machine kills the trip between making it
+  and noting its name, that empty folder stays there.
 - A command that reads its own limits from its group finds no `cpu.max` there, but
   two levels above. The limits hold all the same. A program that sizes itself by
   them may start more threads than it has cores.
