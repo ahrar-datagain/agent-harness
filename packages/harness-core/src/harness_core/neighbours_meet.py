@@ -24,7 +24,14 @@ from pathlib import Path
 from secrets import token_hex
 from typing import IO, Any, Final, cast
 
-from harness_core import files, migration_view, neighbours, paths, threads
+from harness_core import (
+    files,
+    migration_view,
+    neighbours,
+    neighbours_clash,
+    paths,
+    threads,
+)
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
@@ -472,7 +479,9 @@ class Teller:
 def compare_here(state: Path) -> None:
     now = time.time()
     with neighbours.writing(state) as db:
-        compare(db, state, _here(db), now)
+        here = _here(db)
+        asks = compare(db, state, here, now)
+    neighbours_clash.settle(state, here, now, asks)
 
 
 def serve(argv: Sequence[str] = ()) -> int:

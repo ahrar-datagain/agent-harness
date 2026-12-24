@@ -23,6 +23,7 @@ from harness_core import (
     files,
     migration_view,
     neighbours,
+    neighbours_clash,
     neighbours_place,
     own_changes,
     paths,
@@ -613,8 +614,12 @@ class _Look:
                 keep(db, now, offer=offer)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
             # Who runs and who rests is said in a line as well, and need not be of this second.
-            if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
+            asks = (
                 compare(db, state, seen.machine, now)
+                if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S
+                else []
+            )
+        neighbours_clash.settle(state, seen.machine, now, asks)
         return news
 
     def blind(self, folders: Mapping[str, Row]) -> list[tuple[str, str]]:
@@ -680,9 +685,11 @@ class _Look:
             said = {THREADS: {**last, "trouble": seen.trouble}}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
+            asks = []
             if news:
                 keep(db, self.now, news=self.now)
-                compare(db, self.config.state, seen.machine, self.now)
+                asks = compare(db, self.config.state, seen.machine, self.now)
+        neighbours_clash.settle(self.config.state, seen.machine, self.now, asks)
         return news
 
     def folders(

@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS peers(peer TEXT PRIMARY KEY, said TEXT NOT NULL) STRI
 say it, so it is only listed. So is one without a time: it is too small to interrupt anybody.
 `told.settled` is 1 once both have heard from each other, and 2 once they no longer change the same place.
 `lines` has the machines by their names in host.toml. `lines.rest` is how long one is left alone after the last try."""
+CLASH: Final = "clash"
+APART: Final = "apart"
+"""What Git says of the lines of two threads that work on one machine. Where nobody can know it nothing is said."""
 CROWD: Final = 20
 """More threads than this at one place are named as a crowd. Nobody settles anything with each of them."""
 ALIVE_S: Final = 20
@@ -162,6 +165,15 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
     )
 
 
+def _lines(things: Collection[Row]) -> str:
+    """What Git says of the lines of two threads, and no more than that."""
+    if clash := [thing for thing in things if thing.get("lines") == CLASH]:
+        return f"Your lines would clash in {_where(clash)}. "
+    if all(thing.get("lines") == APART for thing in things):
+        return "Git would merge your lines without a clash so far. "
+    return ""
+
+
 def about(things: list[Row], now: float) -> list[str]:
     """What is said about one other thread, in two lines."""
     peer, place = things[0], _where(things)
@@ -188,7 +200,7 @@ def about(things: list[Row], now: float) -> list[str]:
                 else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to)}"
             )
         )
-    return [first, way]
+    return [first, _lines(things) + way]
 
 
 def _joined(peer: str, thing: str, who: str | None) -> Row:
@@ -266,8 +278,14 @@ def news(state: Path, me: Iterable[str], now: float) -> str:
     said = [one for thread in me for one in take(state, thread)]
     # A crowd is no longer told, but may still lie there from before.
     peers = _by_peer(one for one in said if one["peer"])
+
     # Where an answer is expected comes first. The rest is only named once.
-    first = sorted(peers.values(), key=lambda of: all(t.get("light") for t in of))
+    def rank(of: list[Row]) -> tuple[bool, ...]:
+        number = any(thing["place"].startswith("migration ") for thing in of)
+        clash = any(thing.get("lines") == CLASH for thing in of)
+        return all(thing.get("light") for thing in of), not number, not clash
+
+    first = sorted(peers.values(), key=rank)
     out = [line for things in first[:_MOST] for line in about(things, now)]
     if len(peers) > _MOST:
         out.append(
@@ -620,6 +638,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
                 " of the project's .harness.toml"
             )
             continue
+        known += " · " + said.strip(" .") if (said := _lines(things)) else ""
         way = (
             "finished, don't write there"
             if one["finished"]
