@@ -12,7 +12,7 @@ _HOLDS: Final = re.compile(
     | .+\.(undo|pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx|gpg|ovpn|tfstate|tfvars)
     | id_(rsa|dsa|(ecdsa|ed25519)(_sk)?)
     | [._]netrc | \.(pgpass|my\.cnf|npmrc|pypirc|htpasswd|dockercfg|git-credentials|vault-token)
-    | \.?credentials(\.json)? | \.claude\.json | antigravity-oauth-token
+    | \.?credentials(\.json)? | auth\.json | oauth_creds\.json | \.claude\.json | antigravity-oauth-token
     | (.+[._-])?service[_-]?account([._-].+)?\.json | client_secret([._-].+)?\.json
     | (.+\.)?kubeconfig(\.ya?ml)? | secrets?(\.[^.]+)?\.(ya?ml|json|toml|ini)
     """,
