@@ -1786,7 +1786,7 @@ def test_who_can_give_a_given_number_back(world: World) -> None:
         ("1191, 1192 = me", "is not like"),
         ("1189-1191 = you", "1190 is there for me and for you"),
         # A number is never free again, so one digit too many would stay for good.
-        ("12420 = me", "'12420 = me' goes too far, the highest is 1157"),
+        ("12420 = me", "'12420 = me' goes too far beyond 1157"),
         ("1191-99999999 = me", "goes too far"),
     ],
 )
@@ -1798,8 +1798,34 @@ def test_what_makes_no_sense_gives_nothing(world: World, line: str, why: str) ->
     assert world.map()["next"] == "1158"
 
 
+def test_a_page_goes_in_before_there_are_settings(world: World) -> None:
+    """Until then a placeholder looks like the highest number. One digit too many is refused all the same."""
+    (world.repo / ".harness.toml").unlink()
+    world.add(world.branch("one"), "9776_later", "UPDATE a SET b = 1")
+    unclear = "not clear, 1158 or 9777, set `[migrations]`"
+    assert ask(world, world.repo, "me")["next"] == unclear
+    assert not give(world, "lead", "12420 = me")["ok"]
+    given = give(world, "lead", "1158-1233 = up to E", "1244 = checked price")
+    assert given["ok"] and given["next"] == unclear.replace("1158", "1245")
+    (world.repo / ".harness.toml").write_text(POLICY)
+    assert ask(world, world.repo, "me")["revision"] == "1245"
+
+
+def test_the_first_numbers_of_a_folder(world: World) -> None:
+    """Whatever counts as a placeholder there."""
+    zero = POLICY.replace('"9"', '"0"').replace("[4, 6]", "[1, 6]")
+    (world.repo / ".harness.toml").write_text(zero)
+    (world.repo / "migrations/versions").mkdir(parents=True)
+    page = {"versions_dir": "migrations/versions"}
+    refused = give(world, "lead", "12420 = me", **page)
+    assert refused["why"] == "'12420 = me' goes too far beyond 0"
+    assert give(world, "lead", "1-3 = me", **page)["ok"]
+
+
 def test_nobody_gets_a_number_that_is_being_given(world: World) -> None:
     """Two give the same ones and four take one, all at the same moment."""
+    # The list is there. While several make it for the first time, one of them can hear that it is busy.
+    world.map()
 
     def one_of_them(n: int) -> list[str]:
         if n < 2:

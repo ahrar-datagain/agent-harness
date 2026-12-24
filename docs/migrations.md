@@ -165,7 +165,10 @@ tickets like `SMARTPAY-438` and thread IDs can be told apart like that. With oth
 list says.
 
 Nothing is written either if a line is no number with somebody it is for, if one line has several numbers, if a number
-is there for two, or if it is far above the highest one: a number is never free again, so one digit too many would stay.
+is there for two, or if it is far above the last one on the line: a number is never free again, so one digit too many
+would stay.
+
+A page can go in before there are [settings](#settings). `next` waits for them where placeholders are in use.
 
 `release` gives it back for whoever has it and for whoever gave it. Given numbers hold up no hand-off to another lead.
 Its text says how many there are.

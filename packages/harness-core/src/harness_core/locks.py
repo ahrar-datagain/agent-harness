@@ -590,14 +590,14 @@ def give_migrations(
         m = next(m for m in maps if m["folder"] == folder)
         rows = {migration_map.digits(r["number"]): r for r in m["migrations"]}
         seen = remember_numbers(config, main, folder, ())
-        high = max(int(n) for n in seen if not view.is_placeholder(m["rules"], n))
+        high = m["top"] or max(map(int, seen))
         for line in filter(None, map(str.strip, page)):
             said = re.fullmatch(_GIVEN, line, re.ASCII)
             if not said or (last := int(said[2] or said[1])) < (first := int(said[1])):
                 like = "`1242 = WHOM` or `1240-1242 = WHOM`"
                 raise ValueError(f"{line[:60]!r} is not like {like}")
             if last > min(2 * high + 999, first + 9_999):  # It would stay for good.
-                raise ValueError(f"{line[:60]!r} goes too far, the highest is {high}")
+                raise ValueError(f"{line[:60]!r} goes too far beyond {high}")
             for n in range(first, last + 1):
                 number, whom = str(n).zfill(m["rules"]["width"]), said[3][:200]
                 if (other := wanted.setdefault(number, whom)) != whom:
