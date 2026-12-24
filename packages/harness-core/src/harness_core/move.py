@@ -366,7 +366,8 @@ def seen(thread: str) -> dict[str, Any]:
 def lead_of(thread: str) -> dict[str, Any]:
     """Who gave this helper its work, and where they are now. Empty for a thread that stands by itself.
 
-    `why` says why nobody can write to them. One that has moved is followed to where T3 says it went.
+    `why` says why nobody can write to them. One that has moved is followed to where T3 says it went, and `first` is
+    where it was when it gave the work.
     """
     here = move_t3.here()
     with _store() as db:
@@ -378,6 +379,7 @@ def lead_of(thread: str) -> dict[str, Any]:
             lead["thread"] = remote["threadId"]
         elif relation != "subagent" or not parent:
             return {}
+        lead["first"] = [lead["environment"], lead["thread"]]
         if lead["environment"] != here:
             return lead
         found = db.execute(_WHERE, (lead["thread"],)).fetchone()

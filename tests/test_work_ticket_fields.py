@@ -178,6 +178,8 @@ elif name == "project export":
 elif name == "issue list":
     proj = flag("--project")
     print(json.dumps([v for v in db["issues"].values() if not proj or v["project"] == proj]))
+elif name == "issue edit":
+    print(json.dumps(db["issues"][args[2]]))
 elif name == "issue view":
     issue = db["issues"].get(args[2])
     if not issue:
@@ -259,6 +261,9 @@ def _set(state_file: Path, **changes: Any) -> None:
 
 
 Env = tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path]
+
+# What a start that makes a ticket asks. After that it says who works on it.
+CREATED = ["whoami --json", "project export", "issue create"]
 
 
 def _machine(t3_home: Path, number: str) -> None:
@@ -420,7 +425,7 @@ def test_refusal_sentences_are_read_only_when_they_are_what_they_seem() -> None:
 # ------------------------------------------------------------------ work start
 
 
-def test_start_sends_what_the_type_requires_in_three_ticket_processes(env: Env) -> None:
+def test_start_sends_what_the_type_requires_in_four_ticket_processes(env: Env) -> None:
     cfg, ws, actor, fake_bin, state_file = env
     started = work.start_work(
         cfg,
@@ -439,21 +444,21 @@ def test_start_sends_what_the_type_requires_in_three_ticket_processes(env: Env) 
     assert started["item"]["synced"] is True and started["ticket_warnings"] == []
     state = _state(state_file)
     # The project key is known, so the project list is not read: sign-in, configuration, create.
-    assert state["calls"] == ["whoami --json", "project export", "issue create"]
+    assert state["calls"] == [*CREATED, "issue edit"]
     request = state["issues"]["DEMO-1"]["request"]
     assert request["type"] == "Widget" and request["parent"] == "DEMO-7"
     assert request["fields"] == {"severity": "high"}
     assert request["labels"] == "triage,web" and request["assignee"] == "me"
 
 
-def test_a_type_that_needs_nothing_costs_the_same_three_processes(env: Env) -> None:
+def test_a_type_that_needs_nothing_costs_the_same_four_processes(env: Env) -> None:
     cfg, ws, actor, fake_bin, state_file = env
     started = work.start_work(
         cfg, ws, actor, title="Tidy up", project_key="OTHER", colophon_bin=str(fake_bin)
     )
     assert started["item"]["id"] == "OTHER-1"
     state = _state(state_file)
-    assert state["calls"] == ["whoami --json", "project export", "issue create"]
+    assert state["calls"] == [*CREATED, "issue edit"]
     args = state["creates"][0]["args"]
     assert "--field" not in args and "--parent" not in args and "--type" not in args
 
@@ -477,6 +482,7 @@ def test_an_unknown_project_key_still_lists_projects_to_match_the_folder(
         "project list",
         "project export",
         "issue create",
+        "issue edit",
     ]
 
 
