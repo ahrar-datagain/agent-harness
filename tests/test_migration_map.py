@@ -6,6 +6,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -2546,6 +2547,32 @@ def test_nothing_that_goes_wrong_ends_a_turn(
     assert migration_view.at_event(ask, payload, state) == ""
     assert time.monotonic() - began < 2
     assert "Migrations not shown (Late)" in capsys.readouterr().err
+
+
+def test_a_time_that_is_up_in_the_moment_the_answer_is_there_harms_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Seen in four turns: it went off while it was being switched off, and the hook ended with a traceback."""
+    switch, before = signal.setitimer, signal.getsignal(signal.SIGALRM)
+
+    def meets(which: int, seconds: float) -> tuple[float, float]:
+        left = switch(which, seconds)
+        if not seconds:
+            os.kill(os.getpid(), signal.SIGALRM)
+        return left
+
+    monkeypatch.setattr(signal, "setitimer", meets)
+    assert migration_view.in_time(lambda: "the answer", "Migrations") == "the answer"
+    assert capsys.readouterr().err == ""
+    assert migration_view.in_time(lambda: "", "Migrations") == ""
+
+    def wrong() -> str:
+        raise ValueError
+
+    assert migration_view.in_time(wrong, "Migrations") == ""
+    assert "not shown" in capsys.readouterr().err
+    assert signal.getsignal(signal.SIGALRM) == before
+    assert switch(signal.ITIMER_REAL, 0) == (0.0, 0.0), "none is left running"
 
 
 def test_brief_and_radar_show_it_too(world: World) -> None:

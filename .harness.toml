@@ -474,6 +474,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/decisions/store.py" = ["packages/harness-core/tests/decisions/test_store.py"]
 "packages/harness-core/src/harness_core/evals_api.py" = ["packages/harness-core/tests/test_autonomy_loops.py"]
 "packages/harness-core/src/harness_core/files.py" = [
+  "tests/test_opening_at_once.py",
   "packages/harness-core/tests/decisions/test_primitives.py",
   "tests/test_reading_without_writing.py",
 ]

@@ -741,13 +741,17 @@ def in_time(ask: Callable[[], str], what: str) -> str:
     def late(*_: object) -> None:
         raise Late
 
-    before = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
+    before, found = signal.signal(signal.SIGALRM, late), ""
     try:
-        return ask()
+        try:
+            signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
+            found = ask()
+        finally:
+            # The time can be up in this very moment. Then `late` comes from here, and the answer is there all the same.
+            signal.setitimer(signal.ITIMER_REAL, 0)
     except (Exception, Late) as exc:
-        print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
-        return ""
+        if not found:
+            print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
+    return found
