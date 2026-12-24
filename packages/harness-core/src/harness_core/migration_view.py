@@ -67,7 +67,7 @@ def writing(
     with closing(
         files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)
     ) as db:
-        db.execute("PRAGMA journal_mode=WAL")
+        files.share_sqlite(db)
         # Both lists can be read again, so nobody waits for the disk. They stay whole all the same.
         db.execute("PRAGMA synchronous=NORMAL")
         db.executescript(f"BEGIN;{_DDL}{also}COMMIT;")

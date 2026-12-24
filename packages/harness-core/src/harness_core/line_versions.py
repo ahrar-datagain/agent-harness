@@ -453,7 +453,7 @@ def _begin(change: Callable[[Record], Record]) -> Record | None:
     with tempfile.TemporaryDirectory() as folder:
         made = Path(folder) / "made"
         with closing(sqlite3.connect(made, isolation_level=None)) as db:
-            db.execute("PRAGMA journal_mode=WAL")
+            files.share_sqlite(db)
             db.executescript(_SCHEMA)
             db.execute("INSERT INTO began VALUES(?)", (now().timestamp(),))
             _put(db, Record(), then)

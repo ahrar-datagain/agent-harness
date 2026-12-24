@@ -190,9 +190,11 @@ def connection(
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA fullfsync=ON")
         db.execute("PRAGMA synchronous=FULL")
-        journal = db.execute(
-            "PRAGMA journal_mode=WAL" if initial else "PRAGMA journal_mode"
-        ).fetchone()
+        journal = (
+            (files.share_sqlite(db),)
+            if initial
+            else db.execute("PRAGMA journal_mode").fetchone()
+        )
         require(
             journal == ("wal",)
             and db.execute("PRAGMA synchronous").fetchone() == (2,)
