@@ -15,6 +15,8 @@ Same place, another thread: "Export by batch" on agents-2 (running) also changes
 Settle it directly with that thread, and copy the lead only on a decision. Write to it now: `t3_thread_send(…)`
 ```
 
+- **Who shares only a small part is named in one line, and nobody is asked to write.** That is less than a tenth of what
+  the smaller of the two changes. Most threads of a large project share something small with many others.
 - **Both are told**, each by its own machine, and once for each pair and place. More edits there are no new reason.
 - **Only one of the two is asked to write**, the one whose change made them meet. The other one reads "It has been told
   to write to you, so answer there", and the call for the case that nothing comes by its next turn.

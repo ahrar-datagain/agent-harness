@@ -174,6 +174,12 @@ def about(things: list[Row], now: float) -> list[str]:
         ]
     first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}."
     to = address(peer["peer"])
+    if all(thing.get("small") for thing in things):
+        # Nobody has to answer. Most threads share something small with many others.
+        way = (
+            f" If your changes there get in each other's way, write to it: {send(*to)}"
+        )
+        return [first + ("" if peer["finished"] else way)]
     if not peer["finished"]:
         # Whoever rests is not woken by us. It reads its own line when it goes on, before it changes anything. Only one
         # of the two is to begin, or two messages cross each other every time.
@@ -265,7 +271,9 @@ def take(state: Path, thread: str) -> list[Row]:
 
 def news(state: Path, me: Iterable[str], now: float) -> str:
     """What this thread has not been told yet. It is told once, whichever hook asks first."""
-    peers = _by_peer(one for thread in me for one in take(state, thread))
+    said = [one for thread in me for one in take(state, thread)]
+    # Those that have to settle something first.
+    peers = _by_peer(sorted(said, key=lambda one: bool(one.get("small"))))
     out = [line for things in [*peers.values()][:_MOST] for line in about(things, now)]
     if len(peers) > _MOST:
         out.append(
@@ -518,7 +526,8 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
             (json.dumps(sorted(me)),),
         ).fetchall()
         waiting = db.execute(
-            "SELECT count(DISTINCT me || peer) FROM told WHERE at > 0 AND settled = 0 AND peer <> ''"
+            """SELECT count(DISTINCT me || peer) FROM told WHERE at > 0 AND settled = 0 AND peer <> ''
+                AND coalesce(said ->> 'small', 0) = 0"""
         ).fetchone()[0]
     here, counts = kept.get("here", {}).get("id", ""), kept.get("counts", {})
     unread: dict[str, list[str]] = kept.get("unread", {})
@@ -571,7 +580,11 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
         for things in _by_peer(found["overlaps"]).values()
         if any(t["told"] != 0 for t in things) and not things[0].get("crowd")
     ]
-    if waits := [things for things in peers if not all(t["settled"] for t in things)]:
+    if waits := [
+        things
+        for things in peers
+        if not all(t["settled"] or t.get("small") for t in things)
+    ]:
         first = "; ".join(
             f"{called(things[0])}: {_where(things)}" for things in waits[:2]
         )
@@ -602,6 +615,8 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         known = (
             "there before you were told"
             if all(thing["told"] == 0 for thing in things)
+            else "a small part"
+            if all(thing.get("small") for thing in things)
             else "not answered yet"
         )
         if one.get("crowd"):

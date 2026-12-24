@@ -26,6 +26,9 @@ TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
 REPOSITORY: Final = "repo:"
+SMALL: Final = 1 / 10
+"""Who shares less than this of what the smaller of two threads changes is named, and nobody is asked to write. Of 297
+real pairs within two hours that was so for 276."""
 READY: Final = -1.0
 """Stands for the time at which something was told that lies ready and was not read yet."""
 MOST: Final = 20
@@ -548,6 +551,23 @@ def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
     return mine > theirs if abs(mine - theirs) > SAME_S else me < peer
 
 
+def _small(all_: World, found: Found, here: str) -> set[tuple[str, str]]:
+    """The pairs that share little of what either of them changes. One number for two migrations is never little."""
+    size: dict[Address, int] = defaultdict(int)
+    for by in all_.changes.values():
+        for who, places in by.items():
+            size[who] += len(places)
+    shared: dict[tuple[str, str], int] = defaultdict(int)
+    for (me, peer, _), (_, _, said) in found.items():
+        always = said["place"].startswith("migration ")
+        shared[me, peer] += LARGEST if always else 1
+    return {
+        (me, peer)
+        for (me, peer), many in shared.items()
+        if peer and many < SMALL * min(size[here, me], size[address(peer)])
+    }
+
+
 def compare(db: Any, state: Path, here: str, now: float) -> None:
     """Write down for each thread of this machine what it shares with others, and what it has not been told yet."""
     all_, found = world(db, here)
@@ -571,6 +591,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     for (me, peer, _), (mine, theirs, _) in found.items():
         a, b = last_.get((me, peer), (0.0, 0.0))
         last_[me, peer] = max(a, mine), max(b, theirs)
+    small = _small(all_, found, here)
     rows: list[tuple[Any, ...]] = []
     ready: dict[str, list[Row]] = defaultdict(list)
     for (me, peer, thing), (mine, theirs, said) in found.items():
@@ -591,6 +612,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
                 all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0)
             )
             settled = int(talked > began - TALK_S)
+        said = {**said, "small": (me, peer) in small}
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         if at is None:

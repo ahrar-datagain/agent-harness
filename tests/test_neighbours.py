@@ -324,6 +324,56 @@ def test_another_function_of_the_same_file_is_no_reason(one: Machine) -> None:
     )
 
 
+def much_else(one: Machine) -> tuple[Path, Path]:
+    """Two threads that change much, each in a file of its own."""
+    more = "".join(f"\n\ndef more{n}(x):\n    return x + {n}\n" for n in range(12))
+    a, b = one.thread("alpha"), one.thread("beta")
+    for at, name in ((a, "a.py"), (b, "b.py")):
+        (at / name).write_text(CODE + more)
+        one.git("add", name, at=at)
+        one.git("commit", "-qm", name, at=at)
+        for n in range(12):
+            one.edits(at, f"x + {n}\n", f"x - {n}\n", name)
+    one.look()
+    return a, b
+
+
+def test_one_number_for_two_migrations_is_never_a_small_part(one: Machine) -> None:
+    for at in much_else(one):
+        file = at / f"alembic/versions/0007_{at.name}.py"
+        file.parent.mkdir(parents=True)
+        file.write_text(f"revision = '{at.name}'\n")
+        os.utime(file, (time.time() + 2, time.time() + 2))
+        one.ask(at)
+    one.look()
+    said = one.told("alpha")
+    assert "migration 0007" in said and "Settle it directly" in said
+
+
+def test_who_shares_only_a_small_part_is_named_and_not_asked_to_write(
+    one: Machine,
+) -> None:
+    a, b = much_else(one)
+    one.edits(a, "found += row", "found += 2 * row")
+    one.edits(b, "found += row", "found += 3 * row")
+    one.look()
+    said = one.told("alpha")
+    assert '"The work of beta"' in said and "total in app.py" in said
+    assert len(said.splitlines()) == 1 and "get in each other's way" in said
+    assert (
+        't3_thread_send(threadId="mcp:beta"' in said and "Write to it now" not in said
+    )
+    assert not neighbours.short(one.seen("alpha"), time.time(), always=False)
+    shown = "\n".join(neighbours.render(one.seen("alpha"), time.time()))
+    assert "a small part" in shown and "not answered yet" not in shown
+    # The more they share, the more there is to settle.
+    one.edits(b, "found *= row", "found *= 3 * row")
+    one.edits(a, "found *= row", "found *= 2 * row")
+    one.look()
+    assert "Settle it directly" in one.told("alpha")
+    assert "Not settled yet" in str(neighbours.short(one.seen("alpha"), time.time()))
+
+
 def test_without_functions_the_file_is_the_place(one: Machine) -> None:
     a, b = one.thread("alpha"), one.thread("beta")
     one.look()
