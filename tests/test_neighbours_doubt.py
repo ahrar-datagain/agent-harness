@@ -945,6 +945,81 @@ def test_each_repository_of_a_folder_has_its_own_settings(one: Machine) -> None:
     assert set(changes["second"]) == {".harness.toml"}
 
 
+def in_a_box(one: Machine) -> Path:
+    """A thread whose folder has a worktree of the project and another repository."""
+    box = one.home / "box"
+    box.mkdir()
+    one.git("worktree", "add", "-q", "-b", "gamma", str(box / "project"))
+    one.git("init", "-q", "-b", "main", str(box / "other"))
+    one.thread("gamma", folder=box)
+    return box
+
+
+def test_what_a_look_had_read_when_it_was_cut_off_is_not_lost(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = one.thread("alpha")
+    one.look()
+    now = time.time()
+    one.edits(a, "found = 0", "found = 7")
+
+    def cut(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(neighbours_look, "_repository", cut)
+        with pytest.raises(KeyboardInterrupt):
+            one.look(now + 3)
+    # Nobody names the folder again, and its turn has not come.
+    one.look(now + 5)
+    assert listed(one)["alpha"]["changes"] == {"project": {"app.py": ["total"]}}
+
+
+def test_what_is_switched_off_is_gone_also_where_others_go_on(one: Machine) -> None:
+    a, box = one.thread("alpha"), in_a_box(one)
+    now = time.time()
+    one.edits(a, "found = 0", "found = 7")
+    one.edits(box / "project", "found = 0", "found = 8")
+    one.look(now + 5)
+    assert listed(one)["gamma"]["changes"]
+    radar.configure(one.config, box, enabled=False)
+    one.ask(a)
+    one.look(now + 600)
+    one.ask(box)
+    one.look(now + 610)
+    assert not listed(one)["gamma"]["changes"] and listed(one)["alpha"]["changes"]
+
+
+def test_the_last_rule_goes_on_while_its_file_cannot_be_read(one: Machine) -> None:
+    """Somebody may just be writing it. Without a rule all would count at once."""
+    rule = one.root / ".harness.toml"
+    rule.write_text('[neighbours]\nignore = ["*"]\n')
+    a = one.thread("alpha")
+    one.edits(a, "found = 0", "found = 7")
+    now = time.time()
+
+    def seen(later: float) -> tuple[bool, str]:
+        one.ask(a)
+        one.look(now + later)
+        shown = "\n".join(neighbours.render(one.seen("alpha"), now + later))
+        return bool(listed(one)["alpha"]["changes"]), shown
+
+    assert seen(1)[0] is False
+    rule.write_text('[neighbours]\nignore = ["*\n')
+    changes, shown = seen(610)
+    assert not changes
+    assert "could not read the settings of project (" in shown
+    assert "the last ones go on" in shown
+    # Also in a worktree that begins only now.
+    b = one.thread("beta")
+    one.edits(b, "found = 0", "found = 8")
+    one.look(now + 620)
+    assert not listed(one)["beta"]["changes"]
+    rule.write_text("")
+    changes, shown = seen(1300)
+    assert changes and "could not read" not in shown
+
+
 def test_a_first_look_that_is_cut_off_goes_on_from_there(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -9,7 +9,7 @@ import signal
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -132,26 +132,37 @@ def _quiet(config: paths.HarnessPaths, ws: Path) -> bool:
     return False
 
 
-def _rules(inside: Sequence[str], known: dict[str, Row]) -> dict[str, Row]:
+def _rules(
+    inside: Iterable[Sequence[str]], known: dict[str, Row], was: Mapping[str, Row]
+) -> dict[str, Row]:
     """What the policy that holds for each repository says: which files count for nobody, and which lines are published.
-    All worktrees of a repository have the same, so it is asked for once."""
+    All worktrees of a repository have the same, so it is asked for once. `was` has the last ones by repository: they go
+    on for as long as the file cannot be read, because somebody may just be writing it."""
     from harness_core import migration_map, radar, workspace_policy
 
     found: dict[str, Row] = {}
-    for checkout in inside:
-        main = Path(checkout)
-        with suppress(OSError):
-            main = radar.repo_owner(main) or main
-        if str(main) not in known:
-            rule: Row = {"ignore": [], "lines": []}
-            with suppress(*ERRORS), workspace_policy.only_shows():
-                raw = workspace_policy.load_section(main, "neighbours")
-                rule["ignore"] = neighbours.validate(raw)["ignore"]
-                line = migration_map.settings_of(main)
-                rule["lines"] = [line[key] for key in ("live", "qa") if line[key]]
-            known[str(main)] = rule
-        found[checkout] = known[str(main)]
+    for checkout, git in inside:
+        if git not in known:
+            main = Path(checkout)
+            with suppress(OSError):
+                main = radar.repo_owner(main) or main
+            rule: Row = {"ignore": [], "lines": [], **was.get(git, {}), "broken": ""}
+            try:
+                with workspace_policy.only_shows():
+                    raw = workspace_policy.load_section(main, "neighbours")
+                    ignore = neighbours.validate(raw)["ignore"]
+                    line = migration_map.settings_of(main)
+                lines = [line[key] for key in ("live", "qa") if line[key]]
+                rule |= {"ignore": ignore, "lines": lines}
+            except ERRORS as exc:
+                rule["broken"] = f"the settings of {main.name} ({_code(exc)})"
+            known[git] = rule
+        found[checkout] = known[git]
     return found
+
+
+def _code(exc: Exception) -> str:
+    return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
 
 
 def _counts(path: str, ignore: Sequence[str]) -> bool:
@@ -428,6 +439,8 @@ class _Look:
     asked: Sequence[str]
     memory: Memory
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
+    # The repositories of which something was read that is in no part yet, also by a look that was cut off.
+    due: set[str] = field(default_factory=set[str])
 
     def keep(self, said: Mapping[str, object]) -> None:
         with neighbours.writing(self.config.state) as db:
@@ -449,12 +462,13 @@ class _Look:
         if seen.trouble:
             return self.troubled(seen)
         who = _folders(seen)
+        self.due.update(kept.get("due", (0.0, []))[1])
         languages = own_changes.attributes(files_beside(state))
         settings: dict[str, Row] = {}
         folders: dict[str, Row] = {}
-        read = self.folders(who, kept, folders, settings, languages)
+        self.folders(who, kept, folders, settings, languages)
         shared = _shared(who, folders)
-        read |= self.folders(shared, kept, folders, settings, languages)
+        self.folders(shared, kept, folders, settings, languages)
         who |= shared
         of_git: dict[str, set[str]] = defaultdict(set)
         lines: dict[str, dict[str, None]] = defaultdict(dict)
@@ -468,8 +482,7 @@ class _Look:
             for git, repo in kept.get("repos", (0.0, {}))[1].items()
             if git in of_git
         }
-        # A look that was cut off has read the folders, and not yet what was made in them.
-        touched = sorted((read | of_git.keys() - short.keys()) & of_git.keys())
+        touched = sorted((self.due | of_git.keys() - short.keys()) & of_git.keys())
         told: dict[str, set[str]] = defaultdict(set)
         open_: dict[str, set[str]] = defaultdict(set)
         with neighbours.writing(state) as db:
@@ -490,8 +503,7 @@ class _Look:
             try:
                 repo = _repository(self.memory, asked, before, now, languages)
             except ERRORS as exc:
-                code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-                unread[git] = f"could not read {Path(git).parent.name} ({code})"
+                unread[git] = f"could not read {Path(git).parent.name} ({_code(exc)})"
                 repo = before
             if repo:
                 repos[git] = repo
@@ -514,10 +526,17 @@ class _Look:
             (f"repo:{git}",)
             for git in kept.get("repos", (0.0, {}))[1].keys() - of_git.keys()
         ]
+        rules = [rule for one in settings.values() for rule in one["of"].values()]
+        broken = {
+            f"could not read {rule['broken']}, the last ones go on"
+            for rule in rules
+            if rule.get("broken")
+        }
         with neighbours.writing(state) as db:
-            news = _say_all(db, work, repos, short, heard, [*unread.values()])
+            cannot_ = [*unread.values(), *sorted(broken)]
+            news = _say_all(db, work, repos, short, heard, cannot_)
             here = {"id": seen.machine}
-            keep(db, now, here=here, heard=heard, repos=short, unread=unread)
+            keep(db, now, here=here, heard=heard, repos=short, unread=unread, due=[])
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
             # Who runs and who rests is said in a line as well, and need not be of this second.
             if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
@@ -554,9 +573,9 @@ class _Look:
         folders: dict[str, Row],
         settings: dict[str, Row],
         languages: str,
-    ) -> set[str]:
-        """Read the folders that something may have changed in, and their settings. Returns the repositories in which it
-        may have. What was read is kept a few at a time, so that a first look that is cut off goes on from there."""
+    ) -> None:
+        """Read the folders that something may have changed in, and their settings. The repositories in which it may have
+        are due. What was read is kept a few at a time, so that a first look that is cut off goes on from there."""
         from harness_core import radar
 
         for at in who:
@@ -565,6 +584,12 @@ class _Look:
         named = [Path(folder) for folder in self.asked]
         of: dict[Path, bool] = {}
         rules: dict[str, Row] = {}
+        was: dict[str, Row] = {
+            git: rule
+            for at in who
+            for checkout, git in folders[at].get("checkouts", ())
+            if (rule := settings[at].get("of", {}).get(checkout))
+        }
 
         def quiet(at: str) -> bool:
             """All folders of one project have the same settings."""
@@ -573,7 +598,6 @@ class _Look:
                 of[ws] = _quiet(self.config, ws)
             return of[ws]
 
-        read: set[str] = set()
         with ThreadPoolExecutor(4) as pool:
             for some in batched(sorted(self.wanted(who, kept)), 16):
                 new: dict[str, object] = {}
@@ -597,16 +621,29 @@ class _Look:
 
                 fresh = pool.map(one_of_them, some)
                 for at, one in zip(some, fresh, strict=True):
-                    read.update(one["read"])
-                    self.loose |= folders[at].get("loose", {})
+                    last = folders[at]
+                    self.due.update(one["read"])
+                    # What is no longer read here may still be read elsewhere, and there it is to lose what was here.
+                    gone = [
+                        x
+                        for x in last.get("checkouts", ())
+                        if x not in one["checkouts"]
+                    ]
+                    self.due.update(git for _, git in gone)
+                    for link in {*last.get("links", ())} - {*one["links"]}:
+                        there = kept.get(f"folder:{link}", (0.0, {}))[1]
+                        self.due.update(git for _, git in there.get("checkouts", ()))
+                    self.loose |= last.get("loose", {})
                     folders[at] = {k: said for k, said in one.items() if k != "read"}
                     new[f"folder:{at}"] = folders[at]
-                    inside = [checkout for checkout, _ in one["checkouts"]]
-                    if at in old or {*inside} - settings[at]["of"].keys():
-                        settings[at] = {"quiet": at in off, "of": _rules(inside, rules)}
+                    inside = {checkout for checkout, _ in one["checkouts"]}
+                    if at in old or inside - settings[at]["of"].keys():
+                        found = _rules(one["checkouts"], rules, was)
+                        if found != settings[at].get("of"):
+                            self.due.update(git for _, git in one["checkouts"])
+                        settings[at] = {"quiet": at in off, "of": found}
                         new[f"settings:{at}"] = settings[at]
-                self.keep(new)
-        return read
+                self.keep({**new, "due": sorted(self.due)})
 
     def wanted(
         self, who: Mapping[str, _Folder], kept: Mapping[str, tuple[float, Any]]
