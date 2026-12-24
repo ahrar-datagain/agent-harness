@@ -80,10 +80,13 @@ def _invoke(repo: Path, args: list[str], runs: _Runs) -> int:
             start_new_session=True,
         )
         runs.open.add(child)
-    code = child.wait()
-    with runs.lock:
-        runs.open.remove(child)
-        return 130 if runs.cancelled else code
+    with child:
+        try:
+            code = child.wait()
+        finally:
+            with runs.lock:
+                runs.open.remove(child)
+    return 130 if runs.cancelled else code
 
 
 def _step(repo: Path, step: Row, target: Row, machine: str, runs: _Runs) -> Row:
@@ -125,13 +128,20 @@ def _all(store: Store, identity: Row, plans: Row, machine: str) -> Row:
     None waits for another. So a check of a few seconds is not in front of the tests, and whoever has to mend something
     sees all of it after one attempt.
     """
-    runs = _Runs()
+    # A lock of its own for what is said. Whoever cancels must never wait for a terminal that has stalled.
+    runs, turn = _Runs(), threading.Lock()
 
     def one(key: str, step: Row) -> Row:
         on, target = step.get("on", machine), identity["targets"][key]
-        job = _step(store.repos[key], step, target, on, runs)
+        try:
+            job = _step(store.repos[key], step, target, on, runs)
+        except BaseException:
+            # Here and at once. Below, somebody may still wait for a step that comes before this one in the plan.
+            runs.cancel()
+            raise
         why = f": {job['message']}" if job["message"] else ""
-        print(f"{key} · {step['name']} · {job['state']}{why}", file=sys.stderr)
+        with turn:
+            print(f"{key} · {step['name']} · {job['state']}{why}", file=sys.stderr)
         return job
 
     # An empty plan never gets here (`candidate_results.status`).

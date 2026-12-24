@@ -81,8 +81,9 @@ def travel(
             if all(other is one or other.ended for other in trips.values()):
                 break  # Nobody is left who could take them.
         why = ended.outcome.reason
-        queue.gone(name, Outcome("cancelled") if stop.is_set() else Outcome("lost", reason=why))  # fmt: skip
+        # Before the parts go back: with the last one the set is over, and then somebody reads this.
         one.ended = ended
+        queue.gone(name, Outcome("cancelled") if stop.is_set() else Outcome("lost", reason=why))  # fmt: skip
 
     threads = dict[str, threading.Thread]()
     for name, one in trips.items():

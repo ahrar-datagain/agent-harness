@@ -1,6 +1,7 @@
 """A set of tests in parts is believed as one run would be. The place in the room is a stand-in here."""
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -386,15 +387,20 @@ def test_a_set_is_cut_by_the_time_its_tests_took() -> None:
     assert {homes[f"q{n}.py"] for n in range(40)} == {1}
 
 
-@pytest.mark.parametrize("wrong", [0.0, 1e-9, 1e9])
+@pytest.mark.parametrize("wrong", [0.0, 1e-9, 1e9, math.nan, math.inf, -1.0])
 def test_a_wrong_or_missing_time_loses_no_test(wrong: float) -> None:
     names = [f"{file}.py::{n}" for file in "abc" for n in range(7)]
-    for seconds in ({}, dict.fromkeys(names, wrong), {names[3]: wrong, "gone": 5.0}):
+    mixed = {names[0]: 0.1, names[1]: 10.0, names[2]: wrong, names[8]: wrong}
+    alone = {names[3]: wrong, "gone": 5.0}
+    for seconds in ({}, dict.fromkeys(names, wrong), alone, mixed):
         for count in (1, 2, 20, 200):
             cut = parts.cut(names, count, seconds)
             assert sorted(n for part in cut for n in part) == names and all(cut)
             assert len(cut) <= count
     assert parts.cut([], 3, {"gone": 5.0}) == []
+    three = ["a.py::1", "b.py::1", "c.py::1"]
+    cut = parts.cut(three, 2, dict(zip(three, (0.1, 10.0, wrong), strict=True)))
+    assert sorted(name for part in cut for name in part) == three
 
 
 def test_a_new_test_counts_like_the_middle_one() -> None:

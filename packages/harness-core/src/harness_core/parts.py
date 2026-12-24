@@ -147,8 +147,10 @@ def cut(
     known = [seconds[name] for name in names if name in seconds]
     usual = median(known) if known else 1.0
     cost = {name: max(seconds.get(name, usual), _LEAST_S) for name in names}
-    quick = [name for name in names if seconds.get(name, 0.0) <= _QUICK_S]
-    others = [name for name in names if seconds.get(name, 0.0) > _QUICK_S]
+    # Asked once for each test, so that no time, whatever it is, can leave one out.
+    quick, others = list[str](), list[str]()
+    for name in names:
+        (others if seconds.get(name, 0.0) > _QUICK_S else quick).append(name)
     whole = _even(names, count, cost)
     if known and quick and others and count > 1:
         early, late = (sum(cost[name] for name in some) for some in (quick, others))
@@ -569,6 +571,13 @@ class Share:
         """There will never be a part for it, because it has found other tests."""
         with self.queue.lock:
             return self.name in self.queue.others
+
+    @property
+    def so_far(self) -> Gathered:
+        """What all machines have told until now, for whoever reads it while they go on telling."""
+        with self.queue.lock:
+            shown = self.queue.shown
+            return replace(shown, rows=[*shown.rows], ends={**shown.ends})
 
     def take(self, said: Any) -> None:
         """Its plan, or how one of its parts has ended."""

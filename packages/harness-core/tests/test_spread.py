@@ -71,7 +71,10 @@ def test_two_machines_run_one_set_and_each_test_once(world: World) -> None:
             for name in "abcdef"
         },
     )
-    done = go(world, 6)
+    heard = list[parts.Gathered]()
+    done = go(world, 6, heard=heard.append)
+    # Each time as it stood then. What the machines still write into would change while somebody reads it.
+    assert {len(one.ends) for one in heard} >= {0, 6}
     seen, how = done.arrival.tests, done.arrival.outcome
     assert (how.outcome, how.exit_code, how.ended, how.removed) == ("finished", 0, True, True)  # fmt: skip
     assert seen is not None and (seen["passed"], seen["wrong"]) == (18, [])
@@ -356,8 +359,20 @@ def test_the_whole_says_why_nobody_came_to_the_tests(
     assert (done.arrival.outcome.outcome, done.arrival.outcome.reason) == why
 
 
-def test_a_part_that_takes_its_machine_down_is_given_again_only_once() -> None:
+def test_a_part_that_takes_its_machine_down_is_given_again_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Otherwise one test would end every machine, one after the other, and the rest would have none left."""
+    gone = parts.Queue.gone
+
+    def slowly(queue: parts.Queue, name: str, end: Outcome) -> None:
+        lost = queue.open(name)
+        gone(queue, name, end)
+        if lost:
+            # The set can be over now, and somebody already reads how each machine ended.
+            time.sleep(0.5)
+
+    monkeypatch.setattr(parts.Queue, "gone", slowly)
     turn, given = threading.Condition(), list[tuple[str, int]]()
 
     def go(_machine: trip.Machine, *, shared: parts.Share, stop: Stop, **_: Any) -> trip.Arrival:  # fmt: skip
@@ -382,6 +397,7 @@ def test_a_part_that_takes_its_machine_down_is_given_again_only_once() -> None:
     done = spread.travel(machines, go, may=machines.__getitem__, stop=Stop(), tell=tell)
     assert [number for _, number in given].count(1) == 2
     assert sorted(done.broke.values()) == [[], [1], [1]]
+    assert {done.ends[name].outcome for name, at in done.broke.items() if at} == {"lost"}  # fmt: skip
     seen = done.arrival.tests
     assert seen is not None and [row["outcome"] for row in seen["parts"]] == ["lost", "finished", "finished"]  # fmt: skip
     assert (seen["passed"], seen["rest"]) == (2, ["bad"])

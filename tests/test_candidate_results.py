@@ -1,6 +1,7 @@
 """Real Git candidates, with simulated machines and a check of the runner interface."""
 
 import hashlib
+import io
 import json
 import os
 import shlex
@@ -454,38 +455,60 @@ def test_no_step_waits_for_another_and_the_record_keeps_the_order_of_the_plan(
     ]
 
 
-@pytest.mark.parametrize("how", ["signal", "error"])
+def test_two_steps_that_end_together_have_a_line_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Slow(io.StringIO):
+        def write(self, text: str) -> int:
+            time.sleep(0.01)
+            return super().write(text)
+
+    together, said = threading.Barrier(6), Slow()
+
+    def step(_name: str, _runs: object) -> str:
+        together.wait(10)
+        return "passed"
+
+    monkeypatch.setattr(sys, "stderr", said)
+    every_step(monkeypatch, step, "a", "b", "c")
+    assert sorted(said.getvalue().splitlines()) == [
+        f"{key} · {key} {name} · passed" for key in ("app", "web") for name in "abc"
+    ]
+
+
+@pytest.mark.parametrize("how", ["signal", "error", "error in the last one"])
 def test_whatever_ends_the_attempt_ends_each_of_its_runs(
     monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     from harness_core import candidate_runs as runs
 
     invoke: Callable[..., int] = runs._invoke  # pyright: ignore[reportPrivateUsage]
-    sleeps = [sys.executable, "-c", "import time; time.sleep(60)"]
+    sleeps = [sys.executable, "-c", "import time; time.sleep(30)"]
+    wrong = "web b" if how == "error in the last one" else "app a"
     codes, before = list[int](), signal.getsignal(signal.SIGTERM)
 
     def step(name: str, open_: Any) -> str:
-        if name == "app a":
+        if name == wrong:
             until = time.monotonic() + 10
             while len(open_.open) < 3 and time.monotonic() < until:
                 time.sleep(0.01)
-            if how == "error":
+            if how != "signal":
                 raise HarnessError("candidate_corrupt")
             os.kill(os.getpid(), signal.SIGTERM)
             while not open_.cancelled and time.monotonic() < until:
                 time.sleep(0.01)
-        # The first one asks for its run only now, and gets none.
+        # That one asks for its run only now, and gets none.
         codes.append(invoke(Path(), sleeps, open_))
         return "unconfirmed"
 
     start = time.monotonic()
-    if how == "error":
+    if how != "signal":
         with pytest.raises(HarnessError, match="candidate_corrupt"):
             every_step(monkeypatch, step, "a", "b")
     else:
         assert {state for _, state in every_step(monkeypatch, step, "a", "b")} == {"unconfirmed"}  # fmt: skip
     assert time.monotonic() - start < 20
-    assert codes == [130] * (3 if how == "error" else 4)
+    assert codes == [130] * (4 if how == "signal" else 3)
     assert signal.getsignal(signal.SIGTERM) == before
 
 

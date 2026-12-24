@@ -480,19 +480,21 @@ def _early() -> Callable[[parts.Gathered], None]:
             after = f"after {time.monotonic() - start:.0f} s"
             rows = [*so_far.rows]
             failed = {name for said, name in rows if said == "failed"}
-            known = len({name for said, name in rows if said in ENDS})
+            known = {name for said, name in rows if said in ENDS}
             for name in sorted(failed - told)[: max(0, _SHOWN - len(told))]:
                 _say(f"{after}: failed: {name}")
             told.update(failed)
-            sizes = [len(part) for part in so_far.parts]
-            done, of = sum(sizes[number - 1] for number in [*so_far.ends]), sum(sizes)
-            if not most and of * 3 / 4 <= done < of:
-                most.append(done)
+            ended = [
+                name for number in so_far.ends for name in so_far.parts[number - 1]
+            ]
+            of = sum(map(len, so_far.parts))
+            if not most and of * 3 / 4 <= len(ended) < of:
+                most.append(of)
                 how = f"{len(failed)} failed" if failed else "none failed"
-                if done > known:
-                    how += f", and {done - known} have none though their part has ended"
+                if none := sum(name not in known for name in ended):
+                    how += f", and {none} have none though their part has ended"
                 _say(
-                    f"{after}: {known} of {of} tests have a result, {how}. The others go on"
+                    f"{after}: {len(known)} of {of} tests have a result, {how}. The others go on"
                 )
 
     return heard

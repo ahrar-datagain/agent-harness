@@ -464,7 +464,7 @@ def travel(
                     # Nothing of a set can be there before the content is.
                     if message[0] == b"p" and count and sent:
                         (shared or shown).take(json.loads(message[1]))
-                        heard(shared.queue.shown if shared else shown)
+                        heard(shared.so_far if shared else shown)
                         if shared and shared.over:
                             line.send(b"o")
                         continue
