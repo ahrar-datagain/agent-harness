@@ -689,7 +689,7 @@ class _Folder:
             threads=who["files"].get(one.file) or who["threads"],
         )
 
-    def _warn(
+    def warn(
         self, kind: str, row: Row, places: Iterable[str], red: bool = True, **more: Any
     ) -> None:
         about = dict(kind=kind, red=red, number=row["number"], name=row.get("name", ""))
@@ -713,7 +713,7 @@ class _Folder:
                 if other and self._twins(state, twin) and self._copy(state, twin):
                     row["out"] = to[state[0]] = twin[0]
                     where = self.line[twin]
-                    self._warn("out", row, row["places"], to=twin[0], where=where)
+                    self.warn("out", row, row["places"], to=twin[0], where=where)
         still = [s for s in self.open if not self.of[s]["out"]]
         self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
         rows = [self.of[s] for s in still]
@@ -726,12 +726,12 @@ class _Folder:
         self._several(still)
         for place in self.look.places:
             if ring := view.ring(r for r in rows if place.name in r["places"]):
-                self._warn("ring", {"number": ring[0]}, [place.name], ring=ring)
+                self.warn("ring", {"number": ring[0]}, [place.name], ring=ring)
         for row in rows:
             for parent in row["parents"]:
                 if parent not in by_number:
                     number = to.get(parent, "")
-                    self._warn("parent", row, row["places"], parent=parent, to=number)
+                    self.warn("parent", row, row["places"], parent=parent, to=number)
         self._objects(still)
         return self.warnings
 
@@ -750,12 +750,12 @@ class _Folder:
             else:
                 tips.append(self.of[state])
         for by, places in older.items():
-            self._warn("older", tips[-1], places, by=by)
+            self.warn("older", tips[-1], places, by=by)
         if len(tips) > 1:
             on = {place for row in tips for place in row["places"]}
             both = [f"{r['name'] or 'without a name'} ({view.at(r)})" for r in tips]
             names = len({r["name"] for r in tips})
-            self._warn("clash", tips[-1], on, sides=both, names=names)
+            self.warn("clash", tips[-1], on, sides=both, names=names)
 
     def _before(self, state: State) -> set[State]:
         """All that a migration follows: on the lines and on its own branches, or else wherever it is."""
@@ -832,7 +832,7 @@ class _Folder:
             name = "{number} {name} ({at})" if kind == "again" else "{number} ({at})"
             said = [name.format(**r, at=view.at(r)) for r in rows]
             on = {place for r in rows for place in r["places"]}
-            self._warn(kind, rows[0], on, red, sides=said)
+            self.warn(kind, rows[0], on, red, sides=said)
 
     def _objects(self, still: list[State]) -> None:
         """Two migrations that write one function, or change one table, and neither knows the other."""
@@ -858,7 +858,7 @@ class _Folder:
             together.pop((), None)
             for who, (names, places) in together.items():
                 row = {"number": who[0].partition(" ")[0]}
-                self._warn(kind, row, places, kind == "function", names=names, who=who)
+                self.warn(kind, row, places, kind == "function", names=names, who=who)
 
     def heads(self, label: str) -> list[str]:
         states = {self.known[oid] for oid in self.held[label].values()}
@@ -1051,7 +1051,29 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             look.unsure.append("this folder has IDs and no numbers")
         width = max((len(digits(tip)) for tip in tips_), default=0) or 4
         given = _given(look, folder, last)
-        names = {row["name"] or row["number"]: row for row in reversed(folder.rows)}
+        rows = folder.rows[::-1]
+        names = {k: r for r in rows for k in (r["name"], digits(r["number"]))}
+        reserved, landed = list[Row](), list[str]()
+        # What was somebody else's at the last look. A line and a closed ticket no longer say so.
+        others = {w["number"] for w in last.get("warnings", ()) if w["kind"] == "held"}
+        for slot in (slot for slot in here if slot["status"] == "reserved"):
+            # A reservation stays at its number when its migration moves on.
+            row = names.get(slot["slug"] or slot["revision"])
+            if row and slot["given_by"]:
+                if view.foreign(slot["owner_thread"], row, slot["revision"] in others):
+                    of = view.whose(row)
+                    folder.warn("held", row, row["places"], slot=slot, at=of)
+                    row = None
+                elif not row["places"]:
+                    landed.append(slot["revision"])  # So nobody has to close it.
+                    continue
+            now = f"{row['number']} ({view.at(row)})" if row else ""
+            reserved.append(slot | {"now": now})
+        with suppress(*_ERRORS):
+            nobody = radar.Actor("", "", False)
+            locks.close_migration_slots(
+                config, ws, nobody, landed, repo_rel=key, status="landed", force=True
+            )
         m = dict(
             repo=key,
             folder=name,
@@ -1070,13 +1092,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             migrations=folder.rows,
             given=given,
             dropped=_dropped(folder.rows, people.keys(), last, began),
-            # A reservation stays at its number when its migration moves on.
-            reserved=[
-                dict(slot, now=f"{now['number']} ({view.at(now)})" if now else "")
-                for slot in here
-                if slot["status"] == "reserved"
-                for now in [names.get(slot["slug"] or slot["revision"])]
-            ],
+            reserved=reserved,
             places=people,
             unsure=look.unsure,
             unread=look.unread,
@@ -1115,6 +1131,10 @@ def _keep(
         rows["at:"] = [view.part(m, "") for m in maps]
         rows = {"at:": []} if quiet else rows
         rows["ledger"] = str(locks.db_path(config, look.repo))
+        # Once for all, as it can be long. In the parts it is empty, for the version before.
+        rows["reserved"] = {
+            m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
+        }
         rows["look"] = dict(maps=maps, logs=look.logs, reader=READER)
         facts_ = [(READER, oid, json.dumps(look.facts[oid])) for oid in look.used]
         with view.writing(config.state, store) as db:
@@ -1126,9 +1146,7 @@ def _keep(
             db.executemany(
                 "INSERT INTO facts(reader, oid, said) VALUES(?, ?, ?)", facts_
             )
-            old = (
-                "DELETE FROM kept WHERE name GLOB 'at:*' OR name IN ('look', 'ledger')"
-            )
+            old = "DELETE FROM kept WHERE name GLOB 'at:*' OR name IN ('look', 'ledger', 'reserved')"
             db.execute(old)
             db.executemany(
                 "INSERT INTO kept(name, at, said) VALUES(?, ?, ?)",

@@ -27,6 +27,7 @@ from harness_core.leak.repository import offline
 DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
 _SLUG_RE: Final = re.compile(r"[^a-z0-9]+")
+_GIVEN: Final = r"(\d{1,8})(?:\s*-\s*(\d{1,8}))?\s*[=:]\s*(?!.*\d\s*=)(\S.*)"
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS resource_locks(
@@ -91,9 +92,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 pass
             conn.execute("BEGIN IMMEDIATE")
             columns = conn.execute("PRAGMA table_info(migration_slots)").fetchall()
-            if "folder" not in [column["name"] for column in columns]:
+            for name in {"folder", "given_by"} - {column["name"] for column in columns}:
+                # harness: allow-loop-io the two columns that an older list lacks
                 conn.execute(
-                    "ALTER TABLE migration_slots ADD COLUMN folder TEXT NOT NULL DEFAULT ''"
+                    f"ALTER TABLE migration_slots ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
         yield conn
         if write:
@@ -559,6 +561,84 @@ def allocate_migration(
     }
 
 
+def give_migrations(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    page: Iterable[str],
+    *,
+    by: str = "",
+    rest: bool = False,
+    repo_rel: str = "",
+    versions_dir: str = "alembic/versions",
+) -> dict[str, Any]:
+    """Write down numbers that a person has given out. From then on they are reservations like those of `next`.
+
+    All of them or none: `left` says who has the others, and `rest` gives the rest. What has a file is `done`."""
+    from harness_core import migration_map
+    from harness_core import migration_view as view
+
+    repo, key, folder = _resolve_migration_repo(workspace, repo_rel, versions_dir)
+    wanted, given, done, left = (dict[str, str]() for _ in range(4))
+    why = free = ""
+    try:
+        if not folder:
+            raise ValueError(f"{versions_dir} is no folder in there")
+        migration_map.settings_of(workspace)
+        main, ws = map(radar.canonical_workspace, (repo, workspace))
+        maps = migration_map.read(config, ws, main, also=folder)
+        m = next(m for m in maps if m["folder"] == folder)
+        rows = {migration_map.digits(r["number"]): r for r in m["migrations"]}
+        seen = remember_numbers(config, main, folder, ())
+        high = max(int(n) for n in seen if not view.is_placeholder(m["rules"], n))
+        for line in filter(None, map(str.strip, page)):
+            said = re.fullmatch(_GIVEN, line, re.ASCII)
+            if not said or (last := int(said[2] or said[1])) < (first := int(said[1])):
+                like = "`1242 = WHOM` or `1240-1242 = WHOM`"
+                raise ValueError(f"{line[:60]!r} is not like {like}")
+            if last > min(2 * high + 999, first + 9_999):  # It would stay for good.
+                raise ValueError(f"{line[:60]!r} goes too far, the highest is {high}")
+            for n in range(first, last + 1):
+                number, whom = str(n).zfill(m["rules"]["width"]), said[3][:200]
+                if (other := wanted.setdefault(number, whom)) != whom:
+                    raise ValueError(f"{number} is there for {other} and for {whom}")
+        with open_db(config, main, write=True) as conn:
+            slots = list_migrations(
+                config, workspace, repo_rel=key, include_closed=True, strict=True
+            )
+            held = {slot["revision"]: slot for slot in slots}
+            for number, whom in wanted.items():
+                slot, row = held.get(number), rows.get(number)
+                its = slot and (slot["owner_thread"], slot["folder"] or folder)
+                if slot and its != (whom, folder):
+                    left[number] = f"{number} belongs to {view.holder(slot)}"
+                elif row:
+                    other = not slot and view.foreign(whom, row)
+                    (left if other else done)[number] = view.whose(row)
+                elif number in seen and not slot:
+                    left[number] = f"{number} was here before or is on another machine"
+                else:
+                    given[number] = whom
+            if left and not rest:
+                raise ValueError("others have some of them, --rest gives the rest")
+            new = json.dumps({n: whom for n, whom in wanted.items() if n not in left})
+            ask = "INSERT OR IGNORE INTO numbers SELECT ?, key FROM json_each(?)"
+            conn.execute(ask, (folder, new))
+            about = (actor.provider, radar.checkout_label(workspace), int(time.time()))
+            conn.execute(
+                """INSERT INTO migration_slots(repo, revision, parent_revision, owner_thread, provider, checkout,
+                                               status, created_at, updated_at, folder, given_by)
+                   SELECT ?1, key, '', value, ?2, ?3, 'reserved', ?4, ?4, ?5, ?6 FROM json_each(?7) WHERE 1
+                   ON CONFLICT(repo, revision) DO UPDATE SET status = 'reserved' WHERE status = 'released'""",
+                (main.name, *about, folder, by.strip()[:200] or actor.thread_id, new),
+            )
+        free = view.free(m, seen | wanted.keys())
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        why, given, done = str(exc), {}, {}
+    answer = {"ok": not why, "repo": key, "versions_dir": folder, "why": why}
+    return answer | {"given": given, "done": done, "left": left, "next": free}
+
+
 def _slot_stores(
     config: paths.HarnessPaths, workspace: Path, repos: Collection[str] = ()
 ) -> list[tuple[Path, list[str], str]]:
@@ -603,7 +683,7 @@ def list_migrations(
             if strict:
                 raise
     found.sort(key=lambda row: (row["created_at"], row["revision"]))
-    return [{"folder": "", **row} for row in found]
+    return [{"folder": "", "given_by": "", **row} for row in found]
 
 
 def close_migration_slot(
@@ -646,15 +726,15 @@ def close_migration_slots(
         raise HarnessError("invalid_migration_status", detail={"status": status})
     if not revisions:
         return {"ok": True, "updated": 0}
-    owners = {
-        slot["owner_thread"]
-        for slot in list_migrations(config, workspace, repo_rel=repo_rel, strict=True)
-        if slot["revision"] in revisions
-    }
-    if not force and (foreign := owners - radar.actor_ids(actor)):
+    slots = list_migrations(config, workspace, repo_rel=repo_rel, strict=True)
+    slots = [slot for slot in slots if slot["revision"] in revisions]
+    me = radar.actor_ids(actor)
+    # Whoever gave a number out can take it back as well.
+    me |= {slot["owner_thread"] for slot in slots if slot["given_by"] in me}
+    if not force and (foreign := {slot["owner_thread"] for slot in slots} - me):
         return {"ok": False, "updated": 0, "owner_thread": min(foreign)}
     names = [repo_rel] if repo_rel else []
-    mine = None if force else radar.actor_ids(actor)
+    mine = None if force else me
     updated = _close(config, workspace, names, status, now, mine, revisions)
     return {"ok": True, "updated": updated, **({"status": status} if updated else {})}
 

@@ -789,12 +789,6 @@ def run_migration(argv: Sequence[str]) -> int:
         help="Atomically allocate the next monotonic revision.",
     )
     nxt.add_argument(
-        "--dir",
-        dest="versions_dir",
-        default="alembic/versions",
-        help="Versions dir inside repo.",
-    )
-    nxt.add_argument(
         "--base",
         dest="base_ref",
         default="",
@@ -809,25 +803,23 @@ def run_migration(argv: Sequence[str]) -> int:
         help="Chain onto the latest active reservation instead of base head.",
     )
 
-    rel = sub.add_parser(
-        "release",
-        parents=[sub_common],
-        help="Release an unused reserved revision slot.",
+    what = (
+        "Write down what a person has given out. A list: `1242 = WHOM` lines on stdin."
     )
-    rel.add_argument("revision", help="Revision ID to release.")
-    rel.add_argument(
-        "--force",
-        action="store_true",
-        help="Force-release another thread's slot (lead override).",
-    )
-
-    landed = sub.add_parser(
-        "mark-landed",
-        parents=[sub_common],
-        help="Mark a reserved revision slot as landed.",
-    )
-    landed.add_argument("revision", help="Revision ID that landed.")
-    landed.add_argument("--force", action="store_true", help="Lead override.")
+    give = sub.add_parser("give", parents=[sub_common], help=what, description=what)
+    give.add_argument("numbers", nargs="*", help="Like 1242 or 1234-1240.")
+    give.add_argument("--for", dest="whom", default="", help="Thread, ticket or words.")
+    give.add_argument("--by", default="", help="Who gave them, if not this thread.")
+    give.add_argument("--rest", action="store_true", help="Leave out what others have.")
+    for one in (nxt, give):
+        one.add_argument("--dir", dest="versions_dir", default="alembic/versions")
+    for name, what in (
+        ("release", "Give a number back that is reserved or given out."),
+        ("mark-landed", "Mark a reserved number as landed."),
+    ):
+        one = sub.add_parser(name, parents=[sub_common], help=what)
+        one.add_argument("revision", help="Its number.")
+        one.add_argument("--force", action="store_true", help="Lead override.")
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
@@ -864,6 +856,22 @@ def run_migration(argv: Sequence[str]) -> int:
                     f"Note: {len(others)} other active reservation(s) exist; "
                     "Lead will serialize & re-chain cleanly at land time via 'harness land'."
                 )
+        return 0 if res["ok"] else 3
+
+    if action == "give":
+        if bool(opts.numbers) != bool(opts.whom.strip()):
+            give.error("name numbers and --for, or give a list on standard input")
+        page = [f"{number} = {opts.whom}" for number in opts.numbers] or sys.stdin
+        where = {"repo_rel": repo_rel, "versions_dir": opts.versions_dir}
+        res = locks.give_migrations(
+            config, ws, actor, page, by=opts.by, rest=opts.rest, **where
+        )
+        end = f"next free {res['next']}" if res["ok"] else res["why"]
+        said = [f"{len(res['given'])} numbers given out in {res['repo']}: {end}."]
+        for what, key in ("On a branch or line, so done", "done"), ("Left out", "left"):
+            texts = [f"  {text}" for text in res[key].values()]
+            said += [f"{what} ({len(texts)}):", *texts] if texts else []
+        print(json.dumps(res, indent=2) if as_json else "\n".join(said))
         return 0 if res["ok"] else 3
 
     if action in ("release", "mark-landed"):

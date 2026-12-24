@@ -74,6 +74,7 @@ is connected by a commit. It holds within one answer only.
 
 | Red | What to do |
 | --- | --- |
+| A number belongs to somebody else. | A person [gave it](#numbers-that-a-person-gives-out) to another ticket or thread. Take another one, or settle it with whoever gave it. |
 | One number is several different migrations. | One of them takes another number. What is on the line stays. |
 | One number is not the same everywhere. | Two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
 | Yours is on the line under its real number, take it out. | Take out your copy. It says this only if both are one migration, as described above, or if yours is a state that the file went through on the line before it got its number there. |
@@ -124,6 +125,50 @@ It reserves nothing, exits with 3 and says why:
 It stops as well where [nobody can say which settings hold](workspace-policy.md#when-nobody-can-say-which-file-holds).
 
 `harness migration release NUMBER` gives a reservation back, and `mark-landed NUMBER` closes it. The number stays taken.
+
+## Numbers that a person gives out
+
+`next` knows what it gave itself and what has a file. If a person gives numbers out as well, tell the harness, or it
+gives them once more:
+
+```sh
+harness migration give 1242 --for SMARTPAY-438
+harness migration give 1234-1240 --for mcp:launch:0123 --by "the owner"
+harness migration give < page.txt
+```
+
+A page has one line for each number or range, and whom or what it is for can be a ticket, a thread or any words:
+
+```
+1234-1235 = SMARTPAY-775
+1242 = author columns, part two
+```
+
+From then on each of them is a reservation like any other. `next` goes on above the highest one and leaves the gaps
+alone. `status --all` shows it as "not on a branch yet" and who gave it, and a thread, or the branch of a ticket, reads
+in its turn which numbers are for it. What `next` gives stands in the same list, and whoever has given numbers out reads
+it once in a turn.
+
+**All or none.** If somebody else has one of them, nothing is written and the answer says who. `--rest` then gives all
+the others. These belong to somebody else:
+
+- It is reserved or given to somebody else, also if that one has given it back.
+- Its file is on a branch of another ticket or thread.
+- It was here before, or it is on another machine. Nobody here knows whose it is.
+
+**What has its file already is simply done,** and the answer lists it. A given number is settled by itself: on a branch
+the list says where it is, and on a line it leaves the list.
+
+If the file is clearly of another ticket or thread, it is not settled but red. Whoever gave the number, whoever it is
+for and the branch that has the file read it. It stays red when the file lands, until somebody releases the number. Only
+tickets like `SMARTPAY-438` and thread IDs can be told apart like that. With other words compare for yourself what the
+list says.
+
+Nothing is written either if a line is no number with somebody it is for, if one line has several numbers, if a number
+is there for two, or if it is far above the highest one: a number is never free again, so one digit too many would stay.
+
+`release` gives it back for whoever has it and for whoever gave it. Given numbers hold up no hand-off to another lead.
+Its text says how many there are.
 
 Reservations are kept once for each repository, whether you ask in it, in a worktree or in the folder above it. Those of
 older versions stay where they are and are read along. The other way round it does not work: an older harness does not

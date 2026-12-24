@@ -612,6 +612,9 @@ def collect_state(
         "unavailable": problems,
         "history": read("history", history_night.line, ""),
     }
+    # What a person has given out is written down for whoever comes next. It is nothing to finish first.
+    state["given"] = sum(bool(s["given_by"]) for s in state["migrations"])
+    state["migrations"] = [s for s in state["migrations"] if not s["given_by"]]
     # Only typed identifiers use aliases. Free text and every rendered field
     # still pass through the normal handoff screen.
     for item in (*items, *open_tasks):
@@ -740,6 +743,7 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
         "Locks and migration slots",
         {"locks": state["locks"], "migrations": state["migrations"]},
     )
+    rows.append(f"Numbers given out: {state['given']}, see `migration status --all`")
     section("Latest verification for each HEAD", state["verification"])
     section("Safe point", verdict)
     rows.append(describe_verdict(verdict))

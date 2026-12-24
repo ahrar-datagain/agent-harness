@@ -39,7 +39,8 @@ CHANGED_S: Final = 10
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
-_ORDER: Final = "ring clash alike numbers function out parent older again table".split()
+_ORDER: Final = "held ring clash alike numbers function out parent older again table"
+_TICKET: Final = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 
 
 class Late(BaseException):
@@ -143,12 +144,13 @@ def part(m: Row, place: str) -> Row:
     here = [r for r in m["migrations"] if place in r["places"]]
     mine = {r["number"] for r in here}
     near = mine | {parent for r in here for parent in r["parents"]}
-    same = "folder at lines next reserved writing rules top unsure".split()
+    same = "folder at lines next writing rules top unsure".split()
     return {k: m[k] for k in same} | dict(
+        reserved=[],
         migrations=[
             r for r in m["migrations"] if r["number"] in near or mine & {*r["parents"]}
         ],
-        warnings=[w for w in m["warnings"] if place in w["places"]],
+        warnings=[w for w in m["warnings"] if place in w["places"] or "slot" in w],
         dropped=[
             d
             for d in m["dropped"]
@@ -156,6 +158,28 @@ def part(m: Row, place: str) -> Row:
         ],
         places={place: m["places"][place]} if place else {},
     )
+
+
+def holder(slot: Row) -> str:
+    by = f", given by {slot['given_by']}" if slot["given_by"] else ""
+    return slot["owner_thread"] + by
+
+
+def whose(r: Row) -> str:
+    """Where a migration is, and of which ticket or thread."""
+    of = r.get("unit") or listed(r.get("threads", []), 1)
+    name = f"{r['number']} {r['name']}".rstrip()
+    return f"{name} is on {at(r)}" + (f", of {of}" if of else "")
+
+
+def foreign(whom: str, r: Row, before: bool = False) -> bool:
+    """Whether a migration is clearly of another ticket or thread. If nothing says so or not, it is as it was `before`."""
+    mine, theirs = ({*_TICKET.findall(t)} for t in (whom, r.get("unit", "")))
+    if mine and theirs:
+        return not mine & theirs
+    if (threads := r.get("threads")) and re.fullmatch(r"\S+:\S+", whom):
+        return whom not in threads
+    return before
 
 
 def ends(rows: Iterable[Row]) -> list[str]:
@@ -234,7 +258,21 @@ def four(m: Row, me: Collection[str]) -> Row:
                 return True
         return False
 
-    said = [(w["red"], say(w, place)) for w in _sorted(m)]
+    # A number can also be given to the ticket of this branch.
+    ids = {*me, *(p["unit"] for p in m["places"].values())} - {""}
+    said = [
+        (w["red"], say(w, place))
+        for w in _sorted(m)
+        if place in w["places"] or ids & {*w["slot"].values()}
+    ]
+    # In the order of time, so what comes after one's own is news.
+    left = [s for s in m["reserved"] if not s["now"]]
+    last = max((n for n, s in enumerate(left) if s["given_by"] in ids), default=None)
+    said += [
+        (False, f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile")
+        for s in left[len(left) if last is None else last :]
+        if not s["given_by"] and s["owner_thread"] not in ids
+    ]
     if len(tips := ends(r for r in here if not r["out"])) > 1:
         both = f"your branch has {len(tips)} ends, {listed(tips)}: one has to follow the other"
         said.insert(0, (True, riddle(m, place) or both))
@@ -242,9 +280,9 @@ def four(m: Row, me: Collection[str]) -> Row:
         before=[f"{n} ({where.get(n, 'nowhere')})" for n in sorted(above, key=order)],
         mine=_chain(mine),
         reserved=[
-            s["revision"]
-            for s in m["reserved"]
-            if s["owner_thread"] in me and not s["now"]
+            s["revision"] + f" (given by {s['given_by']})" * bool(s["given_by"])
+            for s in left
+            if s["owner_thread"] in ids
         ],
         others=_chain(others),
         after=[
@@ -274,6 +312,9 @@ def say(w: Row, place: str = "") -> str:
     here = place in w["places"]
     on = "your branch" if here else listed([p for p in w["places"] if p != place])
     match w["kind"]:
+        case "held":
+            where = f"{name} is on your branch" if here else w["at"]
+            return f"{where}, but {number} belongs to {holder(w['slot'])}"
         case "clash":
             sides = listed(w["sides"], 4)
             if w["names"] > 1:
@@ -328,7 +369,7 @@ def in_line(mine: Row, m: Row) -> str:
         parts = [
             ("before yours", ", ".join(mine["before"])),
             ("yours", mine["mine"]),
-            ("reserved by you", ", ".join(mine["reserved"])),
+            ("reserved for you", listed(mine["reserved"])),
             ("on your branch from others", mine["others"]),
             ("after yours", listed(mine["after"])),
         ]
@@ -345,7 +386,7 @@ def _ends(m: Row) -> str:
 
 def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     """The map as text. For an agent what concerns it, and with `whole` everything."""
-    own = part(m, place)
+    own = part(m, place) | {"reserved": m["reserved"]}
     mine = four(own, me)
     rows = [r for r in m["migrations"] if r["places"]]
     red = [say(w) for w in _sorted(m) if w["red"]]
@@ -362,16 +403,14 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
             [*out, f"In the whole repository: {counts}. `--all` shows them."]
         )
     plain = [say(w) for w in _sorted(m) if not w["red"]]
-    slots = [
-        (s, f"is {s['now']}" if s["now"] else "no file yet") for s in m["reserved"]
-    ]
     for title, said in {
         "RED": red,
         "Also": plain + [say_dropped(d) for d in m["dropped"]],
         "Open": [_open(r) for r in sorted(rows, key=lambda r: order(r["number"]))],
         "Reserved": [
-            f"{s['revision']} {s['slug']}".rstrip() + f" · {now} · {s['owner_thread']}"
-            for s, now in slots
+            f"{s['revision']} {s['slug']}".rstrip()
+            + f" · {'is ' + s['now'] if s['now'] else 'not on a branch yet'} · {holder(s)}"
+            for s in m["reserved"]
         ],
         "Not read": m["unread"],
     }.items():
@@ -478,11 +517,12 @@ def _told(
     mine = f"at:{at.resolve()}"
     try:
         with opened(store(state, git), 0.1) as db:
-            found = kept(db, mine, "at:", "ledger", who) if db else {}
+            found = kept(db, mine, "at:", "ledger", "reserved", who) if db else {}
         parts: list[Row] | None = found.get(mine, found.get("at:"))
         seen = numbers(Path(found["ledger"])) if parts else {}
         for m in parts or ():
             m["next"] = free(m, seen[m["folder"]])
+            m["reserved"] = found["reserved"][m["folder"]]
         return parts, found.get(who, {})
     except sqlite3.Error, OSError, ValueError, LookupError:
         # Broken or busy. The next reading brings it.

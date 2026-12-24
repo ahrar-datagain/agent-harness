@@ -1,5 +1,6 @@
 """Everybody sees every migration: one map of the lines, all branches and all worktrees."""
 
+import io
 import json
 import os
 import random
@@ -17,6 +18,7 @@ import pytest
 
 from harness_core import (
     files,
+    handoff,
     locks,
     migration_map,
     migration_view,
@@ -24,6 +26,7 @@ from harness_core import (
     paths,
     radar,
     sensors,
+    work,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -118,7 +121,9 @@ class World:
         ]
 
     def four(self, place: str, me: Collection[str] = ()) -> dict[str, Any]:
-        return migration_view.four(migration_view.part(self.map(), place), me)
+        found = self.map()
+        part = migration_view.part(found, place) | {"reserved": found["reserved"]}
+        return migration_view.four(part, me)
 
 
 @pytest.fixture
@@ -1543,6 +1548,384 @@ def test_one_that_cannot_be_parsed_is_the_reason_and_not_the_ends(world: World) 
     assert ask(world, world.repo, "me")["revision"] == "1161"
 
 
+# --- numbers that a person has given out ------------------------------------------------------------------------------
+
+
+def give(world: World, who: str, *lines: str, **more: Any) -> dict[str, Any]:
+    actor = radar.Actor(who, "codex", True, observed=frozenset({who}))
+    return locks.give_migrations(world.config, world.repo, actor, lines, **more)
+
+
+def give_back(world: World, who: str, number: str) -> dict[str, Any]:
+    actor = radar.Actor(who, "codex", True, observed=frozenset({who}))
+    return locks.close_migration_slot(world.config, world.repo, actor, number)
+
+
+def listed(world: World) -> list[str]:
+    """What the list of reservations says, for everybody."""
+    text_ = migration_view.render(world.map(), "", [], whole=True)
+    _, _, after = text_.partition("\nReserved (")
+    return [line.strip() for line in after.splitlines()[1:] if line[:2] == "  "]
+
+
+def works_on(world: World, ticket: str, thread: str, at: Path) -> None:
+    scope = {"app": [{"checkout": str(at), "branch": at.name, "commit": ""}]}
+    with work.open_db(world.config, world.repo, write=True) as db:
+        db.execute(
+            "INSERT INTO work_items(id, title, thread_id, scope_json, created_at, updated_at) VALUES(?, 'x', ?, ?, 1, 1)",
+            (ticket, thread, json.dumps(scope)),
+        )
+
+
+def test_a_given_number_is_taken_from_then_on(world: World, begun: list[Path]) -> None:
+    one = world.branch("one")
+    world.map()
+    assert "next free 1158" in turn(world, one)[0]
+    page = (
+        "",
+        "1187-1189 = SMARTPAY-775",
+        "  1242 = 438's author columns ",
+        "1244: checked price, 990/1015",
+    )
+    given = give(world, "lead", *page)
+    assert given["ok"] and given["next"] == "1245"
+    assert [*given["given"]] == "1187 1188 1189 1242 1244".split()
+    # At once in every turn, and the gaps stay gaps.
+    assert "next free 1245" in turn(world, one)[0]
+    assert world.map()["next"] == "1245"
+    assert listed(world)[-2:] == [
+        "1242 · not on a branch yet · 438's author columns, given by lead",
+        "1244 · not on a branch yet · checked price, 990/1015, given by lead",
+    ]
+    assert ask(world, one, "me", slug="own")["revision"] == "1245"
+    # The other way round, whoever has the page finds in the same list what `next` gave.
+    assert listed(world)[-1] == "1245 own · not on a branch yet · me"
+    # The same page once more changes nothing.
+    before = locks.list_migrations(world.config, world.repo, include_closed=True)
+    assert give(world, "lead", *page)["ok"]
+    after = locks.list_migrations(world.config, world.repo, include_closed=True)
+    assert after == before
+
+
+def test_all_or_nothing_and_it_says_who_has_the_others(world: World) -> None:
+    one, gone = world.branch("one"), world.branch("gone")
+    works_on(world, "SMARTPAY-1", "mcp:launch:one", one)
+    world.add(one, "1158_bills", "UPDATE a SET b = 1")
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+    assert give(world, "lead", "1160 = SMARTPAY-7", by="the owner")["ok"]
+    world.add(gone, "1161_x", "UPDATE x SET b = 1")
+    world.map()
+    world.git("worktree", "remove", "--force", str(gone))
+    world.git("branch", "-D", "gone")
+    page = "1157-1163 = SMARTPAY-9"
+    before = locks.list_migrations(world.config, world.repo)
+    refused = give(world, "lead", page)
+    whose = [
+        "1158 bills is on one, of SMARTPAY-1",
+        "1159 belongs to me",
+        "1160 belongs to SMARTPAY-7, given by the owner",
+        "1161 was here before or is on another machine",
+    ]
+    assert not refused["ok"] and refused["why"].startswith("others have some")
+    assert [*refused["left"].values()] == whose
+    assert not refused["given"] and not refused["done"]
+    assert locks.list_migrations(world.config, world.repo) == before
+    assert world.map()["next"] == "1162"
+    given = give(world, "lead", page, rest=True)
+    assert given["ok"] and [*given["left"].values()] == whose
+    assert given["done"] == {"1157": "1157 third is on QA"}
+    assert given["next"] == world.map()["next"] == "1164"
+    assert [line[:4] for line in listed(world)] == "1159 1160 1162 1163".split()
+
+
+def test_a_number_that_has_its_file_already_is_simply_done(world: World) -> None:
+    """On the first day most numbers of a page have one, and its words can be anything."""
+    one, two = world.branch("one"), world.branch("two")
+    works_on(world, "SMARTPAY-776", "mcp:launch:one", one)
+    world.add(one, "1158_bills", "UPDATE a SET b = 1")
+    world.add(two, "1159_rows", "UPDATE b SET b = 1")
+    page = "1158 = SMARTPAY-776 part 2", "1159 = its index", "1160 = later"
+    given = give(world, "lead", *page)
+    done = ["1158 bills is on one, of SMARTPAY-776", "1159 rows is on two"]
+    assert given["ok"] and [*given["done"].values()] == done and not given["left"]
+    said = "1158 · is 1158 (one) · SMARTPAY-776 part 2, given by lead"
+    assert listed(world)[0] == said and not world.said()
+
+
+def test_it_is_settled_once_the_file_is_there(world: World) -> None:
+    one = world.branch("one")
+    give(world, "lead", "1158-1160 = me")
+    mine = [f"{n} (given by lead)" for n in ("1158", "1159", "1160")]
+    assert world.four("one", ["me"])["reserved"] == mine
+    world.write("1158_a", text("1158", "1157", "UPDATE a SET b = 1"), one)
+    assert world.four("one", ["me"])["reserved"] == mine[1:]
+    assert listed(world)[0] == "1158 · is 1158 (one) · me, given by lead"
+    # On the line there is nothing left to say, and nobody has to close it.
+    world.commit(one)
+    world.publish("qa", "one")
+    assert [line[:4] for line in listed(world)] == ["1159", "1160"]
+    slots = locks.list_migrations(world.config, world.repo, include_closed=True)
+    assert [s["status"] for s in slots] == ["landed", "reserved", "reserved"]
+    assert give(world, "lead", "1158 = me")["ok"] and len(listed(world)) == 2
+    assert ask(world, one, "me")["revision"] == "1161"
+
+
+@pytest.mark.parametrize("whom", ["SMARTPAY-438", "mcp:launch:two"])
+def test_a_file_of_somebody_else_under_a_given_number_is_red(
+    world: World, whom: str
+) -> None:
+    """That is the clash which this is for. Three hear it: whoever gave it, whoever it is for, and whoever took it."""
+    one, two = world.branch("one"), world.branch("two")
+    works_on(world, "SMARTPAY-776", "mcp:launch:one", one)
+    works_on(world, "SMARTPAY-438", "mcp:launch:two", two)
+    give(world, "lead", f"1158 = {whom}")
+    world.add(one, "1158_rows", "UPDATE a SET b = 1")
+    but = f", but 1158 belongs to {whom}, given by lead"
+    for _ in range(2):
+        for place, who, at in (
+            ("one", "mcp:launch:one", "your branch"),
+            ("two", "mcp:launch:two", "one, of SMARTPAY-776"),
+            ("main", "lead", "one, of SMARTPAY-776"),
+        ):
+            assert world.four(place, [who])["red"] == [f"1158 rows is on {at}{but}"]
+        assert not world.four("main", ["nobody"])["red"]
+        # It is not settled by that.
+        reserved = world.four("two", ["mcp:launch:two"])["reserved"]
+        assert reserved == ["1158 (given by lead)"]
+        # The same page once more does not make it good.
+        give(world, "lead", f"1158 = {whom}")
+    # Neither a closed ticket nor landing makes it good.
+    with work.open_db(world.config, world.repo, write=True) as db:
+        db.execute("UPDATE work_items SET status = 'done' WHERE id = 'SMARTPAY-776'")
+    at = f"1158 rows is on one{but}"
+    assert world.four("main", ["lead"])["red"] == [at]
+    world.publish("qa", "one")
+    for _ in range(2):
+        for who in ("mcp:launch:two", "lead"):
+            place = "two" if who != "lead" else "main"
+            assert world.four(place, [who])["red"] == [f"1158 rows is on QA{but}"]
+        assert listed(world) == [f"1158 · not on a branch yet · {whom}, given by lead"]
+    assert give_back(world, "lead", "1158")["updated"] == 1
+    assert not world.said() and not listed(world)
+
+
+def test_whoever_has_given_numbers_hears_what_next_gave(
+    world: World, begun: list[Path]
+) -> None:
+    one = world.branch("one")
+    ask(world, one, "early", now=int(time.time()) - 60)
+    give(world, "lead", "1190 = SMARTPAY-7")
+    world.map()
+    assert len(turn(world, world.repo, "lead")) == 1
+    assert ask(world, one, "me", slug="late")["revision"] == "1191"
+    world.map()
+    heard = turn(world, world.repo, "lead")
+    assert heard[1] == "Also: 1191 went to me by `next` meanwhile"
+    # Once, and it is no news for anybody else.
+    assert len(turn(world, world.repo, "lead")) == 1
+    assert "1191" not in "".join(turn(world, one, "nobody"))
+    # What the lead takes for itself is no news either.
+    assert ask(world, world.repo, "lead")["revision"] == "1192"
+    assert not [t for t in world.four("main", ["lead"])["plain"] if "1192" in t]
+
+
+def test_the_branch_of_a_ticket_reads_its_number(
+    world: World, begun: list[Path]
+) -> None:
+    one = world.branch("one")
+    works_on(world, "SMARTPAY-438", "somebody", one)
+    give(world, "lead", "1190 = SMARTPAY-438")
+    world.map()
+    said = "Migrations: reserved for you 1190 (given by lead) · next free 1191"
+    assert turn(world, one, "another") == [said]
+
+
+def test_a_page_for_another_folder(world: World) -> None:
+    """In one repository a number can be reserved only once, also for the same one."""
+    jobs = "jobs/migrations/versions"
+    (world.repo / jobs).mkdir(parents=True)
+    (world.repo / jobs / "0001_a.py").write_text(text("0001", None, "UPDATE a SET b=1"))
+    world.commit()
+    world.publish("qa")
+    assert give(world, "lead", "2-3 = me", versions_dir=jobs)["next"] == "0004"
+    assert {m["folder"]: m["next"] for m in world.map_all()} == {
+        FOLDER: "1158",
+        jobs: "0004",
+    }
+    again = give(world, "lead", "0003 = me", "1158 = me", rest=True)
+    assert again["left"] == {"0003": "0003 belongs to me, given by lead"}
+    assert [*again["given"]] == ["1158"]
+
+
+def test_who_can_give_a_given_number_back(world: World) -> None:
+    give(world, "lead", "1190-1192 = me")
+    assert not give_back(world, "other", "1190")["ok"]
+    assert give_back(world, "lead", "1190")["updated"] == 1
+    assert give_back(world, "me", "1191")["updated"] == 1
+    # When whoever gave them has finished, they are still given.
+    locks.release_thread_resources_batch(world.config, world.repo, "lead")
+    assert [line[:4] for line in listed(world)] == ["1192"]
+    # Nobody else gets it, and whoever had it can have it again.
+    assert world.map()["next"] == "1193"
+    belongs = {"1190": "1190 belongs to me, given by lead"}
+    assert give(world, "lead", "1190 = you")["left"] == belongs
+    assert give(world, "lead", "1190 = me")["ok"]
+    assert [line[:4] for line in listed(world)] == ["1190", "1192"]
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        ("1190", "'1190' is not like `1242 = WHOM` or `1240-1242 = WHOM`"),
+        ("next = me", "'next = me' is not like `1242 = WHOM`"),
+        ("1192-1190 = me", "'1192-1190 = me' is not like"),
+        # Several in one line, as a person writes them. Nobody would notice that only the first one is taken.
+        ("1191 = 776 part 2, 1192 = 919 (F)", "is not like"),
+        ("1191 and 1192 = me", "is not like"),
+        ("1191 1192", "is not like"),
+        ("1191, 1192 = me", "is not like"),
+        ("1189-1191 = you", "1190 is there for me and for you"),
+        # A number is never free again, so one digit too many would stay for good.
+        ("12420 = me", "'12420 = me' goes too far, the highest is 1157"),
+        ("1191-99999999 = me", "goes too far"),
+    ],
+)
+def test_what_makes_no_sense_gives_nothing(world: World, line: str, why: str) -> None:
+    # Also `rest` leaves out only what somebody has.
+    refused = give(world, "lead", "1190 = me", line, rest=True)
+    assert not refused["ok"] and why in refused["why"] and not refused["given"]
+    assert not locks.list_migrations(world.config, world.repo)
+    assert world.map()["next"] == "1158"
+
+
+def test_nobody_gets_a_number_that_is_being_given(world: World) -> None:
+    """Two give the same ones and four take one, all at the same moment."""
+
+    def one_of_them(n: int) -> list[str]:
+        if n < 2:
+            return [*give(world, f"lead{n}", f"1158-1167 = for {n}")["given"]]
+        return [ask(world, world.repo, f"w{n}")["revision"]]
+
+    with ThreadPoolExecutor(6) as pool:
+        got = [number for all_ in pool.map(one_of_them, range(6)) for number in all_]
+    assert len(got) == len({*got}) and len(got) in (4, 14)
+
+
+def test_a_thousand_numbers_cost_as_much_as_one(
+    world: World, monkeypatch: pytest.MonkeyPatch, begun: list[Path]
+) -> None:
+    one = world.branch("one")
+    asked: list[str] = []
+    real = files.open_sqlite
+
+    def noted(*args: Any, **named: Any) -> Any:
+        db = real(*args, **named)
+        db.set_trace_callback(asked.append)
+        return db
+
+    def cost(call: Any) -> int:
+        asked.clear()
+        monkeypatch.setattr(files, "open_sqlite", noted)
+        call()
+        monkeypatch.setattr(files, "open_sqlite", real)
+        return len(asked)
+
+    def size() -> int:
+        """What is kept for the turns, one part for each checkout."""
+        kept = migration_view.store(world.config.state, world.repo / ".git")
+        with migration_view.opened(kept) as db:
+            assert db
+            parts = "SELECT sum(length(said)) FROM kept WHERE name GLOB 'at:*'"
+            return db.execute(parts).fetchone()[0]
+
+    give(world, "lead", "1189 = you")
+    few = cost(lambda: give(world, "lead", "1190 = me")), cost(world.map), size()
+    many = cost(lambda: give(world, "lead", "1201-2200 = me")), cost(world.map), size()
+    # The numbers are in none of the parts, but once beside them.
+    assert few[:2] == many[:2] and many[2] < few[2] + 200
+    line = turn(world, one)[0]
+    assert "reserved for you 1190 (given by lead), 1201 (given by lead)" in line
+    assert " more · next free 2201" in line and len(line) < 400
+    # A thousand that are done cost no more either.
+    slots = locks.list_migrations(world.config, world.repo)
+    assert len(slots) == 1002 and give(world, "lead", "1201-2200 = me")["ok"]
+
+
+def test_a_map_from_before_the_update_is_read_again(
+    world: World, begun: list[Path]
+) -> None:
+    """It has the reservations in each part, and does not say who gave them."""
+    one = world.branch("one")
+    ask(world, one, "me")
+    world.map()
+    kept = migration_view.store(world.config.state, world.repo / ".git")
+    with migration_view.writing(world.config.state, kept) as db:
+        db.execute("DELETE FROM kept WHERE name = 'reserved'")
+    assert turn(world, one) == [] and begun == [one]
+    world.map()
+    assert "reserved for you 1158 · next free 1159" in turn(world, one)[0]
+
+
+def test_a_list_from_before_gets_the_new_column(world: World) -> None:
+    assert ask(world, world.repo, "me")["ok"]
+    with locks.open_db(world.config, world.repo, write=True) as db:
+        db.execute("ALTER TABLE migration_slots DROP COLUMN given_by")
+    assert locks.list_migrations(world.config, world.repo)[0]["given_by"] == ""
+    assert listed(world) == ["1158 · not on a branch yet · me"]
+    assert give(world, "lead", "1159 = you")["ok"] and len(listed(world)) == 2
+
+
+def test_given_numbers_hold_up_no_hand_off(world: World) -> None:
+    """They are written down for whoever comes next, and the text says how many there are."""
+    give(world, "lead", "1190-1192 = SMARTPAY-7")
+    ask(world, world.repo, "me")
+    actor = radar.Actor("another", "codex", True, observed=frozenset({"another"}))
+    state = handoff.collect_state(world.config, world.repo, actor, full=True)
+    reasons = handoff.safe_point(state)["reasons"]
+    held = [r["subject"] for r in reasons if r["code"] == "migration_reserved"]
+    assert held == ["app:1193"]
+    text_ = handoff.render(state | {"draft": True}, handoff.safe_point(state), None)
+    assert "Numbers given out: 3, see `migration status --all`" in text_
+
+
+def test_the_command_takes_a_page_and_says_what_became_of_it(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import harness_cli
+
+    def run(*args: str, page: str = "") -> tuple[int, str]:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(page))
+        code = harness_cli.main(["migration", "give", *args])
+        said = capsys.readouterr()
+        return code, said.out + said.err
+
+    monkeypatch.chdir(world.repo)
+    world.add(world.branch("one"), "1158_bills", "UPDATE a SET b = 1")
+    page = "1157 = old\n1158 = its bills\n1159-1161 = SMARTPAY-7\n"
+    assert run("--by", "the owner", page=page) == (
+        0,
+        "3 numbers given out in app: next free 1162.\n"
+        "On a branch or line, so done (2):\n  1157 third is on QA\n  1158 bills is on one\n",
+    )
+    new = ("1161", "1162", "--for", "SMARTPAY-8")
+    assert run(*new) == (
+        3,
+        "0 numbers given out in app: others have some of them, --rest gives the rest.\n"
+        "Left out (1):\n  1161 belongs to SMARTPAY-7, given by the owner\n",
+    )
+    code, said = run(*new, "--rest", "--json")
+    data = json.loads(said)
+    assert (code, data["given"]) == (0, {"1162": "SMARTPAY-8"}) and len(
+        data["left"]
+    ) == 1
+    code, said = run("12420", "--for", "me")
+    assert code == 3 and "goes too far" in said and "--rest" not in said
+    assert run(page="") == (0, "0 numbers given out in app: next free 1163.\n")
+    for wrong in (["1170"], ["--for", "me"]):
+        code, said = run(*wrong, page=page)
+        assert code == 2 and "--for" in said
+
+
 class Days:
     """Random days in one repository. It knows by itself which numbers were ever there, by names and by contents."""
 
@@ -1593,7 +1976,7 @@ class Days:
             self.shut.pop().chmod(0o700)
         what = pick(
             "branch branch draft draft draft draft commit commit renumber unlink lock hide"
-            " remove remove delete detach publish push settings forget break old".split()
+            " remove remove delete detach publish push settings forget break old give give".split()
         )
         trees, drafts = self.trees(), self.drafts()
         branches = world.git("for-each-ref", "--format=%(refname:short)", "refs/heads")
@@ -1647,6 +2030,14 @@ class Days:
                 kept.unlink(missing_ok=True)
             elif kept.exists():
                 kept.write_bytes(b"no database" * 100)
+        elif what == "give":
+            # Beside them lie others, so sometimes only the rest can be given.
+            low = self.last + pick([-2, 1, 2])
+            page = f"{low}-{low + pick([0, 3])} = {name}"
+            found = give(world, "lead", page, rest=pick([True, False]))
+            got = {*found["given"]}
+            assert not got & self.ever, (got, self.ever)
+            self.ever |= got
         elif what == "old":
             # A session with the harness of before, for the folder above.
             with locks.open_db(world.config, world.base, write=True) as db:
