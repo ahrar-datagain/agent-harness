@@ -709,13 +709,13 @@ class _Look:
             ]
             wanted = [one for one in projects if one[1] not in off]
             with self.step():
-                said, ids = neighbours_place.offer(
+                said, ids, unread = neighbours_place.offer(
                     wanted, links, last["ids"], self.failed
                 )
         except ERRORS:
             # Then this machine is named as one that says nothing of its room. The list does not wait for it.
             return {**last, "said": {}}
-        return {"said": said, "ids": ids, "off": off}
+        return {"said": said, "ids": ids, "off": off, "unread": unread}
 
     def linked(
         self, kept: Mapping[str, tuple[float, Any]], urls: Collection[str]

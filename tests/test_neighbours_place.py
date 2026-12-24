@@ -273,10 +273,12 @@ def test_the_room_asks_no_repository_that_has_just_failed(
     monkeypatch.setattr(own_changes, "identity", identity)
     git, project = str(one.root / ".git"), [("p", str(one.root))]
     for ids, failed, repos in (({}, [git], []), ({git: "x"}, [git], ["x"])):
-        said, _ = neighbours_place.offer(project, [], ids, failed)
+        said, _, unread = neighbours_place.offer(project, [], ids, failed)
         assert said["projects"][0]["repos"] == repos and not asked
-    said, _ = neighbours_place.offer(project, [], {}, [])
+        assert unread == ([] if ids else [git])
+    said, _, unread = neighbours_place.offer(project, [], {}, [])
     assert said["projects"][0]["repos"] == ["id"] and asked == [one.root.name]
+    assert not unread
 
 
 def test_a_line_that_does_not_say_whose_it_is_counts_everywhere(one: Machine) -> None:

@@ -292,6 +292,8 @@ def run_radar(argv: Sequence[str]) -> int:
         now = time.time()
         found = pulls.of_project(config.state, ws)
         if opts.pulls_action:
+            if trouble := found.get("trouble"):
+                cli.error(trouble)
             known = {row["url"] for key in ("rows", "left") for row in found.get(key, ())}  # fmt: skip
             if unknown := [url for url in opts.urls if url not in known]:
                 cli.error(

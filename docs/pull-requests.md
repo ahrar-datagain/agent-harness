@@ -90,11 +90,12 @@ for it, GitHub has not answered, or something went wrong here. Not if another ma
 it was possible before.
 
 **`harness radar pulls` accounts for every repository of the project**, so that none is missing without a word: when GitHub
-was asked for it last, that there is nothing to ask for (no remote on GitHub, no commit yet), or that nobody has asked yet.
-Two checkouts of the same repository are one, and it names both:
+was asked for it last, that there is nothing to ask for (no remote on GitHub, no commit yet), that Git cannot read it, or
+that nobody has asked yet. An answer without a forgotten pull request is an answer as well. Two checkouts of the same
+repository are one, and it names both:
 
 > GitHub was asked 3 h ago for app (also in app-2).
-> Not asked for, because there is no remote on GitHub: mirror.
+> Not asked for, because there was no remote on GitHub 3 h ago: mirror.
 
 `harness radar config --disable` in a project leaves all of it out, also if its account is asked for another project.
 

@@ -4,6 +4,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -289,7 +291,7 @@ def due(n: int = 1, **more: Any) -> dict[str, Any]:
 
 
 def raising(exc: Exception) -> Callable[..., Any]:
-    def fails(*_: object) -> Any:
+    def fails(*_: object, **__: object) -> Any:
         raise exc
 
     return fails
@@ -750,7 +752,7 @@ def test_a_project_that_nobody_can_read_holds_up_none_of_the_others(
         patch.setattr(pulls_ask, "names", raising(HarnessError("leak_git_failed")))
         said, _ = pulls_ask.ask(gits, {}, time.time())
     assert [*said["lacks"].values()] == ["Git could not read its remotes"]
-    assert not said["none"]
+    assert not said["only_here"]
     asks(one)
     # Whatever nobody has thought of is named as well, and what was known goes on.
     real = time.time
@@ -1095,13 +1097,18 @@ def test_none_of_the_repositories_is_missing_without_a_word(
     one.thread("alpha")
     one.look()
     hub.says(**{str(top / "apart"): {"code": 4}})
-    assert listed(one, top) == ["GitHub has not been asked yet."]
+    # Nobody has asked, and what can be known without that is said.
+    no_commit = "Not asked for, because there is no commit yet: new."
+    assert listed(one, top) == [
+        "GitHub has not been asked yet for apart, app (also in app-2), mirror.",
+        no_commit,
+    ]
     asks(one)
     first, *more, refused = listed(one, top)
     assert re.fullmatch(r"GitHub was asked .* ago for app \(also in app-2\)\.", first)
     assert more == [
-        "Not asked for, because there is no remote on GitHub: mirror.",
-        "Not asked for, because there is no commit yet: new.",
+        "Not asked for, because there was no remote on GitHub 0 min ago: mirror.",
+        no_commit,
         "No pull request of ours is forgotten.",
     ]
     why = "Pull requests of apart are not looked at: gh is not signed in for it on "
@@ -1113,7 +1120,87 @@ def test_none_of_the_repositories_is_missing_without_a_word(
     one.git("commit", "-q", "--allow-empty", "-m", "later", at=top / "later")
     one.look(time.time() + 90)
     assert "GitHub has not been asked yet for later." in listed(one, top)
-    assert "No repository of a project in T3 is known here yet." in listed(one, one.home / "elsewhere")  # fmt: skip
+    assert "No repository of a project in T3 is known here." in listed(one, one.home / "elsewhere")  # fmt: skip
+
+
+def test_what_was_so_yesterday_is_not_said_of_today(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reasons are those of the last question, and since then somebody has gone on."""
+    fresh = one.home / "fresh"
+    one.git("init", "-q", str(fresh))
+    one.thread("alpha")
+    for name, at in (("f", fresh), ("s", one.home / "several")):
+        at.mkdir(exist_ok=True)
+        one.sql("INSERT INTO projection_projects VALUES(?, ?, ?, NULL, NULL)", name, name, str(at))  # fmt: skip
+    mirror = one.home / "several/mirror"
+    one.git("clone", "-q", str(one.root), str(mirror))
+    asks(one)
+    asks(one)
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 5 * HOUR)
+    old = "Not asked for, because there was no remote on GitHub 5 h ago: mirror."
+    assert listed(one, mirror.parent) == [old]
+    assert "there is no commit yet: fresh" in listed(one, fresh)[0]
+    one.git("commit", "-q", "--allow-empty", "-m", "first", at=fresh)
+    one.git("clone", "-q", str(one.root), str(mirror.with_name("new")))
+    one.look(time.time() + 90)
+    assert listed(one, fresh) == ["GitHub has not been asked yet for fresh."]
+    # One of the two can be asked for, as far as anybody knows.
+    yet = "GitHub has not been asked yet for mirror (also in new)."
+    assert listed(one, mirror.parent) == [yet]
+
+
+def test_an_answer_without_anything_wrong_is_an_answer(one: Machine, hub: Hub) -> None:
+    """On the first day, before any was ever forgotten or refused."""
+    off = one.home / "off"
+    one.git("clone", "-q", str(one.root), str(off))
+    one.sql("INSERT INTO projection_projects VALUES('off', 'Off', ?, NULL, NULL)", str(off))  # fmt: skip
+    one.here()
+    assert not harness_cli.main(["radar", "--workspace", str(off), "config", "--disable"])  # fmt: skip
+    one.thread("alpha")
+    assert listed(one) == ["GitHub has not been asked yet."], "nobody has looked"
+    one.look()
+    switched = "GitHub is not asked for this project, because it is switched off."
+    assert listed(one, off) == [switched]
+    on_github(one)
+    hub.says(*(due(n, body="on hold until 2099-01-01") for n in (1, 2)))
+    asks(one)
+    assert listed(one) == [
+        "GitHub was asked 0 min ago for project.",
+        "No pull request of ours is forgotten.",
+        "Pull requests on hold: 2",
+    ]
+    assert shown(one) == "Pull requests on hold: 2" and listed(one, off) == [switched]
+
+
+def test_a_repository_that_git_cannot_read_is_named(one: Machine, hub: Hub) -> None:
+    on_github(one)
+    one.thread("alpha")
+    top = one.home / "several"
+    top.mkdir()
+    one.git("clone", "-q", str(one.root), str(top / "broken"))
+    shutil.rmtree(top / "broken/.git/objects")
+    (top / "broken/.git/objects").mkdir()
+    one.sql("INSERT INTO projection_projects VALUES('s', 'Several', ?, NULL, NULL)", str(top))  # fmt: skip
+    one.look()
+    asks(one)
+    assert listed(one, top) == ["Not asked for, because Git cannot read it: broken."]
+
+
+def test_a_list_that_cannot_be_read_is_no_answer(
+    one: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    one.thread("alpha")
+    one.look()
+    busy = sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(neighbours, "opened", raising(busy))
+    [said] = listed(one)
+    assert "is busy" in said and not shown(one)
+    one.here()
+    url = "https://github.com/ours/project/pull/1"
+    command = ["radar", "--workspace", str(one.root), "pulls", "again", url]
+    assert harness_cli.main(command) == 2 and "is busy" in capsys.readouterr().err
 
 
 def test_what_comes_from_another_machine_goes_through_the_door() -> None:

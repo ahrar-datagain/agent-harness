@@ -284,12 +284,11 @@ def ask(
     known: dict[str, tuple[str, Path]] = {}
     places: list[tuple[str, Path, set[str]]] = []
     lacks: dict[str, str] = {}
-    # By repository why there is nothing to ask for. So nobody has to wonder where it is.
-    none: dict[str, str] = {}
+    # Those without a name on GitHub. So nobody has to wonder where they are.
+    only_here: list[str] = []
     for git, id_ in sorted(gits.items()):
         at = Path(git).parent
         if Path(git).name != ".git" or not id_:
-            none[git] = "no commit yet" if not id_ else "no checkout of its own"
             continue
         try:
             its = names(at)
@@ -300,7 +299,7 @@ def ask(
             places.append((id_, at, its))
             known |= {name: (id_, at) for name in its - known.keys()}
         else:
-            none[git] = "no remote on GitHub"
+            only_here.append(git)
     # Their account may be asked for another project.
     hidden = set[str]()
     for folder in off:
@@ -372,7 +371,7 @@ def ask(
             more += 1
     lacks = {id_: why for id_, why in lacks.items() if id_ not in asked}
     said: Row = {"of": found, "holds": holds, "covered": asked, "lacks": lacks}
-    said |= {"more": more, "none": none}
+    said |= {"more": more, "only_here": only_here}
     return _goes_on(said, last, now, bool(silent)), unknown
 
 
@@ -392,7 +391,7 @@ def _goes_on(said: Row, last: Row, now: float, silent: bool) -> Row:
     holds = {
         id_: n
         for id_, n in last.get("holds", {}).items()
-        if now - covered.get(id_, 0.0) < GOES_ON_S
+        if id_ in covered and now - covered[id_] < GOES_ON_S
     }
     return {
         **{**said, "of": [*said["of"], *found]},
@@ -442,7 +441,7 @@ class Asker:
             why = f"it went wrong ({type(exc).__name__})"
             lacks = {id_: why for id_ in gits.values() if id_}
             none: Row = {"of": [], "holds": {}, "covered": {}, "lacks": lacks}
-            said = _goes_on({**none, "more": 0, "none": {}}, last, now, True)
+            said = _goes_on({**none, "more": 0, "only_here": []}, last, now, True)
             unknown = False
         again = now + UNKNOWN_S if unknown and not second else 0
         tried = last["tried"] if second else now

@@ -273,34 +273,50 @@ def _of_project(state: Path, ws: Path) -> Row:
         if not db:
             return {}
         kept = migration_view.kept(db, SHOWN, "offer", "pulls", "here")
-    shown: Row = kept.get(SHOWN, {})
-    if not shown:
+    # Every look leaves it, also if there is nothing in it.
+    if not (shown := kept.get(SHOWN, {})):
         return {}
+    offer: Row = kept.get("offer", {})
     root = Path(os.path.realpath(radar.canonical_workspace(ws)))
     # A folder of several can have only a link to one of them.
     roots = [root, *map(Path, own_changes.linked(root))]
-    gits: dict[str, str] = kept.get("offer", {}).get("ids", {})
+    unread: list[str] = offer.get("unread", [])
+    gits: dict[str, str] = {**offer.get("ids", {}), **dict.fromkeys(unread, "")}
     # Two checkouts can be of one repository. That one is asked for once.
     same: dict[str, list[str]] = {}
     for git, id_ in sorted(gits.items(), key=lambda one: Path(one[0]).parent):
-        if any(Path(git).parent.is_relative_to(at) for at in roots):
+        if any(Path(git).is_relative_to(at) for at in roots):
             same.setdefault(id_ or git, []).append(git)
-    none: dict[str, str] = kept.get("pulls", {}).get("none", {})
+    now, last = time.time(), kept.get("pulls", {})
+
+    def why(git: str) -> str:
+        """Why nobody asks for this checkout. It says when that was seen, unless it is seen all the time."""
+        if git in unread:
+            return "Git cannot read it"
+        if not gits[git]:
+            return "there is no commit yet"
+        if Path(git).name != ".git":
+            return "it has no checkout of its own"
+        if git in last.get("only_here", ()):
+            return f"there was no remote on GitHub {since(now - last['tried'])} ago"
+        return ""
+
     repos: dict[str, Row] = {}
     for id_, its in same.items():
-        ways = [Path(git) for git in its]
+        whys = [why(git) for git in its]
         name, *also = [
             threads.one_line((way.parent if way.name == ".git" else way).name, 80)
-            for way in ways
+            for way in map(Path, its)
         ]
         repos[id_] = {
             **{"name": name, "also": also, "asked": shown["covered"].get(id_, 0.0)},
             **{"lacks": shown["lacks"].get(id_, "")},
-            "none": next((none[git] for git in its if git in none), ""),
+            # One of several is enough to ask for all.
+            "none": whys[0] if all(whys) else "",
         }
-    off: list[str] = [] if repos else kept.get("offer", {}).get("off", [])
+    off: list[str] = [] if repos else offer.get("off", [])
     # What was said here just now counts at once, also before the next look.
-    now, mine, damaged = time.time(), dict[str, list[float]](), ""
+    mine, damaged = dict[str, list[float]](), ""
     try:
         mine = left(state)
     except OSError, ValueError:
@@ -327,10 +343,11 @@ def _of_project(state: Path, ws: Path) -> Row:
 
 
 def of_project(state: Path, ws: Path) -> Row:
-    """For `harness radar` and the brief. A list that cannot be read stops nobody, and is named there already."""
-    with suppress(*neighbours.broken()):
+    """For `harness radar` and the brief. A list that cannot be read stops nobody."""
+    try:
         return _of_project(state, ws)
-    return {}
+    except neighbours.broken() as exc:
+        return {"trouble": neighbours.why(exc)}
 
 
 def _one(row: Row, now: float) -> str:
@@ -375,8 +392,8 @@ def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
 
 
 def render(found: Row, now: float | None = None) -> list[str]:
-    """For `harness radar`: all of the project, and what nobody can know."""
-    if not found:
+    """For `harness radar`: all of the project, and what nobody can know. That the list cannot be read is said there."""
+    if "rows" not in found:
         return []
     now = time.time() if now is None else now
     rows = [row for row in found["rows"] if not row["old"]]
@@ -388,8 +405,8 @@ def render(found: Row, now: float | None = None) -> list[str]:
 
 def listing(found: Row, now: float) -> list[str]:
     """For `harness radar pulls`: each one, also the very old ones and those that are left alone."""
-    if not found:
-        return ["GitHub has not been asked yet."]
+    if "rows" not in found:
+        return [found.get("trouble", "GitHub has not been asked yet.")]
     out = _asked(found, now)
     out += [f"  * {_one(row, now)}" for row in found["rows"]]
     for row in found["left"]:
@@ -415,14 +432,14 @@ def _asked(found: Row, now: float) -> list[str]:
             # That is said with the numbers, in `harness radar` as well.
             continue
         else:
-            how = one["none"] and f"Not asked for, because there is {one['none']}:"
+            how = one["none"] and f"Not asked for, because {one['none']}:"
         also = f" (also in {migration_view.listed(one['also'])})" if one["also"] else ""
         name = f"{one['name']}{also}"
         lines.setdefault(how or "GitHub has not been asked yet for", []).append(name)
     if found["off"]:
         return ["GitHub is not asked for this project, because it is switched off."]
     if not found["repos"]:
-        return ["No repository of a project in T3 is known here yet."]
+        return ["No repository of a project in T3 is known here."]
     return [f"{how} {migration_view.listed(its, 20)}." for how, its in lines.items()]
 
 

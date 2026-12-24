@@ -897,11 +897,11 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             lines = ""
         is_ = _Told(began, latest, at, settled, light, lines, warned, text(asked))
         rows.append((*key, *is_[:4], is_.said(said)))
-    if all_.pulls or all_.lacks or migration_view.kept(db, "pulls_shown"):
-        from harness_core import pulls
+    from harness_core import pulls
 
-        for me, thing in pulls.tell(db, state, all_, here, lying, now):
-            ready[me].append(thing)
+    # Also if there is none: that is an answer, and not the same as no answer.
+    for me, thing in pulls.tell(db, state, all_, here, lying, now):
+        ready[me].append(thing)
     neighbours.lay(state, ready, lying)
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
     db.executemany(

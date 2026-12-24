@@ -69,18 +69,20 @@ def offer(
     links: list[str],
     ids: Mapping[str, str],
     failed: Collection[str] = (),
-) -> tuple[Row, dict[str, str]]:
-    """What this machine has for new work, and what the repositories of its projects are called on every machine. One that
-    has just failed is not asked again for that."""
+) -> tuple[Row, dict[str, str], list[str]]:
+    """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
+    which nobody can say it. One that has just failed is not asked again for that."""
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
+    all_: dict[str, None] = {}
     found: list[Row] = []
     for id_, folder in projects:
         repos, bases = list[str](), Counter[tuple[str, bool]]()
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
                 bases[_base(git)] += 1
+                all_[str(git)] = None
                 # One that cannot be read says so in the look, and the others of the project count.
                 with suppress(HarnessError):
                     if str(git) not in known and (
@@ -93,7 +95,7 @@ def offer(
         about = {"id": id_, "base": base, "server": server}
         found.append({**about, "repos": sorted(filter(None, repos))})
     disk = os.statvfs(Path.home())
-    return {
+    has: Row = {
         # Rounded, so that not every look says something new.
         "busy": round(_busy() / 5) * 5,
         "memory": _memory(),
@@ -101,7 +103,8 @@ def offer(
         "projects": found,
         "providers": Catalog().ready(),
         "links": links,
-    }, known
+    }
+    return has, known, [git for git in all_ if git not in known]
 
 
 # ---- Who is near --------------------------------------------------------------------------------------------------------
