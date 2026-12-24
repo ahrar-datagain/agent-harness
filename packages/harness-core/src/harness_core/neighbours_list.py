@@ -642,8 +642,9 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
         # What lies ready stays there, whatever becomes of it: the other one may have been told.
         tells = at == READY or at is None and (me, peer, thing) in real
         if tells and settled:
-            # The two are in touch already. Nobody has to do anything.
-            at = now
+            # The two are in touch, and nobody has to do anything. If that was before this began, it may have been about
+            # something else. Then it is said once they have not talked for a while and one of them changes it again.
+            at = now if at == READY else 0
         elif tells and peer:
             begins = _begins((here, me), address(peer), *last_[me, peer])
             who = {**_about(all_, address(peer)), "begins": begins, "peer": peer}

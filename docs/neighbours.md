@@ -33,8 +33,11 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
 - More than 20 threads at one place are told nothing. `harness radar` shows them as one line with their number.
 
 **It is settled once both have heard from each other**, counted from half an hour before it began. T3 records who writes
-to whom, so nobody reports it. Until then `harness radar` shows it as not answered. Two that are in touch already are told
-nothing: on 24 December the first two pairs had both agreed on it before the line came.
+to whom, so nobody reports it. Until then `harness radar` shows it as not answered.
+
+**Two that are in touch are told nothing**: both have heard from each other in the last half hour. On 24 December the first
+two pairs had both agreed on it before the line came. If they have talked about something else, it is said as soon as half
+an hour has gone by without a word and one of them changes that place again.
 
 ## Commands
 

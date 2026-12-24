@@ -470,27 +470,53 @@ def test_what_was_small_and_is_not_any_more_is_told_then_and_once(one: Machine) 
     assert "Not settled yet" in str(neighbours.short(one.seen("alpha"), time.time()))
 
 
-@pytest.mark.parametrize("first", ["talk", "look"])
-def test_two_that_are_in_touch_already_are_not_told(one: Machine, first: str) -> None:
-    """Both had agreed on it, and were then told to write to each other."""
+def talk(one: Machine) -> None:
+    one.wrote("alpha", one, "beta")
+    one.wrote("beta", one, "alpha")
+
+
+def test_two_that_are_in_touch_are_told_only_if_they_go_on_without_a_word(
+    one: Machine,
+) -> None:
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.look()
+    now = time.time()
+    # About this, or about something else. Nobody but them can know.
+    talk(one)
+    one.edits(a, "found += row", "found += 2 * row")
+    one.edits(b, "found += row", "found += 3 * row")
+    one.look()
+    assert not one.told("alpha") and not one.told("beta")
+    assert "· settled ·" in str(neighbours.render(one.seen("beta"), time.time()))
+    assert not one.seen("beta")["waiting_here"]
+    # Still in touch, and later nobody has changed anything.
+    one.edits(b, "found += 3 * row", "found += 4 * row", when=now + 1200)
+    for later in (1210, 7200):
+        one.look(now + later)
+        assert not one.told("alpha") and not one.told("beta"), later
+    one.edits(a, "found += 2 * row", "found += 5 * row", when=now + 7300)
+    one.look(now + 7310)
+    for name in ("alpha", "beta"):
+        assert "Settle it directly" in one.told(name), name
+
+
+def test_what_lies_ready_is_taken_back_once_they_have_talked(one: Machine) -> None:
     a, b = one.thread("alpha"), one.thread("beta")
     one.look()
     one.edits(a, "found += row", "found += 2 * row")
     one.edits(b, "found += row", "found += 3 * row")
-    if first == "look":
-        # What lies ready and was not read is taken back.
-        one.look()
-        assert len(neighbours.lying(one.config.state)) == 2
+    one.look()
+    assert len(neighbours.lying(one.config.state)) == 2
     one.wrote("alpha", one, "beta")
-    if first == "talk":
-        one.look()
-        assert "Settle it directly" in one.told("alpha"), "nobody has answered yet"
+    one.look()
+    assert "Settle it directly" in one.told("alpha"), "nobody has answered yet"
     one.wrote("beta", one, "alpha")
     one.look()
-    assert not one.told("alpha") and not one.told("beta")
-    assert "· settled ·" in str(neighbours.render(one.seen("beta"), time.time()))
-    # And not later either, when the talk is long over.
-    one.look(time.time() + 7200)
+    assert not one.told("beta")
+    # That was after it had begun, so it is settled for good.
+    now = time.time()
+    one.edits(b, "found += 3 * row", "found += 4 * row", when=now + 7200)
+    one.look(now + 7210)
     assert not one.told("alpha") and not one.told("beta")
 
 
