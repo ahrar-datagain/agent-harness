@@ -113,17 +113,19 @@ supplier's hold restores the original contributions without another hand-in.
 
 No reply prints a command that takes commits out of a branch. Whether anybody
 else still has a change is a guess: a commit can be shared, copied, undone or
-changed further, and four rules that were tried each missed a day. So the reply
-prints a `git log` with both ends and judges nothing. It shows every commit
-below the later unit's end, everything that a branch still has from before the
-correction of its parent, or what an accepted source had and the new tip does
-not. Copies under another ID are shown too. Whoever knows the branch decides
-what stays, and leaves out the rest.
+changed further, and four rules that were tried each missed a day. So the
+reply prints a `git log` with both ends and judges nothing. It shows what lies
+between the unit's accepted end, or the published line, and the later unit's
+end, everything that a branch still has from before the correction of its
+parent, or what an accepted source had and the new tip does not. Copies under
+another ID are shown too. Whoever knows the branch decides what stays, and
+leaves out the rest.
 
 The plain `git rebase` onto a commit of the line brings every commit over whose
-change is not there at that moment, also one that was published and undone. It
-leaves out what was made in a merge commit itself. For a merge on the writer's
-branch the reply names that commit and shows how to look at it.
+change is not there at that moment, also where a copy under another ID was
+published and undone. A commit that was published under its own ID stays behind,
+also when it was undone since. What was made in merge commits themselves is left
+out. The reply says so for a merge on the writer's branch and shows how to look.
 
 ## When a line moves or a command stops
 

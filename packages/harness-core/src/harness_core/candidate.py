@@ -225,13 +225,6 @@ def _piece(
         raise work.LocalRefusal(
             exc.code, f"{key} · {member.unit} · {exc.said}"
         ) from None
-    if not comes.linear:
-        raise work.LocalRefusal(
-            "candidate_not_linear",
-            f"{member.unit} has a merge commit in {key}. In the writer's checkout run "
-            f"`git rebase --reapply-cherry-picks {target}` to use the Build on commit and hand in again. "
-            "That leaves out what was made in the merge commit itself.",
-        )
     if comes.conflicts or comes.clashing:
         raise _conflict(repo, key, member, earlier, published, comes, release=release)
     if comes.error:
@@ -835,8 +828,8 @@ def _start(
         if len(parents) != 1:
             base = current.base[key]
             merge = (
-                f" That leaves out what was made in the merge commit {commit[:12]} itself."
-                f" `git log --merges --cc {base}..{tip}` shows it."
+                f" That leaves out what was made in merge commits themselves, as in {commit[:12]}."
+                f" `git log --merges --remerge-diff {base}..{tip}` shows it."
                 if parents
                 else ""
             )

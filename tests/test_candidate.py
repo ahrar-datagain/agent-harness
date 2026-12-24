@@ -2924,21 +2924,30 @@ def test_a_corrected_parent_shows_what_goes_in_each_repository(
     assert not any(m["blocked"] for m in after["members"])
 
 
+@pytest.mark.parametrize("made", ["a new file", "kept as in one parent"])
 def test_a_plain_rebase_names_the_merge_commit_and_what_goes_with_it(
-    repo: Path, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str], made: str
 ) -> None:
-    topic(repo, "side", "side", "side")
+    git(repo, "update-ref", LINE, topic(repo, "p", "keep", "kept as in one parent"))
+    git(repo, "merge", "-q", "--ff-only", "p")
+    git(repo, "switch", "-qC", "side", "main")
+    git(repo, "rm", "-q", "keep")
+    git(repo, "commit", "-qm", "without it")
     topic(repo, "a", "a", "first")
     git(repo, "switch", "a")
-    git(repo, "merge", "-q", "--no-commit", "--no-ff", "side")
-    (repo / "x").write_text("made in the merge")
-    git(repo, "add", "--", "x")
-    git(repo, "commit", "-qm", "merge")
+    if made == "a new file":
+        git(repo, "merge", "-q", "--no-commit", "--no-ff", "side")
+        (repo / "x").write_text(made)
+        git(repo, "add", "--", "x")
+        git(repo, "commit", "-qm", "merge")
+    else:
+        # The merge refuses what the other side did, so it looks like its first parent.
+        git(repo, "merge", "-q", "-s", "ours", "-m", "merge", "side")
     merge = git(repo, "rev-parse", "HEAD")
     git(repo, "switch", "main")
     message = accept(repo, capsys, "a", ok=False)["message"]
-    assert f"leaves out what was made in the merge commit {merge[:12]}" in message
-    assert "made in the merge" in git(repo, *_advice(message, "git log ")[1:])
+    assert f"made in merge commits themselves, as in {merge[:12]}" in message
+    assert "+" + made in git(repo, *_advice(message, "git log ")[1:])
 
 
 def test_a_plain_rebase_keeps_what_was_published_and_undone(
