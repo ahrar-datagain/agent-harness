@@ -9,6 +9,7 @@ import shlex
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache, cached_property
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, NamedTuple, cast
 
@@ -26,6 +27,8 @@ from harness_core.leak.repository import lines
 
 type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
+# From when to when an item was open.
+type Span = tuple[float, float]
 
 
 type Doubt = Literal[
@@ -61,17 +64,6 @@ class WorkElsewhere(NamedTuple):
     branch: str
 
 
-class Others(NamedTuple):
-    """What other items have in one repository.
-
-    `handed_in` has the commits that they handed in. `open` says from when to when one of
-    them was open that has a folder or a branch in common with this item.
-    """
-
-    handed_in: Sequence[str] = ()
-    open: Sequence[tuple[float, float]] = ()
-
-
 class Said(NamedTuple):
     """What was said of an item's work since the item was started or last opened again.
 
@@ -83,7 +75,8 @@ class Said(NamedTuple):
     that one left them there. `there` has the commits that were checked out when it was
     opened again, by repository. What they have is not the work of this round. `ended` has
     what each close before that judged there. It is empty where an older version closed it.
-    `others` is about the other items there, by repository.
+    `open` says by repository from when to when another item was open that has a folder or a
+    branch in common with this one.
     """
 
     handed_in: Mapping[str, str] = {}
@@ -92,7 +85,7 @@ class Said(NamedTuple):
     older: bool = False
     there: Mapping[str, Sequence[str]] = {}
     ended: Mapping[str, Sequence[str]] = {}
-    others: Mapping[str, Others] = {}
+    open: Mapping[str, Sequence[Span]] = {}
 
 
 NOTHING_SAID = Said()
@@ -717,35 +710,39 @@ _MADE = re.compile(
     r"|cherry-pick: (?!fast-forward$)|(merge|pull)\b.*: Merge made by "
 )
 # About a rebase, which makes all that lies above the commit it names.
-_REBASED = re.compile(r"(rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
+_REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
+# About a branch that got its log from another one, which it names.
+_TAKEN = re.compile(r"Branch: (?:renamed|copied) refs/heads/(\S+) to ")
+type _Move = tuple[str, str, int, str]
 
 
 class _Around(NamedTuple):
     """Whoever else can have made what was there before the start."""
 
-    items: Others
-    # The tips of the other branches and folders, and the names of the item's own branches.
-    tips: Sequence[str]
+    # From when to when another item was open in one of this item's folders or branches.
+    spans: Sequence[Span]
+    # The names of the item's own branches, and what it handed in itself.
     mine: Collection[str]
-    # What this item handed in itself.
     given: Collection[str]
-    # The names of the other branches. Their logs say where they were before.
-    names: Sequence[str]
+    # Where each other branch here stands.
+    tips: Mapping[str, str]
 
 
-def _around(repo: Row, sources: Sequence[dict[str, str]], items: Others) -> _Around:
+def _around(
+    repo: Row, sources: Sequence[dict[str, str]], spans: Sequence[Span]
+) -> _Around:
     """The branch that is named like the line is left out. A clone puts there what it finds."""
     folders = {s["checkout"] for s in sources}
-    root = {"path": repo["path"], "branch": repo["branch"], "oid": repo["head_oid"]}
-    trees = [root, *repo["worktrees"]]
+    root = {"path": repo["path"], "branch": repo["branch"]}
     mine = {s["branch"] for s in sources}
-    mine |= {t["branch"] or "" for t in trees if t["path"] in folders}
+    mine |= {
+        t["branch"] or "" for t in (root, *repo["worktrees"]) if t["path"] in folders
+    }
     line = (repo["line"] or "").removeprefix(parity.REMOTE).partition("/")[2]
-    others = [b for b in repo["branches"] if b["branch"] not in {*mine, line}]
-    names, tips = [b["branch"] for b in others], [b["oid"] for b in others]
-    tips += [t["oid"] for t in trees if not t["branch"] and t["path"] not in folders]
+    apart = {*mine, line}
+    tips = {b["branch"]: b["oid"] for b in repo["branches"] if b["branch"] not in apart}
     given = {s["commit"] for s in sources} - {""}
-    return _Around(items, [tip for tip in tips if tip], mine - {""}, given, names)
+    return _Around(spans, mine - {""}, given, tips)
 
 
 def _branch(here: Path) -> str:
@@ -919,89 +916,106 @@ class _Comparisons:
         self._leave_out_what_was_there()
 
     @cached_property
-    def elsewhere(self) -> set[str]:
-        """What another item handed in, or another branch or folder has, here or on a remote.
+    def logs(self) -> tuple[list[_Move], dict[str, list[_Move]]]:
+        """What Git's log says of the item's own branches, and of each other one here.
 
-        Whoever has work that the item made or handed in since its start got from there what
-        lies below it, if no log of a branch says that the branch was at it before. The same
-        goes for what it handed in of the older work of its own branch.
+        A branch that is renamed or copied takes its log along. So the log of another branch
+        can begin with that of one of the item's.
         """
-        apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
-        remotes = parity.read(self.repo, "rev-parse", *apart, "--remotes").decode()
-        handed = self.around.items.handed_in
-        others = [*handed, *self.around.tips, *remotes.split()]
-        done = self.made | {*self.around.given}
-        own = done - self.history.below(*self.starts).keys() | self.claimed
-        # Git reads only the branches that have any of what is not published here.
+        mine, own, others = self.around.mine, list[_Move](), dict[str, list[_Move]]()
+        for name in {*mine, *self.around.tips}:
+            moves = parity.ref_moves(self.repo, "refs/heads/" + name)
+            if name in mine:
+                own += moves
+                continue
+            others[name] = moves
+            for n, (*_, why) in enumerate(moves):
+                if (was := _TAKEN.match(why)) and was[1] in mine:
+                    own += moves[:n]
+        return own, others
+
+    @cached_property
+    def graph(self) -> dict[str, list[str]]:
+        """What lies above or below something that is not published here, each with its parents.
+
+        In the other branches, and in what a log says of a rebase. One read for them all.
+        """
         parents, new = self.history.parents, self.unpublished
         first = [c for c in parents if c in new and not new & {*parents[c]}]
+        if not first:
+            return {}
+        own, others = self.logs
+        asked = {*self.around.tips.values()}
+        for before, after, _, why in chain(own, *others.values()):
+            if onto := _REBASED.findall(why):
+                asked |= {before, after, *onto}
+        how = ("--parents", "--topo-order", "--ignore-missing", "--stdin")
         near = (f"--ancestry-path={c}" for c in first)
-        found = self._graph(others, *near) if first else {}
-        there = {c: up for c, up in found.items() if c not in own}
-        refs = ["refs/heads/" + name for name in self.around.names]
-        were = [move[1] for ref in refs for move in parity.ref_moves(self.repo, ref)]
-        return {*_below(there, *others, *were)}
+        data = lines([*asked, "^" + self.line])
+        rows = parity.read(self.repo, "rev-list", *how, *near, data=data)
+        return {c: up for c, *up in map(str.split, rows.decode("ascii").splitlines())}
 
-    @property
-    def claimed(self) -> set[str]:
-        """What the item handed in and its branch made. No other item can take that away."""
-        return self.made & {*self.around.given}
+    def _made(self, moves: Sequence[_Move]) -> set[str]:
+        """What was made there by Git's log.
 
-    def _graph(self, tips: Collection[str], *how: str) -> dict[str, list[str]]:
-        """What these have and the line does not, latest first, each with its parents."""
-        asked = lines([*tips, "^" + self.line])
-        how = ("--parents", "--topo-order", "--ignore-missing", "--stdin", *how)
-        rows = parity.read(self.repo, "rev-list", *how, data=asked).decode("ascii")
-        return {c: up for c, *up in map(str.split, rows.splitlines())}
+        A move to a commit that was there does not say who made that. A merge makes only its
+        own, and a rebase what it put above the commit that it names and had not found there.
+        """
+        made = {after for _, after, _, why in moves if _MADE.match(why)}
+        for before, after, _, why in moves:
+            for onto in _REBASED.findall(why):
+                new = _below(self.graph, after).keys()
+                made |= new - _below(self.graph, before, onto).keys()
+        return made
+
+    @cached_property
+    def made(self) -> set[str]:
+        """What the item's own branches made by Git's logs."""
+        return self._made(self.logs[0])
+
+    @cached_property
+    def elsewhere(self) -> set[str]:
+        """What another branch here has and made by its own log.
+
+        That somebody only has a commit says nothing. Whoever has it can have it from the item.
+        """
+        found = set[str]()
+        for name, moves in self.logs[1].items():
+            if (tip := self.around.tips[name]) in self.graph:
+                found |= self._made(moves) & _below(self.graph, tip).keys()
+        return found
 
     def _theirs(self) -> set[str]:
         """What was there before the start, is not published, and is somebody else's.
 
         Never what this item handed in, if its own branch made it. First whether another item
         was open in the same folder or branch when it was made. Then whether the item's own
-        branch made it, and who else has it.
+        branch made it, or another one.
         """
         if not self.older:
             return set()
-        there, spans = self.elsewhere - self.made, self.around.items.open
-        older, theirs, claimed = {*self.older}, set[str](), self.claimed
+        there, spans = self.elsewhere - self.made, self.around.spans
+        older, theirs = {*self.older}, set[str]()
+        # What the item handed in and its branch made. No other item can take that away.
+        claimed = self.made & {*self.around.given}
         for commit in reversed(self.older):
             when, below = self.history.times[commit], self.history.parents[commit]
-            # Git and the harness count whole seconds. What was made in the one in which an
-            # item closed counts as made after that.
-            open_here = any(a <= when < b for a, b in spans) and commit not in claimed
+            # Git and the harness count whole seconds. In the one in which an item was started
+            # or closed, nothing says which of the two came first.
+            open_here = any(a < when < b for a, b in spans) and commit not in claimed
             # On top of the item's own work it cannot be left out alone.
             if (commit in there or open_here) and older.intersection(below) <= theirs:
                 theirs.add(commit)
         return theirs
 
-    @cached_property
-    def made(self) -> set[str]:
-        """What the item's own branches made by Git's logs.
-
-        A move to a commit that was there does not say who made that. A merge makes only its
-        own, and a rebase what it put above the commit that it names and had not found there.
-        """
-        made, rebased = set[str](), list[tuple[str, str, str]]()
-        for name in self.around.mine:
-            moves = parity.ref_moves(self.repo, "refs/heads/" + name)
-            for before, after, _, why in moves:
-                if _MADE.match(why):
-                    made.add(after)
-                elif found := _REBASED.match(why):
-                    rebased.append((before, after, found[2]))
-        if rebased:
-            above = self._graph({c for one in rebased for c in one})
-            for before, after, onto in rebased:
-                made |= _below(above, after).keys() - _below(above, before, onto).keys()
-        return made
-
     def strange(self) -> list[str]:
         """What nobody has published and can be somebody else's, latest first.
 
-        That is what was there before the start, and what came from another branch since.
+        That is what was there before the start, and what the item's branch did not make and
+        another one here has too.
         """
-        found = {*self.older} | self.elsewhere - self.made
+        shared = _below(self.graph, *self.around.tips.values()).keys()
+        found = {*self.older} | shared - self.made
         return [c for c in self.history.parents if c in self.unpublished & found]
 
     def _leave_out_what_was_there(self) -> None:
@@ -1227,7 +1241,7 @@ def check_submission(
             starts.get(key, ()),
             said.there.get(key, ()),
             said.ended.get(key, ()),
-            _around(repo, [*scope[key], *checked[key]], said.others.get(key, Others())),
+            _around(repo, [*scope[key], *checked[key]], said.open.get(key, ())),
         )
         # Its own folder and branch can replace it: that is what an amended fix does.
         if (
@@ -1373,7 +1387,7 @@ def _member_issues(
     starts: Sequence[str],
     there: Sequence[str],
     ended: Sequence[str],
-    other_items: Others,
+    spans: Sequence[Span],
     files: Sequence[str],
     given: Mapping[str, str],
     named: bool,
@@ -1454,7 +1468,7 @@ def _member_issues(
         starts,
         there,
         ended,
-        _around(repo, sources, other_items),
+        _around(repo, sources, spans),
     )
     if named and saved_tree == checks.trees[judged] and fixed not in checks.trees:
         # This is what was handed in, and Git has that commit no more.
@@ -1544,6 +1558,9 @@ def _member_issues(
                 f" {label} does not have: {titles(others)}. Look whose they are with"
                 f" `{log}`. What is the item's own among them has to be published too."
                 f" If they are somebody else's, hand in a commit without them{without}."
+                " If their branch was landed and removed since, one step is enough: put the"
+                " item's branch on the published commit that has the item's own change, and"
+                " hand that in."
             )
         if own:
             said += (
@@ -2069,7 +2086,7 @@ def close_projection(
                 starts=(starts or {}).get(name, ()),
                 there=said.there.get(name, ()),
                 ended=said.ended.get(name, ()),
-                other_items=said.others.get(name, Others()),
+                spans=said.open.get(name, ()),
                 elsewhere=elsewhere,
                 saved_tree=said.handed_in.get(name),
                 again=said.again,

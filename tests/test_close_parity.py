@@ -2658,14 +2658,16 @@ def shown_by_the_only_git_command(said: str) -> str:
     return subprocess.run(way, capture_output=True, check=True, text=True).stdout
 
 
-# What became of the branch that an item was started on, and whether that still has its commit.
+# What became of the branch that an item was started on, and whether its log still says that it
+# made its commit.
 STACKED = {
     "is as it was": True,
     "has gone on": True,
     "has taken over the item's work": True,
-    "is gone, and its item handed the commit in": True,
-    "is only on the remote": True,
+    "is gone, and its item handed the commit in": False,
+    "is only on the remote": False,
     "was rebased": False,
+    "was rebased, except for its first commit": False,
     "went on, and the item was rebased onto it": False,
     "is gone": False,
     "is gone, and this item's own branch was pushed": False,
@@ -2685,6 +2687,8 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     base = "1\n2\n3\n4\nunfinished\n"
     if "beside" in parent:
         base = "1\nunfinished\n3\n4\n5\n"
+    if "except" in parent:
+        change(above, "unfinished too", "helper")
     below, first = change(above, base), {}
     if "handed" in parent:
         first = work.start_work(
@@ -2706,7 +2710,7 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     elif "taken over" in parent:
         # A fast-forward. Only the log of that branch still says that it had its commit before.
         git(above, "merge", "-q", "--ff-only", "topic")
-    elif parent == "was rebased":
+    elif parent.startswith("was rebased"):
         git(above, "commit", "-q", "--amend", "-m", "rebased")
     elif "gone" in parent or "remote" in parent:
         git(root, "worktree", "remove", "--", str(above))
@@ -2736,7 +2740,8 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     assert below[:7] in said and "unfinished" in said
     assert f"commit {below}" in shown_by_the_only_git_command(said)
     assert "hand in a commit without them, or close unverified" in said
-    # Only somebody who knows whose they are leaves them out.
+    # Only somebody who knows whose they are leaves them out. That is the one step.
+    assert "put the item's branch on the published commit" in said
     git(area, "reset", "-q", "--hard", LINE)
     submit(config, area, wid)
     closed = close()
@@ -2770,6 +2775,7 @@ FIRST = {
     "a closed item": True,
     "an item that was closed before": False,
     "an item that was closed in the same second": False,
+    "an item that was started in the same second, and closed": False,
     "no item": False,
 }
 
@@ -2788,6 +2794,13 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
     git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
     git(root, "worktree", "add", "-qb", "topic", str(area))
     ago, above = int(time.time()) - 100, ""
+
+    def commit(when: int) -> str:
+        with monkeypatch.context() as clock:
+            clock.setenv("GIT_COMMITTER_DATE", f"@{when} +0000")
+            return change(area, "1\n2\n3\n4\nfirst\n")
+
+    older = commit(ago) if "started" in first else ""
     if first != "no item":
         above = work.start_work(
             config, area, WRITER, title="1", raw_files=["item"], offline=True, now=ago
@@ -2805,12 +2818,9 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
         )
         assert closed["ok"]
 
-    if "was closed" in first:
+    if FIRST[first] is False and above:
         give_up(ago + 50)
-    with monkeypatch.context() as clock:
-        if "second" in first:
-            clock.setenv("GIT_COMMITTER_DATE", f"@{ago + 50} +0000")
-        older = change(area, "1\n2\n3\n4\nfirst\n")
+    older = older or commit(ago + 50 if "closed in" in first else int(time.time()))
     if first == "a closed item":
         give_up(int(time.time()) + 1)
     git(root, "branch", "integration", older)
@@ -2916,9 +2926,7 @@ def test_a_refusal_names_the_first_change_and_takes_nothing_out(
     submit(config, area, wid)
     if "Git's log" in first:
         git(root, "reflog", "expire", "--expire=now", "--all")
-    # What the parent has too is left to that branch. So nothing of the item is there yet.
-    alone = "the parent has it" not in first
-    line = edit(root, "1", "mine") if alone else change(root, "a peer's", "more")
+    line = edit(root, "1", "mine")
     git(root, "update-ref", LINE, line)
     refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=line)
     [issue] = refused["decision"]["parity"]["issues"]
@@ -2958,12 +2966,7 @@ def test_a_landed_commit_is_named_and_nothing_takes_it_out(
     line = "mine\n2\n3\n4\n5\n" if up else "1\n2\n3\n4\nof a peer\n"
     git(root, "update-ref", LINE, change(root, line))
     closed = work.done_work(config, root, WRITER, work_id=wid)
-    decided = closed["decision"]["parity"]
-    if up and not since:
-        # Git cannot tell this from a branch that the item was started on.
-        assert closed["ok"] and "does not have" in str(decided["warnings"])
-        return
-    [issue] = decided["issues"]
+    [issue] = closed["decision"]["parity"]["issues"]
     said = issue["message"]
     assert not closed["ok"] and f"{landed[:7]} " in said
     assert f"commit {landed}" in shown_by_the_only_git_command(said)
@@ -2974,11 +2977,7 @@ def finished_before(root: Path, area: Path, made: str) -> str:
     first = area if "branch" in made else area.with_name("made")
     how = ["-b", "topic"] if first == area else ["--detach"]
     git(root, "worktree", "add", "-q", *how, str(first), LINE)
-    # Not in the second in which an item is started. That one would count as open already.
-    with patch.dict(
-        "os.environ", GIT_COMMITTER_DATE=f"@{int(time.time()) - 100} +0000"
-    ):
-        own = change(first, "1\n2\nown\n4\n5\n")
+    own = change(first, "1\n2\nown\n4\n5\n")
     if first != area:
         git(first, "switch", "-qc", "topic")
         git(root, "worktree", "remove", "--", str(first))
@@ -3038,6 +3037,113 @@ def test_who_got_a_commit_from_the_item_does_not_say_whose_it_is(
     [issue] = closed["decision"]["parity"]["issues"]
     assert not closed["ok"] and own[:7] in issue["message"]
     assert " rebase " not in issue["message"]
+
+
+# Who had the item's older commit before the item's own branch had it.
+HAD = (
+    "a branch",
+    "a branch that was reset to it",
+    "a branch that was fast-forwarded to it",
+    "a remote branch",
+    "another item's hand-in",
+)
+
+
+@pytest.mark.parametrize("has", HAD)
+def test_whoever_only_has_a_commit_does_not_say_whose_it_is(
+    config: paths.HarnessPaths, tmp_path: Path, has: str
+) -> None:
+    """No log shows who made it. The line has the item's own change alone.
+
+    A thread that moves to another machine comes there without its logs. So whatever was
+    there before looks older than the item's own branch.
+    """
+    root, area, there = remote(tmp_path), tmp_path / "area", tmp_path / "there"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "worktree", "add", "-q", "--detach", str(there), LINE)
+    older = change(there, "1\n2\n3\n4\nolder\n")
+    if "hand-in" in has:
+        begun = work.start_work(
+            config, there, WRITER, title="other", raw_files=["item"], offline=True
+        )
+        submit(config, there, begun["item"]["id"])
+    git(root, "worktree", "remove", "--", str(there))
+    if "that was" in has:
+        git(root, "worktree", "add", "-qb", "other", str(there), LINE)
+        how = ["reset", "--hard"] if "reset" in has else ["merge", "--ff-only"]
+        git(there, how[0], "-q", how[1], older)
+    elif "remote" in has:
+        git(root, "update-ref", "refs/remotes/origin/other", older)
+    elif "hand-in" not in has:
+        git(root, "branch", "other", older)
+    git(root, "worktree", "add", "-qb", "topic", str(area), older)
+    wid = start(config, area, "item")
+    change(area, "mine\n2\n3\n4\nolder\n")
+    submit(config, area, wid)
+    git(root, "update-ref", LINE, change(root, "mine\n2\n3\n4\n5\n"))
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    assert not closed["ok"] and f"{older[:7]} " in issue["message"]
+
+
+@pytest.mark.parametrize("how", ["renamed", "copied", "copied twice"])
+def test_a_log_that_was_taken_along_still_speaks_for_the_items_branch(
+    config: paths.HarnessPaths, tmp_path: Path, how: str
+) -> None:
+    """A backup has the log of the item's branch, which was made again after that."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    older = finished_before(root, area, "in the branch")
+    if how == "renamed":
+        git(area, "branch", "-m", "topic", "backup")
+    else:
+        git(area, "branch", "-c", "topic", "backup")
+        if "twice" in how:
+            git(area, "branch", "-c", "backup", "second")
+            git(area, "branch", "-D", "backup")
+        git(area, "switch", "-q", "--detach")
+        git(area, "branch", "-D", "topic")
+    git(area, "switch", "-qc", "topic")
+    wid = start(config, area, "item")
+    change(area, "mine\n2\nown\n4\n5\n")
+    submit(config, area, wid)
+    git(root, "update-ref", LINE, change(root, "mine\n2\n3\n4\n5\n"))
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    said = issue["message"].partition("made these before the start")[2]
+    assert not closed["ok"] and f"{older[:7]} " in said
+
+
+@pytest.mark.parametrize("other", ["picked it", "is the parent"])
+def test_what_two_logs_say_that_they_made_is_the_items(
+    config: paths.HarnessPaths, tmp_path: Path, other: str
+) -> None:
+    """A pick onto the same parent in the same second gives the very same commit.
+
+    And `git branch -c` copies the log. If the item's branch is such a copy of the parent,
+    this refuses too much: the commit is the parent's.
+    """
+    root, area, there = remote(tmp_path), tmp_path / "area", tmp_path / "there"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "worktree", "add", "-qb", "other", str(there), LINE)
+    with patch.dict("os.environ", GIT_COMMITTER_DATE="@1700000000 +0000"):
+        if "picked" in other:
+            git(root, "worktree", "add", "-qb", "topic", str(area), LINE)
+            older = change(area, "1\n2\n3\n4\nolder\n")
+            git(there, "cherry-pick", older)
+        else:
+            older = change(there, "1\n2\n3\n4\nolder\n")
+            git(there, "branch", "-c", "topic")
+            git(root, "worktree", "add", "-q", str(area), "topic")
+    assert git(there, "rev-parse", "HEAD").decode().strip() == older
+    wid = start(config, area, "item")
+    change(area, "mine\n2\n3\n4\nolder\n")
+    submit(config, area, wid)
+    git(root, "update-ref", LINE, change(root, "mine\n2\n3\n4\n5\n"))
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    said = issue["message"].partition("made these before the start")[2]
+    assert not closed["ok"] and f"{older[:7]} " in said
 
 
 @pytest.mark.parametrize("open_then", [False, True])

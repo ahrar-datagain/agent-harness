@@ -4014,7 +4014,8 @@ def _said(
             judged = basis.get("commits", {})
             ended = {k: (*ended.get(k, ()), judged.get(k, "")) for k in scope}
             said = said._replace(named=basis.get("named", {}))
-    said = said._replace(others=_others(conn, str(item["id"]), scope) if scope else {})
+    beside = _open_beside(conn, str(item["id"]), scope) if scope else {}
+    said = said._replace(open=beside)
     if not handed:
         return said
     if (trees := handed.get("trees")) is None:
@@ -4025,27 +4026,24 @@ def _said(
     return said._replace(handed_in=trees)
 
 
-def _others(
+def _open_beside(
     conn: sqlite3.Connection, wid: str, scope: work_scope.Scope
-) -> dict[str, work_scope.Others]:
-    """What the other items have in the repositories of this one, in two reads for any number."""
-    handed: dict[str, list[str]] = {name: [] for name in scope}
+) -> dict[str, list[work_scope.Span]]:
+    """When other items were open in a folder or branch of this one, in two reads for any number."""
     here: dict[str, set[str]] = {name: set() for name in scope}
     for other, raw in conn.execute(
         "SELECT id, scope_json FROM work_items WHERE id != ? AND json_valid(scope_json)",
         (wid,),
     ):
         for name, sources in json.loads(raw).items():
-            for source in sources if name in scope else ():
-                if source["commit"]:
-                    handed[name].append(source["commit"])
-                if any(
-                    source["checkout"] == mine["checkout"]
-                    or source["branch"] == mine["branch"] != ""
-                    for mine in scope[name]
-                ):
-                    here[name].add(other)
-    spans: dict[str, list[tuple[float, float]]] = {}
+            if any(
+                source["checkout"] == mine["checkout"]
+                or source["branch"] == mine["branch"] != ""
+                for mine in scope.get(name, ())
+                for source in sources
+            ):
+                here[name].add(other)
+    spans: dict[str, list[work_scope.Span]] = {}
     for other, kind, when in conn.execute(
         """SELECT work_id, kind, created_at FROM work_events
             WHERE work_id IN (SELECT value FROM json_each(?))
@@ -4059,10 +4057,8 @@ def _others(
         elif kind != "start" and still:
             times[-1] = (times[-1][0], when)
     return {
-        name: work_scope.Others(
-            handed[name], [s for other in here[name] for s in spans.get(other, ())]
-        )
-        for name in scope
+        name: [span for other in items for span in spans.get(other, ())]
+        for name, items in here.items()
     }
 
 
