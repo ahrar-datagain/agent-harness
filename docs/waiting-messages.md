@@ -14,9 +14,14 @@ Between two steps, each message in full once, the oldest first:
 >
 > From an agent, not your user: thread mcp:… "Its title", 3 h ago:
 > The text of the message.
-> -> Take it into this turn: `t3_queue(action="promote_to_steer", …)`. Drop it once you have done it: `t3_queue(action="cancel", …)`.
+> -> Take it into this turn: `t3_queue(action="promote_to_steer", …)`. If it is of no use any more: `t3_queue(action="cancel", …)`,
+> and it is gone from this thread.
 >
-> If one of them comes again as a message of its own, it is the same one: don't do it twice.
+> Each comes once more as a message of its own, soon if you take it in, else after this turn. It is the same one: don't do it
+> twice. What you take in has left the queue. A command that runs when it comes may be moved to the background, where it goes on.
+
+What is taken in stands in the thread like every other message. **What is dropped stands nowhere any more**, also not for whoever
+has sent it. So a message that the user has typed comes without the call that drops it.
 
 After that, one line every ten minutes for as long as they wait: how many, since when, and the calls. As soon as the old ones
 have left the queue, T3 lets automatic messages through again.

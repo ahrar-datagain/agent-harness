@@ -318,7 +318,10 @@ def _ways(one: One, active: str) -> str:
     maybe = ""
     if _COMMAND.match(one.first) and not one.with_:
         maybe = "If this is a command, leave it: T3 carries it out itself after this turn. If it is none: "
-    drop = f"Drop it once you have done it: {_call('cancel', queuedRunId=one.run)}."
+    # T3 shows one that was taken in as a part of the turn. One that was dropped is nowhere in the thread.
+    drop = f"If it is of no use any more: {_call('cancel', queuedRunId=one.run)}, and it is gone from this thread."
+    if one.by == "user":
+        drop = "Don't drop it: your user would no longer find it in this thread."
     if one.with_:
         many = "an attachment" if one.with_ == 1 else f"{one.with_} attachments"
         drop = f"Don't drop it: it has {many}, and only T3 can give you {'that' if one.with_ == 1 else 'those'}."
@@ -352,7 +355,8 @@ def _show(
             later = ", sent for a later turn on purpose" if one.later else ""
             head = f"From {_who(one, titles, known)}, {since(now - one.at)} ago{later}:"
             tail = f"-> {_ways(one, active)}"
-            left = room - sum(map(len, out)) - len(head) - len(tail) - 200
+            around = len(HEAD) + len(TAIL) + len(head) + len(tail) + 250
+            left = room - sum(map(len, out)) - around
             if len(text) > left:
                 if out:
                     break
@@ -381,7 +385,11 @@ def _again(
 
 
 HEAD: Final = "Messages wait for you in T3's queue. T3 itself would bring only one of them, after this turn."
-TAIL: Final = "If one of them comes again as a message of its own, it is the same one: don't do it twice."
+TAIL: Final = (
+    "Each comes once more as a message of its own, soon if you take it in, else after this turn. It is the same one: don't do"
+    " it twice. What you take in has left the queue. A command that runs when it comes may be moved to the background, where it"
+    " goes on."
+)
 
 
 def _look(
