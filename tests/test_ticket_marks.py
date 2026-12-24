@@ -218,13 +218,15 @@ class Two:
             **more,
         )
 
-    def contract(self, text: str = "f gives 2") -> dict[str, Any]:
+    def contract(
+        self, text: str = "f gives 2", work_id: str = "EX-1"
+    ) -> dict[str, Any]:
         """Nothing here asks for proof: what counts is which item has the contract."""
         return work.define_contract(
             self.config,
             self.shop,
             self.who,
-            work_id="EX-1",
+            work_id=work_id,
             criteria=[{"text": text, "proof_class": "test", "required": False}],
         )
 
@@ -236,12 +238,11 @@ class Two:
         return git(self.shop, "rev-parse", "HEAD")
 
     def close(self, commit: str, **more: Any) -> dict[str, Any]:
-        more.setdefault("older", self.older)
+        more = {"older": self.older, "work_id": "EX-1"} | more
         return work.land_work(
             self.config,
             self.shop,
             self.who,
-            work_id="EX-1",
             landed_sha=commit,
             transition="done",
             **more,
@@ -462,6 +463,24 @@ def test_a_contract_of_a_closed_item_is_said_when_it_is_opened_again(
     two.reopen()
     two.start()
     assert list(ticket_marks.standing(two.comments())) == [two.item()["ticket_mark"]]
+
+
+@pytest.mark.parametrize("take_over", [False, True])
+def test_a_closed_item_that_gets_a_ticket_says_only_what_it_takes_over(
+    two: Two, take_over: bool
+) -> None:
+    """It was started and closed without Colophon, and got its contract after that."""
+    if take_over:
+        two.start()
+        two.contract()
+        two.use("b")
+    wid = _local(two, contract=False)
+    assert two.close(two.made("3"), work_id=wid)["ok"]
+    assert not two.contract(work_id=wid)["ticket_mark"]
+    assert _bind(two, wid, take_over=take_over)["ok"]
+    two.sync()
+    left = {two.item()["ticket_mark"]: "env-b"} if take_over else {}
+    assert ticket_marks.standing(two.comments()) == left
 
 
 def test_the_first_contract_after_a_take_over_leaves_one_mark(two: Two) -> None:

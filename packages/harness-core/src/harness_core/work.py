@@ -2119,20 +2119,22 @@ def _queue_marks(
 
     It waits as an ordinary comment, which every version can send, before everything else that waits: nothing in the
     queue has to come first, and a close behind it needs it. Only the create of its ticket goes before. `again` is for
-    one item that has said it before, or has no contract and takes one over.
+    one item that has said it before, or has no contract and takes one over. A closed item says only what it
+    takes over. Nobody works on its own contract, and it is said when the item is opened again.
     """
     waits = """ AND json_valid(pending_sync_json) AND (colophon_key!='' OR EXISTS (
         SELECT 1 FROM json_each(CASE WHEN json_valid(pending_sync_json) THEN pending_sync_json ELSE '[]' END) j
          WHERE j.value->>'op' IN ('create','create_v2')))"""
     new = "ticket_mark='' AND active_contract_gen>0"
+    # As `work_active_summary` has it, so that closed items are never read.
+    is_open = "status NOT IN ('done', 'landed', 'closed_unverified')"
     if work_id:
-        asked = f"SELECT * FROM work_items WHERE id=? AND (? OR ({new})){waits}"
-        rows = conn.execute(asked, (work_id, int(again))).fetchall()
+        asked = f"SELECT * FROM work_items WHERE id=? AND (? OR {is_open}) AND (? OR ({new})){waits}"
+        rows = conn.execute(asked, (work_id, bool(replaces), again)).fetchall()
     else:
-        # As `work_active_summary` has them, so that closed items are never read.
         asked = (
-            "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified')"
-            f" AND {new}{waits} ORDER BY updated_at DESC, id DESC LIMIT ?"
+            f"SELECT * FROM work_items WHERE {is_open} AND {new}{waits}"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?"
         )
         rows = conn.execute(asked, (limit,)).fetchall()
     queued: dict[str, tuple[str, str]] = {}
@@ -7627,11 +7629,11 @@ def define_contract(
         meta={"work_id": wid, "generation": next_gen},
         now=ts,
     )
-    # The first contract is always said: an item without one can have ended its mark with an earlier close. A closed item
-    # says none, as nobody works on it. It says it when it is opened again.
-    left = ""
-    if not closed_item:
-        left = _leave_mark(
+    return {
+        "ok": True,
+        "work_id": wid,
+        # The first contract is always said: an item without one can have ended its mark with an earlier close.
+        "ticket_mark": _leave_mark(
             config,
             ws,
             wid,
@@ -7639,11 +7641,7 @@ def define_contract(
             again=next_gen == 1,
             ruleset=ruleset,
             colophon_bin=colophon_bin,
-        )
-    return {
-        "ok": True,
-        "work_id": wid,
-        "ticket_mark": left,
+        ),
         "generation": next_gen,
         "scope_digest": scope_digest,
         "criteria_count": len(final_criteria),
