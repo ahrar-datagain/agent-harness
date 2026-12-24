@@ -799,29 +799,32 @@ class _Told(NamedTuple):
         more = {"light": self.light, "lines": self.lines, "warned": self.warned}
         return text({**thing, **more, "asked": json.loads(self.asked or "[]")})
 
+    def kind(self) -> int:
+        """What was read, what lies ready, what is new and was too small so far, and what was there before."""
+        if not self.at:
+            return int(self.at is None)
+        return 2 if self.at < 0 else 3
+
     def and_(self, other: _Told) -> _Told:
-        """The same line under another address of the same thread: whatever is known by one of them is known.
+        """The same line under another address of the same thread, in either order.
 
-        What was told in full counts most, then what lies ready in full, then the same of what was only mentioned."""
-
-        def knows(one: _Told) -> tuple[bool, bool, bool, float]:
-            return (
-                bool(one.at) and not one.light,
-                bool(one.at),
-                # It is new and was too small so far. One with 0 was there before.
-                one.at is None,
-                one.at or 0.0,
-            )
-
-        most, less = sorted((self, other), key=knows, reverse=True)
-        git = less if most.asked in (None, "[]") else most
-        return most._replace(
-            last=max(most.last, less.last),
-            # That they have talked about it counts most, and then that it is not over.
-            settled=min(most.settled, less.settled, key=(1, 0, 2).index),
+        The higher kind counts, and with it all that belongs to its notice. So nothing that nobody has read takes the place
+        of what was read, and to have been in touch without a notice is no answer to one."""
+        both = self, other
+        top = max(one.kind() for one in both)
+        its = [one for one in both if one.kind() == top]
+        # Git's latest answer. When it was given is the last of its times.
+        git = max(its, key=lambda one: (json.loads(one.asked or "[]")[::-1], one.lines))
+        live = 0 if any(one.settled < 2 for one in both) else 2
+        return _Told(
+            began=min(one.began for one in its),
+            last=max(one.last for one in both),
+            at=None if top == 1 else max(one.at or 0.0 for one in its),
+            settled=1 if any(one.settled == 1 for one in its) else live,
+            light=min(one.light for one in its),
             lines=git.lines,
-            warned=max(most.warned, less.warned),
-            asked=git.asked,
+            warned=max(one.warned for one in its),
+            asked=git.asked or "[]",
         )
 
 
