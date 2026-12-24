@@ -139,7 +139,7 @@ def test_the_store_is_asked_every_twenty_seconds_and_at_each_turn(
 
 def test_what_does_not_fit_comes_at_the_next_step(one: Machine, queue: Queue) -> None:
     for n in range(30):
-        queue.put(f"<{n}>" + "x" * 1500)
+        queue.put(f"{'/compact ' if n in (3, 9) else ''}<{n}>" + "x" * 1500)
     long = queue.put("<30>" + "y" * 20_000)
     seen: list[str] = []
     said = ""
@@ -150,24 +150,56 @@ def test_what_does_not_fit_comes_at_the_next_step(one: Machine, queue: Queue) ->
         seen += [n for n in map(str, range(31)) if f"<{n}>" in said]
         if len(seen) == 31:
             break
-        assert "more come at your next step" in said
+        # Those that begin like a command count like all others.
+        assert f"{31 - len(seen)} more come" in said and "at your next step" in said
     assert seen == [*map(str, range(31))], "each once, and in turn"
     assert f'the rest: `t3_queue(action="read", queuedRunId="{long}")`' in said
 
 
-def test_not_everything_that_waits_is_to_be_taken(one: Machine, queue: Queue) -> None:
-    queue.put("Later", run={"explicitQueue": True})
-    own = queue.put("A child is done", delegatedCompletion={"x": 1})
-    queue.put(" /compact")
+def test_what_only_t3_can_deliver_is_left_there(one: Machine, queue: Queue) -> None:
+    """To drop one of these would lose it, or whoever sent it would wait in vain."""
+    later = queue.put("Later", run={"explicitQueue": True})
+    alone = {
+        queue.put("A child is done", delegatedCompletion={"x": 1}): "the result of",
+        queue.put("Anew", run={"freshContext": True}): "a fresh session",
+        queue.put(
+            "As data", run={"outputSchema": {"type": "object"}}
+        ): "waits for a result as data",  # fmt: skip
+        queue.put("A task", run={"delegatedTaskId": "n1"}): "a task of its own",
+    }
     queue.put("Goes in by itself", run={"steerWhenReadyRunId": "run:alpha"})
     queue.put("From afar", senderThreadId=None, linkedSender={"environmentId": "e", "threadId": "mcp:far"})  # fmt: skip
     said = step(one)
-    assert "sent for a later turn on purpose:\nLater" in said
-    assert "A child is done" in said and f'queuedRunId="{own}"' not in said
-    assert "T3 brings this one itself after your turn" in said
-    assert "/compact" not in said and "1 more are commands" in said
+    assert "sent for a later turn on purpose:\nLater" in said and later in said
+    for text, (run, why) in zip(("A child", "Anew", "As data", "A task"), alone.items(), strict=True):  # fmt: skip
+        block = said[said.index(text) :].split("\n\n")[0]
+        assert f'"{run}"' not in said and "Leave this one in the queue" in block
+        assert why in block
     assert "Goes in by itself" not in said
     assert "an agent, not your user: thread mcp:far on e" in said
+
+
+@pytest.mark.parametrize(("many", "said_"), [(1, "an attachment"), (3, "3 attachments")])  # fmt: skip
+def test_an_attachment_is_never_dropped(
+    one: Machine, queue: Queue, many: int, said_: str
+) -> None:
+    run = queue.put("", attachments=[{"type": "image"}] * many)
+    said = step(one)
+    assert "(without a text)" in said and f"Don't drop it: it has {said_}, and only T3 can give you" in said  # fmt: skip
+    assert "cancel" not in said and f'"promote_to_steer", queuedRunId="{run}"' in said
+
+
+def test_a_message_that_begins_with_a_path_is_no_command(
+    one: Machine, queue: Queue
+) -> None:
+    queue.put("/srv/app/x.py is wrong")
+    assert "If this is a command" not in (said := step(one))
+    assert "/srv/app/x.py is wrong" in said
+    queue.put(" /compact now")
+    said = step(one)
+    assert "/compact now" in said and "If this is a command, leave it" in said
+    queue.put("/goal x", attachments=[{}])
+    assert "If this is a command" not in step(one), "T3 takes it for none"
 
 
 def test_what_nobody_could_read_is_shown_again(
@@ -236,13 +268,64 @@ def test_whatever_is_wrong_with_t3_the_step_goes_on(
         held.close()
     if wrong == "payload":
         # That there is one is known all the same.
-        assert "(T3 has kept no text)" in said
+        assert "(without a text)" in said and "nobody can read here what it is" in said
+        assert "cancel" not in said
         return
-    assert said == "" and "Waiting messages not shown" in capsys.readouterr().err
+    assert said == "" and not capsys.readouterr().err, "that is the radar's part"
     if wrong == "index":
         one.look()
         [here] = one.seen("alpha")["machines"]
         assert here["unread"] == ["could not read which messages wait in T3's queue"]
+
+
+@pytest.mark.parametrize("kind", ["step", "codex", "turn", "model", "sent", "acp"])
+def test_without_a_t3_store_no_hook_says_a_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A thread is named, and there is no T3 on this machine, or not yet."""
+    state = tmp_path / ".local/state/agent-harness"
+    answer = json.dumps({"threadId": "mcp:beta", "runId": "r", "delivery": "queued"})
+    said: dict[str, Any] = {"cwd": str(tmp_path), "prompt": "go on"}
+    feature: review_hooks.Feature = "waiting"
+    event, codex_, acp = "PostToolBatch", False, False
+    if kind == "codex":
+        event, codex_ = waiting.STEP, True
+    elif kind == "turn":
+        feature, event = "scale", "UserPromptSubmit"
+    elif kind == "model":
+        feature, event, acp = "scale", "PreInvocation", True
+        said |= {"conversationId": "c", "invocationNum": 3}
+    elif kind == "sent":
+        event = "PostToolUse"
+        said |= {"tool_name": "t3_thread_send", "tool_input": {}, "tool_response": answer}  # fmt: skip
+    elif kind == "acp":
+        event, acp = "PostToolUse", True
+        said |= {"toolCall": {"name": "t3_thread_send", "args": {}}, "result": answer}
+    made = review_hooks.entry(feature, event, state / feature, codex_, acp).entry
+    command = made.get("hooks", [made])[0]["command"]
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "T3CODE_THREAD_ID": ME}
+    looked: list[float] = []
+    for _ in range(3):
+        ran = subprocess.run(
+            ["sh", "-c", command],
+            input=json.dumps({"hook_event_name": event, **said}).encode(),
+            env=env,
+            capture_output=True,
+            timeout=20,
+        )
+        assert not ran.returncode and not ran.stderr, ran.stderr
+        assert ran.stdout.strip() == (b"{}" if acp else b"")
+        at = waiting.folder(state) / f"{ME}.next"
+        looked += [at.stat().st_mtime] if at.exists() else []
+    if kind in ("step", "codex", "model"):
+        assert len(looked) == 3 and len({*looked}) == 1, "tried once, not at each step"
+
+
+def test_a_damaged_host_file_hides_no_message(one: Machine, queue: Queue) -> None:
+    one.config.host_toml.parent.mkdir(parents=True, exist_ok=True)
+    one.config.host_toml.write_text("[waiting\n")
+    queue.put("Still here")
+    assert "Still here" in step(one)
 
 
 def test_a_hook_that_does_the_same_is_never_repeated(
@@ -265,6 +348,15 @@ def test_a_hook_that_does_the_same_is_never_repeated(
     queue.put("New")
     said = step(one)
     assert "New" in said and "Once" not in said
+    # That it has shown nothing yet is no reason to take its place.
+    several: list[Any] = [None, [], 7]
+    for nothing in several:
+        file.write_text(json.dumps({"last_read": time.time(), "shown": nothing}))
+        assert step(one) == ""
+    # It has stopped again, and in this form nobody can know what it has shown.
+    file.write_text(json.dumps({"last_read": time.time() - 500, "shown": None}))
+    queue.put("Not hidden")
+    assert "Not hidden" in step(one)
     # A thread for which it was never there.
     file.unlink()
     queue.put("Newer")
@@ -282,6 +374,7 @@ def looks(machine: Machine, thread: str) -> None:
 def sends(
     machine: Machine, run: str, to: str = "beta", form: str = "text", **args: Any
 ) -> str:
+    """The answer in every form that a provider hands on, and through T3's own tool for tools that are not loaded."""
     answer = {"threadId": f"mcp:{to}", "runId": run, "status": "queued", "delivery": "queued"}  # fmt: skip
     text = json.dumps(answer)
     said: dict[str, Any] = {
@@ -289,13 +382,20 @@ def sends(
         "list": {"tool_response": [{"type": "text", "text": text}]},
         "content": {"tool_response": {"content": [{"type": "text", "text": text}]}},
         "acp": {"result": text},
+        "deferred": {"tool_response": text},
+        "acp deferred": {"result": text},
     }[form]
-    asked = {"threadId": f"mcp:{to}", "message": "x", **args}
-    call = {"toolCall": {"name": "x", "args": asked}} if form == "acp" else {"tool_input": asked}  # fmt: skip
+    name, asked = "mcp__t3-code__t3_thread_send", {"threadId": f"mcp:{to}", "message": "x", **args}  # fmt: skip
+    if "deferred" in form:
+        asked = {"name": "t3_thread_send", "arguments": asked}
+        name = "mcp_t3-code_tool_call"
+    call = {"toolCall": {"name": name, "args": asked}} if "acp" in form else {"tool_name": name, "tool_input": asked}  # fmt: skip
     return waiting._sent({**said, **call}, machine.config.state, ME, time.time())  # pyright: ignore[reportPrivateUsage]
 
 
-@pytest.mark.parametrize("form", ["text", "list", "content", "acp"])
+@pytest.mark.parametrize(
+    "form", ["text", "list", "content", "acp", "deferred", "acp deferred"]
+)
 def test_the_sender_hears_why_and_what_to_do(
     one: Machine, queue: Queue, form: str
 ) -> None:
@@ -325,7 +425,10 @@ def test_each_reason_has_its_own_words(one: Machine, queue: Queue) -> None:
     answer = json.dumps({"threadId": "mcp:beta", "runId": "r", "delivery": "steered"})
     # Also if it goes to another machine, where nobody can look.
     for args in ({}, {"environmentId": "elsewhere"}):
-        said = {"tool_response": answer, "tool_input": args}
+        said = {
+            "tool_name": "mcp__t3-code__t3_thread_send",
+            **{"tool_response": answer, "tool_input": args},
+        }
         assert not waiting._sent(said, one.config.state, ME, 0)  # pyright: ignore[reportPrivateUsage]
 
 
@@ -335,14 +438,57 @@ def test_a_thread_on_another_machine_is_named_with_the_way_to_it(
     two = another("two")
     two.thread("gamma")
     looks(two, "mcp:gamma")
-    said = sends(one, "run:9", to="gamma", environmentId=two.id)
+    said = sends(one, "run:9", to="gamma", environmentId=two.id, form="acp deferred")
     assert waiting.MAY in said, "nobody has told us yet"
+    assert "does not say why" in said
+    assert 'with `mode="queue"`' in sends(one, "run:9", to="gamma", environmentId=two.id, mode="queue")  # fmt: skip
     one.look()
     two.look()
     one.meets(two)
     said = sends(one, "run:9", to="gamma", environmentId=two.id)
     assert waiting.SEES in said and f'environmentId="{two.id}"' in said
     assert f'`t3_thread_read(environmentId="{two.id}", threadId="mcp:gamma", limit=1)`' in said  # fmt: skip
+
+
+def test_nothing_else_that_goes_through_that_tool_is_taken_for_a_message(
+    one: Machine, queue: Queue
+) -> None:
+    mine = queue.put("Mine", to="beta", ago=0)
+    answer = json.dumps({"threadId": "mcp:beta", "runId": mine, "delivery": "queued"})
+    for name in ("t3_thread_launch", "", None, 7):
+        call = {"name": name, "arguments": {"threadId": "mcp:beta"}}
+        said = {"tool_name": "mcp__other__tool_call", "tool_input": call, "tool_response": answer}  # fmt: skip
+        assert not waiting._sent(said, one.config.state, ME, 0)  # pyright: ignore[reportPrivateUsage]
+
+
+# ---- What is kept -------------------------------------------------------------------------------------------------------
+
+
+def test_only_threads_that_nobody_has_seen_for_a_month_are_forgotten(
+    one: Machine, queue: Queue
+) -> None:
+    """The file that is locked is written only once, and is in use for as long as the thread is."""
+    step(one)
+    looks(one, "mcp:long-gone")
+    folder, now = waiting.folder(one.config.state), time.time()
+    old = now - 40 * 86_400
+    for name in (f"{ME}.lock", "mcp:long-gone.next"):
+        os.utime(folder / name, (old, old))
+    waiting._tidy(one.config.state, now)  # pyright: ignore[reportPrivateUsage]
+    left = {at.name for at in folder.iterdir()}
+    assert {f"{ME}.lock", f"{ME}.next"} <= left and "mcp:long-gone.next" not in left
+
+
+def test_a_clock_that_was_set_back_closes_nobody_out(
+    one: Machine, queue: Queue
+) -> None:
+    looks(one, ME)
+    at = waiting.folder(one.config.state) / f"{ME}.next"
+    for ahead, there in ((15, 15), (3600, 0)):
+        when = time.time() + ahead
+        os.utime(at, (when, when))
+        waiting.everywhere(one.config.state)
+        assert abs(at.stat().st_mtime - time.time() - there) < 2
 
 
 # ---- For all machines ---------------------------------------------------------------------------------------------------
@@ -458,10 +604,11 @@ def test_the_line_of_shell_ends_before_python_starts(
     env = {**os.environ, "HOME": str(one.home), "T3CODE_THREAD_ID": ME}
 
     def runs(**more: str) -> str:
+        now = {name: said for name, said in (env | more).items() if said}
         ran = subprocess.run(
             [shell, "-c", counted],
             input=json.dumps(BATCH).encode(),
-            env=env | more,
+            env=now,
             capture_output=True,
             timeout=20,
         )
@@ -479,9 +626,20 @@ def test_the_line_of_shell_ends_before_python_starts(
     for _ in range(3):
         assert runs() == ""
     assert times() == 1, "no Python for twenty seconds"
+    # Somebody has forbidden the shell to write over files. Once the time is over it is open all the same.
+    counted = f"set -Cu\n{counted}"
+    assert runs() == "" and times() == 1 and runs(T3CODE_THREAD_ID="") == ""
     at = waiting.folder(one.config.state) / f"{ME}.next"
     os.utime(at, (time.time() - 1, time.time() - 1))
     assert runs() == "" and times() == 2
+    # Nobody can write there. Then nobody knows how late it is, and Python looks.
+    at.with_suffix(".now").unlink()
+    os.utime(at, (time.time() + 15, time.time() + 15))
+    at.parent.chmod(0o500)
+    try:
+        assert runs() == "" and times() == 3
+    finally:
+        at.parent.chmod(0o700)
 
 
 def test_the_hooks_come_and_go_with_the_radar(
@@ -508,7 +666,8 @@ def test_the_hooks_come_and_go_with_the_radar(
     command = ["radar", "hooks", "add", "--agent", "claude"]
     assert not harness_cli.main(command)
     assert groups()["PostToolBatch"] == [""]
-    assert groups()["PostToolUse"] == ["^.*t3_thread_send$"]
+    sent = "^.*(t3_thread_send|t3_thread_send_attachments|tool_call)$"
+    assert groups()["PostToolUse"] == [sent]
     # An older harness had only the radar. Its repair brings these.
     before = json.loads(settings.read_text())
     for event in ("PostToolBatch", "PostToolUse"):
@@ -517,7 +676,7 @@ def test_the_hooks_come_and_go_with_the_radar(
     shutil.rmtree(one.config.state / "waiting")
     checks, changes = review_hooks.inspect_runtime_hooks(one.config, repair=True)
     assert any("waiting" in change for change in changes), (checks, changes)
-    assert groups()["PostToolBatch"] == [""] and groups()["PostToolUse"] == ["^.*t3_thread_send$"]  # fmt: skip
+    assert groups()["PostToolBatch"] == [""] and groups()["PostToolUse"] == [sent]
     assert not harness_cli.main(["radar", "hooks", "remove", "--agent", "claude"])
     assert not any(groups().values())
     capsys.readouterr()
@@ -592,7 +751,7 @@ def test_codex_reads_it_after_every_tool_once_that_is_trusted(
     assert harness_cli.main(add) == 3, "nobody has trusted it yet"
     after = groups()
     assert after[:2] == before and len(after) == 4
-    assert [g.get("matcher") for g in after] == [None, "^apply_patch$", None, "^.*t3_thread_send$"]  # fmt: skip
+    assert [g.get("matcher") for g in after] == [None, "^apply_patch$", None, "^.*(t3_thread_send|t3_thread_send_attachments|tool_call)$"]  # fmt: skip
     for event, all_ in json.loads((home / "hooks.json").read_text())["hooks"].items():
         rows += [
             {
@@ -626,7 +785,7 @@ def test_codex_reads_it_after_every_tool_once_that_is_trusted(
     assert waiting.everywhere(one.config.state)["reads"] == [ME]
     mine = queue.put("Mine", to="beta", ago=0)
     answer = json.dumps({"threadId": "mcp:beta", "runId": mine, "delivery": "queued"})
-    sent = runs(3, tool_input={"threadId": "mcp:beta"}, tool_response={"content": [{"type": "text", "text": answer}]})  # fmt: skip
+    sent = runs(3, tool_name="mcp__t3-code__t3_thread_send", tool_input={"threadId": "mcp:beta"}, tool_response={"content": [{"type": "text", "text": answer}]})  # fmt: skip
     assert "T3 has queued your message" in sent
     assert harness_cli.main(["radar", "hooks", "remove", "--agent", "codex"]) == 0
     assert "agent-harness" not in (home / "hooks.json").read_text()
@@ -638,7 +797,10 @@ def test_antigravity_reads_at_the_next_call_what_became_of_its_message(
     mine = queue.put("Mine", to="beta", ago=0)
     answer = json.dumps({"threadId": "mcp:beta", "runId": mine, "delivery": "queued"})
     payload = {
-        "toolCall": {"name": "x", "args": {"threadId": "mcp:beta"}},
+        "toolCall": {
+            "name": "mcp_t3-code_tool_call",
+            "args": {"name": "t3_thread_send", "arguments": {"threadId": "mcp:beta"}},
+        },
         "result": answer,
     }
     assert step(one, "PreInvocation", invocationNum=2) == ""

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Collection, Generator, Mapping
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, neighbours, t3_runs, threads
+from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
 EVENTS: Final = ("PostToolBatch", "PostToolUse")
@@ -28,7 +30,9 @@ ACP_EVENTS: Final = ("PostToolUse",)
 STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = (STEP, "PostToolUse")
-SENDS: Final = "t3_thread_send"
+SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
+CALLS: Final = "tool_call"
+"""T3's own tool for those of its tools that an agent has not loaded. It has their name and what they are given."""
 EVERY_S: Final = 20
 AGAIN_S: Final = 600
 BLOCKS_S: Final = 300
@@ -55,7 +59,8 @@ _INDEXES: Final = {
     _RUNS + "_recovery_idx": ("status", "thread_id"),
 }
 _FUNCTIONS: Final = (
-    *("json_extract", "json_valid", "json_array", "length", "substr", "ltrim"),
+    *("json_extract", "json_valid", "json_array", "json_array_length", "ltrim"),
+    *("length", "substr"),
     *("count", "min", "max", "coalesce"),
 )
 
@@ -69,8 +74,10 @@ _QUEUE: Final = f"""
     SELECT r.run_id, r.requested_at, m.message_id, json_array({_json("r", "queueHeld")}, {_json("r", "explicitQueue")},
            {_json("r", "steerWhenReadyRunId")}, {_json("m", "createdBy")}, {_json("m", "senderThreadId")},
            {_json("m", "linkedSender.environmentId")}, {_json("m", "linkedSender.threadId")},
+           coalesce(json_valid(m.payload_json), 0) = 0,
            coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NOT NULL,
-           length({_json("m", "text")}), substr(ltrim({_json("m", "text")}), 1, 1) = '/')
+           {_json("r", "freshContext")}, {_json("r", "outputSchema")} IS NOT NULL, {_json("r", "delegatedTaskId")} IS NOT NULL,
+           json_array_length(coalesce({_json("m", "attachments")}, '[]')), substr(ltrim({_json("m", "text")}), 1, 80))
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.thread_id = ? AND r.status = 'queued' ORDER BY r.requested_at, r.ordinal
@@ -93,8 +100,20 @@ _ALL: Final = f"""
 """
 
 
+# T3 takes none of these into a turn that runs, and whoever sent it would wait in vain if it was dropped.
+_ALONE: Final = (
+    "nobody can read here what it is",
+    "it is the result of something that this thread has started",
+    "it asks for a fresh session",
+    "whoever has sent it waits for a result as data",
+    "it is a task of its own, and whoever gave it waits for the result",
+)
+_COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
+
+
 class One(NamedTuple):
-    """A message that waits. `own` is one that T3 delivers itself, and `command` one that it carries out itself."""
+    """A message that waits. `alone` says why nobody but T3 can deliver it, and `with_` how many attachments it has. `first`
+    is how it begins."""
 
     run: str
     at: float
@@ -106,9 +125,9 @@ class One(NamedTuple):
     sender: str
     machine: str
     there: str
-    own: bool
-    size: int
-    command: bool
+    alone: str
+    with_: int
+    first: str
 
 
 def _reader() -> Any:
@@ -125,14 +144,14 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
     """What waits for a thread, the oldest first, and the turn that runs there."""
     found: list[One] = []
     for run, at, message, about in db.execute(_QUEUE, (thread,)).fetchall():
-        held, later, ready, by, sender, machine, there, own, size, command = json.loads(
-            about
-        )
+        held, later, ready, by, sender, machine, there, *alone, with_, first = json.loads(about)  # fmt: skip
         found.append(
             One(
                 *(run, _seconds(at), str(message or ""), bool(held), bool(later)),
                 *(bool(ready), str(by or ""), str(sender or ""), str(machine or "")),
-                *(str(there or ""), bool(own), int(size or 0), bool(command)),
+                str(there or ""),
+                next((why for why, so in zip(_ALONE, alone, strict=True) if so), ""),
+                *(int(with_ or 0), str(first or "")),
             )
         )
     active = db.execute(_ACTIVE, (thread,)).fetchone()
@@ -155,15 +174,15 @@ def _file(state: Path, thread: str, kind: str) -> Path | None:
 
 
 def gate(root: Path) -> str:
-    """Nearly all tool calls end here after a millisecond. `true` and not `:`, because some shells end if that one cannot
-    write. The two files say by their times whether it is too early, so no other program has to be started."""
+    """Nearly all tool calls end here after a millisecond. The two files say by their times whether it is too early, so no
+    other program has to be started. If the first one cannot be written, nobody knows, and Python looks. `>|` writes also
+    where somebody has forbidden a plain `>` to write over a file."""
     import shlex
 
     return (
-        '[ "$T3CODE_THREAD_ID" ] || exit 0\n'
+        '[ "${T3CODE_THREAD_ID:-}" ] || exit 0\n'
         f'w={shlex.quote(str(root / "threads"))}/"$T3CODE_THREAD_ID"\n'
-        '{ true >"$w.now"; } 2>/dev/null\n'
-        '[ "$w.now" -ot "$w.next" ] && exit 0\n'
+        '{ echo >|"$w.now"; } 2>/dev/null && [ "$w.now" -ot "$w.next" ] && exit 0\n'
     )
 
 
@@ -214,10 +233,15 @@ def _kept(state: Path, me: str) -> Generator[Row | None]:
 
 
 def _tidy(state: Path, now: float) -> None:
-    """Of threads that nobody has seen for a month nothing is kept."""
+    """Of threads that nobody has seen for a month nothing is kept. All files of one go together: some are only written
+    once, and stay in use."""
+    of: dict[str, list[tuple[float, str]]] = {}
     with os.scandir(folder(state)) as inside:
-        old = [one.path for one in inside if now - one.stat().st_mtime > KEPT_S]
-    for path in old:
+        for one in inside:
+            with suppress(FileNotFoundError):
+                name = one.name.rpartition(".")[0]
+                of.setdefault(name, []).append((one.stat().st_mtime, one.path))
+    for path in (at for its in of.values() if now - max(its)[0] > KEPT_S for _, at in its):  # fmt: skip
         # harness: allow-private-unlink Our own notes on a thread that nobody has seen for a month.
         Path(path).unlink(missing_ok=True)
 
@@ -231,7 +255,10 @@ def _others(me: str, before: float) -> tuple[bool, set[str]]:
     from harness_core import host, paths
 
     config = paths.resolve()
-    part: object = host.settings(config).get("waiting", {})
+    part: object = {}
+    # If the file is damaged, every command that needs it says so. To say something twice is better than not at all.
+    with suppress(HarnessError):
+        part = host.settings(config).get("waiting", {})
     found: object = cast(Row, part).get("others") if isinstance(part, dict) else None
     alive, shown = False, set[str]()
     for name in cast(list[object], found) if isinstance(found, list) else []:
@@ -240,7 +267,7 @@ def _others(me: str, before: float) -> tuple[bool, set[str]]:
             said = json.loads(
                 (host.place(config, str(name)).expanduser() / file).read_bytes()
             )
-            last, its = float(said["last_read"]), set[str](said.get("shown", {}))
+            last, its = float(said["last_read"]), said.get("shown")
         except FileNotFoundError:
             # Before the first look nobody can say whether it is only about to begin. The next one is soon.
             alive |= not before
@@ -248,7 +275,9 @@ def _others(me: str, before: float) -> tuple[bool, set[str]]:
         except OSError, ValueError, TypeError, KeyError:
             continue
         alive |= not before or last >= before - EVERY_S - 10
-        shown |= its
+        # In whatever form it has them. That it looks is what counts.
+        if isinstance(its, dict | list):
+            shown |= {str(run) for run in cast(Collection[object], its)}
     return alive, shown
 
 
@@ -273,13 +302,19 @@ def _who(one: One, titles: Mapping[str, str], names: Mapping[str, str]) -> str:
 
 
 def _ways(one: One, active: str) -> str:
-    if one.own:
-        return "T3 brings this one itself after your turn, and takes no call for it."
+    if one.alone:
+        return f"Leave this one in the queue. T3 gives it a turn of its own after this one, because {one.alone}."
+    maybe = ""
+    if _COMMAND.match(one.first) and not one.with_:
+        maybe = "If this is a command, leave it: T3 carries it out itself after this turn. If it is none: "
     drop = f"Drop it once you have done it: {_call('cancel', queuedRunId=one.run)}."
+    if one.with_:
+        many = "an attachment" if one.with_ == 1 else f"{one.with_} attachments"
+        drop = f"Don't drop it: it has {many}, and only T3 can give you {'that' if one.with_ == 1 else 'those'}."
     if not active:
-        return drop
+        return maybe + drop
     take = _call("promote_to_steer", queuedRunId=one.run, targetRunId=active)
-    return f"Take it into this turn: {take}. {drop}"
+    return f"{maybe}Take it into this turn: {take}. {drop}"
 
 
 def _show(
@@ -292,7 +327,7 @@ def _show(
     names: Callable[[], Mapping[str, str]],
 ) -> tuple[list[str], bool]:
     """Each one in full once, as many as there is room for, and whether more are to come at once."""
-    new = [one for one in queue if one.run not in shown and not one.command]
+    new = [one for one in queue if one.run not in shown]
     out: list[str] = []
     if first := new[:MOST]:
         texts = dict(
@@ -302,7 +337,7 @@ def _show(
         titles = dict(db.execute(_TITLES, (json.dumps(senders),)).fetchall())
         known: Mapping[str, str] = names() if any(one.there for one in first) else {}
         for one in first:
-            text = str(texts.get(one.message) or "(T3 has kept no text)")
+            text = str(texts.get(one.message) or "(without a text)")
             later = ", sent for a later turn on purpose" if one.later else ""
             head = f"From {_who(one, titles, known)}, {since(now - one.at)} ago{later}:"
             tail = f"-> {_ways(one, active)}"
@@ -321,7 +356,7 @@ def _again(
     queue: list[One], active: str, shown: dict[str, list[float]], now: float
 ) -> list[str]:
     """One line now and then for what was shown and still waits."""
-    still = [one for one in queue if one.run in shown and not one.own]
+    still = [one for one in queue if one.run in shown and not one.alone]
     if not still or now - max(shown[one.run][1] for one in still) < AGAIN_S:
         return []
     for one in still:
@@ -377,9 +412,9 @@ def _look(
                     # The next step brings them.
                     _next(state, me, now, always)
                     left = sum(one.run not in shown for one in queue)
-                    out.append(f"{left} more come at your next step.")
-                elif out and (n := sum(one.command for one in queue)):
-                    out.append(f"{n} more are commands, which T3 carries out itself.")
+                    out.append(
+                        f"{left} more come{'s' if left == 1 else ''} at your next step."
+                    )
                 out = [HEAD, *out, TAIL] if out else _again(queue, active, shown, now)
         if queue and now - queue[0].at > OLD_S / 2:
             # Then all machines are to know it soon, also if nobody here edits anything.
@@ -389,6 +424,19 @@ def _look(
         if shown or "shown" in kept:
             kept["shown"] = shown
     return "\n\n".join([*said, *out])
+
+
+def _in_time(ask: Callable[[], str]) -> str:
+    """The answer, or nothing. A T3 that is not there, is busy or has another form is no trouble of this step, so not a
+    word about it here: the radar names it."""
+
+    def quiet() -> str:
+        try:
+            return ask()
+        except sqlite3.Error, HarnessError:
+            return ""
+
+    return migration_view.in_time(quiet, "Waiting messages")
 
 
 def _helper(payload: Mapping[str, Any]) -> bool:
@@ -407,10 +455,7 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     always = event in ("PostToolBatch", "PreInvocation", STEP)
     begins = event == "UserPromptSubmit" or payload.get("invocationNum") == 0
     room = ROOM["claude" if event == "PostToolBatch" else ""]
-    return migration_view.in_time(
-        lambda: _look(state, me, room, time.time(), always, begins),
-        "Waiting messages",
-    )
+    return _in_time(lambda: _look(state, me, room, time.time(), always, begins))
 
 
 # ---- Whoever has sent one -----------------------------------------------------------------------------------------------
@@ -433,11 +478,31 @@ def _answer(said: object, deep: int = 0) -> Row:
     return {}
 
 
+_MODE: Final = 'you have sent it with `mode="queue"`'
+
+
+def _asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
+    """Which tool was called and what it was given, also through T3's own `tool_call`."""
+
+    def row(said: object) -> Row:
+        if isinstance(said, str):
+            with suppress(ValueError, RecursionError):
+                said = json.loads(said)
+        return cast(Row, said) if isinstance(said, dict) else {}
+
+    call = row(payload.get("toolCall"))
+    name = str(payload.get("tool_name") or call.get("name") or "")
+    args = row(payload.get("tool_input") or call.get("args"))
+    if name.endswith(CALLS):
+        return str(args.get("name") or ""), row(args.get("arguments"))
+    return name, args
+
+
 def _why(before: list[One], me: str, mode: object, now: float) -> str:
     if any(one.held for one in before):
         return "that thread was stopped, and T3 holds its queue"
     if mode == "queue":
-        return 'you have sent it with `mode="queue"`'
+        return _MODE
     if before and now - before[0].at >= BLOCKS_S:
         many = f"{len(before)} older messages wait" if len(before) > 1 else "an older message waits"  # fmt: skip
         return (
@@ -454,10 +519,9 @@ MAY: Final = "Whether the recipient sees it before its turn ends cannot be known
 
 
 def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
-    call: object = payload.get("toolCall")
-    acp = cast(Row, call) if isinstance(call, dict) else {}
-    raw: object = payload.get("tool_input") or acp.get("args")
-    args = cast(Row, raw) if isinstance(raw, dict) else {}
+    name, args = _asked(payload)
+    if not name.endswith(SENDS):
+        return ""
     got = _answer([payload.get("tool_response"), payload.get("result")])
     if got.get("delivery") != "queued" or not isinstance(got.get("runId"), str):
         return ""
@@ -471,8 +535,9 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
             targetRunId="ACTIVE",
         )
         ask = f'`t3_thread_read(environmentId="{machine}", threadId="{to}", limit=1)`'
+        why = ": " + _MODE if args.get("mode") == "queue" else ", and does not say why"
         return (
-            f"T3 has queued your message to thread {to}, and does not say why. {SEES if reads else MAY} {way}. ACTIVE is"
+            f"T3 has queued your message to thread {to}{why}. {SEES if reads else MAY} {way}. ACTIVE is"
             f" the `activeRunId` that {ask} names."
         )
     with _reader() as db:
@@ -510,12 +575,16 @@ def everywhere(state: Path) -> Row:
     with _reader() as db:
         rows = db.execute(_ALL).fetchall()
     reads: list[str] = []
+    late_, now = list[str](), time.time()
     with suppress(FileNotFoundError), os.scandir(folder(state)) as inside:
-        reads = [
-            one.name.removesuffix(".next")
-            for one in inside
-            if one.name.endswith(".next") and one.stat().st_size
-        ]
+        for one in inside:
+            if one.name.endswith(".next"):
+                info = one.stat()
+                late_ += [one.path] if info.st_mtime > now + 2 * EVERY_S else []
+                reads += [one.name.removesuffix(".next")] if info.st_size else []
+    for path in late_:
+        # The clock was set back. Those threads would not be looked after until it is as late again.
+        os.utime(path, (now, now))
     return {
         "of": {id_: [n, _seconds(at), int(held)] for id_, n, at, held in rows},
         "reads": sorted(reads),
@@ -577,11 +646,9 @@ def hook() -> None:
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
     elif me and neighbours.switched_on():
-        text = migration_view.in_time(
-            lambda: _sent(payload, state, me, time.time()), "Waiting messages"
-        )
+        text = _in_time(lambda: _sent(payload, state, me, time.time()))
         if acp and text and not _helper(payload):
-            migration_view.in_time(lambda: _later(state, me, text), "Waiting messages")
+            _in_time(lambda: _later(state, me, text))
     from harness_core import inbox
 
     if acp:
