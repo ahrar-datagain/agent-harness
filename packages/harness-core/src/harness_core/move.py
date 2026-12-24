@@ -44,6 +44,7 @@ from harness_core import (
     neighbours,
     paths,
     radar,
+    secret_files,
     t3_runs,
 )
 from harness_core.actor import current_actor
@@ -68,11 +69,6 @@ DELETED: Final = "it was deleted"  # The one reason not to try again to tell a l
 # T3 sends no more of a conversation than this.
 _MOST_MESSAGES: Final = 2000
 _LARGEST_TEXT: Final = 1 << 26
-_SECRET_NAME: Final = re.compile(
-    r"\.env(\..+)?|.+\.(env|undo|pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials\.json",
-    re.I,
-)
-_SHOWN_NAME: Final = re.compile(r"\.env\.(example|sample|template|dist)", re.I)
 
 # One line that any Python understands. What we send after it needs ours.
 _START: Final = (
@@ -931,16 +927,14 @@ def _walk(root: Path) -> Generator[Path]:
         yield from (folder / one for one in sorted(names))
 
 
-def secret_name(name: str) -> bool:
-    return bool(_SECRET_NAME.fullmatch(name)) and not _SHOWN_NAME.fullmatch(name)
-
-
 def _open_secrets(row: Mapping[str, Any]) -> list[str]:
     """Open work goes along whole, so a file in it that holds secrets by its name is said."""
     repo = Path(row["path"])
     lies = run_git(repo, "ls-files", "-mo", "--exclude-standard", "-z")
     lies += "\0" + run_git(repo, "diff", "--cached", "--name-only", "-z")
-    names = sorted({x for x in lies.split("\0") if secret_name(x.rsplit("/", 1)[-1])})
+    names = sorted(
+        {x for x in lies.split("\0") if secret_files.by_name(x.rsplit("/", 1)[-1])}
+    )
     return [
         f"{row['name']}/{one} goes along as open work, and such files hold secrets"
         for one in names
@@ -951,7 +945,7 @@ def withheld(path: Path) -> tuple[str, str]:
     """The text of a note, and why it must not go to another machine."""
     if path.is_symlink():
         return "", ""
-    if secret_name(path.name):
+    if secret_files.by_name(path.name):
         return "", "such files hold secrets"
     if not path.is_file():
         return "", "no plain file"

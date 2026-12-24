@@ -13,7 +13,15 @@ from pathlib import Path
 from queue import Queue
 from typing import Any, Final, cast
 
-from harness_core import host, machines, move, move_code, move_there, paths
+from harness_core import (
+    host,
+    machines,
+    move,
+    move_code,
+    move_there,
+    paths,
+    secret_files,
+)
 from harness_core.move_there import MOVED, No, is_repo, run_git
 
 _CARRY_S: Final = 6 * 3600.0
@@ -44,7 +52,7 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
         for repo in repos
         # harness: allow-loop-io one entry per repository of the project
         for name in run_git(repo, "ls-files", "-z").split("\0")
-        if move.secret_name(name.rsplit("/", 1)[-1])
+        if secret_files.by_name(name.rsplit("/", 1)[-1])
     }
     goes, stays, size = list[Path](), list[str](), 0
     for folder, below, names in project.walk():
@@ -61,7 +69,7 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
             if ".git" in inside:
                 if name.endswith(".lock"):
                     continue
-            elif move.secret_name(name) and str(path) not in tracked:
+            elif secret_files.by_name(name) and str(path) not in tracked:
                 stays.append(str(path.relative_to(project)))
                 continue
             goes.append(path)
