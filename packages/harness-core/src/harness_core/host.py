@@ -11,7 +11,7 @@ from harness_core.errors import HarnessError
 
 # Whoever adds a part to the file adds its name here. A name that is not known is most likely a misspelled one,
 # and passing over it would mean that its settings do not hold, without a word.
-PARTS: Final = ("machines", "model_versions", "report", "room", "tools")
+PARTS: Final = ("helpers", "machines", "model_versions", "report", "room", "tools")
 
 
 def place(config: paths.HarnessPaths, text: str) -> Path:

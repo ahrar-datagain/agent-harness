@@ -367,6 +367,38 @@ Nothing is repeated on its own. In `--report`, `tests.rest` names every test
 without a result, also when the set broke off, and `tests.parts` has one row for
 each part.
 
+### On all machines at once
+
+```sh
+harness run --on all --parts 60 --limit 5m --tests -- uv run --no-sync pytest -q
+```
+
+`--on all` shares one set between this machine and every other one that takes this
+checkout unasked, so all that `--on any` could choose from. It needs `--parts`.
+There is one queue and one verdict.
+
+- Each machine gets the content, finds the tests and cuts them itself. All cut them
+  in the same way, so part 7 is the same everywhere.
+- **A place asks for its part only once it has room.** So a machine that is busy or
+  slow gets fewer parts, and none is kept from the others by it. Cut the set into
+  more parts than there are places. Only then can the faster one take more.
+- **A machine that goes away gives its parts back**, and the others run them. That
+  is about 45 seconds after its line broke, when nothing can be at work there any
+  more. What it had told before that counts.
+- Nobody waits for a machine that never got room, once all parts have ended.
+- **The first list of tests is the one that is shared out.** A machine that finds
+  other tests gets no part (`other_tests`). A test that only it has found has no
+  result, so the whole is `incomplete`.
+
+The set passes by the same rule as on one machine. In the report `machine` is
+`all`, and `machines` says for each how it ended there and which `parts` it had.
+Each row in `parts` of `tests` has the name of its machine in `on`.
+
+**A machine that should take no part** says so itself, in its own `[room]`:
+`shared_sets = false`. That holds for whoever asks, also when it is the one you sit
+at. This is the only line of `[room]` that may be missing. Everything else still
+runs there.
+
 ### What cannot travel
 
 | In the commit | Why it is refused | Instead |
@@ -381,7 +413,7 @@ the proof there, before anything runs.
 ### Allow a machine
 
 **`[machines]` in `host.toml` is the switch for everything with `--on`**, also for
-`here`, `any` and `--parts`. Without it nothing goes anywhere, and neither if it is
+`here`, `any`, `all` and `--parts`. Without it nothing goes anywhere, and neither if it is
 no table or one of its entries is wrong. One table for each machine, on this
 machine:
 
@@ -404,6 +436,25 @@ shell = "wsl.exe -- bash -ls"     # starts bash, which takes its commands from i
 `numbers = true` has nothing to do with runs: that machine
 [gives the numbers of migrations](migrations.md#on-several-machines) for this one.
 
+**A machine that may help with one project only** goes into `[helpers.NAME]`, with
+the same lines as above:
+
+```toml
+[helpers.spare]
+ssh = "spare"
+folder = "harness-trips"
+python = "/usr/bin/python3.15"
+uv = ".local/bin/uv"
+checkouts = ["~/code/our-own"]    # for all others this machine does not exist. An empty list: for none
+any = true
+```
+
+Only `harness run` and `harness machines` read that table, and only in one of these
+checkouts. Whoever works in another one doesn't see the name, and `--on spare` is
+`machine_unknown` there. A name stands in one of the two tables. **A harness from
+before 25 December 2026 knows neither this table nor `shared_sets`** and refuses the
+whole file, so write them only when every harness that reads it is newer.
+
 `folder` has to lie in the file system of Linux, not below `/mnt/c`. On the drive
 of Windows every file counts as a program, so no file would be as in the commit.
 
@@ -414,8 +465,8 @@ against a machine that lies.
 
 **An entry has to hold when something leaves.** It is read before the connection,
 and once more right before the content goes, because hours of waiting may lie
-between. If the machine, its folder or programs, this checkout or, with `--on any`,
-`any = true` is no longer the same, the content stays here and the run is
+between. If the machine, its folder or programs, this checkout or, with `--on any` or
+`all`, `any = true` is no longer the same, the content stays here and the run is
 `not_started` with `machine_settings_changed`. By then something holds the place
 there. It is ended, and `ended` is true only if that was heard. Other changes in
 the file do not matter. **After the first byte of the content nothing can be taken
@@ -584,5 +635,7 @@ done before you start it again.
 | `prepare_failed` | A command given with `--prepare` did not return 0, or was ended at `--limit`. What it printed stands above. `prepare_timed_out`: it could not even be ended in time. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
 | `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell, or the answer is not one of ours. |
+| `room_not_for_shared_sets` | That machine takes no part in `--on all` (`shared_sets = false`). The others do its share. |
+| `names_timed_out` | With `--on all`: the place had room, but heard for a minute not which part it was for. The part went to somebody else. |
 | `report_unreadable` | There is no result. `missing`: no plain file of yours is there. `empty`: the caller was ended, or it could not be written. `not_json`, `malformed`: it is cut off or not from `harness run`. `unknown_schema`: another version of the harness wrote it. Start the run again. |
 | `room_place_lost` | Somebody removed the waiting file. Ask again. |

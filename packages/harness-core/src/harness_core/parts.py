@@ -6,13 +6,16 @@ So a set that breaks off says which tests still have no result.
 """
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from heapq import heapreplace
+from itertools import count as count_from
 from pathlib import Path
 from statistics import median
 from types import MappingProxyType
@@ -24,6 +27,7 @@ from harness_core.run_service import (
     ENDINGS,
     OUTCOME,
     Outcome,
+    Stop,
     elapsed,
     exactly,
     never_made,
@@ -36,6 +40,8 @@ _LEAST_S: Final = 0.001
 FIND: Final = "find"
 # The reason of a part for which no start was ever sent off.
 NOT_TRIED: Final = "not_tried"
+# The reason of a place that was given back, because nobody said in time which part it was for.
+LATE: Final = "names_timed_out"
 # What the whole says if its parts end in different ways: the first of these that any part has.
 _FIRST: Final = (
     "cancelled",
@@ -57,7 +63,8 @@ _SHOWN: Final = 200_000
 
 
 class Place(Protocol):
-    """One run in the room. `name` is that of its folder below `parts`."""
+    """One run in the room. `name` is that of its folder below `parts`. With `names` it waits for that file before the
+    command begins, and does not begin if the file has none. `mine` ends this one alone."""
 
     def __call__(
         self,
@@ -67,7 +74,53 @@ class Place(Protocol):
         env: dict[str, str],
         label: str,
         begun: Callable[[], None],
+        names: Path | None = None,
+        mine: Stop | None = None,
     ) -> Outcome: ...
+
+
+class Turn:
+    """A set that several machines share. Whoever holds a place here asks for which part it is, and not before.
+
+    So no part belongs to a machine that has no room for it, and a slow one simply asks less often. If there is none
+    now, one may still come back from a machine that goes away. So nobody leaves before the set is `over`.
+    """
+
+    def __init__(self, ask: Callable[[int], None]) -> None:
+        self.ask, self.lock = ask, threading.Lock()
+        self.answers: dict[int, Future[int]] = {}
+        self.some, self.over = threading.Event(), Stop()
+        self.some.set()
+        self.over.then(self.some.set)
+
+    def next(self, slot: int) -> int:
+        """The number of the part for this place, or 0 if there is none for it."""
+        with self.lock:
+            answer = self.answers[slot] = Future[int]()
+            if self.over.is_set():
+                return 0
+        self.ask(slot)
+        return answer.result()
+
+    def hear(self, kind: bytes, body: bytes) -> None:
+        """What the caller says, in the order in which it was said."""
+        if kind == b"o":
+            self.over.set()
+        elif kind == b"m":
+            self.some.set()
+        else:
+            slot, number = json.loads(body)
+            if not number and not self.over.is_set():
+                self.some.clear()
+            self.answers[slot].set_result(number)
+
+    def end(self) -> None:
+        """Nobody answers any more."""
+        self.over.set()
+        with self.lock:
+            for answer in self.answers.values():
+                if not answer.done():
+                    answer.set_result(0)
 
 
 def cut(
@@ -133,10 +186,12 @@ def run(
     place: Place,
     say: Callable[[Mapping[str, Any]], None],
     seconds: Mapping[str, float] = MappingProxyType({}),
+    turn: Turn | None = None,
 ) -> Outcome:
     """Find the tests, cut them, and run the parts. Only one part at a time waits in line.
 
     The next one joins when that one has started. Otherwise whoever comes a minute later waits for the whole set.
+    With a `turn` other machines run parts of the same set. Then a place waits in line, and gets its part when it has room.
     `seconds` has the time of a test under what `results.timed` makes of its name.
 
     What comes back is only how the search ended, and the time of all. How the set ended is for the caller to say. So
@@ -145,9 +200,16 @@ def run(
     start, shown = time.monotonic(), threading.Lock()
 
     def one(
-        name: str, label: str, only: Sequence[str], begun: Callable[[], None]
+        name: str,
+        label: str,
+        only: Sequence[str] | None,
+        begun: Callable[[], None],
+        **more: Any,
     ) -> tuple[Outcome, str, list[Any]]:
-        """One pytest with a home, a temporary folder and a log of its own. Then what it said, and what it changed."""
+        """One pytest with a home, a temporary folder and a log of its own. Then what it said, and what it changed.
+
+        Which tests it is for is in a file. Without `only` somebody writes that later.
+        """
         part, short = own / "parts" / name, temp / name
         env = {
             "HOME": str(part / "home"),
@@ -157,12 +219,13 @@ def run(
         # A list of names goes there in a file, and what it prints into one.
         command = ["sh", "-c", 'exec "$@" >"$0" 2>&1', str(part / "log"), *argv]
         names = own / f"names-{name}"
-        env |= {"HARNESS_ONLY": str(names)} if only else {"HARNESS_FIND": "1"}
+        env |= {"HARNESS_FIND": "1"} if name == FIND else {"HARNESS_ONLY": str(names)}
         try:
             (part / "home").mkdir(parents=True, mode=0o700)
             short.mkdir(mode=0o700)
-            names.write_text(json.dumps(only))
-            done = place(name, command, env=env, label=label, begun=begun)
+            if only is not None:
+                names.write_text(json.dumps(only))
+            done = place(name, command, env=env, label=label, begun=begun, **more)
         except (HarnessError, OSError) as error:
             # Nothing leaves the room as an error once the command can have begun. So this one never has, but others may.
             done = never_made(error)
@@ -192,29 +255,75 @@ def run(
     chosen = cut(names, count, {name: s for name, s in both if s is not None})
     say({"parts": chosen, "found": text, "outcome": found.to_dict()})
 
-    def part(number: int, begun: Callable[[], None]) -> Outcome:
+    def part(begun: Callable[[], None], number: int) -> Outcome:
         label = f"part {number} of {len(chosen)}"
         done, text, changed = one(str(number), label, chosen[number - 1], begun)
         tell(number, done, text, changed)
         return done
+
+    def shared(turn: Turn, begun: Callable[[], None], slot: int) -> Outcome:
+        """The same for a place whose part is not known before it has room. What it returns is only for the loop below."""
+        names, given = own / f"names-{slot}", Future[int]()
+        mine, held, lock = Stop(), threading.Event(), threading.Lock()
+
+        def over() -> None:
+            with lock:
+                if not held.is_set():
+                    mine.set()
+
+        def has_room() -> None:
+            with lock:
+                held.set()
+            # Beside this, because whoever has begun a run has to look after it.
+            threading.Thread(target=ask, daemon=True).start()
+
+        def ask() -> None:
+            number = 0
+            try:
+                number = turn.next(slot)
+                late = names.with_name(f"{names.name}.late")
+                late.write_text(json.dumps(chosen[number - 1] if number else []))
+                os.rename(late, names)
+            finally:
+                given.set_result(number)
+                begun()
+
+        turn.over.then(over)
+        label = f"one of {len(chosen)} parts"
+        more = {"names": names, "mine": mine}
+        done, text, changed = one(str(slot), label, None, has_room, **more)
+        if not held.is_set() and not turn.over.is_set():
+            return done  # It got no room, or was stopped.
+        number = given.result() if held.is_set() else 0
+        if number:
+            tell(number, done, text, changed)
+        # There was no part for it, or the answer came too late. Neither says anything about the next one.
+        return done if number and done.reason != LATE else Outcome("incomplete")
 
     def tell(number: int, done: Outcome, text: str, changed: list[Any]) -> None:
         row = {"part": number, "outcome": done.to_dict(), "rows": text}
         say({**row, "changed": changed})
 
     jobs: list[Future[Outcome]] = []
-    with ThreadPoolExecutor(max(1, len(chosen))) as pool:
-        for number in range(1, len(chosen) + 1):
+    begin = partial(shared, turn) if turn else part
+    with ThreadPoolExecutor(len(chosen) + 1) as pool:
+        for number in count_from(1) if turn else range(1, len(chosen) + 1):
+            if turn:
+                turn.some.wait()
+                if turn.over.is_set() or not chosen:
+                    break
             free = threading.Event()
-            job = pool.submit(part, number, free.set)
+            job = pool.submit(partial(begin, free.set, number))
             job.add_done_callback(lambda _, free=free: free.set())
             jobs.append(job)
             free.wait()
             # The parts that have not started would fare no better.
             if any(job.done() and job.result().outcome in STOPS for job in jobs):
                 break
-    for job in jobs:
-        job.result()  # An error in one of them is an error of the whole.
+    ends = [job.result() for job in jobs]  # An error in one of them is an error of all.
+    if turn:
+        # Why this machine did not go on, if it did not. What it has run was told.
+        return next((end for end in ends if end.outcome in STOPS), found)
     for number in range(len(jobs) + 1, len(chosen) + 1):
         tell(number, nothing("not_started", NOT_TRIED), "", [])
     return replace(found, ran_s=max(0.0, round(elapsed(start) - found.waited_s, 3)))
@@ -291,6 +400,12 @@ class Gathered:
                 self.wrong.append(("found other tests than it was given", here))
                 self.doubted.add(number)
 
+    def give_up(self, number: int, end: Outcome) -> None:
+        """Nobody has tried this part, and nobody will."""
+        self.ends[number] = end
+        if len(self.ends) == len(self.parts):
+            self.rows.append(["over", ""])
+
     def end(self) -> Outcome:
         """How the search and its parts have ended together, from what was shown and from nothing else."""
         assert self.found is not None
@@ -352,3 +467,91 @@ class Gathered:
                 for number, end in sorted(self.ends.items())
             ],
         }
+
+
+class Queue:
+    """The parts of one set for several machines, the longest first. Each belongs to one that has room for it."""
+
+    def __init__(self) -> None:
+        self.lock, self.shown = threading.Lock(), Gathered()
+        self.left, self.given = list[int](), dict[int, str]()
+        # Who has found other tests than the first, and which of them the first one lacks.
+        self.others, self.missed = set[str](), set[str]()
+        self.all_in = Stop()
+        self.more: list[Callable[[], None]] = []
+
+    def back(self, *numbers: int) -> None:
+        """These have not run, or nobody will ever hear how. Whoever has room next gets them. Asked with the lock held."""
+        self.left = sorted({*self.left, *numbers})
+        for number in numbers:
+            del self.given[number]
+
+    def again(self) -> None:
+        """Wake those who were told that there is none now."""
+        for tell in self.more:
+            tell()
+
+    def open(self, name: str) -> set[int]:
+        """The parts that this machine was given and has not told the end of."""
+        return {n for n, to in [*self.given.items()] if to == name} - {*self.shown.ends}
+
+    def gone(self, name: str) -> None:
+        """This machine tells nothing more. What it has not told, it gives back."""
+        with self.lock:
+            left = self.open(name)
+            self.back(*left)
+        if left:
+            self.again()
+
+
+class Share:
+    """What one of these machines says and gets. What does not fit is a ValueError."""
+
+    def __init__(self, queue: Queue, name: str) -> None:
+        self.queue, self.name, self.planned = queue, name, False
+
+    def take(self, said: Any) -> None:
+        """Its plan, or how one of its parts has ended."""
+        queue = self.queue
+        with queue.lock:
+            if exactly(said, _PLAN):
+                self._plan(said)
+                return
+            # Only whoever was given a part can say how it went.
+            if not exactly(said, _PART) or queue.given.get(said["part"]) != self.name:
+                raise ValueError
+            never = Outcome.read(said["outcome"]).never_began
+            if never:
+                queue.back(said["part"])
+            else:
+                queue.shown.take(said)
+            over = len(queue.shown.ends) == len(queue.shown.parts)
+        if never:
+            queue.again()
+        if over:
+            queue.all_in.set()
+
+    def _plan(self, said: Any) -> None:
+        if self.planned:
+            raise ValueError
+        queue, mine = self.queue, Gathered()
+        mine.take(said)
+        self.planned = True
+        if queue.shown.found is None and mine.parts:
+            queue.shown = mine
+            queue.left = [*range(1, len(mine.parts) + 1)]
+        elif mine.parts != queue.shown.parts:
+            # The first plan is the one that is shared out. But a test that anybody has found needs a result.
+            queue.others.add(self.name)
+            names = {name for part in queue.shown.parts for name in part}
+            queue.missed |= {name for part in mine.parts for name in part} - names
+
+    def next(self) -> int:
+        """The next part, which is this machine's from now on, or 0 if there is none for it now."""
+        queue = self.queue
+        with queue.lock:
+            if not self.planned or self.name in queue.others or not queue.left:
+                return 0
+            number = queue.left.pop(0)
+            queue.given[number] = self.name
+            return number

@@ -13,10 +13,19 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import content, durations, machines, results, room, trip
+from harness_core import (
+    content,
+    durations,
+    machines,
+    paths,
+    results,
+    room,
+    spread,
+    trip,
+)
 from harness_core.errors import HarnessError
 from harness_core.results import read_report
-from harness_core.run_service import Outcome, UserServices
+from harness_core.run_service import Outcome, UserServices, nothing
 
 # It takes what ssh would be given and runs the command in the home of the other machine.
 SSH = """#!/bin/sh
@@ -284,6 +293,69 @@ def test_a_set_in_parts_on_this_machine(
     assert harness_cli.main([*ask, "--", "x"]) == 2
 
 
+def test_one_set_on_all_machines_that_take_it_unasked(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, settings = Path.cwd(), base / "home/.config/agent-harness/host.toml"
+    text = settings.read_text().replace("machines.big", "helpers.big")
+    settings.write_text(f"{ROOM}[machines]\n{text}any = true\n")
+    for name in "abc":
+        slow = "import time\ndef test_1(): time.sleep(1)\ndef test_2(): pass\n"
+        (repo / f"test_{name}.py").write_text(slow)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "three files")
+    report = base / "report.json"
+    pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    ask = ["run", "--on", "all", "--parts", "4", "--tests", *ASK[3:]]
+    code = harness_cli.main([*ask, "--report", str(report), "--", *pytest_run])
+    err, row = capfd.readouterr().err, read_report(report)
+    assert (
+        code == 0 and "6 tests found in 4 parts: 6 passed, 0 skipped, 0 failed" in err
+    )
+    ran = {name: end["parts"] for name, end in row["machines"].items()}
+    assert row["machine"] == "all" and {*ran} == {"here", "big"}
+    assert (
+        sorted(ran["here"] + ran["big"]) == [1, 2, 3, 4] and ran["here"] and ran["big"]
+    )
+    for name, had in ran.items():
+        assert f"harness run: {name}: {len(had)} part" in err
+        assert {one["on"] for one in row["tests"]["parts"] if one["part"] in had} == {
+            name
+        }
+    # In a checkout that is not in the entry nobody hears of it.
+    elsewhere = base / "elsewhere"
+    git(repo, "clone", "-q", ".", str(elsewhere))
+    for folder, seen in ((repo, True), (elsewhere, False)):
+        monkeypatch.chdir(folder)
+        assert harness_cli.main(["machines"]) == 0
+        assert ("--- big" in capfd.readouterr().out) == seen
+
+
+def test_a_machine_that_was_not_needed_is_no_lost_trip(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = base / "home/.config/agent-harness/host.toml"
+    settings.write_text(settings.read_text() + "any = true\n")
+    here, ran = (
+        Outcome("finished", 0, ended=True, looked=True),
+        {"here": [1], "big": []},
+    )
+    for end, said, noted in (
+        (nothing("cancelled", spread.NOT_NEEDED), "big: 0 parts\n", {}),
+        (nothing("no_room", "cores"), "big: 0 parts: ", {"no_room:cores": 1}),
+    ):
+        done = spread.Spread(trip.Arrival(here), {"here": here, "big": end}, ran)
+
+        def travel(*_: Any, done: spread.Spread = done, **_more: Any) -> spread.Spread:
+            return done
+
+        monkeypatch.setattr(spread, "travel", travel)
+        ask = ["run", "--on", "all", "--parts", "1", "--tests", *ASK[3:]]
+        assert harness_cli.main([*ask, "--", "true"]) == 0
+        assert said in capfd.readouterr().err
+        assert machines.ends(paths.resolve()) == noted
+
+
 def loom(base: Path, home: str, name: str = "loom-7", version: str = "7.1.0") -> Path:
     """An invented program that calls itself `node`, so what a test finds can be compared, and a line for it."""
     at = base / f"{home}-{name}/{name.rpartition('-')[0]}"
@@ -390,6 +462,8 @@ WAYS = {
     "--on here --tests": 70,
     "--on here --tests --parts 2": 70,
     "--on any --tests --parts 2": 70,
+    "--on all --tests --parts 2": 70,
+    "--on all --tests": 2,
     "--on here --tool loom-7 --prepare x": 70,
     "--on here --temp-in-memory": 70,
     # Without --on there is no way to these at all.

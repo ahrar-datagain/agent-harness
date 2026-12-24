@@ -21,6 +21,7 @@ from harness_core.trip import Machine
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
 ANY: Final = "any"
+ALL: Final = "all"
 SHELL: Final = "shell"
 CLICK: Final = "move_without_click"
 NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others.
@@ -43,14 +44,16 @@ _SSH: Final = (
 )
 
 
-def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
+def load(
+    config: paths.HarnessPaths, table: str = "machines"
+) -> dict[str, Mapping[str, Any]]:
     """Read every `[machines.NAME]` in host.toml. A wrong one is refused by name."""
-    found = host.settings(config).get("machines", {})
+    found = host.settings(config).get(table, {})
     if not isinstance(found, dict):
-        raise HarnessError("machine_settings_invalid", detail={"key": "machines"})
+        raise HarnessError("machine_settings_invalid", detail={"key": table})
     machines = cast(dict[str, Any], found)
     for name, row in machines.items():
-        named = NAME.fullmatch(name) and name not in (HERE, ANY)
+        named = NAME.fullmatch(name) and name not in (HERE, ANY, ALL)
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
@@ -84,6 +87,24 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
     return machines
 
 
+def helpers(config: paths.HarnessPaths, repo: Path) -> dict[str, Mapping[str, Any]]:
+    """The machines in `[helpers.NAME]` that may run work of this checkout. For any other one they do not exist.
+
+    They stand in a table of their own, because whoever reads `[machines]` may use what is in it, for every project.
+    """
+    rows = load(config, "helpers")
+    if twice := {*rows} & {*load(config)}:
+        raise HarnessError("machine_settings_invalid", detail={"machine": min(twice), "key": "name"})  # fmt: skip
+    return {name: row for name, row in rows.items() if _listed(config, row, repo)}
+
+
+def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], repo: Path) -> bool:
+    listed = {
+        (host.place(config, item) / ".git").resolve() for item in row["checkouts"]
+    }
+    return content.common(repo) in listed
+
+
 def reach(row: Mapping[str, Any]) -> Machine:
     there, shell = (row["python"], row["uv"], row["folder"]), row.get(SHELL, "")
     return Machine((*_SSH, row["ssh"]), *there, shell=shell)
@@ -99,21 +120,27 @@ def for_checkout(
     """
     if "machines" not in host.settings(config):
         raise HarnessError("machines_not_set")
-    row = load(config).get(name)
+    row = (load(config) | helpers(config, repo)).get(name)
     if name == HERE:
         uv = shutil.which("uv") or "uv"
         # Not in the state folder. Our own tests refuse to touch anything there, and so they could not run.
         return Machine(("sh", "-c"), sys.executable, uv, str(config.cache / "trips"))
     if row is None:
         raise HarnessError("machine_unknown")
-    listed = {
-        (host.place(config, item) / ".git").resolve() for item in row["checkouts"]
-    }
-    if content.common(repo) not in listed:
+    if not _listed(config, row, repo):
         raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})
     if unasked and not row.get(ANY):
         raise HarnessError("machine_only_by_name", detail={"machine": name})
     return reach(row)
+
+
+def unasked(config: paths.HarnessPaths, repo: Path) -> dict[str, Machine]:
+    """This machine, and all others to which this checkout may go without being sent there."""
+    found = {HERE: for_checkout(config, HERE, repo)}
+    for name, row in (load(config) | helpers(config, repo)).items():
+        if row.get(ANY) and _listed(config, row, repo):
+            found[name] = reach(row)
+    return found
 
 
 def first_free(
@@ -138,7 +165,8 @@ def first_free(
         return view["obstacle"].replace("minute_unknown", "")
 
     said = {HERE: why_not(HERE)}
-    others = [name for name, row in load(config).items() if row.get(ANY)]
+    known = load(config) | helpers(config, repo)
+    others = [name for name, row in known.items() if row.get(ANY)]
     if said[HERE] and others:
         with ThreadPoolExecutor(len(others)) as pool:
             said |= zip(others, pool.map(why_not, others), strict=True)
