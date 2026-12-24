@@ -177,8 +177,10 @@ def test_a_run_during_which_the_settings_here_change_is_red(
         env[known_by] = str(tmp_path / "machine/.config")
     if known_by == "the password database":
         (tmp_path / "invented.py").write_text(
-            "import pwd, types\n"
-            f"pwd.getpwuid = lambda _: types.SimpleNamespace(pw_dir={str(tmp_path / 'machine')!r})\n"
+            # A whole entry: without `USER` pytest asks it for the name too.
+            "import pwd\n"
+            f"one = pwd.struct_passwd(('x', 'x', 1, 1, '', {str(tmp_path / 'machine')!r}, ''))\n"
+            "pwd.getpwuid = lambda _: one\n"
         )
         more, env = ["-p", "invented"], env | {"PYTHONPATH": str(tmp_path)}
     if known_by == "a relative one":
