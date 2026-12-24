@@ -43,7 +43,7 @@ NO_TRACE = {
 
 
 NOTHING_MORE = (
-    "Nothing more is known of it here. Look at {}, and run this on the other machines."
+    "This list knows no more of it. Look at {}, and run this on the other machines."
 )
 
 
@@ -84,7 +84,7 @@ def test_the_list_leads_to_the_maker_where_any_trace_is_left(
 ) -> None:
     found, said = leads(day, kind)
     assert found is (kind not in NO_TRACE), said
-    alone = "Nothing more is known of it here." in str(said)
+    alone = "This list knows no more of it." in str(said)
     known = "handed in" in kind.replace("not handed in", "") or " | for " in kind
     assert alone is (kind in NO_TRACE or not known)
 
@@ -185,6 +185,100 @@ def test_made_on_is_said_of_this_very_commit_alone(day: Day) -> None:
     day.git(there, "commit", "-q", "--amend", "-m", "again")
     assert where(day, before) == "Made on 'b1'."
     assert where(day, day.head(there)) == "Made on 'b1'. On 'b1'."
+
+
+def kept(day: Day, name: str, commit: str) -> str:
+    """Git has the commit by this name, and by no branch. Returns what the list calls it."""
+    if name == "a folder":
+        at = day.at / "without a branch"
+        day.git(day.root, "worktree", "add", "-q", "--detach", str(at), commit)
+        return f"HEAD in {at}"
+    if name == "a tag of its own":
+        day.git(day.root, "tag", "-a", "-m", "one", "v2", commit)
+        return "refs/tags/v2"
+    day.git(day.root, "update-ref", name, commit)
+    return name
+
+
+def without_its_branch(day: Day) -> list[str]:
+    """Three commits, each on the one before. The branch is gone, so no branch has them."""
+    there = day.folder("b1")
+    made = [day.commit(there, f"file-{n}") for n in range(3)]
+    day.git(day.root, "worktree", "remove", "--force", str(there))
+    day.git(day.root, "branch", "-qD", "b1")
+    # A name whose commit Git has lost hides none of the others.
+    (lost := day.root / ".git/refs/lead").mkdir(parents=True)
+    (lost / "lost").write_text(NOWHERE)
+    return made
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("a folder", "a tag of its own", "refs/tags/v1", "refs/stash"),
+        *("refs/lead/x", "refs/keep/x", "refs/t3/checkpoints/x/turn/1"),
+    ],
+)
+def test_the_list_says_by_which_other_name_git_has_a_commit(
+    day: Day, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    commit, _, tip = without_its_branch(day)
+    assert day.list(commit)[1:] == [f"    {NOTHING_MORE.format('the author')}"]
+    says = kept(day, name, tip)
+    capsys.readouterr()
+    assert run(day, "--commit", commit) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"    Git has it under {says!r}.",
+        f"    {NOTHING_MORE.format('that name and the author')}",
+    ]
+    # What a branch has gets no other name, also right below such a commit.
+    day.git(day.root, "branch", "b2", commit)
+    said = [line.strip() for line in day.list(commit, tip)]
+    assert [said[1], said[4]] == ["On 'b2'.", f"Git has it under {says!r}."]
+
+
+def test_of_many_other_names_the_most_telling_one_is_said(day: Day) -> None:
+    """T3 keeps something after every turn. A lead kept the first commit, and somebody works on the second."""
+    made = without_its_branch(day)
+    for n, commit in enumerate(made):
+        kept(day, f"refs/t3/checkpoints/x/turn/{n}", commit)
+    said = day.list(f"main..{made[2]}")
+    assert [line for line in said if "Git has" in line] == [
+        "    Git has them under 'refs/t3/checkpoints/x/turn/2'."
+    ]
+    kept(day, "refs/lead/x", made[0])
+    folder = kept(day, "a folder", made[1])
+    kept(day, "refs/keep/y", made[1])
+    names = [folder, folder, "refs/t3/checkpoints/x/turn/2"]
+    assert [where(day, one) for one in made] == [
+        f"Git has it under {x!r}." for x in names
+    ]
+    day.git(day.root, "worktree", "remove", "--force", str(day.at / "without a branch"))
+    names = ["refs/keep/y", "refs/keep/y", "refs/t3/checkpoints/x/turn/2"]
+    assert [where(day, one) for one in made] == [
+        f"Git has it under {x!r}." for x in names
+    ]
+
+
+@pytest.mark.parametrize(
+    "names", [("refs/lead/x", "refs/t3/x"), ("refs/t3/x", "refs/lead/x")]
+)
+def test_of_two_ways_down_to_a_commit_the_better_one_is_said(
+    day: Day, names: tuple[str, str]
+) -> None:
+    commit, one, _ = without_its_branch(day)
+    again = ("commit-tree", f"{commit}^{{tree}}", "-p", commit, "-m", "another")
+    for name, tip in zip(names, (one, day.git(day.root, *again)), strict=True):
+        kept(day, name, tip)
+        assert where(day, tip) == f"Git has it under {name!r}."
+    assert where(day, commit) == "Git has it under 'refs/lead/x'."
+    # And whoever keeps a merge keeps both of its sides.
+    sides = ("-p", names[0], "-p", names[1])
+    both = day.git(day.root, "commit-tree", f"{commit}^{{tree}}", "-m", "both", *sides)
+    kept(day, "refs/keep/both", both)
+    for name in names:
+        side = day.git(day.root, "rev-parse", name)
+        assert where(day, side) == "Git has it under 'refs/keep/both'."
 
 
 def test_a_branch_that_was_copied_with_its_log_made_nothing_of_it(day: Day) -> None:
@@ -463,7 +557,7 @@ def test_no_line_says_that_something_did_not_happen(
     assert run(day, "--commit", *asked) == 0
     said = capsys.readouterr().out
     assert NOTHING_MORE.format("the author") in said
-    for known in ("time not stored", "is not known to have it"):
+    for known in ("time not stored", "is not known to have it", "knows no more of"):
         assert known in said
         said = said.replace(known, "")
     assert not re.search(r"\b(no|not|never|nobody|none|without)\b", said, re.I)
@@ -681,7 +775,7 @@ def test_a_commit_that_is_made_again_is_no_older_than_that(day: Day) -> None:
     new = day.head(there)
     assert day.list(new)[0] == new[:7] + began
     assert "a hand-in of EX-4" in day.list(old)[-1]
-    assert "Nothing more is known of it here." in day.list(new)[-1]
+    assert "This list knows no more of it." in day.list(new)[-1]
 
 
 def test_commits_that_stand_together_are_as_old_as_the_first(day: Day) -> None:
@@ -691,7 +785,7 @@ def test_commits_that_stand_together_are_as_old_as_the_first(day: Day) -> None:
     day.clock = itertools.count(int(time.time()) + 3 * 86_400)
     new = day.commit(there, "more")
     assert "a hand-in of EX-1" in day.list(f"main..{new}")[-1]
-    assert "Nothing more is known of it here." in day.list(new)[-1]
+    assert "This list knows no more of it." in day.list(new)[-1]
 
 
 @pytest.mark.parametrize("way", ["as a copy", "as it was"])
@@ -967,7 +1061,7 @@ def test_a_folder_of_several_repositories_knows_only_what_was_handed_in_there(
     _, commit = first(day)
     assert day.list(commit)[-1].endswith("  EX-1 handed it in, open.")
     said = who_has.lines_of(who_has.listing(config, ws, [commit]))[-1]
-    assert "Nothing more is known of it here." in said
+    assert "This list knows no more of it." in said
 
 
 def test_the_command_of_a_refusal_lists_them_from_any_folder(
@@ -1022,7 +1116,7 @@ def handed_in(day: Day, commits: dict[str, str], began: str) -> None:
                 )
 
 
-@pytest.mark.parametrize("asked", ["a range", "each one"])
+@pytest.mark.parametrize("asked", ["a range", "each one", "each one, on no branch"])
 def test_a_thousand_commits_beside_many_items_take_as_many_reads_as_one(
     day: Day, asked: str
 ) -> None:
@@ -1037,8 +1131,11 @@ def test_a_thousand_commits_beside_many_items_take_as_many_reads_as_one(
                 row = landings.Landing(f"b-{n}", tip, tip, [f"b-{n}"], onto=base)
                 landings.remember(db, "repo", replace(row, applied=True))
         words = [f"{base}..{tip}"]
-        if asked == "each one":
+        if "each one" in asked:
             words = day.git(day.root, "rev-list", words[0]).split()
+        if "no branch" in asked:
+            kept(day, f"refs/lead/many-{number}", tip)
+            day.git(day.root, "update-ref", "-d", f"refs/heads/many-{number}")
         statements = list[str]()
 
         def traced(*args: Any, **how: Any) -> sqlite3.Connection:
@@ -1056,6 +1153,8 @@ def test_a_thousand_commits_beside_many_items_take_as_many_reads_as_one(
         assert len(repo["blocks"][0]["said"]) == 2 * others
         counts.append((runs.call_count, len(statements)))
     assert counts[0] == counts[1]
+    # There can be tens of thousands of other names. Only who needs them waits for them.
+    assert counts[0][0] == (9 if "no branch" in asked else 6)
     print("Git processes and SQL statements for 1 and for 1,000 commits", counts)
 
 
