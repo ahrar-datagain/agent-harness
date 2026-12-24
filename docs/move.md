@@ -117,12 +117,16 @@ here. At the end stands who is where, and why somebody stayed. Your own thread g
 
 A helper that still works goes at the end of its turn, so its lead gets the result first, as always. A lead that has moved is
 told where it is now, and the helper hears that address. If the lead can't be reached, the helper goes all the same. The
-command says that the lead was not told, and `harness move` tries again for a day. What the helper hears comes from the
-harness that is installed over there. If that one is older, the lead is told to write to its helper first.
+command says that the lead was not told, and `harness move` tries again for a day. The same if the lead has just asked a
+person something: T3 would take the message for the answer. What the helper hears comes from the harness that is installed
+over there. If that one is older, the lead is told to write to its helper first.
 
 **Two kinds can't go like this.** A helper that runs inside its lead's own session has no conversation of its own. One that
-works in its lead's folder needs its own first, which it gets with T3's `t3_worktree_handoff`. A fork can go, and what was said
-before it was forked stays here: T3 takes only what is the thread's own, and the command says so.
+shares its lead's worktree can't go as long as its lead works there: T3 gives a folder of its own only to a thread that
+works in the project's own one. It goes once its lead has gone or is archived, or its lead starts a new one over there.
+
+A fork can go, and what was said before it was forked stays here: T3 takes only what is the thread's own, and the command
+says so.
 
 ## Afterwards
 

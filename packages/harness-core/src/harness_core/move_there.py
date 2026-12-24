@@ -62,6 +62,8 @@ _OWN: Final = (
 )
 
 
+# How every message begins that we write into a thread.
+HARNESS: Final = "[harness move] "
 _called = ""  # By whoever asked, see `here`.
 
 
@@ -319,9 +321,9 @@ def _t3_tool() -> str:
 
 
 def _reaches(environment: str) -> bool:
-    """Whether a thread here can write to one on that machine."""
+    """Whether a thread here can write to one on that machine. Without its number nobody can."""
     if not environment or environment == _environment():
-        return True
+        return bool(environment)
     try:
         done = subprocess.run(
             [_t3_tool(), "environment", "list", "--json"],
@@ -338,12 +340,30 @@ def _reaches(environment: str) -> bool:
         return False
 
 
-def tell(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
-    """Tell a thread here where its helpers went. The words are those of `move._news`."""
+def asks(thread: str) -> bool:
+    """Whether a question of this thread to a person is open. T3 takes the next message that its command sends for the
+    answer. Its run counts as running all the while, so only T3's list of questions says it."""
+    rows = _asked(
+        "SELECT 1 FROM orchestration_v2_projection_runtime_requests"
+        " WHERE thread_id = ? AND kind = 'user_input' AND status = 'pending'",
+        thread,
+    )
+    if rows is None:
+        raise No(f"T3's list of open questions on {here()} can't be read.")
+    return bool(rows)
+
+
+def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
+    """A message from the harness into a thread of this machine. It wakes a thread that rests."""
+    thread, text = job["thread"], job["text"]
+    if thread.startswith("-") or not text.startswith(HARNESS):
+        raise No("This is no message from the harness to a thread.")
+    if asks(thread):
+        raise No("it waits for an answer from a person")
     try:
         done = subprocess.run(
-            [_t3_tool(), "thread", "send", job["thread"], "-"],
-            input=job["text"].encode(),
+            [_t3_tool(), "thread", "send", thread, "-"],
+            input=text.encode(),
             capture_output=True,
             timeout=40,
         )

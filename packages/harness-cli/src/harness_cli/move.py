@@ -151,7 +151,7 @@ def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
         return _several(config, args, threads)
     record = _one(config, args, threads[0], own)
     if record.get("untold"):
-        move.tell_leads(config, [record])
+        move.tell_leads(config, [record], shown=True)
     if args.json:
         print(json.dumps(record))
     elif record["stage"] in ("done", "leaving"):
@@ -167,6 +167,7 @@ def _several(
     """One after the other. Whoever rests goes first, and one that has to stay keeps no other one here."""
     gone: list[move.Record] = []
     stayed: dict[str, str] = {}
+    open_there: dict[str, str] = {}
     waits: dict[str, bool] = {}
     for one in threads:
         try:
@@ -178,18 +179,23 @@ def _several(
         _say(f"{one}:")
         try:
             gone.append(_one(config, args, one, ""))
+        except move.Incomplete as no:
+            gone.append(no.record)
+            open_there[one] = str(no)
+            _say(f"  {no}")
         except (No, HarnessError) as no:
             stayed[one] = move.reason(no)
             _say(f"  {stayed[one]}")
         else:
             _say(f"  {gone[-1]['title']}: {gone[-1]['stage']}")
-    if untold := [one for one in gone if one.get("untold")]:
-        move.tell_leads(config, untold)
-    if args.json:
-        print(json.dumps({"moves": gone, "stayed": stayed}))
-        return 1 if stayed else 0
     done = [one for one in gone if one["stage"] == "done"]
-    print(f"{len(done)} of {len(threads)} are on {args.to} now.")
+    if untold := [one for one in done if one.get("untold")]:
+        move.tell_leads(config, untold, shown=True)
+    if args.json:
+        said = {"moves": gone, "incomplete": open_there, "stayed": stayed}
+        print(json.dumps(said))
+        return 1 if stayed or open_there else 0
+    print(f"{len(done) + len(open_there)} of {len(threads)} are on {args.to} now.")
     for record in done:
         print(
             f"\n“{record['title']}”, until now {record['thread']}\n    {move.address(record)}"
@@ -199,12 +205,17 @@ def _several(
     if helpers := [one for one in done if one.get("lead")]:
         print(f"\n{move.for_a_lead(helpers)}")
     for record in gone:
-        if record not in done:
+        if record["stage"] == "card":
             print(f"\n“{record['title']}” waits:")
             _show_waiting(record, own=False)
+        elif record["stage"] == "leaving":
+            print(f"\n“{record['title']}”:")
+            _told(record)
+    for one, why in open_there.items():
+        print(f"\nNOT complete: {one}\n{why}")
     for one, why in stayed.items():
         print(f"\nNOT moved: {one}\n    {why}")
-    return 1 if stayed else 0
+    return 1 if stayed or open_there else 0
 
 
 def _one(
@@ -267,7 +278,7 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
     else:
         print(
             f"Everything is ready on {name}. A person confirms it: right-click the thread in T3, “Continue on another "
-            f"machine…”, {name}, and the project with {where}."
+            f"machine…”, {name}, and the project with {where}. After that `harness move` shows its new address."
         )
     print(f"If it is declined: harness move back {record['move']}")
 
@@ -282,9 +293,10 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
     for key in ("items", "left", "stashes", "used", "newer"):
         said += record.get(key, [])
     if record.get("untold"):
+        again = ". The next `harness move` tries again"
         said.append(
-            f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}. The next `harness "
-            "move` tries again"
+            f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}"
+            + ("" if record["untold"] == move.DELETED else again)
         )
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
@@ -329,7 +341,7 @@ def _finish(config: paths.HarnessPaths, name: str) -> None:
     if (config.state / "moves" / f"{name}.json").exists():
         record = move.settle(config, move.record_of(config, name))
         if record.get("untold"):
-            move.tell_leads(config, [record])
+            move.tell_leads(config, [record], shown=True)
         _told(record)
         return
     told = move_there.arrive({"move": move.named(name)}, cast(Any, None))

@@ -33,6 +33,7 @@ from harness_cli import move as command
 from harness_cli import review_hooks, workflow
 from harness_core import (
     credential_text,
+    files,
     locks,
     move,
     move_code,
@@ -172,6 +173,9 @@ class World:
                 db.execute(
                     f"CREATE TABLE {table}({', '.join(f'{k} {v}' for k, v in kinds.items())})"
                 )
+            db.execute(
+                "CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT, kind TEXT, status TEXT)"
+            )
         world = self
 
         class Line(_Line):
@@ -223,6 +227,17 @@ class World:
         self.ask(
             self.here,
             f"INSERT INTO {runs}(thread_id, status) VALUES(?, ?)",
+            thread,
+            status,
+        )
+
+    def question(self, thread: str, name: str = "a", status: str = "pending") -> None:
+        """One to a person. T3 calls the run of such a thread running all the while."""
+        table = "orchestration_v2_projection_runtime_requests"
+        self.ask(name, f"DELETE FROM {table} WHERE thread_id = ?", thread)
+        self.ask(
+            name,
+            f"INSERT INTO {table} VALUES(?, 'user_input', ?)",
             thread,
             status,
         )
@@ -446,7 +461,7 @@ class World:
             )[0][0]
         )
         branch, own = (
-            git(folder, "symbolic-ref", "--short", "HEAD"),
+            git(folder, "branch", "--show-current"),
             self.base / f"pack-{thread}",
         )
         shutil.copy(git(folder, "rev-parse", "--absolute-git-dir") + "/index", own)
@@ -461,7 +476,10 @@ class World:
         git(root, "fetch", "-q", "--no-tags", str(folder), "refs/t3code/x")
         git(folder, "update-ref", "-d", "refs/t3code/x")
         there = (
-            self.home(other) / ".t3/worktrees" / root.name / branch.replace("/", "-")
+            self.home(other)
+            / ".t3/worktrees"
+            / root.name
+            / (branch.replace("/", "-") or "no-branch")
         )
         if there.exists():
             there = there.with_name(f"{there.name}-again")
@@ -469,7 +487,7 @@ class World:
         used = f"branch refs/heads/{branch}" in git(
             root, "worktree", "list", "--porcelain"
         )
-        if used:
+        if used or not branch:
             git(root, "worktree", "add", "-q", "--detach", str(there), tip)
         else:
             git(root, "update-ref", f"refs/heads/{branch}", tip)
@@ -2533,8 +2551,8 @@ def test_a_lead_that_cannot_be_told_keeps_nobody_here_and_is_told_later(
     out = capsys.readouterr().out
     assert "The thread is on b: https://" in out
     assert (
-        "- its lead “title of lead” was NOT told where it is now: `t3 thread send"
-        in out
+        "- its lead “title of lead” was NOT told where it is now: T3 on " in out
+        and "did not take a message for it. The next `harness move` tries again" in out
     )
     (world.home() / "deaf").unlink()
     move.bring_to_an_end(world.config)
@@ -2617,14 +2635,285 @@ def test_a_helper_that_has_to_stay_is_as_before_and_nobody_is_told(
     world.go()
 
 
-def test_a_helper_in_the_folder_of_its_lead_hears_how_to_get_its_own(
-    world: World,
+@pytest.mark.parametrize("repos", [(), ("api", "web")])
+def test_a_helper_in_the_folder_of_its_lead_goes_once_its_lead_has_gone(
+    world: World, repos: tuple[str, ...]
 ) -> None:
-    folder = world.thread(world.project("shop", "api"))
+    """T3 gives no folder to a thread that has one, so `t3_worktree_handoff` would be refused."""
+    folder = world.thread(world.project("shop", *repos))
     _led(world)
     world.set("a", "lead", worktreePath=str(folder))
-    with pytest.raises(No, match="needs a folder of its own first"):
+    with pytest.raises(No, match="can go once the others have gone") as no:
         world.go()
+    assert "t3_worktree_handoff" not in str(no.value)
+    world.ask(
+        "a",
+        "UPDATE orchestration_v2_projection_threads SET project_id = (SELECT project_id FROM"
+        " orchestration_v2_projection_threads WHERE thread_id = 't1') WHERE thread_id = 'lead'",
+    )
+    first = Path(world.go("lead")["arrived"]["folder"])
+    record = world.go()
+    move.tell_leads(world.config, [record])
+    second = Path(record["arrived"]["folder"])
+    assert first != second
+    one = second / repos[0] if repos else second
+    assert (one / "n w.txt").read_text() == "new\n"
+    ((to, _),) = _sent(world, "b")
+    assert to == world.row("a", "lead")["handoff"]["threadId"]
+
+
+@pytest.mark.parametrize("where", ["a", "b"])
+def test_a_question_to_a_person_is_not_answered_by_a_message_to_its_lead(
+    world: World, where: str
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    if where == "b":
+        far = {"environmentId": "env-b", "threadId": "lead", "title": "Far"}
+        world.set("a", "t1", lineage={}, delegatedFrom=far)
+    world.turn("lead")
+    world.question("lead", where)
+    record = world.go()
+    move.tell_leads(world.config, [record])
+    assert record["untold"] == "it waits for an answer from a person"
+    move.bring_to_an_end(world.config)
+    assert _sent(world, where) == []
+    world.question("lead", where, "resolved")
+    move.bring_to_an_end(world.config)
+    ((to, news),) = _sent(world, where)
+    assert to == "lead" and "this is not the answer: ask again" in news
+
+
+def test_a_lead_is_not_told_as_long_as_nobody_can_say_if_it_asks_something(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    record = world.go()
+    world.ask("a", "DROP TABLE orchestration_v2_projection_runtime_requests")
+    move.tell_leads(world.config, [record])
+    assert "list of open questions on" in record["untold"] and _sent(world) == []
+
+
+def test_a_thread_that_asks_a_person_hears_after_that_that_it_stays(
+    world: World,
+) -> None:
+    """The reason used to be sent at once, and T3 took it for the person's answer."""
+    world.thread(world.project("shop", "api"))
+    world.turn("t1")
+    world.question("t1")
+    record = move.begin(world.config, "b", "t1", [])
+    seen = list[int]()
+
+    def answered() -> None:
+        seen.append(len(_sent(world)))
+        world.question("t1", status="resolved")
+
+    person = threading.Timer(1.5, answered)
+    person.start()
+    with pytest.raises(No, match="did not come to rest in time"):
+        move.go(world.config, record["move"], 0.1, world.asked.append)
+    person.join()
+    ((to, said),) = _sent(world)
+    assert seen == [0] and to == "t1" and "You are still here" in said
+
+
+def test_a_folder_that_is_held_keeps_no_lead_from_hearing_once(world: World) -> None:
+    root = world.project("shop", "api")
+    folder = world.thread(root)
+    world.thread(root, "t2", "fix/t2")
+    _led(world, "t1")
+    _led(world, "t2", by="other")
+    done = [world.go(), world.go("t2")]
+    # Another thread has come to work in the old folder, and is on its way right now.
+    lock = move._lock(world.config, os.path.realpath(folder), "lock")  # pyright: ignore[reportPrivateUsage]
+    with files.exclusive_lock(lock, timeout_s=1):
+        move.tell_leads(world.config, done)
+        move.bring_to_an_end(world.config)
+    move.bring_to_an_end(world.config)
+    assert sorted(to for to, _ in _sent(world)) == ["lead", "other"]
+
+
+def test_a_lead_that_fails_keeps_no_other_one_from_hearing(world: World) -> None:
+    root = world.project("shop", "api")
+    for name, by in (("t1", "lead"), ("t2", "other")):
+        world.thread(root, name, f"fix/{name}")
+        _led(world, name, by=by)
+    done = [world.go(), world.go("t2")]
+    real = move.lead_of
+
+    def broken(thread: str) -> dict[str, Any]:
+        if thread == "t1":
+            raise sqlite3.OperationalError
+        return real(thread)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(move, "lead_of", broken)
+        move.tell_leads(world.config, done)
+    assert [to for to, _ in _sent(world)] == ["other"]
+    move.bring_to_an_end(world.config)
+    assert [to for to, _ in _sent(world)] == ["other", "lead"]
+
+
+def test_two_commands_that_complete_one_move_tell_its_lead_once(world: World) -> None:
+    """The look can be faster than the command that has moved the thread."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    record = world.go()
+    slower = json.loads(json.dumps(record)) | {"stage": "leaving"}
+    move.tell_leads(world.config, [record])
+    move.settle(world.config, slower)
+    assert (slower["stage"], slower["untold"]) == ("done", "")
+    move.bring_to_an_end(world.config)
+    assert [to for to, _ in _sent(world)] == ["lead"]
+
+
+def test_a_lead_that_makes_its_helper_ready_for_a_click_hears_where_it_went(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _commit_all(world.thread(world.project("shop", "api")) / "api")
+    _led(world)
+    world.patch.setenv("T3CODE_THREAD_ID", "lead")
+    assert command.run(["thread", "--thread", "t1", "--to", "b", "--card"]) == 0
+    assert "`harness move` shows its new address" in capsys.readouterr().out
+    record = move.records(world.config)[-1]
+    # It can take a person days to press it.
+    move.save(world.config, record | {"at": time.time() - 200_000})
+    _click(world, record["project_id"])
+    move.bring_to_an_end(world.config)
+    ((to, news),) = _sent(world)
+    assert to == "lead" and "https://app.t3.codes/threads/env-b/" in news
+
+
+def test_a_lead_whose_command_was_cut_off_hears_where_its_helper_went(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    world.patch.setenv("T3CODE_THREAD_ID", "lead")
+    record = world.go()
+    assert record["asked_by"] == "lead" and _sent(world) == []
+    move.bring_to_an_end(world.config)
+    assert [to for to, _ in _sent(world)] == ["lead"]
+
+
+def test_several_say_who_is_there_and_not_complete_and_who_is_still_on_the_way(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = world.project("shop", "api")
+    for name in ("t1", "t2"):
+        world.thread(root, name, f"fix/{name}")
+    _led(world, "t1", "t2")
+    lock = _spoiled(world)
+    lock.rename(lock.with_name("t1.lock"))
+    named = ["thread", "--thread", "t1", "--thread", "t2", "--to", "b"]
+    assert command.run(["--json", *named]) == 1
+    said = json.loads(capsys.readouterr().out)
+    assert [one["stage"] for one in said["moves"]] == ["gone", "done"]
+    assert said["stayed"] == {} and "harness move finish" in said["incomplete"]["t1"]
+    news = _sent(world)
+    assert (
+        len(news) == 1 and "t2" in news[0][1] and "(here it was t1)" not in news[0][1]
+    )
+
+
+def test_several_in_words(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    root = world.project("shop", "api")
+    for name in ("t1", "t2"):
+        world.thread(root, name, f"fix/{name}")
+    lock = _spoiled(world)
+    lock.rename(lock.with_name("t1.lock"))
+    real = move.leave
+
+    def slow(config: Any, record: move.Record, *rest: Any) -> move.Record:
+        if record["thread"] == "t1":
+            return real(config, record, *rest)
+        move.look(config, record)
+        move.save(config, record, "leaving")
+        return record
+
+    world.patch.setattr(move, "leave", slow)
+    named = ["thread", "--thread", "t1", "--thread", "t2", "--to", "b"]
+    assert command.run(named) == 1
+    out = capsys.readouterr().out
+    assert "1 of 2 are on b now." in out and "NOT moved" not in out
+    assert "NOT complete: t1\nThe thread is on b now: https://" in out
+    assert "“title of t2”:\nT3 is still moving it." in out
+    assert "write your last answer" not in out
+
+
+def test_the_machine_of_a_lead_is_named_as_host_toml_names_it(world: World) -> None:
+    """A record can hold T3's own name for a machine, if a person chose another one than the card named."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    far = {"environmentId": "env-b", "threadId": "lead", "title": "Far"}
+    world.set("a", "t1", lineage={}, delegatedFrom=far)
+    record = world.go()
+    other = record | {"move": "0" * 12, "machine": "Somebody's PC", "thread": "t0"}
+    move.save(world.config, other | {"at": time.time() + 5, "untold": ""})
+    move.tell_leads(world.config, [record])
+    assert record["untold"] == "" and len(_sent(world, "b")) == 1
+
+
+def test_a_lead_that_goes_hears_only_of_folders_whose_helpers_are_still_here(
+    world: World,
+) -> None:
+    root = world.project("shop", "api")
+    folders = {name: world.thread(root, name, f"fix/{name}") for name in ("t1", "t2")}
+    world.thread(root, "lead", "fix/lead")
+    lineage = {"relationshipToParent": "subagent", "parentThreadId": "lead"}
+    for name in folders:
+        world.set("a", name, lineage=lineage, creationSource="mcp")
+    world.go("t1")
+    left = [one for one in world.go("lead")["left"] if "of its helper" in one]
+    assert left == [
+        f"the folder of its helper “title of t2” stays here: {folders['t2']}"
+    ]
+
+
+def test_a_lead_that_was_deleted_is_named_and_not_tried_again(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    gone = "UPDATE orchestration_v2_projection_threads SET deleted_at = 'x' WHERE thread_id = 'lead'"
+    world.ask("a", gone)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "its lead “title of lead” was NOT told where it is now: it was deleted\n" in out
+    )
+    record = move.records(world.config)[-1]
+    file = world.config.state / "moves" / f"{record['move']}.json"
+    before = file.stat().st_mtime_ns
+    move.bring_to_an_end(world.config)
+    assert file.stat().st_mtime_ns == before
+    # One that has moved is there, also if its old entry here was deleted since.
+    there = {"state": "departed", "environmentId": "env-b", "threadId": "lead-there"}
+    world.set("a", "lead", handoff=there)
+    lead = move.lead_of("t1")
+    assert (lead["thread"], lead["why"]) == ("lead-there", "")
+
+
+def test_a_helper_hears_no_address_that_lacks_the_number_of_the_machine(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    (world.home() / ".t3/userdata/environment-id").unlink()
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "You can't write to it either" in told
+
+
+@pytest.mark.parametrize(
+    ("thread", "text"), [("--help", "[harness move] x"), ("lead", "do this")]
+)
+def test_only_news_of_a_move_can_be_told(world: World, thread: str, text: str) -> None:
+    with pytest.raises(No, match="no message from the harness"):
+        move_there.tell({"thread": thread, "text": text})
+    assert _sent(world) == []
 
 
 def test_several_helpers_go_one_after_the_other_and_the_lead_hears_once(
