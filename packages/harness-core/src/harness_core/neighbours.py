@@ -167,7 +167,17 @@ def about(things: list[Row], now: float) -> list[str]:
     peer, place = things[0], _where(things)
     first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}."
     to = address(peer["peer"])
-    if not peer["finished"]:
+    light = all(thing.get("light") for thing in things)
+    if peer["finished"]:
+        # A message to a child that is done would give it a new task.
+        on = f' on the branch "{peer["branch"]}"' if peer["branch"] else ""
+        way = f"That thread is done, don't write to it. Its work is not published yet{on}."
+        if peer["parent"]:
+            who = "If your lines meet, ask" if light else "Ask"
+            way += f" {who} the one it worked for: {send(to[0], peer['parent'])}"
+    elif light:
+        way = f"Write to it only if your lines meet: {send(*to)}"
+    else:
         # Whoever rests is not woken by us. It reads its own line when it goes on, before it changes anything. Only one
         # of the two is to begin, or two messages cross each other every time.
         way = (
@@ -178,11 +188,6 @@ def about(things: list[Row], now: float) -> list[str]:
                 else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to)}"
             )
         )
-    elif peer["parent"]:
-        # A message to a child that is done would give it a new task.
-        way = f"That thread is done, don't write to it. Ask the one it worked for: {send(to[0], peer['parent'])}"
-    else:
-        way = "That thread is done, don't write to it. Its work is not published yet."
     return [first, way]
 
 
@@ -513,7 +518,8 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
             (json.dumps(sorted(me)),),
         ).fetchall()
         waiting = db.execute(
-            "SELECT count(DISTINCT me || peer) FROM told WHERE at > 0 AND settled = 0 AND peer <> ''"
+            """SELECT count(DISTINCT me || peer) FROM told WHERE at > 0 AND settled = 0 AND peer <> ''
+                AND coalesce(said ->> 'light', 0) = 0"""
         ).fetchone()[0]
     here, counts = kept.get("here", {}).get("id", ""), kept.get("counts", {})
     unread: dict[str, list[str]] = kept.get("unread", {})
@@ -540,8 +546,9 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
 
 
 def _waits(thing: Row) -> bool:
-    """It was told, and the two have not talked about it yet."""
-    return bool(thing["peer"] and thing["told"] and not thing["settled"])
+    """It was told, and the two have not talked about it yet. Where they need not, nobody waits."""
+    told = thing["peer"] and thing["told"] and not thing.get("light")
+    return bool(told and not thing["settled"])
 
 
 def short(found: Row, now: float, always: bool = True) -> list[str]:
@@ -600,9 +607,9 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
             "not answered yet"
             if any(map(_waits, things))
             else "settled"
-            if any(t["told"] for t in things) or all(t["settled"] for t in things)
+            if any(t["settled"] and t["told"] is not None for t in things)
             else "a small part"
-            if any(thing["told"] is None for thing in things)
+            if any(t["told"] is None or t.get("light") for t in things)
             else "there before you were told"
         )
         if one.get("crowd"):

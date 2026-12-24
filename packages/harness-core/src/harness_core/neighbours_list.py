@@ -29,10 +29,11 @@ REPOSITORY: Final = "repo:"
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
-CLOSE_S: Final = 3600
 FEW: Final = 3
-"""Two that change the same function within this time of each other are told all the same, if no more threads than these
-change it. What more of them change is a large screen or a helper of many tests, as real lists show."""
+"""Whoever changes a function that somebody else has changed is told all the same, if no more threads than these change it.
+What more of them change is a large screen or a helper of many tests, as real lists show."""
+NOW_S: Final = 3600
+"""And if that was not longer ago. Otherwise all of a morning would be told at once when a list begins."""
 READY: Final = -1.0
 """Stands for the time at which something was told that lies ready and was not read yet."""
 MOST: Final = 20
@@ -556,11 +557,14 @@ def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
     return mine > theirs if abs(mine - theirs) > SAME_S else me < peer
 
 
-def _real(all_: World, found: Found, here: str) -> set[tuple[str, str, str]]:
+def _real(
+    all_: World, found: Found, here: str, now: float
+) -> dict[tuple[str, str, str], bool]:
     """What is told, because somebody has to do something with it. All else that two threads share is only listed.
 
-    It is all of it where it is much of what one of them changes, or one number for two migrations. Otherwise it is each
-    function that both are at right now. Where the whole file is the place, all that the two do in it is shared."""
+    True is much of what one of them changes, or one number for two migrations: then all that they share is told to both.
+    False is one function that both change. That is told only to the one that changes it now, because nobody knows whether
+    their lines meet. Where the whole file is the place, all that the two do in it is shared."""
     size: dict[Address, int] = defaultdict(int)
     for by in all_.changes.values():
         for who, places in by.items():
@@ -580,13 +584,14 @@ def _real(all_: World, found: Found, here: str) -> set[tuple[str, str, str]]:
         if mine >= SMALL * size[here, me] or theirs >= SMALL * size[address(peer)]
     }
     return {
-        (me, peer, thing)
+        (me, peer, thing): (me, peer) in much
         for (me, peer, thing), one in found.items()
         if (me, peer) in much
         or peer
         and one.said["place"]
         and one.people <= FEW
-        and abs(one.mine - one.theirs) <= CLOSE_S
+        and one.mine > now - NOW_S
+        and _begins((here, me), address(peer), one.mine, one.theirs)
     }
 
 
@@ -596,16 +601,16 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
-    ask = "SELECT me, peer, thing, since, latest, at, settled FROM told"
+    ask = """SELECT me, peer, thing, since, latest, at, settled, coalesce(said ->> 'light', 0) FROM told"""
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
-    old: dict[tuple[str, str, str], tuple[float, float, float | None, int]] = {}
+    old: dict[tuple[str, str, str], tuple[float, float, float | None, int, int]] = {}
     renamed: list[tuple[str, str, str]] = []
-    for me, peer, thing, began, latest, at, settled in db.execute(ask).fetchall():
+    for me, peer, thing, began, latest, at, settled, light in db.execute(ask):
         if at == READY and neighbours.slot(me) not in lying:
             at = now
         to = join(threads.follow(all_.moved, address(peer))) if peer else ""
-        old[me, to, thing] = began, latest, at, settled
+        old[me, to, thing] = began, latest, at, settled, light
         if to != peer:
             renamed.append((me, peer, thing))
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", renamed)
@@ -613,7 +618,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     for (me, peer, _), (mine, theirs, *_) in found.items():
         a, b = last_.get((me, peer), (0.0, 0.0))
         last_[me, peer] = max(a, mine), max(b, theirs)
-    real = _real(all_, found, here)
+    real = _real(all_, found, here, now)
     rows: list[tuple[Any, ...]] = []
     ready: dict[str, list[Row]] = defaultdict(list)
     for (me, peer, thing), (mine, theirs, _, said) in found.items():
@@ -622,9 +627,11 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
             since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
         )
         latest = max(mine, theirs)
-        began, last, at, settled = old.get((me, peer, thing), (now, 0.0, 0.0, 0))
+        key = me, peer, thing
+        began, last, at, settled, light = old.get(key, (now, 0.0, 0.0, 0, 0))
         again = latest > max(base, last + SAME_S)
-        if at == 0 and again:
+        if at == 0 and again or light and real.get(key):
+            # Now it is much. So far only one of them was told, and nobody was asked to write.
             at = None
         if at is None:
             # It begins when it is told. Until then it is only listed.
@@ -640,7 +647,9 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         # What lies ready stays there, whatever becomes of it: the other one may have been told.
-        tells = at == READY or at is None and (me, peer, thing) in real
+        tells = at == READY or at is None and key in real
+        if at is None:
+            light = int(tells and not real[key])
         if tells and settled:
             # The two are in touch, and nobody has to do anything. If that was before this began, it may have been about
             # something else. Then it is said once they have not talked for a while and one of them changes it again.
@@ -649,9 +658,10 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
         elif tells and peer:
             begins = _begins((here, me), address(peer), *last_[me, peer])
             who = {**_about(all_, address(peer)), "begins": begins, "peer": peer}
-            ready[me].append({**who, **said})
+            ready[me].append({**who, **said, "light": light})
             at = READY
-        rows.append((me, peer, thing, began, latest, at, settled, text(said)))
+        kept_ = text({**said, "light": light})
+        rows.append((*key, began, latest, at, settled, kept_))
     neighbours.lay(state, ready, lying)
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
     gone = [key for key in old if key not in found]
