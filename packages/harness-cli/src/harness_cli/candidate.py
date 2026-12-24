@@ -125,7 +125,7 @@ def _render(result: dict[str, Any]) -> str:
                 )
             elif key := m["clash_repo"]:
                 lines.append(
-                    f"  Set aside on both lines. In {key} run `git rebase {result['base'][key]}` "
+                    f"  Set aside on both lines. In {key} run `git rebase --reapply-cherry-picks {result['base'][key]}` "
                     "on the writer's branch, resolve the conflict and accept it again."
                 )
             else:
@@ -188,6 +188,7 @@ def _remedy(code: str) -> str:
         "candidate_repositories_changed": "A repository used by this candidate is missing.",
         "candidate_corrupt": "The stored candidate cannot be read. Inspect its work database.",
         "candidate_version_unknown": "This candidate was written by another version.",
+        "candidate_external_merge_driver": "This repository has a merge driver of its own, and a candidate never runs one.",
         "candidate_base_rewritten": "The published line was rewritten. Inspect its history.",
         "land_non_linear_migrations": "Resolve the competing migration heads on the writer's branch.",
     }

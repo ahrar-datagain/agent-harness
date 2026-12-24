@@ -43,21 +43,14 @@ harness candidate withdraw mapping
   unit's work starts. A repeated acceptance with the same range is a no-op.
   For a correction, run accept again without flags first. The reply shows
   the old and proposed tips and a command with `--again` and
-  `--expect GENERATION`. It also names the accepted commits that would go:
-  those whose change neither the new tip, the published line nor another
-  unit has.
+  `--expect GENERATION`, and a `git log` of what the new tip does not have.
   The replacement keeps the unit's place and hold, with the retry exception
   below. A source may be a branch, ref or commit
   ID. Migration re-chaining requires `--rechain-migrations`.
 * A branch based on another unit’s end starts after that end. The candidate
   remembers previously shown ends while the unit is listed. If an earlier
-  unit tries to take a later unit’s end, acceptance gives a rebase command.
-  Where that would drop a commit that neither the published line nor another
-  unit has, it names the commit and gives no command. Hand that commit in
-  with the unit, or take it out on purpose. An unchanged copy under another
-  ID counts too. The change has to be there still at the tip of the unit that
-  has it: one that was undone or changed further there is named. What was
-  undone on the published line was decided there.
+  unit tries to take a later unit’s end, acceptance refuses it and
+  [shows what lies below that end](#what-only-one-branch-has).
   A partial overlap stays in both submitted ranges. The first unit on a
   line supplies it once. Accept lists what it added and what another unit
   or a publication already supplied. A change of supplier is reported.
@@ -116,6 +109,24 @@ names the sole supplier and the commit that will leave with it. An ordinary
 retry or a correction in a sibling preserves the saved start. Lifting the
 supplier's hold restores the original contributions without another hand-in.
 
+## What only one branch has
+
+No reply prints a command that takes commits out of a branch. Whether anybody
+else still has a change is a guess: a commit can be shared, copied, undone or
+changed further, and four rules that were tried each missed a day. So the
+reply prints a `git log` with both ends and judges nothing. It shows what lies
+between the unit's accepted end, or the published line, and the later unit's
+end, everything that a branch still has from before the correction of its
+parent, or what an accepted source had and the new tip does not. Copies under
+another ID are shown too. Whoever knows the branch decides what stays, and
+leaves out the rest.
+
+The plain `git rebase` onto a commit of the line brings every commit over whose
+change is not there at that moment, also where a copy under another ID was
+published and undone. A commit that was published under its own ID stays behind,
+also when it was undone since. What was made in merge commits themselves is left
+out. The reply says so for a merge on the writer's branch and shows how to look.
+
 ## When a line moves or a command stops
 
 The command reads the published line selected by the workspace parity policy.
@@ -144,10 +155,10 @@ branch in the named repository. Resolve the conflicts, finish the rebase
 and run `accept ... --again` with the current generation.
 
 If a correction to an earlier unit conflicts with a later unit that used to
-fit, the original hand-in remains unchanged. Follow the printed rebase on
-the later writer’s branch. Submit that resolution first, then retry the
-earlier correction. If the correction dropped or amended a commit that now
-only the later branch has, the reply names that commit instead.
+fit, the original hand-in remains unchanged. Move the later writer’s branch
+onto the correction, with what has to stay. Submit that first, then retry the
+earlier correction. Where both clash in several repositories, the reply has
+one part for each and one command for all of them.
 
 For clashes in several repositories, submit all corrections in one command.
 Replace each `BRANCH` in the printed command with the corrected branch in
