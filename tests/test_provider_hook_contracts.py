@@ -25,8 +25,10 @@ from unittest.mock import patch
 
 import pytest
 
+from harness_cli import compact as compact_cli
 from harness_cli import review_hooks
 from harness_core import paths, radar, scale, telemetry, verify
+from harness_core.guard import settings
 from harness_core.processes import finish_group
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -135,6 +137,24 @@ def test_quiet_scale_prompt_imports(tmp_path: Path) -> None:
     assert not loaded.intersection(
         {"subprocess", "sqlite3", "harness_core.radar", "harness_core.inbox"}
     )
+
+
+@pytest.mark.parametrize("event", ["SessionStart", "PostToolUse", "UserPromptSubmit"])
+def test_only_the_start_of_a_session_may_take_longer(
+    tmp_path: Path, event: str
+) -> None:
+    def seconds(made: settings.Registration) -> int:
+        group = made.entry.get("hooks", [made.entry])
+        return group[0]["timeout"]
+
+    most = 15 if event == "SessionStart" else 5
+    entry = review_hooks.entry
+    features: tuple[review_hooks.Feature, ...] = ("radar", "scale", "ux")
+    for feature in features:
+        for codex, acp in ((False, False), (True, False), (False, True)):
+            assert seconds(entry(feature, event, tmp_path, codex, acp)) == most
+    made = compact_cli.entry(event, tmp_path, compact_cli.DEFAULTS, tmp_path)
+    assert seconds(made) == most
 
 
 def test_zero_pre_tool_use_and_codex_command_contract_stability(

@@ -32,6 +32,11 @@ def marker_name(feature: Feature) -> str:
     return f"agent-harness-{feature}-v1"
 
 
+def limit(event: str) -> int:
+    """After how many seconds a provider ends a hook. Only the start of a session has more to say than fits in five."""
+    return radar.START_S if event == "SessionStart" else 5
+
+
 def entry(
     feature: Feature, event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
@@ -55,7 +60,11 @@ def entry(
     if not all(s.isprintable() for s in argv):
         raise ValueError
     command = f"# {marker}\nexec " + shlex.join(argv)
-    handler: dict[str, Any] = {"type": "command", "command": command, "timeout": 5}
+    handler: dict[str, Any] = {
+        "type": "command",
+        "command": command,
+        "timeout": limit(event),
+    }
     if is_codex and feature == "radar":
         handler["statusMessage"] = f"Agent Harness radar ({event})"
     # ACP uses direct command arrays for lifecycle events, matcher groups for tools.

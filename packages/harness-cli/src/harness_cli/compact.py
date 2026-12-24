@@ -45,7 +45,7 @@ def entry(
     handler = {
         "type": "command",
         "command": f"# {marker}\nexec " + shlex.join(argv),
-        "timeout": 5,
+        "timeout": review_hooks.limit(event),
     }
     spec: dict[str, Any] = {"hooks": [handler]}
     if event == "PostToolUse":

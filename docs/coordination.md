@@ -470,6 +470,10 @@ all claims by revising the task with
 Leave the final list empty. This changes the task version and keeps the
 work open. Use `release` for completed work.
 
+A new session waits at most 15 seconds for its summary. The other hooks of
+Radar, scale and compaction have 5. Hooks that an older build registered keep
+their 5 seconds until [they are refreshed](release-check.md#refresh-installed-hooks).
+
 Automatic summaries have a per-workspace setting, `session_step_budget`.
 The default allowance is 1,200,000 units. Each sampled SQLite step and
 each fetched byte costs one unit. The team count and the separate

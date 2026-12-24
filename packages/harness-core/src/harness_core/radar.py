@@ -44,6 +44,8 @@ _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
 # How much is looked at to see whether a folder merely holds projects. One with more in it is no single project.
 _MOST_INSIDE: Final = 10_000
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
+START_S: Final = 15
+"""How long a session may wait at its start for what the hooks say. After that they are ended and nothing is said."""
 DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
