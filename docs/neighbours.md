@@ -85,6 +85,11 @@ What is left unpublished on the branch of a settled thread is not in it.
 says were made there, and what is in no commit yet. A commit that several branches have belongs to the one that made it
 first. A copy, by cherry-pick or rebase, is the same commit. In one that was amended, only what is new in it is new.
 
+**Very many files at once count a little later.** If more than 30 files are open in a folder that were not at its last
+look, they count at the first look half a minute later, if they are still open. A check that swaps the files of its folder
+for a moment would else meet everybody. The number comes from 1,111 commits on three machines: 98 of 100 change no more
+files than that, and between two looks lies much less than a commit.
+
 **What is published is nobody's open change**, on all machines as soon as one of them knows it. The lines are `live` and
 `qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote.
 
