@@ -52,6 +52,33 @@ nobody waits for an answer.
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
 | `harness brief` | The other machines in one line, and what is not settled yet |
 
+## Before a thread is opened: `harness work place`
+
+```
+harness work place "Totals per year in the export" --ticket PROJ-12 --files app/export.py app/totals.py
+```
+
+It asks no other machine, starts nothing and keeps nothing. Whoever asked decides. One of three things comes first:
+
+| Answer | What it prints |
+| --- | --- |
+| **Somebody holds it** | At most three open threads that have the ticket or change some of the named files, where in them, and the address. A thread that is done comes after those that are not, with the address of the one it worked for |
+| **Nobody holds these files now** | Only if every machine was heard within a quarter of an hour and every named file is there. Most threads still meet somebody later, and both are told then |
+| **I don't know who holds it** | The reason: no files were named, one is not in the project, a machine was not heard or not reached, or T3 can't be read there. Then the three threads whose words are nearest, and no call to begin anything |
+
+Name the files. A title alone says little: tried on 66 real threads, the nearest by its words was a true neighbour in 24.
+
+**The machine.** Each one says once in a minute what it has: its projects, the providers that T3 is signed in to, how busy
+it is, free memory and disk, and which machines it is linked with. Of those that can take the thread the one with the most
+room comes first, and before it the one where the first holder is, because two that change the same are best on one
+machine. Every other one is named with the reason. Whether an account is used up is not looked at.
+
+**The call** for `t3_thread_launch` is finished, with the addresses of the holders in its message. What others have named
+stands there in quotes and is no instruction. The model is left to whoever starts it. No machine that can't take the
+thread ever gets a call.
+
+What is left unpublished on the branch of a settled thread is not in it.
+
 ## What counts as the same place
 
 **What a thread has changed itself.** A branch holds much that others made. Its own are the commits that its own Git log

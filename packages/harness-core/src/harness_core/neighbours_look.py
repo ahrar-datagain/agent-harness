@@ -18,7 +18,15 @@ from itertools import batched
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import files, migration_view, neighbours, own_changes, paths, threads
+from harness_core import (
+    files,
+    migration_view,
+    neighbours,
+    neighbours_place,
+    own_changes,
+    paths,
+    threads,
+)
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
@@ -235,6 +243,8 @@ def _repository(
 
     main = asked.git.parent if asked.git.name == ".git" else asked.git
     id_ = kept.get("id") or own_changes.identity(main)
+    if not id_:
+        return {}
     names = dict.fromkeys((*asked.lines, "origin/main", "origin/master", "origin/qa"))
     tips, here_ = own_changes.published(
         main, [f"refs/remotes/{n}" for n in names], asked.told.get(id_, ())
@@ -532,16 +542,40 @@ class _Look:
             for rule in rules
             if rule.get("broken")
         }
+        offer = self.offer(kept)
         with neighbours.writing(state) as db:
             cannot_ = [*unread.values(), *sorted(broken)]
-            news = _say_all(db, work, repos, short, heard, cannot_)
+            news = _say_all(db, work, repos, short, heard, cannot_, offer["said"])
             here = {"id": seen.machine}
             keep(db, now, here=here, heard=heard, repos=short, unread=unread, due=[])
+            if offer is not kept.get("offer", (0.0, {}))[1]:
+                keep(db, now, offer=offer)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
             # Who runs and who rests is said in a line as well, and need not be of this second.
             if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
                 compare(db, state, seen.machine, now)
         return news
+
+    def offer(self, kept: Mapping[str, tuple[float, Any]]) -> Row:
+        """What this machine has for new work. It is read once in a minute."""
+        from harness_core import radar
+
+        at, last = kept.get("offer", (0.0, {"said": {}, "ids": {}}))
+        if last["said"] and 0 <= self.now - at < ALL_S:
+            return last
+        try:
+            projects, links = threads.for_work()
+            # In a project that somebody has switched off nothing is read.
+            wanted = [
+                one
+                for one in projects
+                if not _quiet(self.config, radar.canonical_workspace(Path(one[1])))
+            ]
+            said, ids = neighbours_place.offer(wanted, links, last["ids"])
+        except ERRORS:
+            # Then this machine is named as one that says nothing of its room. The list does not wait for it.
+            return {**last, "said": {}}
+        return {"said": said, "ids": ids}
 
     def troubled(self, seen: threads.Look) -> bool:
         """T3 is here and cannot be read. The threads stay as they were known last, and everybody is told why."""
@@ -712,6 +746,7 @@ def _say_all(
     short: Mapping[str, Row],
     heard: Row,
     unread: list[str],
+    offer: Row,
 ) -> bool:
     """Put what was read into parts. True if one has changed that others should know soon."""
     here, now = work.seen.machine, work.now
@@ -751,6 +786,7 @@ def _say_all(
         },
         "unread": unread,
         "trouble": "",
+        "offer": offer,
     }
     changed = say(db, here, {**new, THREADS: said}, now)
     # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one.
@@ -758,7 +794,7 @@ def _say_all(
         id_: {k: v for k, v in row.items() if k not in ("state", "last")}
         for id_, row in rows.items()
     }
-    mark = digest({**said, "threads": calm})
+    mark = digest({**said, "threads": calm, "offer": {}})
     news = bool(changed - {THREADS}) or mark != migration_view.kept(db, "mark").get(
         "mark"
     )

@@ -27,6 +27,7 @@ from harness_core import (
     neighbours_list,
     neighbours_look,
     neighbours_meet,
+    neighbours_place,
     own_changes,
     radar,
     threads,
@@ -140,7 +141,10 @@ def test_whatever_stands_in_a_field_is_refused_or_can_be_used(
     person[where] = {"k": [1.0, changed]} if where == "keys" else changed
     repo = {**REPO, "id": id_, "published": ["c"], "people": {"other\tmcp:a": person}}
     more = dict(moved={"mcp:b": "other\tmcp:a"}, heard={"mcp:a\tm\tmcp:b": 1.0})
-    said = {**SAID, **more, "lines": {"r": ["c"]}, "unread": ["x"]}
+    project = dict(id="p", base="main", server=True, repos=[id_])
+    room = dict(busy=5, memory=9, disk=99, links=["m"], providers=["codex"])
+    offer = {**room, "projects": [project]}
+    said = {**SAID, **more, "lines": {"r": ["c"]}, "unread": ["x"], "offer": offer}
     machine = dict(name="m", heard=1.0, parts={"threads": 1})
     hello = dict(id="other", name="other", machines={"other": machine})
     parts = {"threads": said, "repo:x": repo}
@@ -162,9 +166,12 @@ def test_whatever_stands_in_a_field_is_refused_or_can_be_used(
             assert one.seen("alpha")["overlaps"], "the two do meet"
         assert "alpha" in listed(one) and neighbours.render(one.seen("alpha"), now)
         found = neighbours_list.listing(state, None, now)
-        assert neighbours_list.lines_of(found, now) and "Infinity" not in json.dumps(
-            found
-        )
+        asked = dict(what="The work of alpha", ticket="", files=["app.py"])
+        answer = neighbours_place.ask(one.config, a, asked)
+        assert neighbours_place.render(answer, now)
+        # Whatever is wrong with the other machine, what is known here is named.
+        assert answer["held"] and neighbours_list.lines_of(found, now)
+        assert "Infinity" not in json.dumps([found, answer])
     for bad in bent(hello, wrong):
         with suppress(ValueError):
             assert isinstance(neighbours_list.greeting(bad)["id"], str)

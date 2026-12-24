@@ -25,6 +25,7 @@ _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _PROJECTS: Final = "projection_projects"
+_LINKS: Final = "peer_environment_links"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _THREADS: dict.fromkeys(
         ("thread_id", "project_id", "title", "payload_json"), "TEXT"
@@ -37,6 +38,14 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         **{"completed_at": "TEXT", "ordinal": "INTEGER"},
     },
     _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), "TEXT"),
+}
+# Not every T3 has these. Without them only the advice for new work knows less.
+_FOR_WORK: Final[dict[str, Mapping[str, str]]] = {
+    _PROJECTS: {
+        name: "TEXT"
+        for name in ("project_id", "workspace_root", "deleted_at", "archived_at")
+    },
+    _LINKS: {"environment_id": "TEXT"},
 }
 _INDEXES: Final = {
     # Only what somebody wrote to a thread is in this one. Its own answers are the many.
@@ -196,3 +205,20 @@ def follow(moved: Mapping[Address, Address], address: Address) -> Address:
     while (then := moved.get(address)) and then not in seen:
         seen.add(address := then)
     return address
+
+
+def for_work() -> tuple[list[tuple[str, str]], list[str]]:
+    """The projects, each with its ID and folder, and the machines whose T3 this one can start a thread in. A T3 that
+    lacks one of these still says the other."""
+
+    def ask(table: str, statement: str) -> list[tuple[Any, ...]]:
+        with suppress(OSError, sqlite3.Error, HarnessError):
+            columns = {table: _FOR_WORK[table]}
+            with t3_runs.table_reader(columns, {}, functions=()) as db:
+                return db.execute(statement).fetchall()
+        return []
+
+    projects = f"""SELECT project_id, workspace_root FROM {_PROJECTS}
+                    WHERE deleted_at IS NULL AND archived_at IS NULL AND workspace_root <> ''"""
+    links = ask(_LINKS, f"SELECT environment_id FROM {_LINKS} ORDER BY environment_id")
+    return [(a, b) for a, b in ask(_PROJECTS, projects)], [id_ for (id_,) in links]

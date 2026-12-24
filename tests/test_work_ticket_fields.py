@@ -2287,6 +2287,7 @@ def test_no_work_command_prints_an_assignee(
             ["start", "--work", first, "--labels", "web"],
         ],
         "config": [["config"]],
+        "place": [["place"], ["place", "Totals per year", "--files", "app.py"]],
         "verify": [["verify", first, "--no-tests"]],
         "spec": [["spec", first, "--ac", "test: the form submits"], ["spec", first]],
         "prove": [["prove", first, "--manual", "--ac", "AC-1"]],

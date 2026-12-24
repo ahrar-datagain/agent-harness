@@ -116,7 +116,7 @@ def address(peer: str) -> tuple[str, str]:
     return machine, thread
 
 
-def _since(seconds: float) -> str:
+def since(seconds: float) -> str:
     minutes = int(max(0, seconds)) // 60
     if minutes < 60:
         return f"{minutes} min"
@@ -155,10 +155,10 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
     elif peer["state"] in ("running", "waiting", "starting", "preparing", "queued"):
         said = peer["state"]
     else:
-        said = f"resting for {_since(now - peer['last'])}"
+        said = f"resting for {since(now - peer['last'])}"
     silent = now - peer["heard"]
     return said + (
-        f", machine last heard {_since(silent)} ago" if silent > SILENT_S else ""
+        f", machine last heard {since(silent)} ago" if silent > SILENT_S else ""
     )
 
 
@@ -488,7 +488,7 @@ def named(rows: Iterable[tuple[Any, ...]], now: float) -> list[str]:
     said: list[str] = []
     for name, heard, threads in rows:
         ago = now - heard
-        when = "" if ago < 60 else f", heard {_since(ago)} ago"
+        when = "" if ago < 60 else f", heard {since(ago)} ago"
         said.append(f"{name} {threads} threads{when}")
     return said
 
@@ -595,7 +595,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
     out += [f"  {m['name']}: {why}" for m in found["machines"] for why in m["unread"]]
     for line in found["not_reached"]:
         out.append(
-            f"Not reached: {line['name']} ({line['problem']}), tried {_since(now - line['tried'])} ago"
+            f"Not reached: {line['name']} ({line['problem']}), tried {since(now - line['tried'])} ago"
         )
     peers = _by_peer(found["overlaps"])
     if peers:

@@ -11,6 +11,7 @@ import time
 import zlib
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
 from pathlib import Path
@@ -46,6 +47,7 @@ AGAIN_S: Final = 3600
 """After so long a part that did not fit is tried again. The harness may be a newer one by then."""
 LATEST: Final = 1e11
 """No time is as late as this, in seconds."""
+_REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
@@ -184,6 +186,30 @@ def _thread(said: Row) -> Row:
     }
 
 
+def _ref(said: object) -> str:
+    """What a branch is called: nothing that could be an option or a sentence."""
+    fits = isinstance(said, str) and _REF.fullmatch(said) and ".." not in said
+    return str(said) if fits else ""
+
+
+def _offer(said: Any) -> Row:
+    """What a machine has for new work. In another form it says nothing: the threads there count all the same."""
+
+    def project(one: Row) -> Row:
+        return {
+            **{"id": _id(one["id"]), "repos": _ids(one["repos"])},
+            **{"base": _ref(one["base"]), "server": bool(one["server"])},
+        }
+
+    with suppress(*ODD):
+        return {
+            **{key: _time(said[key]) for key in ("busy", "memory", "disk")},
+            "projects": _list(said["projects"], project),
+            **{key: _ids(said[key]) for key in ("providers", "links")},
+        }
+    return {}
+
+
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -205,6 +231,8 @@ def plain(name: str, said: Row) -> Row:
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
                 "trouble": _texts(120)(said["trouble"]),
+                # The first harness with this list does not say it.
+                "offer": _offer(said.get("offer", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
@@ -350,6 +378,8 @@ class World:
     changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(
         default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]]
     )
+    # By machine: what it has for new work.
+    offers: dict[str, Row] = field(default_factory=dict[str, Row])
     # What a machine could not read, and why it knows no threads.
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     # The parts that did not fit, if any were found just now: machine, name, number and the reason.
@@ -428,6 +458,7 @@ def _world(
             both = (machine, to), address(sender)
             all_.heard[both] = max(all_.heard.get(both, 0.0), when + shift)
         all_.unread[machine] = [*filter(None, [said["trouble"]]), *said["unread"]]
+        all_.offers[machine] = said["offer"]
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.

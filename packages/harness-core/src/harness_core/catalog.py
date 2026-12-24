@@ -427,6 +427,7 @@ class _Provider:
     )
     defaults: list[_Model] = field(default_factory=list[_Model])
     by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
+    signed_in: bool = False
 
     def project(self, obj: dict[str, JSON], now: datetime) -> None:
         checked = _timestamp(obj.get("checkedAt"))
@@ -727,6 +728,8 @@ def _provider(
         ):
             provider.problem = _error("provider_unavailable", _REFRESH)
         else:
+            auth = _object(data.get("auth") or {})
+            provider.signed_in = auth.get("status") != "unauthenticated"
             provider.project(data, now)
     except FileNotFoundError:
         provider.problem = _error("catalog_missing", _REFRESH)
@@ -832,6 +835,14 @@ class Catalog:
             if not (provider := self._get(instance)).problem
             for line, models in provider.lines.items()
             for model in models
+        ]
+
+    def ready(self) -> list[str]:
+        """The providers that T3 can start now: switched on, readable and signed in."""
+        return [
+            instance
+            for instance in self.enabled_instances
+            if not (provider := self._get(instance)).problem and provider.signed_in
         ]
 
     def listed(self, instance: str, line: str) -> Listed | None:

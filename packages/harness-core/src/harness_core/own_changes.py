@@ -421,6 +421,14 @@ def published(
 
 
 def identity(repo: Path) -> str:
-    """What a repository is called on every machine: its first commit."""
-    raw = ask(repo, "rev-list", "--max-parents=0", "--first-parent", "HEAD")
-    return raw.split()[0] if raw.strip() else ""
+    """What a repository is called on every machine: its first commit. Empty as long as nobody has made one."""
+    from harness_core import parity
+
+    try:
+        raw = ask(repo, "rev-list", "--max-parents=0", "--first-parent", "HEAD")
+    except HarnessError:
+        # One that lost its branch has nothing to show either, but its log says that there was one.
+        if (parity.store(repo) / "logs").exists() or ask(repo, "for-each-ref"):
+            raise
+        return ""
+    return raw.split()[0]

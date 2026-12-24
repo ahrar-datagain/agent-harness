@@ -44,6 +44,7 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 
 from . import leak as leak_cli
+from . import place as place_cli
 from . import private_list
 from . import radar as radar_cli
 
@@ -2033,6 +2034,14 @@ def _run_work(
     cli.add_argument("--project", default="")
     sub = cli.add_subparsers(dest="action")
 
+    place_cli.arguments(
+        sub.add_parser(
+            "place",
+            parents=[sub_common],
+            help="Before a thread is opened: who already holds it, and which machine has room.",
+            description=place_cli.ABOUT,
+        )
+    )
     st_p = sub.add_parser(
         "status",
         aliases=("list",),
@@ -2451,6 +2460,8 @@ def _run_work(
     config = paths.resolve()
     ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
+    if opts.action == "place":
+        return place_cli.run(opts, ws, as_json)
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
     actor = radar.current_actor()
     action = opts.action or "status"

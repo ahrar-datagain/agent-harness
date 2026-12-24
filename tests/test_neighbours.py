@@ -40,7 +40,9 @@ from harness_core.threads import Address
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 DDL = """
-CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+CREATE TABLE projection_projects(
+ project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, deleted_at TEXT, archived_at TEXT);
+CREATE TABLE peer_environment_links(environment_id TEXT PRIMARY KEY, label TEXT);
 CREATE TABLE orchestration_v2_projection_threads(
  thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, payload_json TEXT);
 CREATE TABLE orchestration_v2_projection_runs(
@@ -89,7 +91,8 @@ class Machine:
         with closing(sqlite3.connect(self.db)) as db:
             db.executescript(DDL)
             row = ("project", "Project", str(self.root))
-            db.execute("INSERT INTO projection_projects VALUES(?, ?, ?)", row)
+            add = "INSERT INTO projection_projects VALUES(?, ?, ?, NULL, NULL)"
+            db.execute(add, row)
             db.commit()
         # The same command as on a real machine, with the harness that is tested here.
         launcher = self.home / ".local/bin/harness"

@@ -8,7 +8,7 @@ import re
 import shlex
 import time
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
 from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
@@ -370,7 +370,9 @@ def run_radar(argv: Sequence[str]) -> int:
         results: list[dict[str, Any]] = []
         for raw in who_paths:
             norm = radar.normalize_claim_path(ws, raw) or raw
-            holders = by_path.get(norm, [])
+            # Whoever has claimed a folder has claimed what is in it.
+            around = (norm, *map(str, PurePosixPath(norm).parents))
+            holders = [one for at in around for one in by_path.get(at, [])]
             changing = neighbours_list.holding(everywhere, ws, norm)
             results.append(
                 {
@@ -381,6 +383,7 @@ def run_radar(argv: Sequence[str]) -> int:
                             "provider": h.provider,
                             "goal": h.goal,
                             "source": h.source,
+                            "claimed": h.path,
                         }
                         for h in holders
                     ],
@@ -398,7 +401,13 @@ def run_radar(argv: Sequence[str]) -> int:
                     print(f"  {row['path']}: unclaimed")
                 else:
                     desc = ", ".join(
-                        f"{h['thread_id']} ({h['provider']})" for h in holders_list
+                        f"{h['thread_id']} ({h['provider']}"
+                        + (
+                            f", has {h['claimed']}/)"
+                            if h["claimed"] != row["path"]
+                            else ")"
+                        )
+                        for h in holders_list
                     )
                     print(f"  {row['path']}: {desc}")
                 for one in cast(list[dict[str, Any]], row["changing"]):
