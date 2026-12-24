@@ -24,6 +24,7 @@ import os
 import re
 import select
 import shlex
+import stat
 import subprocess
 import sys
 import tarfile
@@ -843,7 +844,7 @@ def forget(place: Path) -> None:
         clear(area, _FOLDER, (), _remove)
         packages = area.info("packages", directory=True)
         if packages is not None and os.listdir(area.fd) == ["packages"]:
-            area.remove_tree("packages", packages, stage=True)
+            area.remove_tree("packages", packages, stage=True, shut=True)
 
 
 def _made(own: Path) -> tuple[str, list[int]]:
@@ -859,7 +860,7 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
 
     Nobody else uses them any more, so what a test has left without the right to change it goes as well. If the
-    temporary one cannot be removed, the trip stays too, for the next one to try again: only it says where that is.
+    temporary one cannot be removed, the note of the trip stays, for the next one to try again: only it says where that is.
     """
     short, made = _made(area.path / name)
     for where in (_TEMP, _MEMORY):
@@ -870,5 +871,21 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
             with suppress(HarnessError):  # It is a link by now, or something else.
                 found = temp.info(short, directory=True)
             if found is not None and [found.st_dev, found.st_ino] == made:
-                temp.remove_tree(short, found, stage=True)
-    area.remove_tree(name, info, stage=True)
+                try:
+                    temp.remove_tree(short, found, stage=True, shut=True)
+                except HarnessError, OSError:
+                    _empty(area.path / name)
+                    raise
+    area.remove_tree(name, info, stage=True, shut=True)
+
+
+def _empty(own: Path) -> None:
+    """Remove all of a trip but its note. The checkout and its environment are large, and nobody needs them any more."""
+    with suppress(HarnessError, OSError), fs.SafeDir.open(own, root=own) as area:
+        for name in os.listdir(area.fd):
+            with suppress(HarnessError, OSError):
+                info = os.stat(name, dir_fd=area.fd, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    area.remove_tree(name, info, stage=True, shut=True)
+                elif name != "short":
+                    os.unlink(name, dir_fd=area.fd)

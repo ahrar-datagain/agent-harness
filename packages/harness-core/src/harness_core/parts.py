@@ -181,7 +181,7 @@ def run(
             # What stays goes with the trip.
             with suppress(HarnessError, OSError):
                 with fs.SafeDir.open(folder.parent, root=folder.parent) as area:
-                    area.remove_tree(folder.name, folder.stat(), stage=True)
+                    area.remove_tree(folder.name, folder.stat(), stage=True, shut=True)
         return done, text, changed
 
     found, text, _ = one(FIND, "finding the tests", (), lambda: None)
@@ -272,6 +272,8 @@ class Gathered:
             raise ValueError
         self.ends[number] = end
         self.changed |= changed
+        if any(side != "only in the folder" for side, _ in changed):
+            self.doubted.add(number)
         self.rows += [row for row in rows if row[0] not in ("found", "over")]
         if len(self.ends) == len(self.parts):
             self.rows.append(["over", ""])

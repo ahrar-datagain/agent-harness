@@ -68,7 +68,7 @@ MACHINE = tuple(
 )
 # The harness's settings in each of them. A run with a home of its own has to notice a change of the real ones too.
 SETTINGS = {
-    Path(env.get("XDG_CONFIG_HOME") or f"{home}/.config", "agent-harness")
+    Path(env.get("XDG_CONFIG_HOME") or f"{home}/.config", "agent-harness").absolute()
     for home, env in _REAL
 }
 # A program that a test starts is not watched, so what counts is what it is given: its name, its environment, and the

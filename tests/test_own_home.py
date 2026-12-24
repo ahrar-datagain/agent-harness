@@ -163,7 +163,7 @@ def test_a_program_with_a_home_of_the_test_starts(tmp_path: Path, body: str) -> 
     assert code == 0 and (tmp_path / "ran").exists(), said
 
 
-@pytest.mark.parametrize("known_by", ["HOME", "XDG_CONFIG_HOME", "the password database"])  # fmt: skip
+@pytest.mark.parametrize("known_by", ["HOME", "XDG_CONFIG_HOME", "a relative one", "the password database"])  # fmt: skip
 def test_a_run_during_which_the_settings_here_change_is_red(
     tmp_path: Path, known_by: str
 ) -> None:
@@ -181,7 +181,10 @@ def test_a_run_during_which_the_settings_here_change_is_red(
             f"pwd.getpwuid = lambda _: types.SimpleNamespace(pw_dir={str(tmp_path / 'machine')!r})\n"
         )
         more, env = ["-p", "invented"], env | {"PYTHONPATH": str(tmp_path)}
-    body = f"subprocess.run(['sh', '-c', {change!r}])"
+    if known_by == "a relative one":
+        env["XDG_CONFIG_HOME"] = "machine/.config"
+    # The test may stand somewhere else at its end.
+    body = f"os.chdir(tmp_path); subprocess.run(['sh', '-c', {change!r}])"
     code, said, listed = _guarded(tmp_path, body, *more, **env)
     assert code == 1 and "1 passed" in said, said
     assert f"Changed while these tests ran: {listed}." in said

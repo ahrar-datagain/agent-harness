@@ -1842,6 +1842,8 @@ def test_a_temporary_folder_that_cannot_be_removed_is_tried_again(
     own, temp = tmp_path / "trips/trip-abcdefgh", tmp_path / "temp"
     own.mkdir(parents=True)
     temp.mkdir()
+    (own / "src/deep").mkdir(parents=True)
+    (own / "content").touch()
     monkeypatch.setattr(trip, place, temp)
     short, remove = trip._short(own, temp), fs.SafeDir.remove_tree  # pyright: ignore[reportPrivateUsage]
 
@@ -1854,7 +1856,7 @@ def test_a_temporary_folder_that_cannot_be_removed_is_tried_again(
         with monkeypatch.context() as patch:
             patch.setattr(fs.SafeDir, "remove_tree", refuse)
             clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
-        assert short.is_dir() and (own / "short").is_file()
+        assert short.is_dir() and [path.name for path in own.iterdir()] == ["short"]
         clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
     assert not short.exists() and not own.exists()
 

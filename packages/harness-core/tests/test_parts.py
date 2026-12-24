@@ -226,8 +226,10 @@ def test_every_ending_has_its_place_among_the_others() -> None:
 def test_what_any_part_changes_is_known_of_the_whole(stage: Stage) -> None:
     stage.write(**{name: "def test_1(): pass\n" for name in "ab"})
     stage.left = {"1": [["differs", "x"]], "2": [["only in the folder", "y"]]}
-    done, _ = stage.go(2)
+    done, seen = stage.go(2)
     assert done.looked and stage.shown.changed == {("differs", "x"), ("only in the folder", "y")}  # fmt: skip
+    # New files are allowed. The other part is one to run again.
+    assert ["given" in row for row in seen["parts"]] == [True, False]
 
 
 def test_only_one_part_at_a_time_waits_in_line(stage: Stage) -> None:
