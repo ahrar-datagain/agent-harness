@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from harness_core.move_there import (
     AREA,
+    KEPT,
     NOTE,
     No,
     is_repo,
@@ -49,6 +50,11 @@ _OWN: Final = (
 # What can be made again, and is large.
 CACHES: Final = frozenset(
     "node_modules .venv venv .next __pycache__ .ruff_cache .mypy_cache .pytest_cache .turbo".split()
+)
+NO_FOLDER: Final = (
+    "This thread works in the project's own folder and not in one of its own. Its agent has to call "
+    "`t3_worktree_handoff` first: that gives the thread a folder and keeps its history. Then ask again. "
+    "Work of other people that lies open in the project's folder stays there."
 )
 _ID: Final = re.compile(r"\b[0-9a-f]{7,64}\b")
 _LINK: Final = "160000"
@@ -122,11 +128,7 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
     if not is_repo(home):
         raise No(f"{repo.name}: its main folder is no checkout, so it can't go along.")
     if home.samefile(repo):
-        raise No(
-            "This thread works in the project's own folder and not in one of its own. Its agent has to call "
-            "`t3_worktree_handoff` first: that gives the thread a folder and keeps its history. Then ask again. "
-            "Work of other people that lies open in the project's folder stays there."
-        )
+        raise No(NO_FOLDER)
     inside = _git_folder(repo)
     if half := next(
         (what for name, what in _HALF.items() if (inside / name).exists()), ""
@@ -255,28 +257,33 @@ def named(repo: Path, ids: Sequence[str]) -> list[str]:
     return sorted({row[0] for row in rows if len(row) == 3 and row[1] == "commit"})
 
 
-def stashes(row: Mapping[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
-    """The stashes that belong to this thread, the oldest first, and a line about the others.
+def stashes(
+    row: Mapping[str, Any], came: Iterable[dict[str, str]] = ()
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The stashes of this thread, the newest first, and a line about the others.
 
-    Git keeps them for all folders of a repository together, and says only on which branch each was made. So the ones of
-    this branch go along, and also those of a branch that is gone, if they are younger than this folder.
+    Git keeps one list for everybody who works in a repository. It says on which branch each stash was made, and nothing
+    else shows whose it is. So only those of the thread's own branch are its own, and `came`: what an earlier move
+    brought here, which lies under a name and in no list.
     """
     repo = Path(row["path"])
-    rows = run_git(repo, "stash", "list", "-z", "--format=%H%x09%ct%x09%gs")
-    if not rows:
-        return [], []
-    names = run_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads")
-    since = (_git_folder(repo) / "commondir").stat().st_mtime
+    rows = run_git(repo, "stash", "list", "-z", "--format=%H%x09%gs")
     goes, others = list[dict[str, str]](), list[str]()
     for one in filter(None, rows.split("\0")):
-        commit, at, said = one.split("\t", 2)
+        commit, said = one.split("\t", 1)
         made = found[1] if (found := _MADE_ON.match(said)) else ""
-        gone = made not in names.splitlines() and int(at) >= since
-        if made == row["branch"] or gone:
-            goes.insert(0, {"commit": commit, "said": said})
+        if made and made == row["branch"]:
+            goes.append({"commit": commit, "said": said})
         else:
             others.append(said)
-    about = f"{row['name']}: {len(others)} stash(es) of other branches stay here"
+    names = run_git(repo, "for-each-ref", "--format=%(refname)", f"{KEPT}/")
+    have = {one["commit"] for one in goes}
+    goes += [
+        one
+        for one in came
+        if one["commit"] not in have and f"{KEPT}/{one['commit']}" in names
+    ]
+    about = f"{row['name']}: {len(others)} stash(es) that were not made on this thread's branch stay here"
     return goes, [f"{about}, the newest is “{others[0][:80]}”"] if others else []
 
 
@@ -355,7 +362,9 @@ def pack(
         line = "".join(f"{one}\n" for one in lacks)
         line += "".join(f"^{one}\n" for one in tips) + "".join(known)
         alone = set(run_git(repo, "rev-list", "--stdin", data=line).splitlines())
-        lacks = [one for one in lacks if one in alone]
+        # A stash keeps a name of its own, as whoever has it in their list there can drop it.
+        own = {one["commit"] for one in row["stashes"]}
+        lacks = [one for one in lacks if one in alone or one in own]
     row["named"] = lacks
     wanted = {"commit": tips[0], "open": tips[1], "staged": tips[2]}
     wanted |= {f"named-{one}": one for one in lacks}

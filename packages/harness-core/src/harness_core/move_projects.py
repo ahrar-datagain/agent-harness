@@ -37,13 +37,14 @@ def _repos(project: Path) -> list[Path]:
 
 
 def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str], int]:
-    """What goes, what stays and why, and how much it is. What Git tracks is in the history anyway. Everything else is
-    searched for secrets like the notes of a thread, file by file."""
+    """What goes, which files stay because their name says that they hold secrets, and how much it is. What is in the
+    others is not searched. A file that Git tracks is in the history anyway."""
     tracked = {
         f"{repo}/{name}"
         for repo in repos
         # harness: allow-loop-io one entry per repository of the project
         for name in run_git(repo, "ls-files", "-z").split("\0")
+        if move.secret_name(name.rsplit("/", 1)[-1])
     }
     goes, stays, size = list[Path](), list[str](), 0
     for folder, below, names in project.walk():
@@ -60,8 +61,8 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
             if ".git" in inside:
                 if name.endswith(".lock"):
                     continue
-            elif str(path) not in tracked and (why := move.withheld(path)[1]):
-                stays.append(f"{path.relative_to(project)} ({why})")
+            elif move.secret_name(name) and str(path) not in tracked:
+                stays.append(str(path.relative_to(project)))
                 continue
             goes.append(path)
             size += path.lstat().st_size
@@ -107,7 +108,7 @@ def carry(
     job: dict[str, Any] = {
         "do": "project",
         "project": there,
-        "from": known["host"],
+        "from": known["host"],  # What the other machine tries over ssh.
         "origin": str(project),
         "title": next(
             (
@@ -136,9 +137,6 @@ def carry(
             raise No(
                 f"{name} has {found['free'] / 1e9:.1f} GB left, and this needs {size / 1e9:.1f} GB and one to spare."
             )
-        for one in repos:
-            if held := move.secrets_in(move_code.read_text(one / ".git/config")):
-                say(f"{one}/.git/config goes along with a {', '.join(held)} in it.")
         say(f"Copying {size / 1e6:.0f} MB to {name}.")
         blocks = _packed(project, goes)
         move.ask(name, machine, job, blocks, seconds=_CARRY_S)

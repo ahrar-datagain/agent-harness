@@ -26,6 +26,7 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime
 from functools import partial
 from hashlib import file_digest, sha256
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Final, cast
@@ -111,6 +112,15 @@ def target(config: paths.HarnessPaths, name: str) -> tuple[Machine, bool]:
     return machines.reach(known[name]), known[name].get(machines.CLICK) is True
 
 
+def here(config: paths.HarnessPaths) -> str:
+    """What people call this machine, for whoever arrives from it."""
+    name = ""
+    # Its own name for itself often says nothing to anybody. What the others call it, `neighbours` hears from them.
+    with suppress(ImportError, AttributeError):
+        name = import_module("harness_core.neighbours").name_here(config.state)
+    return name or os.uname().nodename
+
+
 def ask(
     name: str,
     machine: Machine,
@@ -139,7 +149,7 @@ def ask(
             if machine.shell:
                 pipe.write(f"{command}; exit 127\n".encode())
             pipe.write(f"{len(code)}\n".encode() + code)
-            pipe.write(json.dumps(job).encode() + b"\n")
+            pipe.write(json.dumps({**job, "called": name}).encode() + b"\n")
             for part in parts:
                 pipe.write(part)
 
@@ -204,7 +214,6 @@ _COLUMNS: Final[dict[str, dict[str, str]]] = {
 _LIVE: Final = "('preparing', 'queued', 'starting', 'running', 'waiting')"
 _FIELDS: Final = (
     "worktreePath",
-    "archivedAt",
     "handoff",
     "lineage.relationshipToParent",
     "modelSelection.instanceId",
@@ -212,8 +221,12 @@ _FIELDS: Final = (
     "linkOrigin",
     "pullRequests",
 )
+_ARCHIVED: Final = """
+    CASE WHEN t.archived_at IS NOT NULL THEN 1
+         WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.archivedAt') IS NOT NULL ELSE 0 END
+"""
 _ABOUT: Final = f"""
-    SELECT t.title, p.workspace_root,
+    SELECT t.title, p.workspace_root, {_ARCHIVED},
            CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, {", ".join(f"'$.{one}'" for one in _FIELDS)}) END
       FROM {_THREADS} t LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
      WHERE t.thread_id = ? AND t.deleted_at IS NULL
@@ -230,7 +243,7 @@ _OTHERS: Final = f"""
                json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relation,
                json_extract(t.payload_json, '$.handoff.state') AS gone
           FROM {_THREADS} t
-         WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id <> ? AND json_valid(t.payload_json)
+         WHERE t.deleted_at IS NULL AND NOT ({_ARCHIVED}) AND t.thread_id <> ? AND json_valid(t.payload_json)
     ) own
      WHERE path IS NOT NULL AND gone IS NOT 'departed'
        AND (relation IS NOT 'subagent'
@@ -267,10 +280,10 @@ def seen(thread: str) -> dict[str, Any]:
         turns = [row[0] for row in db.execute(_TURNS, (thread,))]
         tasks = [row[0] for row in db.execute(_OPEN, (thread,))]
         clock = [row[0] for row in db.execute(_CLOCK, (thread,))]
-        fields = json.loads(about[2]) if about[2] else [None] * len(_FIELDS)
+        fields = json.loads(about[3]) if about[3] else [None] * len(_FIELDS)
         others: list[tuple[str, str, int]] = db.execute(_OTHERS, (thread,)).fetchall()
         below = db.execute(_HELPERS, (thread,)).fetchall()
-    folder, archived, going, relation, account, model, origin, pulls = fields
+    folder, going, relation, account, model, origin, pulls = fields
     open_tasks: list[dict[str, Any]] = [
         one for raw in tasks if raw for one in json.loads(raw)
     ]
@@ -279,7 +292,7 @@ def seen(thread: str) -> dict[str, Any]:
         "title": about[0],
         "root": about[1] or "",
         "folder": folder or "",
-        "archived": bool(archived),
+        "archived": bool(about[2]),
         "going": going or {},
         "child": relation == "subagent",
         "account": account or "",
@@ -346,16 +359,12 @@ def _may_go(now: Mapping[str, Any]) -> Path:
         raise No(
             f"Helpers of this thread still count as open in T3: {', '.join(now['helpers'])}. End them first."
         )
+    if not now["folder"] or move_there.same_place(now["folder"], now["root"]):
+        raise No(move_code.NO_FOLDER)
     if now["others"]:
         raise No(
             f"Another open thread has the same folder: {', '.join(now['others'])}. It would lose its branch. Archive it in "
             "T3 if it is finished."
-        )
-    if not now["folder"]:
-        raise No(
-            "This thread has no folder of its own: it works in the project's folder. Its agent has to call "
-            "`t3_worktree_handoff` first: that gives the thread a folder and keeps its history. Then ask again. "
-            "Work of other people that lies open in the project's folder stays there."
         )
     folder = Path(now["folder"])
     if not folder.is_dir():
@@ -520,10 +529,14 @@ def look(
     record["loose"] = move_code.beside(kind, folder, project)
     ids = _searched(record, folder)
 
+    came = {one["name"]: one for one in _arrival(folder).get("repos", [])}
+
     def rest(row: dict[str, Any]) -> list[str]:
-        row["stashes"], said = move_code.stashes(row)
+        brought = came.get(row["name"], {}).get("stashed", [])
+        row["stashes"], said = move_code.stashes(row, brought)
         own = [one["commit"] for one in row["stashes"]]
-        row["named"] = [*(move_code.named(Path(row["path"]), ids) if ids else []), *own]
+        told = move_code.named(Path(row["path"]), ids) if ids else []
+        row["named"] = sorted({*told, *own})
         return [*said, *move_code.stays(row), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]
@@ -635,14 +648,19 @@ def _label(row: Mapping[str, Any], move: str) -> str:
     return f"{slug[:60]}-{move[:8]}"
 
 
-def _old_paths(config: paths.HarnessPaths, folder: Path) -> list[dict[str, str]]:
-    """Every path that notes and scripts may still name: this one, and those of earlier moves."""
-    before: list[dict[str, str]] = []
+def _arrival(folder: Path) -> dict[str, Any]:
+    """What was said when a thread from another machine got this folder, if it is one of those."""
     for one in (move_there.state() / "arrived").glob("*.json"):
         # harness: allow-loop-io one small file per thread that ever arrived here
         came = read(one)
         if came.get("folder") == str(folder):
-            before = came["paths"]
+            return came
+    return {}
+
+
+def _old_paths(config: paths.HarnessPaths, folder: Path) -> list[dict[str, str]]:
+    """Every path that notes and scripts may still name: this one, and those of earlier moves."""
+    before = _arrival(folder).get("paths", [])
     rows = [{"path": one["path"], "home": one["home"]} for one in before]
     own = {"path": str(folder), "real": os.path.realpath(folder)}
     return [*rows, own | {"home": str(_home_of(config, folder))}]
@@ -679,20 +697,20 @@ def _searched(record: Record, folder: Path) -> list[str]:
     record["secrets"] = [
         f"{found} in what was written on {_when(at)}"
         for at, text in said
-        for found in secrets_in(text)
+        for found in _secrets(text)
     ]
     ids = move_code.ids_in(text for _, text in said)
-    kept: dict[str, str] = {}
-    for root in [
-        *map(Path, record["notes"]),
-        *(folder / one for one in record["loose"]),
-    ]:
-        for path in _walk(root):
+    kept, goes = dict[str, str](), list[str]()
+    for root in [*record["notes"], *(str(folder / one) for one in record["loose"])]:
+        for path in _walk(Path(root)):
             text, why = withheld(path)
             ids |= move_code.ids_in([text])
             if why:
                 kept[str(path)] = why
-    record["kept"] = kept
+            elif root in record["notes"] and root not in goes:
+                goes.append(root)
+    # Notes that are held back altogether are not there afterwards, so nobody hears of a place for them.
+    record |= {"kept": kept, "noted": goes}
     return sorted(ids)
 
 
@@ -700,7 +718,7 @@ def _when(at: str) -> str:
     return datetime.fromisoformat(at).astimezone().strftime("%d %b at %H:%M")
 
 
-def secrets_in(text: str) -> list[str]:
+def _secrets(text: str) -> list[str]:
     return sorted({one.kind for one in credential_text.find(text) if one.sure})
 
 
@@ -731,7 +749,7 @@ def _open_secrets(row: Mapping[str, Any]) -> list[str]:
 
 
 def withheld(path: Path) -> tuple[str, str]:
-    """The text of a file that is in no Git history, and why it must not go to another machine. For threads and projects."""
+    """The text of a note, and why it must not go to another machine."""
     if path.is_symlink():
         return "", ""
     if secret_name(path.name):
@@ -749,7 +767,7 @@ def withheld(path: Path) -> tuple[str, str]:
     except OSError:
         return "", "can't be read"
     text = data.decode("utf-8", "replace")
-    return text, ", ".join(secrets_in(text))
+    return text, ", ".join(_secrets(text))
 
 
 def _note(record: Record, here: str) -> dict[str, Any]:
@@ -765,7 +783,8 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "project": record["project_there"],
         "home": record["home"],
         "old": record["old"],
-        "notes": record["notes"],
+        "notes": record["noted"],
+        "to": record["machine"],
         "linked": record["linked"],
         "repos": [{key: row[key] for key in keep} for row in record["repos"]],
     }
@@ -797,7 +816,7 @@ def send(
                 f"{record['machine']} has {record['free'] >> 30} GB left, and this needs {needs / SPARE:.1f} GB "
                 "and one to spare."
             )
-        note = _note(record, os.uname().nodename)
+        note = _note(record, here(config))
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
         # From here on something may lie there.
@@ -829,7 +848,7 @@ def _blocks(parts: Iterable[Path]) -> Generator[bytes]:
 
 def _pack_notes(record: Record, into: Path) -> Path | None:
     folder = Path(record["folder"])
-    roots = [(str(at), Path(one)) for at, one in enumerate(record["notes"])]
+    roots = [(str(at), Path(one)) for at, one in enumerate(record["noted"])]
     roots += [(f"loose/{one}", folder / one) for one in record["loose"]]
     if not roots:
         return None

@@ -49,8 +49,16 @@ _OWN: Final = (
 )
 
 
+_called = ""  # By whoever asked, see `here`.
+
+
 class No(Exception):
     """Why it does not go on, in one sentence for the person who asked."""
+
+
+def here() -> str:
+    """What people call this machine: the name in the settings of whoever asked. Its own one often says nothing to them."""
+    return _called or socket.gethostname()
 
 
 # --- small things ---------------------------------------------------------------------------------------------------
@@ -145,7 +153,7 @@ def _alone(what: str, seconds: float = 120) -> Generator[None]:
                 break
         held.close()
         if time.monotonic() > until:
-            raise No(f"Somebody else is at work on this on {socket.gethostname()}.")
+            raise No(f"Somebody else is at work on this on {here()}.")
         time.sleep(0.05)
     try:
         yield
@@ -221,7 +229,7 @@ def _projects() -> list[tuple[str, str, str]]:
         "SELECT project_id, workspace_root, title FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL"
     )
     if rows is None:
-        raise No(f"T3's list of projects on {socket.gethostname()} can't be read.")
+        raise No(f"T3's list of projects on {here()} can't be read.")
     return [(str(a), str(b), str(c)) for a, b, c in rows]
 
 
@@ -250,7 +258,7 @@ def _nearest(path: Path) -> Path:
 def _signed_in(instance: str, model: str) -> str:
     """Why an agent of this account could not answer here. Empty if it can."""
     seen = read(_t3() / "caches" / f"{instance}.json")
-    where = f"on {socket.gethostname()}"
+    where = f"on {here()}"
     if not seen or not seen.get("enabled") or not seen.get("installed"):
         return f"The account {instance} is not set up {where}."
     auth: dict[str, Any] = seen.get("auth") or {}
@@ -270,7 +278,7 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
         repos = list(pool.map(_about_repo, job["repos"]))
     return {
         "home": str(Path.home()),
-        "host": socket.gethostname(),
+        "host": here(),
         "environment": _environment(),
         "project": str(project),
         "there": project.is_dir(),
@@ -485,7 +493,7 @@ def may_have(repo: Path, row: Mapping[str, Any]) -> None:
     base = run_git(repo, "merge-base", old, row["commit"], check=False)
     if base != old:
         raise No(
-            f"{row['name']}: the branch {branch} on {socket.gethostname()} holds other work ({old[:10]})."
+            f"{row['name']}: the branch {branch} on {here()} holds other work ({old[:10]})."
         )
 
 
@@ -500,7 +508,7 @@ def _threads_folder(project: Path) -> None:
             else stands and (not folder.is_dir() or any(folder.iterdir()))
         ):
             raise No(
-                f"{folder} on {socket.gethostname()} is something else than the empty folder for moved threads that "
+                f"{folder} on {here()} is something else than the empty folder for moved threads that "
                 "belongs there. Give it another name first."
             )
         if not is_repo(folder):
@@ -537,10 +545,10 @@ def _enter(folder: Path, title: str) -> None:
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise No(
-            f"T3 on {socket.gethostname()} did not take the project ({type(error).__name__})."
+            f"T3 on {here()} did not take the project ({type(error).__name__})."
         ) from None
     if done.returncode and not _project_id(folder, _projects()):
-        raise No(f"T3 on {socket.gethostname()} did not take the project {title}.")
+        raise No(f"T3 on {here()} did not take the project {title}.")
 
 
 # --- notes ----------------------------------------------------------------------------------------------------------
@@ -746,6 +754,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "move": move,
             "at": time.time(),
             "from": note["from"],
+            "to": note.get("to") or here(),
             "thread": thread,
             "old_thread": note["thread"],
             "link": _link(thread),
@@ -793,12 +802,9 @@ def _settle(
     with _alone(_key(repo)):
         if note["kind"] == "many":
             said = _give_branch(repo, row, target)
-        stashes = row.get("stashes", [])
-        own = {one["commit"] for one in stashes}
-        if kept := [one for one in row["named"] if one not in own]:
-            lines = "".join(f"update {KEPT}/{one} {one}\n" for one in kept)
+        if row["named"]:
+            lines = "".join(f"update {KEPT}/{one} {one}\n" for one in row["named"])
             run_git(repo, "update-ref", "--stdin", data=lines)
-        _stash(repo, stashes)
         _drop(repo, move, number, None)
     head = run_git(target, "rev-parse", "HEAD", check=False)
     files = run_git(target, "status", "--porcelain", check=False).splitlines()
@@ -810,18 +816,9 @@ def _settle(
         "commit": head,
         "open": len([one for one in files if not one.endswith(NOTE)]),
         "right": head == row["commit"],
-        "stashes": len(row.get("stashes", [])),
+        "stashed": row.get("stashes", []),
         "said": said,
     }
-
-
-def _stash(repo: Path, stashes: Sequence[Mapping[str, str]]) -> None:
-    """Stashes are stashes here too. One that is here already, such as after a way back, stays as it is."""
-    have = run_git(repo, "stash", "list", "--format=%H").split() if stashes else []
-    for one in stashes:
-        if one["commit"] not in have:
-            # harness: allow-loop-io a stash is stored one by one, the oldest first
-            run_git(repo, "stash", "store", "-m", one["said"], one["commit"])
 
 
 def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
@@ -908,34 +905,8 @@ def welcome(folder: Path) -> str:
     The work is done by a process of its own. It goes on if the session has waited long enough for its hooks.
     """
     if note := unfinished(folder):
-        command = f"harness move finish {note['move']}"
-        # `-I`: from the harness itself, and never from a file of that name in the thread's folder.
-        argv = [sys.executable, "-I", "-m", "harness_cli", *command.split()[1:]]
-        run = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-        try:
-            _, why = run.communicate(timeout=_HOOK_S)
-        except subprocess.TimeoutExpired:
-            if run.stderr:
-                run.stderr.close()
-            run.returncode = 0  # It outlives this session start, and nobody here waits for it any more.
-            return (
-                f"STOP: this thread was moved here from {note['from']}, and its folder is being completed right now. Run "
-                f"`{command}` before anything else. It waits for that, and says when the folder is complete."
-            )
-        if run.returncode:
-            why = (why.strip().splitlines() or ["no reason given."])[-1]
-            return (
-                f"STOP: this thread was moved here from {note['from']}, and its folder is NOT complete: {why} "
-                f"Nothing is lost, everything is still in {_stage(note['move'])}. Run `{command}` before anything else, "
-                "and do no other work here until it says that the folder is complete."
-            )
+        if stop := _finish(note):
+            return stop
     for path in (state() / "arrived").glob("*.json"):
         # Said on the first day or not at all, so a long list of old moves costs a session nothing.
         with contextlib.suppress(OSError):
@@ -946,6 +917,52 @@ def welcome(folder: Path) -> str:
             write(path, told | {"new": False})
             return _hello(told)
     return ""
+
+
+def _finish(note: Mapping[str, Any]) -> str:
+    """Let another process complete the folder. Says what the thread has to do if it is not complete in time."""
+    move: str = note["move"]
+    stop = f"STOP: this thread was moved here from {note['from']}, and"
+    command = f"harness move finish {move}"
+    # `-I`: from the harness itself, and never from a file of that name in the thread's folder.
+    argv = [sys.executable, "-I", "-m", "harness_cli", *command.split()[1:]]
+    try:
+        # The reason goes into a file, as this session start may be over before there is one.
+        why = (_stage(move) / "why").open("w")
+    except FileNotFoundError:  # Completed at this very moment.
+        return ""
+    with why:
+        run = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=why,
+            start_new_session=True,
+        )
+    try:
+        run.wait(_HOOK_S)
+    except subprocess.TimeoutExpired:
+        # It outlives this session start, and nobody here waits for it any more.
+        run.returncode = 0
+        return (
+            f"{stop} its folder is being completed right now. Run `{command}` before anything else. It waits for that, "
+            "and says when the folder is complete."
+        )
+    if not run.returncode:
+        return ""
+    return (
+        f"{stop} its folder is NOT complete: {_why(move)} Nothing is lost, everything is still in {_stage(move)}. Run "
+        f"`{command}` before anything else, and do no other work here until it says that the folder is complete."
+    )
+
+
+def _why(move: str) -> str:
+    """The last thing that was said when this folder could not be completed."""
+    try:
+        said = (_stage(move) / "why").read_text().strip().splitlines()
+    except OSError:
+        said = []
+    return said[-1] if said else "No reason was given."
 
 
 def unfinished(folder: Path) -> dict[str, Any]:
@@ -974,10 +991,10 @@ def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
         return read(folder / NOTE).get("move") == note["move"]
     row = note["repos"][0]
     try:
-        inside = Path((folder / ".git").read_text().removeprefix("gitdir: ").strip())
+        said = (folder / ".git").read_text().removeprefix("gitdir: ").strip()
     except OSError, UnicodeDecodeError:
         return False
-    if not same_place(inside.parent.parent, Path(row["home"]) / ".git"):
+    if not same_place((folder / said).parent.parent, Path(row["home"]) / ".git"):
         return False
     # Another folder can stand on the same branch or commit. Only T3's own mark of an arrived thread tells them apart.
     thread = _thread_in(folder)
@@ -1003,13 +1020,26 @@ def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
     ]
 
 
+def stashed(repos: Iterable[Mapping[str, Any]]) -> list[str]:
+    """How a thread gets at its stashes. The list of stashes belongs to everybody who works in the repository there, so
+    nothing is put into it, and each has a name of its own beside it."""
+    said = [
+        f"Your stash “{stash['said'][:80]}” of {one['name']}: `git stash apply {stash['commit'][:12]}` brings it back, if "
+        "it was not used yet"
+        for one in repos
+        for stash in one.get("stashed", [])
+    ]
+    shared = "`git stash list` belongs to everybody who works in that repository, and may not show it"
+    return [*said, shared] if said else []
+
+
 def _hello(told: Mapping[str, Any]) -> str:
     where = "; ".join(
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
-        + (f", {one['stashes']} stash(es)" if one.get("stashes") else "")
         for one in told["repos"]
     )
     more = [one["said"] for one in told["repos"] if one["said"]]
+    more += [f"{one}." for one in stashed(told["repos"])]
     for one in told.get("laid", []):
         more.append(f"Your notes {one['from']} lie at {one['to']}.")
         if one["other"]:
@@ -1019,7 +1049,7 @@ def _hello(told: Mapping[str, Any]) -> str:
     more += [f"{one}." for one in old_paths(told["paths"])]
     return " ".join(
         [
-            f"You were moved from {told['from']} to {socket.gethostname()}. Your work is here, complete: {where}.",
+            f"You were moved from {told['from']} to {told.get('to') or here()}. Your work is here, complete: {where}.",
             *more,
             f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']} "
             f"(environmentId {told.get('environment') or _environment()}, threadId {told['thread']}).",
@@ -1041,7 +1071,7 @@ def look(_: Mapping[str, Any], __: IO[bytes]) -> dict[str, Any]:
             row = {key: note[key] for key in ("move", "from", "title")}
             waiting.append(row | {"folder": str(found[0]) if found else ""})
     return {
-        "host": socket.gethostname(),
+        "host": here(),
         "projects": [
             {
                 "root": root,
@@ -1151,14 +1181,16 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
 
 def main() -> int:
     """One job from the line, one answer. Whoever asked hears a sentence or the result, never a traceback."""
+    global _called
     source = sys.stdin.buffer
     try:
         job = json.loads(source.readline())
+        _called = job.get("called", "")
         said = {"ok": _WORK[job["do"]](job, source)}
     except No as no:
         said = {"no": str(no)}
     except Exception as error:
-        said = {"no": f"{type(error).__name__} on {socket.gethostname()}.", "bug": True}
+        said = {"no": f"{type(error).__name__} on {here()}.", "bug": True}
     print(json.dumps(said))
     return 0
 

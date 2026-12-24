@@ -59,7 +59,7 @@ it first.
    folder nothing changes yet.
 4. **T3 moves the conversation.** That takes about two seconds. For that moment open work stands under HEAD as a commit,
    because T3 takes no folder with open work in one of several repositories. No branch and no file changes.
-5. **Code, notes and stashes get their place** before the agent over there reads its first word. Here the folder gets
+5. **Code and notes get their place** before the agent over there reads its first word. Here the folder gets
    its open work back and lets go of its branch, so that the thread can come back to it.
 6. **The thread hears where it is**, if the harness over there has this version: from which machine it came, what has
    arrived, and its new address. If its folder should not be complete, the same moment completes it, or tells the thread
@@ -73,7 +73,7 @@ on, and goes forward or back from there.
 | | |
 | --- | --- |
 | Commits, staged, open and new files | Yes, each in the state it had |
-| Stashes made on the thread's branch | Yes. They are stashes there too, and stay here as well. Other stashes stay and are named |
+| Stashes made on the thread's branch | Yes, but into no list: `git stash list` belongs to everybody who works in the repository there. The thread hears the `git stash apply NUMBER` for each, also after a later move, until `git update-ref -d refs/keep/moved/NUMBER`. They stay here as well. All other stashes stay and are named |
 | Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay and are named |
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |
@@ -118,9 +118,8 @@ still, its last answer before the move has to say so.
 `harness move project` copies the folder as it lies here, with every branch and name, compares them, and only then gives
 it its name there. **A folder that is there already is never written to.** Then it enters the project in T3, makes the
 folder for moved threads if the project has several repositories, and gives each repository a remote for the way back.
-Files with secrets stay here and are listed: by their name, and by what is in them, unless Git tracks them. So a project
-with much text that Git ignores takes longer, about four megabytes a second. `node_modules`, `.venv` and other caches
-stay too.
+Files whose name says that they hold secrets, such as `.env`, `.undo` or a key, stay here and are listed, unless Git tracks
+them. **What is in the other files is not searched.** `node_modules`, `.venv` and other caches stay too.
 
 It does not keep the two copies in step afterwards, and it sets up no machine: accounts, T3 and tools have to be there.
 

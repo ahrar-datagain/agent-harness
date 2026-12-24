@@ -236,14 +236,13 @@ def _show(record: Mapping[str, Any]) -> None:
     arrived = cast(dict[str, Any], record.get("arrived") or {})
     for one in arrived.get("repos", []):
         right = "" if one["right"] else " (NOT the commit that was looked at)"
-        aside = f", {one['stashes']} stash(es)" if one.get("stashes") else ""
         print(
-            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}{right}, {one['open']} open file(s){aside}"
+            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
         )
     if arrived:
         print(f"  folder there: {arrived['folder']}")
     why = move_there.old_paths(arrived.get("paths", []))
-    for one in [*_remarks(record), *why]:
+    for one in [*_remarks(record), *move_there.stashed(arrived.get("repos", [])), *why]:
         print(f"- {one}")
     print(
         "Nobody can write to the old address any more. Its folder here is as it was, and can go."
@@ -284,10 +283,12 @@ def _show_project(name: str, told: Mapping[str, Any]) -> None:
         print(
             f"No way back yet: {name} doesn't reach this machine over ssh by its name."
         )
-    if told["stays"]:
+    if not told["stood"]:
         print(
-            "Not copied, because they hold secrets. Put them there yourself if the project needs them:"
+            "Files whose name says that they hold secrets were left out. What is in the others was not searched."
         )
+    if told["stays"]:
+        print("Not copied. Put them there yourself if the project needs them:")
         for one in told["stays"][:20]:
             print(f"  {one}")
         if len(told["stays"]) > 20:
