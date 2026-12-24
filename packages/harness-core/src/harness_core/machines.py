@@ -22,6 +22,7 @@ NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
 ANY: Final = "any"
 SHELL: Final = "shell"
+CLICK: Final = "move_without_click"
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
@@ -52,9 +53,10 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        wrong = values.keys() - {ANY, SHELL} ^ {*_TEXTS, "checkouts"}
-        if type(values.get(ANY, False)) is not bool:
-            wrong.add(ANY)
+        wrong = values.keys() - {ANY, SHELL, CLICK} ^ {*_TEXTS, "checkouts"}
+        wrong |= {
+            one for one in (ANY, CLICK) if type(values.get(one, False)) is not bool
+        }
         wrong |= {
             key
             for key in (*_TEXTS, *(values.keys() & {SHELL}))
@@ -69,7 +71,7 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         ):
             wrong.add("checkouts")
         if wrong:
-            known = {*_TEXTS, "checkouts", ANY, SHELL}
+            known = {*_TEXTS, "checkouts", ANY, SHELL, CLICK}
             key = min(wrong & known, default="unknown_setting")
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": key}
