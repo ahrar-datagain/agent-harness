@@ -256,7 +256,7 @@ def test_a_codex_session_becomes_a_file_per_day(desk: Desk, packed: bool) -> Non
             "Sort the seeds.",
             parts=[{"type": "local_image", "path": "/tmp/a/tray.png"}],
         ),
-        _item("Reasoning", raw_content=["hm"]),
+        _item("Reasoning", raw_content=["Hm."]),
         _item("CommandExecution", aggregated_output="noise"),
         _item("AgentMessage", "Sorted by month."),
         _item("Plan", "1. Label"),
@@ -278,7 +278,7 @@ def test_a_codex_session_becomes_a_file_per_day(desk: Desk, packed: bool) -> Non
     assert "agent: codex/gpt-x\n" in text
     assert " Owner (2 lines, " in text and "[attached: tray.png]" in text
     assert "Sorted by month." in text and " Plan (1 line, " in text
-    for word in ("noise", "hm", "list.txt"):
+    for word in ("noise", "Hm.", "list.txt"):
         assert word not in text
     assert "Done the day after." in desk.text(sid, "2026-03-09")
     assert "Sort the seeds." in desk.owner() and "Sorted" not in desk.owner()
@@ -442,7 +442,7 @@ def test_a_claude_session_and_its_subagent(desk: Desk) -> None:
     desk.claude(
         1,
         _user("Dig the bed.", promptSource="typed", turnOrigin="human"),
-        _agent({"type": "thinking", "thinking": "hm"}),
+        _agent({"type": "thinking", "thinking": "Hm."}),
         _agent("Dug.", shown),
         _user([{"type": "tool_result", "content": "noise"}]),
         _user("<command-name>/clear</command-name>"),
@@ -469,7 +469,7 @@ def test_a_claude_session_and_its_subagent(desk: Desk) -> None:
     assert " Brief (1 line, " in text and "ready when you are" in text
     for word in (
         "noise",
-        "hm",
+        "Hm.",
         "/clear",
         "Caveat",
         "Everything so far",

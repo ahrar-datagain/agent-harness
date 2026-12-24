@@ -354,6 +354,19 @@ def test_a_command_says_that_it_cannot_read_the_folder_around(
     assert [u["kind"] for u in board["units"]].count("claim") == 1
 
 
+def test_a_project_of_several_repositories_only_needs_the_claims_from_there(
+    broken: Path,
+) -> None:
+    config, shop = paths.resolve(), broken.parent / "shop"
+    around = config.state / "radar" / f"{inbox.identity(broken.parent)}.sqlite3"
+    with pytest.raises(HarnessError) as refused:
+        radar.require_around(config, shop)
+    assert refused.value.raw_paths == (str(around),)
+    around.unlink()
+    radar.require_around(config, shop)
+    assert workflow.run_lock([f"--workspace={shop}", "status"]) == 0
+
+
 def test_a_damaged_store_of_the_folder_around_hides_no_own_work(
     everything: Path,
 ) -> None:

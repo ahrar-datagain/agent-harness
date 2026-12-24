@@ -515,7 +515,9 @@ done before you start it again.
   two levels above. The limits hold all the same. A program that sizes itself by
   them may start more threads than it has cores.
 - A run takes only the processor time that other work of the same service
-  manager leaves over. It does **not** give way to work outside of it, such as a
+  manager leaves over. One for `release` does not stand back like that: it has the
+  weight of any other service, so it gets its cores also where other runs want the
+  same ones. No run gives way to work outside of the service manager, such as a
   login session over SSH. On a machine whose service manager has a higher weight
   than its sessions, the session got 1 of 10 seconds of a core they shared.
   `harness machines` says so on such a machine. Set `only_on_cpus` and `max_load`

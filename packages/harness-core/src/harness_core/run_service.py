@@ -405,8 +405,9 @@ class UserServices:
             "MemoryMax": size.memory,
             "MemorySwapMax": 0,
             "CPUQuota": f"{size.cores * 100}%",
-            # A service is a group of its own, and niceness counts only inside a group.
-            "CPUWeight": "idle",
+            # A service is a group of its own, and niceness counts only inside a group. One for a release has the weight
+            # of any other service. So it gets its cores also where other runs want the same ones.
+            "CPUWeight": 100 if ask.purpose == "release" else "idle",
             "Nice": 19,
             "WatchdogSec": SILENCE_S,
             "WatchdogSignal": "SIGKILL",

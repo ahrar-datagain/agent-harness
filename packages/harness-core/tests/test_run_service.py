@@ -94,11 +94,13 @@ class World:
         argv: list[str],
         *,
         size: Size = ONE,
+        purpose: run_service.Purpose = "check",
         during: Callable[[run_service.Started, Stop], None] | None = None,
         **more: Any,
     ) -> Outcome:
         stop = Stop()
-        ask = Ask(self.work(argv, **more), self.folder, size, label="a label")
+        work = self.work(argv, **more)
+        ask = Ask(work, self.folder, size, purpose, label="a label")
         started = run_service.begin(self.services, self.runs, ask, stop)
         if during is not None:
             during(started, stop)
@@ -157,6 +159,26 @@ def test_the_time_limit_ends_everything(world: World) -> None:
     done = world.run(world.child(), limit=1)
     assert (done.outcome, done.exit_code) == ("timed_out", None)
     clean(world)
+
+
+@real
+@pytest.mark.parametrize(
+    ("purpose", "idle"), [("release", "0"), ("hand-in", "1"), ("check", "1")]
+)
+def test_a_release_goes_first_on_the_processor_too(
+    world: World, purpose: run_service.Purpose, idle: str
+) -> None:
+    said: list[str] = []
+
+    def look(started: run_service.Started, _stop: Stop) -> None:
+        group = Path(run_service.group_of(started.unit))
+        said.append((group / "cpu.idle").read_text().strip())
+        said.append((group / "cpu.weight").read_text().strip())
+
+    done = world.run(["sleep", "1"], purpose=purpose, during=look)
+    assert done.outcome == "finished"
+    # Whoever is idle gets only what nobody else wants.
+    assert said[0] == idle and (idle == "1" or said[1] == "100")
 
 
 @real

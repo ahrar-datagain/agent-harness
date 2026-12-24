@@ -675,7 +675,8 @@ def test_a_release_goes_first_and_the_others_in_their_order(
     line = place.folder / "waiting"
     with ThreadPoolExecutor(6) as pool:
         jobs = [pool.submit(ask, place, 1.5, size=whole, label="running")]
-        wait_for(lambda: stand.order == ["running"])
+        # Its own place is still in the line for a moment. Counted as that of the next one, two would join in any order.
+        wait_for(lambda: stand.order == ["running"] and not [*line.iterdir()])
         for n, (label, purpose) in enumerate(
             [("c1", "check"), ("c2", "check"), ("h", "hand-in"), ("r", "release")], 1
         ):
