@@ -535,8 +535,11 @@ def _why(before: list[One], me: str, mode: object, now: float) -> str:
     return "T3 does not say why. Most often its turn has only just begun"
 
 
-SEES: Final = "The recipient sees it at its next step, you need do nothing. If it must become part of the turn now, this call does it:"
-MAY: Final = "Whether the recipient sees it before its turn ends cannot be known here. This call makes it part of the turn now:"
+_NOW: Final = "Only if it cannot wait, this call makes it part of the turn now. It fails if the recipient has taken it in meanwhile:"
+SEES: Final = f"The recipient sees it at its next step, you need do nothing. {_NOW}"
+MAY: Final = (
+    f"Whether the recipient sees it before its turn ends cannot be known here. {_NOW}"
+)
 
 
 OWN: Final = "It gets a turn of its own after the present one, and cannot be made part of that. You need do nothing."

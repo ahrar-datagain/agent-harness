@@ -51,7 +51,9 @@ trusted already bring it along.
 
 If T3 answers `queued` to `t3_thread_send`, the sender hears at once why, as far as T3 lets anybody know, and gets the call that
 makes the message part of the turn. Whether the recipient reads it by itself at its next step is said only if a hook has done
-that for this thread before, here or on its machine. Otherwise it says that nobody can know it. In Codex this is an entry of its own as well, which has to be trusted.
+that for this thread before, here or on its machine. Otherwise it says that nobody can know it. The call is only for what cannot
+wait. If the recipient has taken the message in meanwhile, it fails, and nothing is lost by that. In Codex this is an entry of
+its own as well, which has to be trusted.
 
 ## What everybody sees
 

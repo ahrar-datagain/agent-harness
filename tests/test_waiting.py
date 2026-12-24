@@ -458,6 +458,7 @@ def test_the_sender_hears_why_and_what_to_do(
     assert said.startswith('T3 has queued your message to "The work of beta": an older message waits there, the oldest for 3 h.')  # fmt: skip
     call = f'`t3_queue(action="promote_to_steer", threadId="mcp:beta", queuedRunId="{mine}", targetRunId="run:beta")`'
     assert waiting.MAY in said and call in said and waiting.SEES not in said
+    assert "Only if it cannot wait" in said and "fails if the recipient has taken it" in said  # fmt: skip
     # The recipient has a hook that looks at every step.
     looks(one, "mcp:beta")
     assert f"{waiting.SEES} {call}." in sends(one, mine, form=form)
