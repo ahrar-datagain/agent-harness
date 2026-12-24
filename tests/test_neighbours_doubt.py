@@ -118,7 +118,10 @@ def bent(said: Any, wrong: object) -> Iterator[Any]:
             yield copy
 
 
-WRONG: list[object] = [[], {}, None, 0, False, "", 1.5, ["a"], {"a": 1}, 1e308, -1e308]
+WRONG: list[object] = [
+    *([], {}, None, 0, -1, False, "", 1.5, ["a"], {"a": 1}, {"": {}}, "x" * 5000),
+    *(1e308, -1e308, 1 << 70, float("nan"), float("inf")),
+]
 
 
 @pytest.mark.parametrize("where", ["keys", "loose"])
@@ -167,10 +170,58 @@ def test_whatever_stands_in_a_field_is_refused_or_can_be_used(
             assert isinstance(neighbours_list.greeting(bad)["id"], str)
 
 
+def test_a_part_that_nobody_can_use_stops_nothing_else(
+    one: Machine, another: Callable[[str], Machine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever is wrong with it, and also if it did get through the door."""
+    two = another("two")
+    a, b = pair(one, two)
+    now, state = time.time(), one.config.state
+    fits = {**SAID, "threads": {"mcp:c": {**THREAD, "title": "It fits"}}}
+    odd: dict[str, bytes] = {
+        "threads": neighbours_list.packed({**SAID, "threads": 7}, now),
+        "repo:raw": b"no part",
+        "repo:form": neighbours_list.packed({**REPO, "people": [1]}, now),
+        "repo:late": neighbours_list.packed(REPO, 1e308),
+        "repo:odd": neighbours_list.packed({**REPO, "name": "odd"}, now),
+    }
+    kept = [("bad", name, 1, now, said) for name, said in odd.items()]
+    kept += [("good", "threads", 1, now, neighbours_list.packed(fits, now))]
+    with neighbours.writing(state) as db:
+        rows = [(name, name, now, now) for name in ("bad", "good")]
+        db.executemany("INSERT INTO machines VALUES(?, ?, ?, ?)", rows)
+        db.executemany("INSERT INTO parts VALUES(?, ?, ?, ?, ?)", kept)
+    real, tried = neighbours_list.overlaps, list[int]()
+
+    def overlaps(all_: neighbours_list.World, here: str) -> neighbours_list.Found:
+        """What nobody has thought of."""
+        tried.append(1)
+        if "odd" in all_.names.values():
+            raise TypeError("unhashable")
+        return real(all_, here)
+
+    monkeypatch.setattr(neighbours_list, "overlaps", overlaps)
+    one.edits(a, "found = 0", "found = 7")
+    two.edits(b, "found = 0", "found = 9")
+    two.look()
+    reads(one, monkeypatch)
+    one.meets(two)
+    assert not one.problems and "The work of beta" in one.told("alpha")
+    assert set(listed(one)) == {"alpha", "beta", "c"}
+    (bad,) = [m for m in one.seen()["machines"] if m["name"] == "bad"]
+    assert "5 parts of what it says cannot be read here" in bad["unread"][0]
+    assert not [m for m in one.seen()["machines"] if m["name"] != "bad" and m["unread"]]
+    # Which one it is has to be found out only once.
+    tried.clear()
+    one.compares()
+    listed(one)
+    assert len(tried) <= 2
+
+
 def kept_parts(machine: Machine) -> list[dict[str, Any]]:
     with neighbours.opened(machine.config.state) as db:
         assert db
-        return [row[3] for row in neighbours_list.parts(db)]
+        return [row.said for row in neighbours_list.parts(db)]
 
 
 def test_texts_of_another_machine_become_one_plain_line(one: Machine) -> None:
@@ -185,7 +236,7 @@ def test_texts_of_another_machine_become_one_plain_line(one: Machine) -> None:
     ]
     with neighbours.writing(one.config.state) as db:
         assert neighbours_list.take_in(db, rows, "other", "here", time.time())
-        kept = [row[3] for row in neighbours_list.parts(db)]
+        kept = [row.said for row in neighbours_list.parts(db)]
     assert len(kept) == 2
 
     def texts(found: object) -> list[str]:

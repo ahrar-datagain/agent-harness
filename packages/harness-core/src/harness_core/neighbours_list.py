@@ -7,9 +7,10 @@ import hashlib
 import json
 import os
 import re
+import time
 import zlib
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
 from pathlib import Path
@@ -33,9 +34,24 @@ LARGEST: Final = 1 << 25
 """How much a part or an answer may be when it is unpacked. A thousand threads need about a third of it."""
 # In two parts, because the check before a push takes the whole one for the address of a real thread.
 _LINK: Final = "t3-thread:" + "//v2/"
+ODD: Final = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
+"""What comes of a part that has another form than anybody thought of."""
+AGAIN_S: Final = 3600
+"""After so long a part that did not fit is tried again. The harness may be a newer one by then."""
 LATEST: Final = 1e11
 """No time is as late as this, in seconds."""
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
+
+
+class Part(NamedTuple):
+    """One part of what a machine says."""
+
+    machine: str
+    name: str
+    number: int
+    # The difference between its clock and ours.
+    shift: float
+    said: Row
 
 
 def join(address: Address) -> str:
@@ -248,7 +264,7 @@ def own(db: Any, machine: str) -> dict[str, tuple[int, Row]]:
     """What this machine has said of itself, with the number of each part."""
     asked = "SELECT name, number, said FROM parts WHERE machine = ?"
     rows = db.execute(asked, (machine,)).fetchall()
-    return {name: (number, _known(packed)) for name, number, packed in rows}
+    return {name: (number, _known(name, packed)[0]) for name, number, packed in rows}
 
 
 def packed(said: Row, made: float) -> bytes:
@@ -282,22 +298,34 @@ def say(
 
 
 @lru_cache(4096)
-def _known(said: bytes) -> Row:
-    """The same part is read again and again by a process that stays, and hardly ever is one new. Nobody changes it."""
-    return json.loads(zlib.decompress(said))
+def _known(name: str, said: bytes) -> tuple[Row, str]:
+    """A part as it is kept, or why nobody can use it. It goes through the door again: an older harness may have let in
+    what this one does not. The same part is read again and again by a process that stays, and hardly ever is one new.
+    Nobody changes it."""
+    try:
+        raw = unpacked(said)
+        return {**plain(name, raw), "made": _time(raw["made"])}, ""
+    except (*ODD, zlib.error) as exc:
+        return {"made": 0.0}, threads.one_line(exc, 80) or type(exc).__name__
 
 
-def parts(db: Any, name: str = "") -> list[tuple[str, str, float, Row]]:
-    """What every machine says, with the difference between its clock and ours."""
-    asked = "SELECT machine, name, at, said FROM parts" + (
-        " WHERE name = ?" if name else ""
-    )
-    rows = db.execute(asked, (name,) if name else ()).fetchall()
-    return [
-        (machine, what, at - said["made"], said)
-        for machine, what, at, raw in rows
-        for said in [_known(raw)]
-    ]
+def _read(db: Any) -> tuple[list[Part], dict[str, dict[str, str]]]:
+    """What every machine says, and by machine the parts that nobody can use, with the reason."""
+    good: list[Part] = []
+    bad: dict[str, dict[str, str]] = {}
+    for machine, name, number, at, raw in db.execute(
+        "SELECT machine, name, number, at, said FROM parts"
+    ).fetchall():
+        said, why = _known(name, raw)
+        if why:
+            bad.setdefault(machine, {})[name] = why
+        else:
+            good.append(Part(machine, name, number, at - said["made"], said))
+    return good, bad
+
+
+def parts(db: Any) -> list[Part]:
+    return _read(db)[0]
 
 
 @dataclass
@@ -318,6 +346,8 @@ class World:
     )
     # What a machine could not read, and why it knows no threads.
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    # The parts that did not fit, if any were found just now: machine, name, number and the reason.
+    odd: list[list[Any]] = field(default_factory=list[list[Any]])
 
     def add(
         self, id_: str, path: str, who: Address, places: Mapping[str, float]
@@ -327,13 +357,61 @@ class World:
             at[place] = max(at.get(place, 0.0), when)
 
 
-def world(db: Any) -> World:
+def world(db: Any, here: str) -> tuple[World, Found]:
+    """What all machines say together, and what the threads of this one share with whom.
+
+    A part that nobody can use is left out and named, and all others count. So whatever comes from another machine, and
+    whatever nobody has thought of in it, the rest goes on."""
     asked = "SELECT id, name, first, heard FROM machines"
-    all_ = World(
-        {id_: (name, first, heard) for id_, name, first, heard in db.execute(asked)}
-    )
+    machines = {id_: (name, a, b) for id_, name, a, b in db.execute(asked).fetchall()}
+    rows, bad = _read(db)
+    kept = migration_view.kept(db, "refused", "odd")
+    for machine, of in kept.get("refused", {}).items():
+        bad.setdefault(machine, {}).update(of)
+
+    def used(some: Sequence[Part]) -> tuple[World, Found]:
+        all_ = _world(machines, some)
+        for who in all_.people:
+            _about(all_, who)
+        return all_, overlaps(all_, here)
+
+    odd: Row = kept.get("odd", {"at": 0.0, "of": []})
+    if 0 <= time.time() - odd["at"] < AGAIN_S:
+        known = {
+            (machine, name, number): why for machine, name, number, why in odd["of"]
+        }
+        for row in [row for row in rows if row[:3] in known]:
+            bad.setdefault(row.machine, {})[row.name] = known[row[:3]]
+            rows.remove(row)
+    try:
+        all_, found = used(rows)
+    except ODD:
+        # Which one it is only trying can say: each on top of those that fit. That is much, but once for each of them.
+        fits: list[Part] = []
+        for row in sorted(rows, key=lambda r: (r.machine != here, r.name != THREADS)):
+            try:
+                used([*fits, row])
+                fits.append(row)
+            except ODD as exc:
+                why = f"does not fit, {type(exc).__name__}"
+                bad.setdefault(row.machine, {})[row.name] = why
+                odd["of"] = [*odd["of"], [*row[:3], why]][-MOST:]
+        all_, found = used(fits)
+        all_.odd = odd["of"]
+    for machine, of in bad.items():
+        why = (
+            f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
+        )
+        all_.unread.setdefault(machine, []).append(why)
+    return all_, found
+
+
+def _world(
+    machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part]
+) -> World:
+    all_ = World({**machines})
     repos: list[tuple[str, float, Row]] = []
-    for machine, name, shift, said in parts(db):
+    for machine, name, _, shift, said in rows:
         if name != THREADS:
             repos += [(machine, shift, said)] if said.get("id") else []
             continue
@@ -345,11 +423,6 @@ def world(db: Any) -> World:
             both = (machine, to), address(sender)
             all_.heard[both] = max(all_.heard.get(both, 0.0), when + shift)
         all_.unread[machine] = [*filter(None, [said["trouble"]]), *said["unread"]]
-    for machine, of in migration_view.kept(db, "refused").get("refused", {}).items():
-        why = (
-            f"{len(of)} parts of what it says cannot be read here ({[*of.values()][0]})"
-        )
-        all_.unread.setdefault(machine, []).append(why)
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.
@@ -407,9 +480,12 @@ class Shared(NamedTuple):
     said: Row
 
 
-def overlaps(all_: World, here: str) -> dict[tuple[str, str, str], Shared]:
+type Found = dict[tuple[str, str, str], Shared]
+
+
+def overlaps(all_: World, here: str) -> Found:
     """What each thread of this machine shares with whom."""
-    found: dict[tuple[str, str, str], Shared] = {}
+    found: Found = {}
 
     def add(
         place: Row,
@@ -475,8 +551,9 @@ def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
 
 def compare(db: Any, state: Path, here: str, now: float) -> None:
     """Write down for each thread of this machine what it shares with others, and what it has not been told yet."""
-    all_ = world(db)
-    found = overlaps(all_, here)
+    all_, found = world(db, here)
+    if all_.odd:
+        keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
     ask = "SELECT me, peer, thing, since, latest, at, settled FROM told"
     # What lay ready for somebody and is gone was read.
@@ -570,11 +647,11 @@ def listing(state: Path, ws: Path | None, now: float) -> Row:
         with neighbours.opened(state) as db:
             if not db:
                 return {"machines": [], "threads": [], "trouble": ""}
-            all_ = world(db)
             kept = migration_view.kept(db, "here", "ids")
+            here = kept.get("here", {}).get("id", "")
+            all_, _ = world(db, here)
     except neighbours.broken() as exc:
         return {"machines": [], "threads": [], "trouble": neighbours.why(exc)}
-    here = kept.get("here", {}).get("id", "")
     ids = {id_ for git, id_ in kept.get("ids", {}).items() if git in inside}
     changes: dict[Address, dict[str, Row]] = defaultdict(dict)
     for (id_, path), by in all_.changes.items():

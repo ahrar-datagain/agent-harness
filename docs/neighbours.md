@@ -98,8 +98,9 @@ checkouts = []
 when. Never the text of a message, and never the content of a file. It goes to the machines in `[machines]` and nowhere
 else.
 
-**What comes in is checked once**, before it is kept: the form, the size, and every text becomes one plain line without
-quotes or control characters. A part that doesn't pass is left out, and its machine is named.
+**What comes in is checked** before it is kept, and again when it is read: the form, the size, and every text becomes
+one plain line without quotes or control characters. A part that doesn't pass is left out, and its machine is named. The
+same holds for one that did pass and doesn't fit: it is found by trying, and all others count.
 
 ## Files that everybody touches
 
