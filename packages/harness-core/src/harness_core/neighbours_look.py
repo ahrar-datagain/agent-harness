@@ -473,7 +473,7 @@ class _Look:
         told: dict[str, set[str]] = defaultdict(set)
         open_: dict[str, set[str]] = defaultdict(set)
         with neighbours.writing(state) as db:
-            for machine, _, _, said in parts(db):
+            for machine, *_, said in parts(db):
                 for id_, tips in said.get("lines", {}).items():
                     told[id_].update(tips if machine != seen.machine else ())
                 for about in said.get("people", {}).values():
