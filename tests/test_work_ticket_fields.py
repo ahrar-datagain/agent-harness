@@ -107,7 +107,7 @@ def _fake_colophon(tmp_path: Path) -> tuple[Path, Path]:
     script = tmp_path / "fake-colophon"
     script.write_text(
         f"""#!{sys.executable}
-import json, sys
+import json, re, sys
 from pathlib import Path
 
 STATE = Path({str(state_file)!r})
@@ -127,7 +127,20 @@ def refuse(sentence):
 def flag(flag_name, default=""):
     return args[args.index(flag_name) + 1] if flag_name in args else default
 
+def is_conversation(text):
+    # As `isConversation` in the client's cli.ts, version 0.20.0.
+    c = json.loads(text)
+    segment = lambda x: isinstance(x, str) and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._:-]{{0,199}}", x)
+    if c["kind"] == "t3":
+        return segment(c.get("environment_id")) and segment(c.get("thread_id")) and len(c) == 3
+    return (c["kind"] == "native" and re.fullmatch("[a-z0-9][a-z0-9._-]{{0,39}}", c.get("provider", ""))
+            and segment(c.get("session_id")) and ("device" not in c or segment(c["device"]))
+            and set(c) <= {{"kind", "provider", "session_id", "device"}})
+
 save()
+if "--created-in" in args and not is_conversation(flag("--created-in")):
+    # Before anything is sent: no key is used up by it.
+    refuse("--created-in needs T3 or native conversation JSON. See colophon help.")
 description_path = flag("--description-file")
 description_text = Path(description_path).read_text(encoding="utf-8") if description_path else ""
 if description_path and db["swap_description"]:
@@ -240,6 +253,11 @@ def _set(state_file: Path, **changes: Any) -> None:
 Env = tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path]
 
 
+def _machine(t3_home: Path, number: str) -> None:
+    (t3_home / "userdata").mkdir(parents=True, exist_ok=True)
+    (t3_home / "userdata/environment-id").write_text(number, encoding="utf-8")
+
+
 @pytest.fixture
 def env(
     tmp_path: Path,
@@ -257,6 +275,7 @@ def env(
         monkeypatch.setenv(name, str(tmp_path / folder))
     monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(fake_bin))
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread-fields-1")
+    _machine(tmp_path / "home/.t3", "env-1")
     ws = tmp_path / "some_workspace"
     ws.mkdir()
     for args in (
@@ -713,6 +732,97 @@ def test_a_create_that_times_out_is_saved_and_sync_finds_the_same_ticket(
     assert state["creates"][0]["key"] == state["creates"][1]["key"]
     assert state["creates"][0]["request"] == state["creates"][1]["request"]
     assert _item(cfg, ws, work_id)["colophon_key"] == "OTHER-1"
+
+
+# An invented number, in the form of T3's own.
+DELEGATED = "thread:" + "delegated-task:command%3Amcp%3A1%3Adelegate-task%3Areader-1"
+
+
+@pytest.mark.parametrize(
+    ("ids", "machine", "sent"),
+    [
+        (
+            {"T3CODE_THREAD_ID": "mcp:launch:0a1b"},
+            "env-1",
+            {"kind": "t3", "environment_id": "env-1", "thread_id": "mcp:launch:0a1b"},
+        ),
+        ({"T3CODE_THREAD_ID": DELEGATED}, "env-1", None),
+        ({"T3CODE_THREAD_ID": "t" * 201}, "env-1", None),
+        ({"T3CODE_THREAD_ID": "mcp:launch:0a1b"}, "", None),
+        (
+            {"CLAUDE_CODE_SESSION_ID": "s-1"},
+            "",
+            {"kind": "native", "provider": "claude", "session_id": "s-1"},
+        ),
+        ({"CODEX_THREAD_ID": "s/1"}, "env-1", None),
+    ],
+)
+def test_a_ticket_names_where_it_was_made_only_as_the_client_takes_it(
+    env: Env,
+    tmp_path: Path,
+    ids: dict[str, str],
+    machine: str,
+    sent: dict[str, str] | None,
+) -> None:
+    """The client refuses the whole command for any other. The ticket is made in every case."""
+    cfg, ws, _actor, fake_bin, state_file = env
+    _machine(tmp_path / "home/.t3", machine)
+    started = work.start_work(
+        cfg,
+        ws,
+        radar.current_actor(ids),
+        title="Tidy up",
+        project_key="OTHER",
+        colophon_bin=str(fake_bin),
+    )
+    assert started["ok"] is True and started["item"]["colophon_key"] == "OTHER-1"
+    ((create),) = _state(state_file)["creates"]
+    told = create["request"]["created_in"]
+    assert (json.loads(told) if told else None) == sent
+
+
+def test_a_create_that_waits_with_a_conversation_without_its_machine_goes_through(
+    env: Env,
+) -> None:
+    """The version of 20 December left the machine out. The client refused that before it sent anything."""
+    cfg, ws, actor, fake_bin, state_file = env
+    title = "Tidy up"
+    started = work.start_work(
+        cfg, ws, actor, title=title, project_key="OTHER", offline=True, now=1000
+    )
+    work_id = str(started["item"]["id"])
+    old = {
+        "op_id": "op-old",
+        "op": "create_v2",
+        "project_key": "OTHER",
+        "colophon_workspace_id": "ws-uuid-1",
+        "summary": title,
+        "issue_type": "",
+        "priority": "",
+        "description": "",
+        "ts": 1000,
+        "created_in": {"kind": "t3", "thread_id": "mcp:launch:0a1b"},
+        "idempotency_key": "harness-first-key",
+        "attempted_at": 1000,
+    }
+    with work.open_db(cfg, ws, write=True) as conn:
+        conn.execute(
+            "UPDATE work_items SET pending_sync_json=? WHERE id=?",
+            (json.dumps([old]), work_id),
+        )
+    # The first answer is lost, so it is sent twice. Both are the same request under the first key.
+    _set(state_file, lose_answer=True)
+    assert work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=1100)[
+        "errors"
+    ]
+    _set(state_file, lose_answer=False)
+    synced = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=1200)
+    assert synced["ok"] is True and synced["synced_items"] == 1
+    first, second = _state(state_file)["creates"]
+    assert first["key"] == second["key"] == "harness-first-key"
+    assert first["request"] == second["request"] and not first["request"]["created_in"]
+    item = _item(cfg, ws, work_id)
+    assert item["colophon_key"] == "OTHER-1" and item["pending_sync_json"] == "[]"
 
 
 def test_a_leaking_field_value_is_refused_by_name_before_it_is_stored_or_sent(

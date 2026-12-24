@@ -46,6 +46,15 @@ MAX_ASSIGNEE_CHARS: Final = 254
 MAX_OPTIONS_SHOWN: Final = 12
 FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 _LABEL_RE: Final = re.compile(r"[^\s,]{1,64}")
+# What Colophon's client takes as the conversation a ticket was made in: exactly these members beside `kind`.
+_ADDRESS_RE: Final = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")
+_CONVERSATIONS: Final = {
+    "t3": {"environment_id": _ADDRESS_RE, "thread_id": _ADDRESS_RE},
+    "native": {
+        "provider": re.compile(r"[a-z0-9][a-z0-9._-]{0,39}"),
+        "session_id": _ADDRESS_RE,
+    },
+}
 
 # A fact about the Colophon server, read on 2026-12-21: it keeps the answer stored under an idempotency key for
 # this many days (its TICKETS_IDEMPOTENCY_DAYS default). After that, the same create sent again is a new create.
@@ -1037,6 +1046,22 @@ def _parse_json_or_key(text: str) -> dict[str, Any]:
     return {"key": match.group(1)} if match else {"raw": stripped[:300]}
 
 
+def takes_conversation(ref: Mapping[str, Any]) -> bool:
+    """Whether Colophon's client takes this conversation. With any other it refuses the whole command.
+
+    The number of a delegated T3 thread has a `%` in it and can be too long.
+    """
+    members = _CONVERSATIONS.get(str(ref.get("kind")))
+    return (
+        members is not None
+        and set(ref) == {"kind", *members}
+        and all(
+            isinstance(ref[name], str) and rule.fullmatch(ref[name])
+            for name, rule in members.items()
+        )
+    )
+
+
 def create_issue(
     project_key: str,
     summary: str,
@@ -1092,7 +1117,9 @@ def create_issue(
         args.extend(["--assignee", carried.assignee])
     for name, value in carried.fields:
         args.extend(["--field", f"{name}={value}"])
-    if conversation:
+    # Where a ticket was made is a remark and never keeps it from being made. An operation that waits since an older
+    # version can hold one that the client refuses. It is left out each time, so every replay is the same request.
+    if conversation and takes_conversation(conversation):
         args.extend(
             ["--created-in", json.dumps(dict(conversation), separators=(",", ":"))]
         )

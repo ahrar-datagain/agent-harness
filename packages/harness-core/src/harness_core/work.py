@@ -48,6 +48,7 @@ from harness_core import (
     radar,
     receipts,
     telemetry,
+    threads,
     verify,
     verify_policy,
     work_scope,
@@ -1507,15 +1508,22 @@ def _record_first_sends(
 
 
 def _conversation_ref(actor: radar.Actor) -> dict[str, str] | None:
+    """The conversation a ticket is made in, or nothing where Colophon's client would not take it."""
     if actor.steerable:
-        return {"kind": "t3", "thread_id": actor.thread_id}
-    if actor.provider in ("codex", "claude", "antigravity"):
-        return {
+        ref = {
+            "kind": "t3",
+            "environment_id": threads.machine(),
+            "thread_id": actor.thread_id,
+        }
+    elif actor.provider in ("codex", "claude", "antigravity"):
+        ref = {
             "kind": "native",
             "provider": actor.provider,
             "session_id": actor.thread_id,
         }
-    return None
+    else:
+        return None
+    return ref if colophon_tickets.takes_conversation(ref) else None
 
 
 def _latest_active_row(
