@@ -315,19 +315,21 @@ _CLOSING: Final = {"“": "”", "‘": "’"}
 
 
 def _quoted(text: str, start: int, mark: str = "") -> int:
-    """Where a value ends that stands between quotes from ``start`` on, or 0. Whatever sign is its last one belongs to it."""
+    """Where a value ends that stands between quotes from ``start`` on, or 0. Whatever sign is its last one belongs to it.
+    Many words are prose up to the quote of something else: the first one was never closed."""
     mark = mark or text[max(0, start - 1) : start]
     if mark and mark in "\"'`“‘":
         end = text.find(_CLOSING.get(mark, mark), start, start + 2 * _LIMIT)
         if end > start and "\n" not in (inside := text[start:end]):
-            return start + len(inside.rstrip("\\"))
+            if end - start <= _LIMIT or " " not in inside:
+                return start + len(inside.rstrip("\\"))
     return 0
 
 
 def _phrase(text: str, start: int) -> int:
     """Where several words end that stand between quotes from ``start`` on, or 0. A password can be more than one."""
     end = _quoted(text, start)
-    return end if " " in text[start:end] and end - start <= _LIMIT else 0
+    return end if " " in text[start:end] else 0
 
 
 def _sentence(phrase: str) -> bool:
@@ -338,25 +340,28 @@ def _sentence(phrase: str) -> bool:
 
 
 def _stated(text: str, low: str) -> Iterator[Found]:
-    done = 0
+    first = done = 0
     for at in _places(low, *_PASSWORDS):
-        if at < done:
-            # The words are looked up one after another, so only the same word can stand in what was just taken.
+        if first <= at < done:
+            # What was just taken holds this word. The words are looked up one after another: this one can stand before it.
             continue
         if (m := _STATED.match(text, at)) is None:
             continue
         start = m.start("v")
         if closed := _phrase(text, start):
             if not _sentence(text[start:closed]):
-                done = closed
+                first, done = at, closed
                 yield Found(start, done, "password", True)
             continue
         value = _clip(m["v"])
         if not _telling(value) or _described(text, start):
             continue
-        if (m["pw"] or m["dash"] or m["aside"]) and not _password(value):
+        if (m["pw"] or m["dash"] or m["aside"]) and not (
+            _password(value) or _value(text, start, _password)
+        ):
             # "pw" is also a name in programs, and after a dash or a bracket comes a remark.
             continue
+        first = at
         done = max(_end(text, start, value, m.end("v")), _quoted(text, start))
         yield Found(start, done, "password", True)
 
@@ -448,6 +453,8 @@ _OPENED: Final = re.compile(r"([\"'])(?:[^\s:\"']{1,64}:)?\Z")
 _ARGUMENT: Final = re.compile(r"[^\s\"'`]{4,400}")
 # In a query, a form or a call the next name begins there.
 _NEXT: Final = re.compile(r"[&;,](?=[\w.-]{1,64}=)")
+# Signs that can belong to a password or to what follows it without a blank.
+_BREAK: Final = re.compile(r"[<>|;&,()\[\]{}\\]")
 
 
 def _flags(text: str, low: str) -> Iterator[Found]:
@@ -456,12 +463,7 @@ def _flags(text: str, low: str) -> Iterator[Found]:
         for at in _places(low, word):
             if m := shape.match(text, at):
                 start = m.start("v")
-                opened = _OPENED.search(text, max(0, start - 66), start)
-                end = _quoted(text, start, opened[1]) if opened else 0
-                if not _password(text[start:end]):
-                    value = _ARGUMENT.match(text, start)
-                    end = start + len(_clip(value[0])) if value else 0
-                if _password(text[start:end]):
+                if end := _value(text, start, _password, command=True):
                     yield Found(start, end, "password", True)
 
 
@@ -623,19 +625,30 @@ def _password(value: str) -> bool:
     )
 
 
-def _value(text: str, at: int, secret: Callable[[str], bool]) -> int:
-    """Where the value that begins at ``at`` ends, or 0 if it is not clearly a ``secret``."""
-    quoted = _quoted(text, at)
-    if " " not in text[at:quoted] and secret(text[at:quoted]):
-        return quoted
-    m = _TOKEN.match(text, at)
-    if m is not None and secret(value := _clip(m[0])):
-        return max(_end(text, at, value, m.end()), quoted)
-    if secret is _password and (m := _ARGUMENT.match(text, at)):
-        # A comma or a bracket can belong to a password.
-        value = _clip(_NEXT.split(m[0])[0])
-        return at + len(value) if secret(value) else 0
-    return 0
+def _value(
+    text: str, at: int, secret: Callable[[str], bool], *, command: bool = False
+) -> int:
+    """Where the value that begins at ``at`` ends, or 0 if it is not clearly a ``secret``. It can be read in up to three
+    ways, and the one that goes furthest counts. So a wider way only adds to what a narrower one hides."""
+    end = 0
+    narrow = _TOKEN.match(text, at)
+    wide = _ARGUMENT.match(text, at) if secret is _password else None
+    for m in filter(None, (narrow, wide)):
+        # A comma or a bracket can belong to a password: the longest beginning that is one.
+        word = m[0] if command or m is narrow else _NEXT.split(m[0])[0]
+        cuts = [one.start() for one in _BREAK.finditer(word)][:16]
+        for cut in (len(word), *reversed(cuts)):
+            if secret(value := _clip(word[:cut])):
+                whole = m is narrow and cut == len(word)
+                here = _end(text, at, value, m.end()) if whole else at + len(value)
+                end = max(end, here)
+                break
+    opened = _OPENED.search(text, max(0, at - 66), at) if command else None
+    quoted = _quoted(text, at, opened[1] if opened else "")
+    # Only in a command a quote before several words is certain to be one.
+    if (command or " " not in text[at:quoted]) and (end or secret(text[at:quoted])):
+        end = max(end, quoted)
+    return end
 
 
 def _beside(text: str, low: str) -> Iterator[Found]:
@@ -653,8 +666,10 @@ def _beside(text: str, low: str) -> Iterator[Found]:
             if "\n" in text[at:start] and not _alone(text, start, end):
                 continue
             if end:
-                done = _phrase(text, start) or end
-                yield Found(start, done, "possible secret", True)
+                end = max(end, _phrase(text, start))
+                # Another name can stand in it, with a value that goes on behind it. Only a very long one is passed over.
+                done = end if end - start > 2 * _LIMIT else at
+                yield Found(start, end, "possible secret", True)
             elif not (low.endswith("_", 0, at) and (short or stem == "pwd")):
                 # "cache_key: …" says little. "the token is expired" could be one.
                 yield Found(start, start + 4, "possible secret", False)
