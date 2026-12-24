@@ -22,6 +22,7 @@ from harness_core import (
     radar,
     receipts,
     verify,
+    verify_inputs,
     verify_plan,
     verify_policy,
     workspace_policy,
@@ -765,6 +766,7 @@ def record(
     """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
     unbound: set[str] = set()
+    without_tree: set[str] = set()
     batch_failed = False
     scope = "tree"
     detail = ""
@@ -776,7 +778,13 @@ def record(
         owner = repo.relative_to(ws).as_posix()
         key = receipts.canonical_repo_key(repo, ws)
         tree = fingerprint.repo_trees.get(key)
-        if tree is None or any(p.inputs.scope == "plain" for p in batch):
+        if verify_inputs.without_git(repo) and all(
+            p.inputs.scope == "plain" for p in batch
+        ):
+            # There is nothing to compare these with. The repositories inside still have a tree.
+            without_tree.update((Path(owner) / name).as_posix() for name in targets)
+            continue
+        if tree is None:
             return {"version": 1, "scope": "plain", "reason": "plain"}
         files = before[repo]
         deleted = {name for name in targets if files[name] is None}
@@ -857,6 +865,14 @@ def record(
             "settings_gap": gap,
             "batch_failed": batch_failed,
             **_sample(unbound),
+        }
+    if without_tree:
+        # The paths also show that every repository of the run was compared before this was written.
+        return {
+            "version": 1,
+            "scope": "plain",
+            "reason": "plain",
+            **_sample(without_tree),
         }
     digest = settings_digest(policy)
     if settings:

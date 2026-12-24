@@ -16,6 +16,7 @@ from harness_core import (
     receipts,
     unmapped,
     verify,
+    verify_inputs,
     verify_plan,
     verify_policy,
 )
@@ -205,13 +206,14 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
 def _compared(plan: dict[str, Any]) -> bool | None:
     """Whether what the tests read is what the tree has. None: nothing here says that it was compared.
 
-    Only what a plan shows counts. A folder without Git has no tree to compare with.
+    Only what a plan shows counts. A folder without Git has no tree to compare with. A run
+    names its files there once the repositories are compared. An older build ended before that.
     """
     if plan.get("scope") == "unbound":
         return False
-    if plan.get("scope") == "plain" or (plan.get("members") and "reason" not in plan):
-        return True
-    return None
+    if plan.get("scope") == "plain":
+        return True if plan.get("paths") else None
+    return True if plan.get("members") and "reason" not in plan else None
 
 
 class StrictCheck:
@@ -260,6 +262,18 @@ class StrictCheck:
                     )
         if not self.required and not self.note:
             self.note = "The current strict rules require no test for these targets."
+        beside = sorted(
+            (repo / name).relative_to(ws).as_posix()
+            for repo, names in grouped.items()
+            if verify_inputs.without_git(repo)
+            for name in names
+        )
+        if beside:
+            more = f" and {len(beside) - 3} more" if len(beside) > 3 else ""
+            self.note = (
+                f"{self.note} Not compared with a commit, because the folder has no Git: "
+                f"{', '.join(map(repr, beside[:3]))}{more}. The same goes for what tests there read."
+            ).strip()
         self.failures: list[dict[str, Any]] = []
         self.selected_imports: dict[str, set[str]] = {}
         self.satisfied = not self.required
@@ -326,9 +340,11 @@ class StrictCheck:
             # An old Git is a case of its own. That a part of the history is missing stays
             # beside it, because nothing shows which of the two it is.
             reason = "git_too_old" if git_version.older() else reason
+            # The folder around a repository holds its files too, so the innermost one counts.
+            repos = sorted(self.grouped, key=lambda r: len(r.parts), reverse=True)
             at = [self.ws / name for name in names[:1]]
-            near = [r for r in self.grouped if at and at[0].is_relative_to(r)]
-            repo = next(iter([*near, *self.grouped]), self.ws)
+            near = [r for r in repos if at and at[0].is_relative_to(r)]
+            repo = next(iter([*near, *repos]), self.ws)
             fix = f"{parity.unreadable(repo)} Then run this check again."
         elif plan.get("batch_failed") or not names:
             message = proof["message"]

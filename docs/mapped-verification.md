@@ -369,6 +369,12 @@ one fresh verification. If the run passed but evidence is missing, a strict
 submission leaves the work item, receipt history and outbound queue untouched.
 Failed, timed-out and unverified attempts still enter verification history.
 
+What the tests read in a repository has to match the tree being checked. An
+edit that is not in the check refuses it, also when files outside that
+repository are checked with it. A folder without Git, such as the one around
+several repositories, has no commit to compare its files with. A strict check
+runs their tests, does not compare the files and names them in its note.
+
 ## Repository commands
 
 Each batch starts in the actual checkout that owns its paths. The current

@@ -296,6 +296,155 @@ def test_a_recorded_run_that_shows_no_comparison_is_run_again(
     assert failure["rule"] == "strict.inputs_unbound" and failure["path"] == test.name
 
 
+def _repositories(group: Path, *names: str) -> None:
+    """A folder without Git that holds these repositories, each with a source and its test."""
+    (group / "t3.json").write_text("{}")
+    (group / "README.md").write_text("words\n")
+    (group / "tool.py").write_text("value = 1\n")
+    (group / "test_tool.py").write_text("def test_tool():\n    pass\n")
+    for name in names:
+        root = group / name
+        root.mkdir()
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.name", "Fixture")
+        git(root, "config", "user.email", "fixture@example.org")
+        (root / ".git/info/exclude").write_text(".venv\n__pycache__/\n")
+        (root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+        (root / "pytest.ini").touch()
+        (root / "more").mkdir()
+        (root / "more/words.txt").write_text("words\n")
+        (root / f"{name}.py").write_text("value = 1\n")
+        (root / f"test_{name}.py").write_text(
+            f"import {name}\n\n\ndef test_value():\n    assert {name}.value\n"
+        )
+        git(root, "add", "--", f"{name}.py", f"test_{name}.py", "pytest.ini", "more")
+        git(root, "commit", "-qm", "base")
+
+
+def _beside(*names: str, more: str = "") -> str:
+    return (
+        "Not compared with a commit, because the folder has no Git: "
+        f"{', '.join(map(repr, names))}{more}. The same goes for what tests there read."
+    )
+
+
+@pytest.mark.parametrize("members", [(), ("api",), ("api", "web")])
+@pytest.mark.parametrize("beside", ["README.md", "tool.py", "t3.json"])
+def test_a_file_beside_the_repositories_is_named_and_they_are_compared(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    members: tuple[str, ...],
+    beside: str,
+) -> None:
+    _repositories(repo, "api", "web")
+    check = ["land-check", "--strict", beside, *(f"{m}/{m}.py" for m in members)]
+    first = _invoke(capsys, repo, *check, expected=0)
+    assert _beside(beside) in first["strict_note"]
+    assert harness_cli.main([*check, "--workspace", str(repo)]) == 0
+    assert f"[strict] {first['strict_note']}\n" in capsys.readouterr().out
+    if members or beside == "tool.py":
+        again = _invoke(capsys, repo, "verify", *check[2:], expected=0)
+        assert again["cached"]
+        proof = again["verification_proof"]
+        assert proof["grade"] is None and proof["paths"] == [beside]
+        assert "No Git tree covers" in proof["message"]
+    # An edit in a repository that is not in the check is no matter of the check.
+    for name in ("api", "web"):
+        test = repo / name / f"test_{name}.py"
+        committed = test.read_text()
+        test.write_text("# local edit\n" + committed)
+        said = _invoke(capsys, repo, *check, expected=3 if name in members else 0)
+        if name in members:
+            (failure,) = said["actionable_failures"]
+            assert failure["rule"] == "strict.inputs_unbound"
+            assert failure["path"] == f"{name}/{test.name}"
+        else:
+            assert _beside(beside) in said["strict_note"]
+        test.write_text(committed)
+    assert _invoke(capsys, repo, *check, expected=0)["ok"]
+
+
+@pytest.mark.parametrize("beside", ["README.md", "tool.py"])
+def test_an_old_git_refuses_the_repository_and_not_the_file_beside_it(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    beside: str,
+) -> None:
+    _repositories(repo, "api")
+    read = parity.read
+
+    def older(
+        root: Path, *args: str, data: bytes = b"", missing: bool = False
+    ) -> bytes:
+        words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
+        return read(root, *words, data=data, missing=missing)
+
+    monkeypatch.setattr(parity, "read", older)
+    monkeypatch.setattr(git_version, "here", lambda: "2.50.1")
+    check = ["land-check", "--strict", beside]
+    assert _beside(beside) in _invoke(capsys, repo, *check, expected=0)["strict_note"]
+    said = _invoke(capsys, repo, *check, "api/api.py", expected=3)
+    (failure,) = said["actionable_failures"]
+    assert failure["rule"] == "strict.git_too_old"
+    assert failure["path"] == "api/api.py"
+    assert "has Git 2.50.1." in failure["fix"]
+    assert f"git -C {repo / 'api'} fsck" in failure["fix"]
+
+
+@pytest.mark.parametrize("damaged", ["api", "web"])
+@pytest.mark.parametrize("lost", ["HEAD:", "HEAD:more"])
+def test_a_damaged_repository_is_refused_and_named_beside_a_healthy_one(
+    repo: Path, capsys: pytest.CaptureFixture[str], damaged: str, lost: str
+) -> None:
+    """A folder of its commit is gone. The file around it and the other repository are fine."""
+    _repositories(repo, "api", "web")
+    root = repo / damaged
+    healthy = "web" if damaged == "api" else "api"
+    tree = git(root, "rev-parse", lost).decode().strip()
+    (root / ".git/objects" / tree[:2] / tree[2:]).unlink()
+    check = ["land-check", "--strict", "README.md"]
+    said = _invoke(capsys, repo, *check, "api/api.py", "web/web.py", expected=3)
+    assert f"git -C {root} fsck" in json.dumps(said)
+    assert f"git -C {repo / healthy} " not in json.dumps(said)
+    assert f"git -C {repo} " not in json.dumps(said)
+    if lost == "HEAD:more":
+        # Only the comparison with the tree notices this one.
+        (failure,) = said["actionable_failures"]
+        assert failure["rule"] == "strict.git_unavailable"
+        assert failure["path"] == f"{damaged}/{damaged}.py"
+    assert _invoke(capsys, repo, *check, f"{healthy}/{healthy}.py", expected=0)["ok"]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        # What two older builds wrote about such a run without comparing the repository.
+        {"version": 1, "scope": "plain", "reason": "plain"},
+        {"version": 1, "scope": "unknown", "reason": "proof_git_unavailable"},
+    ],
+)
+def test_an_older_record_of_a_mixed_run_is_not_believed(
+    repo: Path, capsys: pytest.CaptureFixture[str], plan: dict[str, Any]
+) -> None:
+    _repositories(repo, "api")
+    test = repo / "api/test_api.py"
+    committed = test.read_text()
+    test.write_text("# local edit\n" + committed)
+    paths_given = ["README.md", "api/api.py"]
+    ran = _invoke(capsys, repo, "verify", *paths_given, expected=0)
+    with receipts.open_db(paths.resolve(), repo, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET proof_plan_json=? WHERE receipt_id=?",
+            (json.dumps(plan), ran["receipt_id"]),
+        )
+    check = ["land-check", "--strict", *paths_given]
+    (failure,) = _invoke(capsys, repo, *check, expected=3)["actionable_failures"]
+    assert failure["rule"] == "strict.inputs_unbound"
+    test.write_text(committed)
+    assert _invoke(capsys, repo, *check, expected=0)["ok"]
+
+
 def test_a_passing_mapped_test_does_not_cover_another_source(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -447,9 +596,9 @@ def test_strict_no_code_and_plain_modes(
     for name in ("notes.md", "options.toml", "script.sh"):
         (repo / name).touch()
     args = ["land-check", "--strict", "notes.md", "options.toml", "script.sh"]
-    assert (
-        _invoke(capsys, repo, *args, expected=0)["strict_note"]
-        == "The current strict rules require no test for these targets."
+    assert _invoke(capsys, repo, *args, expected=0)["strict_note"] == (
+        "The current strict rules require no test for these targets. "
+        + _beside("notes.md", "options.toml", "script.sh")
     )
     assert harness_cli.main([*args, "--workspace", str(repo)]) == 0
     assert (
@@ -470,7 +619,9 @@ def test_strict_no_code_and_plain_modes(
         "worker.py",
         "client.ts",
     }
-    assert "strict_note" not in blocked
+    assert blocked["strict_note"] == _beside(
+        "client.ts", "notes.md", "options.toml", more=" and 2 more"
+    )
 
 
 def test_strict_does_not_run_an_importer_without_selection(
