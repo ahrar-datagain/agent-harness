@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -27,7 +28,7 @@ from typing import Any
 import pytest
 
 from harness_cli import move as command
-from harness_cli import review_hooks
+from harness_cli import review_hooks, workflow
 from harness_core import (
     credential_text,
     locks,
@@ -38,6 +39,7 @@ from harness_core import (
     move_there,
     paths,
     radar,
+    work,
 )
 from harness_core.actor import Actor
 from harness_core.errors import HarnessError
@@ -2092,6 +2094,132 @@ def test_a_card_reaches_a_thread_below_a_home_folder_that_is_a_link(
     assert told.startswith("You were moved from ") and f"threadId {new})" in told
     assert (there / "api/n w.txt").exists()
     assert command.run(["finish", record["move"]]) == 0
+
+
+def _started(
+    world: World, folder: Path, title: str, thread: str = "t1", at: int | None = None
+) -> str:
+    who = Actor(thread, "claude", True)
+    done = work.start_work(
+        world.config,
+        folder,
+        who,
+        title=title,
+        project_key="EX",
+        raw_files=["api/b.txt" if (folder / "api").is_dir() else "b.txt"],
+        offline=True,
+        now=at,
+    )
+    return str(done["item"]["id"])
+
+
+def _work_stores(world: World) -> dict[str, list[tuple[Any, ...]]]:
+    found: dict[str, list[tuple[Any, ...]]] = {}
+    for name in "ab":
+        stores = (world.home(name) / ".local/state/agent-harness/work").glob(
+            "*.sqlite3"
+        )
+        for store in stores:
+            with closing(sqlite3.connect(store)) as db:
+                for table in ("work_items", "work_events", "work_producers"):
+                    found[f"{name} {store.name} {table}"] = db.execute(
+                        f"SELECT * FROM {table}"
+                    ).fetchall()
+    return found
+
+
+@pytest.mark.parametrize("repos", [(), ("api", "web")])
+def test_open_work_items_stay_and_the_thread_hears_how_to_close_them(
+    world: World, capsys: pytest.CaptureFixture[str], repos: tuple[str, ...]
+) -> None:
+    """The way that is named works: with the commit made over there, on the machine that has the item."""
+    project = world.project("shop", *repos)
+    folder = world.thread(project)
+    item = _started(world, folder, "Totals per year")
+    _started(world, folder, "Of somebody else", "t9")
+    over = _started(world, folder, "Given up")
+    who = Actor("t1", "claude", True)
+    work.done_work(
+        world.config,
+        folder,
+        who,
+        work_id=over,
+        unverified_close=True,
+        unverified_reason="not needed",
+    )
+    capsys.readouterr()
+    before = _work_stores(world)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    here = move.here(world.config)
+    out = capsys.readouterr().out
+    close = f"harness work --workspace={project} land {item} --sha=COMMIT --allow-cross-thread"
+    said = (
+        f"the work item {item} “Totals per year” stays open on {here}. To close it, bring its commit there and run "
+        f"there: `{close}`"
+    )
+    assert f"- {said}\n" in out and out.count("Totals per year") == 1
+    assert "somebody else" not in out and "Given up" not in out
+    assert _work_stores(world) == before and all(one[0] == "a" for one in before)
+
+    (record,) = move.records(world.config)
+    there = Path(record["arrived"]["folder"])
+    world.use("b")
+    told = _session(world, there)
+    assert "Your work is here" not in told and "Your code is here, complete" in told
+    assert (
+        "What is open in `harness work` did NOT come along, and it doesn't show here. Don't start it again here, or it "
+        f"is open twice. {said}. `ssh {here}` leads there, if this machine knows that name."
+    ) in told
+    assert _work_stores(world) == before
+
+    # What is said there is done now: the commit goes back, and the command closes the item.
+    own, home = (there / "api", project / "api") if repos else (there, project)
+    git(own, "add", "b.txt")
+    git(own, "commit", "-qm", "finished over there", "--allow-empty")
+    git(home, "fetch", "-q", str(own), "HEAD:refs/heads/finished")
+    commit = git(own, "rev-parse", "HEAD")
+    world.use("a")
+    words = shlex.split(close.replace("COMMIT", commit))
+    assert workflow.run_work(words[2:]) == 0, capsys.readouterr()
+    assert not work.open_items_for_thread(world.config, project, "t1")
+
+
+def test_several_open_items_are_named_in_one_sentence(world: World) -> None:
+    """Also those kept for the folder of all projects, as far as they are this thread's and about this project."""
+    folder = world.thread(world.project("shop"))
+    items = [
+        _started(world, folder, f"Part {at}", at=1_800_000_000 + at) for at in range(22)
+    ]
+    (one,) = move.open_items(world.config, "t1", folder)
+    assert one.startswith(f"the work items {items[-1]} “Part 21”, ")
+    assert one.count("“Part ") == 20 and " and more stay open on " in one
+    assert "To close one, " in one and " land ITEM --sha=COMMIT " in one
+
+    around = world.home() / "Documents"
+    rows = [
+        {"colophon_key": key, "id": key, "title": "Two\n lines", "thread_id": thread}
+        for key, thread in (("EX-7", "t1"), ("EX-8", "t9"))
+    ]
+
+    def items_around(*_: object) -> tuple[Path, list[dict[str, str]]]:
+        return around, rows
+
+    world.patch.setattr(work, "items_around", items_around)
+    _, kept = move.open_items(world.config, "t1", folder)
+    assert kept.startswith("the work item EX-7 “Two lines” stays open on ")
+    assert f"--workspace={around} land EX-7 " in kept and "EX-8" not in kept
+
+
+def test_items_that_cannot_be_read_do_not_keep_the_thread(world: World) -> None:
+    folder = world.thread(world.project("shop"))
+    _started(world, folder, "Totals")
+    (store,) = (world.config.state / "work").glob("*.sqlite3")
+    store.write_bytes(b"no database, but long enough to look at" * 40)
+    record = world.go()
+    assert record["stage"] == "done"
+    assert record["items"] == [
+        f"which work items of this thread stay open on {move.here(world.config)} can't be read (DatabaseError)"
+    ]
 
 
 def test_a_folder_that_is_completed_here_names_this_machine_too(

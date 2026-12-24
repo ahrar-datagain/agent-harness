@@ -405,6 +405,42 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
     return left
 
 
+def open_items(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
+    """The open work items of this thread. An item lives on one machine, so it stays, and is closed there.
+
+    Only read here. Over there `harness work` knows nothing of them, and starting one there would open it twice.
+    """
+    from harness_core import work
+
+    where, mine = here(config), radar.owner_ids(thread)
+    try:
+        own = work.open_items_for_thread(config, folder, thread)
+        around, kept = work.items_around(config, folder)
+    except (sqlite3.Error, HarnessError, OSError) as error:
+        return [
+            f"which work items of this thread stay open on {where} can't be read ({type(error).__name__})"
+        ]
+    kept = [one for one in kept if one["thread_id"] in mine]
+    said: list[str] = []
+    for place, items in (radar.canonical_workspace(folder), own), (around, kept):
+        named = [
+            f"{one['colophon_key'] or one['id']} “{' '.join(one['title'].split())[:80]}”"
+            for one in items[: work.OPEN_ITEMS_READ]
+        ]
+        if not named:
+            continue
+        more = " and more" if len(items) > len(named) else ""
+        single = len(items) == 1
+        item = str(items[0]["colophon_key"] or items[0]["id"]) if single else "ITEM"
+        close = ["harness", "work", f"--workspace={place}", "land", item]
+        close += ["--sha=COMMIT", "--allow-cross-thread"]
+        said.append(
+            f"the work item{'' if single else 's'} {', '.join(named)}{more} stay{'s' if single else ''} open on {where}. "
+            f"To close {'it' if single else 'one'}, bring its commit there and run there: `{shlex.join(close)}`"
+        )
+    return said
+
+
 # --- the records --------------------------------------------------------------------------------------------------------
 
 
@@ -516,6 +552,7 @@ def look(
     now = seen(thread)
     folder = _may_go(now)
     record["left"] = _held(config, thread, folder)
+    record["items"] = open_items(config, thread, folder)
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
     rows = move_code.each(
@@ -786,6 +823,7 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "old": record["old"],
         "notes": record["noted"],
         "stashes": record["stashes"],
+        "items": record["items"],
         "to": record["machine"],
         "linked": record["linked"],
         "repos": [{key: row[key] for key in keep} for row in record["repos"]],

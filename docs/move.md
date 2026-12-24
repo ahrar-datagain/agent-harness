@@ -84,6 +84,14 @@ on, and goes forward or back from there.
 | Pictures in the conversation | No. T3 takes only text, the newest 2,000 messages |
 | Schedules, pull request watches, folders of finished helpers | No. They are named |
 
+**An open [work item](work-tickets.md) stays open on the machine where it was started**, with its contract and its proof.
+The command names it before the thread leaves, and the thread reads the same on arrival, with the command that closes the
+item. Over there `harness work` doesn't know it. Don't start it again there: the ticket would have two open items, and the
+second one can be closed without the contract of the first. To close it, bring the commit to the machine that has the item,
+for example with a push and a fetch, and run the named `harness work … land ITEM --sha=COMMIT --allow-cross-thread` there.
+If the item has a contract, its proof has to be made there too, and the command says what is missing. `harness work done`
+is the wrong command for this, because it can judge the old folder instead of the new commit.
+
 Old full paths in scripts and notes keep working: a link leads from the old folder's path to the new one. It replaces
 nothing, except a link of ours that leads nowhere any more.
 
