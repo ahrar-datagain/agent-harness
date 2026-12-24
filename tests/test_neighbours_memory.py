@@ -430,3 +430,70 @@ def test_what_is_over_costs_nothing_until_it_begins_again(
     one.look(now + 45)
     assert not one.told("alpha") and not one.told("beta")
     assert one.seen("alpha")["overlaps"][0]["told"]
+
+
+@pytest.mark.parametrize(
+    "way", ["over", "at once", "twice", "both", "both back", "both unread", "circle"]
+)
+def test_whoever_was_told_of_a_thread_is_not_told_again_once_it_has_moved(
+    tmp_path: Path, way: str
+) -> None:
+    state, now = tmp_path / "state", time.time()
+    about = dict(title="B", project="p", branch="b", parent="", ticket="")
+    about |= dict(state="running", folder="/x")
+    thread = {**about, "last": now, "finished": False, "own": True, "repos": ["r"]}
+    a, b, c = "here\tmcp:a", "other\tmcp:b", "third\tmcp:c"
+    if way == "both back":
+        b, c = c, b
+
+    def look(at: float, open_: list[str], changed: list[str], **moved: str) -> None:
+        """A look, if these are open and have changed the same place just now."""
+        with neighbours.writing(state) as db:
+            for machine in ("here", "other", "third"):
+                row = machine, machine, now, now + at
+                db.execute("INSERT OR REPLACE INTO machines VALUES(?, ?, ?, ?)", row)
+                mine = [one[len(machine) + 1 :] for one in open_ if machine in one]
+                left = {"other": "mcp:b", "third": "mcp:c"}
+                to = {left[machine]: moved[machine]} if machine in moved else {}
+                said = dict(threads=dict.fromkeys(mine, thread), moved=to, heard={})
+                did = {"keys": {}, "loose": {"app.py": {"f": now + at}}}
+                people = {one: did for one in changed if machine in one}
+                repo = dict(id="r", name="repo", people=people, published=[])
+                rest: dict[str, Any] = dict(lines={}, unread=[], trouble="")
+                parts = {"threads": {**said, **rest}, "repo:r": repo}
+                neighbours_list.say(db, machine, parts, now + at)
+            neighbours_list.keep(db, now + at, here={"id": "here"})
+            neighbours_list.compare(db, state, "here", now + at + 1)
+
+    def news(at: float) -> str:
+        return neighbours.news(state, ["mcp:a"], now + at)
+
+    look(5, [a, b], [a, b])
+    if way != "both unread":
+        assert "app.py" in news(7)
+    if way in ("over", "twice", "circle"):
+        look(10, [a, b], [a])
+    if way == "circle":
+        # Nobody can say where it is now. That ends, and what comes of it is said.
+        look(20, [a, b, c], [a, b, c], other=c, third=b)
+        assert "app.py" in news(22)
+        return
+    now_at, moved = c, {b.partition("\t")[0]: c}
+    if way == "twice":
+        now_at = "third\tmcp:d"
+        moved["third"] = now_at
+    if way.startswith("both"):
+        # Somebody has heard of its new machine before anybody has said that it has moved.
+        with neighbours.writing(state) as db:
+            db.execute(
+                """INSERT INTO told SELECT me, ?, thing, since, latest, 0, 0, said FROM told WHERE peer = ?""",
+                (c, b),
+            )
+    else:
+        look(15, [a, now_at], [a], **moved)
+    look(20, [a, now_at], [a, now_at], **moved)
+    assert ("app.py" in news(22)) == (way == "both unread"), "it knows that already"
+    look(25, [a, now_at], [a, now_at], **moved)
+    with neighbours.writing(state) as db:
+        ask = "SELECT peer, at > 0 FROM told WHERE settled < 2"
+        assert db.execute(ask).fetchall() == [(now_at, 1)]

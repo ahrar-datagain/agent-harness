@@ -839,20 +839,33 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
     old: dict[tuple[str, str, str], _Told] = {}
-    renamed: list[tuple[str, str, str]] = []
+    renamed: list[tuple[str, str, str, str]] = []
 
     def knows(rows_: Iterable[Any]) -> None:
         for me, peer, thing, began, latest, at, settled, light, *more in rows_:
             if at == READY and neighbours.slot(me) not in lying:
                 at = now
             to = join(threads.follow(all_.moved, address(peer))) if peer else ""
-            old[me, to, thing] = _Told(began, latest, at, settled, light, *more)
             if to != peer:
-                renamed.append((me, peer, thing))
+                renamed.append((to, me, peer, thing))
+            # One thread can stand there under two addresses. What was told of either counts, then what lies ready.
+            last = old.get((me, to, thing))
+            if not last or abs(last.at or 0) < abs(at or 0):
+                old[me, to, thing] = _Told(began, latest, at, settled, light, *more)
 
     knows(db.execute(live).fetchall())
-    knows(db.execute(back, (text([*(found.keys() - old.keys())]),)).fetchall())
-    db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", renamed)
+    # What is over still stands under the address that the thread had then.
+    earlier: dict[str, list[str]] = defaultdict(list)
+    for was_ in all_.moved:
+        earlier[join(threads.follow(all_.moved, was_))].append(join(was_))
+    begins = [*(found.keys() - old.keys())]
+    then = [(me, at, thing) for me, to, thing in begins for at in earlier.get(to, ())]
+    knows(db.execute(back, (text(begins + then),)).fetchall())
+    # Not removed: if it is over by now as well, what was told is remembered all the same.
+    db.executemany(
+        "UPDATE OR REPLACE told SET peer = ? WHERE me = ? AND peer = ? AND thing = ?",
+        renamed,
+    )
     last_: dict[tuple[str, str], tuple[float, float]] = {}
     for (me, peer, _), (mine, theirs, *_) in found.items():
         a, b = last_.get((me, peer), (0.0, 0.0))
