@@ -42,9 +42,7 @@ CHANGED_S: Final = 10
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
-_ORDER: Final = (
-    "held ring clash alike numbers function out parent older again table unseen".split()
-)
+_ORDER: Final = "held ring clash alike numbers function far out parent older again table unseen".split()
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 
 
@@ -139,23 +137,31 @@ def is_placeholder(rules: Row, number: str) -> bool:
     return bool(rules["placeholder"]) and fits and low <= len(number) <= high
 
 
+def reach(high: int) -> int:
+    """Far above a number is what is more than twice as high and a thousand on top. There begins another group of numbers,
+    or somebody has made a slip. Where all are dates, the line itself is as high, and none of them is far above it."""
+    return 2 * high + 999
+
+
 def free(m: Row, numbers: Iterable[str]) -> str:
     """The first number above all that were ever seen, or words that say why nobody can tell.
 
-    A placeholder does not count, and is never given out either."""
+    A placeholder does not count, and is never given out either. What is far above the line does not count either."""
     if there := m.get("giver"):
         return f"only from {there['machine']}, with `harness migration next`"
     if m["unsure"]:
         return f"not clear, {m['unsure'][0]}"
     rules = m["rules"]
-    seen = sorted({0, *(int(n) for n in numbers if not is_placeholder(rules, n))})
+    ever = {0, *(int(n) for n in numbers if not is_placeholder(rules, n))}
+    high = reach(m["top"]) if rules["set"] and m["top"] else max(ever)
+    seen = sorted(n for n in ever if n <= high)
     for a, b in pairwise(() if rules["set"] else seen):
         # Far above the line begins another group: placeholders that no setting names.
-        if 0 < m["top"] <= a and b > 2 * a + 999:
+        if 0 < m["top"] <= a and b > reach(a):
             return f"not clear, {a + 1} or {seen[-1] + 1}, set `[migrations]`"
     found = str(seen[-1] + 1).zfill(rules["width"])
-    while is_placeholder(rules, found):
-        found = str(int(found) + 1)
+    while is_placeholder(rules, found) or int(found) in ever:
+        found = str(int(found) + 1).zfill(rules["width"])
     return found
 
 
@@ -203,9 +209,9 @@ def holder(slot: Row) -> str:
 
 
 def far(slot: Row) -> str:
-    """On which other machine it was asked for."""
+    """On which other machine it was asked for. Only such a wish has an ID. A folder can be called `work on it` too."""
     _, on, machine = slot.get("checkout", "").rpartition(" on ")
-    return on + machine if on else ""
+    return on + machine if on and slot.get("asked") else ""
 
 
 def whose(r: Row) -> str:
@@ -361,6 +367,8 @@ def say(w: Row, place: str = "") -> str:
         case "held":
             where = f"{name} is on your branch" if here else w["at"]
             return f"{where}, but {number} belongs to {holder(w['slot'])}"
+        case "far":
+            return f"{name} is far above the line and does not count there. Give it a number from `harness migration next`"
         case "unseen":
             return f"{w['at']}, nobody saw whose it is, and {number} was for {holder(w['slot'])}"
         case "clash":
@@ -582,9 +590,9 @@ def _told(
         return [], {}
 
 
-def nexts(state: Path, at: Path, git: Path) -> dict[str, str]:
-    """The next number of each folder of migrations, as the last look has it."""
-    return {m["folder"]: m["next"] for m in _told(state, at, git)[0] or ()}
+def last(state: Path, at: Path, git: Path) -> list[Row]:
+    """What the last look has of each folder of migrations. Nothing if nobody has looked, or there is none."""
+    return _told(state, at, git)[0] or []
 
 
 def copied(there: Row | None, now: float) -> str:

@@ -495,7 +495,8 @@ def allocate_migration(
         if why:
             raise ValueError(f"not clear what to follow, {why}. {_REPAIR}")
         wish = {"heads": heads, "slug": clean_slug, "checkout": checkout}
-        wish |= {"base_ref": line["ref"], "chained": chain_reserved, "asked": ""}
+        wish |= {"base_ref": line["ref"], "chained": chain_reserved}
+        wish |= {"asked": "", "written": []}
         if migration_giver.giver(config):
             got = migration_giver.next_number(config, main, found, actor, wish)
         else:
@@ -530,9 +531,10 @@ def reserve_number(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Take the next free number in one transaction. Who asks at the same moment is told apart in it, by the list of all
-    numbers. A wish with an ID that has its number already gets the same one, unless that has its file by now: then the
-    wish was fulfilled, though its answer was lost, and this is the next one."""
-    from harness_core import migration_view
+    numbers. A wish with an ID that has its number already gets back what was reserved, with the parent of then, unless
+    the number has its file by now: then the wish was fulfilled, though its answer was lost, and this is the next one."""
+    from harness_core import migration_map
+    from harness_core import migration_view as view
 
     folder, ts = m["folder"], int(time.time()) if now is None else now
     shown = ("revision", "parent_revision", "owner_thread", "slug")
@@ -548,35 +550,29 @@ def reserve_number(
             if s["status"] == "reserved"
             and (s["folder"] == folder or (s["folder"], s["revision"]) in old)
         ]
-        same = [
-            s
-            for s in active
-            if wish["asked"]
-            and s["asked"] == wish["asked"]
-            and s["revision"] not in wish["written"]
-        ]
+        same = [s for s in active if wish["asked"] and s["asked"] == wish["asked"]]
+        written = {migration_map.digits(r["number"]) for r in m["migrations"]}
+        same = [s for s in same if s["revision"] not in written.union(wish["written"])]
         others = [{k: s[k] for k in shown} for s in active if s not in same]
-        chained = [s["revision"] for s in others][-1:] if wish["chained"] else []
+        if same:
+            return same[-1] | {"others": others}
+        chained = [s["revision"] for s in active][-1:] if wish["chained"] else []
         heads = chained or wish["heads"]
         if len(heads) > 1:
             both = f"{' and '.join(heads)} are both ends"
             raise ValueError(f"not clear what to follow, {both}. {_REPAIR}")
-        if same:
-            now_ = {"parent_revision": "".join(heads), "base_ref": wish["base_ref"]}
-            row = same[0] | now_ | {"repo": main.name}
-            ask = "UPDATE migration_slots SET parent_revision = :parent_revision, base_ref = :base_ref"
-            conn.execute(f"{ask} WHERE repo = :repo AND revision = :revision", row)
-            return row | {"others": others}
         ask = "SELECT number FROM numbers WHERE folder = ?"
         taken = {row["number"] for row in conn.execute(ask, (folder,))}
-        number = migration_view.free(m, taken)
+        number = view.free(m, taken)
         # In a repository a number can be reserved only once, whatever the folder.
         held = {slot["revision"] for slot in slots}
         while number in held:
             taken.add(number)
-            number = migration_view.free(m, taken)
+            number = view.free(m, taken)
         if not number.isdecimal():
             raise ValueError(number)
+        if not migration_map.digits(number):
+            raise ValueError(f"not clear, {number} is too long for a number")
         conn.execute("INSERT INTO numbers VALUES(?, ?)", (folder, number))
         row = {"repo": main.name, "revision": number, "parent_revision": "".join(heads)}
         row |= {"owner_thread": actor.thread_id, "provider": actor.provider}
@@ -595,13 +591,14 @@ def bring_back(
     key: str,
     slots: Sequence[dict[str, Any]],
 ) -> None:
-    """Take in open reservations that another machine still knows, if this list was lost. One that is here, also as
-    closed, stays as it is: no row is ever removed from a list, so what is missing was lost."""
+    """Take in open reservations that another machine knows and that are missing here. No row is ever removed from a list,
+    so one that is missing was lost: with the whole list, or because an old one was put in its place."""
     rows = list_migrations(
         config, workspace, repo_rel=key, include_closed=True, strict=True
     )
-    here = {row["revision"] for row in rows}
-    if lost := [s | {"repo": main.name} for s in slots if s["revision"] not in here]:
+    here = {int(row["revision"]) for row in rows if row["revision"].isdecimal()}
+    lost = [s | {"repo": main.name} for s in slots if int(s["revision"]) not in here]
+    if lost:
         said = ", ".join(f"json_extract(value, '$.{name}')" for name in lost[0])
         ask = f"INSERT OR IGNORE INTO migration_slots({', '.join(lost[0])}) SELECT {said} FROM json_each(?)"
         with open_db(config, main, write=True) as conn:
@@ -657,7 +654,7 @@ def give_migrations(
             if not said or (last := int(said[2] or said[1])) < (first := int(said[1])):
                 like = "`1242 = WHOM` or `1240-1242 = WHOM`"
                 raise ValueError(f"{plain(line)[:60]!r} is not like {like}")
-            if last > min(2 * high + 999, first + 9_999):  # It would stay for good.
+            if last > min(view.reach(high), first + 9_999):  # It would stay for good.
                 raise ValueError(f"{line[:60]!r} goes too far beyond {high}")
             for n in range(first, last + 1):
                 number, whom = str(n).zfill(m["rules"]["width"]), plain(said[3])

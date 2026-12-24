@@ -5,8 +5,8 @@ in `[machines.NAME]` of host.toml. It answers from its own list in one transacti
 sends along what it knows, and keeps a copy of the list. The copy is only ever shown, and brings the list back if it was
 lost there.
 
-Neither side believes the other: what comes in is taken apart by `_plain`, `_numbers` and `_copy`, and nothing else of it
-is used."""
+Neither side believes the other: of what comes in only that is taken which has its place in `_ANSWERS`, `_SLOT` and
+`_OTHER`, is of that kind, and can neither write a line of its own nor stand in the way of a later question."""
 
 import json
 import os
@@ -47,9 +47,12 @@ _ENDS: Final = {
 _ANSWERS: Final[dict[str, Row]] = {
     "next": {"revision": "", "parent_revision": "", "others": []},
     "give": {"ok": True, "why": "", "given": {}, "done": {}, "left": {}, "next": ""},
-    "close": {"ok": True, "updated": 0},
+    "close": {"ok": True, "updated": 0, "owner_thread": ""},
     "list": {},
 }
+_OTHER: Final[Row] = dict.fromkeys(
+    "revision parent_revision owner_thread slug".split(), ""
+)
 _TEXTS: Final = "revision parent_revision owner_thread provider checkout slug base_ref status folder given_by asked"
 _SLOT: Final[Row] = dict.fromkeys(_TEXTS.split(), "") | dict(created_at=0, updated_at=0)
 
@@ -115,7 +118,7 @@ def _ask(
                 raise Unreached(f"{name} did not answer in {limit:.0f} s") from None
             finally:
                 finish_group(process)
-        said = _said(do, out)
+        said = _said(asked, out)
         if "no" in said:
             raise NoNumber(f"{name} says: {said['no']}")
         if said:
@@ -134,15 +137,24 @@ def _here(config: paths.HarnessPaths, main: Path) -> dict[str, list[str]]:
     return view.numbers(ledger) if ledger.is_file() else {}
 
 
-def _said(do: str, out: bytes) -> Row:
+def _said(asked: Row, out: bytes) -> Row:
     """The answer, if it has everything that belongs to it. Otherwise nothing: half an answer is none."""
     with suppress(ValueError, LookupError, TypeError, AttributeError):
         said = json.loads(out.splitlines()[-1])
         if isinstance(said.get("no"), str):
             return {"no": locks.plain(said["no"], 1000)}
-        row, whole = _plain(said["row"], 1000), isinstance(said["copy"], dict)
-        whole &= all(type(row.get(k)) is type(v) for k, v in _ANSWERS[do].items())
-        if whole and (do != "next" or _is_number(row["revision"])):
+        row, needs = _each(_plain(said["row"], 1000)), _ANSWERS[asked["do"]]
+        fits = isinstance(said["row"], dict) and isinstance(said["copy"], dict)
+        fits = fits and all(type(row.get(k)) is type(v) for k, v in needs.items())
+        if fits and asked["do"] == "next":
+            number, parent = row["revision"], row["parent_revision"]
+            others = [_shaped(one, _OTHER) for one in _list(row["others"])]
+            row["others"] = [*filter(None, others)]
+            fits = _is_number(number) and number not in asked["known"][asked["folder"]]
+            fits = fits and (
+                _is_number(parent) or parent == "".join(asked["wish"]["heads"])
+            )
+        if fits:
             return {"row": row, "copy": _copy(said["copy"])}
     return {}
 
@@ -169,6 +181,16 @@ def _list(said: Any) -> list[Any]:
     return cast(list[Any], said) if isinstance(said, list) else []
 
 
+def _shaped(said: Any, like: Row) -> Row:
+    """The fields of `like`, or nothing if one of them is of another kind or no list can take it. An older harness does
+    not have all of them."""
+    said = {k: v for k, v in _each(_plain(said)).items() if k in like}
+    if any(type(v) is not type(like[k]) for k, v in said.items()):
+        return {}
+    times = [v for v in said.values() if type(v) is int]
+    return like | said if all(0 <= time_ < 1 << 63 for time_ in times) else {}
+
+
 def _numbers(said: Any) -> dict[str, list[str]]:
     """The numbers of each folder, without what is no number or no folder in a repository."""
     return {
@@ -178,18 +200,19 @@ def _numbers(said: Any) -> dict[str, list[str]]:
     }
 
 
-def _copy(said: Row) -> Row:
-    """A list as another machine tells it: the open reservations, all numbers, and the next one of each folder."""
-    slots: list[Row] = [
-        {k: s[k] if type(s.get(k)) is type(v) else v for k, v in _SLOT.items()}
-        for s in map(_each, _list(said.get("slots")))
-        if _is_number(s.get("revision"))
-    ]
-    following = _each(_plain(said.get("next")))
+def _copy(said: Any) -> Row:
+    """A list as another machine tells it: the open reservations, all numbers, and the next one of each folder. A row that
+    makes no sense is left out."""
+    said = _each(said)
+    slots = [_shaped(one, _SLOT) for one in _list(said.get("slots"))]
     return {
-        "slots": [_plain(s) for s in slots if migration_map.is_open(s)],
+        "slots": [
+            s
+            for s in slots
+            if s and _is_number(s["revision"]) and migration_map.is_open(s)
+        ],
         "numbers": _numbers(said.get("numbers")),
-        "next": {k: v for k, v in following.items() if isinstance(v, str)},
+        "next": {k: v for k, v in _each(said.get("next")).items() if _is_number(v)},
     }
 
 
@@ -289,7 +312,7 @@ def refresh_if_old(config: paths.HarnessPaths, main: Path) -> None:
     """For the reader in the background, and only there. A try that failed counts as well."""
     age = time.time() - copied(config, main).get("tried", 0)
     if giver(config) and not 0 <= age < REFRESH_S:
-        if view.nexts(config.state, main, parity.store(main)):  # It has migrations.
+        if view.last(config.state, main, parity.store(main)):  # It has migrations.
             refresh(config, [main])
 
 
@@ -306,7 +329,7 @@ def reserved(
     if name := giver(config):
         for main in dict.fromkeys(radar.repo_owner(r) or r for r in parity.members(ws)):
             copy, key = copied(config, main), radar.repo_key(main, ws)
-            if copy or view.nexts(config.state, main, parity.store(main)):
+            if copy or view.last(config.state, main, parity.store(main)):
                 ages.append(copy.get("at", 0))
             for slot in copy.get("slots", ()):
                 if slot["status"] == "reserved":
@@ -320,7 +343,7 @@ def reserved(
 def copied(config: paths.HarnessPaths, main: Path) -> Row:
     with suppress(sqlite3.Error, OSError, ValueError):
         with view.opened(view.store(config.state, parity.store(main))) as db:
-            return view.kept(db, "giver").get("giver", {}) if db else {}
+            return _each(view.kept(db, "giver").get("giver")) if db else {}
     return {}
 
 
@@ -356,23 +379,32 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     row: Row = {}
     ws = radar.resolve_workspace(main, config=config)
     key = radar.repo_key(main, ws)
+    slots, git = copy["slots"], parity.store(main)
     for name in own.keys() | copy["numbers"].keys():
         numbers = {*own.get(name, ()), *copy["numbers"].get(name, ())}
+        numbers |= {s["revision"] for s in slots if s["folder"] == name}
         # harness: allow-loop-io a repository has one folder of migrations, or a few
         locks.remember_numbers(config, main, name, numbers)
-    locks.bring_back(config, ws, main, key, copy["slots"])
+    locks.bring_back(config, ws, main, key, slots)
+    maps = view.last(config.state, main, git) if do == "give" else []
+    if do in ("next", "give") and folder not in [m["folder"] for m in maps]:
+        maps = migration_map.read(config, ws, main)
+        if folder not in [m["folder"] for m in maps]:
+            raise NoNumber(f"no branch there has a folder of migrations {folder!r}")
     if do != "list":
         ids = frozenset(asked["ids"])
         actor = radar.Actor(asked["who"], asked["provider"], True, observed=ids)
         if do == "next":
-            maps = migration_map.read(config, ws, main, also=folder)
             m = next(m for m in maps if m["folder"] == folder)
             if m["unsure"]:
                 raise NoNumber(m["next"])
             wish = asked["wish"]
             wish["checkout"] += f" on {far}"
             wish["written"] = own.get(folder, ())
-            row = locks.reserve_number(config, ws, main, m, actor, wish)
+            try:
+                row = locks.reserve_number(config, ws, main, m, actor, wish)
+            except ValueError as exc:
+                raise NoNumber(str(exc)) from None
         elif do == "give":
             rows = [r | {"owner": f"{view.at(r)} on {far}"} for r in asked["open"]]
             more = dict(by=asked["by"], rest=asked["rest"], at=(main, key, folder))
@@ -381,27 +413,29 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
             )
         else:
             more = {k: asked[k] for k in ("status", "force")}
-            row = locks.close_migration_slots(
-                config, ws, actor, asked["numbers"], repo_rel=key, **more
+            closed = locks.close_migration_slots(
+                config, ws, actor, _list(asked["numbers"]), repo_rel=key, **more
             )
+            row = {"owner_thread": "", **closed}
     slots = locks.list_migrations(config, ws, repo_rel=key, include_closed=True)
     copy = {
         "slots": [s for s in slots if migration_map.is_open(s)],
         "numbers": _here(config, main),
-        "next": view.nexts(config.state, main, parity.store(main)),
+        "next": {m["folder"]: m["next"] for m in view.last(config.state, main, git)},
     }
     return {"row": row, "copy": copy}
 
 
 def serve() -> int:
-    """`harness migration answer`: one question on standard input, one line as the answer."""
+    """`harness migration answer`: one question on standard input, one line as the answer, whatever the question is."""
     try:
         said = answer(paths.resolve(), json.loads(sys.stdin.buffer.read(1 << 24)))
     except HarnessError as exc:
         said = {"no": f"this cannot be answered ({exc.code})"}
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (NoNumber, OSError, sqlite3.Error) as exc:
         said = {"no": str(exc)}
-    except KeyError, TypeError, AttributeError:
-        said = {"no": "the question is not understood, one of the two is older"}
+    except Exception as exc:
+        kind = type(exc).__name__
+        said = {"no": f"the question is not understood, one of us is older ({kind})"}
     print(json.dumps(said))
     return 0

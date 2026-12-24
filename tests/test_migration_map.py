@@ -1884,6 +1884,30 @@ def test_a_file_that_was_seen_on_a_branch_lands_without_a_word(world: World) -> 
     assert not a.said() and not a.map()["reserved"]
 
 
+def test_far_above_the_line_is_twice_as_high_and_a_thousand_on_top(
+    world: World,
+) -> None:
+    """Whatever the numbers of a project are. If the line reaches such a number, it counts again."""
+    one, two = world.branch("one"), world.branch("two")
+    world.add(one, f"{1157 * 2 + 999}_near", "UPDATE a SET b = 1")
+    assert not world.said() and world.map()["next"] == "3314"
+    world.add(two, "3314_far", "UPDATE b SET b = 1")
+    assert [w["number"] for w in world.map()["warnings"]] == ["3314"]
+    # Nobody gets the number itself either.
+    assert ask(world, world.repo, "me")["revision"] == "3315"
+    # Another one is on the line by now, so this one is near.
+    world.publish("qa", "one")
+    assert not world.said() and world.map()["next"] == "3316"
+    world.add(two, "20261224_a_day", "UPDATE c SET b = 1", parent="3314")
+    assert world.said(red=True)[0].startswith("20261224 a_day is far above the line")
+    assert world.map()["next"] == "3316"
+    # Where all numbers are dates, the line is as high as they are.
+    world.publish("qa", "two")
+    world.add(world.branch("three"), "20270105_next_year", "UPDATE d SET b = 1")
+    assert not [w for w in world.map()["warnings"] if w["kind"] == "far"]
+    assert world.map()["next"] == "20270106"
+
+
 def test_the_first_numbers_of_a_folder(world: World) -> None:
     """Whatever counts as a placeholder there."""
     zero = POLICY.replace('"9"', '"0"').replace("[4, 6]", "[1, 6]")

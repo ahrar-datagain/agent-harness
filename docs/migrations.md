@@ -82,6 +82,7 @@ is connected by a commit. It holds within one answer only.
 | Yours is an earlier state of another one. | Bring in the newer one. It says where that is. |
 | Yours follows a number that is on no line and no branch. | Follow the number that the line gave it, which is named if it is known. |
 | One migration has two real numbers. | Keep one. |
+| A number is far above the line, for example 99999999 above 1168. | Give it one from `harness migration next`. Nobody else's next number goes on from it. |
 | Two write the same function, and neither follows the other. | One of them follows the other and contains both changes. Otherwise the one that runs last wins. |
 | Your branch has several ends. | One has to follow the other. |
 | Two follow each other. | None of them can run. Give one of them another parent. |
@@ -101,6 +102,11 @@ harness migration next --slug invoice_dates
 line, in any worktree, under `--base`, or in a reservation. The list of all numbers only grows. It lies beside the
 reservations, and neither a lost map nor a changed setting takes anything from it. You get the first number above all of
 them that is no placeholder, also when several ask at the same moment.
+
+**A number far above the line moves nobody's next one.** Far above is what is more than twice as high as the last number
+on the line and a thousand on top. Above 1168 that begins with 3336. Where all numbers are dates, the line is as high as
+they are, and nothing changes. Such a number is red until it gets another one, and nobody else gets it either. If it
+comes onto the line all the same, it counts again. This needs [settings](#settings).
 
 It follows the last migration on your own branch, or else the last one on the lines. `--base` names another commit.
 
@@ -200,15 +206,16 @@ who ask at the same moment get two numbers. The list says on which machine a num
 
 All numbers that are known here go along with every question, also with those of the background reader below. So a file
 that somebody numbered without asking counts there too. The answer brings a copy of the whole list. If the list is ever
-lost there, the next question from here brings it back: every number, and whose the open ones are.
+lost there, the next question from here brings it back: every number, and whose the open ones are. A number that was
+given back shortly before can stand there as reserved again. That costs a gap and nothing else.
 
 **If it can't be reached, there is no number.** The answer says so, exits with 3 and tells you how to go on: with a
 placeholder that is free here, or, in a project without placeholders, under any name until you join it. Then ask again.
 The same holds if it does not have the repository at the same place below the home folder. `harness move project` puts
-it there.
+it there. And it holds for a folder of migrations that no branch there has yet: fetch yours there first.
 
-If only the answer was lost, ask again in the same way. You get the number that was already reserved for you, and no
-second one. If you have found it in the list and written its file meanwhile, you get the next one.
+If only the answer was lost, ask again in the same way. You get back exactly what was reserved for you, also what it
+follows, and no second number. If you have found it in the list and written its file meanwhile, you get the next one.
 
 `status` asks as well. **A turn never does.** It shows the reservations of that machine as they were when they were last
 read, says how old they are, and names no next number. The reader in the background brings them at most every 15

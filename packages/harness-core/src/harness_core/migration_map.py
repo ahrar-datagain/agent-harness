@@ -1098,6 +1098,11 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                 locks.close_migration_slots(
                     config, ws, nobody, numbers, repo_rel=key, status=status, force=True
                 )
+        top = max((int(digits(r["number"]) or 0) for r in lines_), default=0)
+        for row in folder.rows if settings["set"] and top else ():
+            far = int(digits(row["number"]) or 0) > view.reach(top)
+            if far and row["places"] and not row["placeholder"]:
+                folder.warn("far", row, row["places"])
         m = dict(
             repo=key,
             folder=name,
@@ -1109,7 +1114,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             ],
             tips=[tip for *_, tip in look.lines],
             rules=settings | {"width": width},
-            top=max((int(digits(r["number"]) or 0) for r in lines_), default=0),
+            top=top,
             writing=[
                 f"{r['number']} ({view.at(r)})" for r in folder.rows if r.get("loose")
             ],
