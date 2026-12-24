@@ -68,7 +68,7 @@ effort = "xhigh"
 
 @pytest.mark.parametrize(
     "off",
-    [None, "", "[model_versions]\non = false\n", "[model_versions]\non = 1\n"],
+    [None, "", "[room]\ncores = 1\n", "[model_versions]\non = false\nx = 1\n"],
 )
 def test_nobody_reads_or_says_anything(
     host: Host,
@@ -114,6 +114,11 @@ def test_nobody_reads_or_says_anything(
     [
         ("[rooom]\n\n[model_versions]\non = true\n", "(unknown part, known are"),
         ("[model_versions\non = true\n", "(not readable as toml)"),
+        ("[model_versions]\nonn = true\n", "([model_versions] needs on = true or"),
+        ('[model_versions]\non = "true"\n', "([model_versions] needs on = true or"),
+        ("[model_versions]\non = 1\n", "([model_versions] needs on = true or"),
+        ("[model_versions]\n", "([model_versions] needs on = true or"),
+        ("model_versions = true\n", "([model_versions] needs on = true or"),
         (None, "(not a plain file)"),
     ],
 )

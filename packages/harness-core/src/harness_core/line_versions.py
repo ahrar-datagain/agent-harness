@@ -94,16 +94,21 @@ def switched_on() -> bool:
 
 
 def trouble(config: paths.HarnessPaths | None = None) -> str:
-    """What is wrong with `host.toml`, if it is there and cannot be read. Nobody can tell then
-    whether this machine follows them, so one slip must not end every choice without a word."""
+    """What is wrong with `host.toml`, if it is there and does not say whether this machine
+    follows them. One slip in it must not end every choice without a word."""
+    why = ""
     try:
-        host.settings(config := config or paths.resolve())
+        part = host.settings(config := config or paths.resolve()).get("model_versions")
+        on = cast(dict[str, object], part).get("on") if isinstance(part, dict) else None
+        if part is not None and not isinstance(on, bool):
+            why = "[model_versions] needs on = true or on = false"
     except HarnessError as exc:
-        if config and (why := str(exc.detail.get("reason", "")).replace("_", " ")):
-            known = str(exc.detail.get("known", "")).replace(".", ", ")
-            why += f", known are {known}" if known else ""
-            return f"{config.host_toml} is not valid ({why}). Until it is corrected, no model version is followed here: no choice and no trial holds, and each line gives the newest version that T3 lists."
-    return ""
+        why = str(exc.detail.get("reason", "")).replace("_", " ")
+        if known := str(exc.detail.get("known", "")).replace(".", ", "):
+            why += f", known are {known}"
+    if not (config and why):
+        return ""
+    return f"{config.host_toml} is not valid ({why}). Until it is corrected, no model version is followed here: no choice and no trial holds, and each line gives the newest version that T3 lists."
 
 
 def now() -> datetime:
