@@ -710,6 +710,13 @@ _MADE = re.compile(
     r"|(rebase|pull)\b.* \((pick|reword|edit|squash|fixup|continue|merge)\)): "
     r"|cherry-pick: (?!fast-forward$)|(merge|pull)\b.*: Merge made by "
 )
+
+
+def makes(why: str) -> bool:
+    """Whether Git's log says of a move that it made the very commit that it moves to."""
+    return bool(_MADE.match(why))
+
+
 # About a rebase, which makes all that lies above the commit it names.
 _REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
 # About a branch that got its log from another one, which it names.

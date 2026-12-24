@@ -23,7 +23,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 ## Daily Core CLI
 
 - `harness brief` — Compact (<10-line) situational brief for session start / handoff
-- `harness radar [threads | who PATH | who --commit COMMIT]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address. Of a commit: where it was made and lies, who handed it in and which landing has it
+- `harness radar [threads | who PATH | who --commit COMMIT]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address. Of a commit: where it was made and lies, who handed it in and which landing brought it
 - `harness work [place|start|status|spec|prove|waive|context|handoff|verify|submit|land|done|sync|config]` — [Who already holds what new work is about, and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place), and the unified Colophon work-item lifecycle with versioned acceptance contracts, structural Context Pack, offline sync, and proof-gated completion
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup

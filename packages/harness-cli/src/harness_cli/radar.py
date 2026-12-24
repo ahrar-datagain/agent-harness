@@ -153,7 +153,7 @@ def run_radar(argv: Sequence[str]) -> int:
         "--commit",
         nargs="+",
         default=[],
-        help="Where these commits were made, on which branches they lie, who handed them in and which landing has them. A range works too, such as origin/main..abc1234.",
+        help="Where these commits were made, on which branches they lie, who handed them in and which landing brought them. A range works too, such as origin/main..abc1234.",
     )
     who_p.add_argument(
         "--work",

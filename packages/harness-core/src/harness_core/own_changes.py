@@ -352,10 +352,7 @@ def read_log(log: Iterable[tuple[str, str, int, str]]) -> Log:
     found = Log({}, {})
     for _, oid, when, why in log:
         found.came[oid] = min(found.came.get(oid, when), when)
-        if why.startswith("Branch: copied "):
-            # `git branch -c` copies the log too. What it says up to here was made on the other branch.
-            found.made.clear()
-        elif _MADE.match(why) and "(merge)" not in why:
+        if _MADE.match(why) and "(merge)" not in why:
             found.made[oid] = min(found.made.get(oid, when), when)
     return found
 
@@ -377,31 +374,19 @@ class Mine(NamedTuple):
     since: float
 
 
-def holders(found: Mapping[str, Commit], heads: Sequence[str]) -> dict[str, int]:
-    """Which of these heads have each commit in their history, one bit for each. Children come before their parents."""
+def _holders(
+    found: Mapping[str, Commit], checkouts: Sequence[Checkout]
+) -> dict[str, int]:
+    """Which checkouts have each commit in their history, one bit for each. Children come before their parents."""
     has: dict[str, int] = defaultdict(int)
-    for bit, head in enumerate(heads):
-        if head in found:
-            has[head] |= 1 << bit
+    for bit, checkout in enumerate(checkouts):
+        if checkout.head in found:
+            has[checkout.head] |= 1 << bit
     for oid, commit in found.items():
         if mine := has.get(oid, 0):
             for parent in commit.parents:
                 has[parent] |= mine
     return has
-
-
-def made_first(
-    commits: Mapping[str, Commit], logs: Mapping[str, Log]
-) -> dict[str, tuple[int, str]]:
-    """When each commit was made first by these logs, and in which one, by its key. None says who made a merge."""
-    first: dict[str, tuple[int, str]] = {}
-    for where, log in logs.items():
-        for oid, when in log.made.items():
-            if (commit := commits.get(oid)) and len(commit.parents) < 2:
-                first[commit.key] = min(
-                    first.get(commit.key, (when, where)), (when, where)
-                )
-    return first
 
 
 def own(
@@ -417,15 +402,20 @@ def own(
     `old` are the commits in them that no branch has any more.
     """
     bit = {checkout.folder: n for n, checkout in enumerate(checkouts)}
-    first = made_first({**old, **found}, logs)
-    has = holders(found, [checkout.head for checkout in checkouts])
+    first: dict[str, tuple[int, str]] = {}
+    for where, log in logs.items():
+        for oid, when in log.made.items():
+            commit = found.get(oid) or old.get(oid)
+            if commit and len(commit.parents) < 2 and commit.key not in published:
+                first[commit.key] = min(
+                    first.get(commit.key, (when, where)), (when, where)
+                )
+    has = _holders(found, checkouts)
     result: list[dict[str, Mine]] = [{} for _ in checkouts]
     for oid, commit in found.items():
         when, where = first.get(commit.key, (0, ""))
-        if commit.key in published or where not in bit:
-            continue
         # Whoever made it and has thrown it away since does not have it any more.
-        if has.get(oid, 0) >> bit[where] & 1:
+        if where in bit and has.get(oid, 0) >> bit[where] & 1:
             mine = Mine(when, oid, logs[where].came.get(oid, when))
             its = result[bit[where]]
             last = its.get(commit.key)

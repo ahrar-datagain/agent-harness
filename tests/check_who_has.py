@@ -4,9 +4,9 @@
 
 On 711 collected days a close was refused because of commits that are not the item's own.
 They come down to the kinds of commits below. Each kind is made once here, the list is asked
-for it, and that answer counts for all its days. On 24 December 2026 it was 620 of 711. On the
-others somebody had deleted the branch, and nobody had handed the commit in or landed it. So
-no trace was left that a list could show.
+for it, and that answer counts for all its days. On 24 December 2026 it was 617 of 711. On
+three the hand-in is damaged. On the others somebody had deleted the branch, and nobody had
+handed the commit in or landed it. So no trace was left that a list could show.
 
 A kind says who made the commit, where their branch is now, what was handed in, and what was
 landed. With `-v` each list is printed as well.
@@ -146,7 +146,7 @@ DAYS: Final = (
     (71, "nobody | gone | not handed in"),
     (68, "nobody | at the server | not handed in"),
     (68, "item | at the server | handed in"),
-    (54, "item | gone | handed in"),
+    (51, "item | gone | handed in"),
     (42, "item | there | handed in", "nobody | there | not handed in"),
     (40, "item | at the server | handed in", "nobody | there | not handed in"),
     (40, "nobody | at the server | not handed in", "nobody | there | not handed in"),
@@ -170,6 +170,7 @@ DAYS: Final = (
         "item | there | handed in | for an item, as it was",
     ),
     (3, "item | gone | not handed in"),
+    (3, "item | gone | handed in, which nobody can read"),
     (
         3,
         "item | gone | handed in | for nobody, as a copy, lost | for nobody, as a copy",
@@ -266,6 +267,8 @@ def make(day: Day, kind: str) -> tuple[str, list[str]]:
         day.give_up("EX-1")
     elif "older version" in given:
         day.store("UPDATE work_events SET meta_json='{}' WHERE kind='submit'")
+    elif "nobody can read" in given:
+        day.store("UPDATE work_events SET meta_json='[]' WHERE kind='submit'")
     if who == "landing":
         commit = day.head(day.root)
     day.item("EX-2", "b2", commit)
@@ -282,10 +285,11 @@ def make(day: Day, kind: str) -> tuple[str, list[str]]:
 
 
 def leads(day: Day, kind: str) -> tuple[bool, list[str]]:
-    """Whether a reader of the list for this commit finds one of these names, and the list."""
+    """Whether what the list says of this commit has one of these names, and the list."""
     commit, names = make(day, kind)
     said = day.list(commit, asks="EX-2")
-    return any(name in line for name in names for line in said), said
+    facts = "\n".join(line for line in said if line.startswith("    "))
+    return any(name in facts for name in names), said
 
 
 def main() -> int:
