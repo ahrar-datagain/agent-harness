@@ -128,7 +128,7 @@ class World:
         self.mark = f"{os.getpid()}{time.monotonic_ns()}"
         self.stop = Stop()
         self.heard: list[str] = []
-        self.count = 0
+        self.count, self.shell = 0, ""
         self.uv = shutil.which("uv") or "uv"
         (base / "relay.py").write_text(RELAY)
         self.repo.mkdir()
@@ -152,6 +152,7 @@ class World:
             sys.executable,
             self.uv,
             str(self.there),
+            shell=self.shell,
         )
         options: dict[str, Any] = {
             "may": lambda: machine,
@@ -364,6 +365,26 @@ def test_it_ends_while_it_waits_for_a_place(
     }.get(how, ("not_started", f"connection_{how}"))
     assert set(world.heard) <= {"measuring", "cores_taken"}
     assert world.nothing_left()
+
+
+@pytest.mark.parametrize("how", ["whole", "closed", "cancelled"])
+def test_a_machine_behind_another_shell(world: World, how: str) -> None:
+    """SSH ends somewhere else there, and only a command given to it leads to bash. That takes ours from its input."""
+    world.shell = "true somewhere else; exec bash -s"
+    (world.repo / "large").write_bytes(os.urandom(LARGE))
+    world.commit()
+    act = world.stop.set if how == "cancelled" else world.cut.touch
+    breaker = when(lambda: world.alive() >= 2, act) if how != "whole" else None
+    done = world.go("wc -c <large; cat file; exit 7" if how == "whole" else "sleep 70; :", how)  # fmt: skip
+    if breaker:
+        breaker.join()
+    ends = {"whole": ("finished", ""), "closed": ("lost", "connection_closed"), "cancelled": ("cancelled", "")}  # fmt: skip
+    assert ended(done) == ends[how]
+    assert done.outcome.exit_code == (7 if how == "whole" else None)
+    assert done.outcome.ended == (how != "closed")
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there), shell="exec bash -s")  # fmt: skip
+    wait_for(world.nothing_left)
+    assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
 
 
 @pytest.mark.parametrize("count", [0, 2])

@@ -136,7 +136,8 @@ sys.exit(trip.step(own,name,into))
 class Machine:
     """`reach` is what stands before a command to run it there, such as ssh and its options.
 
-    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones.
+    With `silence` it is given up after so many seconds without a sign of life, and not after the usual ones. Where SSH
+    does not end in a shell of Linux, `shell` starts bash there, and what we want to run is the first that it reads.
     """
 
     reach: tuple[str, ...]
@@ -144,10 +145,13 @@ class Machine:
     uv: str
     folder: str
     silence: float = 0
+    shell: str = ""
+
+    def start(self) -> str:
+        return "exec " + shlex.join([self.python, "-I", "-c", _START, self.folder])
 
     def argv(self) -> list[str]:
-        there = [self.python, "-I", "-c", _START, self.folder]
-        return [*self.reach, "exec " + shlex.join(there)]
+        return [*self.reach, self.shell or self.start()]
 
 
 @dataclass(frozen=True)
@@ -200,8 +204,11 @@ class Line:
             self.sink = -1
 
     def send(self, kind: bytes, body: bytes = b"") -> None:
+        self.write(kind + len(body).to_bytes(4) + body)
+
+    def write(self, data: bytes) -> None:
         """In pieces that never block, so an end that has stalled is noticed."""
-        rest = memoryview(kind + len(body).to_bytes(4) + body)
+        rest = memoryview(data)
         with self.lock:
             while rest:
                 if self.sink < 0:
@@ -311,6 +318,9 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
     line.silence = machine.silence or line.silence
     process.stdin.close()
     try:
+        if machine.shell:
+            # Bash takes no more of a pipe than this one command. All that follows is for what it starts.
+            line.write(machine.start().encode() + b"\n")
         line.send(b"h", code)
         yield line
     finally:

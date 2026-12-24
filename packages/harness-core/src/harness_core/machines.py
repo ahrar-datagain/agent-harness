@@ -21,6 +21,7 @@ from harness_core.trip import Machine
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
 ANY: Final = "any"
+SHELL: Final = "shell"
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
@@ -51,12 +52,12 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        wrong = values.keys() - {ANY} ^ {*_TEXTS, "checkouts"}
+        wrong = values.keys() - {ANY, SHELL} ^ {*_TEXTS, "checkouts"}
         if type(values.get(ANY, False)) is not bool:
             wrong.add(ANY)
         wrong |= {
             key
-            for key in _TEXTS
+            for key in (*_TEXTS, *(values.keys() & {SHELL}))
             if type(values.get(key)) is not str
             or not values[key]
             or not values[key].isprintable()
@@ -68,7 +69,8 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         ):
             wrong.add("checkouts")
         if wrong:
-            key = min(wrong & {*_TEXTS, "checkouts", ANY}, default="unknown_setting")
+            known = {*_TEXTS, "checkouts", ANY, SHELL}
+            key = min(wrong & known, default="unknown_setting")
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": key}
             )
@@ -76,7 +78,8 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
 
 
 def reach(row: Mapping[str, Any]) -> Machine:
-    return Machine((*_SSH, row["ssh"]), row["python"], row["uv"], row["folder"])
+    there, shell = (row["python"], row["uv"], row["folder"]), row.get(SHELL, "")
+    return Machine((*_SSH, row["ssh"]), *there, shell=shell)
 
 
 def for_checkout(

@@ -368,6 +368,12 @@ checkouts = ["~/code/project"]    # whose commits may go there, with all their w
 any = true                        # they may go there with `--on any` too. Without this line: only by name
 ```
 
+**A Linux inside Windows** needs one line more, because SSH ends in Windows there:
+
+```toml
+shell = "wsl.exe -- bash -ls"     # starts bash, which takes its commands from its input. No other shell will do
+```
+
 **List only a machine that you trust to tell the truth.** What runs there is proven
 by our own program, but that machine runs the program. All checks here are
 against faults, broken lines and answers that do not add up. None of them helps
