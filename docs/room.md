@@ -154,7 +154,8 @@ other work on the processors but not on the disk, so `max_disk_wait` protects
 others best. `keep_idle_cores` keeps room for work that comes in bursts. Load
 counts both at once, and says less about which of the two is short. With
 `keep_idle_cores`, the first run after a quiet time waits up to a minute, until
-there is a minute to look at.
+there is a minute to look at. What a run used in that minute and is over by now
+counts as idle, so the next one can have its cores at once.
 
 A wrong setting stops every start with `room_settings_invalid`. That includes
 settings that are possible one by one and never together, such as `memory_gb`

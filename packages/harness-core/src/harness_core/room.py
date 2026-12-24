@@ -14,7 +14,7 @@ import re
 import secrets
 import sys
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -297,6 +297,20 @@ def idle_cores(before: Reading, now: Reading) -> float:
     return max(0.0, now.idle - before.idle) / span if span > 0 else 0.0
 
 
+def used_since(
+    start: float, looks: Mapping[float, Mapping[str, int]], alive: Collection[str]
+) -> float:
+    """Processor time in seconds that runs have used since this look and are over by now, as far as it was seen."""
+    if start not in looks:
+        return 0
+    last: dict[str, int] = {}
+    for row in (row for at, row in looks.items() if at > start):
+        for unit in row.keys() - alive:
+            last[unit] = max(row[unit], last.get(unit, 0))
+    before = looks[start]
+    return sum(max(0, ns - before.get(unit, 0)) for unit, ns in last.items()) / 1e9
+
+
 def obstacle(
     ask: Size,
     limits: Ceiling,
@@ -464,8 +478,18 @@ class Room:
         finally:
             os.close(fd)
 
-    def _minute(self, now: Reading, *, keep: bool = True) -> float | None:
+    def _minute(
+        self,
+        now: Reading,
+        before: Reading | None = None,
+        runs: Sequence[Run] = (),
+        *,
+        keep: bool = True,
+    ) -> float | None:
         """Cores idle on average over the last minute, from what callers have seen. Kept only under the gate.
+
+        What a run used that is over by now counts as idle: its cores are free again, and whoever gets them is charged
+        for them. Otherwise a core that one run leaves to the next would count twice for up to a minute.
 
         Each look is kept for two minutes, so a line that moves need not measure anew. None until one is a minute old.
         """
@@ -473,21 +497,45 @@ class Room:
         # Callers that are kept to different processors look at different ones.
         mine = ",".join(map(str, sorted(self.cpus)))
         every: dict[str, list[tuple[float, float]]] = {}
+        used: dict[float, dict[str, int]] = {}
         try:
             kept = json.loads(path.read_text())
             if kept["boot"] == boot:
                 for cpus, seen in kept["looks"].items():
                     looks = [(float(at), float(idle)) for at, idle in seen]
                     every[cpus] = [x for x in looks if 0 <= now.at - x[0] <= 120]
+                # An older harness on this machine reads the looks as well, and leaves this out when it writes.
+                for at, row in kept.get("used", []):
+                    if 0 <= now.at - at <= 120:
+                        used[float(at)] = {
+                            str(unit): int(ns) for unit, ns in row.items()
+                        }
         except OSError, ValueError, LookupError, TypeError, AttributeError:
-            every = {}
+            every, used = {}, {}
         looks = every.setdefault(mine, [])
-        if keep and (not looks or now.at - looks[-1][0] >= 5):
+        # The manager forgets a run that has ended well. Whoever saw it a moment ago says for the last time what it used.
+        recent = before is not None and 0 <= now.at - before.at <= STALE_S
+        seen = {**(before.usage if before and recent else {}), **now.usage}
+        alive = {run.unit for run in runs if run.alive}
+        known = used.get(looks[-1][0], {}) if looks else {}
+        ended = any(
+            ns > known.get(unit, 0) for unit, ns in seen.items() if unit not in alive
+        )
+        if keep and (not looks or now.at - looks[-1][0] >= 5 or ended):
             looks.append((now.at, now.idle))
+            used[now.at] = seen
             row = {"boot": boot, "looks": {k: v for k, v in every.items() if v}}
-            files.atomic_write(path, json.dumps(row).encode())
+            files.atomic_write(
+                path, json.dumps(row | {"used": [*used.items()]}).encode()
+            )
         old = [look for look in looks if now.at - look[0] >= 60]
-        return (now.idle - old[-1][1]) / (now.at - old[-1][0]) if old else None
+        if not old:
+            return None
+        start, idle = old[-1]
+        # Where some are kept to other processors, nobody knows on which ones a run was that is over.
+        alone = sum(map(bool, every.values())) == 1
+        free = now.idle - idle + (used_since(start, used, alive) if alone else 0)
+        return min(free / (now.at - start), now.cpus)
 
     # --- the line -------------------------------------------------------------------------------------------------
 
@@ -628,7 +676,7 @@ class Room:
             if self.cpus != cpus:
                 # The first look was at other processors.
                 return "measuring", now
-            minute = self._minute(now) if self.limits.keep_idle else None
+            minute = self._minute(now, before, runs) if self.limits.keep_idle else None
             reason = obstacle(ask.size, self.limits, runs, before, now, minute)
             if now.at - before.at >= WINDOW_S:
                 before = now
@@ -660,7 +708,7 @@ class Room:
             self._possible(size, self.folder)
         except HarnessError as error:
             first = error.code
-        minute = self._minute(now, keep=False)
+        minute = self._minute(now, before, runs, keep=False)
         blocked = [way_out(unknown(run)) for run in held if run.unknown]
         held = [run for run in held if not run.unknown]
         return {
