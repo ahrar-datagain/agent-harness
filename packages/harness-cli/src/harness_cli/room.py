@@ -335,6 +335,9 @@ def _travel(
         how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
         told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
         _say(f"{how} {args.on}{told}")
+    if args.on == machines_.HERE:
+        # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
+        trip.forget(config.state / "trips")
     commit = content.commit_of(repo, args.commit or "HEAD")
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):

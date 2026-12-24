@@ -828,6 +828,19 @@ def _short(own: Path) -> Path:
     return made
 
 
+def forget(place: Path) -> None:
+    """Clear a folder of trips that nobody uses any more, as the next trip there would have done, and its packages too.
+
+    Another version of the harness may still have a run there. That one stays, and so do the packages then.
+    """
+    with suppress(HarnessError, OSError), fs.SafeDir.open(place, root=place) as area:
+        fcntl.flock(area.fd, fcntl.LOCK_EX)
+        clear(area, _FOLDER, (), _remove)
+        packages = area.info("packages", directory=True)
+        if packages is not None and os.listdir(area.fd) == ["packages"]:
+            area.remove_tree("packages", packages, stage=True)
+
+
 def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
 

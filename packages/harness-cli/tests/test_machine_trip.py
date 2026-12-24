@@ -236,6 +236,8 @@ def test_a_set_in_parts_on_this_machine(
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "two files")
     (repo / "test_a.py").write_text("def broken(:\n")
+    state, now = (base / f"home/{at}/agent-harness" for at in (".local/state", ".cache"))  # fmt: skip
+    (state / "trips/trip-abcdefgh").mkdir(parents=True)
     report = base / "report.json"
     pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     ask = ["run", "--on", "here", "--parts", "2", "--tests", *ASK[3:]]
@@ -249,8 +251,9 @@ def test_a_set_in_parts_on_this_machine(
     assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
     assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
     assert not (base / "asked").exists()
-    state = base / "home/.local/state/agent-harness"
-    assert not [*(state / "trips").glob("trip-*")]
+    # Not in the state folder any more, and what a killed one had left there is gone.
+    assert (now / "trips").is_dir() and not [*now.glob("trips/trip-*")]
+    assert not [*(state / "trips").iterdir()]
     # The next one is cut by what this one took. Without that it runs all the same, and says so.
     passed = {"test_a.py::test_1", "test_b.py::test_1", "test_b.py::test_2"}
     sent: list[object] = []

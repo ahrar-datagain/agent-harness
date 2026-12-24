@@ -306,7 +306,8 @@ says so and goes on without it. Delete it then.
 
 **`--on here`** does the same on this machine: on a clean copy of the commit and
 not in your folder. It is a trip like any other, so it needs a `[machines]` in
-`host.toml` too. An empty one is enough.
+`host.toml` too. An empty one is enough. Its folder is in
+`~/.cache/agent-harness/trips`.
 
 ### Wherever there is room
 

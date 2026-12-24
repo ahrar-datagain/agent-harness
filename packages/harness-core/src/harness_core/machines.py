@@ -102,7 +102,8 @@ def for_checkout(
     row = load(config).get(name)
     if name == HERE:
         uv = shutil.which("uv") or "uv"
-        return Machine(("sh", "-c"), sys.executable, uv, str(config.state / "trips"))
+        # Not in the state folder. Our own tests refuse to touch anything there, and so they could not run.
+        return Machine(("sh", "-c"), sys.executable, uv, str(config.cache / "trips"))
     if row is None:
         raise HarnessError("machine_unknown")
     listed = {

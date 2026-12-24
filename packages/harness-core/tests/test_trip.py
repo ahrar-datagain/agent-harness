@@ -1,6 +1,7 @@
 """One run on another machine. Here that machine is a folder of its own on this one, behind a relay instead of SSH."""
 
 import base64
+import fcntl
 import hashlib
 import io
 import json
@@ -796,6 +797,25 @@ def test_a_temporary_folder_that_took_the_name_is_left(world: World, what: str) 
         finally:
             if what == "link":
                 name.unlink()
+
+
+def test_a_place_that_is_no_longer_used_is_cleared_once_nobody_is_there(
+    tmp_path: Path,
+) -> None:
+    old = tmp_path / "trips"
+    trip.forget(old)
+    assert not old.exists()
+    for name in ("trip-abcdefgh/src", "trip-held0000", "packages/wheels", "somebodys"):
+        (old / name).mkdir(parents=True)
+    hold = os.open(old / "trip-held0000", os.O_RDONLY)
+    fcntl.flock(hold, fcntl.LOCK_EX)
+    trip.forget(old)
+    left = {"trip-held0000", "packages", "somebodys"}
+    assert {path.name for path in old.iterdir()} == left
+    os.close(hold)
+    (old / "somebodys").rmdir()
+    trip.forget(old)
+    assert old.is_dir() and not [*old.iterdir()]
 
 
 def test_a_running_trip_is_not_cleared_by_the_next(world: World) -> None:
