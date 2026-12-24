@@ -82,7 +82,7 @@ bd57aaf  24 Dec 15:03  Writer  Read the pins once
 05ad472  24 Dec 15:15  Writer  Sort the slots by time
     Made on 'b2'. On 'b2'.
     24 Dec 15:17     EX-2, which asks, handed it in, open.
-    No other item handed it in and no other landing brought it, as far as this machine knows.
+    No other item handed it in and no other landing brought it, as far as this workspace knows.
 ```
 
 A refused close prints this command for commits that are not the item's own. It takes commits and ranges as `git log`
@@ -95,30 +95,34 @@ to say it named the wrong item on some ordinary day.
 
 | What it says | Where that is from |
 | --- | --- |
-| Made on 'b1' | Git's log of that branch says that this very commit was made there |
+| Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase, a pick or a landing makes a commit of its own |
 | which does not have it | The branch was amended, rebased or reset since |
-| It has the author, time and title of one made on 'b1' | A rebase, a pick or a landing makes a commit of its own. This one looks like one that Git's log of 'b1' has. Not shown if that branch has the commit itself |
 | On 'main', 'b3' | The branches that have it now, here and at the server as of the last fetch: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
 | EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
 | It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
-| Nobody knows if it was there when EX-3 started | An older version did not write down what was checked out then, or Git has thrown that away |
 | Its hand-in of … does not have it any more | The last hand-in of that item |
-| Git doesn't have the commit of its hand-in of … any more | Git has thrown it away, so nobody can say what it had |
-| Landing fdd3dae of 'b1' | What was landed, for which item, and where the result is now. It has a time only if it brought its item (`--work`) a new commit, and only once. The others come last. Where the landing began is not always known: an older version did not write it down, or Git has thrown it away. Then it says "It can have been there before" |
+| Landing fdd3dae of 'b1' | What was landed, for which item, and where the result is now. It has a time only if it brought its item (`--work`) a new commit, and only once. The others come last. A landing that began on top of the commit is not shown |
 
+- **It says "no", "not" or "nobody" only if there was everything to look at.** If something is missing that can have had
+  the commit, the list names that once at the end, denies nothing, and the command exits with 1. That can be a hand-in
+  whose commit Git has thrown away, or that was not committed. It can be what an older version did not write down: the
+  commit of a hand-in, and every landing but the last. Or it is a history that was fetched in part, or a damaged store.
+  What is older than the commit can't have had it, and is not named.
 - **If nobody else handed it in and no landing brought it, the list says that.** Then the branches, the author and the date
   are the way to whoever made it.
-- **It knows this workspace on this machine.** What was handed in on another one is not in it. Of a branch that was
-  deleted without a hand-in or a landing, no name is left anywhere. Of an item that handed in with an older version, at
-  most the last commit is known. And of a commit that Git has thrown away, nobody can say what it had.
+- **It knows this workspace on this machine.** What was handed in on another machine is not in it. A folder with several
+  repositories is one workspace, and each of them is another, for threads that have that one alone. So ask there as well,
+  with `--workspace`. Of the landings in a repository the store keeps the last 250 or so. Of a branch that was deleted
+  without a hand-in or a landing, no name is left anywhere.
 - A submodule counts as a part of the repository that names it. Its own commits are not listed.
-- What can't be read is named, a single entry as well as a whole store. Then the list never says that nobody has the
-  commit, and the command exits with 1, as it does for a commit that Git doesn't know.
-- Commits of which the same is known stand together. A long range begins with those of which the store says something,
-  and every part says how much it leaves out. `--json` has all of it.
+- Known, and left as it is: of a commit that was made on two branches in the same second, the list names one. Git's log
+  doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward". And a branch
+  whose file is damaged is left out, as by Git itself.
+- Commits of a range of which the same is known stand together. A long range begins with those of which the store says
+  something, and every part says how much it leaves out. `--json` has all of it.
 
-On 617 of 711 collected days the list leads to whoever made the commit. On three the hand-in is damaged, and the list
-says so. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again
+On 613 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
+into. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again
 after a change.
 
 ## Before a thread is opened: `harness work place`

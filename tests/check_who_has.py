@@ -4,9 +4,10 @@
 
 On 711 collected days a close was refused because of commits that are not the item's own.
 They come down to the kinds of commits below. Each kind is made once here, the list is asked
-for it, and that answer counts for all its days. On 24 December 2026 it was 617 of 711. On
-three the hand-in is damaged. On the others somebody had deleted the branch, and nobody had
-handed the commit in or landed it. So no trace was left that a list could show.
+for it, and that answer counts for all its days. On 24 December 2026 it was 613 of 711. On
+seven nobody can say which commit was handed in. On the others somebody had deleted the
+branch, and nobody had handed the commit in or landed it. So no trace was left that a list
+could show.
 
 A kind says who made the commit, where their branch is now, what was handed in, and what was
 landed. With `-v` each list is printed as well.
@@ -146,11 +147,11 @@ DAYS: Final = (
     (71, "nobody | gone | not handed in"),
     (68, "nobody | at the server | not handed in"),
     (68, "item | at the server | handed in"),
-    (51, "item | gone | handed in"),
+    (50, "item | gone | handed in"),
     (42, "item | there | handed in", "nobody | there | not handed in"),
     (40, "item | at the server | handed in", "nobody | there | not handed in"),
     (40, "nobody | at the server | not handed in", "nobody | there | not handed in"),
-    (35, "item | there | handed in"),
+    (37, "item | there | handed in"),
     (22, "nobody | without it | not handed in"),
     (22, "item | without it | handed in"),
     (13, "item | without it | handed in", "nobody | there | not handed in"),
@@ -161,7 +162,7 @@ DAYS: Final = (
     (6, "item | gone | handed in | for nobody, as a copy"),
     (5, "landing | gone | handed in | for nobody, as a copy"),
     (4, "item | gone | handed in | for nobody, as it was"),
-    (4, "item | gone | handed in, again without it"),
+    (3, "item | gone | handed in, again without it"),
     (4, "item | gone | handed in | for nobody, as a copy, lost"),
     (
         4,
@@ -187,13 +188,12 @@ DAYS: Final = (
     (2, "landing | gone | handed in | for an item, as a copy"),
     (2, "item | gone | not handed in | for an item, as a copy"),
     (2, "item | gone | handed in, given up | for nobody, as a copy"),
-    (2, "item | there | handed in, by an older version"),
     (
         2,
         "nobody | gone | not handed in | for an item, as a copy",
         "nobody | there | not handed in | for an item, as a copy",
     ),
-    (2, "item | gone | handed in, by an older version"),
+    (4, "item | gone | handed in, by an older version"),
     (
         1,
         "by hand",
