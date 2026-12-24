@@ -529,17 +529,16 @@ def look(
     record["loose"] = move_code.beside(kind, folder, project)
     ids = _searched(record, folder)
 
-    came = {one["name"]: one for one in _arrival(folder).get("repos", [])}
-
     def rest(row: dict[str, Any]) -> list[str]:
-        brought = came.get(row["name"], {}).get("stashed", [])
-        row["stashes"], said = move_code.stashes(row, brought)
-        own = [one["commit"] for one in row["stashes"]]
-        told = move_code.named(Path(row["path"]), ids) if ids else []
-        row["named"] = sorted({*told, *own})
-        return [*said, *move_code.stays(row), *_open_secrets(row)]
+        row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
+        return [*move_code.stays(row), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]
+    record["stashes"] = [
+        one
+        for said in move_code.each(partial(move_code.stashes, where=here(config)), rows)
+        for one in said
+    ]
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))
     there = ask(
@@ -590,7 +589,7 @@ def look(
         "linked": move_code.linked(kind, folder, project),
         "notice": now["going"].get("handoffId", ""),
         "label": _label(rows[0], record["move"]),
-        "old": _old_paths(config, folder),
+        "old": _old_paths(config, thread, folder),
         "free": there["free"],
         "used": [
             f"{row['branch']} is in use on {name} in {one['used']}, so {row['name']} arrives without a branch"
@@ -648,22 +647,22 @@ def _label(row: Mapping[str, Any], move: str) -> str:
     return f"{slug[:60]}-{move[:8]}"
 
 
-def _arrival(folder: Path) -> dict[str, Any]:
-    """What was said when a thread from another machine got this folder, if it is one of those."""
-    for one in (move_there.state() / "arrived").glob("*.json"):
-        # harness: allow-loop-io one small file per thread that ever arrived here
-        came = read(one)
-        if came.get("folder") == str(folder):
-            return came
-    return {}
-
-
-def _old_paths(config: paths.HarnessPaths, folder: Path) -> list[dict[str, str]]:
-    """Every path that notes and scripts may still name: this one, and those of earlier moves."""
-    before = _arrival(folder).get("paths", [])
+def _old_paths(
+    config: paths.HarnessPaths, thread: str, folder: Path
+) -> list[dict[str, str]]:
+    """Every path that notes and scripts may still name: this one, and those of the thread's earlier moves."""
+    came = [read(one) for one in (move_there.state() / "arrived").glob("*.json")]
+    own = [
+        one
+        for one in came
+        if one.get("thread") == thread and move_there.same_place(one["folder"], folder)
+    ]
+    before: list[dict[str, str]] = (
+        max(own, key=lambda x: x["at"])["paths"] if own else []
+    )
     rows = [{"path": one["path"], "home": one["home"]} for one in before]
-    own = {"path": str(folder), "real": os.path.realpath(folder)}
-    return [*rows, own | {"home": str(_home_of(config, folder))}]
+    now = {"path": str(folder), "real": os.path.realpath(folder)}
+    return [*rows, now | {"home": str(_home_of(config, folder))}]
 
 
 def _linked(name: str, environment: str) -> None:
@@ -772,7 +771,7 @@ def withheld(path: Path) -> tuple[str, str]:
 
 def _note(record: Record, here: str) -> dict[str, Any]:
     """What the other machine has to know. It also travels in the folder itself."""
-    keep = "name home branch commit open staged named stashes".split()
+    keep = "name home branch commit open staged named".split()
     return {
         "move": record["move"],
         "from": here,
@@ -784,6 +783,7 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "home": record["home"],
         "old": record["old"],
         "notes": record["noted"],
+        "stashes": record["stashes"],
         "to": record["machine"],
         "linked": record["linked"],
         "repos": [{key: row[key] for key in keep} for row in record["repos"]],

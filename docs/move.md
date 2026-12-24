@@ -73,7 +73,7 @@ on, and goes forward or back from there.
 | | |
 | --- | --- |
 | Commits, staged, open and new files | Yes, each in the state it had |
-| Stashes made on the thread's branch | Yes, but into no list: `git stash list` belongs to everybody who works in the repository there. The thread hears the `git stash apply NUMBER` for each, also after a later move, until `git update-ref -d refs/keep/moved/NUMBER`. They stay here as well. All other stashes stay and are named |
+| Stashes | No, they stay in the list where they are. The thread hears how many were made on its branch and what they are called, before it leaves and on arrival. Apply and commit one that it needs, or name its number in the conversation |
 | Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay and are named |
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |

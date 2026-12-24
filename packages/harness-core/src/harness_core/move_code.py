@@ -58,6 +58,7 @@ NO_FOLDER: Final = (
 )
 _ID: Final = re.compile(r"\b[0-9a-f]{7,64}\b")
 _LINK: Final = "160000"
+_SHOWN: Final = 5
 _MADE_ON: Final = re.compile(r"(?:WIP on|On) (.+?): ")
 # How far back the history of a folder is searched for commits that nothing else holds.
 _REFLOG: Final = 500
@@ -257,34 +258,27 @@ def named(repo: Path, ids: Sequence[str]) -> list[str]:
     return sorted({row[0] for row in rows if len(row) == 3 and row[1] == "commit"})
 
 
-def stashes(
-    row: Mapping[str, Any], came: Iterable[dict[str, str]] = ()
-) -> tuple[list[dict[str, str]], list[str]]:
-    """The stashes of this thread, the newest first, and a line about the others.
-
-    Git keeps one list for everybody who works in a repository. It says on which branch each stash was made, and nothing
-    else shows whose it is. So only those of the thread's own branch are its own, and `came`: what an earlier move
-    brought here, which lies under a name and in no list.
-    """
-    repo = Path(row["path"])
-    rows = run_git(repo, "stash", "list", "-z", "--format=%H%x09%gs")
-    goes, others = list[dict[str, str]](), list[str]()
-    for one in filter(None, rows.split("\0")):
-        commit, said = one.split("\t", 1)
-        made = found[1] if (found := _MADE_ON.match(said)) else ""
-        if made and made == row["branch"]:
-            goes.append({"commit": commit, "said": said})
-        else:
-            others.append(said)
-    names = run_git(repo, "for-each-ref", "--format=%(refname)", f"{KEPT}/")
-    have = {one["commit"] for one in goes}
-    goes += [
-        one
-        for one in came
-        if one["commit"] not in have and f"{KEPT}/{one['commit']}" in names
+def stashes(row: Mapping[str, Any], where: str) -> list[str]:
+    """The stashes that stay on this machine. Git keeps one list for everybody who works in a repository, so none is
+    taken out of it or put into another. It says on which branch each was made."""
+    rows = run_git(Path(row["path"]), "stash", "list", "-z", "--format=%gs")
+    found = [one for one in rows.split("\0") if one]
+    own = [
+        f"“{one[:80]}”"
+        for one in found
+        if (made := _MADE_ON.match(one)) and made[1] == row["branch"]
     ]
-    about = f"{row['name']}: {len(others)} stash(es) that were not made on this thread's branch stay here"
-    return goes, [f"{about}, the newest is “{others[0][:80]}”"] if others else []
+    said = list[str]()
+    if own:
+        more = " …" if len(own) > _SHOWN else ""
+        said.append(
+            f"{row['name']}: {len(own)} stash(es) made on your branch stay on {where}: {', '.join(own[:_SHOWN])}{more}"
+        )
+    if others := len(found) - len(own):
+        said.append(
+            f"{row['name']}: {others} stash(es) of other branches stay on {where}"
+        )
+    return said
 
 
 def stays(row: Mapping[str, Any]) -> list[str]:
@@ -299,6 +293,7 @@ def stays(row: Mapping[str, Any]) -> list[str]:
         "refs/stash",
         "refs/t3",
         AREA,
+        KEPT,  # Brought for some thread by an earlier move.
     )
     odd = {ref: one for one, ref in refs if not ref.startswith(common)}
     goes = [row["commit"], row["open"], row["staged"], *row["named"]]
@@ -362,9 +357,7 @@ def pack(
         line = "".join(f"{one}\n" for one in lacks)
         line += "".join(f"^{one}\n" for one in tips) + "".join(known)
         alone = set(run_git(repo, "rev-list", "--stdin", data=line).splitlines())
-        # A stash keeps a name of its own, as whoever has it in their list there can drop it.
-        own = {one["commit"] for one in row["stashes"]}
-        lacks = [one for one in lacks if one in alone or one in own]
+        lacks = [one for one in lacks if one in alone]
     row["named"] = lacks
     wanted = {"commit": tips[0], "open": tips[1], "staged": tips[2]}
     wanted |= {f"named-{one}": one for one in lacks}

@@ -177,6 +177,8 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
     name = record["machine"]
     for one in _remarks(record):
         print(f"- {one}")
+    if record["stashes"]:
+        print("If you need one of the stashes, apply and commit it before you move.")
     if record["stage"] != "card":
         print(
             f"Nothing speaks against it. The thread goes to {name} as soon as this turn is over.\n"
@@ -211,7 +213,8 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
     said += [
         f"stays here: {one[0]} ({one[1]})" for one in record.get("kept", {}).items()
     ]
-    said += [*record.get("left", []), *record.get("used", []), *record.get("newer", [])]
+    for key in ("left", "stashes", "used", "newer"):
+        said += record.get(key, [])
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
             said.append(f"the notes {one['from']} lie at {one['to']} there")
@@ -242,7 +245,7 @@ def _show(record: Mapping[str, Any]) -> None:
     if arrived:
         print(f"  folder there: {arrived['folder']}")
     why = move_there.old_paths(arrived.get("paths", []))
-    for one in [*_remarks(record), *move_there.stashed(arrived.get("repos", [])), *why]:
+    for one in [*_remarks(record), *why]:
         print(f"- {one}")
     print(
         "Nobody can write to the old address any more. Its folder here is as it was, and can go."
@@ -254,11 +257,7 @@ def _finish(config: paths.HarnessPaths, name: str) -> None:
         _told(move.settle(config, move.record_of(config, name)))
         return
     told = move_there.arrive({"move": move.named(name)}, cast(Any, None))
-    print(f"Complete: {told['folder']}")
-    for one in told["repos"]:
-        print(
-            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
-        )
+    print(f"Complete: {told['folder']}\n{move_there.hello(told)}")
 
 
 # --- projects and the look -------------------------------------------------------------------------------------------------

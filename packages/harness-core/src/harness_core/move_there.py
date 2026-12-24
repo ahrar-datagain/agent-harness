@@ -6,7 +6,7 @@ nobody has completed yet is completed by the thread that stands in it.
 
 A move lies in a waiting folder of its own until T3 has written the thread here. Up to then nothing outside of it is
 changed, apart from hidden names in Git, and `undo` takes away exactly what this move brought. After that `complete` gives
-everything its place: checkouts, notes, branches, stashes, links. Each thing gets its name only once it is whole, never in
+everything its place: checkouts, notes, branches, links. Each thing gets its name only once it is whole, never in
 the place of something else, and every step can be repeated.
 """
 
@@ -736,6 +736,9 @@ def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 
 def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, Any]:
     """The code and the notes get their place, the branches their commit, and the old paths lead here."""
+    global _called
+    # Here, without a line, nobody has told us our name.
+    _called = _called or note.get("to", "")
     move: str = note["move"]
     with _alone(move):
         if told := _over(move):
@@ -754,7 +757,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "move": move,
             "at": time.time(),
             "from": note["from"],
-            "to": note.get("to") or here(),
+            "to": here(),
             "thread": thread,
             "old_thread": note["thread"],
             "link": _link(thread),
@@ -762,6 +765,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "folder": str(folder),
             "repos": repos,
             "laid": _lay_notes(note, stage, folder),
+            "stashes": note.get("stashes", []),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
         }
@@ -816,7 +820,6 @@ def _settle(
         "commit": head,
         "open": len([one for one in files if not one.endswith(NOTE)]),
         "right": head == row["commit"],
-        "stashed": row.get("stashes", []),
         "said": said,
     }
 
@@ -876,6 +879,11 @@ def _lead_here(one: Mapping[str, str], folder: Path) -> dict[str, str]:
     return told | {"why": "it can't be made on this machine"}
 
 
+def _is_at(folder: str, goal: Path) -> bool:
+    """Also if the folder is gone, or has another name through a home folder that is a link."""
+    return Path(folder) == goal or same_place(folder, goal)
+
+
 def _ours(link: Path) -> bool:
     """A link that a move made here, by our own record of it, and whose folder is gone or was left again since."""
     goal = link.parent / link.readlink()
@@ -885,13 +893,13 @@ def _ours(link: Path) -> bool:
         for one in [read(path)]
         for row in one.get("paths", [])
         if "why" not in row and str(link) == row.get("at", row["path"])
-        if Path(one["folder"]) == goal
+        if _is_at(one["folder"], goal)
     ]
     if not made:
         return False
     left = [read(one) for one in (state() / "moves").glob("*.json")]
     return not goal.exists() or any(
-        one.get("folder") == str(goal) and one.get("stage") in ("gone", "done")
+        one.get("stage") in ("gone", "done") and _is_at(one["folder"], goal)
         for one in left
     )
 
@@ -915,54 +923,42 @@ def welcome(folder: Path) -> str:
         told = read(path)
         if told.get("new") and same_place(told["folder"], folder):
             write(path, told | {"new": False})
-            return _hello(told)
+            return hello(told)
     return ""
 
 
 def _finish(note: Mapping[str, Any]) -> str:
     """Let another process complete the folder. Says what the thread has to do if it is not complete in time."""
     move: str = note["move"]
-    stop = f"STOP: this thread was moved here from {note['from']}, and"
-    command = f"harness move finish {move}"
+    command, how = f"harness move finish {move}", "is NOT complete"
     # `-I`: from the harness itself, and never from a file of that name in the thread's folder.
     argv = [sys.executable, "-I", "-m", "harness_cli", *command.split()[1:]]
+    # The reason goes into a file, as this session start may be over before there is one. Each process has its own.
+    why, reason = _stage(move) / f"why.{secrets.token_hex(4)}", ""
     try:
-        # The reason goes into a file, as this session start may be over before there is one.
-        why = (_stage(move) / "why").open("w")
-    except FileNotFoundError:  # Completed at this very moment.
-        return ""
-    with why:
-        run = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=why,
-            start_new_session=True,
-        )
-    try:
-        run.wait(_HOOK_S)
-    except subprocess.TimeoutExpired:
-        # It outlives this session start, and nobody here waits for it any more.
-        run.returncode = 0
-        return (
-            f"{stop} its folder is being completed right now. Run `{command}` before anything else. It waits for that, "
-            "and says when the folder is complete."
-        )
-    if not run.returncode:
+        with why.open("w") as said:
+            run = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=said,
+                start_new_session=True,
+            )
+        try:
+            run.wait(_HOOK_S)
+            reason = why.read_text(errors="replace").strip().rpartition("\n")[2]
+        except subprocess.TimeoutExpired:
+            # It outlives this session start, and nobody here waits for it any more.
+            run.returncode, how = 0, "is being completed right now"
+    except OSError as error:  # The disk is full, or the waiting folder has just gone.
+        reason = f"{type(error).__name__}."
+    if _done(move).exists():  # By this process, or by another one meanwhile.
         return ""
     return (
-        f"{stop} its folder is NOT complete: {_why(move)} Nothing is lost, everything is still in {_stage(move)}. Run "
-        f"`{command}` before anything else, and do no other work here until it says that the folder is complete."
+        f"STOP: this thread was moved here from {note['from']}, and its folder {how}{f': {reason}' if reason else '.'} "
+        f"Nothing is lost, everything is still in {_stage(move)}. Run `{command}` before anything else, and do no other "
+        "work here until it says that the folder is complete."
     )
-
-
-def _why(move: str) -> str:
-    """The last thing that was said when this folder could not be completed."""
-    try:
-        said = (_stage(move) / "why").read_text().strip().splitlines()
-    except OSError:
-        said = []
-    return said[-1] if said else "No reason was given."
 
 
 def unfinished(folder: Path) -> dict[str, Any]:
@@ -1020,26 +1016,14 @@ def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
     ]
 
 
-def stashed(repos: Iterable[Mapping[str, Any]]) -> list[str]:
-    """How a thread gets at its stashes. The list of stashes belongs to everybody who works in the repository there, so
-    nothing is put into it, and each has a name of its own beside it."""
-    said = [
-        f"Your stash “{stash['said'][:80]}” of {one['name']}: `git stash apply {stash['commit'][:12]}` brings it back, if "
-        "it was not used yet"
-        for one in repos
-        for stash in one.get("stashed", [])
-    ]
-    shared = "`git stash list` belongs to everybody who works in that repository, and may not show it"
-    return [*said, shared] if said else []
-
-
-def _hello(told: Mapping[str, Any]) -> str:
+def hello(told: Mapping[str, Any]) -> str:
+    """What a thread that has arrived hears, from the session start or from `harness move finish`."""
     where = "; ".join(
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
         for one in told["repos"]
     )
     more = [one["said"] for one in told["repos"] if one["said"]]
-    more += [f"{one}." for one in stashed(told["repos"])]
+    more += [f"{one}." for one in told.get("stashes", [])]
     for one in told.get("laid", []):
         more.append(f"Your notes {one['from']} lie at {one['to']}.")
         if one["other"]:

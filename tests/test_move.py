@@ -114,6 +114,7 @@ class World:
         patch.delenv("T3CODE_HOME", raising=False)
         self.servers = [self._machine(name, other) for name, other in ("ab", "ba")]
         patch.setattr(move, "LOOK_S", 0.05)
+        patch.setattr(move_there, "_called", "")
         self.use("a")
 
     def _machine(self, name: str, other: str) -> ThreadingHTTPServer:
@@ -666,6 +667,15 @@ def test_the_old_path_leads_to_the_new_folder_and_replaces_only_our_own_dead_lin
     left = {"folder": str(new), "stage": "done"}
     move_there.write(move_there.state() / "moves/two.json", left)
     assert "why" not in lead(folder)
+    # The home folder can be a link, and then one folder has two names.
+    (world.base / "alias").symlink_to(world.base)
+    for one in ("arrived", "moves"):
+        file = move_there.state() / one / "two.json"
+        alias = {"folder": str(world.base / "alias/new")}
+        move_there.write(file, move_there.read(file) | alias)
+    old.unlink()
+    old.symlink_to(new)
+    assert "why" not in lead(folder)
     # Seen from where the link lies, not from where we stand.
     old.unlink()
     (world.base / "foo_moved").mkdir()
@@ -796,6 +806,27 @@ def test_a_branch_is_given_to_one_folder_at_a_time(world: World) -> None:
     assert most == [1, 1, 1]
 
 
+def test_the_paths_before_are_those_of_this_thread_in_this_folder(world: World) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    (world.base / "alias").symlink_to(world.base)
+    arrived = move_there.state() / "arrived"
+    arrived.mkdir()
+    same, home = str(world.base / "alias" / folder.relative_to(world.base)), "/x"
+    for at, thread, place in (
+        (1, "t1", same),
+        (3, "t1", same),
+        (2, "t1", same),
+        (4, "t2", str(folder)),  # Its folder is gone, and T3 has given the name again.
+        (5, "t1", str(world.base)),
+    ):
+        paths = [{"path": f"/x/{at}", "home": home}]
+        told = {"at": at, "thread": thread, "folder": place, "paths": paths}
+        move_there.write(arrived / f"{at}.json", told)
+    record = move.begin(world.config, "b", "t1", [])
+    move.look(world.config, record)
+    assert [one["path"] for one in record["old"]] == ["/x/3", str(folder)]
+
+
 def test_a_home_folder_that_is_a_link(world: World) -> None:
     """T3 writes the folder as it was started, Git as it really is, and we may be called with either."""
     folder = world.thread(world.project("shop", "api"))
@@ -831,7 +862,6 @@ def test_a_branch_without_anything_new_goes_too(world: World) -> None:
             "commit": git(project / "api", "rev-parse", "main"),
             "open": 0,
             "right": True,
-            "stashed": [],
             "said": "",
         }
     ]
@@ -1098,10 +1128,9 @@ def test_killed_at_any_change_the_next_look_puts_everything_back(
 def test_killed_at_any_change_the_next_try_completes_the_folder(
     world: World, disk: str
 ) -> None:
-    """The folder as T3 has just made it, and everything that waits for its place: code, a stash, a commit that was
+    """The folder as T3 has just made it, and everything that waits for its place: code, a commit that was
     named, things beside the code, and notes that partly lie there already."""
     folder = world.thread(world.project("shop", "api"))
-    git(folder / "api", "stash", "push", "-qm", "for later", "--", "s.txt")
     kept = git(folder / "api", "commit-tree", "HEAD^{tree}", "-m", "kept")
     git(folder / "api", "update-ref", "refs/keep/one", kept)
     world.say("t1", f"see {kept}")
@@ -1141,12 +1170,7 @@ def test_killed_at_any_change_the_next_try_completes_the_folder(
     whole = ends()
     assert (there / "own/deep/plan.md").read_text() == "beside"
     assert [one["other"] for one in whole[1]] == [1, 0]  # type: ignore[index]
-    (stash,) = move_there.read(next((move_there.state() / "arrived").glob("*")))[
-        "repos"
-    ][0]["stashed"]
-    assert stash["said"] == "On fix/it: for later"
-    for one in (kept, str(stash["commit"])):
-        assert git(there / "api", "rev-parse", f"refs/keep/moved/{one}") == one
+    assert git(there / "api", "rev-parse", f"refs/keep/moved/{kept}") == kept
     at = 0
     while True:
         shutil.rmtree(world.home())
@@ -1462,16 +1486,11 @@ def test_it_stays_with_a_reason_and_nothing_has_changed(
 
 
 def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> None:
-    """The stashes of the thread's branch go along. The rest stays, and each kind is said."""
+    """Each kind is said once. What an earlier move brought for some thread is nobody's warning."""
     folder = world.thread(world.project("shop", "api", "web"))
     web = folder / "web"
-    for text, name in (("first", "a.txt"), ("second", "new.txt")):
-        (web / name).write_text(text)
-        git(web, "stash", "push", "-qum", text)
-    ids = git(web, "stash", "list", "--format=%H").split()
-    home = world.home() / "Documents/shop/web"
-    (home / "a.txt").write_text("of the project's own folder")
-    git(home, "stash", "-q")
+    brought = git(web, "commit-tree", "HEAD^{tree}", "-m", "for somebody else")
+    git(web, "update-ref", f"refs/keep/moved/{brought}", brought)
     git(web, "commit", "-q", "--allow-empty", "-m", "taken back")
     lost = git(web, "rev-parse", "--short", "HEAD")
     git(web, "reset", "-q", "--hard", "HEAD~1")
@@ -1482,16 +1501,8 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     (folder / "tools").symlink_to(world.base / "tools")
     record = world.go()
     there = Path(record["arrived"]["folder"])
-    (_, one) = record["arrived"]["repos"]
-    assert [stash["commit"] for stash in one["stashed"]] == ids
-    git(there / "web", "stash", "apply", "-q", ids[0])
-    assert (there / "web/new.txt").read_text() == "second"
-    assert git(web, "stash", "list", "--format=%H").split()[1:] == ids
     assert os.readlink(there / "tools") == str(world.base / "tools")
-    main = git(home, "stash", "list", "-1", "--format=%gs")
     assert record["left"] == [
-        "web: 1 stash(es) that were not made on this thread's branch stay here, the newest is "
-        f"“{main}”",
         "web: the submodule sub comes there empty, until `git submodule update --init`",
         "web: 1 name(s) such as refs/keep/two hold commits that neither the conversation nor the notes mention. They "
         "stay here",
@@ -1501,68 +1512,68 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     ]
 
 
-def test_nobody_elses_list_of_stashes_is_read_or_written(world: World) -> None:
-    """Everybody who works in a repository shares one list, and most of them say `git stash pop`."""
+def test_stashes_stay_and_the_thread_hears_of_them_before_and_after(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Everybody who works in a repository shares one list. So none is taken along, and no list changes."""
 
-    def stash(repo: Path, text: str) -> None:
+    def stash(repo: Path, text: str) -> str:
         (repo / "a.txt").write_text(text)
         git(repo, "stash", "push", "-qm", text)
-
-    def listed(repo: Path) -> list[str]:
-        return git(repo, "stash", "list", "--format=%gs").splitlines()
+        return git(repo, "rev-parse", "refs/stash")
 
     project = world.project("shop", "api")
     folder = world.thread(project)
     home, there = project / "api", world.home("b") / "Documents/shop/api"
     stash(folder / "api", "mine")
+    _commit_all(folder / "api")
     git(home, "switch", "-q", "--detach")
-    stash(home, "on no branch")
+    needed = stash(home, "on no branch")
     git(home, "switch", "-qc", "short")
     stash(home, "on a branch that is gone")
     git(home, "switch", "-q", "main")
     git(home, "branch", "-qD", "short")
     stash(there, "theirs")
-    here = listed(home)
-    record = world.go()
-    assert (listed(there), listed(home)) == (["On main: theirs"], here)
-    said = "api: 2 stash(es) that were not made on this thread's branch stay here, the newest is “{}”"
-    assert record["left"] == [said.format("On short: on a branch that is gone")]
-    ((one,),) = [row["stashed"] for row in record["arrived"]["repos"]]
-    assert one["said"] == "On fix/it: mine"
-    # The thread hears how to get at it, and it is still there after the way back. No list has changed by then.
+    world.say("t1", f"needs {needed}")
+    lists = [git(one, "stash", "list") for one in (home, there)]
+    _off(world)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    here, out = move.here(world.config), capsys.readouterr().out
+    said = [
+        f"api: 1 stash(es) made on your branch stay on {here}: “On fix/it: mine”",
+        f"api: 2 stash(es) of other branches stay on {here}",
+    ]
+    assert f"- {said[0]}\n- {said[1]}\nIf you need one of the stashes, apply" in out
+    (record,) = move.records(world.config)
+    _click(world, record["project_id"])
     world.use("b")
-    folder = Path(record["arrived"]["folder"])
-    how = (
-        f"`git stash apply {one['commit'][:12]}` brings it back, if it was not used yet"
+    ((new,),) = world.ask(
+        "b", "SELECT thread_id FROM orchestration_v2_projection_threads"
     )
-    assert f"Your stash “On fix/it: mine” of api: {how}." in _session(world, folder)
-    back = world.go(record["there"], to="a")
-    assert (listed(there), listed(home)) == (["On main: theirs"], here)
-    assert back["arrived"]["repos"][0]["stashed"] == [one]
-    # One that was used and cleared there does not come again, and on no branch a thread has none.
-    row = move_code.describe(folder / "api", "many")
-    assert move_code.stashes(row, [one])[0] == [one]
-    git(there, "update-ref", "-d", f"refs/keep/moved/{one['commit']}")
-    assert move_code.stashes(row, [one]) == ([], move_code.stashes(row)[1])
-    row = move_code.describe(world.home("a") / ".t3/worktrees/shop/t1/api", "many")
-    assert row["branch"] == ""
-    assert (move_code.stashes(row)[0], len(here)) == ([], 3)
+    told = _session(world, Path(world.row("b", new)["worktreePath"]))
+    assert f"{said[0]}. {said[1]}." in told and "before you move" not in told
+    assert [git(one, "stash", "list") for one in (home, there)] == lists
+    # One whose number was mentioned goes along like any other commit, and nothing else does.
+    assert git(there, "for-each-ref", "--format=%(refname)", "refs/keep").split() == [
+        f"refs/keep/moved/{needed}"
+    ]
+    # Without a branch none is the thread's own.
+    row = {"name": "api", "path": str(home), "branch": ""}
+    assert move_code.stashes(row, "x") == [
+        "api: 3 stash(es) of other branches stay on x"
+    ]
 
 
 def test_for_one_repository_the_same_is_asked(world: World) -> None:
     folder = world.thread(world.project("solo"))
     git(folder, "stash", "push", "-qum", "mine")
-    record = world.go()
-    there = Path(record["arrived"]["folder"])
-    ((stash,),) = [one["stashed"] for one in record["arrived"]["repos"]]
     # A conflict that a stash left, which is no merge for Git.
-    world.use("b")
-    (there / "a.txt").write_text("another line\n")
-    git(there, "commit", "-qam", "in its way")
-    pick = ["git", "-C", str(there), "stash", "apply", stash["commit"]]
-    assert subprocess.run(pick, capture_output=True).returncode
+    (folder / "a.txt").write_text("another line\n")
+    git(folder, "commit", "-qam", "in its way")
+    pop = ["git", "-C", str(folder), "stash", "pop"]
+    assert subprocess.run(pop, capture_output=True).returncode
     with pytest.raises(No, match="has conflicts that nobody has resolved"):
-        world.go(record["there"], to="a")
+        world.go()
 
 
 def test_a_thread_whose_folder_is_not_complete_does_not_move_on(world: World) -> None:
@@ -1976,30 +1987,75 @@ def test_a_session_start_never_waits_for_long_and_never_fails(
     assert "warning moved thread No" in capsys.readouterr().err
 
 
-def test_why_a_folder_is_not_complete_is_kept_when_the_session_is_gone(
-    world: World,
-) -> None:
+def _clicked(world: World) -> tuple[move.Record, Path]:
+    """A thread that has just arrived by a click. Its folder is still empty."""
     folder = world.thread(world.project("shop", "api"))
     _commit_all(folder / "api")
     _off(world)
     record = move.card(world.config, move.begin(world.config, "b", "t1", []))
     _click(world, record["project_id"])
+    world.use("b")
+    ((new,),) = world.ask(
+        "b", "SELECT thread_id FROM orchestration_v2_projection_threads"
+    )
+    return record, Path(world.row("b", new)["worktreePath"])
+
+
+def _spoiled(world: World) -> Path:
+    """Then Git can't give the branch, so the folder can't be completed."""
     lock = world.home("b") / "Documents/shop/api/.git/refs/heads/fix/it.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch()
-    world.use("b")
-    note = move_there.read(move_there.state() / f"arriving/{record['move']}/note.json")
-    there, _ = move_there._arrived(note) or (Path(), "")  # pyright: ignore[reportPrivateUsage]
+    return lock
+
+
+def test_why_a_folder_is_not_complete_is_kept_when_the_session_is_gone(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record, there = _clicked(world)
+    lock = _spoiled(world)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(move_there, "_HOOK_S", 0.0)
         assert "is being completed right now" in _session(world, there)
-    why, until = move_there.state() / f"arriving/{record['move']}/why", 20.0
-    while not why.read_text().strip() and until > 0:
+    # A second session start begins at once, and takes nothing away from the first.
+    assert "NOT complete: api: git update-ref failed" in _session(world, there)
+    stage, until = move_there.state() / f"arriving/{record['move']}", 20.0
+    while not all(one.read_text() for one in stage.glob("why.*")) and until > 0:
         time.sleep(0.1)
         until -= 0.1
-    assert "api: git update-ref failed" in why.read_text()
-    assert "NOT complete: api: git update-ref failed" in _session(world, there)
+    whys = [one.read_text() for one in stage.glob("why.*")]
+    assert len(whys) == 2 and all("api: git update-ref failed" in one for one in whys)
     lock.unlink()
+    # Whoever is told to run the command hears all that a session start says.
+    capsys.readouterr()
+    assert command.run(["finish", record["move"]]) == 0
+    told = _session(world, there)
+    assert told.startswith("You were moved from ")
+    assert capsys.readouterr().out == f"Complete: {there}\n{told}\n"
+
+
+@pytest.mark.parametrize("how", ["open", "read_text"])
+def test_without_a_reason_the_thread_is_still_stopped(world: World, how: str) -> None:
+    _, there = _clicked(world)
+    _spoiled(world)
+    real = getattr(Path, how)
+
+    def full(self: Path, *args: Any, **more: Any) -> Any:
+        if self.name.startswith("why"):
+            raise OSError(errno.ENOSPC, "no room")
+        return real(self, *args, **more)
+
+    world.patch.setattr(Path, how, full)
+    told = _session(world, there)
+    assert told.startswith("STOP: ") and "NOT complete: OSError. Nothing is" in told
+
+
+def test_a_folder_that_another_process_has_completed_is_complete(world: World) -> None:
+    _, there = _clicked(world)
+    late = world.base / "tools/late"
+    late.write_text(f'#!/bin/sh\n"{sys.executable}" "$@"; echo too late >&2; exit 1\n')
+    late.chmod(0o700)
+    world.patch.setattr(sys, "executable", str(late))
     assert _session(world, there).startswith("You were moved from ")
 
 
@@ -2017,6 +2073,18 @@ def test_machines_have_the_names_that_people_use(world: World, name: str) -> Non
     own = name or socket.gethostname()
     assert _session(world, there).startswith(f"You were moved from {own} to b. Your")
     assert folder.exists()
+
+
+def test_a_folder_that_is_completed_here_names_this_machine_too(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record, _ = _clicked(world)
+    repo = world.home() / "Documents/shop/api"
+    git(repo, "switch", "-qc", "fix/it")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "of somebody else")
+    git(repo, "switch", "-q", "main")
+    assert command.run(["finish", record["move"]]) == 0
+    assert "the branch fix/it on b holds other work" in capsys.readouterr().out
 
 
 def test_a_note_that_was_held_back_is_not_announced(world: World) -> None:
@@ -2053,7 +2121,10 @@ def test_a_word_of_welcome_from_an_earlier_version_is_read(world: World) -> None
     folder = world.home()
     told: dict[str, Any] = {"from": "x", "thread": "t", "link": "https://x"}
     repo = {"name": "x", "branch": "", "commit": "1", "open": 0, "said": ""}
-    told |= {"repos": [repo | {"stashes": 1}], "paths": []}
+    told |= {
+        "repos": [repo | {"stashes": 1, "stashed": [{"commit": "1"}]}],
+        "paths": [],
+    }
     arrived = move_there.state() / "arrived"
     arrived.mkdir()
     old = told | {"folder": str(folder), "new": True, "notes": ["/a"]}
