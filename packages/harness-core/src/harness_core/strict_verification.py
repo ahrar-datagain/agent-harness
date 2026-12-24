@@ -323,12 +323,13 @@ class StrictCheck:
                 "Git could not read the tree, so nothing shows that the tests read what is"
                 " being checked."
             )
-            at = self.ws / names[0] if names else self.ws
-            repo = next((r for r in self.grouped if at.is_relative_to(r)), self.ws)
+            # An old Git is a case of its own. That a part of the history is missing stays
+            # beside it, because nothing shows which of the two it is.
+            reason = "git_too_old" if git_version.older() else reason
+            at = [self.ws / name for name in names[:1]]
+            near = [r for r in self.grouped if at and at[0].is_relative_to(r)]
+            repo = next(iter([*near, *self.grouped]), self.ws)
             fix = f"{parity.unreadable(repo)} Then run this check again."
-            if old := git_version.older():
-                reason, message = "git_too_old", f"{message} {old}"
-                fix = f"{git_version.how_to_get()} Then run this check again."
         elif plan.get("batch_failed") or not names:
             message = proof["message"]
             fix = "Check file access and Git clean filters before trying again."

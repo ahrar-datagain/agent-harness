@@ -45,15 +45,8 @@ and the one it needs. A release candidate counts as older. These parts came last
 | [2.51](https://github.com/git/git/blob/v2.51.0/Documentation/RelNotes/2.51.0.adoc) | `%(objectmode)` of `git cat-file`: which files a proof stands for |
 | [2.45](https://github.com/git/git/blob/v2.45.0/Documentation/RelNotes/2.45.0.txt) | Trees in place of commits for `git merge-tree`: what a close compares |
 
-On macOS, run `brew install git` and make sure that your shell selects the
-new one. On Ubuntu, [Git's own package source](https://git-scm.com/install/linux)
-has the latest version:
-
-```sh
-sudo add-apt-repository ppa:git-core/ppa
-sudo apt update
-sudo apt install git
-```
+[These commands](../README.md#what-the-machine-needs) bring a newer one. An agent
+that finds an older Git updates it itself.
 
 ## Choose private names
 

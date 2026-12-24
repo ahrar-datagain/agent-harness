@@ -245,16 +245,16 @@ def test_a_strict_check_that_cannot_read_the_tree_does_not_pass(
         )
     (failure,) = said.get("land_check", said)["actionable_failures"]
     assert "could not read the tree" in failure["message"]
-    # An old Git and a tree that cannot be read are two things, and each has its own way on.
+    # Nothing shows that the old Git is the reason, so what else it can be stays beside it.
+    assert f"git -C {repo} fsck" in failure["fix"]
     if version == git_version.NEEDED:
         assert failure["rule"].endswith("git_unavailable")
-        assert f"git -C {repo} fsck" in failure["fix"]
         assert "has Git" not in str(failure)
     else:
         assert failure["rule"].endswith("git_too_old")
-        assert f"has Git {version}." in failure["message"]
-        assert f"needs Git {git_version.NEEDED} or newer" in failure["message"]
-        assert failure["fix"].startswith(git_version.how_to_get())
+        assert f"has Git {version}." in failure["fix"]
+        assert f"needs Git {git_version.NEEDED} or newer" in failure["fix"]
+        assert git_version.how_to_get() in failure["fix"]
     # A Git that can read it finds the edit, and nothing that was recorded stands in the way.
     (failure,) = _invoke(capsys, repo, *check, expected=3)["actionable_failures"]
     assert failure["path"] == test.name

@@ -238,7 +238,7 @@ You can also turn on [optional checks and shared rules](#optional-checks-and-sha
 | System | macOS or Linux, on Windows the [Linux inside it](CONTRIBUTING.md#set-up) | |
 
 **An agent that sets this up checks both first and updates Git itself.** Many systems come with an older Git. With
-that, some commands refuse, such as closing work or proving it.
+that, some commands refuse, such as closing work or proving it ([which parts, and why](docs/protect-a-repository.md#which-git-it-needs)).
 
 ```sh
 # macOS, with Homebrew. A new terminal has to find this one first: `which git`

@@ -183,7 +183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     given = sys.argv[1:] if argv is None else argv
     status = value_free_main(lambda: _dispatch(given))
     # 2 is a command that does not exist like this. And these two say it themselves.
-    if status not in (0, 2, 130) and given[0] not in ("doctor", "onboard"):
+    says_it = {"doctor", "onboard"}.intersection(given[:1])
+    if status not in (0, 2, 130) and not says_it:
         value_free_main(_name_an_old_git)
     return status
 

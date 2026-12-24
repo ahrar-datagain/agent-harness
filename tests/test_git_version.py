@@ -1,5 +1,6 @@
 """A machine with an older Git than the harness needs: `doctor` says it beforehand, and whatever fails says it then."""
 
+import io
 import json
 import re
 import shutil
@@ -137,9 +138,9 @@ def test_the_version_is_asked_for_once_until_git_is_another_one(
     git_is: Says, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started: list[object] = []
-    run = subprocess.run
+    run: Any = subprocess.run
 
-    def counted(*args: Any, **more: Any) -> subprocess.CompletedProcess[str]:
+    def counted(*args: Any, **more: Any) -> Any:
         started.append(args)
         return run(*args, **more)
 
@@ -163,6 +164,11 @@ def test_no_git_at_all_is_not_an_old_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
+
+    def never(*args: object, **more: object) -> None:
+        raise AssertionError(args)
+
+    monkeypatch.setattr(subprocess, "run", never)
     assert git_version.here() == git_version.too_old() == ""
 
 
@@ -326,17 +332,37 @@ def test_every_command_that_fails_names_an_old_git(
     assert "has Git" not in capsys.readouterr().err
 
 
-def test_the_pages_say_the_same_number() -> None:
+def test_a_call_without_a_command_whose_output_is_gone_ends_quietly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Gone(io.StringIO):
+        def write(self, s: str, /) -> int:
+            raise BrokenPipeError
+
+    monkeypatch.setattr("sys.stderr", Gone())
+    assert harness_cli.main([]) == 1
+
+
+def test_every_page_says_the_same_version_and_commands() -> None:
+    """Whoever changes the number is told here where else it stands."""
     root = Path(__file__).resolve().parents[1]
-    named = {
-        page.name: set(re.findall(r"\bGit (\d+\.\d[\d.]*\d)", page.read_text()))
-        for page in [*root.glob("*.md"), *(root / "docs").rglob("*.md")]
-    }
-    assert {name: at for name, at in named.items() if at - {NEW}} == {}
-    for page in (
-        "CONTRIBUTING",
-        "parity",
-        "mapped-verification",
-        "protect-a-repository",
-    ):
-        assert named[page + ".md"] == {NEW}
+    pages = [*root.glob("*.md"), *(root / "skills").rglob("*.md")]
+    pages += [p for end in ("md", "txt") for p in (root / "docs").rglob("*." + end)]
+    named: dict[str, set[str]] = {}
+    for page in pages:
+        for line in page.read_text().splitlines():
+            # The table of reasons names the version in which each part came.
+            if "git" in line.lower() and not line.startswith("| [2."):
+                found = re.findall(r"(?<![\d.])2\.\d\d(?:\.\d+)?(?![\d.]*\d)", line)
+                named.setdefault(page.name, set()).update(found)
+    named = {page: versions for page, versions in named.items() if versions}
+    assert {page: v for page, v in named.items() if v != {NEW}} == {}
+    told = {"README.md", "AGENTS.md", "CONTRIBUTING.md", "setup-prompt.txt"}
+    told |= {"parity.md", "mapped-verification.md", "protect-a-repository.md"}
+    assert told <= named.keys()
+    readme = (root / "README.md").read_text().splitlines()
+    assert {git_version.ON_MACOS, *git_version.ON_UBUNTU} <= {*readme}
+    prompt = (root / "docs/setup-prompt.txt").read_text()
+    for way in (git_version.ON_MACOS, " && ".join(git_version.ON_UBUNTU)):
+        assert way in prompt
+    assert all(git_version.ELSEWHERE in text for text in (prompt, "\n".join(readme)))

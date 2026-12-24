@@ -1,6 +1,6 @@
 """Which Git the harness needs, and what to say where a machine has an older one.
 
-This is the only place with the number. `harness doctor` looks at it beforehand. Everybody else
+This is the place of the number, and a test holds every page to it. `harness doctor` looks at it beforehand. Everybody else
 asks only after Git has failed: most of the harness works with an older one, so nothing is refused
 for its version alone. After a failure an old Git is the first thing to look at, and never shown
 to be the reason. So whoever says it also says what else it can be.
@@ -20,13 +20,22 @@ from harness_core.leak.repository import offline
 #   2.51  %(objectmode) of `git cat-file`: which files a proof stands for
 #   2.45  trees in place of commits for `git merge-tree`: what a close compares
 NEEDED = "2.54.0"
+# The README and the prompt that sets a machine up name the same commands. A test compares them.
+ON_MACOS = "brew install git"
+ON_UBUNTU = (
+    "sudo add-apt-repository -y ppa:git-core/ppa",
+    "sudo apt update",
+    "sudo apt install -y git",
+)
+ELSEWHERE = "https://git-scm.com/install/linux"
 _VERSION = re.compile(r"git version (\d+(?:\.\d+)+(?:[.-]rc\d+)?)")
 
 
 def here() -> str:
     """The version of the Git that a command finds here, or nothing where it does not say one."""
+    if not (program := shutil.which("git")):
+        return ""
     try:
-        program = shutil.which("git") or ""
         file = Path(program).stat()
     except OSError:
         return ""
@@ -63,10 +72,9 @@ def _order(version: str) -> tuple[list[int], bool]:
 
 def how_to_get() -> str:
     if sys.platform == "darwin":
-        return "Run brew install git, and make sure that your shell finds the new one."
+        return f"Run `{ON_MACOS}`, and make sure that your shell finds the new one."
     return (
-        "On Ubuntu: sudo add-apt-repository ppa:git-core/ppa, sudo apt update, then sudo apt"
-        " install git. For others see https://git-scm.com/install/linux."
+        f"On Ubuntu or WSL run `{' && '.join(ON_UBUNTU)}`, elsewhere see {ELSEWHERE}."
     )
 
 
