@@ -1,0 +1,286 @@
+"""The one thing the harness asks of T3's inner interface: move this thread, or clear the notice of a move that failed.
+
+T3 promises nothing about this interface, so each use first asks for a move of a thread that does not exist. Only the
+answer we know, "not found", shows that the request is still understood as we mean it. Anything else is `Changed`, and
+then a person moves the thread with T3's own card. A card is never answered here, and no other request is ever sent.
+
+The sign-in is T3's own for programs without a screen: two rights, ten minutes, and it is ended after each use.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import time
+import urllib.request
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import Any, Final, Literal, cast
+from urllib.parse import quote, urlsplit
+
+from harness_core import paths
+
+START_S: Final = 900.0
+_ANSWER_S: Final = 60.0
+_LARGEST: Final = 1 << 26
+_GUID: Final = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_NOBODY: Final = "harness:no-such-thread"
+
+type Ask = Literal["threadHandoff.start", "threadHandoff.cancel"]
+
+
+class Changed(Exception):
+    """T3 does not understand us as it did, or cannot be asked. Nothing has been moved."""
+
+
+class Refused(Exception):
+    """T3 understood and said no, in its own words."""
+
+
+class Lost(Exception):
+    """The line ended without an answer. Whether the thread goes, only T3's own state says."""
+
+
+def tool() -> str:
+    return shutil.which("t3") or str(paths.resolve().home / ".local/bin/t3")
+
+
+def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
+    """One of T3's own commands. Its output can hold a sign-in, so a failure never shows it."""
+    try:
+        done = subprocess.run(
+            [tool(), *args],
+            input=text,
+            stdin=subprocess.DEVNULL if text is None else None,
+            capture_output=True,
+            text=True,
+            timeout=seconds,
+        )
+    except OSError, subprocess.SubprocessError:
+        raise Changed(f"`t3 {args[0]}` does not answer") from None
+    if done.returncode:
+        raise Changed(f"`t3 {' '.join(args[:3])}` failed")
+    return done.stdout
+
+
+def _origin() -> tuple[str, int]:
+    place = paths.t3_home() / "userdata/server-runtime.json"
+    try:
+        origin = urlsplit(str(json.loads(place.read_text())["origin"]))
+        host, port = origin.hostname, origin.port
+    except OSError, ValueError, LookupError, TypeError:
+        raise Changed("T3 does not say where it can be reached") from None
+    # Our sign-in goes to this machine only.
+    if origin.scheme != "http" or host not in ("127.0.0.1", "localhost") or not port:
+        raise Changed("T3 names an address that is not on this machine")
+    return host, port
+
+
+class _Line:
+    """Messages of text over one WebSocket (RFC 6455), as much of it as we need."""
+
+    def __init__(self, host: str, port: int, path: str) -> None:
+        self.socket = socket.create_connection((host, port), timeout=_ANSWER_S)
+        self.rest, self.until = b"", time.monotonic() + _ANSWER_S
+        key = base64.b64encode(os.urandom(16)).decode()
+        head = (
+            f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self.socket.sendall(head.encode())
+        while b"\r\n\r\n" not in self.rest:
+            self._more()
+        top, _, self.rest = self.rest.partition(b"\r\n\r\n")
+        lines = top.decode("latin-1").split("\r\n")
+        proof = base64.b64encode(hashlib.sha1((key + _GUID).encode()).digest()).decode()
+        if " 101 " not in lines[0] or not any(
+            one.lower().startswith("sec-websocket-accept:") and one.endswith(proof)
+            for one in lines
+        ):
+            raise Changed("T3 does not open the line")
+
+    def _more(self) -> None:
+        # Whatever else T3 sends in the meantime, the wait for our answer ends.
+        if (left := self.until - time.monotonic()) <= 0:
+            raise Lost("no answer in time")
+        self.socket.settimeout(left)
+        try:
+            block = self.socket.recv(1 << 16)
+        except TimeoutError:
+            raise Lost("no answer in time") from None
+        if not block:
+            raise Lost("the line was closed")
+        self.rest += block
+
+    def _take(self, size: int) -> bytes:
+        while len(self.rest) < size:
+            self._more()
+        data, self.rest = self.rest[:size], self.rest[size:]
+        return data
+
+    def send(self, data: bytes, kind: int = 1) -> None:
+        size = len(data)
+        long = (
+            bytes([0x80 | size])
+            if size < 126
+            else b"\xfe" + struct.pack(">H", size)
+            if size < 1 << 16
+            else b"\xff" + struct.pack(">Q", size)
+        )
+        mask = os.urandom(4)
+        body = bytes(one ^ mask[at % 4] for at, one in enumerate(data))
+        self.socket.sendall(bytes([0x80 | kind]) + long + mask + body)
+
+    def receive(self, until: float) -> bytes:
+        self.until, whole = until, b""
+        while True:
+            first, second = self._take(2)
+            size = second & 0x7F
+            if size > 125:
+                form, count = (">H", 2) if size == 126 else (">Q", 8)
+                size = struct.unpack(form, self._take(count))[0]
+            if size > _LARGEST or second & 0x80:
+                raise Lost("T3 sent something that is no message")
+            body = self._take(size)
+            kind = first & 0x0F
+            if kind == 8:
+                raise Lost("T3 closed the line")
+            if kind == 9:
+                self.send(body, 10)
+            if kind < 3:
+                whole += body
+                if first & 0x80:
+                    return whole
+
+
+class _Session:
+    def __init__(self, line: _Line) -> None:
+        self.line, self.count = line, 0
+
+    def ask(self, what: Ask, about: Mapping[str, str], seconds: float) -> Any:
+        self.count += 1
+        number, until = str(self.count), time.monotonic() + seconds
+        message = {"_tag": "Request", "id": number, "tag": what}
+        self.line.send(
+            json.dumps(message | {"payload": dict(about), "headers": []}).encode()
+        )
+        while True:
+            found = json.loads(self.line.receive(until))
+            for one in cast(list[Any], found if isinstance(found, list) else [found]):
+                kind = one.get("_tag")
+                if kind == "Exit" and one.get("requestId") == number:
+                    return _value(one["exit"])
+                if kind in ("Defect", "ClientProtocolError"):
+                    raise Changed("T3 does not understand the request")
+
+
+def _value(end: Mapping[str, Any]) -> Any:
+    if end["_tag"] == "Success":
+        return end.get("value")
+    for one in end["cause"]:
+        if one["_tag"] == "Fail" and one["error"].get("_tag") == "ThreadHandoffError":
+            raise Refused(one["error"]["reason"], one["error"]["message"])
+    raise Changed("T3 does not understand the request")
+
+
+@contextmanager
+def _signed_in() -> Generator[_Session]:
+    """A line that T3 has shown to understand us on."""
+    host, port = _origin()
+    rights = ("--scope", "orchestration:read", "--scope", "orchestration:operate")
+    said = t3(
+        *("auth", "session", "issue", *rights),
+        *("--ttl", "10m", "--label", "harness move", "--json"),
+    )
+    session = ""
+    try:
+        issued = json.loads(said)
+        session, token = issued["sessionId"], issued["token"]
+        request = urllib.request.Request(
+            f"http://{host}:{port}/api/auth/websocket-ticket",
+            method="POST",
+            headers={"authorization": f"Bearer {token}"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=_ANSWER_S) as answer:
+            ticket = json.loads(answer.read())["ticket"]
+        line = _Line(
+            host, port, f"/ws?wsTicket={quote(ticket, safe='')}&orchestrationProtocol=2"
+        )
+        try:
+            asked = _Session(line)
+            _understood(asked)
+            yield asked
+        finally:
+            line.socket.close()
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        raise Changed(f"T3 cannot be asked ({type(error).__name__})") from None
+    finally:
+        if session:
+            with suppress(Changed):
+                t3("auth", "session", "revoke", session)
+
+
+def _understood(asked: _Session) -> None:
+    about = {"threadId": _NOBODY, "environmentId": _NOBODY, "projectId": _NOBODY}
+    try:
+        asked.ask("threadHandoff.start", about, _ANSWER_S)
+    except Refused as no:
+        if no.args[0] == "not_found":
+            return
+    except Lost:
+        pass
+    raise Changed("T3 does not understand the request as it did")
+
+
+def start(thread: str, environment: str, project: str) -> dict[str, Any]:
+    """Move a thread that rests. Returns T3's own state of the move."""
+    about = {"threadId": thread, "environmentId": environment, "projectId": project}
+    with _signed_in() as asked:
+        try:
+            said = asked.ask("threadHandoff.start", about, START_S)
+        except (OSError, ValueError, LookupError, TypeError, Changed) as error:
+            # The request is out. From here on only T3's state can say what became of it.
+            raise Lost(type(error).__name__) from None
+    return cast(dict[str, Any], said) if isinstance(said, dict) else {}
+
+
+def clear(thread: str, move: str) -> None:
+    """Take the notice of a move that failed off the thread. T3 refuses if it is another move, or none."""
+    with _signed_in() as asked, suppress(Refused, Lost):
+        about = {"threadId": thread, "handoffId": move}
+        asked.ask("threadHandoff.cancel", about, _ANSWER_S)
+
+
+def tell(thread: str, text: str) -> None:
+    """A message into a thread of this machine, by T3's own command. It wakes a thread that rests."""
+    t3("thread", "send", thread, "-", text=text)
+
+
+def environments() -> list[dict[str, Any]]:
+    """The machines that T3 is linked with, and whether each answers now."""
+    try:
+        found = json.loads(t3("environment", "list", "--json"))
+    except ValueError:
+        raise Changed("T3's list of machines can't be read") from None
+    return cast(list[dict[str, Any]], found) if isinstance(found, list) else []
+
+
+def here() -> str:
+    """The number of this machine with T3."""
+    place: Path = paths.t3_home() / "userdata/environment-id"
+    try:
+        return place.read_text().strip()
+    except OSError:
+        return ""
+
+
+def link(environment: str, thread: str) -> str:
+    """The address that T3's own "Copy link" gives. In a message of T3 it is a thread to press, on a computer and on a
+    phone. Anywhere else it still opens the app, which `t3-thread:` links do not."""
+    return f"https://app.t3.codes/threads/{environment}/{quote(thread, safe='')}"
