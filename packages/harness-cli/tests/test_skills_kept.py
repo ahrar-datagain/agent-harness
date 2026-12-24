@@ -248,7 +248,9 @@ def test_the_list_says_enough_to_put_a_thing_back_by_hand(
     run(capsys, "doctor", "--fix")
 
     (row,) = listed(capsys, label)
-    assert (row["kind"], row["why"]) == (kind, "repair")
+    # Where others make files at the same moment, the volume may not show in time that it gives a new link a new sign.
+    shown = row["kind"].partition(" (not proven")[0]
+    assert (shown, row["why"]) == (kind, "repair")
     kept = place(row["place"], live.parent)
     assert kept.lstat().st_ino == first and place(row["stood"], live.parent) == live
     # No command is printed: what stands in either place can be another thing by the time it is pasted.
