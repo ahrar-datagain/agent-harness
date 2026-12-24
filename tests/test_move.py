@@ -631,6 +631,8 @@ def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(
     (notes / "sub").mkdir(parents=True)
     (notes / "sub/state.md").write_text(f"goes on from {kept[:9]}")
     (notes / ".env").write_text("KEY=1")
+    (notes / ".netrc").write_text("nothing in it tells")
+    (notes / "secrets-plan.md").write_text("only a text about it")
     radar.claim_paths(
         world.config, folder / "api", Actor("t1", "claude", True), ["a.txt"]
     )
@@ -659,7 +661,9 @@ def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(
         == kept
     )
     assert all(one["right"] and not one["said"] for one in record["arrived"]["repos"])
-    assert record["kept"] == {f"{notes}/.env": "such files hold secrets"}
+    assert record["kept"] == {
+        f"{notes}/{one}": "such files hold secrets" for one in (".env", ".netrc")
+    }
     assert move.address(record).split("\n    ") == [
         f"https://app.t3.codes/threads/env-b/{record['there'].replace(':', '%3A')}",
         f"environmentId env-b, threadId {record['there']}",
@@ -1595,6 +1599,8 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
         git(web, "update-ref", f"refs/keep/{name}", kept)
     _submodule(world, web)
     (web / ".env").write_text("KEY=1")
+    (web / "client_secret.json").write_text("{}")
+    (web / ".env.local.example").write_text("KEY=")
     (folder / "tools").symlink_to(world.base / "tools")
     record = world.go()
     there = Path(record["arrived"]["folder"])
@@ -1606,6 +1612,7 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
         "web: 1 earlier state(s) that only the history of this folder (reflog) knows stay here, the newest is "
         f"{lost} “taken back”",
         "web/.env goes along as open work, and such files hold secrets",
+        "web/client_secret.json goes along as open work, and such files hold secrets",
     ]
 
 
@@ -3609,6 +3616,7 @@ def _new_project(world: World) -> Path:
         (repo / ".env").write_text("KEY=1")
         (repo / ".env.example").write_text("KEY=")
         (repo / "test.pem").write_text("in the history anyway")
+        (repo / ".npmrc").write_text("in the history anyway")
         (repo / "a.txt").write_text("one\n")
         (repo / ".gitignore").write_text("ignored\n.env\nnode_modules\n")
         git(repo, "add", ".")
@@ -3626,6 +3634,8 @@ def test_a_project_is_set_up_over_there_and_a_second_time_does_no_harm(
 ) -> None:
     root = _new_project(world)
     (root / "api/pins.undo").write_text("1234")
+    (root / "api/id_ed25519_sk").write_text("not in the history")
+    (root / "api/id_ed25519_sk.pub").write_text("meant to be shown")
     (root / "api/ignored").write_text("large, and no secret")
     (root / "notes.txt").write_text("ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8")
     (root / "outside").symlink_to(world.base / "tools")
@@ -3638,13 +3648,20 @@ def test_a_project_is_set_up_over_there_and_a_second_time_does_no_harm(
         told = move_projects.carry(world.config, root, "b")
     there = world.home("b") / "Documents/new"
     assert (told["stood"], told["many"], told["back"]) == (False, True, "ready")
-    assert told["stays"] == ["api/.env", "api/pins.undo", "web/.env"]
+    assert told["stays"] == [
+        "api/.env",
+        "api/id_ed25519_sk",
+        "api/pins.undo",
+        "web/.env",
+    ]
     assert (there / "notes.txt").read_bytes() == (root / "notes.txt").read_bytes()
     assert sorted(one.name for one in (there / "api").iterdir()) == [
         ".env.example",
         ".git",
         ".gitignore",
+        ".npmrc",
         "a.txt",
+        "id_ed25519_sk.pub",
         "ignored",
         "test.pem",
     ]
