@@ -402,6 +402,7 @@ def travel(
     shared: parts.Share | None = None,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
+    heard: Callable[[parts.Gathered], None] = lambda _so_far: None,
 ) -> Arrival:
     """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
 
@@ -416,6 +417,8 @@ def travel(
     `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
     content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
     temporary files lie there.
+
+    `heard` gets what is known of the set each time a part has ended.
 
     With `shared` other machines run parts of the same set. Then this says only how the trip has ended, and what the set
     is worth is for whoever has `shared` them out (`harness_core.spread`).
@@ -461,6 +464,7 @@ def travel(
                     # Nothing of a set can be there before the content is.
                     if message[0] == b"p" and count and sent:
                         (shared or shown).take(json.loads(message[1]))
+                        heard(shared.queue.shown if shared else shown)
                         if shared and shared.over:
                             line.send(b"o")
                         continue

@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -13,10 +14,12 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import room as room_cli
 from harness_core import (
     content,
     durations,
     machines,
+    parts,
     paths,
     results,
     room,
@@ -286,6 +289,9 @@ def test_a_set_in_parts_on_this_machine(
         assert harness_cli.main([*ask, "--", *pytest_run]) == 1
         said = capfd.readouterr().err
         assert {*sent.pop()} == named and "3 passed, 0 skipped, 1 failed" in said  # pyright: ignore
+        # Who waits for the whole hears of an error as soon as its part has ended.
+        early = re.search(r"after \d+ s: failed: test_a.py::test_2\n", said)
+        assert early and early.start() < said.index("4 tests found")
         for told in ("every test counts the same (", "the tests took is not kept ("):
             why = f"{told}error code=state_file_invalid path="
             assert (why in said and times.name in said) == (not named), said
@@ -339,6 +345,27 @@ def test_one_set_on_all_machines_that_take_it_unasked(
     settings.write_text(settings.read_text() + "numbers = true\n")
     assert harness_cli.main(["machines"]) != 0
     assert "machine_settings_invalid" in capfd.readouterr().err
+
+
+def test_most_tests_are_through_is_said_once_and_each_failed_one_once(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    heard = room_cli._early()  # pyright: ignore[reportPrivateUsage]
+    end = Outcome("finished", 0, ended=True, looked=True)
+    so_far = parts.Gathered(parts=[["a", "b"], ["c"], ["d"]])
+    heard(so_far)
+    said = list[str]()
+    for number, failed in ((1, []), (2, ["c"]), (3, [])):
+        so_far.ends[number] = end
+        so_far.rows += [["failed", name] for name in failed]
+        heard(so_far)
+        said.append(re.sub(r"after \d+ s", "then", capfd.readouterr().err))
+    assert said == [
+        "",
+        "harness run: then: failed: c\n"
+        "harness run: then: 3 of 4 tests are through, 1 failed. The others go on\n",
+        "",
+    ]
 
 
 def test_a_machine_that_was_not_needed_is_no_lost_trip(

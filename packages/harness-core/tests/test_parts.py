@@ -17,7 +17,7 @@ import pytest
 
 from harness_core import parts, results
 from harness_core.errors import HarnessError
-from harness_core.run_service import ENDINGS, Ending, Outcome, nothing
+from harness_core.run_service import ENDINGS, Ending, Outcome, Stop, nothing
 
 PLUGINS = Path(parts.__file__).parent / "_verify_plugins"
 ODD = ["a::b", "two words", "[", "é", "x/y.py::z", "-k", "@file"]
@@ -64,7 +64,11 @@ class Stage:
         env: dict[str, str],
         label: str,
         begun: Callable[[], None],
+        names: Path | None = None,
+        mine: Stop | None = None,
     ) -> Outcome:
+        # Only a set that several machines share has them.
+        assert names is None and mine is None
         with self.guard:
             self.asked.append(label)
             self.typed += argv
@@ -370,9 +374,11 @@ def test_a_set_is_cut_by_the_time_its_tests_took() -> None:
     seconds = {f"{file}.py::{n}": s for file, (many, s) in size.items() for n in range(many)}  # fmt: skip
     names, share = [*seconds], sum(seconds.values()) / 10
     cut = parts.cut(names, 10, seconds)
-    took = [_time(part, seconds) for part in cut]
+    # The quick ones have a part of their own, in front of all others.
+    assert {name[0] for name in cut[0]} == {"q"} and len(cut[0]) == 2000
+    took = [_time(part, seconds) for part in cut[1:]]
     assert sorted(n for part in cut for n in part) == sorted(names)
-    assert took == sorted(took, reverse=True) and took[0] < share * 1.5
+    assert took == sorted(took, reverse=True) and took[0] < share * 1.5 * 1.2
     assert max(_time(part, seconds) for part in parts.cut(names, 10)) > share * 5
     # What is cut is cut into pieces, so few parts load it. Whatever fits into a part stays together.
     homes = Counter(file for part in cut for file in {n.partition("::")[0] for n in part})  # fmt: skip
@@ -397,6 +403,36 @@ def test_a_new_test_counts_like_the_middle_one() -> None:
     # Two have no time and count 9. If they were free, they would share a part, and the quick one had one of its own.
     (quick,) = [part for part in parts.cut(names, 4, seconds) if names[0] in part]
     assert len(quick) == 2
+
+
+def test_quick_and_new_tests_come_first_if_that_makes_no_part_much_longer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Most errors are in one of them. With few parts they would have one alone, and the others all the rest."""
+    slow = {f"{file}.py::{n}": 4.0 for file in "abcdef" for n in range(20)}
+    quick = {f"{file}.py::q{n}": 0.1 for file in "abcdef" for n in range(200)}
+    names, seconds, split = sorted([*slow, *quick, "g.py::new"]), slow | quick, 0
+    for count in range(1, 60):
+        cut = parts.cut(names, count, seconds)
+        with monkeypatch.context() as patch:
+            patch.setattr(parts, "_QUICK_S", -1.0)
+            before = parts.cut(names, count, seconds)
+        assert sorted(name for part in cut for name in part) == names
+        longest, most = (
+            max(_time(part, seconds) for part in one) for one in (cut, before)
+        )
+        assert longest <= most * 1.21
+        if cut == before:
+            continue
+        split += 1
+        kinds = [{name in slow for name in part} for part in cut]
+        first = kinds.count({False})
+        assert first and kinds == [{False}] * first + [{True}] * (len(cut) - first)
+        assert "g.py::new" in {name for part in cut[:first] for name in part}
+        assert count > 2
+    assert split > 40
+    # Without any time nobody knows which ones are quick.
+    assert parts.cut(names, 7) == parts.cut(names, 7, {"gone": 1.0})
 
 
 def test_the_longest_part_begins_first(stage: Stage) -> None:

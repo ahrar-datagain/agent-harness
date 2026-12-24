@@ -37,6 +37,10 @@ from harness_core.run_service import (
 MOST: Final = 200
 # No test is free, also if its time says so.
 _LEAST_S: Final = 0.001
+# A test that takes no longer is a quick one. Those are five out of six here, and take a fifth of the time.
+_QUICK_S: Final = 0.5
+# So much longer the longest part may get for having the quick tests in front.
+_UNEVEN: Final = 1.2
 FIND: Final = "find"
 # The reason of a part for which no start was ever sent off.
 NOT_TRIED: Final = "not_tried"
@@ -128,7 +132,11 @@ def cut(
     count: int,
     seconds: Mapping[str, float] = MappingProxyType({}),
 ) -> list[list[str]]:
-    """Parts that take about as long as each other, the longest first.
+    """Parts that take about as long as each other: first those with the quick tests, then the others, the longest first.
+
+    So an error is most often seen early, and nobody waits for a long part that began last. Of the nine red runs of
+    December 2026 six had one in a quick test. Which tests are near a change says less: for a release nearly all are.
+    A test without a time is new, or has never passed. So it goes with the quick ones.
 
     `seconds` says how long a test took before. One without a time counts like the middle one, and without any time all
     count the same. A wrong time makes a part longer and loses no test.
@@ -139,7 +147,26 @@ def cut(
     known = [seconds[name] for name in names if name in seconds]
     usual = median(known) if known else 1.0
     cost = {name: max(seconds.get(name, usual), _LEAST_S) for name in names}
-    share = sum(cost.values()) / count
+    quick = [name for name in names if seconds.get(name, 0.0) <= _QUICK_S]
+    others = [name for name in names if seconds.get(name, 0.0) > _QUICK_S]
+    whole = _even(names, count, cost)
+    if known and quick and others and count > 1:
+        early, late = (sum(cost[name] for name in some) for some in (quick, others))
+        first = min(range(1, count), key=lambda n: max(early / n, late / (count - n)))
+        split = _even(quick, first, cost) + _even(others, count - first, cost)
+
+        def longest(cut: list[list[str]]) -> float:
+            return max(sum(cost[name] for name in part) for part in cut)
+
+        if longest(split) <= _UNEVEN * longest(whole):
+            return split
+    return whole
+
+
+def _even(
+    names: Sequence[str], count: int, cost: Mapping[str, float]
+) -> list[list[str]]:
+    share = sum(cost[name] for name in names) / count
     files: dict[str, list[str]] = {}
     for name in names:
         files.setdefault(name.partition("::")[0], []).append(name)

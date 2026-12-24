@@ -302,11 +302,19 @@ side by side as the machine has room for.
 
 **The parts are cut by time.** The harness remembers how long each test took in the
 runs that you asked for on this machine, and gives every part about the same
-seconds, the longest part first. A file stays in one part unless it takes longer
-than a part's share. Then it is cut into pieces, so few parts load it. A new test
-counts like the middle one, and without any times all count the same. A time
-decides the cut and never the verdict. So about as many parts as the machine has
-cores for you are enough. Only the first run of a repository needs more.
+seconds. **The quick tests go first, and the new ones with them.** Quick means half
+a second at most. In this repository that is five out of six tests in a fifth of
+the time, and six of its last nine red runs had an error in one of them. After them
+the longest part goes first, so that nobody waits for one that began last. If the
+longest part would grow by more than a fifth that way, as it can with few parts, all
+go by their length.
+
+A file stays in one part unless it takes longer than a part's share. Then it is cut
+into pieces, so few parts load it. Its quick tests and its other ones can be in
+different parts. A new test counts like the middle one, and without any times all
+count the same. A time decides the cut and never the verdict. So about as many parts
+as the machine has cores for you are enough. Only the first run of a repository
+needs more.
 
 The times are in `durations/` in the state folder, one file for all worktrees of a
 repository. It has a digest instead of each test's name, because the name can hold
@@ -352,7 +360,9 @@ not for the whole set.
 
 **The set passes only if every test found has exactly one result over all parts,
 none has failed, and no part has changed the content.** What a passed part prints
-is not shown. At the end you see one line for the whole, the failed tests, and
+is not shown. You hear of a failed test as soon as its part has ended, and once
+that three quarters of the tests are through. **Neither is the verdict**, which
+needs all of them. At the end you see one line for the whole, the failed tests, and
 each part that did not end well.
 
 | What happens to a part | The whole says |

@@ -8,6 +8,7 @@ import shlex
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -383,6 +384,8 @@ def _travel(
                 f"no times of earlier runs, so every test counts the same ({_unread(error)})"
             )
 
+    heard = _early()
+
     def go(machine: trip.Machine, **more: Any) -> trip.Arrival:
         return trip.travel(
             *(machine, repo, tree, command),
@@ -397,6 +400,7 @@ def _travel(
             needs=args.tool,
             prepare=args.prepare,
             in_memory=args.temp_in_memory,
+            heard=heard,
             **more,
         )
 
@@ -461,6 +465,30 @@ def _travel(
         "temp_in_memory": args.temp_in_memory,
         **({"machines": ends} if shared else {}),
     }
+
+
+def _early() -> Callable[[parts.Gathered], None]:
+    """Name a failed test as soon as its part has ended, and say once that most tests are through."""
+    start, turn, told = time.monotonic(), threading.Lock(), set[str]()
+    most = list[int]()
+
+    def heard(so_far: parts.Gathered) -> None:
+        with turn:
+            after = f"after {time.monotonic() - start:.0f} s"
+            failed = {name for said, name in [*so_far.rows] if said == "failed"}
+            for name in sorted(failed - told)[: max(0, _SHOWN - len(told))]:
+                _say(f"{after}: failed: {name}")
+            told.update(failed)
+            sizes = [len(part) for part in so_far.parts]
+            done, of = sum(sizes[number - 1] for number in [*so_far.ends]), sum(sizes)
+            if not most and of * 3 / 4 <= done < of:
+                most.append(done)
+                how = f"{len(failed)} failed" if failed else "none failed"
+                _say(
+                    f"{after}: {done} of {of} tests are through, {how}. The others go on"
+                )
+
+    return heard
 
 
 def _each(wait: float) -> Callable[[str, str], None]:
