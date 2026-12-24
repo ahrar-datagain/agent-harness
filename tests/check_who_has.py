@@ -111,16 +111,16 @@ class Day:
 
     def land(self, branch: str, key: str = "") -> str:
         words = ["land", branch, "--apply", "--keep", "--workspace", str(self.root)]
-        before = self.head(self.root)
+        before, began = self.head(self.root), int(time.time())
         with redirect_stdout(StringIO()):
             harness_cli.main([*words, *(["--work", key] if key else [])])
         assert self.head(self.root) != before
-        # Its entry has the time of the clock on the wall.
-        self.store(
-            "UPDATE work_events SET created_at=? WHERE kind='applied' AND created_at>?",
-            next(self.clock),
-            int(time.time()) - 60,
-        )
+        # It has the time of the clock on the wall.
+        with radar.open_db(self.config, self.root, write=True) as db:
+            db.execute(
+                "UPDATE landed SET at=? WHERE at BETWEEN ? AND ?",
+                (next(self.clock), began, int(time.time())),
+            )
         return self.head(self.root)
 
     def store(self, asked: str, *values: Any) -> None:

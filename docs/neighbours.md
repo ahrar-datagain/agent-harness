@@ -78,7 +78,7 @@ bd57aaf  24 Dec 15:03  Writer  Read the pins once
     24 Dec 15:05     EX-1 handed it in, open, ticket last seen as 'In Review'.
     24 Dec 15:11     EX-3 handed it in, open. It was already there when EX-3 started.
     24 Dec 15:17     EX-2, which asks, handed it in, open. It was already there when EX-2 started.
-    time not stored  Landing fdd3dae of 'b1', made from bd57aaf. On 'main'.
+    24 Dec 15:23     Landing fdd3dae of 'b1', made from bd57aaf. On 'main'.
 05ad472  24 Dec 15:15  Writer  Sort the slots by time
     Made on 'b2'. On 'b2'.
     24 Dec 15:17     EX-2, which asks, handed it in, open.
@@ -101,7 +101,8 @@ to say it named the wrong item on some ordinary day.
 | EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
 | It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
 | Its last hand-in, from …, is not known to have it | That item has handed in again since. Usually it amended the commit |
-| Landing fdd3dae of 'b1' | What was landed, for which item, and one branch where the result is now, the published line before all others. It has a time only if it brought its item (`--work`) a new commit, and only once. The others come last. A landing that began on top of the commit is not shown |
+| Landing fdd3dae of 'b1' | What was landed, for which item, and one branch where the result is now, the published line before all others. The time is when that was written down first. A landing that began on top of the commit is not shown |
+| time not stored | An older version landed it, and wrote down no time. These come last |
 | may have brought it | Nobody knows if the commit was there before that landing. Where it began is not written down or not in Git here, or the history here was fetched in part |
 
 - **It never says that something did not happen.** Git throws commits away, the store forgets, and there are other
@@ -109,8 +110,11 @@ to say it named the wrong item on some ordinary day.
   way to whoever made it.
 - **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
   commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
-  write it down), a history that was fetched in part, a damaged store. Only what is older than the commit by more than a
-  day is left out. So much the clocks of two machines can differ.
+  write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
+  store. Only what is older than the commit by more than a day is left out. So much the clocks of two machines can
+  differ.
+- If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
+  repository. Then the list says so, and which command names what is lost.
 - **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is
   another, for threads that have that one alone. So ask there as well, with `--workspace`. Of the landings in a
   repository the store keeps the last 250 or so, and versions from before 24 December kept the last one alone.

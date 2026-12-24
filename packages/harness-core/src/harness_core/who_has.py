@@ -15,8 +15,9 @@ The number of commands and of reads does not depend on how many commits are aske
 import json
 import os
 import sqlite3
+import sys
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -71,10 +72,6 @@ class _Item:
     given: list[tuple[When, Mapping[str, str]]] = field(
         default_factory=list[tuple[When, Mapping[str, str]]]
     )
-    # When a landing brought it a new commit, by repository and commit.
-    landed: dict[tuple[str, str], When] = field(
-        default_factory=dict[tuple[str, str], When]
-    )
 
 
 def _table(said: object) -> Row:
@@ -100,7 +97,7 @@ def _items(config: paths.HarnessPaths, ws: Path) -> dict[str, _Item]:
         ).fetchall()
         history = db.execute(
             "SELECT work_id, kind, meta_json, created_at, id FROM work_events"
-            " WHERE kind IN ('start', 'submit', 'applied') ORDER BY id"
+            " WHERE kind IN ('start', 'submit') ORDER BY id"
         ).fetchall()
     items = {
         wid: _Item(key or wid, _CLOSED.get(status, "open"), ticket)
@@ -116,10 +113,6 @@ def _items(config: paths.HarnessPaths, ws: Path) -> dict[str, _Item]:
             commits = _table(entry.get("commits"))
             where = _table(entry.get("trees"))
             item.given.append((when, {repo: _id(commits.get(repo)) for repo in where}))
-        elif kind == "applied":
-            # One that waits for its deployment names no repository.
-            made = str(entry.get("repo")), _id(entry.get("landed_sha"))
-            item.landed.setdefault(made, when)
         elif item.began is None:
             # Opened again it begins with its own commits.
             item.began = {
@@ -253,12 +246,16 @@ class _Git:
         return ref if taken else short
 
 
-def _names(git: _Git, commits: Sequence[str]) -> dict[str, str]:
+def _names(
+    git: _Git, commits: Sequence[str], unread: dict[str, None]
+) -> dict[str, str]:
     """Another name by which Git has each of these commits here, where it has one.
 
     The first choice is a folder without a branch, then a tag or what a lead keeps, and last
     what T3 keeps for itself. There can be tens of thousands. So this is asked only of commits
     that are on no branch. Whatever a branch has need not be looked through for that.
+
+    Git can have lost a commit below one of them. That hides nothing else, and goes to `unread`.
     """
     if not commits:
         return {}
@@ -275,17 +272,26 @@ def _names(git: _Git, commits: Sequence[str]) -> dict[str, str]:
         if "detached" in one
     ]
     rows.sort()
-    names = dict[str, tuple[int, str]]()
-    behind = _commits(git.repo, [tip for *_, tip in rows])
-    for (kind, name, _), commit in zip(rows, behind, strict=True):
-        if commit:
-            names.setdefault(commit, (kind, name))
+    behind = tips = [tip for *_, tip in rows]
     without = [f"^{tip}" for tip in git.branches.values() if tip in git.bit]
+    how = ("rev-list", "--topo-order", "--parents", "--missing=print", "--stdin")
+    try:
+        behind = _commits(git.repo, tips)
+        raw = parity.read(git.repo, *how, data=lines([*tips, *without]))
+        below = raw.decode("ascii").splitlines()
+    except HarnessError:
+        # Git goes on past a commit that is gone, and stops at one that is damaged.
+        below = [*filter(None, behind), "?"]
+    names = dict[str, tuple[int, str]]()
+    for (kind, name, _), commit in zip(rows, behind, strict=True):
+        names.setdefault(commit, (kind, name))
     found = dict[str, tuple[int, int, str]]()
     # The best of all that have it, and among equal ones the first on the way down.
-    for n, (commit, parents) in enumerate(
-        _history(git.repo, [*names, *without])[0].items()
-    ):
+    for n, (commit, *parents) in enumerate(map(str.split, below)):
+        if commit[0] == "?":
+            what = f"a part of the history of tags and other names in {git.repo.name}"
+            why = "`git fsck --connectivity-only` names what is lost or damaged"
+            unread[f"{what} (Git can't read it, and {why})"] = None
         if commit in names:
             own = names[commit][0], n, names[commit][1]
             found[commit] = min(own, found.get(commit, own))
@@ -326,14 +332,14 @@ class _Store:
     """What the store says of one repository."""
 
     items: Mapping[str, _Item]
-    # Each landing with its time, the oldest first.
-    landed: Sequence[tuple[When | None, landings.Landing]]
+    # The oldest first.
+    landed: Sequence[landings.Landing]
     given: Mapping[str, Sequence[tuple[When, str]]]
     began: Mapping[str, Sequence[str]]
 
     def tips(self) -> set[str]:
         found = {commit for some in self.given.values() for _, commit in some}
-        found |= {c for _, x in self.landed for c in (x.commit, x.source_oid, x.onto)}
+        found |= {c for x in self.landed for c in (x.commit, x.source_oid, x.onto)}
         return found.union(*self.began.values()) - {""}
 
     def said(
@@ -344,7 +350,7 @@ class _Store:
         What may have had it too, and nobody can look into any more, goes to `unread`.
         """
         found = list[tuple[When | None, Row]]()
-        for when, one in self.landed:
+        for one in self.landed:
             ends = {one.commit, one.source_oid}
             has = any(git.holds(end, bits) for end in ends)
             if git.holds(one.onto, bits) or not has and ends <= git.bit.keys():
@@ -356,15 +362,15 @@ class _Store:
             row |= {"source": one.source_oid, "on": git.on(git.has.get(one.commit, 0))}
             row |= {"sure": one.onto in git.bit and not git.cut}
             if has:
-                found.append((when, row))
+                # In the same second it comes after what was handed in.
+                found.append(((one.at, sys.maxsize) if one.at else None, row))
                 if one.onto not in git.bit:
                     # An older version did not write that down, or Git has thrown it away.
                     unread[f"where the landing {_landing(row)} began"] = None
                 continue
-            # A copy is as old as its landing. When it is gone too, only the item can have the time.
-            at = when[0] if when else git.times.get(one.commit, made)
-            if at >= made:
-                name = _landing(row) + (f" from {_when(at)}" if when else "")
+            # An older version wrote down no time. Then a copy that is still there is as old as its landing.
+            if (one.at or git.times.get(one.commit, made)) >= made:
+                name = _landing(row) + (f" from {_when(one.at)}" if one.at else "")
                 why = "(may have brought it: some of it is not in Git here)"
                 unread[f"the landing {name} {why}"] = None
         for wid, given in self.given.items():
@@ -406,7 +412,8 @@ def _blocks(
     branched = 0
     for tip in git.branches.values():
         branched |= git.bit.get(tip, 0)
-    under = _names(git, [one for one in commits if not git.has[one] & branched])
+    alone = [one for one in commits if not git.has[one] & branched]
+    under = _names(git, alone, unread)
     blocks: dict[tuple[int, str, str], list[str]] = defaultdict(list)
     for commit in commits:
         where = made.get(commit, ""), under.get(commit, "")
@@ -439,14 +446,6 @@ def _shut(what: str, at: Path, error: Exception) -> str:
 def _store(
     name: str, items: Mapping[str, _Item], landed: Sequence[landings.Landing]
 ) -> _Store:
-    # Of two landings of the same commit for the same item nobody knows which one the time is of.
-    often = Counter((one.work_id, one.commit) for one in landed)
-    times = {
-        (wid, commit): when
-        for wid, item in items.items()
-        for (repo, commit), when in item.landed.items()
-        if repo == name and often[wid, commit] == 1
-    }
     given = {
         wid: [
             (when, said.get(name, ""))
@@ -457,7 +456,7 @@ def _store(
     }
     return _Store(
         items,
-        [(times.get((one.work_id, one.commit)), one) for one in landed],
+        landed,
         given,
         {wid: (one.began or {}).get(name, ()) for wid, one in items.items()},
     )
