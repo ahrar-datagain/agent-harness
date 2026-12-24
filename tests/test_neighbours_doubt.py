@@ -1416,6 +1416,156 @@ def test_what_rests_in_a_folder_costs_nothing_when_somebody_works_beside_it(
     assert len(tried) == 2
 
 
+def many_files(one: Machine) -> list[str]:
+    names = [f"m{n}.py" for n in range(neighbours_look.AT_ONCE + 5)]
+    for name in names:
+        (one.root / name).write_text(CODE)
+    one.git("add", "-A")
+    one.git("commit", "-qm", "many")
+    return names
+
+
+def swap(one: Machine, at: Path, names: list[str], old: str, new: str) -> None:
+    for name in names:
+        (at / name).write_text((at / name).read_text().replace(old, new))
+    one.ask(at)
+
+
+def test_files_that_are_swapped_for_a_moment_are_told_to_nobody(one: Machine) -> None:
+    """A check puts the files of another version into the folder, and a little later its own again."""
+    names = many_files(one)
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.edits(a, "found = 0", "found = 7", names[0])
+    now = time.time()
+    one.look(now)
+
+    def lines() -> list[str]:
+        return one.seen("alpha")["machines"][0]["unread"]
+
+    swap(one, b, names, "found = 0", "found = 9")
+    one.look(now + 5)
+    assert not listed(one)["beta"]["changes"] and not one.told("alpha")
+    assert lines() == ["many files changed at once in beta, which soon count"]
+    # Somebody else goes on, and that is no second look at this one.
+    one.ask(a)
+    one.look(now + 10)
+    assert not listed(one)["beta"]["changes"] and len(lines()) == 1
+    swap(one, b, names, "found = 9", "found = 0")
+    one.look(now + 15)
+    one.look(now + 40)
+    assert not listed(one)["beta"]["changes"] and not lines()
+    # And if they stay they count, at the first look half a minute later, whoever works then.
+    swap(one, b, names, "found = 0", "found = 8")
+    one.look(now + 45)
+    one.edits(b, "found = 1", "found = 2", names[0])
+    one.look(now + 60)
+    assert not listed(one)["beta"]["changes"]
+    one.ask(a)
+    one.look(now + 80)
+    assert len(listed(one)["beta"]["changes"]["project"]) == len(names)
+    assert not lines() and "The work of beta" in one.told("alpha")
+
+
+def test_many_files_in_a_folder_of_several_count_for_each_folder(one: Machine) -> None:
+    """Two threads can be in two folders of one checkout. Each has its own last look."""
+    names = many_files(one)
+    for name in ("sub", "part"):
+        (one.root / name).mkdir()
+    one.thread("alpha", folder=one.root / "sub")
+    one.thread("beta", folder=one.root / "part")
+    one.thread("gamma", own=False)
+    now = time.time()
+    one.look(now)
+    swap(one, one.root, names, "found = 0", "found = 9")
+    for at in ("sub", "part"):
+        one.ask(one.root / at)
+    one.look(now + 5)
+
+    def open_() -> dict[str, int]:
+        with neighbours.writing(one.config.state) as db:
+            rows = db.execute("SELECT name, said FROM kept WHERE name GLOB 'folder:*'")
+            return {
+                name.rpartition("/")[2]: sum(
+                    map(len, json.loads(said)["loose"].values())
+                )
+                for name, said in rows
+            }
+
+    assert set(open_().values()) == {0}
+    one.look(now + 40)
+    assert set(open_().values()) == {len(names)}
+
+
+def test_many_files_in_one_repository_count_while_somebody_works_in_another(
+    one: Machine,
+) -> None:
+    box = one.home / "Documents/box"
+    names = [f"m{n}.py" for n in range(neighbours_look.AT_ONCE + 5)]
+    for name in ("api", "web"):
+        at = box / name
+        at.mkdir(parents=True)
+        for file in names:
+            (at / file).write_text(CODE)
+        one.git("init", "-q", "-b", "main", at=at)
+        one.git("add", "-A", at=at)
+        one.git("commit", "-qm", name, at=at)
+    one.thread("alpha", folder=box)
+    now = time.time()
+    one.look(now)
+    swap(one, box / "web", names, "found = 0", "found = 9")
+    # Only the other repository is named from now on, before and after the half minute.
+    for later, lines, open_ in ((5, 1, 0), (20, 1, 0), (40, 0, len(names))):
+        one.look(now + later)
+        assert len(one.seen("alpha")["machines"][0]["unread"]) == lines, later
+        changes = listed(one)["alpha"]["changes"]
+        assert sum(map(len, changes.values())) == open_, later
+        one.ask(box / "api")
+
+
+def test_a_folder_that_nobody_has_read_yet_counts_at_once(one: Machine) -> None:
+    a = one.thread("alpha")
+    for n in range(neighbours_look.AT_ONCE + 5):
+        (a / f"m{n}.py").write_text(CODE)
+    one.ask(a)
+    one.look()
+    assert len(listed(one)["alpha"]["changes"]["project"]) > neighbours_look.AT_ONCE
+
+
+def test_many_files_after_a_failure_wait_no_longer_than_others(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And the half minute begins when the folder was read, not when a slow look began."""
+    names = many_files(one)
+    a = one.thread("alpha")
+    now, real = time.time(), own_changes.loose
+    one.look(now)
+
+    def fails(*_: object) -> Any:
+        raise HarnessError("leak_git_failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(own_changes, "loose", fails)
+        for later in (5, 40):
+            one.ask(a)
+            one.look(now + later)
+    swap(one, a, names, "found = 0", "found = 9")
+    clock = time.monotonic
+
+    def slow(checkout: Path, languages: str) -> Any:
+        found = real(checkout, languages)
+        monkeypatch.setattr(time, "monotonic", lambda: clock() + 20)
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(own_changes, "loose", slow)
+        one.look(now + 101)
+    monkeypatch.setattr(time, "monotonic", clock)
+    one.look(now + 140)
+    assert not listed(one)["alpha"]["changes"]
+    one.look(now + 152)
+    assert len(listed(one)["alpha"]["changes"]["project"]) == len(names)
+
+
 def test_a_look_that_is_cut_off_does_not_begin_again_with_what_failed(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

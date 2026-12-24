@@ -19,13 +19,28 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
   - What the two share is a tenth or more of what one of them changes. Whoever takes away or rewrites a whole file shares
     every place in it. Then all that they share is named, and both are told.
   - Both have a migration with the same number. Both are told.
-  - Both change the same function, however long ago, and no more than three threads change it. Both are told "Write to it
-    only if your lines meet". Nobody can see from here whether they do, so nobody waits for an answer. What more than
-    three threads change is mostly a large screen or a helper of many tests.
+  - Both change the same function, however long ago, and no more than three threads change it. What more than three
+    threads change is mostly a large screen or a helper of many tests. What is said then depends on what Git says, below.
 - **Everything else is a small part and only listed**, in `harness radar` and `harness radar who`. Most threads of a large
   project share something small with many others. A small part that grows is told then.
+- **Where both work on one machine, Git is asked whether their lines clash**, with what lies in the two folders now:
+  - "Your lines would clash in total in app/export.py": Git could not merge there what the two have done themselves. Then
+    they are asked to settle it, however small it is, also where more than three threads change it, and at the top of a file
+    outside of any function.
+  - "Git would merge your lines without a clash so far": it says no more than that. Two that share much are still asked to
+    settle it, because one can break the other's work without a clash. Two that share only a function are told nothing.
+  - Nothing is said where nobody can know it: two machines, a file that is new, renamed or deleted, one that is not text or
+    has another way to merge in `.gitattributes`, or no answer from Git. Nor if one of them works right beside a line that
+    the other one only took over from others: then it could be a clash with somebody else. Then of one function both are
+    told "Write to it only if your lines meet", and nobody waits for an answer.
+  - Nothing new is said to two threads while Git is asked for them, except one number for two migrations. A clash that begins
+    later is told, once for each pair and place. That it is over is only shown in `harness radar`. Once the two have talked
+    about it, nothing more is said of it. A talk from before it began does not count.
+  - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never answered comes
+    first. No hook and no other machine waits for it: only the one process that looks here asks Git.
 - **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
-  other threads are named in one reading: first those that wait for an answer, then those who were at it last.
+  other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then
+  those who were at it last.
 - **Where an answer is expected, only one is asked to write**: the one whose change made them meet. The other one reads "It has
   been told to write to you, so answer there", and the call for the case that nothing comes by its next turn.
 - A thread that rests reads its lines when its next turn starts. Until then it changes nothing.
@@ -84,6 +99,18 @@ What is left unpublished on the branch of a settled thread is not in it.
 **What a thread has changed itself.** A branch holds much that others made. Its own are the commits that its own Git log
 says were made there, and what is in no commit yet. A commit that several branches have belongs to the one that made it
 first. A copy, by cherry-pick or rebase, is the same commit. In one that was amended, only what is new in it is new.
+
+**Whether lines clash is what Git's own merge says.** It gets only the files that two threads share, in an empty
+repository of our own that is gone afterwards. So nothing is written where somebody works, no merge that somebody has set
+up is run, and it costs about the same for one pair as for a hundred. Of each thread counts what came after the last commit
+that it took over from others, for each file by itself: a commit of others on the same branch that has not changed the file
+is passed over. If the two began with different contents, what one has done is first carried over to what the other one
+began with, and the other way round. "Git would merge" is only said if all that both have done to the file is known.
+
+**Very many files at once count a little later.** If more than 30 files are open in a folder that were not at its last
+look, they count at the first look half a minute later, if they are still open. A check that swaps the files of its folder
+for a moment would else meet everybody. The number comes from 1,111 commits on three machines: 98 of 100 change no more
+files than that, and between two looks lies much less than a commit.
 
 **What is published is nobody's open change**, on all machines as soon as one of them knows it. The lines are `live` and
 `qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote.

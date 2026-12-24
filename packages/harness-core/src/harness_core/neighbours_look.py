@@ -23,6 +23,7 @@ from harness_core import (
     files,
     migration_view,
     neighbours,
+    neighbours_clash,
     neighbours_place,
     own_changes,
     paths,
@@ -67,6 +68,10 @@ from harness_core.threads import Address
 
 ALL_S: Final = 60
 """How old what is known of a folder may be in which a thread is running. A hook that names it does not wait for that."""
+AT_ONCE: Final = 30
+"""More files than this that were not open in a folder at its last look count only half a minute later, if they are still
+open. A check that swaps the files of its folder for a moment changes all that everybody else does. Of 1,111 commits on
+three machines 98 in 100 had no more."""
 ALSO: Final = 1
 """How many folders go along with each look that nobody has named."""
 STAYS_S: Final = 60
@@ -415,13 +420,16 @@ def look(
     now: float | None = None,
     asked: Sequence[str] | None = None,
     memory: Memory | None = None,
+    waits: bool = False,
 ) -> bool:
-    """Read what has changed here, and compare. True if there is something that other machines do not know yet."""
+    """Read what has changed here, and compare. True if there is something that other machines do not know yet. `waits`
+    says that somebody from one of them waits for it."""
     one = _Look(
         config,
         time.time() if now is None else now,
         neighbours.asked(config.state) if asked is None else asked,
         memory or Memory(),
+        waits,
     )
     try:
         return one.run()
@@ -456,6 +464,7 @@ class _Look:
     now: float
     asked: Sequence[str]
     memory: Memory
+    waits: bool = False
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
     # The repositories of which something was read that is in no part yet, also by a look that was cut off.
     due: set[str] = field(default_factory=set[str])
@@ -465,6 +474,7 @@ class _Look:
     # a stroke behind it. Each with the reason, the time, and how long it is left alone. Nothing else knows of it.
     failed: dict[str, list[Any]] = field(default_factory=dict[str, list[Any]])
     ends: float = float("inf")
+    began: float = field(default_factory=time.monotonic)
 
     @contextmanager
     def step(self) -> Generator[None]:
@@ -496,6 +506,10 @@ class _Look:
         """Whether it has failed and is to be tried again."""
         _, at, rest = self.failed.get(what, ("", self.now, 1))
         return not 0 <= self.now - at < rest
+
+    def stayed(self, since: float) -> bool:
+        """Whether many files that changed at once have had their time."""
+        return not 0 <= self.now - since < ONCE_MORE_S
 
     def keep(self, said: Mapping[str, object]) -> None:
         with neighbours.writing(self.config.state) as db:
@@ -604,19 +618,26 @@ class _Look:
                 keep(db, now, offer=offer)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
             # Who runs and who rests is said in a line as well, and need not be of this second.
-            if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
+            asks = (
                 compare(db, state, seen.machine, now)
+                if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S
+                else []
+            )
+        neighbours_clash.settle(state, seen.machine, now, asks, self.waits)
         return news
 
     def blind(self, folders: Mapping[str, Row]) -> list[tuple[str, str]]:
         """A line for each that could not be read, and the repository it is about. What is no more is forgotten."""
+        found: set[tuple[str, str]] = set()
         about: dict[str, set[str]] = {}
         for at, folder in folders.items():
             about[f"{at}/"] = {git for _, git in folder["checkouts"]}
             for one, git in folder["checkouts"]:
                 about[one] = about[git] = {git}
+                if one in folder.get("many", {}):
+                    said = f"many files changed at once in {Path(one).name}, which soon count"
+                    found.add((said, git))
         self.failed = {what: one for what, one in self.failed.items() if what in about}
-        found: set[tuple[str, str]] = set()
         for what, (code, *_) in self.failed.items():
             for git in about[what] or {""}:
                 main = Path(git).parent.name if git else Path(what).name
@@ -668,9 +689,12 @@ class _Look:
             said = {THREADS: {**last, "trouble": seen.trouble}}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
+            asks = []
             if news:
                 keep(db, self.now, news=self.now)
-                compare(db, self.config.state, seen.machine, self.now)
+                asks = compare(db, self.config.state, seen.machine, self.now)
+        state = self.config.state
+        neighbours_clash.settle(state, seen.machine, self.now, asks, self.waits)
         return news
 
     def folders(
@@ -784,7 +808,10 @@ class _Look:
         found |= {at for at in who if f"folder:{at}" not in kept}
         for at in who.keys() - found:
             inside = kept[f"folder:{at}"][1]["checkouts"]
-            if any(map(self.again, (f"{at}/", *(one for one, _ in inside)))):
+            many = kept[f"folder:{at}"][1].get("many", {}).values()
+            if any(map(self.again, (f"{at}/", *(one for one, _ in inside)))) or any(
+                map(self.stayed, many)
+            ):
                 found.add(at)
         late = {
             at: abs(self.now - kept[f"folder:{at}"][0])
@@ -807,6 +834,7 @@ class _Look:
         last = before.get("links", []), before.get("checkouts", [])
         links, checkouts = self.tries(f"{at}/", holds, last)
         loose: Row = {}
+        many: dict[str, float] = {}
         read: list[str] = []
         for checkout, git in checkouts:
             meant = any(
@@ -815,12 +843,25 @@ class _Look:
             )
             said: Row = before.get("loose", {}).get(checkout, {})
             known = before and [checkout, git] in before["checkouts"]
-            if not known or not inside or meant or self.again(checkout):
+            since = before.get("many", {}).get(checkout)
+            stayed = since is not None and self.stayed(since)
+            if not known or not inside or meant or stayed or self.again(checkout):
                 read.append(git)
                 ask = partial(_loose, Path(checkout), languages, said)
-                said = self.tries(checkout, ask, said)
+                new = self.tries(checkout, ask, said)
+                if known and not stayed and len(new.keys() - said.keys()) > AT_ONCE:
+                    # Of now, because this look may have begun long ago.
+                    late = self.now + time.monotonic() - self.began
+                    many[checkout] = late if since is None else since
+                else:
+                    said = new
+            elif since is not None:
+                many[checkout] = since
             loose |= {checkout: said} if said else {}
-        return {"checkouts": checkouts, "links": links, "loose": loose, "read": read}
+        return {
+            **{"checkouts": checkouts, "links": links, "loose": loose},
+            **{"many": many, "read": read},
+        }
 
 
 def _loose(checkout: Path, languages: str, last: Row) -> Row:

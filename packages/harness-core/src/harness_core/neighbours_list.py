@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, neighbours, own_changes, threads
-from harness_core.neighbours import CROWD, Row, address
+from harness_core.neighbours import APART, CLASH, CROWD, Row, address
 from harness_core.threads import Address
 
 SAME_S: Final = 60
@@ -622,7 +622,7 @@ def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bo
             by = all_.changes.get((thing.partition("\t")[0], path), {})
             for n, who in enumerate(((here, me), address(peer))):
                 whole = 1 if place else len(by.get(who, ()))
-                number = place.startswith("migration ")
+                number = neighbours.numbered(one.said)
                 shared[me, peer][n] += LARGEST if number else whole
     much = {
         (me, peer)
@@ -640,22 +640,56 @@ def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bo
     }
 
 
-def compare(db: Any, state: Path, here: str, now: float) -> None:
-    """Write down for each thread of this machine what it shares with others, and what it has not been told yet."""
+class _Told(NamedTuple):
+    """What is known of one line: see `told` in `neighbours`. `asked` is what `_of_lines` says, as text."""
+
+    began: float
+    last: float = 0.0
+    at: float | None = 0.0
+    settled: int = 0
+    light: int = 0
+    lines: str = ""
+    warned: int = 0
+    asked: str | None = None
+
+    def said(self, thing: Row) -> str:
+        more = {"light": self.light, "lines": self.lines, "warned": self.warned}
+        return text({**thing, **more, "asked": json.loads(self.asked or "[]")})
+
+
+class Ask(NamedTuple):
+    """Whether the lines of two threads clash at one place of a file, before the first of them is told of it. With the
+    times at which the two changed it, so that an answer is not taken for a later one, and when it was answered last."""
+
+    key: tuple[str, str, str]
+    times: list[float]
+    last: float
+    folders: tuple[str, str]
+    repository: str
+    path: str
+    place: str
+
+
+def compare(db: Any, state: Path, here: str, now: float) -> list[Ask]:
+    """Write down for each thread of this machine what it shares with others, and what it has not been told yet.
+
+    Of two that both work here Git can say whether their lines clash. What is to be asked comes back, and until all of a
+    pair is answered nothing changes for it. `neighbours_clash.settle` asks and compares again."""
     all_, found = world(db, here)
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
-    ask = """SELECT me, peer, thing, since, latest, at, settled, coalesce(said ->> 'light', 0) FROM told"""
+    ask = """SELECT me, peer, thing, since, latest, at, settled, coalesce(said ->> 'light', 0),
+        coalesce(said ->> 'lines', ''), coalesce(said ->> 'warned', 0), said ->> 'asked' FROM told"""
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
-    old: dict[tuple[str, str, str], tuple[float, float, float | None, int, int]] = {}
+    old: dict[tuple[str, str, str], _Told] = {}
     renamed: list[tuple[str, str, str]] = []
-    for me, peer, thing, began, latest, at, settled, light in db.execute(ask):
+    for me, peer, thing, began, latest, at, settled, light, *more in db.execute(ask):
         if at == READY and neighbours.slot(me) not in lying:
             at = now
         to = join(threads.follow(all_.moved, address(peer))) if peer else ""
-        old[me, to, thing] = began, latest, at, settled, light
+        old[me, to, thing] = _Told(began, latest, at, settled, light, *more)
         if to != peer:
             renamed.append((me, peer, thing))
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", renamed)
@@ -666,49 +700,66 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     real = _real(all_, found, here)
     rows: list[tuple[Any, ...]] = []
     ready: dict[str, list[Row]] = defaultdict(list)
+    lines_, asks = _of_lines(db, all_, here, found, real, old, now)
+    # Nothing new is said to two of whom only a part is known.
+    open_ = {ask.key[:2] for ask in asks}
     # The latest first. Only the first few are named in one reading.
     in_turn = sorted(found.items(), key=lambda one: -max(one[1].mine, one[1].theirs))
     for (me, peer, thing), (mine, theirs, _, said) in in_turn:
+        key = me, peer, thing
+        was = old.get(key, _Told(now))
+        began, last, at, settled, light, before, warned, _ = was
+        # For one number for two migrations no line has to be known.
+        if (me, peer) in open_ and not neighbours.numbered(said):
+            if at == READY:
+                who = _named(all_, here, me, peer, last_)
+                ready[me].append({**who, **said, "light": light, "lines": before})
+            if key in old:
+                rows.append((*key, *was[:4], was.said(said)))
+            continue
         # Nobody could have said it before both machines knew of each other.
         base = max(
             since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
         )
         latest = max(mine, theirs)
-        key = me, peer, thing
-        began, last, at, settled, light = old.get(key, (now, 0.0, 0.0, 0, 0))
         again = latest > max(base, last + SAME_S)
-        if at == 0 and again or light and real.get(key):
-            # Now it is much. So far nobody was asked to write.
+        lines, asked = lines_.get(key, ("", []))
+        both = (here, me), address(peer)
+        talked = min(all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0))
+        new = at == 0 and again or bool(light and real.get(key))
+        # Whoever was told something else hears it once if their lines begin to clash. Not if they have talked since.
+        if lines == CLASH and not warned and (light or before == APART):
+            new = new or not (at and talked > began)
+        if new:
+            # Also if it is much only now, or they clash only now. So far nobody was asked to write.
             at = None
         if at is None:
             # It begins when it is told. Until then it is only listed.
             began, settled = now, 0
         # Once they have talked about it, it stays settled. T3's messages are read only for a day.
-        settled, talked = int(settled == 1), 0.0
-        if peer and not settled:
-            both = (here, me), address(peer)
-            talked = min(
-                all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0)
-            )
-            settled = int(talked > began - TALK_S)
+        settled = int(settled == 1 or bool(peer) and talked > began - TALK_S)
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         # What lies ready stays there, whatever becomes of it: the other one may have been told.
-        tells = at == READY or at is None and key in real
+        much = real.get(key)
+        says = {CLASH: True, APART: bool(much)}.get(lines, much is not None)
+        tells = at == READY or at is None and says
         if at is None:
-            light = int(tells and not real[key])
+            light = int(tells and not much and lines != CLASH)
         if tells and settled:
             # The two are in touch, and nobody has to do anything. If that was before this began, it may have been about
             # something else. Then it is said once they have not talked for a while and one of them changes it again.
             # Both machines have the same times of the talk and of the edits, whichever of them hears what first.
             at = now if talked > min(began, latest) else 0
         elif tells and peer:
-            begins = _begins((here, me), address(peer), *last_[me, peer])
-            who = {**_about(all_, address(peer)), "begins": begins, "peer": peer}
-            ready[me].append({**who, **said, "light": light})
-            at = READY
-        kept_ = text({**said, "light": light})
-        rows.append((*key, began, latest, at, settled, kept_))
+            who = _named(all_, here, me, peer, last_)
+            ready[me].append({**who, **said, "light": light, "lines": lines})
+            at, warned = READY, int(warned or lines == CLASH)
+        if settled and at:
+            # They know it of each other, and nobody asks Git any more.
+            lines = ""
+        is_ = _Told(began, latest, at, settled, light, lines, warned, text(asked))
+        rows.append((*key, *is_[:4], is_.said(said)))
     neighbours.lay(state, ready, lying)
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
     gone = [key for key in old if key not in found]
@@ -729,6 +780,64 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     for machine, _ in all_.people:
         counts[machine] += 1
     keep(db, now, counts=counts, unread=all_.unread)
+    return asks
+
+
+def _of_lines(
+    db: Any,
+    all_: World,
+    here: str,
+    found: Found,
+    real: Mapping[tuple[str, str, str], bool],
+    old: Mapping[tuple[str, str, str], _Told],
+    now: float,
+) -> tuple[dict[tuple[str, str, str], tuple[str, list[float]]], list[Ask]]:
+    """What Git has said of the lines of two that work here, with the two times of their changes and its own. And what is
+    to be asked: each place once a minute, if somebody has changed it since."""
+    said = migration_view.kept(db, "clash").get("clash", {})
+    lines: dict[tuple[str, str, str], tuple[str, list[float]]] = {}
+    asks: list[Ask] = []
+    for key, (mine, theirs, *_) in found.items():
+        me, peer, thing = key
+        if not peer or address(peer)[0] != here:
+            continue
+        was = old.get(key, _Told(now))
+        # What is only listed is told if it clashes, to whoever can still do something. So a talk settles only what was told,
+        # and not what began after it.
+        if (
+            was.settled == 1
+            and was.at
+            or key not in real
+            and all_.people[here, me]["finished"]
+        ):
+            continue
+        asked: list[float] = json.loads(was.asked or "[]")
+        answer = was.lines
+        if new := said.get("\t".join(key)):
+            *asked, answer = new
+        lines[key] = answer, asked
+        if asked and (asked[:2] == [mine, theirs] or 0 <= now - asked[2] < SAME_S):
+            continue
+        id_, path, place = thing.split("\t")
+        by = all_.changes.get((id_, path), {})
+        both = (here, me), address(peer)
+        one, other = (str(all_.people[who]["folder"]) for who in both)
+        if one != other and both[0] in by and both[1] in by:
+            last = asked[2] if asked else 0.0
+            asks.append(Ask(key, [mine, theirs], last, (one, other), id_, path, place))
+    # The latest first, as they are told.
+    return lines, sorted(asks, key=lambda ask: -max(ask.times))
+
+
+def _named(
+    all_: World,
+    here: str,
+    me: str,
+    peer: str,
+    last: Mapping[tuple[str, str], tuple[float, float]],
+) -> Row:
+    begins = _begins((here, me), address(peer), *last[me, peer])
+    return {**_about(all_, address(peer)), "begins": begins, "peer": peer}
 
 
 def _about(all_: World, who: Address) -> Row:

@@ -24,6 +24,7 @@ from harness_core import (
     locks,
     machines,
     neighbours,
+    neighbours_clash,
     neighbours_list,
     neighbours_look,
     neighbours_meet,
@@ -109,8 +110,10 @@ class Machine:
                 ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"), f"@{int(when)} +0000"
             )
         who = ("-c", "user.name=a", "-c", "user.email=a@example.org")
+        # A newer Git would tidy up after a commit in the background, and have a file of its own there for a moment.
+        calm = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
         ran = subprocess.run(
-            ["git", *who, *args],
+            ["git", *who, *calm, *args],
             cwd=at or self.root,
             env=env,
             capture_output=True,
@@ -344,6 +347,11 @@ def adds_much(one: Machine, at: Path, name: str = "") -> None:
         one.edits(at, f"x + {n}\n", f"x - {n}\n", file)
 
 
+def unknown(asks: Any, *_: object) -> dict[Any, str]:
+    """As between two machines, where Git cannot say whether lines clash."""
+    return {ask.key: "" for ask in asks}
+
+
 def much_else(one: Machine, *names: str) -> list[Path]:
     """Threads that change much, each in a file of its own."""
     found = [one.thread(name) for name in names or ("alpha", "beta")]
@@ -373,7 +381,10 @@ def a_small_part(one: Machine, a: Path, b: Path) -> None:
     one.edits(b, "{}", '{"b": 1}', "words.json")
 
 
-def test_a_small_part_is_listed_and_interrupts_nobody(one: Machine) -> None:
+def test_a_small_part_is_listed_and_interrupts_nobody(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     a, b = much_else(one)
     a_small_part(one, a, b)
     one.look()
@@ -497,7 +508,10 @@ def test_where_an_answer_is_expected_comes_first(one: Machine) -> None:
     assert len(rest) == 5 and "1 more threads change the same places" in rest[-1]
 
 
-def test_what_was_only_a_hint_is_told_again_once_it_is_much(one: Machine) -> None:
+def test_what_was_only_a_hint_is_told_again_once_it_is_much(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     a, b = much_else(one)
     one.edits(b, "found += row", "found += 3 * row", when=long_ago())
     one.edits(a, "found += row", "found += 2 * row")
@@ -533,8 +547,9 @@ def test_of_a_thread_that_is_done_the_branch_is_named(
     first, way = one.told("alpha").splitlines()
     assert "(finished) also changes total in app.py" in first
     done = "That thread is done, don't write to it. Its work is not published yet"
-    assert way.startswith(f'{done} on the branch "child".')
-    asks = "If your lines meet, ask the one it worked for:"
+    clash = "Your lines would clash in total in app.py (project)."
+    assert way.startswith(f'{clash} {done} on the branch "child".')
+    asks = "Ask the one it worked for:"
     assert (asks in way and 'threadId="mcp:chief"' in way) == chief
     assert 'threadId="mcp:child"' not in way
     # Landed is landed.
@@ -545,7 +560,10 @@ def test_of_a_thread_that_is_done_the_branch_is_named(
     assert not one.told("alpha") and not one.seen("alpha")["overlaps"]
 
 
-def test_a_function_that_many_change_is_a_reason_for_none_of_them(one: Machine) -> None:
+def test_a_function_that_many_change_is_a_reason_for_none_of_them(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     names = [f"n{n}" for n in range(neighbours_list.FEW + 1)]
     for n, at in enumerate(much_else(one, *names)):
         one.edits(at, "found += row", f"found += {n + 2} * row")
@@ -554,7 +572,10 @@ def test_a_function_that_many_change_is_a_reason_for_none_of_them(one: Machine) 
     assert len(one.seen("n0")["overlaps"]) == neighbours_list.FEW
 
 
-def test_what_is_to_be_settled_is_shown_before_all_small_parts(one: Machine) -> None:
+def test_what_is_to_be_settled_is_shown_before_all_small_parts(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     names = [f"n{n}" for n in range(7)]
     a, *others = much_else(one, *names)
     for at in (a, others[0]):
@@ -603,7 +624,10 @@ def test_whoever_takes_away_the_whole_file_takes_all_of_it(one: Machine) -> None
         assert "big.py (project)" in said and "Settle it directly" in said, name
 
 
-def test_what_was_small_and_is_not_any_more_is_told_then_and_once(one: Machine) -> None:
+def test_what_was_small_and_is_not_any_more_is_told_then_and_once(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     a, b = much_else(one)
     a_small_part(one, a, b)
     one.look()
@@ -712,7 +736,10 @@ def test_what_lies_ready_is_taken_back_once_they_have_talked(one: Machine) -> No
     assert not one.told("alpha") and not one.told("beta")
 
 
-def test_a_talk_long_before_it_begins_has_settled_nothing(one: Machine) -> None:
+def test_a_talk_long_before_it_begins_has_settled_nothing(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     now = time.time()
     a, b = much_else(one)
     a_small_part(one, a, b)
@@ -1244,12 +1271,15 @@ def questions(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(own_changes, "git", counted)
     monkeypatch.setattr(parity, "git", counted)
+    monkeypatch.setattr(neighbours_clash, "git", counted)
     return asked
 
 
 def test_git_is_asked_as_often_for_many_threads_as_for_one(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # What is asked for a few pairs has its own test, and its own limit.
+    monkeypatch.setattr(neighbours_clash, "find", unknown)
     counts: list[int] = []
     at = one.root
     for size in (1, 12):
