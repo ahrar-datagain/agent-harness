@@ -1570,12 +1570,17 @@ def test_one_process_looks_for_all_and_ends_by_itself(
     assert neighbours.wants(state, str(a), now + neighbours.ALIVE_S + 1)
 
 
+@pytest.mark.parametrize("goes", [1, 2])
 def test_no_look_and_no_other_machine_waits_for_git(
-    one: Machine, monkeypatch: pytest.MonkeyPatch
+    one: Machine, monkeypatch: pytest.MonkeyPatch, goes: int
 ) -> None:
-    """Git takes much longer here than a look. What is not answered in one go comes after a rest, at the latest in the end."""
+    """Git takes much longer here than a look. What is not answered in one go comes after a rest, at the latest in the end.
+
+    What is left even then is for the next one that looks, which begins at once."""
     a = one.thread("alpha")
     state, did, spent = one.config.state, list[str](), [0.0]
+    began = list[int]()
+    monkeypatch.setattr(neighbours, "begin", lambda: began.append(1))
     costs = list[float]()
     ask = neighbours_list.Ask(("", "", ""), [], 0, ("", ""), "", "", "")
     left = neighbours_list.Asked("", 0, [ask])
@@ -1593,12 +1598,15 @@ def test_no_look_and_no_other_machine_waits_for_git(
         did.append("tell")
         self.next = float("inf")
 
-    def settle(_: Path, asked: neighbours_list.Asked) -> neighbours_list.Asked:
+    def settle(
+        _: Path, asked: neighbours_list.Asked, now: float
+    ) -> neighbours_list.Asked:
         if not asked.asks:
             return asked
         did.append("git")
         spent[0] += 10
-        return asked if did.count("git") == 1 else neighbours_list.Asked()
+        assert abs(now - time.time()) < 5
+        return asked if did.count("git") <= goes else neighbours_list.Asked()
 
     def nothing(_: int) -> int:
         return 0
@@ -1623,6 +1631,7 @@ def test_no_look_and_no_other_machine_waits_for_git(
     assert did == ["look", "tell", "git", "look", "tell", "look", "tell", "git"]
     # What Git has taken does not count for the rest after a look.
     assert costs == [0, 0, 0]
+    assert len(began) == neighbours.handed_over(state) == goes - 1
 
 
 def test_a_broken_list_stops_nobody_and_is_made_anew(

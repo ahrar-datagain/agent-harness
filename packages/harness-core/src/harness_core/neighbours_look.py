@@ -994,7 +994,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
             if memory.git.asks and now >= rests:
                 # Git has a rest of its own, so that no look waits for it, and nobody on another machine.
                 before = _spent()
-                memory.git = neighbours_clash.settle(state, memory.git)
+                memory.git = neighbours_clash.settle(state, memory.git, time.time())
                 cost = _spent() - before
                 compared += cost
                 rests = time.monotonic() + min(PAUSE * cost, ALL_S)
@@ -1031,5 +1031,8 @@ def _reads(config: paths.HarnessPaths) -> bool:
         stays.close()
     if teller.new.is_set():
         memory.git = compare_here(state)
-    neighbours_clash.settle(state, memory.git)
-    return bool(neighbours.noted(state)) or teller.due() < float("inf")
+    left = bool(neighbours_clash.settle(state, memory.git, time.time()).asks)
+    if left:
+        # Whoever begins next knows nothing of it.
+        neighbours.leaves_over(state)
+    return left or bool(neighbours.noted(state)) or teller.due() < float("inf")

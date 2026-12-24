@@ -489,12 +489,14 @@ def _lies(
     return {path: new.get(path) for path in plain if path in new or path not in loose}
 
 
-def settle(state: Path, asked: Asked) -> Asked:
+def settle(state: Path, asked: Asked, now: float | None = None) -> Asked:
     """Ask Git, and then compare again with the answers. What cannot be known is said as nothing, and then the line is as
     it would be without Git. What was never answered comes first, and what is too much comes back.
 
-    Only the one process that looks here asks, so no answer comes after a later one."""
-    here, now, asks = asked
+    Only the one process that looks here asks, so no answer comes after a later one. What came back has waited for its
+    turn, and an answer counts from `now`."""
+    here, compared, asks = asked
+    now = compared if now is None else now
     if not asks:
         return Asked()
     neighbours.goes_on(state)

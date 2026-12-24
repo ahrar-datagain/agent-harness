@@ -1,5 +1,6 @@
 """Whether the lines of two threads would clash: what Git says of it, and what the two are told."""
 
+import json
 import os
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -831,18 +832,23 @@ def test_of_many_pairs_a_few_are_asked_for_at_a_time(
 def test_what_is_left_after_one_go_comes_back(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """So nobody has to edit something before the next ones are asked for."""
+    """So nobody has to edit something before the next ones are asked for. Each answer counts from when it was given."""
     monkeypatch.setattr(neighbours_clash, "FILES", 1)
     names = [f"n{n}" for n in range(3)]
     for n, at in enumerate(much_else(one, *names)):
         one.edits(at, "found += row", f"found += {n + 2} * row")
     memory, state = neighbours_look.Memory(), one.config.state
     neighbours_look.look(one.config, memory=memory)
-    asked, pairs = memory.git, list[int]()
+    asked, pairs, now = memory.git, list[int](), time.time()
     while asked.asks:
         pairs.append(len({tuple(sorted(ask.folders)) for ask in asked.asks}))
-        asked = neighbours_clash.settle(state, asked)
+        asked = neighbours_clash.settle(state, asked, now + 60 * len(pairs))
     assert pairs == [3, 2, 1]
+    with neighbours.opened(state) as db:
+        assert db
+        said = db.execute("SELECT said FROM told").fetchall()
+    times = {json.loads(row)["asked"][2] for (row,) in said}
+    assert sorted(times) == [now + 60, now + 120, now + 180]
     assert all(one.told(name).count("would clash") == 2 for name in names)
 
 
