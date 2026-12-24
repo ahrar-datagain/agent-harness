@@ -82,7 +82,7 @@ bd57aaf  24 Dec 15:03  Writer  Read the pins once
 05ad472  24 Dec 15:15  Writer  Sort the slots by time
     Made on 'b2'. On 'b2'.
     24 Dec 15:17     EX-2, which asks, handed it in, open.
-    Nothing more is known of it here. Look at the branches and the author, and run this on the other machines.
+    This list knows no more of it. Look at the branches and the author, and run this on the other machines.
 ```
 
 A refused close prints this command for commits that are not the item's own. It takes commits and ranges as `git log`
@@ -97,6 +97,7 @@ to say it named the wrong item on some ordinary day.
 | --- | --- |
 | Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase, a pick or a landing makes a commit of its own. If 'b1' is not among the branches after it, it was most likely amended, rebased or reset since |
 | On 'main', 'b3' | The branches that have it now, here and at the server as of the last fetch: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
+| Git has it under 'refs/lead/x' | The list knows no branch that has it, only this name. Of all such names it says one: first a folder without a branch ("HEAD in …"), then a tag or what a lead keeps, then what T3 keeps for itself |
 | EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
 | It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
 | Its last hand-in, from …, is not known to have it | That item has handed in again since. Usually it amended the commit |
@@ -104,8 +105,8 @@ to say it named the wrong item on some ordinary day.
 | may have brought it | Nobody knows if the commit was there before that landing. Where it began is not written down or not in Git here, or the history here was fetched in part |
 
 - **It never says that something did not happen.** Git throws commits away, the store forgets, and there are other
-  machines. If nothing more is known of a commit, the branches, the author and those machines are the way to whoever made
-  it.
+  machines. If the list knows no more of a commit, its branches or its other name, the author and those machines are the
+  way to whoever made it.
 - **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
   commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
   write it down), a history that was fetched in part, a damaged store. Only what is older than the commit by more than a

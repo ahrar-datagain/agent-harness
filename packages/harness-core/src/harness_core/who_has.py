@@ -138,6 +138,18 @@ class _Range(NamedTuple):
     high: str
 
 
+def _commits(repo: Path, names: Sequence[str]) -> list[str]:
+    """The commit that each of these names in this checkout, in one question. For a tag it is the one behind it."""
+    asked = "".join(f"{name}^{{commit}}\n" for name in names)
+    how = ("cat-file", "--batch-check=%(objecttype) %(objectname)")
+    said = os.fsdecode(parity.read(repo, *how, data=os.fsencode(asked))).split("\n")
+    # Of a name that it does not know, or that can be several, Git says something else.
+    return [
+        one[7:] if one[:7] == "commit " and OID.fullmatch(one[7:]) else ""
+        for one in said[: len(names)]
+    ]
+
+
 def _asked(repo: Path, words: Sequence[str]) -> list[_Range]:
     """The words that name something in this checkout, in one question."""
     cut = [word.rpartition("..") for word in words]
@@ -147,14 +159,7 @@ def _asked(repo: Path, words: Sequence[str]) -> list[_Range]:
         for low, dots, high in cut
         for end in ((low or "HEAD", high or "HEAD") if dots else (high, high))
     ]
-    names = "".join(f"{end}^{{commit}}\n" for end in ends)
-    how = ("cat-file", "--batch-check=%(objecttype) %(objectname)")
-    said = os.fsdecode(parity.read(repo, *how, data=os.fsencode(names))).split("\n")
-    # Of a name that it does not know, or that can be several, Git says something else.
-    ids = [
-        one[7:] if one[:7] == "commit " and OID.fullmatch(one[7:]) else ""
-        for one in said
-    ]
+    ids = _commits(repo, ends)
     return [
         _Range(word, ids[2 * n] if cut[n][1] else "", ids[2 * n + 1])
         for n, word in enumerate(words)
@@ -212,7 +217,8 @@ class _Git:
             for ref, tip in refs.items()
             if ref.startswith((_HEADS, parity.REMOTE))
         }
-        self.root = parity.worktrees(repo)[0].get("branch", "")
+        self.folders = parity.worktrees(repo)
+        self.root = self.folders[0].get("branch", "")
         self.line = parity.resolve_line(refs, upstreams, self.root, setting)[0] or ""
         tips = own_changes.here(repo, {*self.branches.values(), *others})
         self.bit = {tip: 1 << n for n, tip in enumerate(tips)}
@@ -245,6 +251,48 @@ class _Git:
         short = ref.removeprefix(_HEADS).removeprefix(parity.REMOTE)
         taken = ref.startswith(_HEADS) and parity.REMOTE + short in self.branches
         return ref if taken else short
+
+
+def _names(git: _Git, commits: Sequence[str]) -> dict[str, str]:
+    """Another name by which Git has each of these commits here, where it has one.
+
+    The first choice is a folder without a branch, then a tag or what a lead keeps, and last
+    what T3 keeps for itself. There can be tens of thousands. So this is asked only of commits
+    that are on no branch. Whatever a branch has need not be looked through for that.
+    """
+    if not commits:
+        return {}
+    form = "--format=%(objectname) %(refname)"
+    listed = os.fsdecode(parity.read(git.repo, "for-each-ref", form)).splitlines()
+    rows = [
+        (1 + ref.startswith("refs/t3/"), ref, tip)
+        for tip, _, ref in (row.partition(" ") for row in listed)
+        if not ref.startswith((_HEADS, parity.REMOTE))
+    ]
+    rows += [
+        (0, f"HEAD in {one['worktree']}", one["HEAD"])
+        for one in git.folders
+        if "detached" in one
+    ]
+    rows.sort()
+    names = dict[str, tuple[int, str]]()
+    behind = _commits(git.repo, [tip for *_, tip in rows])
+    for (kind, name, _), commit in zip(rows, behind, strict=True):
+        if commit:
+            names.setdefault(commit, (kind, name))
+    without = [f"^{tip}" for tip in git.branches.values() if tip in git.bit]
+    found = dict[str, tuple[int, int, str]]()
+    # The best of all that have it, and among equal ones the first on the way down.
+    for n, (commit, parents) in enumerate(
+        _history(git.repo, [*names, *without])[0].items()
+    ):
+        if commit in names:
+            own = names[commit][0], n, names[commit][1]
+            found[commit] = min(own, found.get(commit, own))
+        if best := found.get(commit):
+            for parent in parents:
+                found[parent] = min(best, found.get(parent, best))
+    return {commit: found[commit][2] for commit in commits if commit in found}
 
 
 def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
@@ -355,9 +403,14 @@ def _blocks(
 
     commits = [commit for commit in reversed(git.parents) if wanted(commit)]
     made, shown = _made(git, unread), _shown(git.repo, commits)
-    blocks: dict[tuple[int, str], list[str]] = defaultdict(list)
+    branched = 0
+    for tip in git.branches.values():
+        branched |= git.bit.get(tip, 0)
+    under = _names(git, [one for one in commits if not git.has[one] & branched])
+    blocks: dict[tuple[int, str, str], list[str]] = defaultdict(list)
     for commit in commits:
-        blocks[git.has[commit], made.get(commit, "")].append(commit)
+        where = made.get(commit, ""), under.get(commit, "")
+        blocks[git.has[commit], *where].append(commit)
     return {
         "empty": [one.word for one in ranges if git.holds(one.low, git.has[one.high])],
         "blocks": [
@@ -365,11 +418,12 @@ def _blocks(
                 "commits": [shown[commit] for commit in some],
                 "made_on": where,
                 "on": git.on(bits),
+                "under": name,
                 "said": store.said(
                     git, bits, min(git.times[one] for one in some) - _CLOCKS, unread
                 ),
             }
-            for (bits, where), some in blocks.items()
+            for (bits, where, name), some in blocks.items()
         ],
     }
 
@@ -529,6 +583,7 @@ def _others(block: Row, asks: str) -> list[Row]:
 
 def _block(block: Row, asks: str) -> list[str]:
     some, made, on = block["commits"], block["made_on"], block["on"]
+    name = block["under"]
     it = "them" if len(some) > 1 else "it"
     out = [
         f"{one['short']}  {_when(one['at'])}  {_plain(one['author'])}  {_plain(one['subject'])}"
@@ -537,6 +592,7 @@ def _block(block: Row, asks: str) -> list[str]:
     if more := some[_COMMITS:]:
         out.append(f"and {len(more)} more, up to {more[-1]['short']}")
     where = [f"Made on {made!r}."] * bool(made) + [f"On {named(on)}."] * bool(on)
+    where += [f"Git has {it} under {name!r}."] * bool(name)
     if where:
         out.append(f"    {' '.join(where)}")
     said, over = block["said"], max(0, len(block["said"]) - _FACTS)
@@ -551,9 +607,9 @@ def _block(block: Row, asks: str) -> list[str]:
     if over:
         out.append(f"    and {over} more from the store. `--json` has them all.")
     if not _others(block, asks):
-        where = "the branches and the author" if on else "the author"
+        where = "the branches and " if on else "that name and " if name else ""
         out.append(
-            f"    Nothing more is known of {it} here. Look at {where}, and run this on the other machines."
+            f"    This list knows no more of {it}. Look at {where}the author, and run this on the other machines."
         )
     return out
 
