@@ -631,13 +631,21 @@ def test_a_file_beside_a_repository_hides_nothing_its_settings_ask_for(
     assert "paths include 'README.md'" not in told
 
     _work_item(repo, ["api/api.py"])
-    for more in ((), ("--files", "README.md")):
+    beside = ["README.md", "t3.json", "test_tool.py", "tool.py"]
+    for more in ((), beside[:1], beside):
         if not issue and more:
             continue  # An item takes no file of a folder without Git.
-        submit = ["work", "submit", "sample", "--strict", *more]
+        submit = ["work", "submit", "sample", "--strict"]
+        submit += [f"--files={name}" for name in more]
         said = _invoke(capsys, repo, *submit, expected=3 if issue else 0)
-        rules = [f["rule"] for f in said["land_check"]["actionable_failures"]]
-        assert rules == ([proof_plan.POLICY_DIRTY] if issue else [])
+        refused = said["land_check"]["actionable_failures"]
+        assert [f["rule"] for f in refused] == [proof_plan.POLICY_DIRTY] * bool(issue)
+        for failure in refused:
+            assert words in failure["message"]
+            # The settings are to blame, and no file that only stands beside them.
+            affected = failure["message"].partition("paths include ")[2]
+            assert affected.startswith("'.harness.toml'. ") is (issue == "unknown")
+            assert bool(affected) is (issue == "unknown")
 
 
 def test_a_passing_mapped_test_does_not_cover_another_source(

@@ -420,6 +420,9 @@ def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str]
     if reason == POLICY_DIRTY:
         return [".harness.toml"], 1
     plan = _plan(receipt)
+    if reason == LOCAL and plan.get("scope") == "plain" and plan.get("settings_issue"):
+        # Its files have no Git, so none of them is what the settings of a repository beside them are about.
+        return [".harness.toml"], 1
     if reason == LOCAL or (reason in (UNBOUND, GIT_UNAVAILABLE) and "reason" in plan):
         sample = plan.get("paths")
         if isinstance(sample, list):
@@ -535,11 +538,7 @@ def explain(
             told = f"No Git tree covers {names}. Verify these paths in a Git checkout."
             if plan.get("settings_issue"):
                 # The repositories checked with them have settings of their own to answer for.
-                about = plan | {"paths": [".harness.toml"], "path_count": 1}
-                about = explain(
-                    LOCAL, {"proof_plan": about}, targets=targets, command=command
-                )
-                told += " " + about
+                told += " " + explain(LOCAL, row, targets=targets, command=command)
             return told
         if plan.get("scope") == "unbound":
             if plan.get("batch_failed"):
