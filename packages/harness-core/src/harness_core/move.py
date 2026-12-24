@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -21,7 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime
 from functools import partial
 from hashlib import file_digest, sha256
@@ -44,7 +45,7 @@ from harness_core import (
 )
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
-from harness_core.move_there import No, read
+from harness_core.move_there import No, read, run_git
 from harness_core.processes import finish_group
 from harness_core.trip import Machine
 
@@ -52,19 +53,28 @@ from harness_core.trip import Machine
 _TRIES: Final = 5
 _LINE_S: Final = 60.0
 _NOTICE_S: Final = 20.0
+# Until a move that a thread asked for has its process in the background.
+_GAP_S: Final = 20.0
+_STORE_S: Final = 10.0  # As long as T3 may keep us from reading its store.
 _PATIENCE_S: Final = 600.0
 LOOK_S: Final = 1.0  # Between two looks at a thread that is not at rest yet.
 _CARRY_S: Final = 1800.0
-_SPARE: Final = 1 << 30
+SPARE: Final = 1 << 30
 # T3 sends no more of a conversation than this.
 _MOST_MESSAGES: Final = 2000
 _LARGEST_TEXT: Final = 1 << 26
-_SECRET_NAME: Final = re.compile(r"\.env(\..+)?|.+\.(env|undo|pem|key|p12|pfx)", re.I)
+_SECRET_NAME: Final = re.compile(
+    r"\.env(\..+)?|.+\.(env|undo|pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials\.json",
+    re.I,
+)
 _SHOWN_NAME: Final = re.compile(r"\.env\.(example|sample|template|dist)", re.I)
 
+# One line that any Python understands. What we send after it needs ours.
 _START: Final = (
-    "import sys;f=sys.stdin.buffer;n=int(f.readline());"
-    "exec(compile(f.read(n),'move_there','exec'),{'__name__':'__there__'})"
+    "import sys;f=sys.stdin.buffer;n=int(f.readline());c=f.read(n);v=sys.version_info[:2];"
+    "exec(compile(c,'move_there','exec'),{'__name__':'__there__'}) if v>=(3,15) else "
+    'print(\'{"no":"The Python over there is %d.%d, and a move needs 3.15. '
+    "`python` in the [machines] part of host.toml here names it.\"}'%v)"
 )
 
 type Record = dict[str, Any]
@@ -215,10 +225,16 @@ _OPEN: Final = f"""
 """
 _CLOCK: Final = f"SELECT title FROM {_TIMES} WHERE thread_id = ? AND enabled = 1"
 _OTHERS: Final = f"""
-    SELECT t.title FROM {_THREADS} t
-     WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id <> ?1
-       AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END = ?2
-       AND EXISTS (SELECT 1 FROM {_RUNS} r WHERE r.thread_id = t.thread_id AND r.status IN {_LIVE})
+    SELECT title, path, EXISTS (SELECT 1 FROM {_RUNS} r WHERE r.thread_id = own.thread_id AND r.status IN {_LIVE}) FROM (
+        SELECT t.thread_id, t.title, json_extract(t.payload_json, '$.worktreePath') AS path,
+               json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relation,
+               json_extract(t.payload_json, '$.handoff.state') AS gone
+          FROM {_THREADS} t
+         WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id <> ? AND json_valid(t.payload_json)
+    ) own
+     WHERE path IS NOT NULL AND gone IS NOT 'departed'
+       AND (relation IS NOT 'subagent'
+            OR EXISTS (SELECT 1 FROM {_RUNS} r WHERE r.thread_id = own.thread_id AND r.status IN {_LIVE}))
 """
 _HELPERS: Final = f"""
     SELECT t.title, CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
@@ -252,7 +268,7 @@ def seen(thread: str) -> dict[str, Any]:
         tasks = [row[0] for row in db.execute(_OPEN, (thread,))]
         clock = [row[0] for row in db.execute(_CLOCK, (thread,))]
         fields = json.loads(about[2]) if about[2] else [None] * len(_FIELDS)
-        others = [row[0] for row in db.execute(_OTHERS, (thread, fields[0]))]
+        others: list[tuple[str, str, int]] = db.execute(_OTHERS, (thread,)).fetchall()
         below = db.execute(_HELPERS, (thread,)).fetchall()
     folder, archived, going, relation, account, model, origin, pulls = fields
     open_tasks: list[dict[str, Any]] = [
@@ -280,7 +296,11 @@ def seen(thread: str) -> dict[str, Any]:
             for one in watched
             if one.get("watching")
         ],
-        "others": others,
+        "others": [
+            f"{title} ({'at work' if busy else 'at rest'})"
+            for title, path, busy in others
+            if folder and (path == folder or move_there.same_place(path, folder))
+        ],
         "below": {path: title for title, path in below if path and path != folder},
     }
 
@@ -328,7 +348,8 @@ def _may_go(now: Mapping[str, Any]) -> Path:
         )
     if now["others"]:
         raise No(
-            f"Another thread is working in the same folder: {', '.join(now['others'])}."
+            f"Another open thread has the same folder: {', '.join(now['others'])}. It would lose its branch. Archive it in "
+            "T3 if it is finished."
         )
     if not now["folder"]:
         raise No(
@@ -408,20 +429,27 @@ def record_of(config: paths.HarnessPaths, move: str) -> Record:
     return found
 
 
+def _lock(config: paths.HarnessPaths, thing: str, kind: str) -> Path:
+    return _folder(config) / f"{sha256(thing.encode()).hexdigest()[:16]}.{kind}"
+
+
 @contextmanager
 def _alone(config: paths.HarnessPaths, record: Mapping[str, Any]) -> Generator[None]:
-    """One hand at a time on a move: the one in the background, or somebody who looks."""
-    held = False
-    try:
-        with files.exclusive_lock(
-            _folder(config) / f"{record['move']}.lock", timeout_s=0.5
-        ):
-            held = True
-            yield
-    except HarnessError as error:
-        if held or error.code != "state_lock_busy":
-            raise
-        raise No(f"The move {record['move']} is being worked on right now.") from None
+    """One hand at a time on a thread and on its folder, whichever move it is and whoever looks."""
+    things = [record["thread"]]
+    if record.get("folder"):
+        things.append(os.path.realpath(record["folder"]))
+    with ExitStack() as held:
+        try:
+            for one in things:
+                # harness: allow-loop-io the thread and its folder, always in this order
+                lock = files.exclusive_lock(_lock(config, one, "lock"), timeout_s=0.5)
+                held.enter_context(lock)
+        except HarnessError as error:
+            if error.code != "state_lock_busy":
+                raise
+            raise No("This thread or its folder is being moved right now.") from None
+        yield
 
 
 # --- getting ready -------------------------------------------------------------------------------------------------------
@@ -431,23 +459,36 @@ def begin(
     config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]
 ) -> Record:
     """A new record. Nothing is changed yet."""
-    for one in bring_to_an_end(config, [thread]):
+    for one in notes:
+        if not one.exists():
+            raise No(f"There are no notes at {one}.")
+    try:
+        # Whoever is on a move of this thread holds this lock, also while they wait for it to rest.
+        with files.exclusive_lock(_lock(config, thread, "going"), timeout_s=0.5):
+            return _begin(config, name, thread, notes)
+    except HarnessError as error:
+        if error.code != "state_lock_busy":
+            raise
+        raise No("This thread is already being moved.") from None
+
+
+def _begin(
+    config: paths.HarnessPaths, name: str, thread: str, notes: Sequence[Path]
+) -> Record:
+    for one in bring_to_an_end(config, [thread], alone=True):
         if one["stage"] not in ("done", "stayed"):
             raise No(f"This thread is already being moved ({one['move']}).")
-    move = secrets.token_hex(6)
     actor = current_actor()
     record: Record = {
-        "move": move,
+        "move": secrets.token_hex(6),
         "at": time.time(),
         "asked_by": actor.thread_id if actor.steerable else "a person",
         "machine": name,
         "thread": thread,
+        "folder": seen(thread)["folder"],
         "notes": [str(one.resolve()) for one in notes],
         "stage": "asked",
     }
-    for one in notes:
-        if not one.exists():
-            raise No(f"There are no notes at {one}.")
     save(config, record)
     return record
 
@@ -464,6 +505,7 @@ def look(
     now = seen(thread)
     folder = _may_go(now)
     record["left"] = _held(config, thread, folder)
+    record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
     rows = move_code.each(
         lambda one: move_code.describe(Path(one["path"]), kind),
@@ -475,10 +517,17 @@ def look(
             f"There is open work in {names}. A move that waits for a person can't take it along. Commit it, then ask again."
         )
     project = _project_of(rows, kind)
-    ids = _searched(record, folder, kind)
+    record["loose"] = move_code.beside(kind, folder, project)
+    ids = _searched(record, folder)
+
+    def rest(row: dict[str, Any]) -> list[str]:
+        row["stashes"], said = move_code.stashes(row)
+        own = [one["commit"] for one in row["stashes"]]
+        row["named"] = [*(move_code.named(Path(row["path"]), ids) if ids else []), *own]
+        return [*said, *move_code.stays(row), *_open_secrets(row)]
+
+    record["left"] += [one for said in move_code.each(rest, rows) for one in said]
     for row in rows:
-        # harness: allow-loop-io one entry per repository of the thread
-        row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
         row["home"] = there_as(config, Path(row["home"]))
     there = ask(
         name,
@@ -488,9 +537,10 @@ def look(
             "project": there_as(config, project),
             "repos": rows,
             "notes": record["notes"],
-            "home": str(config.home),
+            "home": record["home"],
             "account": now["account"],
             "model": now["model"],
+            "card": card and kind == "many",
         },
     )
     if not there["there"] or not all(one["there"] for one in there["repos"]):
@@ -509,6 +559,11 @@ def look(
         )
     if there["account"]:
         raise No(there["account"])
+    if not there["finishes"]:
+        raise No(
+            f"The harness on {name} is older than this command, so an agent that comes by a click would find an empty "
+            "folder. Bring the harness there up to date first."
+        )
     _linked(name, there["environment"])
     record |= {
         "title": now["title"],
@@ -519,12 +574,11 @@ def look(
         "project": str(project),
         "project_there": there["project"],
         "project_id": there["project_id"] if kind == "one" else there["moved_id"],
-        "loose": move_code.beside(kind, folder),
-        "linked": move_code.linked(kind, folder),
+        "linked": move_code.linked(kind, folder, project),
         "notice": now["going"].get("handoffId", ""),
         "label": _label(rows[0], record["move"]),
-        "old": _old_paths(folder, config.home),
-        "free": min([there["free"], *there["free_notes"]]),
+        "old": _old_paths(config, folder),
+        "free": there["free"],
         "used": [
             f"{row['branch']} is in use on {name} in {one['used']}, so {row['name']} arrives without a branch"
             for row, one in zip(rows, there["repos"], strict=True)
@@ -556,10 +610,19 @@ def _project_of(rows: Sequence[Mapping[str, Any]], kind: str) -> Path:
     return homes[0].parent
 
 
+def _home_of(config: paths.HarnessPaths, path: Path) -> Path:
+    """The home folder as this path names it: T3 writes it as it was started, Git as it really is."""
+    near = path.is_relative_to(config.home)
+    ups = () if near else path.parents
+    return next(
+        (up for up in ups if move_there.same_place(up, config.home)), config.home
+    )
+
+
 def there_as(config: paths.HarnessPaths, path: Path) -> str:
     """As the other machine can find it, whose home folder may have another name."""
-    near = path.is_relative_to(config.home)
-    return f"~/{path.relative_to(config.home)}" if near else str(path)
+    home = _home_of(config, path)
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
 
 def _absolute(text: str, home: str) -> Path:
@@ -572,7 +635,7 @@ def _label(row: Mapping[str, Any], move: str) -> str:
     return f"{slug[:60]}-{move[:8]}"
 
 
-def _old_paths(folder: Path, home: Path) -> list[dict[str, str]]:
+def _old_paths(config: paths.HarnessPaths, folder: Path) -> list[dict[str, str]]:
     """Every path that notes and scripts may still name: this one, and those of earlier moves."""
     before: list[dict[str, str]] = []
     for one in (move_there.state() / "arrived").glob("*.json"):
@@ -581,7 +644,8 @@ def _old_paths(folder: Path, home: Path) -> list[dict[str, str]]:
         if came.get("folder") == str(folder):
             before = came["paths"]
     rows = [{"path": one["path"], "home": one["home"]} for one in before]
-    return [*rows, {"path": str(folder), "home": str(home)}]
+    own = {"path": str(folder), "real": os.path.realpath(folder)}
+    return [*rows, own | {"home": str(_home_of(config, folder))}]
 
 
 def _linked(name: str, environment: str) -> None:
@@ -606,7 +670,7 @@ def _environments() -> list[dict[str, Any]]:
         raise No(f"{error}.") from None
 
 
-def _searched(record: Record, folder: Path, kind: str) -> list[str]:
+def _searched(record: Record, folder: Path) -> list[str]:
     """Search the conversation and the notes for secrets, and return what in them could be the number of a commit.
 
     The record says which kind of secret was found where, and never the value. One file is read at a time.
@@ -615,16 +679,16 @@ def _searched(record: Record, folder: Path, kind: str) -> list[str]:
     record["secrets"] = [
         f"{found} in what was written on {_when(at)}"
         for at, text in said
-        for found in _secrets(text)
+        for found in secrets_in(text)
     ]
     ids = move_code.ids_in(text for _, text in said)
     kept: dict[str, str] = {}
     for root in [
         *map(Path, record["notes"]),
-        *(folder / one for one in move_code.beside(kind, folder)),
+        *(folder / one for one in record["loose"]),
     ]:
         for path in _walk(root):
-            text, why = _readable(path)
+            text, why = withheld(path)
             ids |= move_code.ids_in([text])
             if why:
                 kept[str(path)] = why
@@ -636,7 +700,7 @@ def _when(at: str) -> str:
     return datetime.fromisoformat(at).astimezone().strftime("%d %b at %H:%M")
 
 
-def _secrets(text: str) -> list[str]:
+def secrets_in(text: str) -> list[str]:
     return sorted({one.kind for one in credential_text.find(text) if one.sure})
 
 
@@ -650,11 +714,27 @@ def _walk(root: Path) -> Generator[Path]:
         yield from (folder / one for one in sorted(names))
 
 
-def _readable(path: Path) -> tuple[str, str]:
-    """The text of a note, and why it must not go along."""
+def secret_name(name: str) -> bool:
+    return bool(_SECRET_NAME.fullmatch(name)) and not _SHOWN_NAME.fullmatch(name)
+
+
+def _open_secrets(row: Mapping[str, Any]) -> list[str]:
+    """Open work goes along whole, so a file in it that holds secrets by its name is said."""
+    repo = Path(row["path"])
+    lies = run_git(repo, "ls-files", "-mo", "--exclude-standard", "-z")
+    lies += "\0" + run_git(repo, "diff", "--cached", "--name-only", "-z")
+    names = sorted({x for x in lies.split("\0") if secret_name(x.rsplit("/", 1)[-1])})
+    return [
+        f"{row['name']}/{one} goes along as open work, and such files hold secrets"
+        for one in names
+    ]
+
+
+def withheld(path: Path) -> tuple[str, str]:
+    """The text of a file that is in no Git history, and why it must not go to another machine. For threads and projects."""
     if path.is_symlink():
         return "", ""
-    if _SECRET_NAME.fullmatch(path.name) and not _SHOWN_NAME.fullmatch(path.name):
+    if secret_name(path.name):
         return "", "such files hold secrets"
     if not path.is_file():
         return "", "no plain file"
@@ -669,12 +749,12 @@ def _readable(path: Path) -> tuple[str, str]:
     except OSError:
         return "", "can't be read"
     text = data.decode("utf-8", "replace")
-    return text, ", ".join(_secrets(text))
+    return text, ", ".join(secrets_in(text))
 
 
 def _note(record: Record, here: str) -> dict[str, Any]:
     """What the other machine has to know. It also travels in the folder itself."""
-    keep = ("name", "home", "branch", "commit", "open", "staged", "named")
+    keep = "name home branch commit open staged named stashes".split()
     return {
         "move": record["move"],
         "from": here,
@@ -712,26 +792,27 @@ def send(
         if packed := _pack_notes(record, work / "notes.tar"):
             parts.append(packed)
         needs = 2 * sum(one.stat().st_size for one in parts) + sum(s[1] for s in sizes)
-        if record["free"] < needs + _SPARE:
+        if record["free"] < needs + SPARE:
             raise No(
-                f"{record['machine']} has {record['free'] >> 30} GB left, and this needs {needs / _SPARE:.1f} GB "
+                f"{record['machine']} has {record['free'] >> 30} GB left, and this needs {needs / SPARE:.1f} GB "
                 "and one to spare."
             )
-        record["home"] = str(config.home)
         note = _note(record, os.uname().nodename)
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
         # From here on something may lie there.
         save(config, record, "sending")
         told = ask(record["machine"], machine, job, _blocks(parts), seconds=_CARRY_S)
-        record["laid"] = told["notes"]
         record["project_id"] = told["moved_id"] or record["project_id"]
         record["note"] = note
         save(config, record, "sent")
     finally:
-        for one in work.glob("*"):
-            one.unlink()
-        work.rmdir()
+        _sweep(config, record)
+
+
+def _sweep(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
+    """What was packed here. Whoever is killed while sending leaves it to the next look."""
+    shutil.rmtree(config.state / "moves" / record["move"], ignore_errors=True)
 
 
 def _digest(path: Path) -> str:
@@ -785,8 +866,12 @@ def wait_for_rest(
 
 def leave(config: paths.HarnessPaths, record: Record, until: float, say: Say) -> Record:
     """The whole way of a thread that may go without a click. Ends with the thread over there, or with everything as before."""
-    with files.exclusive_lock(_going(config, record), timeout_s=0.5):
+    with files.exclusive_lock(_lock(config, record["thread"], "going"), timeout_s=5):
         try:
+            if (stage := record_of(config, record["move"])["stage"]) == "stayed":
+                raise CalledOff("The move was called off.")
+            if stage != "asked":
+                raise No("This move is ready already, and waits for a person.")
             return _leave(config, record, until, say)
         except Exception as error:
             stays(config, record, reason(error))
@@ -805,11 +890,6 @@ def stays(config: paths.HarnessPaths, record: Record, why: str) -> None:
     record["why"] = why
     if record["stage"] in ("asked", "stayed"):
         save(config, record, "stayed")
-
-
-def _going(config: paths.HarnessPaths, record: Mapping[str, Any]) -> Path:
-    """Held for as long as somebody is on this move, also while they wait for the thread to rest."""
-    return _folder(config) / f"{record['move']}.going"
 
 
 def _leave(
@@ -831,6 +911,7 @@ def _leave(
                     raise
                 say(f"Once more, because {again}")
                 continue
+            _try(partial(_may_leave, config, record), config, record)
             answer = _start(config, record)
         try:
             return settle(config, record, answer)
@@ -852,15 +933,26 @@ def _try(work: Callable[[], None], config: paths.HarnessPaths, record: Record) -
         raise
 
 
+def _may_leave(config: paths.HarnessPaths, record: Record) -> None:
+    """The one place where the owner's permission counts: whoever asked, however long ago, and whatever led here."""
+    if not target(config, record["machine"])[1]:
+        raise No(
+            f"The owner has not allowed threads to go to {record['machine']} without a click ({machines.CLICK} in "
+            "host.toml). With --card a person confirms it in T3."
+        )
+
+
 def _hold(config: paths.HarnessPaths, record: Record) -> None:
     """Nothing may have changed since it was sent. Then hold everything still."""
-    if why := _busy(seen(record["thread"])):
+    now = seen(record["thread"])
+    if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
-    now = move_code.each(
+    _may_go(now)
+    rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
         record["repos"],
     )
-    if not all(map(move_code.same, record["repos"], now)):
+    if not all(map(move_code.same, record["repos"], rows)):
         raise move_code.Again("somebody worked in the folder while it was being sent.")
     folder = Path(record["folder"])
     record["top"] = move_code.top_of(folder) if record["kind"] == "many" else None
@@ -925,11 +1017,18 @@ def _through(thread: str, patience: float) -> tuple[str, dict[str, Any]]:
 
 
 def _state(thread: str) -> tuple[str, dict[str, Any]]:
-    try:
-        going = seen(thread)["going"]
-    except Unknown:  # Deleted in the meantime. Then nothing of it goes anywhere.
-        return "", {}
-    return str(going.get("state") or ""), going
+    until = time.monotonic() + _STORE_S
+    while True:
+        try:
+            going = seen(thread)["going"]
+        except Unknown:  # Deleted in the meantime. Then nothing of it goes anywhere.
+            return "", {}
+        except HarnessError, sqlite3.Error:  # T3 writes, or was just replaced.
+            if time.monotonic() > until:
+                raise
+            time.sleep(LOOK_S)
+            continue
+        return str(going.get("state") or ""), going
 
 
 def settle(
@@ -964,19 +1063,25 @@ def settle(
 def _return(config: paths.HarnessPaths, record: Record) -> None:
     """Both sides as they were. What can't be reached now is written down, and done by the next look."""
     _thaw(record, release=False)
+    _sweep(config, record)
     if record["stage"] in ("sending", "sent", "leaving", "card", "back"):
         save(config, record, "back")
-        machine, _ = target(config, record["machine"])
-        try:
-            job = {"do": "undo", "move": record["move"]}
-            ask(record["machine"], machine, job)
-        except Unreached:
+        if not _clear_there(config, record["machine"], record["move"]):
             return
     save(config, record, "asked")
 
 
+def _clear_there(config: paths.HarnessPaths, name: str, move: str) -> bool:
+    """Take back what lies on that machine. False if it can't be reached now."""
+    try:
+        ask(name, target(config, name)[0], {"do": "undo", "move": move})
+    except Unreached:
+        return False
+    return True
+
+
 def _thaw(record: Record, *, release: bool) -> list[str]:
-    if "folder" not in record or not Path(record["folder"]).is_dir():
+    if "kind" not in record or not Path(record["folder"]).is_dir():
         return []
     if record.get("top"):
         move_code.uncover(Path(record["folder"]), record["note"], record["top"])
@@ -994,7 +1099,8 @@ def _thaw(record: Record, *, release: bool) -> list[str]:
 
 def address(record: Mapping[str, Any]) -> str:
     """Where a thread lives now: for a person to press, and for an agent to write to."""
-    ids = f"environmentId {record['there_environment']}, threadId {record['there']}"
+    environment = record.get("there_environment") or record["environment"]
+    ids = f"environmentId {environment}, threadId {record['there']}"
     return f"{record['link']}\n    {ids}"
 
 
@@ -1004,9 +1110,9 @@ def _went(
     """T3 says that the thread is there. Complete it there, and let go of it here."""
     if record["stage"] == "done":
         return record
-    if going["environmentId"] != record["environment"]:
-        _return(config, record)
-        record["machine"] = going["label"]
+    if going["environmentId"] != record["environment"] and "owes" not in record:
+        # A person chose another machine. The one we made ready is cleared, now or by a later look.
+        record["owes"], record["machine"] = record["machine"], going["label"]
     record["there"] = going["threadId"]
     record["there_environment"] = going["environmentId"]
     record["link"] = move_t3.link(going["environmentId"], going["threadId"])
@@ -1024,12 +1130,21 @@ def _went(
                 f"{no} Try again with: harness move finish {record['move']}"
             ) from None
         record["arrived"] = {key: told[key] for key in ("folder", "repos", "paths")}
+        record["laid"] = told.get("laid", [])
     try:
         radar.release_thread_everywhere(config, record["thread"])
     except (HarnessError, OSError, sqlite3.Error) as error:
         record["left"].append(f"its claims on files here ({type(error).__name__})")
+    _pay(config, record)
     save(config, record, "done")
     return record
+
+
+def _pay(config: paths.HarnessPaths, record: Record) -> None:
+    """Clear the machine that was made ready for nothing."""
+    with suppress(No):
+        if record.get("owes") and _clear_there(config, record["owes"], record["move"]):
+            record["owes"] = ""
 
 
 # --- waiting for a person ------------------------------------------------------------------------------------------------
@@ -1087,18 +1202,26 @@ def back(config: paths.HarnessPaths, move: str) -> Record:
 
 
 def bring_to_an_end(
-    config: paths.HarnessPaths, threads: Sequence[str] = ()
+    config: paths.HarnessPaths, threads: Sequence[str] = (), *, alone: bool = False
 ) -> list[Record]:
-    """Every move that was cut off goes forward or back, as T3 says. For the look, so it never waits for long."""
+    """Every move that was cut off goes forward or back, as T3 says. For the look, so it never waits for long.
+
+    `alone`: the caller holds the lock of these threads, so nobody else is on a move of theirs.
+    """
     shown: list[Record] = []
     for record in records(config):
         if threads and record["thread"] not in threads:
             continue
-        if record["stage"] == "asked" and time.time() - record["at"] > 60:
+        if record["stage"] == "asked" and time.time() - record["at"] > _GAP_S:
+            going = _lock(config, record["thread"], "going")
             # harness: allow-loop-io one small file per move that is not over
-            if not files.lock_is_held(_going(config, record)):
+            if alone or not files.lock_is_held(going):
                 record["why"] = "It was cut off before anything was sent."
+                _sweep(config, record)
                 save(config, record, "stayed")
+        if record["stage"] == "done" and record.get("owes"):
+            _pay(config, record)
+            save(config, record)
         if record["stage"] in ("sending", "sent", "leaving", "gone", "back", "card"):
             try:
                 record = settle(config, record, patience=0)

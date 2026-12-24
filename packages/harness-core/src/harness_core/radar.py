@@ -2910,7 +2910,8 @@ def _moved_here(folder: Path) -> str:
 
     try:
         return move_there.welcome(folder)
-    except (OSError, ValueError, LookupError, subprocess.SubprocessError) as exc:
+    except Exception as exc:
+        # Whatever it is, a session starts without this line rather than not at all.
         print("warning moved thread " + type(exc).__name__, file=sys.stderr)
         return ""
 

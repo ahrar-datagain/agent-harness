@@ -4,17 +4,20 @@ This file is sent along and runs there from memory, so it needs nothing of the h
 older one does no harm. It imports only what Python brings. The session-start hook uses the same file, so a folder that
 nobody has completed yet is completed by the thread that stands in it.
 
-A move lies in a waiting folder of its own until T3 has written the thread here. Up to then nothing that is on this
-machine already is changed, and `undo` takes away exactly what this move brought. After that only names are changed:
-finished checkouts get their place, and branches their commit. Every step can be repeated.
+A move lies in a waiting folder of its own until T3 has written the thread here. Up to then nothing outside of it is
+changed, apart from hidden names in Git, and `undo` takes away exactly what this move brought. After that `complete` gives
+everything its place: checkouts, notes, branches, stashes, links. Each thing gets its name only once it is whole, never in
+the place of something else, and every step can be repeated.
 """
 
 import contextlib
+import errno
 import fcntl
 import filecmp
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -36,6 +39,8 @@ KEPT: Final = "refs/keep/moved"
 _BLOCK: Final = 1 << 20
 _GIT_S: Final = 900.0
 _ZERO: Final = "0" * 40
+# A session start gives its hooks five seconds, and Radar needs some of them.
+_HOOK_S: Final = 2.5
 _OWN: Final = (
     "-c",
     "user.name=harness move",
@@ -127,23 +132,31 @@ def _done(move: str) -> Path:
 
 
 @contextlib.contextmanager
-def _alone(move: str, seconds: float = 120) -> Generator[None]:
-    """One at a time per move: the helper that waits here, the hook of the thread, and whoever takes it back."""
-    folder = _private(state() / "arriving")
-    with (folder / f".{move}.lock").open("w") as held:
-        until = time.monotonic() + seconds
-        while True:
-            try:
-                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def _alone(what: str, seconds: float = 120) -> Generator[None]:
+    """One at a time at this thing: a move, a repository, the folder of a project, or the notes of this machine."""
+    path = _private(state() / "arriving") / f".{what}.lock"
+    until = time.monotonic() + seconds
+    while True:
+        held = path.open("w")
+        with contextlib.suppress(BlockingIOError, FileNotFoundError):
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Whoever had it before has taken the file away. Then what we hold is no longer the lock.
+            if os.path.samestat(os.fstat(held.fileno()), path.stat()):
                 break
-            except BlockingIOError:
-                if time.monotonic() > until:
-                    raise No("Somebody else is still at this move here.") from None
-                time.sleep(0.05)
+        held.close()
+        if time.monotonic() > until:
+            raise No(f"Somebody else is at work on this on {socket.gethostname()}.")
+        time.sleep(0.05)
+    try:
         yield
-        if not _stage(move).exists():
-            # Whoever still waits for this file finds the move over, with or without it.
-            (folder / f".{move}.lock").unlink(missing_ok=True)
+    finally:
+        path.unlink(missing_ok=True)
+        held.close()
+
+
+def _key(place: Path) -> str:
+    """One name for a place, however its path is written."""
+    return hashlib.sha256(os.path.realpath(place).encode()).hexdigest()[:16]
 
 
 def _asked(sql: str, *values: object) -> list[tuple[Any, ...]] | None:
@@ -158,12 +171,49 @@ def _asked(sql: str, *values: object) -> list[tuple[Any, ...]] | None:
         return None
 
 
-def _same(one: str | Path, other: str | Path) -> bool:
+def same_place(one: str | Path, other: str | Path) -> bool:
     """Also if the two have different names for one folder, as with a home folder that is mounted twice."""
     try:
         return os.path.samefile(one, other)
     except OSError:
         return False
+
+
+def _put(source: Path, target: Path, move: str) -> None:
+    """What is ready gets its place, whole or not at all. From another disk it is copied beside it first."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        source.rename(target)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    beside = target.with_name(f".{target.name}.{move}")
+    _away(beside)
+    try:
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, beside, symlinks=True)
+        else:
+            shutil.copy2(source, beside, follow_symlinks=False)
+        beside.rename(target)
+    except BaseException:
+        _away(beside)
+        raise
+    _discard(source, move)
+
+
+def _discard(ready: Path, move: str) -> None:
+    """What has its place by now leaves the waiting folder at one stroke, so half of it is never taken for something."""
+    gone = _stage(move) / f"gone-{secrets.token_hex(4)}"
+    ready.rename(gone)
+    _away(gone)
+
+
+def _away(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _projects() -> list[tuple[str, str, str]]:
@@ -176,7 +226,7 @@ def _projects() -> list[tuple[str, str, str]]:
 
 
 def _project_id(folder: Path, rows: Iterable[tuple[str, str, str]]) -> str:
-    return next((key for key, root, _ in rows if _same(root, folder)), "")
+    return next((key for key, root, _ in rows if same_place(root, folder)), "")
 
 
 def moved(project: Path) -> Path:
@@ -227,41 +277,76 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
         "project_id": _project_id(project, rows),
         "moved_id": _project_id(moved(project), rows),
         "account": _signed_in(job["account"], job["model"]),
-        "free": shutil.disk_usage(_nearest(state())).free,
-        "free_notes": [
-            shutil.disk_usage(_nearest(_note_place(one, job["home"]))).free
-            for one in job["notes"]
-        ],
+        "free": min(
+            shutil.disk_usage(_nearest(one)).free
+            for one in (
+                state(),
+                project,
+                _t3() / "worktrees",
+                *(_note_place(one, job["home"]) for one in job["notes"]),
+            )
+        ),
+        "finishes": not job.get("card") or _finishes(),
         "repos": repos,
     }
+
+
+def _finishes() -> bool:
+    """Whether the harness that is installed here completes a folder when its thread begins. Without it an agent that
+    comes by a click would find an empty one."""
+    tool = shutil.which("harness") or str(Path.home() / ".local/bin/harness")
+    try:
+        done = subprocess.run(
+            [tool, "move", "--help"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+        )
+    except OSError, subprocess.SubprocessError:
+        return False
+    return not done.returncode and b"finish" in done.stdout
 
 
 def _about_repo(row: Mapping[str, Any]) -> dict[str, Any]:
     repo = place(row["home"])
     if not is_repo(repo):
         return {"there": False}
-    refs = run_git(repo, "for-each-ref", "--format=%(objectname)").split()
     branch = row["branch"]
     return {
         "there": True,
-        "refs": sorted(set(refs)),
+        "refs": sorted({one.split(" ", 1)[0] for one in _names(repo)}),
         "branch": _tip(repo, f"refs/heads/{branch}") if branch else "",
         "used": _used(repo, branch) if branch else "",
     }
+
+
+def _names(repo: Path) -> list[str]:
+    """Every branch and name with its commit. Those of T3 and of a move that is under way are gone again soon, so what
+    only they hold is not here."""
+    rows = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
+    return [
+        one
+        for one in rows.splitlines()
+        if not one.split(" ", 1)[1].startswith(("refs/t3", f"{AREA}/"))
+    ]
 
 
 def _tip(repo: Path, ref: str) -> str:
     return run_git(repo, "rev-parse", "--verify", "--quiet", ref, check=False)
 
 
+def worktrees(repo: Path) -> list[str]:
+    return run_git(repo, "worktree", "list", "--porcelain", "-z").split("\0")
+
+
 def _used(repo: Path, branch: str, but: Path | None = None) -> str:
     """The folder that stands on this branch, if there is one."""
     folder = ""
-    for line in run_git(repo, "worktree", "list", "--porcelain").splitlines():
+    for line in worktrees(repo):
         if line.startswith("worktree "):
             folder = line.removeprefix("worktree ")
         elif line == f"branch refs/heads/{branch}" and Path(folder).exists():
-            if but is None or not _same(folder, but):
+            if but is None or not same_place(folder, but):
                 return folder
     return ""
 
@@ -284,27 +369,34 @@ def _take(source: IO[bytes], size: int, into: Path, digest: str) -> None:
 
 
 def prepare(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
-    """Receive everything first, then build it in the waiting folder. If anything fails, nothing of it stays."""
+    """Receive everything first, then build it in the waiting folder, and nowhere else. If anything fails, nothing of it
+    stays."""
     note: dict[str, Any] = job["note"]
     move: str = note["move"]
     if _stage(move).exists():
         undo({"move": move}, source)
     stage = _private(_stage(move))
-    write(stage / "note.json", note)
+    # Who arrived before this move began is somebody else, also on the same branch.
+    write(
+        stage / "note.json",
+        note | {"before": [one[0] for one in _imported("thread:import:*")]},
+    )
     try:
         for name, size, digest in job["parts"]:
             _take(source, size, stage / name, digest)
         with _alone(move):
+            if not read(stage / "note.json"):
+                raise No("The move was taken back in the meantime.")
             if note["kind"] == "many":
                 _threads_folder(Path(note["project"]))
             with ThreadPoolExecutor(4) as pool:
                 numbers = range(len(note["repos"]))
                 list(pool.map(partial(_build, note, stage), numbers))
-            told = _lay_notes(note, stage)
+            _unpack_notes(stage)
     except BaseException:
         undo({"move": move}, source)
         raise
-    return {"notes": told, "moved_id": _moved_id(note)}
+    return {"moved_id": _moved_id(note)}
 
 
 def _moved_id(note: Mapping[str, Any]) -> str:
@@ -361,10 +453,14 @@ def _build(note: Mapping[str, Any], stage: Path, number: int) -> None:
         row["commit"],
     )
     run_git(folder, "read-tree", "--reset", "-u", row["open"])
-    if work_tree(folder) != run_git(repo, "rev-parse", f"{row['open']}^{{tree}}"):
+    if not _whole_tree(folder, row):
         raise No(f"{row['name']}: the files here are not the ones that were sent.")
     run_git(folder, "read-tree", "-m", row["staged"])
     run_git(folder, "update-index", "-q", "--refresh", check=False)
+
+
+def _whole_tree(folder: Path, row: Mapping[str, Any]) -> bool:
+    return work_tree(folder) == run_git(folder, "rev-parse", f"{row['open']}^{{tree}}")
 
 
 def work_tree(folder: Path) -> str:
@@ -396,42 +492,45 @@ def may_have(repo: Path, row: Mapping[str, Any]) -> None:
 def _threads_folder(project: Path) -> None:
     """The empty Git folder beside a project with several repositories, as T3 can only move into a repository."""
     folder = moved(project)
-    if not (folder / ".git").exists():
-        fresh = folder.with_name(f".{folder.name}.{os.getpid()}")
-        shutil.rmtree(fresh, ignore_errors=True)
-        run_git(
-            project,
-            "init",
-            "--quiet",
-            "--initial-branch=moved",
-            "--template=",
-            str(fresh),
-        )
-        _private(fresh / ".git/info")
-        (fresh / ".git/info/exclude").write_text("*\n")
-        text = f"Threads that move here get their code from ../{project.name}"
-        run_git(fresh, *_OWN, "commit", "--quiet", "--allow-empty", "-m", text)
-        folder.mkdir(exist_ok=True)
-        try:
-            (fresh / ".git").rename(folder / ".git")
-        except OSError:  # Another move of this project was faster.
-            if not (folder / ".git").exists():
-                raise
-        shutil.rmtree(fresh)
-    if not _project_id(folder, _projects()):
-        _enter(folder, f"{_title(project)}, moved threads")
+    with _alone(_key(folder)):
+        stands = os.path.lexists(folder)
+        if (
+            run_git(folder, "ls-files")
+            if is_repo(folder)
+            else stands and (not folder.is_dir() or any(folder.iterdir()))
+        ):
+            raise No(
+                f"{folder} on {socket.gethostname()} is something else than the empty folder for moved threads that "
+                "belongs there. Give it another name first."
+            )
+        if not is_repo(folder):
+            fresh = folder.with_name(f".{folder.name}.{secrets.token_hex(4)}")
+            try:
+                branch = ("--initial-branch=moved", "--template=")
+                run_git(project, "init", "--quiet", *branch, str(fresh))
+                _private(fresh / ".git/info")
+                (fresh / ".git/info/exclude").write_text("*\n")
+                text = f"Threads that move here get their code from ../{project.name}"
+                empty = ("commit", "--quiet", "--allow-empty", "-m", text)
+                run_git(fresh, *_OWN, *empty)
+                fresh.rename(folder)
+            finally:
+                shutil.rmtree(fresh, ignore_errors=True)
+        if not _project_id(folder, _projects()):
+            _enter(folder, f"{_title(project)}, moved threads")
 
 
 def _title(project: Path) -> str:
     return next(
-        (title for _, root, title in _projects() if _same(root, project)), project.name
+        (title for _, root, title in _projects() if same_place(root, project)),
+        project.name,
     )
 
 
 def _enter(folder: Path, title: str) -> None:
     """Make a folder a project of T3 here, with T3's own command."""
     tool = shutil.which("t3") or str(Path.home() / ".local/bin/t3")
-    argv = [tool, "project", "add", str(folder), "--title", title]
+    argv = [tool, "project", "add", str(folder), f"--title={title}"]
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60
@@ -447,50 +546,68 @@ def _enter(folder: Path, title: str) -> None:
 # --- notes ----------------------------------------------------------------------------------------------------------
 
 
-def _note_place(one: str, home: str) -> Path:
-    """The same path if it can be there, else the same place below this home folder, else a folder for such notes."""
+def _note_place(
+    one: str, home: str, old: Iterable[Mapping[str, str]] = (), folder: Path = Path()
+) -> Path:
+    """The same path if it can be there, else the same place below this home folder, else a folder for such notes. What
+    lay in the thread's own folder lies in its new one."""
     path = Path(one)
-    if os.access(_nearest(path), os.W_OK | os.X_OK):
+    for up in (way for row in old for way in (row["path"], row.get("real"))):
+        if up and path.is_relative_to(up):
+            return folder / path.relative_to(up)
+    if os.access(_nearest(path if path.is_dir() else path.parent), os.W_OK | os.X_OK):
         return path
     if path.is_relative_to(home):
         return Path.home() / path.relative_to(home)
     return Path.home() / "moved-notes" / path.relative_to("/")
 
 
-def _lay_notes(note: Mapping[str, Any], stage: Path) -> list[dict[str, Any]]:
+def _unpack_notes(stage: Path) -> None:
+    packed = stage / "notes.tar"
+    if packed.exists():
+        with tarfile.open(packed) as tar:
+            # Our own machine packed it. A link that leads out of the notes is a link there too.
+            tar.extractall(stage / "notes", filter="fully_trusted")
+        packed.unlink()
+
+
+def _lay_notes(
+    note: Mapping[str, Any], stage: Path, folder: Path
+) -> list[dict[str, Any]]:
     """Put the notes at their old paths. A file that is here already stays, and ours then lies in `~/moved-notes`."""
-    packed, own = stage / "notes.tar", stage / "notes"
-    if not packed.exists():
-        return []
-    with tarfile.open(packed) as tar:
-        tar.extractall(own, filter="tar")
-    packed.unlink()
-    told: list[dict[str, Any]] = []
-    fresh: list[str] = []
-    jobs: list[tuple[Path, Path]] = []
-    for number, one in enumerate(note["notes"]):
-        root, target = own / str(number), _note_place(one, note["home"])
-        beside = Path.home() / "moved-notes" / note["move"] / str(number)
-        other = 0
-        for path in _files(root):
-            into = target / path.relative_to(root) if path != root else target
-            if os.path.lexists(into):
-                if _alike(path, into):
-                    continue
-                other += 1
-                into = beside / (path.relative_to(root) if path != root else path.name)
-            jobs.append((path, into))
-            fresh.append(str(into))
-        row = {"from": one, "to": str(target), "other": other}
-        told.append(row | ({"beside": str(beside)} if other else {}))
-    # Written down before the first one is made, so that taking back finds them all.
-    made = {str(up) for one in fresh for up in Path(one).parents if not up.exists()}
-    laid = {"files": fresh, "from": [str(a) for a, _ in jobs]}
-    write(stage / "laid.json", laid | {"folders": sorted(made, key=len, reverse=True)})
-    for path, into in jobs:
-        into.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, into, follow_symlinks=False)
+    move, told = note["move"], list[dict[str, Any]]()
+    with _alone("notes"):
+        for number, one in enumerate(note["notes"]):
+            target = _note_place(one, note["home"], note["old"], folder)
+            beside = Path.home() / "moved-notes" / move / str(number)
+            # harness: allow-loop-io one entry per folder of notes that was named
+            _lay(stage / "notes" / str(number), target, beside, move)
+            count = sum(1 for _ in _files(beside))
+            row = {"from": one, "to": str(target), "other": count}
+            told.append(row | ({"beside": str(beside)} if count else {}))
     return told
+
+
+def _lay(root: Path, target: Path, beside: Path, move: str) -> None:
+    """A file or a folder gets its place. Where there is one already it goes in file by file, and a file that is
+    different there stays: ours then lies in `beside`. Whatever a crash left over is done by the next try."""
+    if os.path.lexists(root) and not os.path.lexists(target):
+        with contextlib.suppress(OSError):  # Then file by file, as far as it goes.
+            return _put(root, target, move)
+    for path in list(_files(root)):
+        inside = path.relative_to(root)
+        into = target / inside
+        other = beside / (target.name if path == root else inside)
+        if os.path.lexists(into) and _alike(path, into):
+            path.unlink()
+            continue
+        if os.path.lexists(into):
+            into = other
+        try:
+            # harness: allow-loop-io one file at a time, as each has its own place
+            _put(path, into, move)
+        except OSError:  # A file where a folder should be, or no right to write there.
+            _put(path, other, move)
 
 
 def _files(root: Path) -> Generator[Path]:
@@ -510,16 +627,6 @@ def _alike(one: Path, other: Path) -> bool:
     return other.is_file() and filecmp.cmp(one, other, shallow=False)
 
 
-def _lift_notes(stage: Path) -> None:
-    laid = read(stage / "laid.json")
-    for path, into in zip(laid.get("from", []), laid.get("files", []), strict=True):
-        if os.path.lexists(into) and _alike(Path(path), Path(into)):
-            Path(into).unlink()
-    for folder in laid.get("folders", []):
-        with contextlib.suppress(OSError):  # Somebody else has put something there.
-            Path(folder).rmdir()
-
-
 # --- taking back ------------------------------------------------------------------------------------------------------
 
 
@@ -533,7 +640,6 @@ def undo(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
             raise No("The thread has arrived there, so nothing was taken back.")
         if not stage.exists():
             return {"undone": False}
-        _lift_notes(stage)
         for number, row in enumerate(note.get("repos", [])):
             # harness: allow-loop-io one entry per repository of the thread
             _drop(Path(row["home"]), move, number, stage / "code" / row["name"])
@@ -568,14 +674,21 @@ def _arrived(note: Mapping[str, Any]) -> tuple[Path, str] | None:
                     if (folder / NOTE).exists():
                         return folder, _thread_in(folder)
         return None
-    if thread := note.get("there"):
-        rows = _asked(
-            "SELECT json_extract(payload_json, '$.worktreePath') FROM orchestration_v2_projection_threads WHERE thread_id = ?",
-            thread,
-        )
-        if rows and rows[0][0]:
-            return Path(rows[0][0]), thread
+    there = note.get("there")
+    for thread, folder in _imported(there or "thread:import:*"):
+        if there or _is_for(note, folder):
+            return folder, thread
     return None
+
+
+def _imported(which: str) -> list[tuple[str, Path]]:
+    """Threads that T3 has written here for another machine, and their folders."""
+    rows = _asked(
+        "SELECT thread_id, json_extract(payload_json, '$.worktreePath') FROM orchestration_v2_projection_threads"
+        " WHERE thread_id GLOB ? AND deleted_at IS NULL AND json_valid(payload_json)",
+        which,
+    )
+    return [(str(one[0]), Path(one[1])) for one in rows or () if one[1]]
 
 
 def _thread_in(folder: Path) -> str:
@@ -587,12 +700,19 @@ def _thread_in(folder: Path) -> str:
     return str(rows[0][0]) if rows else ""
 
 
+def _over(move: str) -> dict[str, Any]:
+    """What was said when this move was complete. Whoever died right after that has left its waiting folder."""
+    if told := read(_done(move)):
+        shutil.rmtree(_stage(move), ignore_errors=True)
+    return told
+
+
 def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
     """Complete a folder as soon as T3 has written its thread. `there` is the thread, once T3 has named it."""
     move: str = job["move"]
     until = time.monotonic() + job.get("wait", 0)
     while True:
-        if told := read(_done(move)):
+        if told := _over(move):
             return told
         note = read(_stage(move) / "note.json")
         if not note:
@@ -606,25 +726,21 @@ def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
         time.sleep(0.02)
 
 
-def complete(
-    note: Mapping[str, Any], folder: Path, thread: str, patience: float = 120
-) -> dict[str, Any]:
-    """The code gets its place, the branches their commit, and the old paths lead here."""
+def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, Any]:
+    """The code and the notes get their place, the branches their commit, and the old paths lead here."""
     move: str = note["move"]
-    with _alone(move, patience):
-        if told := read(_done(move)):
+    with _alone(move):
+        if told := _over(move):
             return told
-        stage = _stage(move)
-        repos = [
-            # harness: allow-loop-io one entry per repository of the thread
-            _settle(note, number, stage, folder)
-            for number in range(len(note["repos"]))
-        ]
+        stage, numbers = _stage(move), range(len(note["repos"]))
+        with ThreadPoolExecutor(4) as pool:
+            repos = list(pool.map(partial(_settle, note, stage, folder), numbers))
         if note["kind"] == "many":
             loose = stage / "notes/loose"
-            for path in loose.iterdir() if loose.is_dir() else ():
-                if not os.path.lexists(folder / path.name):
-                    shutil.move(path, folder / path.name)
+            for path in sorted(loose.iterdir()) if loose.is_dir() else ():
+                other = Path.home() / "moved-notes" / move / path.name
+                # harness: allow-loop-io one entry per thing beside the repositories
+                _lay(path, folder / path.name, other, move)
             _share(Path(note["project"]), folder, note["linked"])
         told = {
             "move": move,
@@ -636,13 +752,13 @@ def complete(
             "environment": _environment(),
             "folder": str(folder),
             "repos": repos,
-            "notes": note["notes"],
+            "laid": _lay_notes(note, stage, folder),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
         }
         _private(_done(move).parent)
         write(_done(move), told)
-        shutil.rmtree(stage)
+        _over(move)
     return told
 
 
@@ -658,7 +774,7 @@ def _link(thread: str) -> str:
 
 
 def _settle(
-    note: Mapping[str, Any], number: int, stage: Path, folder: Path
+    note: Mapping[str, Any], stage: Path, folder: Path, number: int
 ) -> dict[str, Any]:
     row = note["repos"][number]
     repo, move = Path(row["home"]), note["move"]
@@ -666,20 +782,24 @@ def _settle(
     target = folder
     if note["kind"] == "many":
         ready, target = stage / "code" / row["name"], folder / row["name"]
-        if not target.exists():
-            try:
-                ready.rename(target)
-            except (
-                OSError
-            ):  # Another disk. Then it is copied, with everything open in it.
-                shutil.copytree(ready, target, symlinks=True)
-                shutil.rmtree(ready)
+        if ready.exists():
+            if not os.path.lexists(target):
+                _put(ready, target, move)
+            elif _alike(ready / ".git", target / ".git") and _whole_tree(target, row):
+                _discard(ready, move)  # Copied from another disk, and then cut off.
+            else:
+                raise No(f"{target} is something else than what was sent.")
         run_git(repo, "worktree", "repair", str(target))
-        said = _give_branch(repo, row, target)
-    if row["named"]:
-        lines = "".join(f"update {KEPT}/{one} {one}\n" for one in row["named"])
-        run_git(repo, "update-ref", "--stdin", data=lines)
-    _drop(repo, move, number, None)
+    with _alone(_key(repo)):
+        if note["kind"] == "many":
+            said = _give_branch(repo, row, target)
+        stashes = row.get("stashes", [])
+        own = {one["commit"] for one in stashes}
+        if kept := [one for one in row["named"] if one not in own]:
+            lines = "".join(f"update {KEPT}/{one} {one}\n" for one in kept)
+            run_git(repo, "update-ref", "--stdin", data=lines)
+        _stash(repo, stashes)
+        _drop(repo, move, number, None)
     head = run_git(target, "rev-parse", "HEAD", check=False)
     files = run_git(target, "status", "--porcelain", check=False).splitlines()
     return {
@@ -690,8 +810,18 @@ def _settle(
         "commit": head,
         "open": len([one for one in files if not one.endswith(NOTE)]),
         "right": head == row["commit"],
+        "stashes": len(row.get("stashes", [])),
         "said": said,
     }
+
+
+def _stash(repo: Path, stashes: Sequence[Mapping[str, str]]) -> None:
+    """Stashes are stashes here too. One that is here already, such as after a way back, stays as it is."""
+    have = run_git(repo, "stash", "list", "--format=%H").split() if stashes else []
+    for one in stashes:
+        if one["commit"] not in have:
+            # harness: allow-loop-io a stash is stored one by one, the oldest first
+            run_git(repo, "stash", "store", "-m", one["said"], one["commit"])
 
 
 def _give_branch(repo: Path, row: Mapping[str, Any], target: Path) -> str:
@@ -734,7 +864,7 @@ def _lead_here(one: Mapping[str, str], folder: Path) -> dict[str, str]:
     if old.is_relative_to(one["home"]) and one["home"] != str(Path.home()):
         places.append(Path.home() / old.relative_to(one["home"]))
     for at in places:
-        if _same(at, folder):
+        if same_place(at, folder):
             return told
         if os.path.lexists(at):
             if not (at.is_symlink() and _ours(at)):
@@ -750,18 +880,22 @@ def _lead_here(one: Mapping[str, str], folder: Path) -> dict[str, str]:
 
 
 def _ours(link: Path) -> bool:
-    """A link of an earlier move whose folder is gone, or was left when its thread moved on."""
-    goal = str(link.readlink())
-    made = [read(one) for one in (state() / "arrived").glob("*.json")]
-    known = f"{MOVED}/" in goal or any(
-        one.get("folder") == goal
-        and any(str(link) in (x["path"], x.get("at")) for x in one["paths"])
-        for one in made
-    )
+    """A link that a move made here, by our own record of it, and whose folder is gone or was left again since."""
+    goal = link.parent / link.readlink()
+    made = [
+        one
+        for path in (state() / "arrived").glob("*.json")
+        for one in [read(path)]
+        for row in one.get("paths", [])
+        if "why" not in row and str(link) == row.get("at", row["path"])
+        if Path(one["folder"]) == goal
+    ]
+    if not made:
+        return False
     left = [read(one) for one in (state() / "moves").glob("*.json")]
-    return known and (
-        not Path(goal).exists()
-        or any(one.get("folder") == goal and one.get("stage") == "gone" for one in left)
+    return not goal.exists() or any(
+        one.get("folder") == str(goal) and one.get("stage") in ("gone", "done")
+        for one in left
     )
 
 
@@ -769,20 +903,37 @@ def _ours(link: Path) -> bool:
 
 
 def welcome(folder: Path) -> str:
-    """For the session-start hook: complete this folder if nobody has, and say once where the thread is now."""
-    for one in _waiting():
-        note = read(one / "note.json")
-        if not note or not _is_for(note, folder):
-            continue
+    """For the session-start hook: complete this folder if nobody has, and say once where the thread is now.
+
+    The work is done by a process of its own. It goes on if the session has waited long enough for its hooks.
+    """
+    if note := unfinished(folder):
+        command = f"harness move finish {note['move']}"
+        argv = [sys.executable, "-m", "harness_cli", *command.split()[1:]]
+        run = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         try:
-            # A session start waits five seconds for its hooks, and then goes on without a word of them.
-            complete(note, folder, _thread_in(folder), patience=3)
-        except (No, OSError, subprocess.SubprocessError) as error:
-            why = str(error) if isinstance(error, No) else type(error).__name__
+            _, why = run.communicate(timeout=_HOOK_S)
+        except subprocess.TimeoutExpired:
+            if run.stderr:
+                run.stderr.close()
+            run.returncode = 0  # It outlives this session start, and nobody here waits for it any more.
+            return (
+                f"STOP: this thread was moved here from {note['from']}, and its folder is being completed right now. Run "
+                f"`{command}` before anything else. It waits for that, and says when the folder is complete."
+            )
+        if run.returncode:
+            why = (why.strip().splitlines() or ["no reason given."])[-1]
             return (
                 f"STOP: this thread was moved here from {note['from']}, and its folder is NOT complete: {why} "
-                f"Nothing is lost, everything is still in {one}. Run `harness move finish {note['move']}` before "
-                "anything else, and do no other work here until it says that the folder is complete."
+                f"Nothing is lost, everything is still in {_stage(note['move'])}. Run `{command}` before anything else, "
+                "and do no other work here until it says that the folder is complete."
             )
     for path in (state() / "arrived").glob("*.json"):
         # Said on the first day or not at all, so a long list of old moves costs a session nothing.
@@ -790,35 +941,50 @@ def welcome(folder: Path) -> str:
             if time.time() - path.stat().st_mtime > 86400:
                 continue
         told = read(path)
-        if told.get("new") and _same(told["folder"], folder):
+        if told.get("new") and same_place(told["folder"], folder):
             write(path, told | {"new": False})
             return _hello(told)
     return ""
 
 
+def unfinished(folder: Path) -> dict[str, Any]:
+    """The note of the move that brought this folder here, if its work has not got its place yet."""
+    notes = (read(one / "note.json") for one in _waiting())
+    return next(
+        (one for one in notes if one and _is_for(one, folder)), dict[str, Any]()
+    )
+
+
 def _waiting() -> list[Path]:
+    """The moves to this machine that are not complete."""
     try:
-        return [one for one in (state() / "arriving").iterdir() if one.is_dir()]
+        return [
+            one
+            for one in (state() / "arriving").iterdir()
+            if one.is_dir() and not _done(one.name).exists()
+        ]
     except OSError:
         return []
 
 
 def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
+    """Every session asks this for every move that waits, so what is cheap comes first."""
     if note["kind"] == "many":
         return read(folder / NOTE).get("move") == note["move"]
     row = note["repos"][0]
-    if not is_repo(folder):
+    try:
+        inside = Path((folder / ".git").read_text().removeprefix("gitdir: ").strip())
+    except OSError, UnicodeDecodeError:
         return False
-    shared = run_git(
-        folder, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False
-    )
-    branch = run_git(folder, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-    head = run_git(folder, "rev-parse", "HEAD", check=False)
+    if not same_place(inside.parent.parent, Path(row["home"]) / ".git"):
+        return False
     # Another folder can stand on the same branch or commit. Only T3's own mark of an arrived thread tells them apart.
-    return (
-        _same(shared, Path(row["home"]) / ".git")
-        and (head == row["commit"] or bool(branch) and branch == row["branch"])
-        and _thread_in(folder).startswith("thread:import:")
+    thread = _thread_in(folder)
+    if not thread.startswith("thread:import:") or thread in note.get("before", ()):
+        return False
+    branch = run_git(folder, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    return (bool(branch) and branch == row["branch"]) or row["commit"] == run_git(
+        folder, "rev-parse", "HEAD", check=False
     )
 
 
@@ -839,19 +1005,23 @@ def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
 def _hello(told: Mapping[str, Any]) -> str:
     where = "; ".join(
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
+        + (f", {one['stashes']} stash(es)" if one.get("stashes") else "")
         for one in told["repos"]
     )
     more = [one["said"] for one in told["repos"] if one["said"]]
-    more += (
-        [f"Its notes are here: {', '.join(told['notes'])}."] if told["notes"] else []
-    )
+    for one in told.get("laid", []):
+        more.append(f"Your notes {one['from']} lie at {one['to']}.")
+        if one["other"]:
+            more.append(
+                f"{one['other']} of these files were here already and are different. Yours lie in {one['beside']}."
+            )
     more += [f"{one}." for one in old_paths(told["paths"])]
     return " ".join(
         [
             f"You were moved from {told['from']} to {socket.gethostname()}. Your work is here, complete: {where}.",
             *more,
             f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']} "
-            f"(environmentId {told['environment']}, threadId {told['thread']}).",
+            f"(environmentId {told.get('environment') or _environment()}, threadId {told['thread']}).",
             "If your last answer said that you were finished or waiting for somebody, say so in one line and end the turn.",
         ]
     )
@@ -885,16 +1055,8 @@ def look(_: Mapping[str, Any], __: IO[bytes]) -> dict[str, Any]:
 
 
 def refs(repo: Path) -> str:
-    """One number for every branch and name of a repository with its commit. What T3 keeps for itself does not count."""
-    rows = run_git(
-        repo, "for-each-ref", "--format=%(objectname) %(refname)"
-    ).splitlines()
-    own = [
-        one
-        for one in rows
-        if not one.split(" ", 1)[1].startswith(("refs/t3", "refs/harness-move/"))
-    ]
-    return hashlib.sha256("\n".join(own).encode()).hexdigest()
+    """One number for every branch and name of a repository with its commit."""
+    return hashlib.sha256("\n".join(_names(repo)).encode()).hexdigest()
 
 
 def project(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
@@ -902,25 +1064,13 @@ def project(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
     already here is never written to. Entering it in T3 and the way back are looked at each time."""
     folder = place(job["project"])
     if job["size"]:
-        if os.path.lexists(folder):
-            raise No(f"{folder} came to be there in the meantime. Nothing was changed.")
-        beside = _private(folder.parent / ".arriving") / folder.name
-        shutil.rmtree(beside, ignore_errors=True)
-        try:
-            with tarfile.open(fileobj=source, mode="r|") as tar:
-                tar.extractall(beside, filter="tar")
-            for name, digest in job["repos"].items():
-                # harness: allow-loop-io one entry per repository of the project
-                _whole(beside / name, digest)
-            beside.rename(folder)
-        except tarfile.TarError, EOFError:
-            raise No("The line broke off before everything was there.") from None
-        finally:
-            shutil.rmtree(beside, ignore_errors=True)
-            with contextlib.suppress(OSError):  # Another project is on its way.
-                beside.parent.rmdir()
+        with _alone(_key(folder), seconds=5):
+            _receive(job, folder, source)
     if not folder.is_dir():
-        return {"there": False}
+        return {
+            "there": False,
+            "free": shutil.disk_usage(_nearest(folder)).free,
+        }
     if not job.get("enter"):
         return {"there": True}
     if not _project_id(folder, _projects()):
@@ -934,6 +1084,30 @@ def project(job: Mapping[str, Any], source: IO[bytes]) -> dict[str, Any]:
         "many": many,
         "back": _way_back(folder, job["from"], job["origin"], many),
     }
+
+
+def _receive(job: Mapping[str, Any], folder: Path, source: IO[bytes]) -> None:
+    mark = state() / "arriving" / f"{_key(folder)}.project"
+    if left := read(mark).get("beside"):  # By somebody who died here.
+        shutil.rmtree(left, ignore_errors=True)
+    if os.path.lexists(folder):
+        raise No(f"{folder} came to be there in the meantime. Nothing was changed.")
+    beside = folder.with_name(f".{folder.name}.{secrets.token_hex(4)}")
+    write(mark, {"beside": str(beside)})
+    try:
+        beside.mkdir(parents=True)
+        with tarfile.open(fileobj=source, mode="r|") as tar:
+            # Our own machine packed it. A link that leads out of the project is a link there too.
+            tar.extractall(beside, filter="fully_trusted")
+        for name, digest in job["repos"].items():
+            # harness: allow-loop-io one entry per repository of the project
+            _whole(beside / name, digest)
+        beside.rename(folder)
+    except tarfile.TarError, EOFError:
+        raise No("The line broke off before everything was there.") from None
+    finally:
+        shutil.rmtree(beside, ignore_errors=True)
+        mark.unlink(missing_ok=True)
 
 
 def _whole(repo: Path, digest: str) -> None:
@@ -959,7 +1133,7 @@ def _way_back(folder: Path, name: str, origin: str, many: bool) -> str:
         # harness: allow-loop-io one entry per repository of the project
         if not run_git(repo, "remote", "get-url", name, check=False):
             there = f"{origin}/{repo.name}" if many else origin
-            url = f"ssh://{name}{there.replace(' ', '%20')}"
+            url = f"ssh://{name}{quote(there)}"
             run_git(repo, "remote", "add", name, url)
     return "ready"
 

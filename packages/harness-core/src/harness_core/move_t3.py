@@ -86,7 +86,7 @@ class _Line:
 
     def __init__(self, host: str, port: int, path: str) -> None:
         self.socket = socket.create_connection((host, port), timeout=_ANSWER_S)
-        self.rest = b""
+        self.rest, self.until = b"", time.monotonic() + _ANSWER_S
         key = base64.b64encode(os.urandom(16)).decode()
         head = (
             f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -105,7 +105,14 @@ class _Line:
             raise Changed("T3 does not open the line")
 
     def _more(self) -> None:
-        block = self.socket.recv(1 << 16)
+        # Whatever else T3 sends in the meantime, the wait for our answer ends.
+        if (left := self.until - time.monotonic()) <= 0:
+            raise Lost("no answer in time")
+        self.socket.settimeout(left)
+        try:
+            block = self.socket.recv(1 << 16)
+        except TimeoutError:
+            raise Lost("no answer in time") from None
         if not block:
             raise Lost("the line was closed")
         self.rest += block
@@ -130,9 +137,8 @@ class _Line:
         self.socket.sendall(bytes([0x80 | kind]) + long + mask + body)
 
     def receive(self, until: float) -> bytes:
-        whole = b""
+        self.until, whole = until, b""
         while True:
-            self.socket.settimeout(max(0.01, until - time.monotonic()))
             first, second = self._take(2)
             size = second & 0x7F
             if size > 125:

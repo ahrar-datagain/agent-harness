@@ -23,7 +23,8 @@ exists only here. Then move right after that step.
    Name with `--notes` every folder or file outside your repositories that you need, such as `/dev/shm/...`. Repeat it
    for more. Commits of other threads go along if your conversation or notes name their number.
 3. **Do what it prints.** Either the thread goes once your turn is over, or it tells you which card to put up with
-   `t3_thread_handoff` so that a person confirms it. Tell the person first what it says about secrets.
+   `t3_thread_handoff` so that a person confirms it. Tell the person first what it says about secrets. It also names what
+   stays here, such as commits that nobody mentioned. If you need one, write its number in an answer and ask again.
 4. **Your last answer is the brief** that you and others read over there: what is done, what is open, commit ids, who
    waits for what. T3 lets you go on at once there. If you should stand still, say so in it. Then end your turn and start
    nothing new.

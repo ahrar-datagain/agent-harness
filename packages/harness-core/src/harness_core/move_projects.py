@@ -5,7 +5,6 @@ branch and name of every repository was compared. A folder that is there already
 be repeated: it then only adds what is still missing around the code.
 """
 
-import re
 import tarfile
 import threading
 from collections.abc import Generator, Iterable
@@ -18,11 +17,6 @@ from harness_core import host, machines, move, move_code, move_there, paths
 from harness_core.move_there import MOVED, No, is_repo, run_git
 
 _CARRY_S: Final = 6 * 3600.0
-_SECRET: Final = re.compile(
-    r"\.env(\..+)?|.+\.(env|pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials\.json",
-    re.I,
-)
-_SHOWN: Final = re.compile(r"\.env\.(example|sample|template|dist)", re.I)
 
 
 class _Pipe:
@@ -42,18 +36,14 @@ def _repos(project: Path) -> list[Path]:
     return sorted(one for one in project.iterdir() if one.is_dir() and is_repo(one))
 
 
-def _secret(name: str) -> bool:
-    return bool(_SECRET.fullmatch(name)) and not _SHOWN.fullmatch(name)
-
-
 def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str], int]:
-    """What goes, which files hold secrets and stay, and how much it is. A file that Git tracks is in the history anyway."""
+    """What goes, what stays and why, and how much it is. What Git tracks is in the history anyway. Everything else is
+    searched for secrets like the notes of a thread, file by file."""
     tracked = {
-        str(repo / name)
+        f"{repo}/{name}"
         for repo in repos
         # harness: allow-loop-io one entry per repository of the project
         for name in run_git(repo, "ls-files", "-z").split("\0")
-        if name and _secret(name.rsplit("/", 1)[-1])
     }
     goes, stays, size = list[Path](), list[str](), 0
     for folder, below, names in project.walk():
@@ -70,8 +60,8 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
             if ".git" in inside:
                 if name.endswith(".lock"):
                     continue
-            elif _secret(name) and str(path) not in tracked:
-                stays.append(str(path.relative_to(project)))
+            elif str(path) not in tracked and (why := move.withheld(path)[1]):
+                stays.append(f"{path.relative_to(project)} ({why})")
                 continue
             goes.append(path)
             size += path.lstat().st_size
@@ -130,7 +120,8 @@ def carry(
         "size": 0,
         "repos": {},
     }
-    stood = move.ask(name, machine, job)["there"]
+    found = move.ask(name, machine, job)
+    stood = found["there"]
     stays: list[str] = []
     size = 0
     if not stood:
@@ -141,6 +132,13 @@ def carry(
                 str(one.relative_to(project)): move_there.refs(one) for one in repos
             },
         }
+        if found["free"] < size + move.SPARE:
+            raise No(
+                f"{name} has {found['free'] / 1e9:.1f} GB left, and this needs {size / 1e9:.1f} GB and one to spare."
+            )
+        for one in repos:
+            if held := move.secrets_in(move_code.read_text(one / ".git/config")):
+                say(f"{one}/.git/config goes along with a {', '.join(held)} in it.")
         say(f"Copying {size / 1e6:.0f} MB to {name}.")
         blocks = _packed(project, goes)
         move.ask(name, machine, job, blocks, seconds=_CARRY_S)

@@ -15,7 +15,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core.move_there import AREA, NOTE, No, is_repo, read, run_git, work_tree
+from harness_core.move_there import (
+    AREA,
+    NOTE,
+    No,
+    is_repo,
+    read,
+    run_git,
+    same_place,
+    unfinished,
+    work_tree,
+    worktrees,
+)
 
 # What the scripts of 24 December 2026 left in the folders they moved.
 _OLD_NOTE: Final = ".t3-move"
@@ -41,10 +52,18 @@ CACHES: Final = frozenset(
 )
 _ID: Final = re.compile(r"\b[0-9a-f]{7,64}\b")
 _LINK: Final = "160000"
+_MADE_ON: Final = re.compile(r"(?:WIP on|On) (.+?): ")
+# How far back the history of a folder is searched for commits that nothing else holds.
+_REFLOG: Final = 500
 
 
 def find(folder: Path) -> tuple[str, list[Path]]:
     """`one` repository, or a plain folder with `many`. A folder that has moved before has our small Git folder on top."""
+    if came := unfinished(folder):
+        raise No(
+            f"This thread came from {came['from']}, and its folder here is not complete yet. "
+            f"First: `harness move finish {came['move']}`"
+        )
     below = sorted(one for one in folder.iterdir() if one.is_dir() and is_repo(one))
     if not is_repo(folder):
         if below:
@@ -52,32 +71,44 @@ def find(folder: Path) -> tuple[str, list[Path]]:
         raise No(
             f"There is no repository in {folder}, so there is nothing T3 could move."
         )
-    if below and set(run_git(folder, "ls-files").splitlines()) <= {NOTE, _OLD_NOTE}:
+    holds = set(run_git(folder, "ls-files").splitlines())
+    if below and holds <= {NOTE, _OLD_NOTE}:
         return "many", below
+    if holds and holds <= {NOTE, _OLD_NOTE}:
+        raise No(
+            f"{folder} holds only the note of an earlier move, and none of the repositories. They have to come first."
+        )
     return "one", [folder]
 
 
-def beside(kind: str, folder: Path) -> list[str]:
-    """What lies in the thread's folder and is no repository and no link: it goes along with the notes."""
+def beside(kind: str, folder: Path, project: Path) -> list[str]:
+    """What lies in the thread's folder and is no repository: it goes along with the notes. A link to the same thing in
+    the project's folder is made anew over there."""
     if kind != "many":
         return []
     return sorted(
         one.name
         for one in folder.iterdir()
-        if not (one.is_symlink() or one.name in CACHES or is_repo(one))
+        if not (one.name in CACHES or is_repo(one))
         and one.name not in (".git", NOTE)
         and not one.name.startswith(_OLD_NOTE)
+        and not (one.is_symlink() and _shared(one, project))
     )
 
 
-def linked(kind: str, folder: Path) -> list[str]:
+def _shared(link: Path, project: Path) -> bool:
+    goal, own = link.parent / link.readlink(), project / link.name
+    return goal == own or same_place(goal, own)
+
+
+def linked(kind: str, folder: Path, project: Path) -> list[str]:
     """Repositories that the thread only reads: T3 links them from the project's own folder."""
     if kind != "many":
         return []
     return sorted(
         one.name
         for one in folder.iterdir()
-        if one.is_symlink() and (one / ".git").exists()
+        if one.is_symlink() and (one / ".git").exists() and _shared(one, project)
     )
 
 
@@ -87,7 +118,7 @@ def _git_folder(repo: Path) -> Path:
 
 def describe(repo: Path, kind: str) -> dict[str, Any]:
     """Where a repository stands and all that is open in it, as commits. Nothing in the checkout changes."""
-    home = Path(run_git(repo, "worktree", "list", "--porcelain").splitlines()[0][9:])
+    home = Path(worktrees(repo)[0].removeprefix("worktree "))
     if not is_repo(home):
         raise No(f"{repo.name}: its main folder is no checkout, so it can't go along.")
     if home.samefile(repo):
@@ -108,8 +139,9 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
     name = home.name if kind == "one" else repo.name
     row = {"name": name, "path": str(repo), "home": str(home), "branch": branch}
     row |= {"commit": commit, "open": commit, "staged": commit, "named": []}
-    # T3 takes the open work of a single repository along itself, and refuses what it can't take.
-    return row | (_open_work(repo, commit) if kind == "many" else {})
+    found = _open_work(repo, commit)
+    # T3 takes the open work of a single repository along itself. What can't go along is asked for both.
+    return row | (found if kind == "many" else {})
 
 
 def _open_work(repo: Path, commit: str) -> dict[str, str]:
@@ -127,6 +159,18 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
         if part[0] in "12" and part[2][0] == "S" and part[2] != "S...":
             raise No(
                 f"{repo.name}: the submodule {part[-1]} has work that would stay behind. Save it there first."
+            )
+    # A repository without a commit is passed over by Git without a word. Any other shows as one below.
+    lies = run_git(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    if inner := [one for one in lies.split("\0") if one.endswith("/")]:
+        raise No(
+            f"{repo.name} has another repository inside that can't go along: {inner[0]}"
+        )
+    for sub in submodules(repo):
+        # harness: allow-loop-io one entry per submodule that is checked out
+        if run_git(sub, "rev-list", "--max-count=1", *_ANY_WORK, "--not", "--remotes"):
+            raise No(
+                f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first."
             )
     head = run_git(repo, "rev-parse", f"{commit}^{{tree}}")
     index = _git_folder(repo) / "index"
@@ -153,7 +197,7 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
                 env=_WHEN,
             )
     if any(
-        _LINK in line.split(" ")[:2]
+        _LINK in line.lstrip(":").split(" ")[:2]
         for line in run_git(repo, "diff-tree", "-r", commit, found["open"]).splitlines()
     ):
         raise No(f"{repo.name} has another repository inside that can't go along.")
@@ -172,6 +216,16 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
             f"{repo.name} uses Git LFS, and its large files can't go along this way."
         )
     return found
+
+
+_ANY_WORK: Final = ("HEAD", "--branches", "--glob=refs/stash")
+
+
+def submodules(repo: Path) -> list[Path]:
+    """Those that are checked out here."""
+    rows = run_git(repo, "ls-files", "--stage", "-z").split("\0")
+    inside = [repo / one.split("\t", 1)[1] for one in rows if one.startswith(_LINK)]
+    return [one for one in inside if (one / ".git").exists()]
 
 
 # One moment for all of them, so the same open work has the same number each time it is looked at.
@@ -199,6 +253,82 @@ def named(repo: Path, ids: Sequence[str]) -> list[str]:
     )
     rows = [line.split() for line in seen.splitlines()]
     return sorted({row[0] for row in rows if len(row) == 3 and row[1] == "commit"})
+
+
+def stashes(row: Mapping[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
+    """The stashes that belong to this thread, the oldest first, and a line about the others.
+
+    Git keeps them for all folders of a repository together, and says only on which branch each was made. So the ones of
+    this branch go along, and also those of a branch that is gone, if they are younger than this folder.
+    """
+    repo = Path(row["path"])
+    rows = run_git(repo, "stash", "list", "-z", "--format=%H%x09%ct%x09%gs")
+    if not rows:
+        return [], []
+    names = run_git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    since = (_git_folder(repo) / "commondir").stat().st_mtime
+    goes, others = list[dict[str, str]](), list[str]()
+    for one in filter(None, rows.split("\0")):
+        commit, at, said = one.split("\t", 2)
+        made = found[1] if (found := _MADE_ON.match(said)) else ""
+        gone = made not in names.splitlines() and int(at) >= since
+        if made == row["branch"] or gone:
+            goes.insert(0, {"commit": commit, "said": said})
+        else:
+            others.append(said)
+    about = f"{row['name']}: {len(others)} stash(es) of other branches stay here"
+    return goes, [f"{about}, the newest is “{others[0][:80]}”"] if others else []
+
+
+def stays(row: Mapping[str, Any]) -> list[str]:
+    """What only this machine holds of a repository and nobody has mentioned, in one line for each kind."""
+    repo, name = Path(row["path"]), row["name"]
+    names = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
+    refs = [one.split(" ", 1) for one in names.splitlines()]
+    common = (
+        "refs/heads/",
+        "refs/remotes/",
+        "refs/tags/",
+        "refs/stash",
+        "refs/t3",
+        AREA,
+    )
+    odd = {ref: one for one, ref in refs if not ref.startswith(common)}
+    goes = [row["commit"], row["open"], row["staged"], *row["named"]]
+    held = goes + [one for one, ref in refs if ref not in odd]
+    alone = _alone(repo, odd.values(), held)
+    said = [
+        f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"
+        for one in submodules(repo)
+    ]
+    if kept := [ref for ref, one in odd.items() if one in alone]:
+        said.append(
+            f"{name}: {len(kept)} name(s) such as {kept[-1]} hold commits that neither the conversation nor the notes "
+            "mention. They stay here"
+        )
+    logged = run_git(repo, "reflog", "show", "--format=%H", "HEAD", check=False)
+    ids = list(dict.fromkeys(logged.split()))[:_REFLOG]
+    old = _alone(repo, named(repo, ids), [*held, *odd.values()])
+    if tips := [one for one in ids if one in old and one not in old[one]]:
+        newest = run_git(repo, "log", "-1", "--format=%h “%s”", tips[0])
+        said.append(
+            f"{name}: {len(tips)} earlier state(s) that only the history of this folder (reflog) knows stay here, the "
+            f"newest is {newest}"
+        )
+    return said
+
+
+def _alone(
+    repo: Path, tips: Iterable[str], held: Iterable[str]
+) -> dict[str, frozenset[str]]:
+    """The commits behind `tips` that nothing in `held` reaches."""
+    line = "".join(f"{one}\n" for one in tips)
+    if not line:
+        return {}
+    line += "".join(f"^{one}\n" for one in held)
+    rows = run_git(repo, "rev-list", "--parents", "--stdin", data=line).splitlines()
+    parents = frozenset(up for one in rows for up in one.split()[1:])
+    return {one.split()[0]: parents for one in rows}
 
 
 def pack(
@@ -333,12 +463,26 @@ def top_of(folder: Path) -> dict[str, Any]:
     made = not is_repo(folder)
     return {
         "made": made,
+        "exclude": "" if made else read_text(_exclude(folder)),
         "note": read(folder / NOTE),
         "head": ""
         if made
         else run_git(folder, "symbolic-ref", "--quiet", "HEAD", check=False),
         "tip": "" if made else run_git(folder, "rev-parse", "HEAD"),
     }
+
+
+def _exclude(folder: Path) -> Path:
+    shared = run_git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(shared) / "info/exclude"
+
+
+def _all_out(before: Mapping[str, Any]) -> str:
+    """Everything else is ignored, so T3 takes along the conversation and the note, and no other file."""
+    have: str = before["exclude"]
+    if "*" in have.splitlines():
+        return have
+    return f"{have}{'' if have.endswith(chr(10)) or not have else chr(10)}*\n"
 
 
 def cover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) -> None:
@@ -358,14 +502,10 @@ def cover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) -> N
         (fresh / ".git" / _MARK).write_text(note["move"])
         (fresh / ".git").rename(folder / ".git")
         fresh.rmdir()
-    # Everything else is ignored, so T3 takes along the conversation and this note, and no other file.
-    shared = Path(
-        run_git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    )
-    (shared / "info").mkdir(exist_ok=True)
-    exclude = shared / "info/exclude"
-    if "*" not in (exclude.read_text().splitlines() if exclude.exists() else []):
-        exclude.write_text("*\n")
+    exclude = _exclude(folder)
+    if read_text(exclude) != (wanted := _all_out(before)):
+        exclude.parent.mkdir(exist_ok=True)
+        _lay(exclude, wanted)
     text = _text(note)
     _lay(path, text)
     blob = run_git(folder, "hash-object", "-w", "--stdin", data=text)
@@ -409,6 +549,10 @@ def uncover(folder: Path, note: Mapping[str, Any], before: Mapping[str, Any]) ->
             else:
                 run_git(folder, "update-ref", "--no-deref", "HEAD", before["tip"])
         run_git(folder, "update-ref", "-d", f"refs/heads/{note['label']}", check=False)
+        exclude = _exclude(folder)
+        if read_text(exclude) == _all_out(before) != before["exclude"]:
+            _lay(exclude, before["exclude"])
+        exclude.with_name(f"{exclude.name}.new").unlink(missing_ok=True)
     if read(path).get("move") == note["move"]:
         if before["note"]:
             _lay(path, _text(before["note"]))

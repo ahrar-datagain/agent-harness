@@ -236,8 +236,9 @@ def _show(record: Mapping[str, Any]) -> None:
     arrived = cast(dict[str, Any], record.get("arrived") or {})
     for one in arrived.get("repos", []):
         right = "" if one["right"] else " (NOT the commit that was looked at)"
+        aside = f", {one['stashes']} stash(es)" if one.get("stashes") else ""
         print(
-            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
+            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}{right}, {one['open']} open file(s){aside}"
         )
     if arrived:
         print(f"  folder there: {arrived['folder']}")
@@ -345,6 +346,8 @@ def _row(one: Mapping[str, Any]) -> None:
     match one["stage"]:
         case "done":
             said = f"is on {one['machine']}: {move.address(one)}\n    old address {one['thread']}"
+            if one.get("owes"):
+                said += f"\n    {one['owes']} can't be reached. Something of it still lies there"
         case "stayed":
             said = f"stayed here. {one.get('why', '')}"
         case stage:

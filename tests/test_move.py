@@ -5,10 +5,12 @@ way T3 does: it refuses what T3 refuses, and makes the folder and the thread on 
 """
 
 import base64
+import errno
 import hashlib
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -35,6 +37,7 @@ from harness_core import (
     radar,
 )
 from harness_core.actor import Actor
+from harness_core.errors import HarnessError
 from harness_core.move_there import No
 
 # It reads what we send like a line would, so it can break off before a job, in its middle, or before the answer.
@@ -74,7 +77,7 @@ elif args[:3] == ["auth", "session", "issue"]: print(json.dumps({{"sessionId": "
 elif args[:2] == ["thread", "send"]: (home / "told").write_text(sys.stdin.read())
 elif args[:2] == ["project", "add"]:
     db = sqlite3.connect(home / ".t3/userdata/statev2.sqlite"); root = args[2]
-    db.execute("INSERT INTO projection_projects(project_id, workspace_root, title) VALUES(?, ?, ?)", (f"p:{{root}}", root, args[4])); db.commit()
+    db.execute("INSERT INTO projection_projects(project_id, workspace_root, title) VALUES(?, ?, ?)", (f"p:{{root}}", root, args[3].removeprefix("--title="))); db.commit()
 """
 
 GOOD = "2026-12-24T03:00:00.000Z"
@@ -642,13 +645,30 @@ def test_the_old_path_leads_to_the_new_folder_and_replaces_only_our_own_dead_lin
     assert lead(folder) == {"path": str(old), "home": home}
     assert old.readlink() == folder
     assert lead(new)["why"] == "something else is there"
+    # Ours is what our own record says, once its folder is gone. A name that looks like ours says nothing.
+    gone = world.base / "shop_moved/gone"
     old.unlink()
-    old.symlink_to(world.base / "shop_moved/gone")
+    old.symlink_to(gone)
+    assert lead(new)["why"] == "something else is there"
+    arrived = move_there.state() / "arrived"
+    arrived.mkdir()
+    row = {"path": str(old), "home": home}
+    move_there.write(arrived / "one.json", {"folder": str(gone), "paths": [row]})
     assert "why" not in lead(new)
     assert old.readlink() == new
-    old.unlink()
-    old.symlink_to(world.base / "of somebody else")
+    # It still stands, and its thread has gone on to another machine since.
+    move_there.write(arrived / "two.json", {"folder": str(new), "paths": [row]})
     assert lead(folder)["why"] == "something else is there"
+    (move_there.state() / "moves").mkdir()
+    left = {"folder": str(new), "stage": "done"}
+    move_there.write(move_there.state() / "moves/two.json", left)
+    assert "why" not in lead(folder)
+    # Seen from where the link lies, not from where we stand.
+    old.unlink()
+    (world.base / "foo_moved").mkdir()
+    old.symlink_to("../foo_moved")
+    assert lead(folder)["why"] == "something else is there"
+    old.unlink()
     # A home folder with another name here: the same place in our own one, which the thread may see under both names.
     home = "/proc/other"
     told = lead(folder, Path("/proc/other/.t3/worktrees/shop/it"))
@@ -701,6 +721,100 @@ def test_a_folder_that_somebody_just_makes_over_there_does_not_stop_it(
     works(folder, branch="")
 
 
+def test_a_thread_is_moved_once_however_often_somebody_asks(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    said: list[str] = []
+    together = threading.Barrier(4)
+
+    def ask() -> None:
+        together.wait()
+        try:
+            move.begin(world.config, "b", "t1", [])
+            said.append("")
+        except No as no:
+            said.append(str(no))
+
+    many = [threading.Thread(target=ask) for _ in range(4)]
+    for one in many:
+        one.start()
+    for one in many:
+        one.join(20)
+    assert sorted(one[:35] for one in said) == [
+        "",
+        *["This thread is already being moved "] * 3,
+    ]
+    # Whoever asked is dead. After a moment it can be asked again.
+    (record,) = move.records(world.config)
+    move.save(world.config, record | {"at": time.time() - 30})
+    works(Path(world.go()["arrived"]["folder"]))
+
+
+def test_what_another_move_has_only_brought_is_not_there_yet(world: World) -> None:
+    """Both threads name one commit. The first one is declined, and the commit still lies there for the second."""
+    project = world.project("shop", "api")
+    for one in ("t1", "t2"):
+        world.thread(project, one, f"fix/{one}")
+    kept = git(project / "api", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "k")
+    git(project / "api", "update-ref", "refs/keep/one", kept)
+    for one in ("t1", "t2"):
+        world.say(one, f"see {kept}")
+    first = move.begin(world.config, "b", "t1", [])
+    move.send(world.config, first, move.look(world.config, first))
+    record = world.go("t2")
+    move.back(world.config, first["move"])
+    there = Path(record["arrived"]["folder"]) / "api"
+    assert git(there, "rev-parse", f"refs/keep/moved/{kept}") == kept
+
+
+def test_a_branch_is_given_to_one_folder_at_a_time(world: World) -> None:
+    repo = world.project("shop", "api") / "api"
+    inside, most = list[int](), list[int]()
+
+    def give(*_: Any) -> str:
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.05)
+        inside.pop()
+        return ""
+
+    world.patch.setattr(move_there, "_give_branch", give)
+    row: dict[str, Any] = {"name": "api", "home": str(repo), "commit": "", "named": []}
+    jobs = list[threading.Thread]()
+    for at in range(3):
+        folder = world.base / f"f{at}"
+        git(repo, "worktree", "add", "-q", "--detach", str(folder / "api"))
+        note = {"kind": "many", "move": f"{at}", "repos": [row]}
+        work = (note, world.base / "none", folder, 0)
+        jobs.append(threading.Thread(target=move_there._settle, args=work))  # pyright: ignore[reportPrivateUsage]
+    for one in jobs:
+        one.start()
+    for one in jobs:
+        one.join(20)
+    assert most == [1, 1, 1]
+
+
+def test_a_home_folder_that_is_a_link(world: World) -> None:
+    """T3 writes the folder as it was started, Git as it really is, and we may be called with either."""
+    folder = world.thread(world.project("shop", "api"))
+    link = world.base / "users"
+    link.symlink_to(world.home())
+    world.set("a", "t1", worktreePath=str(link / folder.relative_to(world.home())))
+    notes = link / "memory"
+    notes.mkdir()
+    (notes / "a.md").write_text("a")
+    record = move.begin(world.config, "b", "t1", [notes])
+    move.look(world.config, record)
+    (row,), (old,) = record["repos"], record["old"]
+    assert row["home"] == str(world.home("b") / "Documents/shop/api")
+    assert (old["path"], old["home"]) == (record["folder"], str(link))
+    assert old["real"] == str(folder)
+    move.stays(world.config, record, "only looked")
+    world.patch.setenv("HOME", str(link))
+    world.config = paths.resolve()
+    move.look(world.config, record)
+    assert record["repos"][0]["home"] == str(world.home("b") / "Documents/shop/api")
+
+
 def test_a_branch_without_anything_new_goes_too(world: World) -> None:
     project = world.project("shop", "api")
     folder = world.home() / ".t3/worktrees/shop/t9"
@@ -714,6 +828,7 @@ def test_a_branch_without_anything_new_goes_too(world: World) -> None:
             "commit": git(project / "api", "rev-parse", "main"),
             "open": 0,
             "right": True,
+            "stashes": 0,
             "said": "",
         }
     ]
@@ -913,15 +1028,18 @@ def _state(folder: Path) -> dict[str, object]:
                 git(one, "for-each-ref"),
                 sorted(x for x in os.listdir(inside) if "harness" in x),
             )
-    note = folder / move_there.NOTE
-    return found | {"note": note.read_text() if note.exists() else ""}
+    for one in (move_there.NOTE, ".git/info/exclude"):
+        found[one] = move_code.read_text(folder / one)
+    return found
 
 
-@pytest.mark.parametrize("moved", [False, True], ids=["first", "again"])
+@pytest.mark.parametrize("top", ["none", "ours", "somebody's"])
 def test_killed_at_any_change_the_next_look_puts_everything_back(
-    tmp_path: Path, moved: bool
+    tmp_path: Path, top: str
 ) -> None:
-    """The first move of a folder that stays after all, and a later one, whose thread has left."""
+    """The first move of a folder that stays after all, a later one, whose thread has left, and a folder on top of which
+    somebody has a repository of their own."""
+    moved = top == "ours"
     home, folder = tmp_path / "api", tmp_path / "t1"
     home.mkdir()
     git(home, "init", "-qb", "main")
@@ -940,16 +1058,20 @@ def test_killed_at_any_change_the_next_look_puts_everything_back(
         move_code.cover(
             folder, {"move": "0", "label": "of/0"}, move_code.top_of(folder)
         )
+    if top == "somebody's":
+        git(folder, "init", "-qb", "own")
+        git(folder, "commit", "-q", "--allow-empty", "-m", "own")
+        (folder / ".git/info/exclude").write_text("*.log\n/api")
     row = move_code.describe(folder / "api", "many")
-    note, top = {"move": "1", "label": "of/1"}, move_code.top_of(folder)
+    note, before = {"move": "1", "label": "of/1"}, move_code.top_of(folder)
     first = _state(folder)
 
     def hold() -> None:
         move_code.freeze(row)
-        move_code.cover(folder, note, top)
+        move_code.cover(folder, note, before)
 
     def loosen(release: bool = moved) -> str:
-        move_code.uncover(folder, note, top)
+        move_code.uncover(folder, note, before)
         return move_code.thaw(row, release=release)
 
     held = loosened = 0
@@ -966,6 +1088,65 @@ def test_killed_at_any_change_the_next_look_puts_everything_back(
         assert _state(folder) == first, f"loosened up to change {loosened}"
         hold()
     assert held > 10 and loosened > 6
+
+
+@pytest.mark.filterwarnings("ignore:.*fork")
+@pytest.mark.parametrize("disk", ["same", "another"])
+def test_killed_at_any_change_the_next_try_completes_the_folder(
+    world: World, disk: str
+) -> None:
+    """The folder as T3 has just made it, and everything that waits for its place: code, a stash, a commit that was
+    named, things beside the code, and notes that partly lie there already."""
+    folder = world.thread(world.project("shop", "api"))
+    git(folder / "api", "stash", "push", "-qm", "for later", "--", "s.txt")
+    kept = git(folder / "api", "commit-tree", "HEAD^{tree}", "-m", "kept")
+    git(folder / "api", "update-ref", "refs/keep/one", kept)
+    world.say("t1", f"see {kept}")
+    (folder / "own/deep").mkdir(parents=True)
+    (folder / "own/deep/plan.md").write_text("beside")
+    notes = world.home("b") / "memory"
+    notes.mkdir()
+    for name in ("same", "other", "new"):
+        (notes / name).write_text("from here")
+    record = move.begin(world.config, "b", "t1", [notes, notes / "new"])
+    move.send(world.config, record, move.look(world.config, record))
+    (notes / "new").unlink()
+    (notes / "other").write_text("theirs")
+    world.use("b")
+    rename = Path.rename
+
+    def moved(self: Path, target: Path) -> Path:
+        if "/arriving/" in str(self) and "/arriving/" not in str(target):
+            raise OSError(errno.EXDEV, "another disk")
+        return rename(self, target)
+
+    if disk == "another":
+        world.patch.setattr(Path, "rename", moved)
+    note, there = record["note"], world.home() / ".t3/worktrees/shop_moved/it"
+    there.mkdir(parents=True)
+    kept_as = world.base / "as it was"
+    shutil.copytree(world.home(), kept_as, symlinks=True)
+
+    def complete() -> dict[str, Any]:
+        return move_there.complete(note, there, "thread:import:1")
+
+    def ends() -> tuple[object, ...]:
+        told = complete()
+        assert not list((move_there.state() / "arriving").iterdir())
+        return told["repos"], told["laid"], world.picture("b")
+
+    whole = ends()
+    assert (there / "own/deep/plan.md").read_text() == "beside"
+    assert [one["other"] for one in whole[1]] == [1, 0]  # type: ignore[index]
+    assert git(there / "api", "stash", "list", "--format=%gs") == "On fix/it: for later"
+    at = 0
+    while True:
+        shutil.rmtree(world.home())
+        shutil.copytree(kept_as, world.home(), symlinks=True)
+        if not _killed(at := at + 1, complete):
+            break
+        assert ends() == whole, f"completed up to change {at}"
+    assert at > 25
 
 
 def test_what_somebody_staged_after_a_death_stays_staged(world: World) -> None:
@@ -1100,6 +1281,16 @@ def _crowded(world: World) -> None:
     world.turn("t2")
 
 
+def _resting(world: World) -> None:
+    folder = Path(world.row("a", "t1")["worktreePath"])
+    for one in ("t2", "gone", "helper", "old"):
+        world._enter("a", one, "", folder)  # pyright: ignore[reportPrivateUsage]
+    world.set("a", "gone", handoff={"state": "departed"})
+    world.set("a", "helper", lineage={"relationshipToParent": "subagent"})
+    threads = "orchestration_v2_projection_threads"
+    world.ask("a", f"UPDATE {threads} SET archived_at = 'x' WHERE thread_id = 'old'")
+
+
 def _locked(world: World) -> None:
     folder = Path(world.row("a", "t1")["worktreePath"])
     locks.acquire_lock(world.config, folder, Actor("t1", "claude", True), "qa-deploy")
@@ -1153,7 +1344,7 @@ def _stranger(world: World) -> None:
 
 
 def _full(world: World) -> None:
-    world.patch.setattr(move, "_SPARE", 1 << 60)
+    world.patch.setattr(move, "SPARE", 1 << 60)
 
 
 def _inner(world: World) -> None:
@@ -1161,6 +1352,38 @@ def _inner(world: World) -> None:
     inner.mkdir()
     git(inner, "init", "-q")
     git(inner, "commit", "-q", "--allow-empty", "-m", "x")
+
+
+def _unborn(world: World) -> None:
+    inner = Path(world.row("a", "t1")["worktreePath"]) / "web/inner"
+    inner.mkdir()
+    git(inner, "init", "-q")
+    (inner / "wip.txt").write_text("hours of work")
+
+
+def _unpushed(world: World) -> None:
+    """A submodule that is clean, with a commit that lies only in here."""
+    repo = Path(world.row("a", "t1")["worktreePath"]) / "web"
+    _submodule(world, repo)
+    git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "only here")
+    git(repo, "add", "sub")
+    git(repo, "commit", "-qm", "with it")
+
+
+def _submodule(world: World, repo: Path) -> None:
+    source = world.base / "source"
+    source.mkdir()
+    git(source, "init", "-qb", "main")
+    git(source, "commit", "-q", "--allow-empty", "-m", "x")
+    file = ("-c", "protocol.file.allow=always")
+    git(repo, *file, "submodule", "--quiet", "add", str(source), "sub")
+    git(repo, "commit", "-qm", "a submodule")
+
+
+def _taken_out(world: World) -> None:
+    repo = Path(world.row("a", "t1")["worktreePath"]) / "web"
+    _submodule(world, repo)
+    git(repo, "rm", "-qf", "sub")
 
 
 def _large(world: World) -> None:
@@ -1176,7 +1399,8 @@ def _large(world: World) -> None:
         (_helper, "still count as open in T3: reads the docs"),
         (_rootless, "`t3_worktree_handoff` first"),
         (_fenced, "over a limited link"),
-        (_crowded, "in the same folder: title of t2"),
+        (_crowded, r"has the same folder: title of t2 \(at work\)"),
+        (_resting, r"has the same folder: title of t2 \(at rest\)"),
         (_locked, "holds the lock qa-deploy"),
         (_merging, "web is in the middle of a merge"),
         (_signed_out, "Nobody is signed in to claudeAgent on"),
@@ -1188,7 +1412,10 @@ def _large(world: World) -> None:
         (_other_work, "web: the branch fix/it on .* holds other work"),
         (_stranger, "web over there is another repository"),
         (_full, "and one to spare"),
-        (_inner, "web has another repository inside"),
+        (_inner, "web has another repository inside that can't go along: inner/"),
+        (_unborn, "web has another repository inside that can't go along: inner/"),
+        (_unpushed, "web: the submodule sub has commits that lie only here"),
+        (_taken_out, "web has another repository inside"),
         (_large, "web uses Git LFS"),
     ],
 )
@@ -1204,6 +1431,77 @@ def test_it_stays_with_a_reason_and_nothing_has_changed(
     assert not list(
         (world.home("b") / ".local/state/agent-harness").glob("arriv*/[!.]*")
     )
+
+
+def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> None:
+    """A stash of the thread's branch goes along and is one again. The rest stays, and each kind is said."""
+    folder = world.thread(world.project("shop", "api", "web"))
+    web = folder / "web"
+    for text, name in (("first", "a.txt"), ("second", "new.txt")):
+        (web / name).write_text(text)
+        git(web, "stash", "push", "-qum", text)
+    ids = git(web, "stash", "list", "--format=%H").split()
+    home = world.home() / "Documents/shop/web"
+    (home / "a.txt").write_text("of the project's own folder")
+    git(home, "stash", "-q")
+    git(web, "commit", "-q", "--allow-empty", "-m", "taken back")
+    lost = git(web, "rev-parse", "--short", "HEAD")
+    git(web, "reset", "-q", "--hard", "HEAD~1")
+    kept = git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "kept")
+    git(web, "update-ref", "refs/keep/two", kept)
+    _submodule(world, web)
+    (web / ".env").write_text("KEY=1")
+    (folder / "tools").symlink_to(world.base / "tools")
+    record = world.go()
+    there = Path(record["arrived"]["folder"])
+    assert git(there / "web", "stash", "list", "--format=%H").split() == ids
+    git(there / "web", "stash", "pop", "-q")
+    assert (there / "web/new.txt").read_text() == "second"
+    assert git(web, "stash", "list", "--format=%H").split()[1:] == ids
+    assert os.readlink(there / "tools") == str(world.base / "tools")
+    main = git(home, "stash", "list", "-1", "--format=%gs")
+    assert record["left"] == [
+        f"web: 1 stash(es) of other branches stay here, the newest is “{main}”",
+        "web: the submodule sub comes there empty, until `git submodule update --init`",
+        "web: 1 name(s) such as refs/keep/two hold commits that neither the conversation nor the notes mention. They "
+        "stay here",
+        "web: 1 earlier state(s) that only the history of this folder (reflog) knows stay here, the newest is "
+        f"{lost} “taken back”",
+        "web/.env goes along as open work, and such files hold secrets",
+    ]
+
+
+def test_for_one_repository_the_same_is_asked(world: World) -> None:
+    folder = world.thread(world.project("solo"))
+    git(folder, "stash", "push", "-qum", "mine")
+    record = world.go()
+    there = Path(record["arrived"]["folder"])
+    assert git(there, "stash", "list", "--format=%gs") == "On fix/it: mine"
+    # A conflict that a `stash pop` left, which is no merge for Git.
+    world.use("b")
+    (there / "a.txt").write_text("another line\n")
+    git(there, "commit", "-qam", "in its way")
+    subprocess.run(["git", "-C", there, "stash", "pop"], capture_output=True)
+    with pytest.raises(No, match="has conflicts that nobody has resolved"):
+        world.go(record["there"], to="a")
+
+
+def test_a_thread_whose_folder_is_not_complete_does_not_move_on(world: World) -> None:
+    world.thread(world.project("shop", "api", "web"))
+    lock = world.home("b") / "Documents/shop/web/.git/refs/heads/fix/it.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    with pytest.raises(move.Incomplete):
+        world.go()
+    (record,) = move.records(world.config)
+    world.use("b")
+    with pytest.raises(
+        No, match=f"not complete yet. First: `harness move finish {record['move']}`"
+    ):
+        world.go(record["there"], to="a")
+    lock.unlink()
+    assert command.run(["finish", record["move"]]) == 0
+    works(Path(world.go(record["there"], to="a")["arrived"]["folder"]))
 
 
 def test_a_folder_that_git_could_not_finish_is_not_called_complete(
@@ -1267,35 +1565,87 @@ def test_a_password_in_the_conversation_is_said_and_never_shown(
     assert value not in everything
 
 
-def test_notes_that_were_laid_down_are_taken_up_again(world: World) -> None:
-    world.thread(world.project("solo"))
-    notes = world.base / "memory"
-    (notes / "deep/er").mkdir(parents=True)
-    (notes / "deep/er/a.md").write_text("a")
-    (notes / "b.md").write_text("b")
-    hidden, ask = world.base / "hidden", move.ask
+def _from_afar(world: World) -> None:
+    """Notes from the home folder of `a` name a path that can't be made on `b`, as between two real machines."""
+    real = move._note  # pyright: ignore[reportPrivateUsage]
 
-    def asked(
-        name: str, machine: Any, job: Mapping[str, Any], *args: Any, **more: Any
-    ) -> Any:
-        """While the other machine looks, our notes are not there: then it lays down its own ones."""
-        if job["do"] not in ("prepare", "undo"):
-            return ask(name, machine, job, *args, **more)
-        if job["do"] == "prepare":
-            notes.rename(hidden)
-            notes.mkdir()
-        try:
-            return ask(name, machine, job, *args, **more)
-        finally:
-            seen.append(sorted(str(one.relative_to(notes)) for one in notes.rglob("*")))
+    def note(record: move.Record, here: str) -> dict[str, Any]:
+        said, home = real(record, here), str(world.home("a"))
+        far = [
+            "/proc/a" + one.removeprefix(home)
+            if Path(one).parent == Path(home)
+            else one
+            for one in said["notes"]
+        ]
+        return said | {"home": "/proc/a", "notes": far}
 
-    seen: list[list[str]] = []
-    world.patch.setattr(move, "ask", asked)
-    world.mode = "refuse"
-    with pytest.raises(No, match="Not today"):
-        world.go(notes=[notes])
-    assert seen == [["b.md", "deep", "deep/er", "deep/er/a.md"], []]
-    assert notes.is_dir()  # This one was there before.
+    world.patch.setattr(move, "_note", note)
+
+
+def test_nothing_gets_its_place_before_t3_has_moved_the_thread(world: World) -> None:
+    """Two threads bring the same notes. The one that is taken back takes none of them away from the other."""
+    folder = world.thread(world.project("shop", "api"))
+    notes = world.home() / "memory"
+    notes.mkdir()
+    (notes / "plan.md").write_text("of both")
+    _from_afar(world)
+    before = world.picture("b")
+    move.send(
+        world.config,
+        record := move.begin(world.config, "b", "t1", [notes]),
+        move.look(world.config, record),
+    )
+    now = world.picture("b")
+    assert {one for one in now if now[one] != before.get(one)} == {
+        "Documents/shop/api:refs",
+        "Documents/shop/api:trees",
+    }
+    work = record["move"]
+    world.use("b")
+    stage = world.home() / f".local/state/agent-harness/arriving/{work}"
+    assert (stage / "notes/0/plan.md").read_text() == "of both"
+    lies = world.home() / "memory/plan.md"
+    lies.parent.mkdir()
+    lies.write_text("of both")
+    move_there.undo({"move": work}, None)  # type: ignore[arg-type]
+    assert lies.read_text() == "of both"
+    assert (
+        not stage.exists()
+        and world.picture("b")["Documents/shop/api:refs"]
+        == (before["Documents/shop/api:refs"])
+    )
+    works(folder)
+
+
+def test_a_note_keeps_its_name_and_the_thread_hears_where_it_lies(world: World) -> None:
+    """Files that are named one by one: one lies in the thread's own folder, one is there already and is different, and
+    one is there already, the same, and can't be executed, as no note can."""
+    folder = world.thread(world.project("shop", "api"))
+    inside = folder / "api/ignored"
+    one, two = world.home() / "one.md", world.home() / "two.md"
+    for note in (one, two):
+        note.write_text("from here")
+    (world.home("b") / "one.md").write_text("theirs")
+    (world.home("b") / "two.md").write_text("from here")
+    (world.home("b") / "two.md").chmod(0o444)
+    _from_afar(world)
+    record = move.begin(world.config, "b", "t1", [inside, one, two])
+    move.leave(world.config, record, time.monotonic() + 20, print)
+    there = Path(record["arrived"]["folder"])
+    first, second, third = record["laid"]
+    assert (there / "api/ignored").read_text() == "stays\n"
+    assert (first["to"], first["other"]) == (str(there / "api/ignored"), 0)
+    beside = world.home("b") / f"moved-notes/{record['move']}/1"
+    assert (second["other"], second["beside"]) == (1, str(beside))
+    assert (beside / "one.md").read_text() == "from here"
+    assert (third["to"], third["other"]) == (str(world.home("b") / "two.md"), 0)
+    world.use("b")
+    told = _session(world, there)
+    assert f"/proc/a/one.md lie at {world.home() / 'one.md'}." in told
+    assert (
+        f"1 of these files were here already and are different. Yours lie in {beside}."
+        in told
+    )
 
 
 def test_notes_never_replace_what_lies_there(world: World) -> None:
@@ -1389,6 +1739,41 @@ def test_without_permission_a_person_confirms_and_the_thread_completes_its_folde
     assert not (folder / ".git").exists()
 
 
+def test_the_owners_permission_counts_at_the_last_moment(world: World) -> None:
+    folder = world.thread(world.project("shop", "api", "web"))
+    before = world.picture("b")
+    real = move._hold  # pyright: ignore[reportPrivateUsage]
+
+    def hold(*args: Any) -> None:
+        real(*args)
+        _off(world)
+
+    world.patch.setattr(move, "_hold", hold)
+    with pytest.raises(No, match="has not allowed threads to go to b without a click"):
+        world.go()
+    world.patch.setattr(move, "_hold", real)
+    # A card waits for a person, whoever calls the command that works in the background.
+    _commit_all(folder / "api")
+    record = move.card(world.config, move.begin(world.config, "b", "t1", []))
+    with pytest.raises(No, match="waits for a person"):
+        move.go(world.config, record["move"], 5, print)
+    assert not world.row("a", "t1").get("handoff")
+    move.back(world.config, record["move"])
+    assert world.picture("b") == before
+
+
+def test_a_card_needs_a_harness_over_there_that_knows_what_to_do(world: World) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    _commit_all(folder / "api")
+    old = world.base / "tools/harness"
+    old.write_text("#!/bin/sh\necho usage; exit 2\n")
+    old.chmod(0o700)
+    before = world.picture("a"), world.picture("b")
+    with pytest.raises(No, match="The harness on b is older than this command"):
+        move.card(world.config, move.begin(world.config, "b", "t1", []))
+    assert (world.picture("a"), world.picture("b")) == before
+
+
 def test_the_address_is_where_the_person_sent_it(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1396,6 +1781,8 @@ def test_the_address_is_where_the_person_sent_it(
     _commit_all(world.thread(world.project("shop", "api", "web")) / "api")
     _off(world)
     move.card(world.config, move.begin(world.config, "b", "t1", []))
+    dark = world.base / "dark"
+    dark.touch()
     going = {"handoffId": "h1", "environmentId": "env-c", "label": "c"}
     gone = {"state": "departed", "threadId": "thread:import:77"}
     world.set("a", "t1", handoff=going | gone)
@@ -1403,9 +1790,18 @@ def test_the_address_is_where_the_person_sent_it(
     assert (done["stage"], done["machine"]) == ("done", "c")
     assert (
         "is on c: https://app.t3.codes/threads/env-c/thread%3Aimport%3A77\n"
-        "    environmentId env-c, threadId thread:import:77\n    old address t1"
-        in _shown(capsys)
-    )
+        "    environmentId env-c, threadId thread:import:77\n    old address t1\n"
+        "    b can't be reached. Something of it still lies there"
+    ) in _shown(capsys)
+    # The machine that was made ready for nothing is cleared as soon as it answers.
+    waits = world.home("b") / ".local/state/agent-harness/arriving"
+    assert list(waits.glob("[!.]*"))
+    dark.unlink()
+    assert "can't be reached" not in _shown(capsys)
+    assert not list(waits.glob("[!.]*"))
+    # A record of an earlier version has only one environment.
+    del done["there_environment"]
+    assert "environmentId env-b, threadId" in move.address(done)
 
 
 def _session(world: World, folder: Path) -> str:
@@ -1439,6 +1835,71 @@ def test_a_folder_that_cannot_be_completed_stops_the_thread_loudly(
     (waiting / "hidden").rename(waiting / "code")
     assert command.run(["finish", record["move"]]) == 0
     assert (there / "api/n w.txt").exists()
+
+
+def test_a_session_start_never_waits_for_long_and_never_fails(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = world.thread(world.project("shop", "api", "web"))
+    _commit_all(folder / "api")
+    _off(world)
+    record = move.card(world.config, move.begin(world.config, "b", "t1", []))
+    _click(world, record["project_id"])
+    world.use("b")
+    ((new,),) = world.ask(
+        "b", "SELECT thread_id FROM orchestration_v2_projection_threads"
+    )
+    there = Path(world.row("b", new)["worktreePath"])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(move_there, "_HOOK_S", 0.0)
+        told = _session(world, there)
+    finish = f"`harness move finish {record['move']}` before anything else"
+    assert "is being completed right now" in told and finish in told
+    # The work goes on without the session, and the command waits for it.
+    assert command.run(["finish", record["move"]]) == 0
+    assert "Complete: " in capsys.readouterr().out
+    assert (there / "api/n w.txt").exists()
+    # Whoever died after the last word but one has left the waiting folder. It counts for nothing.
+    stage = move_there.state() / f"arriving/{record['move']}"
+    stage.mkdir()
+    (stage / "note.json").write_text(json.dumps(record["note"]))
+    assert "NOT complete" not in _shown(capsys)
+    assert command.run(["finish", record["move"]]) == 0
+    assert not stage.exists()
+    assert _session(world, there).startswith("You were moved from ")
+
+    def slow(*_: Any, **__: Any) -> str:
+        raise No("git took too long.")
+
+    world.patch.setattr(move_there, "welcome", slow)
+    assert "moved" not in _session(world, there)
+    assert "warning moved thread No" in capsys.readouterr().err
+
+
+def test_a_move_that_waits_costs_other_sessions_no_git(world: World) -> None:
+    repo = world.project("solo")
+    other = world.base / "other"
+    git(repo, "worktree", "add", "-qb", "own", str(other))
+    for at in range(5):
+        stage = move_there.state() / f"arriving/{at}"
+        stage.mkdir(parents=True)
+        row = {"home": str(repo), "commit": git(repo, "rev-parse", "HEAD")}
+        note = {"move": f"{at}", "kind": "one", "repos": [row | {"branch": "own"}]}
+        move_there.write(stage / "note.json", note)
+    world.patch.setattr(move_there, "run_git", pytest.fail)
+    for folder in (repo, other, world.base):
+        assert move_there.welcome(folder) == ""
+
+
+def test_a_word_of_welcome_from_an_earlier_version_is_read(world: World) -> None:
+    folder = world.home()
+    told: dict[str, Any] = {"from": "x", "thread": "t", "link": "https://x"}
+    told |= {"repos": [], "paths": []}
+    arrived = move_there.state() / "arrived"
+    arrived.mkdir()
+    old = told | {"folder": str(folder), "new": True, "notes": ["/a"]}
+    move_there.write(arrived / "one.json", old)
+    assert "(environmentId env-a, threadId t)." in move_there.welcome(folder)
 
 
 def test_a_single_repository_that_arrives_by_a_click_is_recognised(
@@ -1612,20 +2073,46 @@ def test_a_project_is_set_up_over_there_and_a_second_time_does_no_harm(
     world: World,
 ) -> None:
     root = _new_project(world)
-    told = move_projects.carry(world.config, root, "b")
+    (root / "api/pins.undo").write_text("1234")
+    (root / "api/ignored").write_text("large, and no secret")
+    (root / "notes.txt").write_text("ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8")
+    (root / "outside").symlink_to(world.base / "tools")
+    other = world.home("b") / "Documents/.arriving/new"
+    other.mkdir(parents=True)
+    (other / "of somebody").touch()
+    key = "ghp_" + "A1b2C3d4" * 5
+    url = "@".join(("https://me:" + key, "x.y/z"))
+    git(root / "web", "remote", "add", "x", url)
+    say = list[str]()
+    told = move_projects.carry(world.config, root, "b", say.append)
+    config = root / "web/.git/config"
+    assert say[0] == f"{config} goes along with a dsn secret, github secret in it."
     there = world.home("b") / "Documents/new"
     assert (told["stood"], told["many"], told["back"]) == (False, True, "ready")
-    assert told["stays"] == ["api/.env", "web/.env"]
+    secret, name = "github secret", "such files hold secrets"
+    assert told["stays"] == [
+        f"notes.txt ({secret})",
+        f"api/.env ({name})",
+        f"api/pins.undo ({name})",
+        f"web/.env ({name})",
+    ]
     assert sorted(one.name for one in (there / "api").iterdir()) == [
         ".env.example",
         ".git",
         ".gitignore",
         "a.txt",
+        "ignored",
         "test.pem",
     ]
     assert git(there / "api", "for-each-ref") == git(root / "api", "for-each-ref")
     assert git(there / "api", "worktree", "list").count("\n") == 0
-    assert not (there.parent / ".arriving").exists()
+    assert (there.parent / ".arriving/new/of somebody").exists()
+    assert os.readlink(there / "outside") == str(world.base / "tools")
+    assert sorted(one.name for one in there.parent.iterdir()) == [
+        ".arriving",
+        "new",
+        "new_moved",
+    ]
     (there / "RULES.md").write_text("changed there")
     again = move_projects.carry(world.config, root, "b")
     assert again["stood"] and (there / "RULES.md").read_text() == "changed there"
@@ -1668,6 +2155,27 @@ def test_a_project_that_does_not_arrive_whole_does_not_arrive(
     assert world.picture("b") == before
 
 
+def test_a_folder_that_only_has_the_name_of_ours_is_left_alone(world: World) -> None:
+    project = world.project("shop", "api")
+    threads = world.home() / "Documents/shop_moved"
+    shutil.rmtree(threads)
+    threads.mkdir()
+    (threads / "of somebody").touch()
+    with pytest.raises(No, match="shop_moved on .* is something else than the empty"):
+        move_there._threads_folder(project)  # pyright: ignore[reportPrivateUsage]
+    assert [one.name for one in threads.iterdir()] == ["of somebody"]
+
+
+def test_a_remote_and_a_folder_with_odd_names(world: World) -> None:
+    repo = world.project("a #1?\nb")
+    (_, *rest) = move_there.worktrees(repo)
+    assert move_there.worktrees(repo)[0] == f"worktree {repo}"
+    assert rest
+    back = move_there._way_back(repo, "b", "/x/50% #1", False)  # pyright: ignore[reportPrivateUsage]
+    assert back == "ready"
+    assert git(repo, "remote", "get-url", "b") == "ssh://b/x/50%25%20%231"
+
+
 def test_the_look_shows_what_stands_where(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1681,6 +2189,52 @@ def test_the_look_shows_what_stands_where(
     assert "b: b can't be reached" in _shown(capsys)
     table = move_projects.table(world.config)
     assert table["projects"] == ["shop", "solo"]
+
+
+def test_an_older_python_over_there_is_named(world: World) -> None:
+    text = move._START.replace(">=(3,15)", ">=(9,9)")  # pyright: ignore[reportPrivateUsage]
+    world.patch.setattr(move, "_START", text)
+    machine, _ = move.target(world.config, "b")
+    here = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    with pytest.raises(No, match=f"Python over there is {here}, and .*host.toml here"):
+        move.ask("b", machine, {"do": "look"})
+
+
+def test_the_wait_for_t3_ends_whatever_else_it_sends(world: World) -> None:
+    ours, theirs = socket.socketpair()
+    line = object.__new__(move_t3._Line)  # pyright: ignore[reportPrivateUsage]
+    line.socket, line.rest = ours, b""
+    over = threading.Event()
+
+    def talk() -> None:
+        while not over.wait(0.01):
+            theirs.sendall(b"\x89\x02hi")
+
+    talker = threading.Thread(target=talk)
+    talker.start()
+    began = time.monotonic()
+    with pytest.raises(move_t3.Lost):
+        line.receive(began + 0.4)
+    assert time.monotonic() - began < 2
+    over.set()
+    talker.join(5)
+    ours.close()
+    theirs.close()
+
+
+def test_a_store_that_t3_keeps_for_a_moment_is_asked_again(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    real, busy = move.seen, [1, 1, 1]
+
+    def seen(thread: str) -> dict[str, Any]:
+        if busy and world.row("a", "t1").get("handoff"):
+            busy.pop()
+            raise HarnessError("t3_run_source_busy")
+        return real(thread)
+
+    world.patch.setattr(move, "seen", seen)
+    works(Path(world.go()["arrived"]["folder"]))
+    assert not busy
 
 
 def test_only_the_two_requests_for_a_move_are_ever_sent() -> None:
