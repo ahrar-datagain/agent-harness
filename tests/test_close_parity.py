@@ -2645,18 +2645,23 @@ def test_work_from_before_the_start_counts_in_a_folder_of_the_item(
         assert closed["ok"] and place.why == "published" and place.commit == finished
 
 
-def leave_out_older_commits(said: str, area: Path, *, stops: bool = False) -> None:
-    """Follow the way that a refusal prints for whoever does not own them."""
+def leave_out_older_commits(said: str, area: Path, *, solved: str = "") -> None:
+    """Follow the way that a refusal prints for whoever does not own them.
+
+    Where Git stops at a conflict, `solved` is what the item's file is to have.
+    """
     import shlex
     import subprocess
 
-    [way] = [part for part in said.split("`") if " rebase --onto " in part]
-    assert way.startswith(f"git -C {area} ") and "--unverified-close" in said
-    done = subprocess.run(shlex.split(way), capture_output=True, check=False)
-    assert bool(done.returncode) == stops, done.stderr
-    if stops:
-        # What is left of it is on the line already.
-        git(area, "rebase", "--skip")
+    ways = [shlex.split(p) for p in said.split("`")[1::2] if " rebase " in p]
+    assert "--unverified-close" in said and len(ways) == 2
+    assert all(way[:3] == ["git", "-C", str(area)] for way in ways)
+    done = subprocess.run(ways[0], capture_output=True, check=False)
+    assert bool(done.returncode) == bool(solved), done.stderr
+    if solved:
+        (area / "item").write_text(solved)
+        git(area, "add", "--", "item")
+        subprocess.run(ways[1], capture_output=True, check=True)
 
 
 # What became of the branch that an item was started on, and whether that still has its commit.
@@ -2731,7 +2736,8 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     said = issue["message"]
     assert not closed["ok"] and "commits from before the start" in said
     assert below[:7] in said and "unfinished" in said
-    leave_out_older_commits(said, area, stops="beside" in parent)
+    solved = "mine\n2\n3\n4\n5\n" if "beside" in parent else ""
+    leave_out_older_commits(said, area, solved=solved)
     submit(config, area, wid)
     closed = close()
     assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
@@ -2819,12 +2825,115 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
         assert closed["ok"] and decided["work_elsewhere"] == []
         assert "does not have" in str(decided["warnings"])
         return
+    # It is this item's then. Nobody is told how to take it out of the branch.
     [issue] = decided["issues"]
-    assert not closed["ok"] and f"{older[:7]} 1 2 3 4 first" in issue["message"]
-    leave_out_older_commits(issue["message"], area)
-    submit(config, area, wid)
+    others, _, own = issue["message"].partition("made these before the start")
+    assert not closed["ok"] and f"{older[:7]} 1 2 3 4 first" in own
+    assert "somebody else's" not in others and "--unverified-close" in own
+    assert " rebase " not in own
+    git(root, "merge", "-qX", "theirs", "topic")
+    line = git(root, "rev-parse", "HEAD").decode().strip()
+    git(root, "update-ref", LINE, line)
     closed = close()
     assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
+
+
+# How the item's first change came to lie among the commits of a parent branch, and whether
+# the parent's can be left out alone. That branch is gone, except where it went on from it.
+FIRST_CHANGE = {
+    "the parent went on from it": False,
+    "the parent went on from it since the start": False,
+    "it was amended before that": False,
+    "it was rebased before that": False,
+    "it was picked before that": False,
+    "it was made on no branch": False,
+    "Git's log is gone": False,
+    "there is no parent": False,
+    "it was rebased onto the parent": True,
+    "it was merged with the parent": True,
+}
+
+
+@pytest.mark.parametrize("first", FIRST_CHANGE)
+def test_no_printed_command_takes_out_what_was_made_for_the_item(
+    config: paths.HarnessPaths, tmp_path: Path, first: str
+) -> None:
+    """The line has the item's second change alone. The first one is published nowhere."""
+    import shlex
+    import subprocess
+
+    def edit(folder: Path, old: str, new: str) -> str:
+        return change(folder, (folder / "item").read_text().replace(old, new))
+
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    how = ["--detach"] if "no branch" in first else ["-b", "topic"]
+    git(root, "worktree", "add", "-q", *how, str(area))
+    wid = start(config, area, "item") if "since" in first else ""
+    own = edit(area, "3", "own")
+    if "amended" in first:
+        git(area, "commit", "-q", "--amend", "-m", "own")
+    if "before that" in first:
+        git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    if "rebased before" in first:
+        git(area, "rebase", "-q", LINE)
+    if "picked" in first:
+        git(area, "reset", "-q", "--hard", LINE)
+        git(area, "cherry-pick", own)
+    if "no branch" in first:
+        git(area, "switch", "-qc", "topic")
+    onto = LINE if "the parent" in first and "it was" in first else "topic"
+    if "no parent" not in first:
+        git(root, "worktree", "add", "-qb", "parent", str(above), onto)
+        edit(above, "5", "unfinished")
+        joins = ["rebase", "-q"] if "rebased onto" in first else ["merge", "-q"]
+        git(area, *joins, "parent")
+    if "went on" not in first and above.exists():
+        git(root, "worktree", "remove", "--", str(above))
+        git(root, "branch", "-D", "parent")
+    wid = wid or start(config, area, "item")
+    edit(area, "1", "mine")
+    submit(config, area, wid)
+    if "log is gone" in first:
+        git(root, "reflog", "expire", "--expire=now", "--all")
+    line = edit(root, "1", "mine")
+    git(root, "update-ref", LINE, line)
+    refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=line)
+    [issue] = refused["decision"]["parity"]["issues"]
+    ways = [p for p in issue["message"].split("`")[1::2] if " rebase --onto " in p]
+    assert not refused["ok"] and "--unverified-close" in issue["message"]
+    assert bool(ways) == FIRST_CHANGE[first], issue["message"]
+    for way in ways:
+        subprocess.run(shlex.split(way), capture_output=True, check=True)
+        assert "unfinished" not in (area / "item").read_text()
+    assert "own" in (area / "item").read_text()
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_an_open_edit_is_committed_before_the_printed_rebase(
+    config: paths.HarnessPaths, tmp_path: Path, known: bool
+) -> None:
+    """Git starts no rebase over a change of a file that it knows. A new file is no reason."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "old", "helper"))
+    git(root, "switch", "-qc", "parent")
+    change(root, "unfinished")
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    git(root, "switch", "-q", "main")
+    git(root, "branch", "-D", "parent")
+    wid = start(config, area, "item")
+    change(area, "mine", "more")
+    submit(config, area, wid)
+    (area / ("helper" if known else "new")).write_text("still open")
+    git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    said = issue["message"]
+    assert not closed["ok"] and ("commit what is open there first" in said) == known
+    if known:
+        git(area, "commit", "-qam", "no longer open")
+    leave_out_older_commits(said, area)
+    assert (area / "item").read_text() == "initial"
 
 
 @pytest.mark.parametrize(
