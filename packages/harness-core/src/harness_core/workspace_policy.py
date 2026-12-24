@@ -368,6 +368,30 @@ def _roots(
     return (start,), (), asked
 
 
+def _held(root: Path, name: str) -> Path:
+    """The settings file that a folder has. T3 puts links to all that a project has into the folder of a thread, beside the
+    checkouts of its repositories. If those all come from the project whose own file such a link leads to, it is that file.
+    Any other link stays one, and `_read` refuses it: otherwise a folder could take over what another project allows."""
+    from harness_core import radar
+
+    path = root / name
+    leads = Path(os.path.realpath(path))
+    if leads == path:
+        return path
+    try:
+        inside = _repositories(root)
+    except OSError:
+        return path
+    projects: set[Path | None] = set()
+    for repo, closed in inside:
+        main = None if closed else radar.repo_owner(repo)
+        # In the folder of a thread a checkout has the name of its main one.
+        linked = main is not None and main != repo and main.name == repo.name
+        projects.add(main.parent if main and linked else None)
+    ours = len(projects) == 1 and leads in {p / name for p in projects if p}
+    return leads if ours else path
+
+
 def shadow_warning(shadowed: tuple[Path, ...]) -> str:
     names = ", ".join(quote(f"{p.parent.name}/{p.name}") for p in shadowed)
     return f"workspace_policy_shadowed file={names} using owning workspace policy"
@@ -409,7 +433,7 @@ def _located(workspace: Path) -> Location:
     with radar.one_look():
         roots, mirrors, asked = _roots(start)
         in_doubt = _rules_doubt(start, roots, asked)
-    files = tuple(root / _FILENAME for root in roots if _present(root / _FILENAME))
+    files = tuple(filter(_present, (_held(root, _FILENAME) for root in roots)))
     path = files[0] if files else None
     # The first TOML file owns the entire policy. Never fill missing tables
     # from a lower-priority checkout or its legacy sidecars.
@@ -483,8 +507,15 @@ def _read(path: Path) -> dict[str, Any]:
             },
         ) from None
     except OSError:
+        reason: dict[str, str] = {}
+        if path.is_symlink():
+            reason = {"reason": "link"}
+            _warn(
+                f"{shown(path)} is a link to {shown(Path(os.path.realpath(path)))}, and those are not the settings of the "
+                "project that this folder belongs to. Put a file there, or take the link out"
+            )
         raise HarnessError(
-            "workspace_policy_unreadable", detail={"file": path.name}
+            "workspace_policy_unreadable", detail={"file": path.name, **reason}
         ) from None
     if not isinstance(data, dict):
         raise HarnessError(
@@ -711,7 +742,7 @@ def section_with_source(
             return result, loc.path
     if name in _LEGACY:
         for root in loc.roots:
-            path = root / _LEGACY[name]
+            path = _held(root, _LEGACY[name])
             if _present(path):
                 legacy = _read(path)
                 if path.suffix == ".json":

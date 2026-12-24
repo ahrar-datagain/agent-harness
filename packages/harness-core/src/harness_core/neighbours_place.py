@@ -18,7 +18,7 @@ from typing import Any, Final
 from harness_core import migration_view, neighbours, neighbours_list, own_changes
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
-from harness_core.neighbours_list import GOES_ON, World
+from harness_core.neighbours_list import GOES_ON, SETTINGS, World
 from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
 
@@ -315,7 +315,7 @@ def _is_apart(why: str, whose: set[str] | None, ids: Collection[str]) -> bool:
     """Whether what a machine could not read is no matter here: surely another repository, or settings, of which the last
     ones go on. A name says nothing, because two projects can each have a repository of that name."""
     surely = bool(whose) and "" not in whose and whose.isdisjoint(ids)
-    return surely or why.endswith(GOES_ON)
+    return surely or why.startswith(SETTINGS) or why.endswith(GOES_ON)
 
 
 def _machine(all_: World, id_: str) -> tuple[str, float, float]:

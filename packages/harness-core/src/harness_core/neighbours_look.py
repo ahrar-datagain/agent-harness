@@ -35,6 +35,7 @@ from harness_core.neighbours_list import (
     GOES_ON,
     REPOSITORY,
     SAME_S,
+    SETTINGS,
     THREADS,
     compare,
     digest,
@@ -171,14 +172,17 @@ def _rules(
                 lines = [line[key] for key in ("live", "qa") if line[key]]
                 rule |= {"ignore": ignore, "lines": lines}
             except ERRORS as exc:
-                rule["broken"] = f"the settings of {main.name} ({_code(exc)})"
+                why = f"{main.name} could not be read ({_code(exc)})"
+                rule["broken"] = f"{SETTINGS}{why}"
             known[git] = rule
         found[checkout] = known[git]
     return found
 
 
 def _code(exc: Exception) -> str:
-    return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+    if not isinstance(exc, HarnessError):
+        return type(exc).__name__
+    return f"{exc.code}{', a link' * (exc.detail.get('reason') == 'link')}"
 
 
 def _counts(path: str, ignore: Sequence[str]) -> bool:
@@ -585,11 +589,7 @@ class _Look:
             for git in kept.get("repos", (0.0, {}))[1].keys() - of_git.keys()
         ]
         rules = [rule for one in settings.values() for rule in one["of"].values()]
-        broken = {
-            f"could not read {rule['broken']}{GOES_ON}"
-            for rule in rules
-            if rule.get("broken")
-        }
+        broken = {f"{rule['broken']}{GOES_ON}" for rule in rules if rule.get("broken")}
         blind = self.blind(folders)
         offer = self.offer(kept)
         with neighbours.writing(state) as db:

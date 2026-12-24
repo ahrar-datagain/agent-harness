@@ -1,6 +1,7 @@
 """One authoritative policy per workspace across CLI and library readers."""
 
 import json
+import shutil
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +9,15 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_core import colophon_tickets, consult, parity, ui_proof, workspace_policy
+from harness_core import (
+    colophon_tickets,
+    consult,
+    parity,
+    radar,
+    ui_proof,
+    workspace_policy,
+)
+from harness_core.errors import HarnessError
 
 POLICY = """
 [consult]
@@ -190,6 +199,102 @@ def test_one_snapshot_per_command_and_no_stale_retry(group: Path) -> None:
         assert parsed.call_count == private.call_count == 1
     assert workspace_policy.allow_private_names(start)
     assert not ui_proof.load_ui_policy(start).require_walkthrough
+
+
+def moved_away(group: Path) -> Path:
+    """The folder of a thread as `harness move` leaves it: an empty Git folder on top of the checkouts and of T3's links."""
+    task = group.parent / "task"
+    (task / ".git").mkdir()
+    (task / ".harness.toml").symlink_to(group / ".harness.toml")
+    return task
+
+
+@pytest.mark.parametrize("name", [".harness.toml", ".harness-review.json"])
+def test_the_link_of_a_thread_to_the_settings_of_its_project_is_read(
+    group: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    task, theirs = moved_away(group), group / name
+    if name != ".harness.toml":
+        (task / ".harness.toml").unlink()
+        (group / ".harness.toml").unlink()
+        theirs.write_text('{"cross_provider_review": false}')
+        (task / name).symlink_to(theirs)
+    # Nor does a second one beside it change that, or one that has not all of the repositories.
+    beside = task.with_name("beside")
+    (beside / ".git").mkdir(parents=True)
+    (task / "web").rename(beside / "web")
+    (beside / name).symlink_to(theirs)
+    for folder in (task, beside):
+        with workspace_policy.command_scope():
+            section, path = workspace_policy.section_with_source(folder, "review")
+        assert section and path == theirs
+        # What counts as its workspace is another matter.
+        assert radar.canonical_workspace(folder) == folder
+    # The project has none any more, and T3's link is still there.
+    theirs.unlink()
+    assert workspace_policy.section_with_source(task, "review") == ({}, None)
+    assert not capsys.readouterr().err
+
+
+def test_any_other_link_to_settings_is_refused_and_named(
+    group: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Otherwise a folder could take over what the settings of another project allow."""
+    task = moved_away(group)
+    link, theirs = task / ".harness.toml", group / ".harness.toml"
+
+    def refused(leads: Path) -> None:
+        with (
+            workspace_policy.command_scope(),
+            pytest.raises(HarnessError) as error,
+        ):
+            workspace_policy.load_section(task, "leak")
+        assert error.value.detail == {"file": ".harness.toml", "reason": "link"}
+        assert f"{link} is a link to {leads}, " in capsys.readouterr().err
+
+    def to(target: Path) -> None:
+        link.unlink()
+        link.symlink_to(target)
+
+    assert workspace_policy.load_section(task, "leak")
+    # To another file, also one of this project, and to nothing.
+    other = group.parent / "other.toml"
+    for target in (other, group / "api/.harness.toml", group / "nothing"):
+        if target.name != "nothing":
+            target.write_text(POLICY)
+        to(target)
+        refused(target)
+    # The file of the project is a link itself.
+    theirs.rename(group / "real.toml")
+    theirs.symlink_to(group / "real.toml")
+    to(theirs)
+    refused(group / "real.toml")
+    theirs.unlink()
+    (group / "real.toml").rename(theirs)
+    assert workspace_policy.load_section(task, "leak")
+    # Something in the folder does not come from the project: a repository of its own, a checkout of another project, one
+    # with another name, and one that nobody can look into.
+    more = task / "more"
+    main = group.parent / "elsewhere/more/.git/worktrees/task"
+    for said in (None, f"{main}", f"{group}/api/.git/worktrees/more", "closed"):
+        if said is None:
+            (more / ".git").mkdir(parents=True)
+        elif said == "closed":
+            more.mkdir()
+            more.chmod(0)
+        else:
+            more.mkdir()
+            (more / ".git").write_text(f"gitdir: {said}\n")
+        try:
+            refused(theirs)
+        finally:
+            more.chmod(0o700)
+            shutil.rmtree(more)
+        assert workspace_policy.load_section(task, "leak")
+    # Nothing in it says where it comes from.
+    for name in ("api", "web"):
+        shutil.rmtree(task / name)
+    refused(theirs)
 
 
 def test_task_policy_link_is_not_a_shadow(
