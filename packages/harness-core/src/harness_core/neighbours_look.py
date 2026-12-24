@@ -688,12 +688,17 @@ def _say_all(
 
     def about(t: threads.Thread) -> Row:
         at = t.folder or t.root
-        in_ = work.folders.get(at, {}).get("checkouts", ())
+        there = (at, *work.folders.get(at, {}).get("links", ()))
+        in_ = [
+            git
+            for folder in there
+            for _, git in work.folders.get(folder, {}).get("checkouts", ())
+        ]
         same = "title project branch parent ticket finished state last".split()
         return {
             **{key: getattr(t, key) for key in same},
             **{"folder": at, "own": bool(t.folder)},
-            "repos": sorted({ids[git] for _, git in in_ if git in ids}),
+            "repos": sorted({ids[git] for git in in_ if git in ids}),
         }
 
     rows = {t.id: about(t) for t in work.seen.threads}
@@ -735,7 +740,7 @@ def reader() -> None:
             more = _reads(config)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
-            with neighbours.writing(state) as db:
+            with suppress(*neighbours.broken()), neighbours.writing(state) as db:
                 cannot(db, "this machine", exc.code)
         return
     if more and neighbours.starts(state, time.time()):

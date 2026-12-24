@@ -2,6 +2,7 @@
 
 The machines and threads are the invented ones of `test_neighbours`."""
 
+import json
 import os
 import shutil
 import signal
@@ -66,6 +67,7 @@ REPO: dict[str, Any] = dict(
         ("threads", {**SAID, "threads": {"mcp:a": {**THREAD, "last": "1"}}}),
         ("threads", {**SAID, "threads": {"mcp:a": {**THREAD, "repos": None}}}),
         ("threads", {**SAID, "threads": {"mcp:a b\n": THREAD}}),
+        ("threads", {**SAID, "threads": {"mcp:a": {**THREAD, "last": -1e308}}}),
         ("threads", {**SAID, "heard": {"a\tb": float("inf")}}),
         ("threads", {**SAID, "moved": {"mcp:a": ["m", "b"]}}),
         ("repo:x", {**REPO, "people": {"m\tmcp:a": {"keys": {}}}}),
@@ -85,6 +87,8 @@ def test_a_part_of_another_form_is_left_out_and_named(
     rows += [["other", "repo:z", 3, 0, "zz"], ["other", "repo:y", 3, 0, bad[:20]], [1]]
     deep = zlib.compress(b"[" * 200_000).hex()
     repo = neighbours_list.packed(REPO, 1.0).hex()
+    late = neighbours_list.packed(REPO, 1e308).hex()
+    rows += [["other", "repo:l", 3, 0, late], ["other", "repo:o", 3, -1e308, repo]]
     rows += [["other", "repo:d", 3, 0, deep], ["other", "repo:n", 1 << 70, 0, repo]]
     rows += [["other", f"repo:{n}", -1, 0, repo] for n in range(99)]
     with neighbours.writing(one.config.state) as db:
@@ -114,17 +118,23 @@ def bent(said: Any, wrong: object) -> Iterator[Any]:
             yield copy
 
 
-@pytest.mark.parametrize("wrong", [[], {}, None, 0, False, "", 1.5, ["a"], {"a": 1}])
+WRONG: list[object] = [[], {}, None, 0, False, "", 1.5, ["a"], {"a": 1}, 1e308, -1e308]
+
+
+@pytest.mark.parametrize("where", ["keys", "loose"])
+@pytest.mark.parametrize("wrong", WRONG)
 def test_whatever_stands_in_a_field_is_refused_or_can_be_used(
-    one: Machine, wrong: object
+    one: Machine, wrong: object, where: str
 ) -> None:
     a = one.thread("alpha")
     one.look()
     one.edits(a, "found = 0", "found = 7")
     one.look()
     (id_,) = [said["id"] for said in kept_parts(one) if "published" in said]
-    keys = {"k": [1.0, {"app.py": {"total": 1.0}}]}
-    person = {"keys": keys, "loose": {"app.py": {"total": 1.0}}}
+    # Each file is there only once, so that nothing else speaks for it. A migration is looked at in its own way.
+    changed = {"app.py": {"total": 1.0}, "alembic/versions/0001_a.py": {"up": 1.0}}
+    person: dict[str, Any] = {"keys": {}, "loose": {}}
+    person[where] = {"k": [1.0, changed]} if where == "keys" else changed
     repo = {**REPO, "id": id_, "published": ["c"], "people": {"other\tmcp:a": person}}
     more = dict(moved={"mcp:b": "other\tmcp:a"}, heard={"mcp:a\tm\tmcp:b": 1.0})
     said = {**SAID, **more, "lines": {"r": ["c"]}, "unread": ["x"]}
@@ -148,6 +158,10 @@ def test_whatever_stands_in_a_field_is_refused_or_can_be_used(
         if not name:
             assert one.seen("alpha")["overlaps"], "the two do meet"
         assert "alpha" in listed(one) and neighbours.render(one.seen("alpha"), now)
+        found = neighbours_list.listing(state, None, now)
+        assert neighbours_list.lines_of(found, now) and "Infinity" not in json.dumps(
+            found
+        )
     for bad in bent(hello, wrong):
         with suppress(ValueError):
             assert isinstance(neighbours_list.greeting(bad)["id"], str)
@@ -431,6 +445,8 @@ def test_where_nobody_can_look_it_is_said(
     reads(one, monkeypatch)
     ((name, why),) = [(r["name"], r["problem"]) for r in one.seen()["not_reached"]]
     assert (name, why) == ("this machine", "state_lock_unsupported")
+    breaks(one)
+    reads(one, monkeypatch)
 
 
 def test_a_list_that_is_locked_or_broken_stops_nobody(one: Machine) -> None:
@@ -796,6 +812,12 @@ def test_what_a_worktree_only_links_to_is_not_its_own(
     one.look()
     assert "The work of beta" in one.told("alpha")
     assert "The work of alpha" in one.told("beta") and not one.told("gamma")
+    # The commands show it too, wherever they are asked.
+    for ws, path in ((at["gamma"], "docs/plan.md"), (docs, "plan.md")):
+        found = neighbours_list.listing(one.config.state, ws, time.time())
+        assert len(found["threads"]) == 3
+        rows = neighbours_list.holding(found, ws, path)
+        assert {row["thread"] for row in rows} == {"mcp:alpha", "mcp:beta"}
     # And each has its own worktree of the other repository, as always.
     one.edits(at["gamma"] / "project", "found = 0", "found = 7")
     one.look()

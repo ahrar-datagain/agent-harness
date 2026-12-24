@@ -390,6 +390,12 @@ def linked(folder: Path) -> list[str]:
     )
 
 
+def around(folder: Path) -> list[tuple[Path, Path]]:
+    """All repositories that somebody in this folder can change: `checkouts`, and those that it links to."""
+    links = [one for at in linked(folder) for one in checkouts(Path(at))]
+    return [*dict.fromkeys([*checkouts(folder), *links])]
+
+
 def published(
     repo: Path, wanted: Sequence[str], told: Collection[str]
 ) -> tuple[list[str], list[str]]:

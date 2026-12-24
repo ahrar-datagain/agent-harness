@@ -12,7 +12,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
-from math import isfinite
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -34,6 +33,8 @@ LARGEST: Final = 1 << 25
 """How much a part or an answer may be when it is unpacked. A thousand threads need about a third of it."""
 # In two parts, because the check before a push takes the whole one for the address of a real thread.
 _LINK: Final = "t3-thread:" + "//v2/"
+LATEST: Final = 1e11
+"""No time is as late as this, in seconds."""
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
@@ -93,7 +94,8 @@ def _time(said: object) -> float:
     if (
         isinstance(said, bool)
         or not isinstance(said, int | float)
-        or not isfinite(said)
+        # Two of them can be added up and shown as a day. That leaves out what is no number as well.
+        or not -LATEST < said < LATEST
     ):
         raise ValueError("no time")
     return said
@@ -320,8 +322,8 @@ class World:
     def add(
         self, id_: str, path: str, who: Address, places: Mapping[str, float]
     ) -> None:
-        at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
         for place, when in places.items():
+            at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
             at[place] = max(at.get(place, 0.0), when)
 
 
@@ -563,7 +565,7 @@ def _about(all_: World, who: Address) -> Row:
 def listing(state: Path, ws: Path | None, now: float) -> Row:
     """Every open thread on every machine, with what it changes. With a workspace only those that work in its
     repositories. `trouble` says why there is none."""
-    inside = [str(git) for _, git in own_changes.checkouts(ws)] if ws else []
+    inside = [str(git) for _, git in own_changes.around(ws)] if ws else []
     try:
         with neighbours.opened(state) as db:
             if not db:
@@ -625,10 +627,11 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
 
 def holding(found: Row, ws: Path, path: str) -> list[Row]:
     """The threads of a `listing` that change a file, named from the workspace, and where in it."""
-    at = os.path.normpath(ws.resolve() / path)
+    folder, name = os.path.split(os.path.normpath(ws.resolve() / path))
+    at = os.path.join(os.path.realpath(folder), name)
     inside = [
         (checkout.name, threads.one_line(os.path.relpath(at, checkout), 400))
-        for checkout, _ in own_changes.checkouts(ws)
+        for checkout, _ in own_changes.around(ws)
     ]
     inside = [(name, inner) for name, inner in inside if not inner.startswith("..")]
     # Of a repository in another one the inner one has the file.
