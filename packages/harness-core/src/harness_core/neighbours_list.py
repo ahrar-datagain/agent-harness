@@ -799,6 +799,31 @@ class _Told(NamedTuple):
         more = {"light": self.light, "lines": self.lines, "warned": self.warned}
         return text({**thing, **more, "asked": json.loads(self.asked or "[]")})
 
+    def and_(self, other: _Told) -> _Told:
+        """The same line under another address of the same thread: whatever is known by one of them is known.
+
+        What was told in full counts most, then what lies ready in full, then the same of what was only mentioned."""
+
+        def knows(one: _Told) -> tuple[bool, bool, bool, float]:
+            return (
+                bool(one.at) and not one.light,
+                bool(one.at),
+                # It is new and was too small so far. One with 0 was there before.
+                one.at is None,
+                one.at or 0.0,
+            )
+
+        most, less = sorted((self, other), key=knows, reverse=True)
+        git = less if most.asked in (None, "[]") else most
+        return most._replace(
+            last=max(most.last, less.last),
+            # That they have talked about it counts most, and then that it is not over.
+            settled=min(most.settled, less.settled, key=(1, 0, 2).index),
+            lines=git.lines,
+            warned=max(most.warned, less.warned),
+            asked=git.asked,
+        )
+
 
 class Ask(NamedTuple):
     """Whether the lines of two threads clash at one place of a file, before the first of them is told of it. With the
@@ -831,7 +856,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
     ask = """SELECT told.me, told.peer, told.thing, since, latest, at, settled, coalesce(said ->> 'light', 0),
-        coalesce(said ->> 'lines', ''), coalesce(said ->> 'warned', 0), said ->> 'asked' FROM """
+        coalesce(said ->> 'lines', ''), coalesce(said ->> 'warned', 0), said ->> 'asked', said FROM """
     # What is over is by far the most after a few days. It is only read if it begins again.
     live = f"{ask} told WHERE settled < 2"
     back = f"""{ask} json_each(?) one JOIN told
@@ -839,33 +864,33 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
     old: dict[tuple[str, str, str], _Told] = {}
-    renamed: list[tuple[str, str, str, str]] = []
+    # The lines that stand under an address that the thread no longer has, and what they say.
+    left: dict[tuple[str, str, str], str] = {}
+    known = set[tuple[str, str, str]]()
 
     def knows(rows_: Iterable[Any]) -> None:
-        for me, peer, thing, began, latest, at, settled, light, *more in rows_:
+        for me, peer, thing, began, latest, at, *more, said in rows_:
             if at == READY and neighbours.slot(me) not in lying:
                 at = now
             to = join(threads.follow(all_.moved, address(peer))) if peer else ""
+            known.add((me, peer, thing))
             if to != peer:
-                renamed.append((to, me, peer, thing))
-            # One thread can stand there under two addresses. What was told of either counts, then what lies ready.
-            last = old.get((me, to, thing))
-            if not last or abs(last.at or 0) < abs(at or 0):
-                old[me, to, thing] = _Told(began, latest, at, settled, light, *more)
+                left[me, peer, thing] = said
+            is_, key = _Told(began, latest, at, *more), (me, to, thing)
+            old[key] = is_.and_(old[key]) if key in old else is_
 
     knows(db.execute(live).fetchall())
-    # What is over still stands under the address that the thread had then.
+    # Whatever is over, under each address that the thread has had. A line that is touched here is touched as a whole.
     earlier: dict[str, list[str]] = defaultdict(list)
     for was_ in all_.moved:
         earlier[join(threads.follow(all_.moved, was_))].append(join(was_))
-    begins = [*(found.keys() - old.keys())]
-    then = [(me, at, thing) for me, to, thing in begins for at in earlier.get(to, ())]
-    knows(db.execute(back, (text(begins + then),)).fetchall())
-    # Not removed: if it is over by now as well, what was told is remembered all the same.
-    db.executemany(
-        "UPDATE OR REPLACE told SET peer = ? WHERE me = ? AND peer = ? AND thing = ?",
-        renamed,
-    )
+    every = {
+        (me, at, thing)
+        for me, to, thing in found.keys() | old.keys()
+        for at in (to, *earlier.get(to, ()))
+    }
+    knows(db.execute(back, (text([*(every - known)]),)).fetchall())
+    db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", [*left])
     last_: dict[tuple[str, str], tuple[float, float]] = {}
     for (me, peer, _), (mine, theirs, *_) in found.items():
         a, b = last_.get((me, peer), (0.0, 0.0))
@@ -939,14 +964,22 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     for me, thing in pulls.tell(db, state, all_, here, lying, now):
         ready[me].append(thing)
     neighbours.lay(state, ready, lying)
+    over = {key: was for key, was in old.items() if key not in found}
+    # What is over by now stands under the new address as well.
+    for (me, peer, thing), said in left.items():
+        key = me, join(threads.follow(all_.moved, address(peer))), thing
+        if was := over.pop(key, None):
+            rows.append((*key, *was[:3], 2, was.said(json.loads(said))))
     db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
     db.executemany(
         "UPDATE told SET settled = 2, at = ? WHERE me = ? AND peer = ? AND thing = ?",
-        [(was.at, *key) for key, was in old.items() if key not in found],
+        [(was.at, *key) for key, was in over.items()],
     )
     # What was told is remembered for a while: it may only be gone for a moment.
-    over = "DELETE FROM told WHERE settled = 2 AND coalesce(at, 0) < ?"
-    db.execute(over, (now - 7 * 86_400,))
+    db.execute(
+        "DELETE FROM told WHERE settled = 2 AND coalesce(at, 0) < ?",
+        (now - 7 * 86_400,),
+    )
     db.execute("DELETE FROM peers")
     db.executemany(
         "INSERT INTO peers VALUES(?, ?)",

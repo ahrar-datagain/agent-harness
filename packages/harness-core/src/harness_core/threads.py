@@ -206,11 +206,14 @@ def look(since: float) -> Look | None:
 
 
 def follow(moved: Mapping[Address, Address], address: Address) -> Address:
-    """Where a thread is now, however often it moved."""
-    seen = {address}
-    while (then := moved.get(address)) and then not in seen:
-        seen.add(address := then)
-    return address
+    """Where a thread is now, however often it moved. While two machines say of each other that it is there, one of them has
+    old news and nobody knows which. Until then it stays where it was."""
+    now, seen = address, {address}
+    while then := moved.get(now):
+        if then in seen:
+            return address
+        seen.add(now := then)
+    return now
 
 
 def _tables(said: object) -> list[dict[str, Any]]:
