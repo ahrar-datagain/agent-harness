@@ -347,7 +347,7 @@ def test_one_set_on_all_machines_that_take_it_unasked(
     assert "machine_settings_invalid" in capfd.readouterr().err
 
 
-def test_most_tests_are_through_is_said_once_and_each_failed_one_once(
+def test_how_it_stands_is_said_once_and_each_failed_test_once(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     heard = room_cli._early()  # pyright: ignore[reportPrivateUsage]
@@ -355,17 +355,38 @@ def test_most_tests_are_through_is_said_once_and_each_failed_one_once(
     so_far = parts.Gathered(parts=[["a", "b"], ["c"], ["d"]])
     heard(so_far)
     said = list[str]()
-    for number, failed in ((1, []), (2, ["c"]), (3, [])):
+    for number, rows in (
+        (1, [["passed", "a"], ["skipped", "b"]]),
+        (2, [["failed", "c"]]),
+        (3, [["passed", "d"]]),
+    ):
         so_far.ends[number] = end
-        so_far.rows += [["failed", name] for name in failed]
+        so_far.rows += rows
         heard(so_far)
         said.append(re.sub(r"after \d+ s", "then", capfd.readouterr().err))
     assert said == [
         "",
         "harness run: then: failed: c\n"
-        "harness run: then: 3 of 4 tests are through, 1 failed. The others go on\n",
+        "harness run: then: 3 of 4 tests have a result, 1 failed. The others go on\n",
         "",
     ]
+
+
+@pytest.mark.parametrize("how", ["timed_out", "lost", "no_room", "cancelled"])
+def test_a_part_that_ended_without_results_has_not_passed(
+    capfd: pytest.CaptureFixture[str], how: Any
+) -> None:
+    """Whoever reads the early line would take "none failed" for all of them."""
+    so_far = parts.Gathered(parts=[["a", "b"], ["c", "d", "e"], ["f"]])
+    so_far.rows = [["found", name] for name in "abcdef"]
+    so_far.rows += [["passed", "a"], ["passed", "b"], ["passed", "c"]]
+    so_far.ends = {1: Outcome("finished", 0), 2: Outcome(how, reason="x")}
+    room_cli._early()(so_far)  # pyright: ignore[reportPrivateUsage]
+    said = re.sub(r"after \d+ s", "then", capfd.readouterr().err)
+    assert said == (
+        "harness run: then: 3 of 6 tests have a result, none failed, "
+        "and 2 have none though their part has ended. The others go on\n"
+    )
 
 
 def test_a_machine_that_was_not_needed_is_no_lost_trip(

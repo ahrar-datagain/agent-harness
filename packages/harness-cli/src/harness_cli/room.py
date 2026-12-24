@@ -468,14 +468,19 @@ def _travel(
 
 
 def _early() -> Callable[[parts.Gathered], None]:
-    """Name a failed test as soon as its part has ended, and say once that most tests are through."""
+    """Name a failed test as soon as its part has ended, and say once how it stands when most parts have.
+
+    A part can end without a result for its tests. So those that have one are counted, and the others are told.
+    """
     start, turn, told = time.monotonic(), threading.Lock(), set[str]()
     most = list[int]()
 
     def heard(so_far: parts.Gathered) -> None:
         with turn:
             after = f"after {time.monotonic() - start:.0f} s"
-            failed = {name for said, name in [*so_far.rows] if said == "failed"}
+            rows = [*so_far.rows]
+            failed = {name for said, name in rows if said == "failed"}
+            known = len({name for said, name in rows if said in ENDS})
             for name in sorted(failed - told)[: max(0, _SHOWN - len(told))]:
                 _say(f"{after}: failed: {name}")
             told.update(failed)
@@ -484,8 +489,10 @@ def _early() -> Callable[[parts.Gathered], None]:
             if not most and of * 3 / 4 <= done < of:
                 most.append(done)
                 how = f"{len(failed)} failed" if failed else "none failed"
+                if done > known:
+                    how += f", and {done - known} have none though their part has ended"
                 _say(
-                    f"{after}: {done} of {of} tests are through, {how}. The others go on"
+                    f"{after}: {known} of {of} tests have a result, {how}. The others go on"
                 )
 
     return heard

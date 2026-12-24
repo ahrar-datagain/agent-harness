@@ -360,10 +360,10 @@ not for the whole set.
 
 **The set passes only if every test found has exactly one result over all parts,
 none has failed, and no part has changed the content.** What a passed part prints
-is not shown. You hear of a failed test as soon as its part has ended, and once
-that three quarters of the tests are through. **Neither is the verdict**, which
-needs all of them. At the end you see one line for the whole, the failed tests, and
-each part that did not end well.
+is not shown. You hear of a failed test as soon as its part has ended. Once the parts
+of three quarters of the tests have ended, a line says how many have a result.
+**Neither is the verdict**, which needs all of them. At the end you see one line for
+the whole, the failed tests, and each part that did not end well.
 
 | What happens to a part | The whole says |
 | --- | --- |
