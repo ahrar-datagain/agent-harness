@@ -1127,6 +1127,8 @@ class _Stood(NamedTuple):
     about: str = ""
     quote: str = ""
     still_open: str = ""
+    # Its last answer here is the one that the machine it left has seen.
+    same: bool = False
 
 
 def _stood(told: Mapping[str, Any]) -> _Stood:
@@ -1160,7 +1162,7 @@ def _stood(told: Mapping[str, Any]) -> _Stood:
             still_open=_still_open(told, said, (known, len(said))),
         )
     if not last:
-        return _Stood(still_open=_still_open(told, said, None))
+        return _Stood(still_open=_still_open(told, said, None), same=True)
     when, place, quote = last
     still_open = _still_open(told, said, (when, place))
     behind = len(said) - place - len(_unanswered(told, said, (when, place), place))
@@ -1170,7 +1172,7 @@ def _stood(told: Mapping[str, Any]) -> _Stood:
             f" T3 put {behind} entries behind it that are OLDER, reports of your helpers, or taken back before you got "
             "them. They are no new work: don't start any of it again."
         )
-    return _Stood(about, quote, still_open)
+    return _Stood(about, quote, still_open, same=when == known)
 
 
 def _when(at: datetime) -> str:
@@ -1290,8 +1292,8 @@ def hello(told: Mapping[str, Any]) -> str:
         )
     stood = _stood(told)
     settle = (
-        " Before you end it, call `t3_thread_organize` with `action: settle`: this thread was settled before it moved."
-        if told.get("settled")
+        ", call `t3_thread_organize` with `action: settle` (this thread was settled before it moved)"
+        if told.get("settled") and stood.same
         else ""
     )
     about = " ".join(
@@ -1304,7 +1306,7 @@ def hello(told: Mapping[str, Any]) -> str:
             "Something is OPEN, see below. Go on with that."
             if stood.still_open
             else "If your last answer said that you were finished or waiting for somebody, and you were given nothing new "
-            "since, say so in one line and end the turn." + settle,
+            f"since, say so in one line{settle} and end the turn.",
         ]
     )
     rest = "\n".join(filter(None, (about, stood.about, stood.still_open)))

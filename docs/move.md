@@ -138,7 +138,8 @@ compared over there.
 
 T3 always lets the thread begin at once there, with its own sentence "Continue where it left off". If it should stand
 still, its last answer before the move has to say so. A thread that was settled before is asked to settle itself again at
-the end of that turn, unless something is open.
+the end of that turn, unless something is open or it has answered since. After a click nobody asks it, as it could have
+got new work in the meantime.
 
 ### The order of the conversation
 

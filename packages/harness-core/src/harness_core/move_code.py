@@ -281,7 +281,17 @@ def stashes(row: Mapping[str, Any], where: str) -> list[str]:
     return said
 
 
-def stays(row: Mapping[str, Any], own: Iterable[str]) -> list[str]:
+def _spelled(name: str) -> str:
+    """A name without its signs. No name in Git has a colon, and people write another sign for a slash."""
+    return f"-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}-"
+
+
+def is_named_after(ref: str, own: Iterable[str]) -> bool:
+    """Whether one of these stands in the name of a ref, as a whole."""
+    return any(_spelled(one) in _spelled(ref) for one in own if one)
+
+
+def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
     """What only this machine holds of a repository and nobody has mentioned, in one line for each kind.
 
     `own` is what the names of this thread's work have in them. A project can have a thousand names of other work, and
@@ -302,11 +312,7 @@ def stays(row: Mapping[str, Any], own: Iterable[str]) -> list[str]:
     odd = {ref: one for one, ref in refs if not ref.startswith(common)}
     goes = [row["commit"], row["open"], row["staged"], *row["named"]]
     held = goes + [one for one, ref in refs if ref not in odd]
-    parts = [one for name in own if name for one in (name, name.replace("/", "-"))]
-    ours = re.compile(
-        "|".join(rf"(?<!\w){re.escape(one)}(?!\w)" for one in parts), re.I
-    )
-    mine = {ref: one for ref, one in odd.items() if parts and ours.search(ref)}
+    mine = {ref: one for ref, one in odd.items() if is_named_after(ref, own)}
     alone = _alone(repo, mine.values(), held)
     said = [
         f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"

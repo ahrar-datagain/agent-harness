@@ -695,7 +695,8 @@ def look(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
         )
     record["lead"] = lead = lead_of(thread)
-    record["settled"] = now["settled"]
+    # Whoever waits for a person's click can get new work until then.
+    record["settled"] = not card and now["settled"]
     # Whoever waits for a person's click goes on answering after this look.
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
@@ -717,7 +718,7 @@ def look(
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
-        own = (row["branch"], thread, *keys)
+        own = (row["branch"], thread, thread.rsplit(":", 1)[-1], *keys)
         return [*move_code.stays(row, own), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]
@@ -1180,6 +1181,8 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
         raise move_code.Again("the thread has answered somebody in the meantime.")
     if taken_back(record["thread"], record["last"]) != record["withdrawn"]:
         raise move_code.Again("somebody has taken a message back in the meantime.")
+    if seen(record["thread"])["settled"] != record["settled"]:
+        raise move_code.Again("somebody has settled it, or taken it out of that.")
     folder = Path(record["folder"])
     record["top"] = move_code.top_of(folder) if record["kind"] == "many" else None
     save(config, record, "leaving")

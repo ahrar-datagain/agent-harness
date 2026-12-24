@@ -1591,7 +1591,7 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     git(web, "reset", "-q", "--hard", "HEAD~1")
     kept = git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "kept")
     # Two of them have the name of its branch. Other work of the project holds the others, and that is no warning.
-    for name in "fix-it-saved", "fix/it", "fix/it2", "other":
+    for name in "fix-it_saved", "fix/it", "fix/it2", "other":
         git(web, "update-ref", f"refs/keep/{name}", kept)
     _submodule(world, web)
     (web / ".env").write_text("KEY=1")
@@ -2968,22 +2968,90 @@ def test_ones_own_thread_does_not_go_with_others(
     assert move.records(world.config) == []
 
 
-@pytest.mark.parametrize("open_there", [False, True])
-def test_a_thread_that_was_settled_is_asked_to_settle_again(
-    world: World, open_there: bool
+@pytest.mark.parametrize(
+    ("ref", "own", "is_own"),
+    [
+        ("refs/keep/fix-it_saved", "fix/it", True),
+        ("refs/keep/pre_fix-it", "fix/it", True),
+        ("refs/keep/fix/it/2", "fix/it", True),
+        ("refs/keep/sp-123_wip", "SP-123", True),
+        ("refs/keep/mcp-launch-0a1b", "mcp:launch:0a1b", True),
+        ("refs/keep/0a1b/tip", "0a1b", True),
+        ("refs/keep/sp-1234", "SP-123", False),
+        ("refs/keep/prefix-it", "fix/it", False),
+        ("refs/keep/other", "", False),
+    ],
+)
+def test_a_name_is_the_threads_own_however_its_signs_are_written(
+    ref: str, own: str, is_own: bool
 ) -> None:
-    """T3 lets everybody who arrives begin a turn. Whoever has something open stays open."""
+    assert move_code.is_named_after(ref, ["", own]) is is_own
+
+
+SETTLE = "say so in one line, call `t3_thread_organize` with `action: settle`"
+
+
+@pytest.mark.parametrize("late", ["", "asked", "answered"])
+def test_a_thread_that_was_settled_is_asked_to_settle_again(
+    world: World, late: str
+) -> None:
+    """T3 lets everybody who arrives begin a turn. Whoever was needed again since then stays open."""
     world.thread(world.project("shop", "api"))
     _led(world)
     world.set("a", "t1", settledOverride="settled")
     world.say("t1", "I am finished.")
-    if open_there:
+    if late == "asked":
         world.say("t1", "one more thing", "user", "2026-12-24T04:00:00.000Z")
+
+    def answers() -> None:
+        """In the last moment, when T3 has been asked already."""
+        world.say("t1", "one more", "user", "2026-12-24T04:00:00.000Z")
+        world.say("t1", "Next I will do it.", at="2026-12-24T04:01:00.000Z")
+
+    if late == "answered":
+        world.before = answers
     record = world.go()
     world.use("b")
     told = _session(world, Path(record["arrived"]["folder"]))
-    settle = "call `t3_thread_organize` with `action: settle`"
-    assert ("Something is OPEN" in told, settle in told) == (open_there, not open_there)
+    assert ("Something is OPEN" in told) is (late == "asked")
+    assert (SETTLE in told, "action: settle" in told) == (not late, not late)
+    assert "Next I will do it." in told or late != "answered"
+
+
+def test_a_thread_that_is_taken_out_of_settled_while_it_is_sent_stays_open(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    world.set("a", "t1", settledOverride="settled")
+    world.say("t1", "I am finished.")
+    real = move.send
+
+    def send(*args: Any) -> None:
+        real(*args)
+        world.set("a", "t1", settledOverride="active")
+
+    world.patch.setattr(move, "send", send)
+    record = world.go()
+    assert any("taken it out of that" in one for one in world.asked)
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "I am finished." in told and "action: settle" not in told
+
+
+def test_a_thread_that_came_by_a_click_is_not_asked_to_settle(world: World) -> None:
+    """It can have got new work between the command and the click, and nobody here knows."""
+    _commit_all(world.thread(world.project("shop", "api")) / "api")
+    world.set("a", "t1", settledOverride="settled")
+    _off(world)
+    record = move.card(world.config, move.begin(world.config, "b", "t1", []))
+    world.set("a", "t1", settledOverride="active")
+    _click(world, record["project_id"])
+    world.use("b")
+    ((new,),) = world.ask(
+        "b", "SELECT thread_id FROM orchestration_v2_projection_threads"
+    )
+    told = _session(world, Path(world.row("b", new)["worktreePath"]))
+    assert "You were moved from" in told and "action: settle" not in told
 
 
 def test_a_fork_is_told_what_stays_here(world: World) -> None:
