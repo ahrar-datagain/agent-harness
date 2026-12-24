@@ -7627,12 +7627,23 @@ def define_contract(
         meta={"work_id": wid, "generation": next_gen},
         now=ts,
     )
+    # The first contract is always said: an item without one can have ended its mark with an earlier close. A closed item
+    # says none, as nobody works on it. It says it when it is opened again.
+    left = ""
+    if not closed_item:
+        left = _leave_mark(
+            config,
+            ws,
+            wid,
+            ts,
+            again=next_gen == 1,
+            ruleset=ruleset,
+            colophon_bin=colophon_bin,
+        )
     return {
         "ok": True,
         "work_id": wid,
-        "ticket_mark": _leave_mark(
-            config, ws, wid, ts, ruleset=ruleset, colophon_bin=colophon_bin
-        ),
+        "ticket_mark": left,
         "generation": next_gen,
         "scope_digest": scope_digest,
         "criteria_count": len(final_criteria),

@@ -107,6 +107,9 @@ end("unsupported", 2)
 """
 
 
+DONE = {"id": "done", "name": "Done", "to": "done", "to_category": "done"}
+
+
 def git(folder: Path, *args: str) -> str:
     own = ("-c", "user.name=x", "-c", "user.email=x@example.invalid")
     done = subprocess.run(
@@ -129,9 +132,7 @@ class Two:
             "status": "in_progress",
             "status_category": "in_progress",
             "version": 1,
-            "transitions": [
-                {"id": "done", "name": "Done", "to": "done", "to_category": "done"}
-            ],
+            "transitions": [DONE],
         }
         self.state.write_text(
             json.dumps(
@@ -199,6 +200,10 @@ class Two:
     def older(self, *_: object) -> Iterator[dict[str, Any]]:
         db = self.db()
         yield from db["comments"][db["page"] :]
+
+    def reopen(self) -> None:
+        now = {"status": "open", "status_category": "todo", "transitions": [DONE]}
+        self.set(issue=self.db()["issue"] | now)
 
     # --- the commands
 
@@ -422,15 +427,55 @@ def test_an_item_without_a_contract_says_of_none_when_it_is_opened_again(
     assert two.start(take_over=True)["ok"]
     assert two.close(two.made("3"))["ok"]
     before = two.marks()
-    two.set(issue=two.db()["issue"] | {"status": "open", "status_category": "todo"})
+    two.reopen()
     assert two.start()["item"]["status"] == "in_progress"
     assert two.marks() == before and ticket_marks.standing(two.comments()) == {}
-    # One with a contract does say it again.
-    two.contract()
+    # Its first contract is said, and one with a contract says it again.
+    assert two.contract()["ticket_mark"] == "left"
+    own = [two.item()["ticket_mark"]]
+    assert list(ticket_marks.standing(two.comments())) == own
+    two.use("a")
+    assert not two.close(two.made("5"))["ok"]
+    two.use("b")
     assert two.close(two.made("4"))["ok"]
-    two.set(issue=two.db()["issue"] | {"status": "open", "status_category": "todo"})
+    assert ticket_marks.standing(two.comments()) == {}
+    two.reopen()
+    two.start()
+    assert list(ticket_marks.standing(two.comments())) == own
+
+
+@pytest.mark.parametrize("take_over", [False, True])
+def test_a_contract_of_a_closed_item_is_said_when_it_is_opened_again(
+    two: Two, take_over: bool
+) -> None:
+    """Nobody works on a closed item, so its contract must not keep anybody else from the ticket."""
+    if take_over:
+        two.start()
+        two.contract()
+        two.use("b")
+    two.start(take_over=take_over)
+    assert two.close(two.made("3"))["ok"]
+    before = two.marks()
+    done = two.contract()
+    assert done["closed_item"] and not done["ticket_mark"]
+    assert two.marks() == before and ticket_marks.standing(two.comments()) == {}
+    two.reopen()
     two.start()
     assert list(ticket_marks.standing(two.comments())) == [two.item()["ticket_mark"]]
+
+
+def test_the_first_contract_after_a_take_over_leaves_one_mark(two: Two) -> None:
+    two.start()
+    two.contract()
+    two.use("b")
+    two.start(take_over=True)
+    for text in ("f gives 2", "f gives 3"):
+        two.contract(text)
+        assert ticket_marks.standing(two.comments()) == {
+            two.item()["ticket_mark"]: "env-b"
+        }
+    # The second contract has nothing new to say.
+    assert len(two.marks()) == 3
 
 
 def test_nothing_is_taken_over_unread(two: Two) -> None:
