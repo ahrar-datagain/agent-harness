@@ -389,7 +389,9 @@ There is one queue and one verdict.
   that was suspended goes on for a moment when it wakes up. Nobody listens to it then.
 - **So a part can run twice, and that is said**: on the terminal, and in `broke_off`
   in the row of the machine that went away. A part that ends its machine and passes
-  on the next one is worth a look. If nobody runs it again, it is `lost`.
+  on the next one is worth a look. It is given again only once. If the next machine
+  goes away with it too, or nobody runs it again, it is `lost`, and the others go on
+  with the rest.
 - Nobody waits for a machine that never got room, once all parts have ended.
 - **The first list of tests is the one that is shared out.** A machine that finds
   other tests gets no part and is done (`other_tests`). A test that only it has found

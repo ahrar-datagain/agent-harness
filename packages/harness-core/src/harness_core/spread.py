@@ -113,7 +113,7 @@ def _together(
             return Spread(_nobody(trips, ends), ends, ran, broke)
         lost = {number: end for number, _, end in queue.broke}
         for number in range(1, len(shown.parts) + 1):
-            if number not in given:
+            if number not in given and number not in shown.ends:
                 shown.give_up(number, lost.get(number) or _untried(ends, stop))
         shown.rows[:0] = [["found", name] for name in sorted(queue.missed)]
         # Whoever had a part, or at least looked for the tests if there was none.

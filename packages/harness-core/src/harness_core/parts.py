@@ -509,13 +509,22 @@ class Queue:
         return {n for n, to in [*self.given.items()] if to == name} - {*self.shown.ends}
 
     def gone(self, name: str, end: Outcome) -> None:
-        """This machine tells nothing more. What it has not told, it gives back. That may have run in part."""
+        """This machine tells nothing more. What it has not told, it gives back. That may have run in part.
+
+        Each part is given again only once. If the next machine goes away with it too, it may be the part that does it.
+        """
         with self.lock:
-            left = self.open(name)
+            left, before = self.open(name), {number for number, *_ in self.broke}
             self.broke += [(number, name, end) for number in sorted(left)]
             self.back(*left)
-        if left:
+            for number in left & before:
+                self.left.remove(number)
+                self.shown.give_up(number, end)
+            over = len(self.shown.ends) == len(self.shown.parts)
+        if left - before:
             self.again()
+        if over and left:
+            self.all_in.set()
 
 
 class Share:

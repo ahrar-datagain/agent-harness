@@ -250,6 +250,23 @@ def test_a_part_that_comes_back_goes_to_whoever_asks_next(how: str) -> None:
     assert (seen["passed"], seen["wrong"]) == (2, []) and woken == ["b"]
 
 
+def test_the_set_is_over_when_its_last_part_is_given_up() -> None:
+    """Nothing comes after that. So whoever waits for a part that comes back has to hear it now."""
+    queue, woken = parts.Queue(), list[int]()
+    a, b, c = (parts.Share(queue, name) for name in "abc")
+    queue.more.append(lambda: woken.append(1))
+    for one in (a, b, c):
+        one.take(plan("x", "y"))
+    assert (a.next(), b.next(), c.next()) == (1, 2, 0)
+    queue.gone("a", LOST)
+    assert c.next() == 1 and woken == [1]
+    b.take(part(2, "y"))
+    assert not queue.all_in.is_set()
+    queue.gone("c", LOST)
+    assert queue.all_in.is_set() and woken == [1] and b.next() == 0
+    assert queue.shown.end().outcome == "lost"
+
+
 def fake(plans: dict[str, dict[str, Any]], late: str = "") -> Callable[..., trip.Arrival]:  # fmt: skip
     """Machines that have run each part as soon as they get it. `late` has its plan when the others have theirs."""
     ready = threading.Barrier(len(plans))
@@ -337,6 +354,38 @@ def test_the_whole_says_why_nobody_came_to_the_tests(
 
     done = spread.travel(machines, go, may=machines.__getitem__, stop=Stop(), tell=tell)
     assert (done.arrival.outcome.outcome, done.arrival.outcome.reason) == why
+
+
+def test_a_part_that_takes_its_machine_down_is_given_again_only_once() -> None:
+    """Otherwise one test would end every machine, one after the other, and the rest would have none left."""
+    turn, given = threading.Condition(), list[tuple[str, int]]()
+
+    def go(_machine: trip.Machine, *, shared: parts.Share, stop: Stop, **_: Any) -> trip.Arrival:  # fmt: skip
+        shared.take(plan("bad", "x", "y"))
+        while not shared.queue.all_in.is_set() and not stop.is_set():
+            with turn:
+                # One at a time, and the bad one goes to each that has not had it, as long as it is there.
+                number = shared.next()
+                if number:
+                    given.append((shared.name, number))
+                if number == 1:
+                    return trip.Arrival(Outcome("lost", ended=True, reason="connection_closed"))  # fmt: skip
+                if number:
+                    shared.take(part(number, ("bad", "x", "y")[number - 1]))
+            time.sleep(0.01)
+        return trip.Arrival(Outcome("finished", 0, ended=True, looked=True, removed=True))  # fmt: skip
+
+    machines = {name: trip.Machine((), "", "", "") for name in "abc"}
+
+    def tell(_name: str, _reason: str) -> None: ...
+
+    done = spread.travel(machines, go, may=machines.__getitem__, stop=Stop(), tell=tell)
+    assert [number for _, number in given].count(1) == 2
+    assert sorted(done.broke.values()) == [[], [1], [1]]
+    seen = done.arrival.tests
+    assert seen is not None and [row["outcome"] for row in seen["parts"]] == ["lost", "finished", "finished"]  # fmt: skip
+    assert (seen["passed"], seen["rest"]) == (2, ["bad"])
+    assert done.arrival.outcome.outcome == "lost" and seen["wrong"] == [("no result", "bad")]  # fmt: skip
 
 
 @pytest.mark.parametrize("stops", [False, True])
