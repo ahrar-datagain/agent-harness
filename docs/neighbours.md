@@ -110,8 +110,11 @@ to say it named the wrong item on some ordinary day.
   way to whoever made it.
 - **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
   commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
-  write it down), a history that was fetched in part, a damaged store. Only what is older than the commit by more than a
-  day is left out. So much the clocks of two machines can differ.
+  write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
+  store. Only what is older than the commit by more than a day is left out. So much the clocks of two machines can
+  differ.
+- If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
+  repository. Then the list says so, and which command names what is lost.
 - **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is
   another, for threads that have that one alone. So ask there as well, with `--workspace`. Of the landings in a
   repository the store keeps the last 250 or so, and versions from before 24 December kept the last one alone.

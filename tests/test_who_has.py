@@ -198,9 +198,6 @@ def without_its_branch(day: Day) -> list[str]:
     made = [day.commit(there, f"file-{n}") for n in range(3)]
     day.git(day.root, "worktree", "remove", "--force", str(there))
     day.git(day.root, "branch", "-qD", "b1")
-    # A name whose commit Git has lost hides none of the others.
-    (lost := day.root / ".git/refs/lead").mkdir(parents=True)
-    (lost / "lost").write_text(NOWHERE)
     return made
 
 
@@ -271,6 +268,40 @@ def test_of_two_ways_down_to_a_commit_the_better_one_is_said(
     for name in names:
         side = day.git(day.root, "rev-parse", name)
         assert where(day, side) == "Git has it under 'refs/keep/both'."
+
+
+@pytest.mark.parametrize("what", ["the tip", "one below"])
+@pytest.mark.parametrize("how", ["gone", "damaged"])
+def test_a_name_with_a_broken_history_costs_nothing_else(
+    day: Day, capsys: pytest.CaptureFixture[str], what: str, how: str
+) -> None:
+    """Git can lose commits when several fetch at once. That is the day on which somebody asks."""
+    commit, below, tip = without_its_branch(day)
+    kept(day, "refs/t3/x", tip)
+    chain = [commit]
+    for title in ("one", "two"):
+        words = ("commit-tree", f"{commit}^{{tree}}", "-p", chain[-1], "-m", title)
+        chain.append(day.git(day.root, *words))
+    whole = "refs/lead/x" if what == "the tip" else "a tag of its own"
+    says = kept(day, whole, chain[-1])
+    broken = tip if what == "the tip" else below
+    (at := day.root / ".git/objects" / broken[:2] / broken[2:]).unlink()
+    if how == "damaged":
+        at.touch()
+        (day.root / ".git/refs/t3/lost").write_text(NOWHERE)
+    base = day.head(day.root)
+    capsys.readouterr()
+    assert run(day, "--commit", base) == 0
+    on = capsys.readouterr().out.splitlines()
+    assert run(day, "--commit", base, *chain[1:]) == 1
+    said = capsys.readouterr().out.splitlines()
+    assert said[: len(on)] == on and said[-1] == (
+        "Nobody can look into this, so something can be missing above: a part of the history"
+        " of tags and other names in repo (Git can't read it, and `git fsck"
+        " --connectivity-only` names what is lost or damaged)."
+    )
+    # Git goes on past a commit that is gone. At a damaged one it stops, and the tips alone are known.
+    assert str(said).count(f"under {says!r}") == (2 if how == "gone" else 1)
 
 
 def test_a_branch_that_was_copied_with_its_log_made_nothing_of_it(day: Day) -> None:

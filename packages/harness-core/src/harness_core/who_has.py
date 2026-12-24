@@ -246,12 +246,16 @@ class _Git:
         return ref if taken else short
 
 
-def _names(git: _Git, commits: Sequence[str]) -> dict[str, str]:
+def _names(
+    git: _Git, commits: Sequence[str], unread: dict[str, None]
+) -> dict[str, str]:
     """Another name by which Git has each of these commits here, where it has one.
 
     The first choice is a folder without a branch, then a tag or what a lead keeps, and last
     what T3 keeps for itself. There can be tens of thousands. So this is asked only of commits
     that are on no branch. Whatever a branch has need not be looked through for that.
+
+    Git can have lost a commit below one of them. That hides nothing else, and goes to `unread`.
     """
     if not commits:
         return {}
@@ -268,17 +272,26 @@ def _names(git: _Git, commits: Sequence[str]) -> dict[str, str]:
         if "detached" in one
     ]
     rows.sort()
-    names = dict[str, tuple[int, str]]()
-    behind = _commits(git.repo, [tip for *_, tip in rows])
-    for (kind, name, _), commit in zip(rows, behind, strict=True):
-        if commit:
-            names.setdefault(commit, (kind, name))
+    behind = tips = [tip for *_, tip in rows]
     without = [f"^{tip}" for tip in git.branches.values() if tip in git.bit]
+    how = ("rev-list", "--topo-order", "--parents", "--missing=print", "--stdin")
+    try:
+        behind = _commits(git.repo, tips)
+        raw = parity.read(git.repo, *how, data=lines([*tips, *without]))
+        below = raw.decode("ascii").splitlines()
+    except HarnessError:
+        # Git goes on past a commit that is gone, and stops at one that is damaged.
+        below = [*filter(None, behind), "?"]
+    names = dict[str, tuple[int, str]]()
+    for (kind, name, _), commit in zip(rows, behind, strict=True):
+        names.setdefault(commit, (kind, name))
     found = dict[str, tuple[int, int, str]]()
     # The best of all that have it, and among equal ones the first on the way down.
-    for n, (commit, parents) in enumerate(
-        _history(git.repo, [*names, *without])[0].items()
-    ):
+    for n, (commit, *parents) in enumerate(map(str.split, below)):
+        if commit[0] == "?":
+            what = f"a part of the history of tags and other names in {git.repo.name}"
+            why = "`git fsck --connectivity-only` names what is lost or damaged"
+            unread[f"{what} (Git can't read it, and {why})"] = None
         if commit in names:
             own = names[commit][0], n, names[commit][1]
             found[commit] = min(own, found.get(commit, own))
@@ -399,7 +412,8 @@ def _blocks(
     branched = 0
     for tip in git.branches.values():
         branched |= git.bit.get(tip, 0)
-    under = _names(git, [one for one in commits if not git.has[one] & branched])
+    alone = [one for one in commits if not git.has[one] & branched]
+    under = _names(git, alone, unread)
     blocks: dict[tuple[int, str, str], list[str]] = defaultdict(list)
     for commit in commits:
         where = made.get(commit, ""), under.get(commit, "")
