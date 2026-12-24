@@ -27,9 +27,11 @@ import tarfile
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from functools import partial
+from itertools import groupby
 from pathlib import Path
-from typing import IO, Any, Final, cast
+from typing import IO, Any, Final, NamedTuple, cast
 from urllib.parse import quote
 
 NOTE: Final = ".harness-move"
@@ -39,6 +41,17 @@ KEPT: Final = "refs/keep/moved"
 _BLOCK: Final = 1 << 20
 _GIT_S: Final = 900.0
 _ZERO: Final = "0" * 40
+# So T3 0.1.17 begins what it adds to a conversation about a thread's helpers, in one or more entries in a row. All of
+# them have the time of the move, so they would count as the last answer.
+_REPORTS: Final = "Subagents this thread started before it moved"
+# A session start takes about 10,000 characters from a hook, and Radar has something to say as well.
+_GREETING: Final = 8500
+_LISTS: Final = 4000
+_QUOTED: Final = 4000
+_LEAST: Final = 1000
+_ASKED: Final = 500
+_UNANSWERED: Final = 4
+_NAMED: Final = 10
 # A session start gives its hooks five seconds, and Radar needs some of them.
 _HOOK_S: Final = 2.5
 _OWN: Final = (
@@ -764,6 +777,9 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "laid": _lay_notes(note, stage, folder),
             "stashes": note.get("stashes", []),
             "items": note.get("items", []),
+            "kept": note.get("kept", {}),
+            "last": note.get("last", ""),
+            "withdrawn": note.get("withdrawn", []),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
         }
@@ -920,8 +936,9 @@ def welcome(folder: Path) -> str:
                 continue
         told = read(path)
         if told.get("new") and same_place(told["folder"], folder):
+            said = hello(told)
             write(path, told | {"new": False})
-            return hello(told)
+            return said
     return ""
 
 
@@ -1014,6 +1031,145 @@ def old_paths(rows: Iterable[Mapping[str, str]]) -> list[str]:
     ]
 
 
+def time_of(at: object) -> datetime | None:
+    """A time as T3 writes it. One that can't be read counts for nothing, so it keeps nobody from anything."""
+    try:
+        when = datetime.fromisoformat(str(at))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int, str]]:
+    """The answers among (role, time, text), each with its place. T3's reports about helpers are none, also those of an
+    earlier move."""
+    found: list[tuple[datetime, int, str]] = []
+    for (role, at), group in groupby(enumerate(rows, 1), lambda one: one[1][:2]):
+        when = time_of(at)
+        entries = [(place, text) for place, (_, _, text) in group]
+        # The beginning of the reports can stand behind their other parts.
+        if role != "assistant" or any(text.startswith(_REPORTS) for _, text in entries):
+            continue
+        found += [
+            (when, place, text) for place, text in entries if when and text.strip()
+        ]
+    return found
+
+
+class _Stood(NamedTuple):
+    """Where the thread stood: about its last answer, the answer, and what nobody has answered."""
+
+    about: str = ""
+    quote: str = ""
+    still_open: str = ""
+
+
+def _stood(told: Mapping[str, Any]) -> _Stood:
+    """Where the thread stood, in its own words.
+
+    T3 puts messages that never got a number of their own behind all others, however old they are: those that somebody
+    took back from the queue, and an answer that was cut off. So the end of the conversation can be old work. Each
+    message has kept its time, and that alone counts here.
+    """
+    thread: str = told["thread"]
+    rows = _asked(
+        "SELECT role, created_at, json_extract(payload_json, '$.text')"
+        " FROM orchestration_v2_projection_messages WHERE thread_id = ?1 AND message_id GLOB ?1 || ':[0-9]*'"
+        " ORDER BY message_id",
+        thread,
+    )
+    if rows is None:
+        return _Stood(
+            "Go by the times in your conversation: T3 can put old messages behind your last answer, and which one that "
+            "is can't be read here."
+        )
+    said = [(str(role), at, str(text or "")) for role, at, text in rows]
+    last = max(answers(said), default=None)
+    # What the machine it left knew. The thread can have answered once more in the last second, so this is the least.
+    known = time_of(told.get("last"))
+    if known and (not last or last[0] < known):
+        return _Stood(
+            f"Your last answer, of {_when(known)}, is NOT in your conversation here: T3 takes along only so much of a "
+            f"long one. Read it on {told['from']} before you go on (threadId {told.get('old_thread')}), and take no "
+            "older one for it.",
+            still_open=_still_open(told, said, (known, len(said))),
+        )
+    if not last:
+        return _Stood(still_open=_still_open(told, said, None))
+    when, place, quote = last
+    still_open = _still_open(told, said, (when, place))
+    behind = len(said) - place - len(_unanswered(told, said, (when, place), place))
+    about = f"Your last answer is of {_when(when)}, entry {place} of {len(said)} in your conversation."
+    if behind:
+        about += (
+            f" T3 put {behind} entries behind it that are OLDER, reports of your helpers, or taken back before you got "
+            "them. They are no new work: don't start any of it again."
+        )
+    return _Stood(about, quote, still_open)
+
+
+def _when(at: datetime) -> str:
+    return f"{at.astimezone():%d %b at %H:%M}"
+
+
+def _unanswered(
+    told: Mapping[str, Any],
+    said: Sequence[tuple[str, object, str]],
+    last: tuple[datetime, int] | None,
+    behind: int = 0,
+) -> list[tuple[datetime, int, str]]:
+    """What came after the last answer, by time, apart from what was taken back. `behind`: only from this place on."""
+    late = [
+        (when, place, text)
+        for place, (role, at, text) in enumerate(said, 1)
+        if role == "user"
+        and (when := time_of(at))
+        and (not last or (when, place) > last)
+    ]
+    # Two can have the same time. What was taken back stands further behind.
+    gone = [time_of(one) for one in told.get("withdrawn", ())]
+    left: list[tuple[datetime, int, str]] = []
+    for one in sorted(late, reverse=True):
+        if one[0] in gone:
+            gone.remove(one[0])
+        elif one[1] > behind:
+            left.append(one)
+    return left[::-1]
+
+
+def _still_open(
+    told: Mapping[str, Any],
+    said: Sequence[tuple[str, object, str]],
+    last: tuple[datetime, int] | None,
+) -> str:
+    asked = _unanswered(told, said, last)
+    if not asked:
+        return ""
+    shown = "; ".join(
+        f"entry {place} of {_when(at)}: “{_cut(text, _ASKED)}”"
+        for at, place, text in asked[-_UNANSWERED:]
+    )
+    some = f", the last {_UNANSWERED}" if len(asked) > _UNANSWERED else ""
+    after = "after your last answer " if last else ""
+    return (
+        f"OPEN: {after}you were written to {len(asked)} time(s), and nobody has answered yet{some}: {shown}."
+        + (
+            ""
+            if told.get("last")
+            else " One that was taken back from the queue looks the same."
+        )
+    )
+
+
+def _cut(text: str, most: int) -> str:
+    text = text.strip()
+    if len(text) <= most:
+        return text
+    return (
+        f"{text[:most]} […{len(text) - most} more characters stand in the conversation]"
+    )
+
+
 def hello(told: Mapping[str, Any]) -> str:
     """What a thread that has arrived hears, from the session start or from `harness move finish`."""
     where = "; ".join(
@@ -1033,16 +1189,42 @@ def hello(told: Mapping[str, Any]) -> str:
             more.append(
                 f"{one['other']} of these files were here already and are different. Yours lie in {one['beside']}."
             )
+    if kept := told.get("kept"):
+        named = [f"{path} ({why})" for path, why in kept.items()]
+        rest = len(named) - _NAMED
+        if rest > 0:
+            named[_NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
+        more.append(
+            f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}."
+        )
     more += [f"{one}." for one in old_paths(told["paths"])]
-    return " ".join(
+    lists = " ".join(more)
+    if len(lists) > _LISTS:
+        lists = (
+            f"{lists[:_LISTS]} […this list was cut. All of it: {_done(told['move'])}]"
+        )
+    stood = _stood(told)
+    about = " ".join(
         [
             f"You were moved from {told['from']} to {told.get('to') or here()}. Your code is here, complete: {where}.",
-            *more,
+            *([lists] if lists else []),
             f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']} "
             f"(environmentId {told.get('environment') or _environment()}, threadId {told['thread']}).",
-            "If your last answer said that you were finished or waiting for somebody, say so in one line and end the turn.",
+            "Something is OPEN, see below. Go on with that."
+            if stood.still_open
+            else "If your last answer said that you were finished or waiting for somebody, and you were given nothing new "
+            "since, say so in one line and end the turn.",
         ]
     )
+    rest = "\n".join(filter(None, (about, stood.about, stood.still_open)))
+    quote = _cut(stood.quote, min(_QUOTED, max(_LEAST, _GREETING - len(rest))))
+    parts = (
+        about,
+        stood.about,
+        quote and f"In your last answer you said:\n“{quote}”",
+        stood.still_open,
+    )
+    return "\n".join(filter(None, parts))
 
 
 # --- looking around, and whole projects ----------------------------------------------------------------------------------

@@ -47,7 +47,8 @@ write to the old one.
 
 ## Over there
 
-The first thing you hear is where you are and what has arrived. Begin your answer with your new address, link and both
+The first thing you hear is where you are, what has arrived and what your last answer was. Go on from that answer, and not
+from the end of the conversation: T3 can put old messages there. Begin your answer with your new address, link and both
 numbers. If it says that your folder isn't complete, run the command it names before anything else. Then make one check
 of your project run, and tell your lead that you are here.
 

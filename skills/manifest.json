@@ -119,9 +119,9 @@
     ],
     "move-thread": [
       {
-        "bytes": 2971,
+        "bytes": 3095,
         "path": "SKILL.md",
-        "sha256": "0154220d45bf4538c3d2d398569b23ca52f4a3a709d645527f4e38341bb4bc96"
+        "sha256": "fc9057f8087d1051a49a9a776b7ded48db6f101a77df3151abeb2094fe6e1a24"
       }
     ],
     "query-cost": [

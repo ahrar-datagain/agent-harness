@@ -187,6 +187,7 @@ _THREADS: Final = "orchestration_v2_projection_threads"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _ACCOUNTS: Final = "orchestration_v2_projection_provider_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
+_ITEMS: Final = "orchestration_v2_projection_turn_items"
 _PROJECTS: Final = "projection_projects"
 _TIMES: Final = "scheduled_tasks"
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
@@ -201,11 +202,13 @@ _COLUMNS: Final[dict[str, dict[str, str]]] = {
         ),
         "TEXT",
     ),
-    _RUNS: {"thread_id": "TEXT", "status": "TEXT"},
+    _RUNS: dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT"),
+    _ITEMS: dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"),
     _ACCOUNTS: {"thread_id": "TEXT", "payload_json": "TEXT"},
     _MESSAGES: {
         **dict.fromkeys(
-            ("message_id", "thread_id", "role", "created_at", "payload_json"), "TEXT"
+            ("message_id", "thread_id", "run_id", "role", "created_at", "payload_json"),
+            "TEXT",
         ),
         "streaming": "INTEGER",
     },
@@ -263,6 +266,22 @@ _SAID: Final = f"""
      ORDER BY created_at DESC, message_id DESC LIMIT {_MOST_MESSAGES}
 """
 
+_ANSWERS: Final = f"""
+    SELECT created_at, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.text') END
+      FROM {_MESSAGES} WHERE thread_id = ? AND role = 'assistant' AND streaming = 0
+     ORDER BY message_id
+"""
+# What somebody took back while it still waited, and what was then given to the running turn instead.
+_NEVER_BEGUN: Final = f"""
+    SELECT m.message_id, m.created_at FROM {_MESSAGES} m JOIN {_RUNS} r ON r.run_id = m.run_id
+     WHERE m.thread_id = ?1 AND r.thread_id = ?1 AND m.role = 'user' AND r.status = 'cancelled'
+       AND CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') IS NULL END
+"""
+_GIVEN: Final = f"""
+    SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.messageId') END
+      FROM {_ITEMS} WHERE thread_id = ? AND type = 'user_message'
+"""
+
 
 @contextmanager
 def _store() -> Generator[Any]:
@@ -317,6 +336,31 @@ def seen(thread: str) -> dict[str, Any]:
         ],
         "below": {path: title for title, path in below if path and path != folder},
     }
+
+
+def last_answer(thread: str) -> str:
+    """When the thread began its last answer."""
+    with _store() as db:
+        rows = [
+            ("assistant", at, text or "")
+            for at, text in db.execute(_ANSWERS, (thread,))
+        ]
+    last = max(move_there.answers(rows), default=None)
+    return last[0].isoformat() if last else ""
+
+
+def taken_back(thread: str, since: str) -> list[str]:
+    """When messages were written since the last answer that somebody took back before the thread got them."""
+    after = move_there.time_of(since)
+    with _store() as db:
+        rows = [
+            (one, move_there.time_of(at))
+            for one, at in db.execute(_NEVER_BEGUN, (thread,))
+        ]
+        if late := {one: at for one, at in rows if at and (not after or at >= after)}:
+            for (one,) in db.execute(_GIVEN, (thread,)):
+                late.pop(one, None)
+    return sorted(at.isoformat() for at in late.values())
 
 
 def _task(one: Mapping[str, Any]) -> str:
@@ -569,6 +613,9 @@ def look(
     now = seen(thread)
     folder = _may_go(now)
     record["left"] = _held(config, thread, folder)
+    # Whoever waits for a person's click goes on answering after this look.
+    record["last"] = "" if card else last_answer(thread)
+    record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder)
     record["items"] = open_items(config, thread, folder, repos)
@@ -773,8 +820,13 @@ def _when(at: str) -> str:
     return datetime.fromisoformat(at).astimezone().strftime("%d %b at %H:%M")
 
 
-def _secrets(text: str) -> list[str]:
-    return sorted({one.kind for one in credential_text.find(text) if one.sure})
+def _secrets(text: str) -> dict[str, int]:
+    """The kinds of secrets in it, each with the line of the first one."""
+    lines = dict[str, int]()
+    for one in credential_text.find(text):
+        if one.sure and one.kind not in lines:
+            lines[one.kind] = text.count("\n", 0, one.start) + 1
+    return dict(sorted(lines.items()))
 
 
 def _walk(root: Path) -> Generator[Path]:
@@ -822,7 +874,8 @@ def withheld(path: Path) -> tuple[str, str]:
     except OSError:
         return "", "can't be read"
     text = data.decode("utf-8", "replace")
-    return text, ", ".join(_secrets(text))
+    found = [f"{kind} in line {line}" for kind, line in _secrets(text).items()]
+    return text, f"may hold a secret: {', '.join(found)}" if found else ""
 
 
 def _note(record: Record, here: str) -> dict[str, Any]:
@@ -841,6 +894,9 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "notes": record["noted"],
         "stashes": record["stashes"],
         "items": record["items"],
+        "kept": record["kept"],
+        "last": record["last"],
+        "withdrawn": record["withdrawn"],
         "to": record["machine"],
         "linked": record["linked"],
         "repos": [{key: row[key] for key in keep} for row in record["repos"]],
@@ -1030,6 +1086,11 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     )
     if not all(map(move_code.same, record["repos"], rows)):
         raise move_code.Again("somebody worked in the folder while it was being sent.")
+    # After the folders, as those take the longest.
+    if last_answer(record["thread"]) != record["last"]:
+        raise move_code.Again("the thread has answered somebody in the meantime.")
+    if taken_back(record["thread"], record["last"]) != record["withdrawn"]:
+        raise move_code.Again("somebody has taken a message back in the meantime.")
     folder = Path(record["folder"])
     record["top"] = move_code.top_of(folder) if record["kind"] == "many" else None
     save(config, record, "leaving")
