@@ -26,12 +26,12 @@ from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.leak.repository import git
 from harness_core.neighbours import APART, CLASH, Row
-from harness_core.neighbours_list import Ask, compare, files_beside, keep
+from harness_core.neighbours_list import Ask, Asked, compare, files_beside, keep
 
 ASK_S: Final = 15
 """How long Git may take for all that is asked in one go. Less than `ALIVE_S`, or another process would begin to look."""
 FILES: Final = 300
-"""So many files are merged in one go, which takes some seconds. The other pairs of folders wait for the next look. One that
+"""So many files are merged in one go, which takes some seconds. The other pairs of folders come after a rest. One that
 has more by itself is asked for alone, so that it takes no answer from the others."""
 COMMITS: Final = 20_000
 """So far back somebody's own work is told from that of others."""
@@ -489,19 +489,14 @@ def _lies(
     return {path: new.get(path) for path in plain if path in new or path not in loose}
 
 
-def settle(
-    state: Path, here: str, now: float, asks: Sequence[Ask], waits: bool = False
-) -> None:
+def settle(state: Path, asked: Asked) -> Asked:
     """Ask Git, and then compare again with the answers. What cannot be known is said as nothing, and then the line is as
-    it would be without Git. What was never answered comes first, and what is too much waits for the next look.
+    it would be without Git. What was never answered comes first, and what is too much comes back.
 
-    Only the one process that looks here asks, so no answer comes after a later one. If somebody from another machine
-    `waits`, it is left to that one."""
+    Only the one process that looks here asks, so no answer comes after a later one."""
+    here, now, asks = asked
     if not asks:
-        return
-    if waits:
-        neighbours.leaves_over(state)
-        return
+        return Asked()
     neighbours.goes_on(state)
     names = {f"folder:{folder}" for ask in asks for folder in ask.folders}
     with neighbours.opened(state) as db:
@@ -532,11 +527,11 @@ def settle(
             break
         some += of
     if not some:
-        return
+        return Asked()
     languages = own_changes.attributes(files_beside(state))
     with repository.within(ASK_S):
         found = find(some, known, languages)
     said = {"\t".join(ask.key): [*ask.times, now, found[ask.key]] for ask in some}
     with neighbours.writing(state) as db:
         keep(db, now, clash=said)
-        compare(db, state, here, now)
+        return compare(db, state, here, now)

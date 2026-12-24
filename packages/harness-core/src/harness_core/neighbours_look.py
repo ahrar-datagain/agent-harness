@@ -5,6 +5,7 @@ processor time of the last one."""
 
 import json
 import os
+import resource
 import signal
 import sqlite3
 import time
@@ -37,6 +38,7 @@ from harness_core.neighbours_list import (
     REPOSITORY,
     SAME_S,
     THREADS,
+    Asked,
     compare,
     digest,
     files_beside,
@@ -195,6 +197,8 @@ def _counts(path: str, ignore: Sequence[str]) -> bool:
 class Memory:
     """What the process that stays has read. All of it can be read again, and none of it changes without a sign."""
 
+    # What the last comparison wants to know of Git.
+    git: Asked = Asked()
     # Of each log the size and the time of the file, and what it says.
     logs: dict[Path, tuple[tuple[int, int], own_changes.Log]] = field(
         default_factory=dict[Path, tuple[tuple[int, int], own_changes.Log]]
@@ -420,16 +424,14 @@ def look(
     now: float | None = None,
     asked: Sequence[str] | None = None,
     memory: Memory | None = None,
-    waits: bool = False,
 ) -> bool:
-    """Read what has changed here, and compare. True if there is something that other machines do not know yet. `waits`
-    says that somebody from one of them waits for it."""
+    """Read what has changed here, and compare. True if there is something that other machines do not know yet. What is to
+    be asked of Git is in the memory then: no look waits for it."""
     one = _Look(
         config,
         time.time() if now is None else now,
         neighbours.asked(config.state) if asked is None else asked,
         memory or Memory(),
-        waits,
     )
     try:
         return one.run()
@@ -464,7 +466,6 @@ class _Look:
     now: float
     asked: Sequence[str]
     memory: Memory
-    waits: bool = False
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
     # The repositories of which something was read that is in no part yet, also by a look that was cut off.
     due: set[str] = field(default_factory=set[str])
@@ -618,12 +619,8 @@ class _Look:
                 keep(db, now, offer=offer)
             db.executemany("DELETE FROM kept WHERE name = ?", stale)
             # Who runs and who rests is said in a line as well, and need not be of this second.
-            asks = (
-                compare(db, state, seen.machine, now)
-                if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S
-                else []
-            )
-        neighbours_clash.settle(state, seen.machine, now, asks, self.waits)
+            if news or not 0 <= now - kept.get("counts", (0.0, 0))[0] < ALL_S:
+                self.memory.git = compare(db, state, seen.machine, now)
         return news
 
     def blind(self, folders: Mapping[str, Row]) -> list[tuple[str, str]]:
@@ -689,12 +686,10 @@ class _Look:
             said = {THREADS: {**last, "trouble": seen.trouble}}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
-            asks = []
             if news:
                 keep(db, self.now, news=self.now)
-                asks = compare(db, self.config.state, seen.machine, self.now)
-        state = self.config.state
-        neighbours_clash.settle(state, seen.machine, self.now, asks, self.waits)
+                state = self.config.state
+                self.memory.git = compare(db, state, seen.machine, self.now)
         return news
 
     def folders(
@@ -965,6 +960,12 @@ def reader() -> None:
         neighbours.begin()
 
 
+def _spent() -> float:
+    """What this thread and all that it has started have taken of a processor."""
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.thread_time() + used.ru_utime + used.ru_stime
+
+
 def _reads(config: paths.HarnessPaths) -> bool:
     """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
     nobody else knows."""
@@ -976,7 +977,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
     try:
         stays.execute("SELECT count(*) FROM kept").fetchone()
         began = last = time.monotonic()
-        ready = next_ = used = compared = 0.0
+        ready = next_ = rests = used = compared = 0.0
         while True:
             signal.alarm(LIMIT_S)
             neighbours.alive(state)
@@ -986,10 +987,17 @@ def _reads(config: paths.HarnessPaths) -> bool:
             if teller.new.is_set() and now >= next_:
                 teller.new.clear()
                 before = time.thread_time()
-                compare_here(state)
+                memory.git = compare_here(state)
                 cost = time.thread_time() - before
                 compared += cost
                 next_ = time.monotonic() + ALONE * cost
+            if memory.git.asks and now >= rests:
+                # Git has a rest of its own, so that no look waits for it, and nobody on another machine.
+                before = _spent()
+                memory.git = neighbours_clash.settle(state, memory.git)
+                cost = _spent() - before
+                compared += cost
+                rests = time.monotonic() + min(PAUSE * cost, ALL_S)
             if now >= ready:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
@@ -1022,5 +1030,6 @@ def _reads(config: paths.HarnessPaths) -> bool:
         teller.ends()
         stays.close()
     if teller.new.is_set():
-        compare_here(state)
+        memory.git = compare_here(state)
+    neighbours_clash.settle(state, memory.git)
     return bool(neighbours.noted(state)) or teller.due() < float("inf")

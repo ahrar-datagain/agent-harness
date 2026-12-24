@@ -18,6 +18,7 @@ from harness_core import (
     neighbours_clash,
     neighbours_list,
     neighbours_look,
+    neighbours_meet,
     own_changes,
     threads,
 )
@@ -827,6 +828,24 @@ def test_of_many_pairs_a_few_are_asked_for_at_a_time(
     assert all(text.count("would clash") == 4 for text in news.values())
 
 
+def test_what_is_left_after_one_go_comes_back(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So nobody has to edit something before the next ones are asked for."""
+    monkeypatch.setattr(neighbours_clash, "FILES", 1)
+    names = [f"n{n}" for n in range(3)]
+    for n, at in enumerate(much_else(one, *names)):
+        one.edits(at, "found += row", f"found += {n + 2} * row")
+    memory, state = neighbours_look.Memory(), one.config.state
+    neighbours_look.look(one.config, memory=memory)
+    asked, pairs = memory.git, list[int]()
+    while asked.asks:
+        pairs.append(len({tuple(sorted(ask.folders)) for ask in asked.asks}))
+        asked = neighbours_clash.settle(state, asked)
+    assert pairs == [3, 2, 1]
+    assert all(one.told(name).count("would clash") == 2 for name in names)
+
+
 def test_two_that_share_very_much_take_no_answer_from_the_others(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1220,8 +1239,13 @@ def test_a_look_for_another_machine_leaves_git_to_the_next(
     a, b = both
     change(one, b, 9, "20")
     change(one, a, 9, "30")
-    neighbours_look.look(one.config, waits=True)
-    assert not found
+    neighbours_look.look(one.config)
+    # Nobody has looked here for a while, and now another machine asks.
+    neighbours.handed_over(one.config.state)
+    with neighbours.writing(one.config.state) as db:
+        db.execute("UPDATE kept SET at = 0 WHERE name IN ('here', 'counts')")
+    neighbours_meet._look_again(one.config)  # pyright: ignore[reportPrivateUsage]
+    assert not found and not one.told("alpha")
     one.compares()
     assert found and WOULD in one.told("alpha")
 
