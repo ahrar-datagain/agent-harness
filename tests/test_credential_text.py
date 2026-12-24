@@ -434,6 +434,7 @@ def test_every_name_in_a_table_has_its_own_value() -> None:
     [
         ("pass: ", "possible secret"),
         ("my password is ", "password"),
+        ("DB_PASS=", "possible secret"),
         ("log in with ", "possible password"),
         ("log in with " + "keeper and " * 4, "possible password"),
     ],
@@ -755,6 +756,101 @@ def test_a_comma_or_a_bracket_ends_no_password(
 ) -> None:
     done = clean(before + password + after)
     assert done.startswith(before + "[") and done.endswith(" removed]" + after)
+
+
+_FOLLOWS = [
+    *["</tmp/x.sql", ">/tmp/x.sql", ";run_x", "|my_tool", ",other_val", "(bed_1)"],
+    *[
+        "&&echo_x",
+        ",/v1",
+        ";echo x",
+        "|head -5",
+        ")",
+        "}",
+        "`",
+        "'",
+        '"',
+        "\\n",
+        "<br>",
+    ],
+]
+
+
+@pytest.mark.parametrize("follows", _FOLLOWS)
+@pytest.mark.parametrize(
+    "before",
+    [
+        "mysql -u root -p",
+        "redis-cli -a ",
+        "sshpass -p ",
+        "curl -u kim:",
+        "wget --password ",
+    ]
+    + ["docker login -u kim -p ", "psql --password=", "DB_PASSWORD=", "admin_pw="]
+    + ["https://hooks.slack.com/services/T01234567/B01234567/"],
+)
+def test_what_follows_without_a_blank_opens_no_password(
+    before: str, follows: str
+) -> None:
+    for value in (VALUE, "Rq2x!Tulip7", "X7k9mP2vQ8nR4wL1zC3bF6dA"):
+        assert value not in clean(before + value + follows), value
+
+
+def test_what_follows_a_value_never_uncovers_it() -> None:
+    """A password is read as far as it can go: up to its closing quote, over a comma, up to the last "@". A value that is
+    hidden by itself has to be hidden with anything behind it, also with one or two more lines."""
+    order = random.Random(28)
+    # These have to stand alone, or something has to stand behind them, as the host in an address.
+    alone = ("labels", "tables", "before", "near", "codes", "keys", "token.pem")
+    lines = [
+        line
+        for rule, both in _DECIDED.items()
+        for line in (*both[0], *both[1])
+        if rule not in alone
+        and re.search("<(?:pw|token)>(?!§)", line)
+        and "\n" not in line
+    ]
+    signs = [",user=kim", "@a.example", "#", "?x", ":", "="]
+    texts = [(line, end) for line in lines for end in (*_FOLLOWS, *signs)]
+    texts += [
+        (order.choice(lines), order.choice(_FOLLOWS) + _filled(order.choice(lines)))
+        for _ in range(3000)
+    ]
+    open_ones: list[str] = []
+    for line, end in texts:
+        value = _TOKEN if "<token>" in line else VALUE
+        text = re.sub("(<(?:pw|token)>).*", lambda m: m[1] + end, line, flags=re.S)
+        place = text.index("<")
+        text = _filled(text)
+        spans = history_known.Redactor().spans(text)
+        if not any(a <= place and place + len(value) <= b for a, b, _ in spans):
+            open_ones.append(text)
+    assert open_ones == []
+
+
+def test_a_quote_that_nobody_closed_takes_no_prose() -> None:
+    prose = "and then the beds were dug one after the other " * 4
+    for before in ('password: "', 'the password is "', 'DB_PASSWORD="', 'token: "'):
+        value = _TOKEN if "token" in before else VALUE
+        done = clean(f'{before}{value} {prose}"other"')
+        assert value not in done and done.endswith(f' {prose}"other"')
+
+
+@pytest.mark.parametrize("one", ["pwd", "Kennwort", "contraseña", "mot de passe"])
+@pytest.mark.parametrize("two", ["password", "passphrase", "pwd", "Kennwort"])
+def test_each_name_in_a_line_is_looked_at(one: str, two: str) -> None:
+    """At once, whichever of them stands first. Both values are only told by the sentence."""
+    text = f"the {one} is tulipfield and the {two} is gardenfork now"
+    found = {text[f.start : f.end] for f in credential_text.find(text) if f.sure}
+    assert found == {"tulipfield", "gardenfork"}
+
+
+def test_a_name_inside_of_a_long_value_is_looked_at_too() -> None:
+    """The first value goes on over the comma, as far as the quote. The second one begins there."""
+    for first in ("P@ss", "a1!b2c", VALUE):
+        for name in ("myPASSWORD", "x_PASSWORD", "password", "db_pass"):
+            done = clean(f'DB_PASSWORD={first},{name}:"Rq7!xTulip" there')
+            assert "Tulip" not in done and (first == "P@ss" or first not in done), done
 
 
 def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> None:
