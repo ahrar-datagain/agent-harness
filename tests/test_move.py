@@ -9,6 +9,8 @@ import errno
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -27,7 +29,7 @@ from typing import Any
 import pytest
 
 from harness_cli import move as command
-from harness_cli import review_hooks
+from harness_cli import review_hooks, workflow
 from harness_core import (
     credential_text,
     locks,
@@ -38,6 +40,7 @@ from harness_core import (
     move_there,
     paths,
     radar,
+    work,
 )
 from harness_core.actor import Actor
 from harness_core.errors import HarnessError
@@ -2092,6 +2095,216 @@ def test_a_card_reaches_a_thread_below_a_home_folder_that_is_a_link(
     assert told.startswith("You were moved from ") and f"threadId {new})" in told
     assert (there / "api/n w.txt").exists()
     assert command.run(["finish", record["move"]]) == 0
+
+
+def _started(
+    world: World,
+    folder: Path,
+    title: str,
+    thread: str = "t1",
+    at: int | None = None,
+    files: Sequence[str] = ("b.txt",),
+) -> str:
+    who = Actor(thread, "claude", True)
+    done = work.start_work(
+        world.config,
+        folder,
+        who,
+        title=title,
+        project_key="EX",
+        raw_files=files,
+        offline=True,
+        now=at,
+    )
+    return str(done["item"]["id"])
+
+
+def _work_stores(world: World) -> dict[str, bytes]:
+    return {
+        str(store.relative_to(world.base)): store.read_bytes()
+        for store in world.base.glob("*/.local/state/agent-harness/work/*.sqlite3")
+    }
+
+
+def _open(world: World, folder: Path) -> list[str]:
+    return move.open_items(world.config, "t1", folder, move_code.find(folder)[1])
+
+
+def _closes(world: World, said: str, **words: str) -> None:
+    """Run what a sentence names, in its order, as somebody who comes to that machine from outside."""
+    world.patch.delenv("T3CODE_THREAD_ID", raising=False)
+    for command_ in re.findall("`(harness work --[^`]*)`", said):
+        for word, value in words.items():
+            command_ = command_.replace(word, value)
+        assert workflow.run_work(shlex.split(command_)[2:]) == 0
+
+
+@pytest.mark.parametrize("repos", [(), ("api", "web")])
+def test_open_work_items_stay_and_the_thread_hears_how_to_close_them(
+    world: World, capsys: pytest.CaptureFixture[str], repos: tuple[str, ...]
+) -> None:
+    """The way that is named works: with the commit made over there, on the machine that has the item."""
+    project = world.project("shop", *repos)
+    folder = world.thread(project)
+    file = "api/b.txt" if repos else "b.txt"
+    item = _started(world, folder, "Totals per year", files=[file])
+    _started(world, folder, "Of somebody else", "t9", files=[file])
+    over = _started(world, folder, "Given up", files=[file])
+    who = Actor("t1", "claude", True)
+    work.done_work(
+        world.config,
+        folder,
+        who,
+        work_id=over,
+        unverified_close=True,
+        unverified_reason="not needed",
+    )
+    capsys.readouterr()
+    before = _work_stores(world)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    here = move.here(world.config)
+    out = capsys.readouterr().out
+    said = (
+        f"Work item {item} “Totals per year” stays open on {here}. To close it, first bring its new commits there. Then "
+        f"run there, and not `harness work done`: `harness work --workspace={project} land {item} --sha=COMMIT "
+        "--allow-cross-thread`"
+    )
+    assert f"- {said}\n" in out and out.count("Totals per year") == 1
+    assert "somebody else" not in out and "Given up" not in out
+    assert _work_stores(world) == before and all(one[0] == "a" for one in before)
+
+    (record,) = move.records(world.config)
+    there = Path(record["arrived"]["folder"])
+    world.use("b")
+    told = _session(world, there)
+    assert "Your work is here" not in told and "Your code is here, complete" in told
+    assert (
+        "What is open in `harness work` did NOT come along, and it doesn't show here. Don't start it again here, or it "
+        f"is open twice. {said}. `ssh {here}` leads there, if this machine knows that name."
+    ) in told
+    assert _work_stores(world) == before
+
+    # What is said there is done now: the commit goes back, and the command closes the item.
+    own, home = (there / "api", project / "api") if repos else (there, project)
+    git(own, "commit", "-qm", "finished over there", "--allow-empty")
+    git(home, "fetch", "-q", str(own), "HEAD:refs/heads/finished")
+    world.use("a")
+    _closes(world, said, COMMIT=git(own, "rev-parse", "HEAD"))
+    assert not _open(world, folder)
+
+
+def test_an_item_in_several_repositories_needs_all_its_new_commits_there(
+    world: World,
+) -> None:
+    """`--sha` names one commit. The other repositories are judged as they lie there, and the sentence says so."""
+    project = world.project("shop", "api", "web")
+    folder = world.thread(project)
+    item = _started(world, folder, "Totals", files=["api/b.txt", "web/a.txt"])
+    (said,) = _open(world, folder)
+    assert said.endswith(
+        "That judges one repository by its commit, and the others as they lie there"
+    )
+    for name, file in ("api", "b.txt"), ("web", "a.txt"):
+        repo = project / name
+        git(repo, "merge", "-q", "--ff-only", "fix/it")
+        (repo / file).write_text(f"made over there in {name}\n")
+        git(repo, "add", file)
+        git(repo, "commit", "-qm", "made over there")
+    commit = git(project / "api", "rev-parse", "HEAD")
+    _closes(world, said, COMMIT=commit)
+    with work.open_db(world.config, project) as db:
+        (row,) = db.execute("SELECT * FROM work_items WHERE id=?", (item,)).fetchall()
+    assert row["status"] == "landed" and row["landed_sha"] == commit
+
+
+@pytest.mark.parametrize(
+    ("repos", "beside", "file"),
+    [(("api", "web"), "shop/api", "b.txt"), ((), "", "shop/b.txt")],
+)
+def test_items_are_found_wherever_the_thread_started_them(
+    world: World, repos: tuple[str, ...], beside: str, file: str
+) -> None:
+    """In the project, in one of its repositories, or in the folder around it. Each is closed from there."""
+    project = world.project("shop", *repos)
+    folder = world.thread(project)
+    place = world.home() / "Documents" / beside
+    _started(
+        world,
+        folder,
+        "In the project",
+        files=[f"{repos[0]}/b.txt" if repos else "b.txt"],
+    )
+    _started(world, folder / "api" if repos else place, "Elsewhere", files=[file])
+    _started(
+        world,
+        folder / "api" if repos else place,
+        "Of somebody else",
+        "t9",
+        files=[file],
+    )
+    own, other = _open(world, folder)
+    assert "“In the project”" in own and f" --workspace={project} land " in own
+    assert "“Elsewhere”" in other and f" --workspace={place} land " in other
+    assert "somebody else" not in own + other
+
+
+def test_several_open_items_are_named_in_one_sentence(world: World) -> None:
+    folder = world.thread(world.project("shop"))
+    items = [
+        _started(world, folder, f"Part {at}", at=1_800_000_000 + at) for at in range(22)
+    ]
+    (one,) = _open(world, folder)
+    assert one.startswith(f"Work items {items[-1]} “Part 21”, ")
+    assert one.count("“Part ") == 20 and " and more stay open on " in one
+    assert "To close one, " in one and " land ITEM --sha=COMMIT " in one
+
+
+@pytest.mark.parametrize(
+    ("harm", "said"),
+    [
+        ("ALTER TABLE work_items DROP COLUMN last_review_ref", "“Totals”"),
+        ("UPDATE work_items SET landed_on_json='{', files_json='{'", "“Totals”"),
+        ("ALTER TABLE work_items RENAME COLUMN title TO name", "“” stays open"),
+        ("ALTER TABLE work_items RENAME TO other", "can't be read (OperationalError)"),
+    ],
+)
+def test_a_store_of_another_version_or_with_damage_keeps_no_thread(
+    world: World, harm: str, said: str
+) -> None:
+    """What can be read is named. What can't be read is said, and hides no other store."""
+    project = world.project("shop", "api")
+    folder = world.thread(project)
+    _started(world, folder / "api", "In a repository")
+    item = _started(world, folder, "Totals", files=["api/b.txt"])
+    with closing(sqlite3.connect(work.db_path(world.config, folder))) as db, db:
+        db.execute("PRAGMA legacy_alter_table=ON")
+        db.executescript(
+            "".join(
+                f"DROP TRIGGER {name};"
+                for (name,) in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='trigger'"
+                )
+            )
+        )
+        db.execute(harm)
+    record = world.go()
+    assert record["stage"] == "done"
+    broken, whole = record["items"]
+    assert said in broken and "“In a repository” stays open on" in whole
+    assert (item in broken) == ("can't be read" not in said)
+
+
+def test_items_that_cannot_be_read_do_not_keep_the_thread(world: World) -> None:
+    folder = world.thread(world.project("shop"))
+    _started(world, folder, "Totals")
+    store = work.db_path(world.config, folder)
+    store.write_bytes(b"no database, but long enough to look at" * 40)
+    record = world.go()
+    assert record["stage"] == "done"
+    place, here = world.home() / "Documents/shop", move.here(world.config)
+    assert record["items"] == [
+        f"The work items of {place} can't be read (DatabaseError), so one of this thread can still be open on {here}"
+    ]
 
 
 def test_a_folder_that_is_completed_here_names_this_machine_too(

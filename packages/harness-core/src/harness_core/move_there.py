@@ -763,6 +763,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "repos": repos,
             "laid": _lay_notes(note, stage, folder),
             "stashes": note.get("stashes", []),
+            "items": note.get("items", []),
             "paths": [_lead_here(one, folder) for one in note["old"]],
             "new": True,
         }
@@ -1020,6 +1021,11 @@ def hello(told: Mapping[str, Any]) -> str:
         for one in told["repos"]
     )
     more = [one["said"] for one in told["repos"] if one["said"]]
+    if items := told.get("items"):
+        more.append(
+            "What is open in `harness work` did NOT come along, and it doesn't show here. Don't start it again here, or "
+            f"it is open twice. {'. '.join(items)}. `ssh {told['from']}` leads there, if this machine knows that name."
+        )
     more += [f"{one}." for one in told.get("stashes", [])]
     for one in told.get("laid", []):
         more.append(f"Your notes {one['from']} lie at {one['to']}.")
@@ -1030,7 +1036,7 @@ def hello(told: Mapping[str, Any]) -> str:
     more += [f"{one}." for one in old_paths(told["paths"])]
     return " ".join(
         [
-            f"You were moved from {told['from']} to {told.get('to') or here()}. Your work is here, complete: {where}.",
+            f"You were moved from {told['from']} to {told.get('to') or here()}. Your code is here, complete: {where}.",
             *more,
             f"Nobody can write to your old address any more. Begin your answer with your new one: {told['link']} "
             f"(environmentId {told.get('environment') or _environment()}, threadId {told['thread']}).",

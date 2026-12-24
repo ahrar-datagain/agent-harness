@@ -213,7 +213,7 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
     said += [
         f"stays here: {one[0]} ({one[1]})" for one in record.get("kept", {}).items()
     ]
-    for key in ("left", "stashes", "used", "newer"):
+    for key in ("items", "left", "stashes", "used", "newer"):
         said += record.get(key, [])
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
