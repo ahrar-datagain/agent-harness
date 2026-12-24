@@ -319,8 +319,9 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
     process.stdin.close()
     try:
         if machine.shell:
-            # Bash takes no more of a pipe than this one command. All that follows is for what it starts.
-            line.write(machine.start().encode() + b"\n")
+            # Bash takes no more of a pipe than this one line. All that follows is for what it starts, and if that is not
+            # there, bash has to be gone too. It would run the rest as commands.
+            line.write(f"{machine.start()}; exit 127\n".encode())
         line.send(b"h", code)
         yield line
     finally:

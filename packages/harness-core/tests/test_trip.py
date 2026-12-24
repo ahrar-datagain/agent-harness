@@ -374,7 +374,7 @@ def test_a_machine_behind_another_shell(world: World, how: str) -> None:
     (world.repo / "large").write_bytes(os.urandom(LARGE))
     world.commit()
     act = world.stop.set if how == "cancelled" else world.cut.touch
-    breaker = when(lambda: world.alive() >= 2, act) if how != "whole" else None
+    breaker = when(lambda: world.alive() >= 1, act) if how != "whole" else None
     done = world.go("wc -c <large; cat file; exit 7" if how == "whole" else "sleep 70; :", how)  # fmt: skip
     if breaker:
         breaker.join()
@@ -385,6 +385,19 @@ def test_a_machine_behind_another_shell(world: World, how: str) -> None:
     machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there), shell="exec bash -s")  # fmt: skip
     wait_for(world.nothing_left)
     assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
+
+
+@pytest.mark.parametrize("shell", ["bash -s", "bash -O execfail -s"])
+def test_bash_runs_nothing_of_what_was_meant_for_us(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
+) -> None:
+    """The entry names a Python that is not there. What we send then must not be read as commands."""
+    ran, code = tmp_path / "ran", f"\ntouch {tmp_path / 'ran'}\n".encode()
+    monkeypatch.setattr(trip, "_code", lambda: code)
+    machine = trip.Machine(("sh", "-c"), "/nowhere/python", "uv", str(tmp_path), shell=f"exec {shell}")  # fmt: skip
+    with pytest.raises(trip.Gone, match="closed"):
+        trip.look(machine)
+    assert not ran.exists()
 
 
 @pytest.mark.parametrize("count", [0, 2])
