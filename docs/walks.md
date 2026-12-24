@@ -195,10 +195,13 @@ If Colophon holds a version back, the command says so and which version is live.
 to let that version through at Colophon. A version that Colophon rejected never goes live, so only a changed walk is
 sent after it.
 
-Ctrl-C, `kill` and a closed terminal end the upload and remove the private copy. After `kill -9`, or when the machine
-stops, the copy stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is published again, and an
-upload that was already running may still finish. `harness gc` names such copies, and `harness gc --fix --scratch`
-removes those older than 14 days.
+Ctrl-C, `kill` and a closed terminal end the upload and remove the private copy, within a moment and also when Colophon
+does not answer. A second one changes nothing. Once the walk is proven, there is nothing left to stop: the run says its
+last lines and is finished.
+
+After `kill -9`, or when the machine stops, the copy stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same
+subject is published again, and an upload that was already running may still finish. `harness gc` names such copies, and
+`harness gc --fix --scratch` removes those older than 14 days.
 
 ## The key
 
