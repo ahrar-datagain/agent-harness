@@ -87,7 +87,9 @@ GOOD = "2026-12-24T03:00:00.000Z"
 
 
 def git(repo: Path, *args: str, **env: str) -> str:
-    own = ("-c", "user.name=t", "-c", "user.email=t@localhost")
+    # Git's own clean-up would go on in the background, while a test copies the folder.
+    still = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+    own = ("-c", "user.name=t", "-c", "user.email=t@localhost", *still)
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | env
     argv = ["git", *own, "-C", str(repo), *args]
     return subprocess.run(
