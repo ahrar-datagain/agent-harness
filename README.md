@@ -229,6 +229,30 @@ You can also turn on [optional checks and shared rules](#optional-checks-and-sha
 
 ## Quick start
 
+### What the machine needs
+
+| | Version | If it is missing or older |
+| --- | --- | --- |
+| Git | **2.54.0 or newer** (`git --version`) | See below |
+| uv | 0.13.7 or newer (`uv --version`) | [Install uv](https://docs.astral.sh/uv/getting-started/installation/). It brings Python 3.15 itself |
+| System | macOS or Linux, on Windows the [Linux inside it](CONTRIBUTING.md#set-up) | |
+
+**An agent that sets this up checks both first and updates Git itself.** Many systems come with an older Git. With
+that, some commands refuse, such as closing work or proving it.
+
+```sh
+# macOS, with Homebrew. A new terminal has to find this one first: `which git`
+brew install git
+
+# Ubuntu, also inside Windows: Git's own package source
+sudo add-apt-repository -y ppa:git-core/ppa
+sudo apt update
+sudo apt install -y git
+```
+
+For other systems see [Git's own page](https://git-scm.com/install/linux). Afterwards `git --version` has to say 2.54.0 or
+newer. If a command asks for a password, the agent shows it to you, and you run it.
+
 ### Let your agent set it up
 
 1. Install T3 Code and sign in to one agent on its **Welcome** page.

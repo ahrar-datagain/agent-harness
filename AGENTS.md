@@ -14,6 +14,12 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
   release gates and `harness leak scan` before pushing.
 - **No loops over rows.** Prove constant O(1) SQL / batched work at 1 vs. 1,000 items.
 
+## What The Machine Needs
+
+- **Git 2.54.0 or newer** (`git --version`) and uv 0.13.7 or newer. If Git is older, update it yourself first:
+  [commands for macOS and Ubuntu](README.md#what-the-machine-needs). With an older Git `harness work done` and
+  `harness work prove` refuse.
+
 ## Daily Core CLI
 
 - `harness brief` — Compact (<10-line) situational brief for session start / handoff

@@ -20,8 +20,12 @@ EMAIL = "acme" + "@" + "example.com"
 
 def test_setup_prompt() -> None:
     prompt = (ROOT / "docs/setup-prompt.txt").read_text()
-    assert len(prompt) < 1500
+    assert len(prompt) < 2100
     commands = [
+        "git --version",
+        "2.54.0",
+        "brew install git",
+        "ppa:git-core/ppa",
         "git clone PASTE_URL_HERE",
         "command -v uv",
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
