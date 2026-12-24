@@ -39,11 +39,17 @@ CREATE TABLE IF NOT EXISTS told(
   at REAL, settled INTEGER NOT NULL DEFAULT 0, said TEXT NOT NULL, PRIMARY KEY(me, peer, thing)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS peers(peer TEXT PRIMARY KEY, said TEXT NOT NULL) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pulls(
+  me TEXT NOT NULL, url TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(me, url)
+) STRICT, WITHOUT ROWID;
 """
 """`told.at` is when it was said, -1 if it lies ready for the thread, and 0 is an overlap that was there before anybody could
 say it, so it is only listed. So is one without a time: it is too small to interrupt anybody.
 `told.settled` is 1 once both have heard from each other, and 2 once they no longer change the same place.
-`lines` has the machines by their names in host.toml. `lines.rest` is how long one is left alone after the last try."""
+`lines` has the machines by their names in host.toml. `lines.rest` is how long one is left alone after the last try.
+`pulls.at` is when a thread was told of a forgotten pull request, with the same -1."""
+READY: Final = -1.0
+"""What lies ready for a thread that has not read it yet."""
 CLASH: Final = "clash"
 APART: Final = "apart"
 """What Git says of the lines of two threads that work on one machine. Where nobody can know it nothing is said."""
@@ -278,7 +284,23 @@ def take(state: Path, thread: str) -> list[Row]:
     return json.loads(said)
 
 
-def news(state: Path, me: Iterable[str], now: float) -> str:
+def _read(state: Path, thread: str) -> Path:
+    return _news(state) / f"{slot(thread)}.read"
+
+
+def read_at(state: Path, thread: str) -> float:
+    """When a thread has read of its pull requests last, for the one that writes it down. Nothing if nobody knows it."""
+    mark = _read(state, thread)
+    try:
+        when = mark.stat().st_mtime
+    except FileNotFoundError:
+        return 0.0
+    # harness: allow-private-unlink A mark in our own private state, for the one process that takes it.
+    mark.unlink(missing_ok=True)
+    return when
+
+
+def news(state: Path, me: Collection[str], now: float) -> str:
     """What this thread has not been told yet. It is told once, whichever hook asks first."""
     said = [one for thread in me for one in take(state, thread)]
     # A crowd is no longer told, but may still lie there from before.
@@ -296,6 +318,13 @@ def news(state: Path, me: Iterable[str], now: float) -> str:
         out.append(
             f"{len(peers) - _MOST} more threads change the same places as you: {MORE}."
         )
+    if forgotten := [one for one in said if one.get("pull")]:
+        from harness_core import pulls
+
+        out += pulls.told(forgotten, now)
+        # When it was read counts for the next day, and the next comparison may be long after it.
+        for thread in me:
+            _read(state, thread).touch(0o600)
     return "\n".join(out)
 
 
@@ -344,6 +373,12 @@ def wants(state: Path, folder: str, now: float) -> bool:
     """Note that something may have changed in a folder, and say whether a look is to be started for it.
 
     One look takes all folders that were noted meanwhile. So of many threads that ask at one moment one starts it."""
+    notes(state, folder)
+    # Only now, so that whoever ends at this moment either has the note or is not taken for alive.
+    return starts(state, now)
+
+
+def notes(state: Path, folder: str) -> None:
     beside = store(state).parent
     note = beside / "asked" / hashlib.sha256(folder.encode()).hexdigest()[:32]
     if not note.exists():
@@ -352,8 +387,6 @@ def wants(state: Path, folder: str, now: float) -> bool:
         with open(fresh, "w") as file:
             file.write(folder)
         os.rename(fresh, note)
-    # Only now, so that whoever ends at this moment either has the note or is not taken for alive.
-    return starts(state, now)
 
 
 def _alive(state: Path) -> Path:

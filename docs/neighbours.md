@@ -177,7 +177,7 @@ checkouts = []
   of its own.
 
 **What travels:** titles of threads, names of projects, branches, files and functions, folders, and who wrote to whom and
-when. Never the text of a message, and never the content of a file. It goes to the machines in `[machines]` and nowhere
+when. Of our own [forgotten pull requests](pull-requests.md) also the address, the title and what is wrong. Never the text of a message, and never the content of a file. It goes to the machines in `[machines]` and nowhere
 else.
 
 **What comes in is checked** before it is kept, and again when it is read: the form, the size, and every text becomes

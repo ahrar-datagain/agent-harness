@@ -139,6 +139,21 @@ def run_radar(argv: Sequence[str]) -> int:
     threads_p.add_argument(
         "--all", action="store_true", help="The threads of every project."
     )
+    pulls_p = sub.add_parser(
+        "pulls",
+        parents=[sub_common],
+        help="Our own open pull requests of this project that somebody has forgotten.",
+    )
+    pulls_sub = pulls_p.add_subparsers(dest="pulls_action")
+    leave_p = pulls_sub.add_parser(
+        "leave", help="Say nothing more of these. It is kept here and not on GitHub."
+    )
+    leave_p.add_argument("urls", nargs="+", metavar="URL")
+    until = leave_p.add_mutually_exclusive_group(required=True)
+    until.add_argument("--until", metavar="YYYY-MM-DD", help="To the end of that day.")
+    until.add_argument("--for-good", action="store_true")
+    again_p = pulls_sub.add_parser("again", help="Speak of these again.")
+    again_p.add_argument("urls", nargs="+", metavar="URL")
     who_p = sub.add_parser(
         "who",
         parents=[sub_common],
@@ -269,6 +284,40 @@ def run_radar(argv: Sequence[str]) -> int:
                 "No thread has been read yet." if threads.machine() else "No T3 here."
             )
             print("\n".join(lines) or none)
+        return 0
+
+    if action == "pulls":
+        from harness_core import pulls
+
+        now = time.time()
+        found = pulls.of_project(config.state, ws)
+        if opts.pulls_action:
+            if trouble := found.get("trouble"):
+                cli.error(trouble)
+            known = {row["url"] for key in ("rows", "left") for row in found.get(key, ())}  # fmt: skip
+            if unknown := [url for url in opts.urls if url not in known]:
+                cli.error(
+                    f"no forgotten pull request of this project: {' '.join(unknown)}. `harness radar pulls` has them."
+                )
+            ends = 0.0
+            if opts.pulls_action == "leave":
+                try:
+                    ends = pulls.end_of(opts.until) if opts.until else pulls.FOR_GOOD
+                except ValueError:
+                    cli.error(
+                        f"no day such as 2027-01-15, and for ever is --for-good: {opts.until}"
+                    )
+                if ends <= now:
+                    cli.error(f"that day is over: {opts.until}")
+            try:
+                pulls.leave(config.state, opts.urls, ends, now)
+            except ValueError:
+                # Nobody writes over what somebody has decided, also if it is damaged.
+                cli.error(
+                    f"{pulls.left_file(config.state)} is damaged. Repair it, or remove it if nothing in it matters."
+                )
+            found = pulls.of_project(config.state, ws)
+        print(json.dumps(found) if as_json else "\n".join(pulls.listing(found, now)))
         return 0
 
     if action == "claim":
