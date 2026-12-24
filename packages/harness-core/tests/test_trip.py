@@ -315,7 +315,7 @@ def test_a_whole_trip(
     # A test that opens a socket below it needs the room that is left of 107 characters.
     short = next(row for row in out.splitlines() if row.startswith("TMPDIR="))[7:]
     assert len(short) < 27 and not Path(short).exists()
-    assert short.startswith("/dev/shm/harness-" if in_memory else "/tmp/harness-")
+    assert short.startswith("/dev/shm/harness-" if in_memory else "/var/tmp/harness-")
 
 
 def test_another_version_that_is_installed_there_has_no_say(
@@ -551,7 +551,7 @@ def test_an_answer_counts_when_only_the_goodbye_is_missing(
     wait_for(world.nothing_left)
 
 
-@pytest.mark.parametrize("where", ["/tmp", "/dev/shm"])
+@pytest.mark.parametrize("where", ["/var/tmp", "/dev/shm"])
 def test_the_other_end_is_killed_and_the_next_trip_clears_up(
     world: World, where: str
 ) -> None:
@@ -562,7 +562,7 @@ def test_the_other_end_is_killed_and_the_next_trip_clears_up(
     breaker = when(made.exists, kill)
     done = world.go(
         f"cd $TMPDIR; mkdir -p kept/in; chmod 500 kept; touch {made}; sleep 70; :",
-        in_memory=where != "/tmp",
+        in_memory=where == "/dev/shm",
     )
     breaker.join()
     assert ended(done) == ("lost", "connection_closed")
@@ -815,7 +815,7 @@ def test_a_temporary_folder_that_took_the_name_is_left(world: World, what: str) 
     """A trip was killed, its temporary folder went away, and somebody else made one of the same name, or a link."""
     own = world.there / "trip-abcdefgh"
     own.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(prefix="harness-", dir="/tmp") as other:
+    with tempfile.TemporaryDirectory(prefix="harness-", dir="/var/tmp") as other:
         kept, info = Path(other, "kept"), os.stat(other)
         kept.touch()
         name = Path(other)
@@ -1834,7 +1834,7 @@ def test_a_temporary_folder_that_nobody_could_find_again_is_removed(
     assert [*tmp_path.iterdir()] == []
 
 
-@pytest.mark.parametrize("place", ["_TEMP", "_MEMORY"])
+@pytest.mark.parametrize("place", ["_TEMP", "_MEMORY", "_BEFORE"])
 def test_a_temporary_folder_that_cannot_be_removed_is_tried_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
 ) -> None:

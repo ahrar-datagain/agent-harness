@@ -206,9 +206,9 @@ Files that it writes there do not.
      not run. New files are named and allowed, because a build may make some. A
      folder in which nothing is from the commit is named once, as `built/`.
    - The command gets a new, empty home and a short, fixed environment.
-5. The folder there is removed, and with it one for temporary files in `/tmp`,
-   where paths stay short enough for sockets. Only downloaded packages stay, up
-   to 3 GB.
+5. The folder there is removed, and with it one for temporary files in
+   `/var/tmp`, where paths stay short enough for sockets. It lies on a disk also
+   where `/tmp` is in memory. Only downloaded packages stay, up to 3 GB.
 
 **`--temp-in-memory`** puts that folder into `/dev/shm` instead. Tests that write
 many small databases wait for the disk more than half of their time, and there
@@ -586,8 +586,8 @@ done before you start it again.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.
-- With `--on`, a short temporary folder is made in `/tmp` or `/dev/shm`, for
-  programs that need a short path. If the machine kills the trip between making it
+- With `--on`, a short temporary folder is made in `/var/tmp` or `/dev/shm`,
+  for programs that need a short path. If the machine kills the trip between making it
   and noting its name, that empty folder stays there.
 - A command that reads its own limits from its group finds no `cpu.max` there, but
   two levels above. The limits hold all the same. A program that sizes itself by

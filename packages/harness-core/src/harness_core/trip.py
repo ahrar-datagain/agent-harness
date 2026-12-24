@@ -84,7 +84,12 @@ _ANSWER: Final = {
 }
 _CHANGED: Final = "machine_settings_changed"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
-_TEMP: Final = Path("/tmp")
+# On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
+# another file system, though nobody has asked for either.
+_TEMP: Final = Path("/var/tmp")
+_BEFORE: Final = Path(
+    "/tmp"
+)  # Where it was until 24 December 2026. What was killed there is still cleared.
 # Many small databases are written several times as fast here. What lies in it counts in the memory of the run.
 _MEMORY: Final = Path("/dev/shm")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
@@ -936,7 +941,7 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     temporary one cannot be removed, the note of the trip stays, for the next one to try again: only it says where that is.
     """
     short, made = _made(area.path / name)
-    for where in (_TEMP, _MEMORY):
+    for where in (_TEMP, _MEMORY, _BEFORE):
         if not short or not where.is_dir():
             continue
         with fs.SafeDir.open(where, root=where) as temp:
