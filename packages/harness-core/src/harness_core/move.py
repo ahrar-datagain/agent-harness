@@ -269,6 +269,7 @@ _SAID: Final = f"""
 _ANSWERS: Final = f"""
     SELECT created_at, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.text') END
       FROM {_MESSAGES} WHERE thread_id = ? AND role = 'assistant' AND streaming = 0
+     ORDER BY message_id
 """
 # What somebody took back while it still waited, and what was then given to the running turn instead.
 _NEVER_BEGUN: Final = f"""
@@ -340,25 +341,26 @@ def seen(thread: str) -> dict[str, Any]:
 def last_answer(thread: str) -> str:
     """When the thread began its last answer."""
     with _store() as db:
-        rows = db.execute(_ANSWERS, (thread,)).fetchall()
-    when = move_there.last_answer(
-        (datetime.fromisoformat(at), text or "") for at, text in rows
-    )
-    return when.isoformat() if when else ""
+        rows = [
+            ("assistant", at, text or "")
+            for at, text in db.execute(_ANSWERS, (thread,))
+        ]
+    last = max(move_there.answers(rows), default=None)
+    return last[0].isoformat() if last else ""
 
 
 def taken_back(thread: str, since: str) -> list[str]:
-    """When messages were written after the last answer that somebody took back before the thread got them."""
-    after = datetime.fromisoformat(since) if since else None
+    """When messages were written since the last answer that somebody took back before the thread got them."""
+    after = move_there.time_of(since)
     with _store() as db:
         rows = [
-            (one, datetime.fromisoformat(at))
+            (one, move_there.time_of(at))
             for one, at in db.execute(_NEVER_BEGUN, (thread,))
         ]
-        if late := {one: at for one, at in rows if not after or at > after}:
+        if late := {one: at for one, at in rows if at and (not after or at >= after)}:
             for (one,) in db.execute(_GIVEN, (thread,)):
                 late.pop(one, None)
-    return [at.isoformat() for at in late.values()]
+    return sorted(at.isoformat() for at in late.values())
 
 
 def _task(one: Mapping[str, Any]) -> str:
@@ -1078,14 +1080,17 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
     _may_go(now)
-    if last_answer(record["thread"]) != record["last"]:
-        raise move_code.Again("the thread has answered somebody in the meantime.")
     rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
         record["repos"],
     )
     if not all(map(move_code.same, record["repos"], rows)):
         raise move_code.Again("somebody worked in the folder while it was being sent.")
+    # After the folders, as those take the longest.
+    if last_answer(record["thread"]) != record["last"]:
+        raise move_code.Again("the thread has answered somebody in the meantime.")
+    if taken_back(record["thread"], record["last"]) != record["withdrawn"]:
+        raise move_code.Again("somebody has taken a message back in the meantime.")
     folder = Path(record["folder"])
     record["top"] = move_code.top_of(folder) if record["kind"] == "many" else None
     save(config, record, "leaving")

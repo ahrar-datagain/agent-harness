@@ -492,7 +492,9 @@ class World:
             now = datetime.now(UTC).isoformat()
             last = {role: at for at, (role, _, _) in enumerate(rows)}
             rows[min(last.values(), default=0) : 0] = [
-                ("assistant", now, one) for one in self.reports
+                # It adds them to a list that has the newest first, and turns that round.
+                ("assistant", now, one)
+                for one in reversed(self.reports)
             ]
         for number, (role, at, text) in enumerate(rows):
             self.ask(
@@ -2436,7 +2438,9 @@ def _long_ago(world: World) -> None:
     ]
 
 
-LAST = "In it you said:\n“Released. OPEN: the pull request. I wait for you.”"
+LAST = (
+    "In your last answer you said:\n“Released. OPEN: the pull request. I wait for you.”"
+)
 
 
 def test_the_last_answer_is_said_whatever_t3_puts_behind_it(world: World) -> None:
@@ -2450,8 +2454,8 @@ def test_the_last_answer_is_said_whatever_t3_puts_behind_it(world: World) -> Non
     )
     # This is what a session reads there: the end of it is old work.
     assert [text[:9] for (text,) in rows[-4:]] == [
-        "Subagents",
         "## A seco",
+        "Subagents",
         "TAKEN BAC",
         "cut off b",
     ]
@@ -2487,7 +2491,7 @@ def test_reports_of_an_earlier_move_are_no_answer(world: World) -> None:
     record = world.go()
     world.use("b")
     told = _session(world, Path(record["arrived"]["folder"]))
-    assert "In it you said:\n“This is where I stand”" in told
+    assert "In your last answer you said:\n“This is where I stand”" in told
 
 
 def test_what_nobody_answered_and_a_long_answer_are_said_in_short(world: World) -> None:
@@ -2527,11 +2531,12 @@ def test_what_came_after_the_last_answer_is_open_and_never_called_old(
     told = _session(world, Path(record["arrived"]["folder"]))
     # Of the 9 behind it, 4 are old, 2 are reports, and one was taken back.
     assert "entry 5 of 14 in your conversation. T3 put 7 entries behind it" in told
-    old, _, still = told.partition("OPEN: ")
+    old, _, still = told.partition("OPEN: after your last answer you were ")
     assert "written to 2 time(s), and nobody has answered yet: entry 6 of" in still
     assert "looks the same" not in told and "Do that" not in told
     assert "“Which one is it?”; entry 14 of" in still and "“Please answer.”" in still
-    assert "Which one" not in old and "TAKEN BACK" not in told and LAST in still
+    assert "Which one" not in old and "TAKEN BACK" not in told and LAST in old
+    assert "Something is OPEN, see below." in old and "end the turn" not in told
 
 
 def test_a_thread_that_answers_while_it_is_being_sent_is_sent_again(
@@ -2553,9 +2558,194 @@ def test_a_thread_that_answers_while_it_is_being_sent_is_sent_again(
         in world.asked
     )
     world.use("b")
-    assert "In it you said:\n“second”" in _session(
+    assert "In your last answer you said:\n“second”" in _session(
         world, Path(record["arrived"]["folder"])
     )
+
+
+def test_a_message_that_is_taken_back_while_it_is_being_sent_is_not_open(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    world.say("t1", "first", at="2026-12-24T11:00:00.000Z")
+    send = move.send
+
+    def late(*job: Any) -> None:
+        send(*job)
+        if not any("Once more" in one for one in world.asked):
+            world.say("t1", "No, wait", "user", "2026-12-24T11:01:00.000Z", loose=True)
+
+    world.patch.setattr(move, "send", late)
+    record = world.go()
+    assert (
+        "Once more, because somebody has taken a message back in the meantime."
+        in world.asked
+    )
+    world.use("b")
+    assert "No, wait" not in _session(world, Path(record["arrived"]["folder"]))
+
+
+def test_an_answer_in_the_very_last_moment_is_the_last_one(world: World) -> None:
+    """After the machine it leaves has looked for the last time, and before T3 takes the thread."""
+    world.thread(world.project("shop", "api"))
+    world.say("t1", "first", at="2026-12-24T11:00:00.000Z")
+    hold = move._hold  # pyright: ignore[reportPrivateUsage]
+
+    def late(*job: Any) -> None:
+        hold(*job)
+        world.say("t1", "Is it red?", "user", "2026-12-24T11:01:00.000Z")
+        world.say("t1", "It is blue.", at="2026-12-24T11:02:00.000Z")
+
+    world.patch.setattr(move, "_hold", late)
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "In your last answer you said:\n“It is blue.”" in told
+    assert "OPEN" not in told and "OLDER" not in told
+
+
+# What arrived, as (role, minute, text), what the greeting says, and what it doesn't.
+AT = "2026-12-24T11:{:02d}:00.000Z"
+REPORT = "Subagents this thread started before it moved stayed"
+STOOD: dict[str, tuple[list[tuple[str, int, str]], dict[str, Any], str, str]] = {
+    "new work after an answer that was the end": (
+        [("assistant", 1, "Finished."), ("user", 5, "Fix this too.")],
+        {"last": AT.format(1)},
+        "OPEN: after your last answer you were written to 1 time(s), and nobody has answered yet: entry 2 of",
+        "end the turn",
+    ),
+    "a report with the time of the answer": (
+        [("assistant", 1, "Mine."), ("user", 0, "x")]
+        + [("assistant", 1, REPORT), ("assistant", 1, "Its second part")],
+        {},
+        "said:\n“Mine.”",
+        "second part",
+    ),
+    "a report whose beginning stands behind its other parts": (
+        [("assistant", 1, "Mine."), ("assistant", 6, "Its second part")]
+        + [("assistant", 6, REPORT)],
+        {"last": AT.format(1)},
+        "said:\n“Mine.”",
+        "second part",
+    ),
+    "an empty answer with the same time": (
+        [("assistant", 1, "Mine."), ("assistant", 1, "  ")],
+        {"last": AT.format(1)},
+        "said:\n“Mine.”",
+        "“”",
+    ),
+    "the last answer did not come along": (
+        [("assistant", 1, "Old."), ("user", 9, "And now?")],
+        {"last": AT.format(5)},
+        "is NOT in your conversation here",
+        "Old.",
+    ),
+    "what came after an answer that did not come along": (
+        [("assistant", 1, "Old."), ("user", 9, "And now?")],
+        {"last": AT.format(5)},
+        "nobody has answered yet: entry 2 of",
+        "you said",
+    ),
+    "nothing of the conversation came along": (
+        [],
+        {"last": AT.format(5)},
+        "is NOT in your conversation here",
+        "OPEN",
+    ),
+    "one was taken back in the moment of the last answer": (
+        [("assistant", 5, "Mine."), ("user", 5, "Taken back")],
+        {"last": AT.format(5), "withdrawn": [AT.format(5)]},
+        "T3 put 1 entries behind it",
+        "OPEN",
+    ),
+    "one was taken back, and one of the same time was not": (
+        [("assistant", 1, "Mine."), ("user", 5, "Real"), ("user", 5, "Taken back")],
+        {"last": AT.format(1), "withdrawn": [AT.format(5)]},
+        "“Real”",
+        "Taken back",
+    ),
+    "nobody has ever answered": (
+        [("user", 1, "Begin.")],
+        {},
+        "OPEN: you were written to 1 time(s)",
+        "last answer you",
+    ),
+}
+
+
+def _arrived(world: World, rows: list[tuple[str, str, str]], **more: Any) -> str:
+    """What the greeting says if these messages have arrived on `b`."""
+    world.use("b")
+    for number, (role, at, text) in enumerate(rows):
+        world.ask(
+            "b",
+            "INSERT INTO orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json,"
+            " streaming) VALUES(?, 'n', ?, ?, ?, 0)",
+            f"n:{number:06d}",
+            role,
+            at,
+            json.dumps({"text": text}),
+        )
+    told: dict[str, Any] = {"from": "a", "old_thread": "o", "thread": "n", "move": "m1"}
+    told |= {"link": "", "repos": [], "paths": []}
+    return move_there.hello(told | more)
+
+
+@pytest.mark.parametrize("name", STOOD)
+def test_where_a_thread_stood(world: World, name: str) -> None:
+    rows, more, says, never = STOOD[name]
+    told = _arrived(world, [(a, AT.format(b), c) for a, b, c in rows], **more)
+    assert says in told
+    assert never not in told
+
+
+def test_a_time_that_cannot_be_read_costs_nobody_the_greeting_or_the_move(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    world.say("t1", "Mine.", at="2026-12-24T11:00:00.000Z")
+    world.say("t1", "odd", at="yesterday")
+    world.say("t1", "odd too", "user", at="yesterday", loose=True)
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "In your last answer you said:\n“Mine.”" in told and "odd" not in told
+
+
+def test_a_greeting_that_failed_is_said_the_next_time(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    folder = Path(world.go()["arrived"]["folder"])
+    world.use("b")
+
+    def broken(*_: object) -> None:
+        raise ValueError
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(move_there, "_stood", broken)
+        assert "You were moved" not in _session(world, folder)
+    assert "You were moved" in _session(world, folder)
+    assert "You were moved" not in _session(world, folder)
+
+
+def test_a_greeting_with_very_much_to_say_still_has_the_answer_and_what_is_open(
+    world: World,
+) -> None:
+    rows = [("assistant", AT.format(1), "I stand here. " + "a" * 6000)]
+    rows += [("user", AT.format(at), f"ask {at} " + "b" * 900) for at in range(2, 9)]
+    told = _arrived(
+        world,
+        rows,
+        items=[f"item {at} " + "c" * 300 for at in range(20)],
+        stashes=["d" * 300] * 9,
+        kept={f"/n/{at}.pem": "such files hold secrets" for at in range(50)},
+    )
+    assert len(told) < 9000
+    assert "I stand here." in told and "ask 8" in told and "item 0" in told
+    assert (
+        f"[…this list was cut. All of it: {move_there.state()}/arrived/m1.json" in told
+    )
+    # What is open stands last.
+    assert told.rindex("OPEN: ") > told.index("I stand here.")
 
 
 def test_a_conversation_that_cannot_be_read_there_is_said(world: World) -> None:
