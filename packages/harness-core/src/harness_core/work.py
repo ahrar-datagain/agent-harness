@@ -1889,7 +1889,7 @@ def _ticket_exists_now(
 
 
 def _own_item(conn: sqlite3.Connection | None, ticket: str) -> dict[str, Any]:
-    """This store's item for a ticket, with everybody who has ever owned it here (`parties`), or nothing."""
+    """This store's item for a ticket, with everybody who has ever owned it here (`owners`), or nothing."""
     if conn is None or not ticket:
         return {}
     row = conn.execute(
@@ -1901,13 +1901,14 @@ def _own_item(conn: sqlite3.Connection | None, ticket: str) -> dict[str, Any]:
     noted = conn.execute("PRAGMA table_info(work_producers)").fetchall()
     rows = (
         conn.execute(
-            "SELECT thread_id FROM work_producers WHERE work_id=?", (row["id"],)
+            "SELECT thread_id FROM work_producers WHERE work_id=? AND role='owner'",
+            (row["id"],),
         )
         if noted
         else ()
     )
-    parties = {str(row["thread_id"]), *(str(one[0]) for one in rows)}
-    return _row_to_item(row) | {"parties": parties}
+    owners = {str(row["thread_id"]), *(str(one[0]) for one in rows)}
+    return _row_to_item(row) | {"owners": owners}
 
 
 def _worker_ref(actor: radar.Actor) -> dict[str, str] | None:
@@ -1980,9 +1981,10 @@ def _may_start(
         against.append(("work_contract_elsewhere", said))
     held = ticket_marks.holder(issue)
     if held and not ticket_marks.is_one_of(held, _ids_of(actor)):
-        # Whoever has owned this store's item gives it up here, as ever. The number of a machine doesn't say that, and a
-        # machine without T3 has none.
-        here = ticket_marks.address(held)[1] in own.get("parties", ())
+        # Whoever has owned this store's item gives it up here, as ever. The number of a machine alone doesn't say that,
+        # as a machine without T3 has none.
+        machine, number = ticket_marks.address(held)
+        here = machine in ("", threads.machine()) and number in own.get("owners", ())
         if not here and (who := ticket_marks.who(config.state, held, ts)):
             if _is_own_lead(held, actor):
                 from_lead = (
@@ -2905,14 +2907,14 @@ def start_work(
         )
         raise interrupted
 
-    # An item that is opened again had ended its mark with its close.
+    # An item that is opened again had ended its mark with its close. One that only took a contract over has none to say.
     if replaces or item["active_contract_gen"] or item["ticket_mark"]:
         left = _leave_mark(
             config,
             ws,
             work_id,
             ts,
-            again=bool(replaces) or again,
+            again=bool(replaces) or (again and item["active_contract_gen"] > 0),
             replaces=replaces,
             ruleset=ruleset,
             colophon_bin=colophon_bin,
@@ -3233,34 +3235,38 @@ def _who_goes_on(
     A list of tickets doesn't say that, so each is read by itself, some at the same time.
     """
     ids = _ids_of(actor)
-    own = [
-        item
-        for item in items
-        if item["colophon_key"]
-        and item["thread_id"] in ids
-        and item["colophon_workspace_id"] in ("", workspace)
-    ]
+    own: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        here = item["colophon_workspace_id"] in ("", workspace)
+        if item["colophon_key"] and item["thread_id"] in ids and here:
+            own.setdefault(str(item["colophon_key"]), []).append(item)
 
-    def read(item: Mapping[str, Any]) -> dict[str, Any] | HarnessError:
+    def read(key: str) -> dict[str, Any] | HarnessError:
         try:
-            key = str(item["colophon_key"])
             return colophon_tickets.view_issue(key, binary=colophon_bin) or {}
         except HarnessError as exc:
             return exc
 
-    failed: list[dict[str, str]] = []
     with ThreadPoolExecutor(_VIEWS_AT_ONCE) as pool:
-        for item, issue in zip(own, pool.map(read, own), strict=True):
-            if isinstance(issue, HarnessError):
-                key = str(item["colophon_key"])
-                failed.append(_ticket_failure("issue_view", issue, ruleset, ticket=key))
-                continue
-            held = ticket_marks.holder(issue)
-            if held and not ticket_marks.is_one_of(held, ids):
-                # harness: allow-loop-io the name of a thread that has taken a ticket over, which is rare
-                if who := ticket_marks.who(config.state, held, time.time()):
-                    item["goes_on_with"] = who
-    return failed
+        found = dict(zip(own, pool.map(read, own), strict=True))
+    others = {
+        key: held
+        for key, issue in found.items()
+        if not isinstance(issue, HarnessError)
+        and (held := ticket_marks.holder(issue))
+        and not ticket_marks.is_one_of(held, ids)
+    }
+    now = time.time()
+    said = ticket_marks.open_threads(config.state, now) if others else {}
+    for key, held in others.items():
+        if who := ticket_marks.named_in(said, held, now):
+            for item in own[key]:
+                item["goes_on_with"] = who
+    return [
+        _ticket_failure("issue_view", issue, ruleset, ticket=key)
+        for key, issue in found.items()
+        if isinstance(issue, HarnessError)
+    ]
 
 
 _VIEWS_AT_ONCE: Final = 6

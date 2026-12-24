@@ -412,6 +412,27 @@ def test_a_takeover_turns_it_round_and_can_be_turned_back(two: Two) -> None:
     assert not two.close(commit)["ok"]
 
 
+def test_an_item_without_a_contract_says_of_none_when_it_is_opened_again(
+    two: Two,
+) -> None:
+    """It took a contract over that was given up, and its close ended that. Then nobody has one."""
+    two.start()
+    two.contract()
+    two.use("b")
+    assert two.start(take_over=True)["ok"]
+    assert two.close(two.made("3"))["ok"]
+    before = two.marks()
+    two.set(issue=two.db()["issue"] | {"status": "open", "status_category": "todo"})
+    assert two.start()["item"]["status"] == "in_progress"
+    assert two.marks() == before and ticket_marks.standing(two.comments()) == {}
+    # One with a contract does say it again.
+    two.contract()
+    assert two.close(two.made("4"))["ok"]
+    two.set(issue=two.db()["issue"] | {"status": "open", "status_category": "todo"})
+    two.start()
+    assert list(ticket_marks.standing(two.comments())) == [two.item()["ticket_mark"]]
+
+
 def test_nothing_is_taken_over_unread(two: Two) -> None:
     two.start()
     two.contract()
@@ -530,6 +551,71 @@ def test_a_writer_goes_on_with_the_ticket_of_its_own_lead(
     with pytest.raises(work.LocalRefusal) as caught:
         two.start()
     assert caught.value.code == "work_ticket_held" and "on-b" in caught.value.said
+
+
+@pytest.mark.parametrize(
+    ("role", "machine", "refused"),
+    [
+        ("evaluator", "env-a", True),
+        ("evaluator", "env-b", True),
+        ("owner", "env-a", True),
+        ("owner", "env-b", False),
+    ],
+)
+def test_only_an_owner_on_this_machine_gives_a_ticket_up_by_itself(
+    two: Two, role: str, machine: str, refused: bool
+) -> None:
+    """Whoever has judged an item here never held it, and a thread of another machine is not this item's."""
+    two.use("b")
+    two.start(offline=True)
+    with work.open_db(two.config, two.shop, write=True) as conn:
+        assert conn is not None
+        judge = Actor("other", "codex", True)
+        work._note_producer(  # pyright: ignore[reportPrivateUsage]
+            conn, two.item()["id"], role, actor=judge, model="m", seen_at=1
+        )
+    held = {"kind": "t3", "environment_id": machine, "thread_id": "other"}
+    two.set(issue=two.db()["issue"] | {"current_worker": {"conversation": held}})
+    if not refused:
+        assert two.start()["ok"] and two.holder()["thread_id"] == "on-b"
+        return
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_ticket_held" and two.holder() == held
+
+
+def test_a_status_looks_once_at_the_threads_and_once_at_each_ticket(two: Two) -> None:
+    two.start()
+    two.use("b")
+    two.start(take_over=True)
+    two.use("a")
+    (item,) = two.status()["local_items"]
+    looks = list[float]()
+    real = ticket_marks.open_threads
+
+    def counted(state: Path, now: float) -> dict[str, Any]:
+        looks.append(now)
+        return real(state, now)
+
+    issue, viewed = two.db()["issue"], list[str]()
+
+    def view(key: str, **_: object) -> dict[str, Any]:
+        viewed.append(key)
+        return issue
+
+    two.patch.setattr(ticket_marks, "open_threads", counted)
+    two.patch.setattr(colophon_tickets, "view_issue", view)
+    del item["goes_on_with"]
+    for many in 1, 40:
+        looks.clear()
+        viewed.clear()
+        # A folder around this one can keep the same ticket once more.
+        items = [dict(item, colophon_key=f"EX-{at // 2}") for at in range(2 * many)]
+        failed = work._who_goes_on(  # pyright: ignore[reportPrivateUsage]
+            two.config, items, two.who, "ws-1", None, None
+        )
+        assert not failed and all("on-b" in one["goes_on_with"] for one in items)
+        assert (len(looks), len(viewed)) == (1, many)
 
 
 def test_the_contract_of_ones_own_lead_is_not_left_behind_by_itself(two: Two) -> None:

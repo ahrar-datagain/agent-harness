@@ -135,10 +135,18 @@ def is_one_of(held: Mapping[str, str], ids: Collection[str]) -> bool:
     return number in ids and machine in ("", threads.machine())
 
 
+def open_threads(state: Path, now: float) -> dict[str, Any]:
+    """One look at the open threads of all machines, for `named_in`."""
+    return neighbours_list.listing(state, None, now)
+
+
 def who(state: Path, held: Mapping[str, str], now: float) -> str:
     """The thread that holds the ticket, for a person. Empty if its machine says that it isn't open any more."""
+    return named_in(open_threads(state, now), held, now)
+
+
+def named_in(said: Mapping[str, Any], held: Mapping[str, str], now: float) -> str:
     machine, number = address(held)
-    said = neighbours_list.listing(state, None, now)
     there = next((one for one in said["machines"] if one["id"] == machine), None)
     row = next(
         (
