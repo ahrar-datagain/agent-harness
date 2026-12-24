@@ -42,6 +42,11 @@ NO_TRACE = {
 }
 
 
+NOTHING_MORE = (
+    "Nothing more is known of it here. Look at {}, and run this on the other machines."
+)
+
+
 @pytest.fixture
 def day(
     config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -79,10 +84,9 @@ def test_the_list_leads_to_the_maker_where_any_trace_is_left(
 ) -> None:
     found, said = leads(day, kind)
     assert found is (kind not in NO_TRACE), said
-    alone = "No other item handed it in and no other landing brought it" in str(said)
-    assert alone is (
-        "handed in" not in kind.replace("not handed in", "") and " | for " not in kind
-    )
+    alone = "Nothing more is known of it here." in str(said)
+    known = "handed in" in kind.replace("not handed in", "") or " | for " in kind
+    assert alone is (kind in NO_TRACE or not known)
 
 
 def test_the_list_says_each_fact_once_and_in_the_order_of_time(
@@ -109,7 +113,7 @@ def test_the_list_says_each_fact_once_and_in_the_order_of_time(
         f"{own[:7]}  TIME  Writer  add of-EX-2",
         "    Made on 'b2'. On 'b2'.",
         "    TIME     EX-2, which asks, handed it in, open.",
-        "    No other item handed it in and no other landing brought it, as far as this workspace knows.",
+        f"    {NOTHING_MORE.format('the branches and the author')}",
     ]
     assert run(day, *words, "--json") == 0
     said = json.loads(capsys.readouterr().out)["repos"][0]["blocks"][0]
@@ -121,10 +125,8 @@ def test_the_list_says_each_fact_once_and_in_the_order_of_time(
 @pytest.mark.parametrize(
     ("then", "where"),
     {
-        "": "On 'main', not on 'origin/main'.",
-        "pushed": "On 'origin/main'.",
-        "lost": "On no branch any more.",
-        "lost, and Git cleaned up": "Git doesn't have this commit any more.",
+        **{"": " On 'main'.", "pushed": " On 'origin/main'."},
+        **{"lost": "", "lost, and Git cleaned up": ""},
     }.items(),
 )
 @pytest.mark.parametrize("item", ["EX-1", ""])
@@ -147,7 +149,7 @@ def test_a_landing_says_where_its_commit_is_now(
         thrown_away(day)
     said = day.list(commit)
     of = " for EX-1" if item else ""
-    line = f"Landing {landed[:7]} of 'b1'{of}, made from {commit[:7]}. {where}"
+    line = f"Landing {landed[:7]} of 'b1'{of}, made from {commit[:7]}.{where}"
     [one] = [x for x in said if "Landing" in x]
     assert one.endswith(line)
     # Only a landing that brought its item a new commit has a time. The others come last.
@@ -171,8 +173,7 @@ def test_made_on_is_said_of_this_very_commit_alone(day: Day) -> None:
     day.folder("b3", commit)
     day.commit(day.root, "ahead")
     day.git(there, "rebase", "-q", "main")
-    lost = "Made on 'b1', which does not have it."
-    assert where(day, commit) == f"{lost} On 'b3'."
+    assert where(day, commit) == "Made on 'b1'. On 'b3'."
     assert where(day, day.head(there)) == "On 'b1'."
     other = day.folder("b2", "main~1")
     day.commit(other, "more")
@@ -182,7 +183,7 @@ def test_made_on_is_said_of_this_very_commit_alone(day: Day) -> None:
     assert where(day, day.land("b1")) == "On 'main'."
     before = day.commit(there, "own")
     day.git(there, "commit", "-q", "--amend", "-m", "again")
-    assert where(day, before) == f"{lost} On no branch here."
+    assert where(day, before) == "Made on 'b1'."
     assert where(day, day.head(there)) == "Made on 'b1'. On 'b1'."
 
 
@@ -229,8 +230,7 @@ def test_a_branch_that_is_called_like_the_line_keeps_its_whole_name(day: Day) ->
     commit = day.commit(day.root, "item", "wanted")
     day.git(day.root, "update-ref", "refs/heads/origin/main", commit)
     day.git(day.root, "reset", "-q", "--hard", f"{commit}~1")
-    lost = "Made on 'main', which does not have it."
-    assert where(day, commit) == f"{lost} On 'refs/heads/origin/main'."
+    assert where(day, commit) == "Made on 'main'. On 'refs/heads/origin/main'."
 
 
 @pytest.mark.parametrize("apart", ["\u2028", "\x85", "\r"])
@@ -308,7 +308,7 @@ def test_a_landing_is_named_for_all_that_it_brought_and_for_nothing_older(
     day.submit(three, "EX-3")
     day.git(day.root, "worktree", "remove", "--force", str(there))
     day.git(day.root, "branch", "-qD", "b1")
-    line = f"Landing {landed[:7]} of 'b1', made from {tip[:7]}. On 'main', not on"
+    line = f"Landing {landed[:7]} of 'b1', made from {tip[:7]}. On 'main'."
     for one in (commit, f"{landed}~1", landed):
         assert line in str(day.list(one))
     assert "Landing" not in str(day.list(older))
@@ -319,6 +319,9 @@ def test_a_landing_is_named_for_all_that_it_brought_and_for_nothing_older(
         f"Git knows no commit '{tip}' here, or more than one that begins so."
     ]
     assert line in str(day.list(landed))
+    # So nobody can say that it brought the first commit.
+    lost = f"the landing {landed[:7]} of 'b1' (may have brought it: some of it is not in Git here)"
+    assert lost in day.list(commit)[-1]
 
 
 def test_landings_without_a_time_stand_in_the_order_they_were_made(day: Day) -> None:
@@ -372,7 +375,7 @@ def test_an_item_is_not_sent_to_its_own_landing(day: Day) -> None:
     said = "\n".join(timeless(day.list(commit, asks="EX-2")))
     assert "TIME     EX-1 handed it in, open." in said
     # EX-2 had this very commit already, so the landing wrote no entry with a time.
-    line = f"Landing {landed[:7]} of 'b2' for EX-2, which asks. On 'main', not on"
+    line = f"Landing {landed[:7]} of 'b2' for EX-2, which asks. On 'main'."
     assert f"    time not stored  {line}" in said
 
 
@@ -388,16 +391,17 @@ def test_an_item_is_called_by_its_ticket_and_found_by_both_names(
         assert "PROJ-42, which asks, handed it in, open." in capsys.readouterr().out
 
 
-def test_a_hand_in_that_came_after_says_that_it_lacks_the_commit(day: Day) -> None:
+def test_an_item_that_handed_in_again_without_the_commit_says_so(day: Day) -> None:
     there, commit = first(day)
     day.git(there, "reset", "-q", "--hard", f"{commit}~1")
     day.commit(there, "other")
     day.submit(there, "EX-1")
     [said] = [one for one in timeless(day.list(commit)) if "EX-1" in one]
-    assert said.endswith("in, open. Its hand-in of TIME does not have it any more.")
+    again = "Its last hand-in, from TIME, is not known to have it."
+    assert said.endswith(f"in, open. {again}")
     [repo] = who_has.listing(day.config, day.root, [commit])["repos"]
     [row] = repo["blocks"][0]["said"]
-    assert row["at"] < row["gone_since"] == next(day.clock) - 5
+    assert row["at"] < row["again"] == next(day.clock) - 5
     for status, state in {
         **{"done": "closed", "landed": "closed", "awaiting_deployment": "open"},
         "closed_unverified": "closed unverified",
@@ -420,28 +424,19 @@ def test_two_commits_of_a_range_of_which_the_same_is_known_stand_together(
     assert timeless(day.list(f"main..{new}")) == [
         f"{old[:7]}  TIME  Writer  one",
         f"{new[:7]}  TIME  Writer  two",
-        "    Made on 'b1', which does not have them. On 'b3'.",
+        "    Made on 'b1'. On 'b3'.",
         "    TIME     EX-1 handed them in, open."
-        " Its hand-in of TIME does not have them any more.",
+        " Its last hand-in, from TIME, is not known to have them.",
         "    TIME     EX-3 handed them in, open."
         " They were already there when EX-3 started.",
     ]
 
 
-# Everything that the list ever says of something that is not there.
-DENIALS = (
-    "Made on 'b1', which does not have it.",
-    "Its hand-in of TIME does not have it any more.",
-    "On 'main', not on 'origin/main'.",
-    "On no branch any more.",
-    "On no branch here.",
-    "No item handed it in and no landing brought it",
-)
 NOWHERE = "1" * 40
 
 
-def denied(day: Day) -> list[str]:
-    """A day on which it says all of that, and the two commits to ask about."""
+def full(day: Day) -> list[str]:
+    """A day with all kinds of facts, and the two commits to ask about."""
     there, commit = first(day)
     day.item("EX-3", "b3", commit)
     day.item("EX-4", "b4", "main")
@@ -460,15 +455,23 @@ def denied(day: Day) -> list[str]:
     return [commit, last]
 
 
-def test_what_is_not_there_is_denied_after_a_look_at_everything(
+def test_no_line_says_that_something_did_not_happen(
     day: Day, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    asked = denied(day)
+    asked = full(day)
     capsys.readouterr()
     assert run(day, "--commit", *asked) == 0
-    said = "\n".join(timeless(capsys.readouterr().out.splitlines()))
-    assert [one for one in DENIALS if one not in said] == []
-    assert "Nobody can look" not in said
+    said = capsys.readouterr().out
+    assert NOTHING_MORE.format("the author") in said
+    for known in ("time not stored", "is not known to have it"):
+        assert known in said
+        said = said.replace(known, "")
+    assert not re.search(r"\b(no|not|never|nobody|none|without)\b", said, re.I)
+    # Whoever reads the data is told no more than that.
+    [repo] = who_has.listing(day.config, day.root, asked)["repos"]
+    rows = [row for block in repo["blocks"] for row in block["said"]]
+    assert len(rows) > 3
+    assert not [row for row in rows if any(one is False for one in row.values())]
 
 
 def rewrite(day: Day, item: str, kind: str, entry: str) -> None:
@@ -478,11 +481,11 @@ def rewrite(day: Day, item: str, kind: str, entry: str) -> None:
     )
 
 
+GONE = f"json_set(meta_json, '$.commits.repo', '{NOWHERE}')"
 # An older version wrote down the trees alone, and one before that neither.
 HANDED_IN = (
-    "json_remove(meta_json, '$.commits')",
+    *("json_remove(meta_json, '$.commits')", GONE),
     "json_remove(meta_json, '$.commits', '$.trees')",
-    f"json_set(meta_json, '$.commits.repo', '{NOWHERE}')",
     *("json_set(meta_json, '$.commits.repo', 1)", "json_set(meta_json, '$.trees', 1)"),
     "json_set(meta_json, '$.commits.repo', 'schön')",
     *("'{'", "'[]'", "''"),
@@ -500,14 +503,12 @@ def take_away(day: Day, what: str) -> str:
     three = day.head(day.at / "b3")
     if what in HANDED_IN:
         rewrite(day, "EX-4", "submit", what)
-        return "a hand-in of EX-4 from TIME"
-    if what in STARTED:
-        rewrite(day, "EX-1", "start", what)
-        return "what EX-1 started from"
+        why = "its commit is not in Git here" if what == GONE else "names no commit"
+        return f"a hand-in of EX-4 from TIME ({why})"
     if what == "the commit of a hand-in, never made":
         (day.at / "b4" / "item").write_text("not committed")
         day.submit(day.at / "b4", "EX-4")
-        return "a hand-in of EX-4 from TIME"
+        return "a hand-in of EX-4 from TIME (names no commit)"
     if what in ("refs/remotes/origin/main", "refs/heads/b4"):
         (at / what).write_text(NOWHERE)
         return f"the commit of {what.split('/', 2)[2]!r} in repo"
@@ -518,127 +519,153 @@ def take_away(day: Day, what: str) -> str:
         (at / "shallow").write_text(day.head(day.at / "b4"))
         return "the older history of repo (a shallow clone)"
     row, says = {
-        "a landing": ((NOWHERE, NOWHERE), f"the landing {NOWHERE[:7]}"),
-        "what a landing was made from": ((root, NOWHERE), f"the landing {root[:7]}"),
-        "what a landing made": ((NOWHERE, root), f"the landing {NOWHERE[:7]}"),
-        "where a landing began": (
-            (three, three),
-            f"where the landing {three[:7]} began",
-        ),
-        "a landing that is damaged": ((root, root), "a landing in repo"),
-        "all landings but the last": (
-            (root, root),
-            f"what was landed before {root[:7]}",
-        ),
+        "a landing": ((NOWHERE, NOWHERE), NOWHERE),
+        "what a landing was made from": ((root, NOWHERE), root),
+        "what a landing made": ((NOWHERE, root), NOWHERE),
+        "where a landing began": ((three, three), three),
+        "a landing that is damaged": ((root, root), ""),
     }[what]
-    landed = landings.Landing("b8", *row, ["b8"], onto=NOWHERE, applied=True)
-    if "all landings" in what:
-        # An older version did not keep them, and wrote down no more than that.
-        landed = landings.Landing("b8", *row, ["b8"])
+    landed = landings.Landing(
+        "b8", *row, ["b8"], branch="b8", onto=NOWHERE, applied=True
+    )
     with radar.open_db(day.config, day.root, write=True) as db:
         landings.remember(db, "repo", landed)
-        if "damaged" in what:
+        if not says:
             db.execute(
                 "UPDATE landed SET row='[' WHERE id=(SELECT max(id) FROM landed)"
             )
-    return says
+            return "a landing in repo"
+    if says == three:
+        return f"where the landing {three[:7]} of 'b8' began"
+    return f"the landing {says[:7]} of 'b8' (may have brought it: some of it is not in Git here)"
 
 
 @pytest.mark.parametrize(
     "what",
     [
-        *(*HANDED_IN, *STARTED, "the commit of a hand-in, never made"),
+        *(*HANDED_IN, "the commit of a hand-in, never made"),
         *("refs/remotes/origin/main", "refs/heads/b4", "a log", "the older history"),
         *("a landing", "what a landing was made from", "what a landing made"),
         *("where a landing began", "a landing that is damaged"),
-        "all landings but the last",
     ],
 )
-def test_nothing_is_denied_once_a_single_thing_is_missing(
+def test_what_nobody_can_look_into_is_named_once_beside_all_that_is_there(
     day: Day, capsys: pytest.CaptureFixture[str], what: str
 ) -> None:
-    """That is named once, and all that is there is still said."""
-    asked = denied(day)
+    asked = full(day)
     says = take_away(day, what)
     capsys.readouterr()
     assert run(day, "--commit", *asked) == 1
     out = timeless(capsys.readouterr().out.splitlines())
     said = "\n".join(out)
-    assert [one for one in DENIALS if one in said] == []
     for fact in (
         *("    Made on 'b1'. On 'b3'", "    Made on 'b5'.", "EX-1 handed it in, open."),
-        *("It was already there when EX-3 started.", "On 'main'."),
+        *("It was already there when EX-3 started.", "made from", "On 'main'."),
     ):
         assert fact in said
     ending = "Nobody can look into this, so something can be missing above:"
     assert out[-1] == f"{ending} {says}."
-    # Whoever reads the data is told no more than that.
-    [repo] = who_has.listing(day.config, day.root, asked)["repos"]
-    rows = [row for block in repo["blocks"] for row in block["said"]]
-    assert repo["line"] == "" and not any(row.get("gone_since") for row in rows)
-    assert not any(row.get("there_at_its_start") is False for row in rows)
+    maybe = ", may have brought it: nobody knows if it was there before. On 'main'."
+    assert (maybe in said) is (what == "the older history")
+    maybe = (
+        "of 'b8', may have brought it: nobody knows if it was there before. On 'b3'."
+    )
+    assert (maybe in said) is (what == "where a landing began")
 
 
-@pytest.mark.parametrize(
-    ("days", "way", "asks_landing"),
-    [
-        *((0, "before", True), (3, "before", False), (3, "after", True)),
-        (3, "before, and Git has no log of it", True),
-        (0, "before, and the root had that one before both", True),
-    ],
-)
-def test_what_is_older_than_a_commit_cannot_have_it(
-    day: Day, days: int, way: str, asks_landing: bool
+@pytest.mark.parametrize("entry", STARTED)
+def test_of_a_start_that_nobody_can_read_the_list_says_nothing(
+    day: Day, entry: str
 ) -> None:
-    """Nobody knows what EX-4 handed in, nor what a landing before or after its own one brought.
-
-    So many days later EX-1 makes the commit.
-    """
-    day.item("EX-4", "b4", "main")
-    rewrite(day, "EX-4", "submit", "'{}'")
-    lost = landings.Landing("b8", NOWHERE, NOWHERE, ["b8"], onto=NOWHERE, applied=True)
-    if "had that one" in way:
-        day.clock = itertools.count(int(time.time()) - 9 * 86_400)
-        day.git(day.root, "merge", "-q", "--ff-only", "b4")
-        day.git(day.root, "reset", "-q", "--hard", "origin/main")
-    for one in ("b4", "lost") if way == "after" else ("lost", "b4"):
-        if one == "b4":
-            day.land("b4")
-        else:
-            with radar.open_db(day.config, day.root, write=True) as db:
-                landings.remember(db, "repo", lost)
-    if "no log" in way:
-        day.git(day.root, "reflog", "expire", "--expire=now", "--all")
-    day.clock = itertools.count(int(time.time()) + days * 86_400)
     _, commit = first(day)
-    said = day.list(commit)[-1]
-    assert (f"the landing {NOWHERE[:7]}" in said) is asks_landing
-    assert ("a hand-in of EX-4" in said) is (days == 0)
-    assert ("EX-1 handed it in" in said) is not (asks_landing or not days)
+    day.item("EX-3", "b3", commit)
+    rewrite(day, "EX-3", "start", entry)
+    assert day.list(commit)[-1].endswith("  EX-3 handed it in, open.")
 
 
 @pytest.mark.parametrize("days", [0, 3])
-def test_an_older_build_beside_this_one_keeps_its_last_landing_alone(
+def test_only_what_is_known_to_be_older_than_a_commit_is_left_out(
     day: Day, days: int
 ) -> None:
-    """This version landed `b4` nine days ago. The older one lands now, and so many days later EX-1 makes the commit."""
-    now = int(time.time())
-    tip = day.commit(day.folder("b4"), "of this version")
-    day.clock = itertools.count(now - 9 * 86_400)
-    day.git(day.root, "merge", "-q", "--ff-only", "b4")
-    day.clock = itertools.count(now)
-    last = day.commit(day.root, "of the older one")
-    landed = landings.Landing("b4", tip, tip, ["b4"], onto=f"{tip}~1", applied=True)
+    """Nobody can look into any of these. So many days later EX-1 makes the commit."""
+    four = day.item("EX-4", "b4", "main")
+    rewrite(day, "EX-4", "submit", "'{}'")
+    day.commit(day.root, "ahead")
+    copy = day.land("b4")
+    day.git(day.root, "worktree", "remove", "--force", str(four))
+    day.git(day.root, "branch", "-qD", "b4")
+    thrown_away(day)
     with radar.open_db(day.config, day.root, write=True) as db:
-        landings.remember(db, "repo", landed)
-        db.execute(
-            "INSERT INTO meta(key,value) VALUES('last_apply:repo',?)",
-            (json.dumps(["b8", last, last, ["b8"]]),),
-        )
-    day.clock = itertools.count(now + days * 86_400)
+        for one, item in (("2" * 40, "EX-4"), (NOWHERE, "")):
+            row = landings.Landing("b8", one, one, ["b8"], onto=one, work_id=item)
+            landings.remember(db, "repo", replace(row, applied=True))
+    entry = json.dumps({"repo": "repo", "landed_sha": "2" * 40})
+    day.store(
+        "INSERT INTO work_events(work_id,kind,meta_json,created_at)"
+        " VALUES('EX-4','applied',?,?)",
+        *(entry, int(time.time())),
+    )
+    day.clock = itertools.count(int(time.time()) + days * 86_400)
     _, commit = first(day)
-    asked = f"what was landed before {last[:7]}" in day.list(commit)[-1]
-    assert asked is (days == 0)
+    said = timeless(day.list(commit))[-1]
+    assert (
+        f"the landing {NOWHERE[:7]} (may have brought it: some of it is not in Git here)"
+        in said
+    )
+    for other in (
+        "a hand-in of EX-4 from TIME (names no commit)",
+        "the landing 2222222 for EX-4 from TIME (may have brought it: some of it is not in Git here)",
+        f"the landing {copy[:7]} of 'b4' (may have brought it: some of it is not in Git here)",
+    ):
+        assert (other in said) is (days == 0), said
+
+
+@pytest.mark.parametrize(
+    "how", ["by an older build", "onto another branch", "before one that is finished"]
+)
+def test_a_landing_that_is_gone_is_named_whatever_was_landed_beside_it(
+    day: Day, how: str
+) -> None:
+    """Nine days ago `main` got the commit of `b4`. Today one of `b1` is taken back and thrown away."""
+    now, base = int(time.time()), day.head(day.root)
+    day.clock = itertools.count(now - 9 * 86_400)
+    tip = day.commit(day.folder("b4"), "old")
+    day.git(day.root, "merge", "-q", "--ff-only", "b4")
+    old = landings.Landing("b4", tip, tip, ["b4"], onto=base, root_branch="main")
+
+    def remember(row: landings.Landing) -> None:
+        with radar.open_db(day.config, day.root, write=True) as db:
+            landings.remember(db, "repo", row)
+
+    remember(replace(old, applied="finished" not in how))
+    day.clock = itertools.count(now)
+    if "another" in how:
+        day.git(day.root, "switch", "-qc", "release", base)
+    before, there = day.head(day.root), day.folder("b1", base)
+    commit, gone = day.commit(there, "wanted"), day.commit(there, "more")
+    day.folder("b2", commit)
+    if "older" in how:
+        # It writes down its last landing alone, beside the rows of this version.
+        last = json.dumps(["b1", gone, gone, ["b1"]])
+        with radar.open_db(day.config, day.root, write=True) as db:
+            db.execute(
+                "INSERT INTO meta(key,value) VALUES('last_apply:repo',?)", (last,)
+            )
+    else:
+        gone = day.land("b1")
+        day.git(day.root, "reset", "-q", "--hard", before)
+    if "another" in how:
+        day.git(day.root, "merge", "-q", "--ff-only", "b4")
+        remember(replace(old, root_branch="release", applied=True))
+        day.git(day.root, "switch", "-q", "main")
+    if "finished" in how:
+        # Its first run was cut off right after the root had moved.
+        remember(replace(old, applied=True))
+    day.git(day.root, "worktree", "remove", "--force", str(there))
+    day.git(day.root, "branch", "-qD", "b1")
+    day.git(day.root, "reflog", "expire", "--expire-unreachable=now", "--all")
+    day.git(day.root, "gc", "-q", "--prune=now")
+    assert f"the landing {gone[:7]} " in day.list(commit)[-1]
 
 
 def test_a_commit_that_is_made_again_is_no_older_than_that(day: Day) -> None:
@@ -654,7 +681,7 @@ def test_a_commit_that_is_made_again_is_no_older_than_that(day: Day) -> None:
     new = day.head(there)
     assert day.list(new)[0] == new[:7] + began
     assert "a hand-in of EX-4" in day.list(old)[-1]
-    assert "No item handed it in" in day.list(new)[-1]
+    assert "Nothing more is known of it here." in day.list(new)[-1]
 
 
 def test_commits_that_stand_together_are_as_old_as_the_first(day: Day) -> None:
@@ -664,23 +691,7 @@ def test_commits_that_stand_together_are_as_old_as_the_first(day: Day) -> None:
     day.clock = itertools.count(int(time.time()) + 3 * 86_400)
     new = day.commit(there, "more")
     assert "a hand-in of EX-1" in day.list(f"main..{new}")[-1]
-    assert "No item handed it in" in day.list(new)[-1]
-
-
-def test_of_a_hand_in_that_nobody_can_look_into_the_list_says_nothing(day: Day) -> None:
-    """Whoever made the commit has a clock that is two days ahead. So the list takes the second hand-in for an older one."""
-    there = day.folder("b1")
-    day.start(there, "EX-1")
-    before, day.clock = day.clock, itertools.count(int(time.time()) + 2 * 86_400)
-    commit = day.commit(there, "item", "wanted")
-    day.clock = before
-    day.submit(there, "EX-1")
-    day.submit(there, "EX-1")
-    day.store(
-        "UPDATE work_events SET meta_json='{}'"
-        " WHERE id=(SELECT max(id) FROM work_events WHERE kind='submit')"
-    )
-    assert day.list(commit)[-1].endswith("  EX-1 handed it in, open.")
+    assert "Nothing more is known of it here." in day.list(new)[-1]
 
 
 @pytest.mark.parametrize("way", ["as a copy", "as it was"])
@@ -741,25 +752,16 @@ def unreadable(day: Day, what: str) -> Path:
 def test_a_store_that_nobody_can_read_never_stands_for_nobody(
     day: Day, capsys: pytest.CaptureFixture[str], what: str
 ) -> None:
-    asked = denied(day)
+    _, commit = first(day)
+    day.land("b1")
     at = unreadable(day, what)
     capsys.readouterr()
-    assert run(day, "--commit", *asked) == 1
-    said = "\n".join(timeless(capsys.readouterr().out.splitlines()))
+    assert run(day, "--commit", commit) == 1
+    said = capsys.readouterr().out
     assert f"The {what} of this workspace can't be read (SQLITE_NOTADB)" in said
-    assert f"look at {at}" in said and "Made on 'b1'. On 'b3'" in said
-    assert [one for one in DENIALS if one in said] == []
-
-
-def test_of_a_line_that_was_never_fetched_nobody_says_what_it_lacks(day: Day) -> None:
-    _, commit = first(day)
-    day.commit(day.root, "ahead")
-    landed = day.land("b1")
-    settings = '[parity]\nline = "origin/release"\n'
-    (day.root / ".harness.toml").write_text(settings)
-    line = f"Landing {landed[:7]} of 'b1', made from {commit[:7]}. On 'main'."
-    [said] = [one for one in day.list(commit) if "Landing" in one]
-    assert said.endswith(line)
+    assert f"look at {at}" in said and "Made on 'b1'. On 'main', 'b1'." in said
+    assert ("EX-1 handed it in" in said) is (what == "landings")
+    assert ("Landing" in said) is (what == "work items")
 
 
 def test_a_history_that_was_fetched_in_part_never_stands_for_nobody(
@@ -774,15 +776,16 @@ def test_a_history_that_was_fetched_in_part_never_stands_for_nobody(
     how = ("--depth=2", "--no-single-branch", f"file://{day.root}")
     git(day.at, "clone", "-q", *how, str(clone), env={**os.environ})
     with radar.open_db(day.config, clone, write=True) as db:
-        landings.remember(db, "clone", landings.Landing("b1", commit, commit, ["b1"]))
+        onto = git(clone, "rev-parse", "HEAD").decode().strip()
+        row = landings.Landing("b1", commit, commit, ["b1"], onto=onto, applied=True)
+        landings.remember(db, "clone", row)
     capsys.readouterr()
     words = ["radar", "who", "--commit", commit, "--workspace", str(clone)]
     assert harness_cli.main(words) == 1
     said = capsys.readouterr().out
-    assert "    On 'origin/b1'." in said and "No item" not in said
-    # Nobody can say here that `origin/main` lacks it.
-    assert f"Landing {commit[:7]}. On 'origin/b1'.\n" in said
-    assert "missing above: the older history of clone (a shallow clone), " in said
+    assert "    On 'origin/b1'." in said
+    assert f"Landing {commit[:7]}, may have brought it: nobody knows if" in said
+    assert "missing above: the older history of clone (a shallow clone)." in said
 
 
 @pytest.mark.parametrize("lost", ["HEAD", "an object"])
@@ -809,7 +812,7 @@ def test_a_workspace_without_items_says_what_git_knows(
     assert timeless(capsys.readouterr().out.splitlines()) == [
         f"{commit[:7]}  TIME  Writer  ends?[2J here",
         "    Made on 'b1'. On 'b1'.",
-        "    No item handed it in and no landing brought it, as far as this workspace knows.",
+        f"    {NOTHING_MORE.format('the branches and the author')}",
     ]
 
 
@@ -964,7 +967,7 @@ def test_a_folder_of_several_repositories_knows_only_what_was_handed_in_there(
     _, commit = first(day)
     assert day.list(commit)[-1].endswith("  EX-1 handed it in, open.")
     said = who_has.lines_of(who_has.listing(config, ws, [commit]))[-1]
-    assert "No item handed it in" in said and "as far as this workspace knows" in said
+    assert "Nothing more is known of it here." in said
 
 
 def test_the_command_of_a_refusal_lists_them_from_any_folder(

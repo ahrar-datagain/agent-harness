@@ -2,13 +2,12 @@
 
 Each version that concluded that sent somebody to the wrong place on an ordinary day. So a
 line here is one fact that is written down somewhere: on which branch Git's log says that a
-commit was made, on which it lies, which item handed it in, and which landing took it. Those
-with a time come in that order. Whoever reads them judges.
+commit was made, on which it lies, which item handed it in, and which landing brought it.
+Those with a time come in that order. Whoever reads them judges.
 
-That something is not there is said only if there was everything to look at. What nobody can
-look into is named once, in `unread`: a hand-in whose commit is gone or was never written
-down, a history that was fetched in part, a store that is damaged. Then no line says "no",
-"not" or "nobody".
+No line says that something did not happen. Git throws commits away, the store forgets, and
+there are other machines. What may have had the commit too, and nobody can look into any
+more, is named once, in `unread`.
 
 The number of commands and of reads does not depend on how many commits are asked about.
 """
@@ -54,7 +53,7 @@ _COMMITS: Final = 5
 _FACTS: Final = 8
 _BLOCKS: Final = 20
 _SILENT: Final = 5
-# By so much the clocks of two machines can differ without anything wrong being said.
+# By so much the clocks of two machines can differ.
 _CLOCKS: Final = 86_400
 
 
@@ -91,7 +90,7 @@ def _items(config: paths.HarnessPaths, ws: Path) -> dict[str, _Item]:
     """All items of this workspace with what they handed in, in two reads for any number.
 
     Only what an entry says itself counts. An older version wrote down less, and one that is
-    damaged says nothing at all. Where that matters, `_Store.said` names it.
+    damaged says nothing at all.
     """
     with work.open_db(config, ws) as db:
         if db is None:
@@ -169,28 +168,33 @@ def _shown(repo: Path, commits: Sequence[str]) -> dict[str, Row]:
         # Without a commit Git would answer for the one that is checked out.
         return {}
     how = ("log", "--no-walk=unsorted", "--no-show-signature", "--stdin")
-    form = "--format=%H%x00%h%x00%at%x00%ct%x00%an%x00%s"
+    form = "--format=%H%x00%h%x00%at%x00%an%x00%s"
     raw = parity.read(repo, *how, form, data=lines(commits)).decode(errors="replace")
     found: dict[str, Row] = {}
     for row in raw.split("\n")[:-1]:
-        commit, short, at, committed, author, subject = row.split("\0", 5)
+        commit, short, at, author, subject = row.split("\0", 4)
         found[commit] = {
             **{"commit": commit, "short": short, "at": int(at)},
-            **{"committed": int(committed), "author": author, "subject": subject},
+            **{"author": author, "subject": subject},
         }
     return found
 
 
-def _history(repo: Path, tips: Sequence[str]) -> dict[str, list[str]]:
-    """The parents of each commit that these have, a commit before its parents.
+def _history(
+    repo: Path, tips: Sequence[str]
+) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """The parents of each commit that these have, a commit before its parents, and when each was made.
 
     That is all of the history. When Git leaves some of it out, as for `low..high`, it goes by
     the dates of the commits, and after one clock that was behind it names wrong ones.
     """
-    how = ("rev-list", "--topo-order", "--parents", "--stdin")
+    how = ("rev-list", "--topo-order", "--parents", "--timestamp", "--stdin")
     raw = parity.read(repo, *how, data=lines(tips)).decode("ascii")
-    rows = (row.split() for row in raw.splitlines())
-    return {commit: parents for commit, *parents in rows}
+    rows = [row.split() for row in raw.splitlines()]
+    return (
+        {commit: parents for _, commit, *parents in rows},
+        {commit: int(at) for at, commit, *_ in rows},
+    )
 
 
 class _Git:
@@ -201,7 +205,7 @@ class _Git:
     """
 
     def __init__(self, repo: Path, setting: str, others: Collection[str]) -> None:
-        self.repo = repo
+        self.repo, self.cut = repo, parity.history_cut(repo)
         refs, upstreams = parity.ref_inventory(repo)
         self.branches = {
             ref: tip
@@ -212,7 +216,7 @@ class _Git:
         self.line = parity.resolve_line(refs, upstreams, self.root, setting)[0] or ""
         tips = own_changes.here(repo, {*self.branches.values(), *others})
         self.bit = {tip: 1 << n for n, tip in enumerate(tips)}
-        self.parents = _history(repo, tips)
+        self.parents, self.times = _history(repo, tips)
         self.has = dict(self.bit)
         for commit, parents in self.parents.items():
             for parent in parents:
@@ -226,11 +230,6 @@ class _Git:
                 depth[self.branches[ref]],
             ),
         )
-        # When the root last got a commit, by Git's log of its branch.
-        self.got = dict[str, int]()
-        with suppress(OSError, ValueError):
-            moves = parity.ref_moves(repo, self.root)
-            self.got = {commit: at for _, commit, at, _ in moves}
 
     def holds(self, tip: str, bits: int) -> bool:
         """Whether it has a commit with these bits. It has none that anybody knows of if Git does not have it."""
@@ -294,46 +293,47 @@ class _Store:
     ) -> list[Row]:
         """What it says of a commit with these bits that was made then: the oldest first, and last what has no time.
 
-        What can have had it, and nobody can look into any more, goes to `unread`.
+        What may have had it too, and nobody can look into any more, goes to `unread`.
         """
-        found, later = list[tuple[When | None, Row]](), True
-        for when, one in reversed(self.landed):
-            name, ends = f"the landing {one.commit[:7]}", {one.commit, one.source_oid}
-            # Where nobody knows when the root got it, that was not after the next one.
-            later = git.got.get(one.commit, made if later else 0) >= made
-            if later and one.older:
-                # An older version kept the last landing alone.
-                unread[f"what was landed before {one.commit[:7]}"] = None
-            if not any(git.holds(end, bits) for end in ends):
-                if later and not ends <= git.bit.keys():
-                    unread[name] = None
-            # What was there before it, no landing has brought.
-            elif not git.holds(one.onto, bits):
+        found = list[tuple[When | None, Row]]()
+        for when, one in self.landed:
+            ends = {one.commit, one.source_oid}
+            has = any(git.holds(end, bits) for end in ends)
+            if git.holds(one.onto, bits) or not has and ends <= git.bit.keys():
+                # It was there before this landing, or is in none of its commits.
+                continue
+            item = self.items.get(one.work_id)
+            row = {"kind": "landing", "item": item.name if item else one.work_id}
+            row |= {"branch": one.branch, "commit": one.commit, "onto": one.onto}
+            row |= {"source": one.source_oid, "on": git.on(git.has.get(one.commit, 0))}
+            row |= {"sure": one.onto in git.bit and not git.cut}
+            if has:
+                found.append((when, row))
                 if one.onto not in git.bit:
                     # An older version did not write that down, or Git has thrown it away.
-                    unread[f"where {name} began"] = None
-                item, there = self.items.get(one.work_id), one.commit in git.bit
-                row = {"kind": "landing", "item": item.name if item else one.work_id}
-                row |= {"branch": one.branch, "commit": one.commit, "there": there}
-                row |= {"source": one.source_oid, "onto": one.onto}
-                row |= {"on": git.on(git.has[one.commit]) if there else []}
-                found.append((when, row))
-        found.reverse()
+                    unread[f"where the landing {_landing(row)} began"] = None
+                continue
+            # A copy is as old as its landing. When it is gone too, only the item can have the time.
+            at = when[0] if when else git.times.get(one.commit, made)
+            if at >= made:
+                name = _landing(row) + (f" from {_when(at)}" if when else "")
+                why = "(may have brought it: some of it is not in Git here)"
+                unread[f"the landing {name} {why}"] = None
         for wid, given in self.given.items():
-            item, heads = self.items[wid], self.began[wid]
+            item = self.items[wid]
             for (at, _), commit in given:
                 if commit not in git.bit and at >= made:
-                    unread[f"a hand-in of {item.name} from {_when(at)}"] = None
+                    why = (
+                        "its commit is not in Git here" if commit else "names no commit"
+                    )
+                    unread[f"a hand-in of {item.name} from {_when(at)} ({why})"] = None
             if had := [when for when, commit in given if git.holds(commit, bits)]:
-                begun = any(git.holds(head, bits) for head in heads)
-                if not begun and not (heads and git.bit.keys() >= {*heads}):
-                    unread[f"what {item.name} started from"] = None
+                begun = any(git.holds(head, bits) for head in self.began[wid])
                 last, now = given[-1]
-                gone = now in git.bit and not git.holds(now, bits)
                 row = {"kind": "hand-in", "item": item.name, "state": item.state}
-                row |= {"ticket": item.ticket, "there_at_its_start": begun}
-                # Handed in again since, and without it.
-                row |= {"gone_since": last[0] if gone else None}
+                row |= {"ticket": item.ticket, "there_at_its_start": begun or None}
+                # Handed in again since, and nobody knows that it still has it.
+                row |= {"again": None if git.holds(now, bits) else last[0]}
                 found.append((had[0], row))
         found.sort(key=lambda one: (one[0] is None, one[0] or (0, 0)))
         return [{"at": when[0] if when else None, **row} for when, row in found]
@@ -366,9 +366,7 @@ def _blocks(
                 "made_on": where,
                 "on": git.on(bits),
                 "said": store.said(
-                    *(git, bits),
-                    min(shown[one]["committed"] for one in some) - _CLOCKS,
-                    unread,
+                    git, bits, min(git.times[one] for one in some) - _CLOCKS, unread
                 ),
             }
             for (bits, where), some in blocks.items()
@@ -456,34 +454,23 @@ def listing(
             records = history.get(name, landings.Records())
             if records.damaged:
                 unread[f"a landing in {name}"] = None
-            if parity.history_cut(repo):
-                unread[f"the older history of {name} (a shallow clone)"] = None
             store = _store(name, items, landings.settled(repo, records).landed[::-1])
             ends = {end for one in asked for end in (one.low, one.high) if end}
             setting = parity.line_override(policy, repo.name)
             git = _Git(repo, setting, ends | store.tips())
+            if git.cut:
+                unread[f"the older history of {name} (a shallow clone)"] = None
             unread |= {
                 f"the commit of {git.name(ref)!r} in {name}": None
                 for ref, tip in git.branches.items()
                 if tip not in git.bit
             }
-            # Of a line that was never fetched nobody can say what is not on it.
-            line = git.name(git.line) if git.line in git.branches else ""
-            blocks = _blocks(git, store, asked, unread)
-            found.append({"repo": name, "line": line, **blocks})
+            found.append({"repo": name, **_blocks(git, store, asked, unread)})
         except (HarnessError, OSError, ValueError) as exc:
             # It can be the one that has them.
             known |= {*words}
             why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
             shut.append(f"{name} ({why}): {parity.unreadable(repo)}")
-    if unread or shut:
-        # Then nobody can say of anything that it is not there.
-        for one in found:
-            one["line"] = ""
-            for row in (row for block in one["blocks"] for row in block["said"]):
-                if row["kind"] == "hand-in":
-                    begun = row["there_at_its_start"] or None
-                    row |= {"there_at_its_start": begun, "gone_since": None}
     return {
         **{"repos": found, "asks": asks, "unread": [*unread], "shut": shut},
         "unknown": [word for word in words if word not in known],
@@ -501,32 +488,32 @@ def _plain(text: str) -> str:
     return "".join(letter if letter.isprintable() else "?" for letter in text)
 
 
-def _sentence(one: Row, line: str, asks: str, several: bool, whole: bool) -> str:
+def _landing(one: Row) -> str:
+    of = f" of {one['branch']!r}" if one["branch"] else ""
+    return one["commit"][:7] + of + (f" for {one['item']}" if one["item"] else "")
+
+
+def _sentence(one: Row, asks: str, several: bool) -> str:
     """One fact of the store in words."""
-    who = one["item"] + (", which asks" if one["item"] == asks != "" else "")
+    who = ", which asks" if one["item"] == asks != "" else ""
     it, were = ("them", "They were") if several else ("it", "It was")
     if one["kind"] == "landing":
-        of = f" of {one['branch']!r}" if one["branch"] else ""
-        of += f" for {who}" if who else ""
+        said = f"Landing {_landing(one)}{who}"
         if one["source"] != one["commit"]:
-            of += f", made from {one['source'][:7]}"
-        there = ""
-        if one["on"]:
-            # The first is the published line, or else the root.
-            there = f" On {one['on'][0]!r}"
-            there += f", not on {line!r}." if line and line != one["on"][0] else "."
-        elif whole:
-            there = " On no branch any more."
-            if not one["there"]:
-                there = " Git doesn't have this commit any more."
-        return f"Landing {one['commit'][:7]}{of}.{there}"
-    said = f"{who}{',' * (who != one['item'])} handed {it} in, {one['state']}"
+            said += f", made from {one['source'][:7]}"
+        if not one["sure"]:
+            said += (
+                f", may have brought {it}: nobody knows if {were.lower()} there before"
+            )
+        # The first one is the published line, or else the root.
+        return said + "." + (f" On {one['on'][0]!r}." if one["on"] else "")
+    said = f"{one['item']}{who}{',' * bool(who)} handed {it} in, {one['state']}"
     said += f", ticket last seen as {one['ticket']!r}." if one["ticket"] else "."
     if one["there_at_its_start"]:
         said += f" {were} already there when {one['item']} started."
-    if one["gone_since"] is not None:
-        since = _when(one["gone_since"])
-        said += f" Its hand-in of {since} does not have {it} any more."
+    if one["again"] is not None:
+        since = _when(one["again"])
+        said += f" Its last hand-in, from {since}, is not known to have {it}."
     return said
 
 
@@ -540,7 +527,7 @@ def _others(block: Row, asks: str) -> list[Row]:
     return [one for one in block["said"] if not asks or one["item"] != asks]
 
 
-def _block(block: Row, line: str, asks: str, whole: bool) -> list[str]:
+def _block(block: Row, asks: str) -> list[str]:
     some, made, on = block["commits"], block["made_on"], block["on"]
     it = "them" if len(some) > 1 else "it"
     out = [
@@ -549,12 +536,9 @@ def _block(block: Row, line: str, asks: str, whole: bool) -> list[str]:
     ]
     if more := some[_COMMITS:]:
         out.append(f"and {len(more)} more, up to {more[-1]['short']}")
-    where = f"On {named(on)}." if on else "On no branch here." if whole else ""
-    if made:
-        lost = f", which does not have {it}" if whole and made not in on else ""
-        where = f"Made on {made!r}{lost}. {where}"
+    where = [f"Made on {made!r}."] * bool(made) + [f"On {named(on)}."] * bool(on)
     if where:
-        out.append(f"    {where.rstrip()}")
+        out.append(f"    {' '.join(where)}")
     said, over = block["said"], max(0, len(block["said"]) - _FACTS)
     # On an unpublished root every later item has what is below. Those go first, the newest of
     # them before the others.
@@ -562,14 +546,14 @@ def _block(block: Row, line: str, asks: str, whole: bool) -> list[str]:
     for n, one in enumerate(said):
         if n not in last:
             when = "time not stored" if one["at"] is None else _when(one["at"])
-            fact = _sentence(one, line, asks, len(some) > 1, whole)
+            fact = _sentence(one, asks, len(some) > 1)
             out.append(f"    {when:<15}  {fact}")
     if over:
         out.append(f"    and {over} more from the store. `--json` has them all.")
-    if whole and not _others(block, asks):
-        other = " other" if block["said"] else ""
+    if not _others(block, asks):
+        where = "the branches and the author" if on else "the author"
         out.append(
-            f"    No{other} item handed {it} in and no{other} landing brought {it}, as far as this workspace knows."
+            f"    Nothing more is known of {it} here. Look at {where}, and run this on the other machines."
         )
     return out
 
@@ -577,8 +561,6 @@ def _block(block: Row, line: str, asks: str, whole: bool) -> list[str]:
 def lines_of(found: Row) -> list[str]:
     """The list for whoever reads it in a terminal. What it leaves out, it counts."""
     out, left = list[str](), [0, 0]
-    # Only then does a line that is missing say that there is nobody.
-    whole = not found["shut"] and not found["unread"]
     for repo in found["repos"]:
         if len(found["repos"]) > 1:
             out.append(f"{repo['repo']}:")
@@ -586,7 +568,7 @@ def lines_of(found: Row) -> list[str]:
         said = [one for one in repo["blocks"] if _others(one, asks)]
         rest = [one for one in repo["blocks"] if not _others(one, asks)]
         for block in (*said[:_BLOCKS], *rest[:_SILENT]):
-            out += _block(block, repo["line"], asks, whole)
+            out += _block(block, asks)
         if repo["empty"]:
             out.append(f"There is no commit in {named(repo['empty'])}.")
         for n, some in enumerate((said[_BLOCKS:], rest[_SILENT:])):

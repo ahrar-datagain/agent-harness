@@ -2752,7 +2752,7 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     if first:
         trace = f"{first['item']['id']} handed it in, open."
     elif "gone" in parent:
-        trace = "No other item handed it in and no other landing brought it"
+        trace = "Nothing more is known of it here."
     elif "remote" in parent:
         trace = "'origin/parent'"
     shown = listed_by_the_only_command(said, root)
