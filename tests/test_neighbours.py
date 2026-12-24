@@ -485,7 +485,7 @@ def test_two_that_are_in_touch_are_told_only_if_they_go_on_without_a_word(
     talk(one)
     one.edits(a, "found += row", "found += 2 * row")
     one.edits(b, "found += row", "found += 3 * row")
-    one.look()
+    one.look(now + 5)
     assert not one.told("alpha") and not one.told("beta")
     assert "· settled ·" in str(neighbours.render(one.seen("beta"), time.time()))
     assert not one.seen("beta")["waiting_here"]
@@ -498,6 +498,46 @@ def test_two_that_are_in_touch_are_told_only_if_they_go_on_without_a_word(
     one.look(now + 7310)
     for name in ("alpha", "beta"):
         assert "Settle it directly" in one.told(name), name
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_what_counts_is_when_they_talked_and_not_when_a_machine_hears_of_it(
+    one: Machine, late: bool
+) -> None:
+    """They talked, and then both began to change the same."""
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.look()
+    now = time.time()
+    one.edits(a, "found += row", "found += 2 * row", when=now + 5)
+    one.edits(b, "found += row", "found += 3 * row", when=now + 5)
+    if late:
+        # The word of the talk comes only when the line lies ready.
+        one.look(now + 6)
+        assert neighbours.lying(one.config.state)
+    one.wrote("alpha", one, "beta", when=now + 1)
+    one.wrote("beta", one, "alpha", when=now + 1)
+    one.look(now + 8)
+    assert not one.told("alpha") and not one.told("beta")
+    one.edits(b, "found += 3 * row", "found += 4 * row", when=now + 3600)
+    one.look(now + 3601)
+    for name in ("alpha", "beta"):
+        assert "Settle it directly" in one.told(name), name
+
+
+def test_whoever_has_agreed_before_the_first_look_is_not_told_later(
+    one: Machine,
+) -> None:
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.look()
+    now = time.time()
+    one.edits(a, "found += row", "found += 2 * row", when=now + 1)
+    one.edits(b, "found += row", "found += 3 * row", when=now + 2)
+    one.wrote("alpha", one, "beta", when=now + 5)
+    one.wrote("beta", one, "alpha", when=now + 5)
+    one.look(now + 8)
+    one.edits(b, "found += 3 * row", "found += 4 * row", when=now + 3600)
+    one.look(now + 3601)
+    assert not one.told("alpha") and not one.told("beta")
 
 
 def test_what_lies_ready_is_taken_back_once_they_have_talked(one: Machine) -> None:
