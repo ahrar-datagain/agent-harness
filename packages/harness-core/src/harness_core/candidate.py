@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -299,17 +299,17 @@ def _rechained(what: str) -> bool:
     )
 
 
-def _way_out(
+def _lost(
     repo: Path,
     graph: Graph,
     record: Candidate,
     key: str,
-    unit: str,
     others: list[Member],
     old: str,
     new: str,
+    among: Collection[str],
 ) -> str:
-    """The rebase of a unit's branch, or what that would take from the only one who has it.
+    """Name those of `among` that the old tip has, and neither the new one nor anybody else.
 
     A replay and a writer's own rebase copy a commit under another ID. The copy has the
     same author, date, message and changed lines, whatever is around those.
@@ -328,7 +328,7 @@ def _way_out(
         *(m.sources[key].commits for m in others if key in m.sources),
     )
     under, lost = below(old), list[str]()
-    if gone := under - kept:
+    if gone := (under - kept).intersection(among):
         forks = {p for c in under for p in graph[c]} - graph.keys()
         heads = [record.base[key], *gone, *(kept & graph.keys())]
         mark = token_hex(16)
@@ -346,10 +346,25 @@ def _way_out(
             for c, name, what in rows
             if c in gone and what not in known and not _rechained(what)
         ]
+    return landed_sources.named(lost)
+
+
+def _way_out(
+    repo: Path,
+    graph: Graph,
+    record: Candidate,
+    key: str,
+    unit: str,
+    others: list[Member],
+    old: str,
+    new: str,
+) -> str:
+    """The rebase of a unit's branch, or what that would take from the only one who has it."""
+    lost = _lost(repo, graph, record, key, others, old, new, graph)
     if not lost:
         return f"Run `git rebase --onto {new} {old}` on {unit}'s branch."
     return (
-        f"{unit}'s branch also has {landed_sources.named(lost)}. If that goes, neither the"
+        f"{unit}'s branch also has {lost}. If that goes, neither the"
         " published line nor another unit has it, so no command is printed here. Hand it"
         f" in with {unit}, or take it out on purpose."
     )
@@ -1053,9 +1068,21 @@ def _members(
                 command = _accept_command(
                     unit, named, tips, rechain, current.generation
                 )
+                others = [m for m in members if m is not found]
+                leaves = "".join(
+                    f"In {key} neither the new tip, the published line nor another unit has {lost}. "
+                    for key, tip in tips.items()
+                    if (s := found.sources.get(key))
+                    if (
+                        lost := _lost(
+                            *(repos[key], graphs[key], current, key),
+                            *(others, s.tip, tip, s.commits),
+                        )
+                    )
+                )
                 raise work.LocalRefusal(
                     "candidate_changed_source",
-                    f"{unit} · {found.owner} {old} → {named} {updated}. To replace it run {command}.",
+                    f"{unit} · {found.owner} {old} → {named} {updated}. {leaves}To replace it run {command}.",
                 )
             tips = updated
         elif again:
