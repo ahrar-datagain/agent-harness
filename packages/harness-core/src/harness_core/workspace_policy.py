@@ -373,12 +373,13 @@ def _held(root: Path, name: str) -> Path:
     checkouts of its repositories. If those all come from the project whose own file such a link leads to, it is that file.
     Any other link stays one, and `_opened` refuses it: otherwise a folder could take over what another project allows.
     A checkout can say that it comes from anywhere, so the project has to name it as well."""
-    from harness_core import parity, radar
-
     path = root / name
     leads = Path(os.path.realpath(path))
     if leads == path:
         return path
+    # Only here. A hook asks for the sensors' settings after every edit, and seldom is there a link.
+    from harness_core import parity, radar
+
     try:
         inside = _repositories(root)
     except OSError:
