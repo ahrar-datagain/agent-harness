@@ -30,10 +30,8 @@ SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
 FEW: Final = 3
-"""Whoever changes a function that somebody else has changed is told all the same, if no more threads than these change it.
-What more of them change is a large screen or a helper of many tests, as real lists show."""
-NOW_S: Final = 3600
-"""And if that was not longer ago. Otherwise all of a morning would be told at once when a list begins."""
+"""Two that change one function are told all the same, if no more threads than these change it. What more of them change is
+a large screen or a helper of many tests, as real lists show."""
 READY: Final = -1.0
 """Stands for the time at which something was told that lies ready and was not read yet."""
 MOST: Final = 20
@@ -557,14 +555,14 @@ def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
     return mine > theirs if abs(mine - theirs) > SAME_S else me < peer
 
 
-def _real(
-    all_: World, found: Found, here: str, now: float
-) -> dict[tuple[str, str, str], bool]:
+def _real(all_: World, found: Found, here: str) -> dict[tuple[str, str, str], bool]:
     """What is told, because somebody has to do something with it. All else that two threads share is only listed.
 
-    True is much of what one of them changes, or one number for two migrations: then all that they share is told to both.
-    False is one function that both change. That is told only to the one that changes it now, because nobody knows whether
-    their lines meet. Where the whole file is the place, all that the two do in it is shared."""
+    True is much of what one of them changes, or one number for two migrations: then all that they share is told, and one
+    of the two is asked to write. False is one function that both change. Nobody knows whether their lines meet, so each
+    is told, and no time decides it: two machines never have quite the same ones. Of the first three such threads the one
+    that had finished long before was the first to write. Where the whole file is the place, all that they do in it is
+    shared."""
     size: dict[Address, int] = defaultdict(int)
     for by in all_.changes.values():
         for who, places in by.items():
@@ -590,8 +588,7 @@ def _real(
         or peer
         and one.said["place"]
         and one.people <= FEW
-        and one.mine > now - NOW_S
-        and _begins((here, me), address(peer), one.mine, one.theirs)
+        and not all_.people[here, me]["finished"]
     }
 
 
@@ -618,10 +615,12 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     for (me, peer, _), (mine, theirs, *_) in found.items():
         a, b = last_.get((me, peer), (0.0, 0.0))
         last_[me, peer] = max(a, mine), max(b, theirs)
-    real = _real(all_, found, here, now)
+    real = _real(all_, found, here)
     rows: list[tuple[Any, ...]] = []
     ready: dict[str, list[Row]] = defaultdict(list)
-    for (me, peer, thing), (mine, theirs, _, said) in found.items():
+    # The latest first. Only the first few are named in one reading.
+    in_turn = sorted(found.items(), key=lambda one: -max(one[1].mine, one[1].theirs))
+    for (me, peer, thing), (mine, theirs, _, said) in in_turn:
         # Nobody could have said it before both machines knew of each other.
         base = max(
             since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
@@ -631,7 +630,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
         began, last, at, settled, light = old.get(key, (now, 0.0, 0.0, 0, 0))
         again = latest > max(base, last + SAME_S)
         if at == 0 and again or light and real.get(key):
-            # Now it is much. So far only one of them was told, and nobody was asked to write.
+            # Now it is much. So far nobody was asked to write.
             at = None
         if at is None:
             # It begins when it is told. Until then it is only listed.

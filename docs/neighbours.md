@@ -19,14 +19,14 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
   - What the two share is a tenth or more of what one of them changes. Whoever takes away or rewrites a whole file shares
     every place in it. Then all that they share is named, and both are told.
   - Both have a migration with the same number. Both are told.
-  - It changes a function that somebody else has changed and not published, however long ago, and no more than three
-    threads change it. Only the one that changes it now is told, with "Write to it only if your lines meet". If the other
-    one takes it up again later, it is told then. What more than three threads change is mostly a large screen or a helper
-    of many tests.
+  - Both change the same function, however long ago, and no more than three threads change it. Both are told "Write to it
+    only if your lines meet". Nobody can see from here whether they do, so nobody waits for an answer. What more than
+    three threads change is mostly a large screen or a helper of many tests.
 - **Everything else is a small part and only listed**, in `harness radar` and `harness radar who`. Most threads of a large
   project share something small with many others. A small part that grows is told then.
-- **Each is told by its own machine**, once for each pair and place. More edits there are no new reason.
-- **Where both are told, only one is asked to write**: the one whose change made them meet. The other one reads "It has
+- **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
+  other threads are named in one reading: first those that wait for an answer, then those who were at it last.
+- **Where an answer is expected, only one is asked to write**: the one whose change made them meet. The other one reads "It has
   been told to write to you, so answer there", and the call for the case that nothing comes by its next turn.
 - A thread that rests reads its lines when its next turn starts. Until then it changes nothing.
 - A child thread that is done is named as finished, with its branch and the thread it worked for. A message to it would
@@ -127,6 +127,10 @@ or by path, also with `*`:
 [neighbours]
 ignore = ["registry.json", "app/generated/*"]
 ```
+
+While that file cannot be read, the last settings that could be read go on, and `harness radar` says so. A change holds for
+a thread that works within ten minutes, and for one that rests when its folder is read again: that took up to 42 minutes
+on a machine with 50 folders.
 
 `harness radar config --disable` switches it off for a project, and then nothing in it is read. `HARNESS_RADAR=0` does it
 for a session.

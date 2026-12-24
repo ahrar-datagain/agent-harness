@@ -266,7 +266,9 @@ def news(state: Path, me: Iterable[str], now: float) -> str:
     said = [one for thread in me for one in take(state, thread)]
     # A crowd is no longer told, but may still lie there from before.
     peers = _by_peer(one for one in said if one["peer"])
-    out = [line for things in [*peers.values()][:_MOST] for line in about(things, now)]
+    # Where an answer is expected comes first. The rest is only named once.
+    first = sorted(peers.values(), key=lambda of: all(t.get("light") for t in of))
+    out = [line for things in first[:_MOST] for line in about(things, now)]
     if len(peers) > _MOST:
         out.append(
             f"{len(peers) - _MOST} more threads change the same places as you: {MORE}."

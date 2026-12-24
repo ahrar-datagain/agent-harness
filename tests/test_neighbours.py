@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours_look import ALL_S
+from harness_core.threads import Address
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -391,58 +393,114 @@ def test_a_small_part_is_listed_and_interrupts_nobody(one: Machine) -> None:
     assert "Not settled yet" in str(neighbours.short(one.seen("alpha"), time.time()))
 
 
-def test_whoever_changes_a_function_that_is_open_elsewhere_is_told_and_only_it(
+def test_two_that_change_one_function_are_told_whatever_else_they_change(
     one: Machine, another: Callable[[str], Machine]
 ) -> None:
-    """The other one had finished it in the morning, and not published it."""
+    """One had finished it in the morning, and not published it."""
     two = another("two")
     a, b = one.thread("alpha"), two.thread("beta")
     adds_much(one, a)
     adds_much(two, b)
-    now = time.time()
-    two.edits(b, "found += row", "found += 3 * row", when=now - 14_000)
+    two.edits(b, "found += row", "found += 3 * row", when=time.time() - 14_000)
 
-    def looks(later: float) -> None:
-        one.look(now + later)
-        two.look(now + later)
+    def looks() -> None:
+        one.look()
+        two.look()
         one.meets(two)
 
-    looks(0)
-    one.edits(a, "found += row", "found += 2 * row", when=now + 10)
-    looks(20)
-    first, way = one.told("alpha").splitlines()
-    assert "also changes total in app.py (project)." in first
-    to = f'`t3_thread_send(threadId="mcp:beta", environmentId="{two.id}")`'
-    assert way == f"Write to it only if your lines meet: {to}"
-    assert not two.told("beta"), "it does nothing there now"
-    # Nobody has to answer, so nobody waits for one.
-    seen = one.seen("alpha")
-    assert not seen["waiting_here"] and not neighbours.short(seen, now, always=False)
-    assert "a small part" in str(neighbours.render(seen, now))
-    # Not at each edit, and not when nothing new has happened.
-    one.edits(a, "found += 2 * row", "found += 5 * row", when=now + 200)
-    looks(210)
-    looks(9000)
-    assert not one.told("alpha") and not two.told("beta")
-    assert not one.seen("alpha")["waiting_here"]
-    # Whoever takes it up again later is then the one that changes it now. Once for each of the two.
-    two.edits(b, "found += 3 * row", "found += 4 * row", when=now + 9100)
-    looks(9110)
-    assert "Write to it only if your lines meet" in two.told("beta")
-    assert not one.told("alpha")
-    one.edits(a, "found += 5 * row", "found += 6 * row", when=now + 9300)
-    two.edits(b, "found += 4 * row", "found += 7 * row", when=now + 9500)
-    looks(9600)
+    looks()
+    one.edits(a, "found += row", "found += 2 * row")
+    looks()
+    for machine, me, other, there in (
+        (one, "alpha", "beta", two),
+        (two, "beta", "alpha", one),
+    ):
+        first, way = machine.told(me).splitlines()
+        assert f"The work of {other}" in first
+        assert "also changes total in app.py (project)." in first
+        to = f'threadId="mcp:{other}", environmentId="{there.id}"'
+        assert way == f"Write to it only if your lines meet: `t3_thread_send({to})`"
+        # Nobody has to answer, so nobody waits for one.
+        now = time.time()
+        machine.look(now + 100)
+        seen = machine.seen(me)
+        assert not seen["waiting_here"]
+        assert not neighbours.short(seen, now, always=False)
+        assert "a small part" in str(neighbours.render(seen, now))
+    # Once for each of them, and not at each edit.
+    one.edits(a, "found += 2 * row", "found += 5 * row", when=time.time() + 90)
+    two.edits(b, "found += 3 * row", "found += 4 * row", when=time.time() + 90)
+    looks()
     assert not one.told("alpha") and not two.told("beta")
 
 
-def test_what_was_told_to_one_is_told_to_both_once_it_is_much(one: Machine) -> None:
+KINDS: dict[str, dict[str, Any]] = {
+    "running": dict(state="running", finished=False),
+    "resting": dict(state="completed", finished=False),
+    "done": dict(state="completed", finished=True),
+}
+
+
+@pytest.mark.parametrize("ago", [5, 58, 600, 18_000])
+@pytest.mark.parametrize("two", [False, True])
+def test_no_open_thread_is_left_out(ago: float, two: bool) -> None:
+    """Whatever each of the two is, whoever was first, and however long the word of it was on its way."""
+    now = 1_790_000_000.0
+    a, b = ("m1", "mcp:a"), ("m2" if two else "m1", "mcp:b")
+    for kind, other in product(KINDS, KINDS):
+        for first, later in ((a, b), (b, a)):
+            made = {first: now - 10 - ago, later: now - 10}
+            about = dict(title="T", ticket="", last=now, parent="", repos=["r"])
+            people = {a: {**about, **KINDS[kind]}, b: {**about, **KINDS[other]}}
+            told: set[Address] = set()
+            for here in {a[0], b[0]}:
+                all_ = neighbours_list.World({}, people=people, names={"r": "r"})
+                for who, when in made.items():
+                    late = 0 if who[0] == here else 4
+                    all_.add("r", "a.py", who, {"total": when + late})
+                    much = {f"f{n}": now - 90_000 for n in range(20)}
+                    all_.add("r", f"{who[1]}.py", who, much)
+                found = neighbours_list.overlaps(all_, here)
+                real = neighbours_list._real(all_, found, here)  # pyright: ignore[reportPrivateUsage]
+                assert not any(real.values()), "it is a small part of what they do"
+                told |= {(here, me) for me, _, _ in real}
+            assert told == {who for who in (a, b) if not people[who]["finished"]}
+
+
+def test_where_an_answer_is_expected_comes_first(one: Machine) -> None:
+    """Only three other threads are named in one reading. One number for two migrations must not be the fourth."""
+    many = "".join(f"\n\ndef g{n}(x):\n    return x + {n}\n" for n in range(4))
+    (one.root / "many.py").write_text(CODE + many)
+    one.git("add", "many.py")
+    one.git("commit", "-qm", "many")
+    one.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    a, *others = much_else(one, *(f"n{n}" for n in range(5)))
+    for n, at in enumerate(others):
+        old, new = f"x + {n}\n", f"x * {n}\n"
+        one.edits(at, old, new, "many.py", when=time.time() + 50 + n)
+        one.edits(a, old, f"x - {n}\n", "many.py")
+    for at in (a, others[0]):
+        file = at / f"alembic/versions/0007_{at.name}.py"
+        file.parent.mkdir(parents=True)
+        file.write_text(f"revision = '{at.name}'\n")
+        os.utime(file, (time.time() + 2, time.time() + 2))
+        one.ask(at)
+    one.look()
+    first, way, *rest = one.told("n0").splitlines()
+    assert '"The work of n1"' in first and "migration 0007" in first
+    assert "Settle it directly" in way
+    # Then those who were at it last.
+    assert '"The work of n4"' in rest[0] and '"The work of n3"' in rest[2]
+    assert len(rest) == 5 and "1 more threads change the same places" in rest[-1]
+
+
+def test_what_was_only_a_hint_is_told_again_once_it_is_much(one: Machine) -> None:
     a, b = much_else(one)
     one.edits(b, "found += row", "found += 3 * row", when=long_ago())
-    one.look()
     one.edits(a, "found += row", "found += 2 * row")
     one.look()
-    assert "only if your lines meet" in one.told("alpha") and not one.told("beta")
+    for name in ("alpha", "beta"):
+        assert "only if your lines meet" in one.told(name), name
     one.git("reset", "-q", "--soft", "main", at=a)
     one.git("rm", "-qf", "alpha.py", at=a)
     one.ask(a)
@@ -450,25 +508,6 @@ def test_what_was_told_to_one_is_told_to_both_once_it_is_much(one: Machine) -> N
     assert "Write to it now" in one.told("alpha")
     assert "It has been told to write to you" in one.told("beta")
     one.look()
-    assert not one.told("alpha") and not one.told("beta")
-
-
-def test_of_two_at_the_same_time_the_later_one_is_told(one: Machine) -> None:
-    a, b = much_else(one)
-    now = time.time()
-    one.edits(a, "found += row", "found += 2 * row", when=now + 10)
-    one.edits(b, "found += row", "found += 3 * row", when=now + 600)
-    one.look(now + 610)
-    assert not one.told("alpha")
-    assert "only if your lines meet" in one.told("beta")
-
-
-def test_a_morning_is_not_told_at_once(one: Machine) -> None:
-    """A list that begins, or that a project is let into again, has much that is some hours old."""
-    a, b = much_else(one)
-    one.edits(b, "found += row", "found += 3 * row")
-    one.edits(a, "found += row", "found += 2 * row", when=time.time() + 60)
-    one.look(time.time() + 60 + neighbours_list.NOW_S)
     assert not one.told("alpha") and not one.told("beta")
 
 
