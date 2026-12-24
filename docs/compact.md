@@ -29,6 +29,16 @@ A logical point is one of:
   summary line. Leading `cd dir &&` and `git add ... &&` steps and a `$(...)`
   message are fine. Nested shell scripts, other chains, `;`, `||`, pipes and
   dry runs (`--dry-run`, `--short`, `--porcelain`) do not count.
+- a `git commit` that Git's own log shows. This is for `-q`, where Git prints no
+  summary, and for a commit with other steps around it. The commit has to be in
+  the log of the folder that the command names, made during this call, and its
+  subject has to stand in the command, as a whole line or between quotes. So what
+  somebody else commits in a shared folder does not count. Nor does an amend
+  without a new message, a message from a file, a dry run, a commit that counted
+  already, or what a rebase or cherry-pick replays. This needs Claude Code
+  2.1.119 or later, which says how long a call took. After a failed call, such as
+  a commit whose push was refused, Claude Code runs another hook and nothing
+  counts.
 
 Context size is read from the tail of the session's own transcript, counted
 the way T3 Code counts it. The hook never reads across a compaction, and
@@ -51,6 +61,9 @@ T3 Code the checkpoint follows the T3 thread, so a prepared compaction copy
 with a new native session finds it. Advice bookkeeping follows the native
 session. A subagent has its own checkpoint and advice counters. Restoring
 a checkpoint and resetting its edit count happen under the same lock.
+
+For a commit without a printed summary the hook starts `git reflog` in that
+folder, reads at most 20 lines and keeps the id alone.
 
 The hook reads a transcript only when it is the session's own file
 (`<session_id>.jsonl`) directly inside a project folder of the installed
