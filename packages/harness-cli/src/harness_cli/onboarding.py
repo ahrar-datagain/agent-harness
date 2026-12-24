@@ -517,9 +517,11 @@ def run_sync_check() -> Check:
 
 def line_versions_check() -> Check | None:
     """Tell when a person has to look after the model versions."""
+    code = "t3.line_versions"
     if not line_versions.switched_on():
-        return None
-    code, snapshot = "t3.line_versions", catalog.Catalog()
+        wrong = line_versions.trouble()
+        return Check("t3", code, "you", wrong) if wrong else None
+    snapshot = catalog.Catalog()
     try:
         look = version_trials.view(snapshot)
     except HarnessError as exc:

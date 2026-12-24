@@ -10,6 +10,7 @@ import pytest
 import harness_cli
 from harness_core import (
     consult,
+    history_night,
     line_versions,
     paths,
     radar,
@@ -67,7 +68,7 @@ effort = "xhigh"
 
 @pytest.mark.parametrize(
     "off",
-    [None, "", "[model_versions]\non = false\n", "[model_versions]\non = 1\n", "["],
+    [None, "", "[model_versions]\non = false\n", "[model_versions]\non = 1\n"],
 )
 def test_nobody_reads_or_says_anything(
     host: Host,
@@ -106,6 +107,55 @@ def test_nobody_reads_or_says_anything(
     switch("[model_versions]\non = true\n")
     assert answers(host, tmp_path, capsys) == found
     assert not line_versions.store().parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("[rooom]\n\n[model_versions]\non = true\n", "(unknown part, known are"),
+        ("[model_versions\non = true\n", "(not readable as toml)"),
+        (None, "(not a plain file)"),
+    ],
+)
+def test_a_file_that_nobody_can_read_is_said_everywhere(
+    host: Host,
+    ledger: Ledger,
+    tmp_path: Path,
+    capsys: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str | None,
+    why: str,
+) -> None:
+    """One slip in it must not end what people decided without a word."""
+    from harness_cli import onboarding
+
+    at(host, 1)
+    host.say("back", B, "owner")
+    kept = line_versions.store().read_bytes()
+    file = paths.resolve().host_toml
+    switch(text)
+    if text is None:
+        file.mkdir()
+    # It gives what a machine gives that follows nothing. But now that is said.
+    assert host.model() == B and not line_versions.switched_on()
+    monkeypatch.setattr(history_night, "line", lambda: "Some news.")
+    said = f"{file} is not valid {why}"
+    brief, _ = radar.build_brief(paths.resolve(), tmp_path, shm_root=tmp_path / "no")
+    first, warning, *rest = brief.splitlines()
+    assert first.startswith("Harness brief") and warning.startswith(said)
+    assert "no choice and no trial holds" in warning and "Some news." in rest
+    check = onboarding.line_versions_check()
+    assert check and check.state == "you" and check.message == warning
+    for args in (
+        (),
+        ("resolve", "north/sky-astra"),
+        ("advise", "--kind", "docs"),
+        ("versions",),
+        ("use", f"north/{A}", "--by", "owner", "--reason", "x"),
+    ):
+        harness_cli.main(["roster", *args])
+        assert warning in capsys.readouterr().out, args
+    assert line_versions.store().read_bytes() == kept
 
 
 @pytest.mark.parametrize(

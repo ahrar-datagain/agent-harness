@@ -1885,7 +1885,10 @@ def build_brief(
     except (OSError, HarnessError, ValueError) as exc:
         reminders.append("Handoff warning · " + render(exc))
 
-    from harness_core import history_night
+    from harness_core import history_night, line_versions
+
+    if wrong := line_versions.trouble(config):
+        reminders.append(wrong)
 
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []

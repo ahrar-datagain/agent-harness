@@ -295,7 +295,8 @@ def run(argv: Sequence[str]) -> int:
             result, show = _say(snapshot, args), _show_said
     except HarnessError as exc:
         result = {"error": exc.code}
-        if hint := _HINTS.get(exc.code):
+        off = exc.code == "line_versions_off" and line_versions.trouble()
+        if hint := off or _HINTS.get(exc.code):
             result["hint"] = hint
         print(json.dumps(result) if args.json else " · ".join(result.values()))
         return 1

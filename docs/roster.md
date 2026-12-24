@@ -53,6 +53,11 @@ Until then nothing below holds. A line gives the newest version that T3 lists. N
 is recorded or tried, no session start and no doctor speaks of it, and each of the
 commands says that it is switched off. The runs are read in all the same.
 
+**If `host.toml` is there and cannot be used**, nobody can tell whether it is switched
+on. One misspelled part or a missing bracket is enough, also in the lines of another
+part. Then it is off, so no choice and no trial holds. Every session start, doctor and
+`harness roster` name the file and what is wrong. Without the file nothing is said.
+
 Nothing says which version is in use. **It is worked out each time**, from what T3 lists,
 what a look has found out about each version, and what people said. The first of these
 that T3 lists is what everybody gets:

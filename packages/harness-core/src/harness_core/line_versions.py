@@ -93,6 +93,19 @@ def switched_on() -> bool:
     return isinstance(part, dict) and cast(dict[str, object], part).get("on") is True
 
 
+def trouble(config: paths.HarnessPaths | None = None) -> str:
+    """What is wrong with `host.toml`, if it is there and cannot be read. Nobody can tell then
+    whether this machine follows them, so one slip must not end every choice without a word."""
+    try:
+        host.settings(config := config or paths.resolve())
+    except HarnessError as exc:
+        if config and (why := str(exc.detail.get("reason", "")).replace("_", " ")):
+            known = str(exc.detail.get("known", "")).replace(".", ", ")
+            why += f", known are {known}" if known else ""
+            return f"{config.host_toml} is not valid ({why}). Until it is corrected, no model version is followed here: no choice and no trial holds, and each line gives the newest version that T3 lists."
+    return ""
+
+
 def now() -> datetime:
     return datetime.now(UTC)
 
@@ -304,6 +317,7 @@ class Record:
     began: float = 0
     broken: str = ""  # why it cannot be read
     closed: bool = False  # it may well be whole, and it only cannot be opened
+    unasked: str = ""  # why nobody can tell whether it should be read at all
 
     def line(self, key: Key) -> Line:
         return self.lines.get(key) or Line()
@@ -311,7 +325,7 @@ class Record:
     def notes(self) -> list[str]:
         """What everybody has to know while it cannot be read."""
         if not self.broken:
-            return []
+            return [self.unasked] if self.unasked else []
         way = (
             "Look at the disk and at the rights of its folder"
             if self.closed
@@ -380,7 +394,7 @@ def _read(db: sqlite3.Connection) -> Record:
 def load(wait: float = 2) -> Record:
     """What everybody reads. One that is being written is no broken one."""
     if not switched_on():
-        return Record()
+        return Record(unasked=trouble())
     try:
         store().stat()
         with closing(
