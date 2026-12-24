@@ -58,7 +58,8 @@ service cannot be told, as in some containers, nothing starts.
 
 **70 never means that a test failed.** The last line on standard error says in
 words which of them it was. A command can return any of these numbers too, so a
-gate reads `outcome` in `--report`. Nothing is repeated on its own.
+gate reads `outcome` in `--report`. Nothing is repeated on its own, except a part
+that [`--on all`](#on-all-machines-at-once) takes over from a machine that went away.
 
 **`proof` in the report says what a pass rests on.** `tests`: every single result
 was counted here. `exit_code`: only the command's own number, which is all there
@@ -206,9 +207,9 @@ Files that it writes there do not.
      not run. New files are named and allowed, because a build may make some. A
      folder in which nothing is from the commit is named once, as `built/`.
    - The command gets a new, empty home and a short, fixed environment.
-5. The folder there is removed, and with it one for temporary files in `/tmp`,
-   where paths stay short enough for sockets. Only downloaded packages stay, up
-   to 3 GB.
+5. The folder there is removed, and with it one for temporary files in
+   `/var/tmp`, where paths stay short enough for sockets. It lies on a disk also
+   where `/tmp` is in memory. Only downloaded packages stay, up to 3 GB.
 
 **`--temp-in-memory`** puts that folder into `/dev/shm` instead. Tests that write
 many small databases wait for the disk more than half of their time, and there
@@ -301,11 +302,19 @@ side by side as the machine has room for.
 
 **The parts are cut by time.** The harness remembers how long each test took in the
 runs that you asked for on this machine, and gives every part about the same
-seconds, the longest part first. A file stays in one part unless it takes longer
-than a part's share. Then it is cut into pieces, so few parts load it. A new test
-counts like the middle one, and without any times all count the same. A time
-decides the cut and never the verdict. So about as many parts as the machine has
-cores for you are enough. Only the first run of a repository needs more.
+seconds. **The quick tests go first, and the new ones with them.** Quick means half
+a second at most. In this repository that is five out of six tests in a fifth of
+the time, and six of its last nine red runs had an error in one of them. After them
+the longest part goes first, so that nobody waits for one that began last. If the
+longest part would grow by more than a fifth that way, as it can with few parts, all
+go by their length.
+
+A file stays in one part unless it takes longer than a part's share. Then it is cut
+into pieces, so few parts load it. Its quick tests and its other ones can be in
+different parts. A new test counts like the middle one, and without any times all
+count the same. A time decides the cut and never the verdict. So about as many parts
+as the machine has cores for you are enough. Only the first run of a repository
+needs more.
 
 The times are in `durations/` in the state folder, one file for all worktrees of a
 repository. It has a digest instead of each test's name, because the name can hold
@@ -351,8 +360,10 @@ not for the whole set.
 
 **The set passes only if every test found has exactly one result over all parts,
 none has failed, and no part has changed the content.** What a passed part prints
-is not shown. At the end you see one line for the whole, the failed tests, and
-each part that did not end well.
+is not shown. You hear of a failed test as soon as its part has ended. Once the parts
+of three quarters of the tests have ended, a line says how many have a result.
+**Neither is the verdict**, which needs all of them. At the end you see one line for
+the whole, the failed tests, and each part that did not end well.
 
 | What happens to a part | The whole says |
 | --- | --- |
@@ -366,6 +377,47 @@ each part that did not end well.
 Nothing is repeated on its own. In `--report`, `tests.rest` names every test
 without a result, also when the set broke off, and `tests.parts` has one row for
 each part.
+
+### On all machines at once
+
+```sh
+harness run --on all --parts 60 --limit 5m --tests -- uv run --no-sync pytest -q
+```
+
+`--on all` shares one set between this machine and every other one that takes this
+checkout unasked, so all that `--on any` could choose from. It needs `--parts`.
+There is one queue and one verdict.
+
+- Each machine gets the content, finds the tests and cuts them itself. All cut them
+  in the same way, so part 7 is the same everywhere.
+- **A place asks for its part only once it has room.** So a machine that is busy or
+  slow gets fewer parts, and none is kept from the others by it. Cut the set into
+  more parts than there are places. Only then can the faster one take more.
+- **A machine that goes away gives its parts back**, and the others run them. What
+  it had told before that counts. The others begin about 45 seconds after its line
+  broke, because by then its end has noticed that and ended the run. Only a machine
+  that was suspended goes on for a moment when it wakes up. Nobody listens to it then.
+- **So a part can run twice, and that is said**: on the terminal, and in `broke_off`
+  in the row of the machine that went away. A part that ends its machine and passes
+  on the next one is worth a look. It is given again only once. If the next machine
+  goes away with it too, or nobody runs it again, it is `lost`, and the others go on
+  with the rest.
+- Nobody waits for a machine that never got room, once all parts have ended.
+- **The first list of tests is the one that is shared out.** A machine that finds
+  other tests gets no part and is done (`other_tests`). A test that only it has found
+  has no result, so the whole is `incomplete`. If nobody finds any test, the whole
+  is `incomplete` too (`not_all_found`), whatever the command returns.
+
+The set passes by the same rule as on one machine. In the report `machine` is
+`all`, and `machines` says for each how it ended there and which `parts` it had.
+`removed` is true only if every machine that had a part has said that its folder is
+gone. `clean_up_not_heard` names one that had not after 10 seconds.
+Each row in `parts` of `tests` has the name of its machine in `on`.
+
+**A machine that should take no part** says so itself, in its own `[room]`:
+`shared_sets = false`. That holds for whoever asks, also when it is the one you sit
+at. This is the only line of `[room]` that may be missing. Everything else still
+runs there.
 
 ### What cannot travel
 
@@ -381,7 +433,7 @@ the proof there, before anything runs.
 ### Allow a machine
 
 **`[machines]` in `host.toml` is the switch for everything with `--on`**, also for
-`here`, `any` and `--parts`. Without it nothing goes anywhere, and neither if it is
+`here`, `any`, `all` and `--parts`. Without it nothing goes anywhere, and neither if it is
 no table or one of its entries is wrong. One table for each machine, on this
 machine:
 
@@ -404,6 +456,26 @@ shell = "wsl.exe -- bash -ls"     # starts bash, which takes its commands from i
 `numbers = true` has nothing to do with runs: that machine
 [gives the numbers of migrations](migrations.md#on-several-machines) for this one.
 
+**A machine that may help with one project only** goes into `[helpers.NAME]`, with
+the same lines as above:
+
+```toml
+[helpers.spare]
+ssh = "spare"
+folder = "harness-trips"
+python = "/usr/bin/python3.15"
+uv = ".local/bin/uv"
+checkouts = ["~/code/our-own"]    # for all others this machine does not exist. An empty list: for none
+any = true
+```
+
+Only `harness run` and `harness machines` read that table, and only in one of these
+checkouts. Whoever works in another one doesn't see the name, and `--on spare` is
+`machine_unknown` there. A name stands in one of the two tables, and what has
+nothing to do with runs, such as `numbers`, is refused here. **A harness from
+before 25 December 2026 knows neither this table nor `shared_sets`** and refuses the
+whole file, so write them only when every harness that reads it is newer.
+
 `folder` has to lie in the file system of Linux, not below `/mnt/c`. On the drive
 of Windows every file counts as a program, so no file would be as in the commit.
 
@@ -414,8 +486,8 @@ against a machine that lies.
 
 **An entry has to hold when something leaves.** It is read before the connection,
 and once more right before the content goes, because hours of waiting may lie
-between. If the machine, its folder or programs, this checkout or, with `--on any`,
-`any = true` is no longer the same, the content stays here and the run is
+between. If the machine, its folder or programs, this checkout or, with `--on any` or
+`all`, `any = true` is no longer the same, the content stays here and the run is
 `not_started` with `machine_settings_changed`. By then something holds the place
 there. It is ended, and `ended` is true only if that was heard. Other changes in
 the file do not matter. **After the first byte of the content nothing can be taken
@@ -535,8 +607,8 @@ done before you start it again.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.
-- With `--on`, a short temporary folder is made in `/tmp` or `/dev/shm`, for
-  programs that need a short path. If the machine kills the trip between making it
+- With `--on`, a short temporary folder is made in `/var/tmp` or `/dev/shm`,
+  for programs that need a short path. If the machine kills the trip between making it
   and noting its name, that empty folder stays there.
 - A command that reads its own limits from its group finds no `cpu.max` there, but
   two levels above. The limits hold all the same. A program that sizes itself by
@@ -584,5 +656,7 @@ done before you start it again.
 | `prepare_failed` | A command given with `--prepare` did not return 0, or was ended at `--limit`. What it printed stands above. `prepare_timed_out`: it could not even be ended in time. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
 | `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell, or the answer is not one of ours. |
+| `room_not_for_shared_sets` | That machine takes no part in `--on all` (`shared_sets = false`). The others do its share. |
+| `names_timed_out` | With `--on all`: the place had room, but heard for a minute not which part it was for. The part went to somebody else. |
 | `report_unreadable` | There is no result. `missing`: no plain file of yours is there. `empty`: the caller was ended, or it could not be written. `not_json`, `malformed`: it is cut off or not from `harness run`. `unknown_schema`: another version of the harness wrote it. Start the run again. |
 | `room_place_lost` | Somebody removed the waiting file. Ask again. |

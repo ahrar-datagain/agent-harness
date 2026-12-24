@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -13,10 +14,21 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import content, durations, machines, results, room, trip
+from harness_cli import room as room_cli
+from harness_core import (
+    content,
+    durations,
+    machines,
+    parts,
+    paths,
+    results,
+    room,
+    spread,
+    trip,
+)
 from harness_core.errors import HarnessError
 from harness_core.results import read_report
-from harness_core.run_service import Outcome, UserServices
+from harness_core.run_service import Outcome, UserServices, nothing
 
 # It takes what ssh would be given and runs the command in the home of the other machine.
 SSH = """#!/bin/sh
@@ -277,11 +289,135 @@ def test_a_set_in_parts_on_this_machine(
         assert harness_cli.main([*ask, "--", *pytest_run]) == 1
         said = capfd.readouterr().err
         assert {*sent.pop()} == named and "3 passed, 0 skipped, 1 failed" in said  # pyright: ignore
+        # Who waits for the whole hears of an error as soon as its part has ended.
+        early = re.search(r"after \d+ s: failed: test_a.py::test_2\n", said)
+        assert early and early.start() < said.index("4 tests found")
         for told in ("every test counts the same (", "the tests took is not kept ("):
             why = f"{told}error code=state_file_invalid path="
             assert (why in said and times.name in said) == (not named), said
     ask.remove("--tests")
     assert harness_cli.main([*ask, "--", "x"]) == 2
+
+
+def test_one_set_on_all_machines_that_take_it_unasked(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, settings = Path.cwd(), base / "home/.config/agent-harness/host.toml"
+    text = settings.read_text().replace("machines.big", "helpers.big")
+    settings.write_text(f"{ROOM}[machines]\n{text}any = true\n")
+    for name in "abc":
+        slow = "import time\ndef test_1(): time.sleep(1)\ndef test_2(): pass\n"
+        (repo / f"test_{name}.py").write_text(slow)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "three files")
+    report = base / "report.json"
+    pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    ask = ["run", "--on", "all", "--parts", "4", "--tests", *ASK[3:]]
+    code = harness_cli.main([*ask, "--report", str(report), "--", *pytest_run])
+    err, row = capfd.readouterr().err, read_report(report)
+    assert (
+        code == 0 and "6 tests found in 4 parts: 6 passed, 0 skipped, 0 failed" in err
+    )
+    ran = {name: end["parts"] for name, end in row["machines"].items()}
+    assert row["machine"] == "all" and {*ran} == {"here", "big"}
+    assert (
+        sorted(ran["here"] + ran["big"]) == [1, 2, 3, 4] and ran["here"] and ran["big"]
+    )
+    for name, had in ran.items():
+        assert f"harness run: {name}: {len(had)} part" in err
+        assert {one["on"] for one in row["tests"]["parts"] if one["part"] in had} == {
+            name
+        }
+    # Whoever finds no test has passed none, whatever the command returns.
+    report = base / "none.json"
+    assert harness_cli.main([*ask, "--report", str(report), "--", "true"]) == 70
+    row = read_report(report)
+    assert (row["outcome"], row["reason"]) == ("incomplete", "not_all_found")
+    # In a checkout that is not in the entry nobody hears of it.
+    elsewhere = base / "elsewhere"
+    git(repo, "clone", "-q", ".", str(elsewhere))
+    for folder, seen in ((repo, True), (elsewhere, False)):
+        monkeypatch.chdir(folder)
+        assert harness_cli.main(["machines"]) == 0
+        assert ("--- big" in capfd.readouterr().out) == seen
+    # One that is wrong is said, and not left out.
+    monkeypatch.chdir(repo)
+    settings.write_text(settings.read_text() + "numbers = true\n")
+    assert harness_cli.main(["machines"]) != 0
+    assert "machine_settings_invalid" in capfd.readouterr().err
+
+
+def test_how_it_stands_is_said_once_and_each_failed_test_once(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    heard = room_cli._early()  # pyright: ignore[reportPrivateUsage]
+    end = Outcome("finished", 0, ended=True, looked=True)
+    so_far = parts.Gathered(parts=[["a", "b"], ["c"], ["d"]])
+    heard(so_far)
+    said = list[str]()
+    for number, rows in (
+        (1, [["passed", "a"], ["skipped", "b"]]),
+        (2, [["failed", "c"]]),
+        (3, [["passed", "d"]]),
+    ):
+        so_far.ends[number] = end
+        so_far.rows += rows
+        heard(so_far)
+        said.append(re.sub(r"after \d+ s", "then", capfd.readouterr().err))
+    assert said == [
+        "",
+        "harness run: then: failed: c\n"
+        "harness run: then: 3 of 4 tests have a result, 1 failed. The others go on\n",
+        "",
+    ]
+
+
+@pytest.mark.parametrize("how", ["timed_out", "lost", "no_room", "cancelled"])
+def test_a_part_that_ended_without_results_has_not_passed(
+    capfd: pytest.CaptureFixture[str], how: Any
+) -> None:
+    """Whoever reads the early line would take "none failed" for all of them."""
+    so_far = parts.Gathered(parts=[["a", "b"], ["c", "d", "e"], ["f"]])
+    so_far.rows = [["found", name] for name in "abcdef"]
+    so_far.rows += [["passed", "a"], ["passed", "b"], ["passed", "c"]]
+    so_far.ends = {1: Outcome("finished", 0), 2: Outcome(how, reason="x")}
+    room_cli._early()(so_far)  # pyright: ignore[reportPrivateUsage]
+    said = re.sub(r"after \d+ s", "then", capfd.readouterr().err)
+    assert said == (
+        "harness run: then: 3 of 6 tests have a result, none failed, "
+        "and 2 have none though their part has ended. The others go on\n"
+    )
+
+
+def test_a_machine_that_was_not_needed_is_no_lost_trip(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = base / "home/.config/agent-harness/host.toml"
+    settings.write_text(settings.read_text() + "any = true\n")
+    here, ran = (
+        Outcome("finished", 0, ended=True, looked=True),
+        {"here": [1], "big": []},
+    )
+    for end, said, noted in (
+        (nothing("cancelled", spread.NOT_NEEDED), "big: 0 parts\n", {}),
+        (
+            Outcome("lost", reason="connection_closed"),
+            "Part 3, 4 may have been at work there\n",
+            {"lost:connection_closed": 1},
+        ),
+    ):
+        broke = {"here": [], "big": [3, 4] if noted else []}
+        ends = {"here": here, "big": end}
+        done = spread.Spread(trip.Arrival(here), ends, ran, broke)
+
+        def travel(*_: Any, done: spread.Spread = done, **_more: Any) -> spread.Spread:
+            return done
+
+        monkeypatch.setattr(spread, "travel", travel)
+        ask = ["run", "--on", "all", "--parts", "1", "--tests", *ASK[3:]]
+        assert harness_cli.main([*ask, "--", "true"]) == 0
+        assert said in capfd.readouterr().err
+        assert machines.ends(paths.resolve()) == noted
 
 
 def loom(base: Path, home: str, name: str = "loom-7", version: str = "7.1.0") -> Path:
@@ -390,6 +526,8 @@ WAYS = {
     "--on here --tests": 70,
     "--on here --tests --parts 2": 70,
     "--on any --tests --parts 2": 70,
+    "--on all --tests --parts 2": 70,
+    "--on all --tests": 2,
     "--on here --tool loom-7 --prepare x": 70,
     "--on here --temp-in-memory": 70,
     # Without --on there is no way to these at all.

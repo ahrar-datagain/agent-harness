@@ -7,15 +7,28 @@ import re
 import shlex
 import signal
 import sys
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import content, durations, files, parts, paths, room, tools, trip
+from harness_core import (
+    content,
+    durations,
+    files,
+    parts,
+    paths,
+    room,
+    spread,
+    tools,
+    trip,
+)
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
@@ -65,6 +78,9 @@ _ENDED = {
     "tool_hidden": "two of the tools are in each other's way there",
     "tool_settings_invalid": "[tools] in its host.toml is no table",
     "prepare_failed": "a preparation did not succeed",
+    "other_tests": "it found other tests than the machine before it, so it got no part",
+    "clean_up_not_heard": "It has not said yet that it has cleared up",
+    "room_not_for_shared_sets": "its [room] says shared_sets = false",
     "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
 }
 _NOT_SET = {
@@ -134,7 +150,7 @@ def _machine(text: str) -> str:
     """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
     if not machines_.NAME.fullmatch(text):
         raise argparse.ArgumentTypeError(
-            "name a [machines.NAME] of host.toml, here, or any"
+            "name a [machines.NAME] of host.toml, here, any, or all"
         )
     return text
 
@@ -189,7 +205,7 @@ def _parser() -> argparse.ArgumentParser:
         "--on",
         type=_machine,
         metavar="MACHINE",
-        help="a [machines.NAME] of host.toml, here, or any: the first that has room now",
+        help="a [machines.NAME] of host.toml, here, any: the first that has room now, or all: a set in parts on all of them at once",
     )
     there.add_argument("--commit", metavar="REV", help="default HEAD")
     there.add_argument(
@@ -271,6 +287,8 @@ def run(argv: Sequence[str]) -> int:
         parser.error("name each program with one version")
     if args.parts and not args.tests:
         parser.error("--parts goes with --tests")
+    if args.on == machines_.ALL and not args.parts:
+        parser.error("--on all goes with --parts")
     if args.report is not None:
         # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
         try:
@@ -339,14 +357,18 @@ def _travel(
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
     config, repo = paths.resolve(), content.top(Path.cwd())
-    if not (unasked := args.on == machines_.ANY):
+    unasked, shared = args.on == machines_.ANY, args.on == machines_.ALL
+    everyone = machines_.unasked(config, repo) if shared else {}
+    if shared:
+        machine = everyone[machines_.HERE]
+    elif not unasked:
         machine = machines_.for_checkout(config, args.on, repo)
     else:
         args.on, machine, full = machines_.first_free(config, repo, size, args.tool)
         how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
         told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
         _say(f"{how} {args.on}{told}")
-    if args.on == machines_.HERE:
+    if args.on == machines_.HERE or shared:
         # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
         trip.forget(config.state / "trips")
     commit = content.commit_of(repo, args.commit or "HEAD")
@@ -361,28 +383,47 @@ def _travel(
             _say(
                 f"no times of earlier runs, so every test counts the same ({_unread(error)})"
             )
-    came = trip.travel(
-        machine,
-        repo,
-        tree,
-        command,
-        may=lambda: machines_.for_checkout(config, args.on, repo, unasked=unasked),
-        size=size,
-        purpose=args.purpose,
-        limit=args.limit,
-        wait=args.wait,
-        label=args.label,
-        tests=args.tests,
-        count=args.parts,
-        seconds=seconds,
-        needs=args.tool,
-        prepare=args.prepare,
-        in_memory=args.temp_in_memory,
-        stop=stop,
-        tell=tell,
-    )
-    if args.on != machines_.HERE:
-        machines_.note(config, repo, came.outcome)
+
+    heard = _early()
+
+    def go(machine: trip.Machine, **more: Any) -> trip.Arrival:
+        return trip.travel(
+            *(machine, repo, tree, command),
+            size=size,
+            purpose=args.purpose,
+            limit=args.limit,
+            wait=args.wait,
+            label=args.label,
+            tests=args.tests,
+            count=args.parts,
+            seconds=seconds,
+            needs=args.tool,
+            prepare=args.prepare,
+            in_memory=args.temp_in_memory,
+            heard=heard,
+            **more,
+        )
+
+    def may(name: str) -> trip.Machine:
+        return machines_.for_checkout(config, name, repo, unasked=unasked or shared)
+
+    ends: dict[str, Any] = {}
+    if shared:
+        spread_ = spread.travel(everyone, go, may=may, stop=stop, tell=_each(args.wait))
+        came = spread_.arrival
+        for name, end in spread_.ends.items():
+            ran, broke = spread_.ran[name], spread_.broke[name]
+            ends[name] = {
+                **{"outcome": end.outcome, "reason": end.reason},
+                **{"parts": ran, "broke_off": broke},
+            }
+            _say(f"{name}: {_ran(end, ran, broke)}")
+            if name != machines_.HERE and end.reason != spread.NOT_NEEDED:
+                machines_.note(config, repo, end)
+    else:
+        came = go(machine, may=partial(may, args.on), stop=stop, tell=tell)
+        if args.on != machines_.HERE:
+            machines_.note(config, repo, came.outcome)
     seen = came.tests or {}
     if seen:
         try:
@@ -422,7 +463,71 @@ def _travel(
         "tools": came.tools,
         "prepare": came.prepare,
         "temp_in_memory": args.temp_in_memory,
+        **({"machines": ends} if shared else {}),
     }
+
+
+def _early() -> Callable[[parts.Gathered], None]:
+    """Name a failed test as soon as its part has ended, and say once how it stands when most parts have.
+
+    A part can end without a result for its tests. So those that have one are counted, and the others are told.
+    """
+    start, turn, told = time.monotonic(), threading.Lock(), set[str]()
+    most = list[int]()
+
+    def heard(so_far: parts.Gathered) -> None:
+        with turn:
+            after = f"after {time.monotonic() - start:.0f} s"
+            rows = [*so_far.rows]
+            failed = {name for said, name in rows if said == "failed"}
+            known = {name for said, name in rows if said in ENDS}
+            for name in sorted(failed - told)[: max(0, _SHOWN - len(told))]:
+                _say(f"{after}: failed: {name}")
+            told.update(failed)
+            ended = [
+                name for number in so_far.ends for name in so_far.parts[number - 1]
+            ]
+            of = sum(map(len, so_far.parts))
+            if not most and of * 3 / 4 <= len(ended) < of:
+                most.append(of)
+                how = f"{len(failed)} failed" if failed else "none failed"
+                if none := sum(name not in known for name in ended):
+                    how += f", and {none} have none though their part has ended"
+                _say(
+                    f"{after}: {len(known)} of {of} tests have a result, {how}. The others go on"
+                )
+
+    return heard
+
+
+def _each(wait: float) -> Callable[[str, str], None]:
+    """Say once for each machine what it waits for."""
+    said, turn = dict[str, str](), threading.Lock()
+
+    def tell(name: str, reason: str) -> None:
+        with turn:
+            if reason not in _WHY or said.get(name) == reason:
+                return
+            if not said:
+                _say(f"each machine waits up to {wait / 60:.3g} min for room (--wait)")
+            said[name] = reason
+            _say(f"{name}: waiting: {_WHY[reason]}")
+
+    return tell
+
+
+def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
+    """What one machine did for a set that several shared."""
+    had = f"{len(ran)} parts" if len(ran) != 1 else "1 part"
+    if end.reason == spread.NOT_CLEARED:
+        return f"{had}. {_ENDED[end.reason]}"
+    if end.outcome == "finished" or end.reason == spread.NOT_NEEDED:
+        return had
+    why = f"{_SAID[end.outcome]}{_because(end.reason)}"
+    if broke:
+        # A part that ends its machine and passes on the next one is worth a look.
+        why += f". Part {', '.join(map(str, broke))} may have been at work there"
+    return f"{had}, then {why}" if ran else f"{had}: {why}"
 
 
 def _unread(error: HarnessError | OSError) -> str:
@@ -483,7 +588,12 @@ def machines(argv: Sequence[str]) -> int:
     config = paths.resolve()
     if args.set_up:
         room.set_up(config)
-    others = machines_.load(config)
+    others = dict(machines_.load(config))
+    repo = None
+    with suppress(HarnessError):  # Outside of a checkout nobody has helpers.
+        repo = content.top(Path.cwd())
+    if repo:
+        others |= machines_.helpers(config, repo)
     with ThreadPoolExecutor(len(others) + 1) as pool:
         asked = {name: pool.submit(_look, row) for name, row in others.items()}
         views = {machines_.HERE: room.look(config)}

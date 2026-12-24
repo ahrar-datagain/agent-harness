@@ -1,12 +1,20 @@
 """Real Git candidates, with simulated machines and a check of the runner interface."""
 
 import hashlib
+import io
 import json
+import os
 import shlex
+import signal
 import subprocess
 import sys
+import threading
+import time
 import tomllib
+from collections.abc import Callable
+from concurrent.futures import Executor, Future
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -176,8 +184,12 @@ class Machine:
         self.overrides: Row = {}
         self.bad_read = ""
         self.returncode = 0
+        self.only = (
+            ""  # The command that `overrides` and `returncode` are for, if not all.
+        )
+        self.others = False
 
-    def invoke(self, repo: Path, args: list[str]) -> int:
+    def invoke(self, repo: Path, args: list[str], *_: object) -> int:
         assert args[0] == sys.executable
         assert args[args.index("-m") + 1 : args.index("-m") + 3] == [
             "harness_cli",
@@ -244,13 +256,25 @@ class Machine:
                 )
             self.report["tests"] = seen
         path.touch()
-        return self.returncode
+        self.others = self.only not in ("", command[0])
+        return 0 if self.others else self.returncode
 
     def read(self, path: Path) -> Row:
         assert path == self.files[-1] and path.is_file()
         if self.bad_read:
             raise HarnessError("report_unreadable", detail={"reason": self.bad_read})
-        return self.report | self.overrides
+        return self.report | ({} if self.others else self.overrides)
+
+
+class InTurn(Executor):
+    """One step after the other, where a test is about what is made of them."""
+
+    def __init__(self, _: int) -> None: ...
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **more: Any) -> Future[Any]:
+        done = Future[Any]()
+        done.set_result(fn(*args, **more))
+        return done
 
 
 @pytest.fixture
@@ -259,6 +283,7 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
 
     fake = Machine()
     monkeypatch.setattr(candidate_runs, "_invoke", fake.invoke)
+    monkeypatch.setattr(candidate_runs, "ThreadPoolExecutor", InTurn)
     monkeypatch.setattr(results, "read_report", fake.read)
     return fake
 
@@ -320,7 +345,7 @@ def test_failed_retry_and_reader_refusals_do_not_restore_a_pass(
     assert result["release_state"] == "unconfirmed"
     assert "unknown_schema" in result["checks"]["release"]["repo"]["jobs"][0]["message"]
     assert ask(repo, capsys, "check", "release", ok=False)["checks"] == result["checks"]
-    assert len(machine.calls) == 5
+    assert len(machine.calls) == 9  # A step that fails keeps no other one back.
     assert all(not f.parent.exists() for f in machine.files)
 
 
@@ -359,8 +384,10 @@ def test_explain_the_first_failure_and_only_advise_on_a_changed_step(
     else:
         machine.returncode = 4
         machine.overrides = {"exit_code": 4}
+        machine.only = "inspect"
     out = ask(repo, capsys, *RUN, ok=False)
-    job = out["checks"]["release"]["repo"]["jobs"][-1]
+    jobs = out["checks"]["release"]["repo"]["jobs"]
+    job = next(job for job in jobs if job["state"] != "passed")
     if change == "missing ID":
         assert job["state"] == "unconfirmed"
         assert "tests/test_a.py::test_needed" in job["message"]
@@ -377,7 +404,130 @@ def test_explain_the_first_failure_and_only_advise_on_a_changed_step(
         )
         shown = capsys.readouterr().out
         assert job["message"] in shown
-        assert shown.count(RENAME) == int(change != "unrelated")
+        advised = sum(RENAME in job.get("advice", "") for job in jobs)
+        assert shown.count(RENAME) == advised
+        assert advised == {"unrelated": 0, "missing ID": 2}.get(change, 1)
+
+
+def every_step(
+    monkeypatch: pytest.MonkeyPatch, step: Callable[[str, Any], str], *names: str
+) -> list[tuple[str, str]]:
+    """A plan of these steps for two repositories. `step` says how each of them ends."""
+    from harness_core import candidate_runs as runs
+
+    def ended(_repo: object, row: Row, _target: object, on: str, open_: Any) -> Row:
+        state = step(row["name"], open_)
+        return dict(name=row["name"], state=state, message="" if on == "here" else on)
+
+    monkeypatch.setattr(runs, "_step", ended)
+    keys = ("app", "web")
+    store: Any = SimpleNamespace(repos=dict.fromkeys(keys, Path()))
+    plans: Row = {key: [dict(name=f"{key} {n}") for n in names] for key in keys}
+    done = runs._all(store, dict(targets=dict.fromkeys(keys)), plans, "here")  # pyright: ignore[reportPrivateUsage]
+    assert {key: [job["name"] for job in jobs] for key, jobs in done.items()} == {
+        key: [step["name"] for step in plan] for key, plan in plans.items()
+    }
+    return [(job["name"], job["state"]) for jobs in done.values() for job in jobs]
+
+
+def test_no_step_waits_for_another_and_the_record_keeps_the_order_of_the_plan(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Also after one has failed: whoever has to mend something sees all of it at once."""
+    together, first = threading.Barrier(4), threading.Event()
+
+    def step(name: str, _: object) -> str:
+        together.wait(10)
+        if name == "app lint":
+            first.wait(10)  # The first of the plan is the last to end.
+        elif "tests" in name:
+            first.set()
+        return "failed" if name == "web lint" else "passed"
+
+    states = every_step(monkeypatch, step, "lint", "tests")
+    assert states == [("app lint", "passed"), ("app tests", "passed"), ("web lint", "failed"), ("web tests", "passed")]  # fmt: skip
+    said = capsys.readouterr().err.splitlines()
+    assert sorted(said) == [
+        "app · app lint · passed",
+        "app · app tests · passed",
+        "web · web lint · failed",
+        "web · web tests · passed",
+    ]
+
+
+def test_two_steps_that_end_together_have_a_line_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Slow(io.StringIO):
+        def write(self, text: str) -> int:
+            time.sleep(0.01)
+            return super().write(text)
+
+    together, said = threading.Barrier(6), Slow()
+
+    def step(_name: str, _runs: object) -> str:
+        together.wait(10)
+        return "passed"
+
+    monkeypatch.setattr(sys, "stderr", said)
+    every_step(monkeypatch, step, "a", "b", "c")
+    assert sorted(said.getvalue().splitlines()) == [
+        f"{key} · {key} {name} · passed" for key in ("app", "web") for name in "abc"
+    ]
+
+
+@pytest.mark.parametrize("how", ["signal", "error", "error in the last one"])
+def test_whatever_ends_the_attempt_ends_each_of_its_runs(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    from harness_core import candidate_runs as runs
+
+    invoke: Callable[..., int] = runs._invoke  # pyright: ignore[reportPrivateUsage]
+    sleeps = [sys.executable, "-c", "import time; time.sleep(30)"]
+    wrong = "web b" if how == "error in the last one" else "app a"
+    codes, before = list[int](), signal.getsignal(signal.SIGTERM)
+
+    def step(name: str, open_: Any) -> str:
+        if name == wrong:
+            until = time.monotonic() + 10
+            while len(open_.open) < 3 and time.monotonic() < until:
+                time.sleep(0.01)
+            if how != "signal":
+                raise HarnessError("candidate_corrupt")
+            os.kill(os.getpid(), signal.SIGTERM)
+            while not open_.cancelled and time.monotonic() < until:
+                time.sleep(0.01)
+        # That one asks for its run only now, and gets none.
+        codes.append(invoke(Path(), sleeps, open_))
+        return "unconfirmed"
+
+    start = time.monotonic()
+    if how != "signal":
+        with pytest.raises(HarnessError, match="candidate_corrupt"):
+            every_step(monkeypatch, step, "a", "b")
+    else:
+        assert {state for _, state in every_step(monkeypatch, step, "a", "b")} == {"unconfirmed"}  # fmt: skip
+    assert time.monotonic() - start < 20
+    assert codes == [130] * (4 if how == "signal" else 3)
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_a_signal_in_the_middle_of_a_cancel_does_not_wait_for_itself() -> None:
+    from harness_core import candidate_runs as runs
+
+    open_, ended = runs._Runs(), list[int]()  # pyright: ignore[reportPrivateUsage]
+
+    def terminate() -> None:
+        ended.append(1)
+        if len(ended) == 1:
+            open_.cancel()
+
+    child: Any = type("Child", (), {"terminate": staticmethod(terminate)})()
+    open_.open.add(child)
+    asked = threading.Thread(target=open_.cancel, daemon=True)
+    asked.start()
+    asked.join(10)
+    assert not asked.is_alive() and ended == [1, 1]
 
 
 def test_sibling_missing_a_plan_blocks_the_group(
@@ -660,7 +810,7 @@ def test_an_interrupted_or_superseded_attempt_cannot_restore_an_old_pass(
         != passed["checks"]["release"]["repo"]["attempt"]
     )
 
-    def replace(repo: Path, args: list[str]) -> int:
+    def replace(repo: Path, args: list[str], *_: object) -> int:
         monkeypatch.setattr(candidate_runs, "_invoke", machine.invoke)
         machine.overrides = {"exit_code": 1}
         machine.returncode = 1
@@ -793,7 +943,7 @@ def test_release_checklist_round_trips_through_the_runner(
     tree = git(repo, "rev-parse", current["release"]["repo"] + "^{tree}")
     calls: list[Path] = []
 
-    def invoke(folder: Path, args: list[str]) -> int:
+    def invoke(folder: Path, args: list[str], *_: object) -> int:
         assert folder == repo and args[:5] == [
             sys.executable,
             "-I",
@@ -855,6 +1005,7 @@ def test_release_checklist_round_trips_through_the_runner(
 
     monkeypatch.chdir(repo)
     monkeypatch.setattr(candidate_runs, "_invoke", invoke)
+    monkeypatch.setattr(candidate_runs, "ThreadPoolExecutor", InTurn)
     monkeypatch.setattr(machines, "for_checkout", no_host)
     monkeypatch.setattr(trip, "travel", travel)
     passed = ask(repo, capsys, *RUN)
