@@ -449,7 +449,7 @@ def test_a_place_gets_its_part_when_it_has_room_and_waits_no_longer_than_the_set
     tmp_path: Path,
 ) -> None:
     """The first answer comes too late, the third says that there is none now, and the fourth never gets room."""
-    given, told, got = iter((1, 2, 0)), list[Any](), list[Any]()
+    given, told, got = iter((1, 2, 0)), list[Any](), dict[str, Any]()
     let_go = list[bool]()
 
     def ask(slot: int) -> None:
@@ -469,14 +469,14 @@ def test_a_place_gets_its_part_when_it_has_room_and_waits_no_longer_than_the_set
             return nothing("cancelled")
         begun()
         wait_for(more["names"].exists, 5)
-        got.append(json.loads(more["names"].read_text()))
+        got[name] = json.loads(more["names"].read_text())
         return nothing("not_started", parts.LATE) if name == "1" else good
 
     turn = parts.Turn(ask)
     (tmp_path / "temp").mkdir()
     done = parts.run([], 2, own=tmp_path, temp=tmp_path / "temp", place=place, say=told.append, turn=turn)  # fmt: skip
     assert done.outcome == "finished"
-    assert got == [["x"], ["y"], []] and let_go == [True]
+    assert got == {"1": ["x"], "2": ["y"], "3": []} and let_go == [True]
     ends = sorted((row["part"], row["outcome"]["reason"]) for row in told[1:])
     assert ends == [(1, parts.LATE), (2, "")]
 
