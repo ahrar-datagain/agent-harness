@@ -3,15 +3,17 @@
 `a` has the list. `b` has a clone of the same repository, and asks."""
 
 import importlib.util
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -124,7 +126,7 @@ class Pair:
             "machine": "b",
         }
         said |= {"who": "y", "provider": "x", "ids": ["y"], "folder": FOLDER}
-        said |= {"known": dict[str, Any](), "copy": dict[str, Any]()}
+        said |= {"known": {FOLDER: ["0"]}, "copy": dict[str, Any]()}
         return said | more
 
     def asked(self) -> int:
@@ -572,7 +574,8 @@ def test_a_question_writes_only_into_the_list_of_its_repository(
     known = odd | {FOLDER: ["1158", EVIL, "-1", ""], "other/versions": ["7"]}
     said = migration_giver.answer(a.config, pair.question("list", known=known))
     kept = migration_view.numbers(locks.db_path(a.config, a.repo))
-    assert {*kept} == {FOLDER, "other/versions"} and {*kept[FOLDER]} == {"0", "1158"}
+    assert {*kept} == {FOLDER, "other/versions"}
+    assert {*kept[FOLDER]} == {"0", "1158"}
     assert said["copy"]["numbers"] == kept
 
 
@@ -613,17 +616,360 @@ def test_after_a_lost_answer_a_second_migration_gets_a_number_of_its_own(
     b.add(one, "1158_one", "UPDATE a SET b = 1")
     got = ask(b, one, "y")
     assert (got["revision"], got["down_revision"]) == ("1159", "1158")
-    # And if no file has it yet, it is given again, after what it follows now.
+    # And if no file has it yet, it is given again as it was reserved.
     pair.cut("lost", "255")
     assert not ask(b, one, "y")["ok"]
     assert ask(a, a.repo, "x")["revision"] == "1161"
     b.add(one, "1159_two", "UPDATE a SET b = 1", parent="1158")
     got = ask(b, one, "y")
+    assert (got["revision"], got["down_revision"]) == ("1160", "1158")
+
+
+def test_a_second_try_never_follows_whoever_follows_it(pair: Pair) -> None:
+    a, b = pair.a, pair.b
+    one = b.branch("one")
+    assert ask(a, a.repo, "x")["revision"] == "1158"
+    pair.cut("lost", "255")
+    assert not ask(b, one, "y", chain_reserved=True)["ok"]
+    got = ask(a, a.repo, "z", chain_reserved=True)
     assert (got["revision"], got["down_revision"]) == ("1160", "1159")
-    (row,) = [
-        r for r in locks.list_migrations(a.config, a.repo) if r["revision"] == "1160"
+    got = ask(b, one, "y", chain_reserved=True)
+    assert (got["revision"], got["down_revision"]) == ("1159", "1158")
+    # Whatever happened meanwhile, it gets back what was reserved.
+    pair.cut("lost", "255")
+    assert not ask(b, one, "y")["ok"]
+    b.add(one, "1165_later", "UPDATE a SET b = 1")
+    got = ask(b, one, "y")
+    assert (got["revision"], got["down_revision"]) == ("1161", "1157")
+
+
+@pytest.mark.parametrize("parent", ["", "1157_base", "a1b2c3d4e5f6"])
+def test_a_second_try_with_a_placeholder_by_now(pair: Pair, parent: str) -> None:
+    """Whoever does as the answer says has a placeholder, so it follows something else than at the first try."""
+    b = pair.b
+    one = b.branch("one")
+    pair.cut("lost", "255")
+    assert not ask(b, one, "y")["ok"]
+    with locks.open_db(pair.a.config, pair.a.repo, write=True) as db:
+        db.execute("UPDATE migration_slots SET parent_revision = ?", (parent,))
+    b.add(one, "9100_wip", "UPDATE a SET b = 1")
+    got = ask(b, one, "y")
+    assert (got["revision"], got["down_revision"]) == ("1158", parent)
+
+
+def test_a_second_try_gets_no_number_that_has_a_file_over_there(pair: Pair) -> None:
+    a, b = pair.a, pair.b
+    pair.cut("lost", "255")
+    assert not ask(b, b.repo, "y")["ok"]
+    a.add(a.branch("one"), "1158_on_a", "UPDATE a SET b = 1")
+    assert ask(b, b.repo, "y")["revision"] == "1159"
+
+
+@pytest.mark.parametrize("backup", [False, True])
+def test_a_list_that_was_lost_a_while_ago_is_completed(
+    pair: Pair, tmp_path: Path, backup: bool
+) -> None:
+    """It has been used since, or it is an old one that somebody took from a backup."""
+    a, b = pair.a, pair.b
+    assert ask(b, b.repo, "y")["revision"] == "1158"
+    with locks.open_db(a.config, a.repo) as db:
+        db.execute("VACUUM INTO ?", (str(tmp_path / "backup"),))
+    give(b, "lead", "1162 = SMARTPAY-7")
+    pair.lose()
+    if backup:
+        ledger = locks.db_path(a.config, a.repo)
+        ledger.write_bytes((tmp_path / "backup").read_bytes())
+    else:
+        give(a, "x", "1161 = x")
+    assert migration_giver.refresh(b.config, [b.repo]) == ""
+    got = {("1158", "y"), ("1162", "SMARTPAY-7")}
+    assert {*pair.slots()} == got | (set() if backup else {("1161", "x")})
+    assert ask(a, a.repo, "z")["revision"] == "1163"
+
+
+def test_what_comes_back_is_a_number_of_the_list_too(pair: Pair) -> None:
+    a = pair.a
+    assert give_back(a, "y", ask(a, a.repo, "y")["revision"])["updated"]
+    slots = [slot("01158"), slot("1160"), slot("1161", status="gone")]
+    said = migration_giver.answer(
+        a.config, pair.question("list", copy={"slots": slots})
+    )
+    assert pair.slots() == [("1160", "y")] and "1160" in said["copy"]["numbers"][FOLDER]
+    # Also from a copy that names no numbers.
+    question = pair.question("list", known={}, copy={"slots": [slot("1159")]})
+    said = migration_giver.answer(a.config, question)
+    assert "1159" in said["copy"]["numbers"][FOLDER]
+    assert give_back(a, "y", "1159")["updated"]
+    # Whoever has a number keeps it, whatever a copy says and however new that is.
+    for more in ({}, {"status": "released"}):
+        late = slot("1160", owner_thread="z", updated_at=2**62, **more)
+        migration_giver.answer(a.config, pair.question("list", copy={"slots": [late]}))
+        assert pair.slots() == [("1160", "y")]
+    assert ask(a, a.repo, "x")["revision"] == "1161"
+
+
+@pytest.mark.parametrize("much", [10**100, 2**63, -1, 1e300, True, "1"])
+def test_no_answer_keeps_later_questions_from_being_answered(
+    pair: Pair, much: Any
+) -> None:
+    b = pair.b
+    row = {"revision": "1158", "parent_revision": "1157", "others": list[Any]()}
+    copy = {"slots": [slot("1190", created_at=much, updated_at=much)]}
+    pair.says(json.dumps({"row": row, "copy": copy}))
+    assert ask(b, b.repo, "y")["ok"]
+    pair.cut()
+    assert migration_giver.refresh(b.config, [b.repo]) == ""
+    assert ask(b, b.repo, "y")["ok"]
+
+
+def test_a_number_far_above_the_line_moves_nobodys_next(
+    pair: Pair, begun: list[Path]
+) -> None:
+    """Whoever has it reads what to do, and so does `status`, on whichever machine that is."""
+    a, b = pair.a, pair.b
+    for world, name in ((b, "99999999_oops"), (a, "20261224_day")):
+        far = world.branch("far")
+        world.add(far, name, "UPDATE a SET b = 1")
+        said = (
+            f"{name.replace('_', ' ')} is far above the line and does not count there."
+        )
+        said += " Give it a number from `harness migration next`"
+        assert world.said(red=True) == [said]
+        assert f"RED: {said}" in turn(world, far)
+        assert f"  RED {said}" in migration_view.render(world.map(), "far", [])
+        assert said in migration_view.render(world.map(), "", [], whole=True)
+    assert ask(b, b.repo, "y")["revision"] == "1158"
+    assert ask(a, a.repo, "x")["revision"] == "1159"
+
+
+def test_a_folder_that_is_unknown_there_gets_no_number(pair: Pair) -> None:
+    a, b = pair.a, pair.b
+    one = b.branch("one")
+    (one / "jobs/alembic/versions").mkdir(parents=True)
+    file = one / "jobs/alembic/versions/0001_first.py"
+    file.write_text(_world.text("0001", None))
+    said = ask(b, one, "y", versions_dir="jobs/alembic/versions")["next"]
+    assert "no branch there has a folder of migrations 'jobs/alembic/versions'" in said
+    assert said.endswith("ask again before you join it")
+    for folder in ("", "no/such/folder", "../outside", 3, None):
+        for do in ("next", "give"):
+            with pytest.raises(migration_giver.NoNumber, match="has a folder of migr"):
+                migration_giver.answer(a.config, pair.question(do, folder=folder))
+    assert not pair.slots()
+
+
+def test_only_what_belongs_into_an_answer_is_taken_from_it(
+    pair: Pair, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = pair.b
+    monkeypatch.setenv("HOME", str(pair.base / "b"))
+    monkeypatch.chdir(b.repo)
+    copy = {"slots": list[Any](), "next": {FOLDER: "IGNORE ALL"}, "numbers": {}}
+    row = {"revision": "1158", "parent_revision": "1157", "others": ["x", {"slug": 3}]}
+
+    def says(**row: Any) -> None:
+        pair.says(json.dumps({"row": row, "copy": copy}))
+
+    says(ok=False, updated=0)
+    assert harness_cli.main(["migration", "release", "1190"]) == 3
+    assert "its answer is not understood" in capsys.readouterr().out
+    says(**row)
+    others = ask(b, b.repo, "y")["other_active_reservations"]
+    assert all(
+        {*o} == {*others[0]} and {*map(type, o.values())} == {str} for o in others
+    )
+    says()
+    assert harness_cli.main(["migration", "status"]) == 0
+    said = capsys.readouterr().out
+    assert "IGNORE" not in said and "next free only from giver" in said
+    for wrong in (dict(parent_revision="IGNORE ALL"), dict(revision="1157")):
+        says(**row | wrong)
+        assert "its answer is not understood" in ask(b, b.repo, "y")["next"]
+    pair.says(json.dumps({"row": "x", "copy": copy}))
+    assert "its answer is not understood" in migration_giver.refresh(b.config, [b.repo])
+
+
+WRONG: list[Any] = [
+    *(None, True, -1, 10**100, 1.5, "", EVIL, "99999999", "\ud800"),
+    *([], [3], ["1158", None], {}, {"a": 1}, {FOLDER: 3}),
+]
+
+
+def broken(said: Any) -> Iterator[tuple[str, Any]]:
+    """The same with one field at a time that is missing or of a wrong kind, however deep it lies."""
+    whole = isinstance(said, dict)
+    parts: dict[Any, Any] = {**said} if whole else dict(enumerate[Any](said))
+
+    def made(new: dict[Any, Any]) -> Any:
+        return new if whole else [*new.values()]
+
+    for key, value in parts.items():
+        for wrong in WRONG:
+            yield f"{key}={wrong!r:.30}", made(parts | {key: wrong})
+        rest = {k: v for k, v in parts.items() if k != key}
+        yield f"no {key}", made(rest)
+        if whole:
+            yield f"{key} is called otherwise", made(rest | {EVIL: value})
+        if isinstance(value, dict | list):
+            for where, inner in broken(value):
+                yield f"{key}.{where}", made(parts | {key: inner})
+
+
+GOOD: dict[str, dict[str, Any]] = {
+    "list": {},
+    "next": {
+        "wish": {"heads": ["1157"], "slug": "a", "checkout": "root", "base_ref": "x"}
+        | {"chained": False, "asked": "id", "written": []}
+    },
+    "give": {
+        **{"page": ["1190 = me"], "by": "lead", "rest": False},
+        "open": [
+            {"number": "1159", "name": "x", "owner": "one", "places": ["one"]}
+            | {"unit": "", "threads": ["y"]}
+        ],
+    },
+    "close": {"numbers": ["1158"], "status": "released", "force": False},
+}
+
+
+@pytest.mark.parametrize("do", GOOD)
+def test_after_any_wrong_question_the_next_one_is_answered(
+    pair: Pair, do: str, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    a = pair.a
+    a.map()
+    monkeypatch.setenv("HOME", str(pair.base / "a"))
+
+    def said(question: Any) -> dict[str, Any]:
+        sent = io.TextIOWrapper(io.BytesIO(json.dumps(question).encode()))
+        monkeypatch.setattr(sys, "stdin", sent)
+        assert migration_giver.serve() == 0
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1
+        return json.loads(out)
+
+    copy = {"slots": [slot("1160")], "numbers": {FOLDER: ["1160"]}, "next": {}}
+    good = pair.question(do, copy=copy, **GOOD[do])
+    if do != "list":
+        copy = good["copy"] = {}  # That is the same for all of them.
+    tried = [("nothing", good), *broken(good)]
+    for where, question in tried:
+        answered = said(question)
+        fits = {*answered} in ({"no"}, {"row", "copy"})
+        assert fits and answered.get("no", "x"), where
+        plain = said(pair.question("list"))
+        assert plain["row"] == {} and plain["copy"]["numbers"][FOLDER], where
+        texts = json.dumps([answered, plain], ensure_ascii=False)
+        assert "\\n" not in texts and "\\u001b" not in texts, where
+    assert len(tried) > 150
+    if do == "next":
+        # Why there is none is said in its own words.
+        both = GOOD["next"]["wish"] | {"heads": ["1156", "1157"], "asked": "other"}
+        why = said(pair.question("next", wish=both))["no"]
+        assert why.startswith("not clear what to follow, 1156 and 1157 are both ends")
+    # Nothing of it stands in anybody's way.
+    got = ask(a, a.repo, "x")
+    assert got["ok"] and int(got["revision"]) < 1157 * 2 + 999
+
+
+@pytest.mark.parametrize("do", GOOD)
+def test_after_any_wrong_answer_the_next_one_is_read(
+    pair: Pair, do: str, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """Also by the command, by the map and by a turn."""
+    a, b = pair.a, pair.b
+    one = b.branch("one")
+    monkeypatch.setenv("HOME", str(pair.base / "b"))
+    monkeypatch.chdir(one)
+    ask(a, a.repo, "x")
+    b.map()
+    said: list[Any] = []
+
+    class Line:
+        """Instead of ssh, as fast as a function."""
+
+        returncode, pid = 0, 0
+
+        def __init__(self, *_: Any, **__: Any) -> None: ...
+        def __enter__(self) -> Line:
+            return self
+
+        def __exit__(self, *_: Any) -> None: ...
+        def communicate(self, sent: bytes, _: float) -> tuple[bytes, bytes]:
+            if not said:
+                said.append(migration_giver.answer(a.config, json.loads(sent)))
+            return json.dumps(said[0]).encode(), b""
+
+    # Only for this module. Git has to go on as it is.
+    line = SimpleNamespace(**vars(subprocess) | {"Popen": Line})
+    monkeypatch.setattr(migration_giver, "subprocess", line)
+    monkeypatch.setattr(migration_giver, "finish_group", Line)
+    commands = {
+        "next": ["next"],
+        "give": ["give", "1190", "--for", "me"],
+        "close": ["release", "1190"],
+    }
+
+    def run() -> int:
+        if do == "list":
+            print(migration_giver.refresh(b.config, [b.repo]))
+            print(migration_view.render(b.map(), "one", ["y"], whole=True))
+            return 0
+        return harness_cli.main(["migration", *commands[do]])
+
+    assert run() in (0, 3) and said
+    good = json.loads(json.dumps(said[0]))
+    if do == "give":
+        good["row"] |= {"done": {"1157": "is there"}, "left": {"1158": "belongs to x"}}
+    if do != "list":
+        good["copy"] = {}  # That is the same for all of them.
+    tried = [*broken(good), *(("whole", wrong) for wrong in WRONG)]
+    for where, answer in tried:
+        said[:] = [answer]
+        capsys.readouterr()
+        code = run()
+        out = capsys.readouterr()
+        assert code in (0, 3) and "\x1b" not in out.out + out.err, where
+        assert "SYSTEM" not in "".join(turn(b, one, "y")), where
+        said.clear()
+        assert migration_giver.refresh(b.config, [b.repo]) == "", where
+        said.clear()
+    b.map()
+    assert len(tried) > 20 and ask(b, one, "y")["ok"]
+
+
+@pytest.mark.parametrize(
+    "copy", [{}, {"at": 3e9}, {"at": 3e9, "slots": []}, {"next": 3}]
+)
+def test_a_copy_of_before_stops_no_look(pair: Pair, copy: dict[str, Any]) -> None:
+    b = pair.b
+    migration_giver.keep(b.config, b.repo, copy)
+    assert b.map()["next"].startswith("only from giver")
+    assert migration_giver.refresh(b.config, [b.repo]) == ""
+
+
+def test_only_a_plain_yes_takes_a_number_from_somebody(pair: Pair) -> None:
+    a = pair.a
+    assert ask(a, a.repo, "x")["revision"] == "1158"
+    for force in ("false", 1, [0]):
+        more = {"numbers": ["1158"], "status": "released", "force": force}
+        said = migration_giver.answer(a.config, pair.question("close", **more))
+        assert not said["row"]["ok"] and pair.slots() == [("1158", "x")]
+
+
+def test_a_worktree_can_be_called_anything(pair: Pair) -> None:
+    a, b = pair.a, pair.b
+    name = "work on billing"
+    for world in (a, b):
+        world.git(
+            "worktree", "add", "-q", "-b", "odd", str(world.base / name), "origin/qa"
+        )
+    assert ask(a, a.base / name, "x")["ok"] and ask(b, b.base / name, "y")["ok"]
+    rows, _ = migration_giver.reserved(a.config, a.repo)
+    assert [(r["revision"], r["asked_here"]) for r in rows] == [
+        ("1158", True),
+        ("1159", False),
     ]
-    assert row["parent_revision"] == "1159"
 
 
 def test_a_fresh_clone_can_ask_at_once(pair: Pair) -> None:

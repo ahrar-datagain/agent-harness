@@ -981,11 +981,12 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     unread: list[str] = []
     known: dict[str, Facts] = {}
     kept: Row = {}
-    copy: Row = {}
+    copy: Row = {"at": 0, "slots": [], "next": {}, "numbers": {}}
     try:
         with view.opened(store) as db:
             rows_ = view.kept(db, "look", "giver") if db else {}
-            copy = rows_.get("giver", {})
+            # One of an older harness does not have everything.
+            copy |= rows_.get("giver", {})
             kept = rows_.get("look", {})
             kept = kept if kept.get("reader") == view.READER else {}
             asked = "SELECT oid, said FROM facts WHERE reader = ?"
@@ -1098,6 +1099,12 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                 locks.close_migration_slots(
                     config, ws, nobody, numbers, repo_rel=key, status=status, force=True
                 )
+        top = max((int(digits(r["number"]) or 0) for r in lines_), default=0)
+        high = view.highest(settings, top, {*seen, *copy["numbers"].get(name, ())})
+        for row in folder.rows:
+            far = int(digits(row["number"]) or 0) > high
+            if far and row["places"] and not row["placeholder"]:
+                folder.warn("far", row, row["places"])
         m = dict(
             repo=key,
             folder=name,
@@ -1109,7 +1116,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             ],
             tips=[tip for *_, tip in look.lines],
             rules=settings | {"width": width},
-            top=max((int(digits(r["number"]) or 0) for r in lines_), default=0),
+            top=top,
             writing=[
                 f"{r['number']} ({view.at(r)})" for r in folder.rows if r.get("loose")
             ],
