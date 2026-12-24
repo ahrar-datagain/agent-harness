@@ -186,6 +186,10 @@ def acquire_lock(
     clean_note = " ".join(note.split())[:200]
     checkout = radar.checkout_label(workspace)
 
+    def refused(holder: dict[str, Any]) -> dict[str, Any]:
+        said = {"ok": False, "name": clean_name, "holder": holder}
+        return {**said, "remaining_s": holder["remaining_s"]}
+
     def take(path: Path, *, new: bool) -> dict[str, Any]:
         """Take, renew or refuse it in one store. An empty answer: nobody has it there, and it shall not be a new one."""
         with _open_store(config, path, write=True) as conn:
@@ -198,13 +202,7 @@ def acquire_lock(
             if existing is not None and not radar.owns_thread(
                 actor, str(existing["owner_thread"])
             ):
-                holder = _lock_row(existing, ts)
-                return {
-                    "ok": False,
-                    "name": clean_name,
-                    "holder": holder,
-                    "remaining_s": holder["remaining_s"],
-                }
+                return refused(_lock_row(existing, ts))
             renewed = existing is not None
             conn.execute(
                 """INSERT INTO resource_locks(name, owner_thread, provider, checkout, note, acquired_at, expires_at)
@@ -235,8 +233,13 @@ def acquire_lock(
             }
 
     own, *around = _stores(config, workspace)
-    # One that is held for the folder around is refused or renewed there, also if this workspace has one of that name:
-    # then two have it, and whoever asks here has to hear of the other. A new one is for this workspace.
+    # Two can have it, one here and one for the folder around. Then each that asks here has to hear of the other.
+    if around:
+        mine = radar.actor_ids(actor)
+        for lock in list_locks(config, workspace, now=ts, strict=True):
+            if lock["name"] == clean_name and lock["owner_thread"] not in mine:
+                return refused(lock)
+    # One that is held for the folder around is renewed there. A new one is for this workspace.
     for path in around:
         if answer := take(path, new=False):
             return answer

@@ -397,6 +397,24 @@ def _canonical_workspace(
     return r if around is None or merely_holds(around) else around
 
 
+def _comes_from(
+    folder: Path,
+    owner: Callable[[Path], Path | None],
+    children: Callable[[Path], list[Path]],
+) -> Path:
+    """The folder that the checkouts in the folder of a thread come from. Each has the name of its main one there.
+
+    Any other folder comes from nowhere. The first checkout that does not fit says so, however many there are.
+    """
+    mains: list[Path] = []
+    for child in children(folder):
+        main = owner(child)
+        if main is None or main == child or main.name != child.name:
+            return folder
+        mains.append(main)
+    return mains[0].parent if mains else folder
+
+
 def _teams(state: Path) -> frozenset[str]:
     """The folders that are enrolled as teams, by their identity."""
     try:
@@ -582,9 +600,7 @@ def resolve_workspace(
                 # The folder of a thread has no mark. It is judged as the folder is that its checkouts come from.
                 or (
                     _multiple_repositories(children(parent), owner)
-                    and not merely_holds(
-                        _canonical_workspace(parent, owner, children), teams
-                    )
+                    and not merely_holds(_comes_from(parent, owner, children), teams)
                 )
             )
         ):
@@ -1268,24 +1284,32 @@ def _around_for_a_hook(
         return []
 
 
-def _missing_around(config: paths.HarnessPaths, workspace: Path) -> str:
-    """The one line that says what is kept for the folder around and cannot be read now."""
+def _unread_around(
+    config: paths.HarnessPaths, workspace: Path
+) -> list[tuple[str, Path]]:
+    """What is kept for the folder around and cannot be read now, with the file it is in."""
     if (there := around(workspace)) is None:
-        return ""
-    missing: list[str] = []
-    for kind, what in (("radar", "claims"), ("locks", "locks"), ("work", "open work")):
+        return []
+    unread: list[tuple[str, Path]] = []
+    for what, kind, table in (
+        ("claims", "radar", "claims"),
+        ("locks", "locks", "resource_locks"),
+        ("open work", "work", "work_items"),
+    ):
         if (path := there.store(config, kind)).is_file():
             try:
                 with closing(files.open_sqlite(path, timeout=1.0)) as db:
                     # harness: allow-loop-io three stores, whatever is in them
-                    db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                    db.execute(f"SELECT rowid FROM {table} LIMIT 1").fetchone()
             except _UNREAD:
-                missing.append(f"{what} ({path})")
-    return (
-        f"Not readable, so missing here: what is kept for {there.folder}: {', '.join(missing)}."
-        if missing
-        else ""
-    )
+                unread.append((what, path))
+    return unread
+
+
+def require_around(config: paths.HarnessPaths, workspace: Path) -> None:
+    """For a command that says who holds what. Nobody may take "cannot be read" for "nobody"."""
+    if unread := _unread_around(config, workspace):
+        raise HarnessError("around_unreadable", paths=[path for _, path in unread])
 
 
 def _claim_records(
@@ -1669,16 +1693,22 @@ def snapshot(
     compare_topics: bool = True,
     use_scratch_cache: bool = False,
     advisory: bool = False,
+    hook: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Build the complete live radar snapshot for a workspace."""
+    """Build the complete live radar snapshot for a workspace.
+
+    For a `hook` it leaves out what cannot be read for the folder around, and names it. Any other caller is refused.
+    """
     ws = workspace.resolve()
+    if not hook:
+        require_around(config, ws)
     ts = int(time.time()) if now is None else now
     from harness_core import parity
 
     records, cfg, contact = _read_claims(
-        config, ws, now=ts, include_expired=True, viewer=self_thread or "", hook=True
+        config, ws, now=ts, include_expired=True, viewer=self_thread or "", hook=hook
     )
     claims = [c for c in records if c.updated_at >= ts - int(cfg["lease_minutes"]) * 60]
     inventory = parity.leftovers_snapshot(
@@ -1795,7 +1825,7 @@ def snapshot(
     contract_pointer = work_mod.read_recovery_pointer(
         config, ws, thread_id=self_thread or ""
     )
-    active_locks = locks_mod.list_locks(config, ws, now=ts)
+    active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not hook)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
     stale_wts = parity.stale(inventory)
@@ -1847,7 +1877,11 @@ def snapshot(
         "leftovers": inventory,
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
-        "around_missing": _missing_around(config, ws),
+        "around_missing": [
+            f"{what} ({path})" for what, path in _unread_around(config, ws)
+        ]
+        if hook
+        else [],
         "unclaimed_dirty_count": len(unclaimed_dirty),
         "other_checkouts": {
             "count": len({d["checkout"] for d in elsewhere}),
@@ -2042,6 +2076,7 @@ def build_brief(
         compare_topics=False,
         use_scratch_cache=use_scratch_cache,
         advisory=advisory,
+        hook=True,
         shm_root=shm_root,
         now=now,
     )
@@ -2070,7 +2105,10 @@ def build_brief(
     if data.get("team_error"):
         reminders.append("Team board open count unavailable.")
     if data["around_missing"]:
-        reminders.append(data["around_missing"])
+        unread = ", ".join(data["around_missing"])
+        reminders.append(
+            f"Not readable, so missing here: what is kept for the folder around: {unread}."
+        )
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:

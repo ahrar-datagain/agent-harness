@@ -13,9 +13,11 @@ from typing import Any
 
 import pytest
 
+from harness_cli import radar as radar_cli
 from harness_cli import workflow
 from harness_core import (
     files,
+    gc,
     handoff,
     inbox,
     locks,
@@ -125,8 +127,9 @@ def test_whoever_took_it_in_both_gives_both_back(everything: Path) -> None:
     # Somebody has taken the same name for the folder around since. Whoever renews the one here hears of it.
     locks.acquire_lock(config, tool, ONE, "deploy")
     locks.acquire_lock(config, everything, TWO, "deploy")
-    refused = locks.acquire_lock(config, tool, ONE, "deploy")
-    assert (refused["ok"], refused["holder"]["owner_thread"]) == (False, "two")
+    for asks, holds in ((ONE, "two"), (TWO, "one"), (Actor("x", "t3", True), "one")):
+        refused = locks.acquire_lock(config, tool, asks, "deploy")
+        assert (refused["ok"], refused["holder"]["owner_thread"]) == (False, holds)
     assert locks.release_lock(config, tool, ONE, "deploy")["released"]
     assert names(tool) == [("deploy", "two")]
     # What is mine goes, also if the one here is somebody else's.
@@ -271,7 +274,7 @@ def test_own_work_and_that_of_the_folder_around_are_counted_together(
     assert around and (around["active_count"], around["kept_for"]) == (1, "")
 
 
-@pytest.fixture(params=["damaged", "closed"])
+@pytest.fixture(params=["damaged", "closed", "empty"])
 def broken(request: pytest.FixtureRequest, everything: Path) -> Path:
     """A project with a claim, a lock and work of its own. All that is kept for the folder around it cannot be read."""
     config, tool = paths.resolve(), everything / "tool"
@@ -285,10 +288,15 @@ def broken(request: pytest.FixtureRequest, everything: Path) -> Path:
     for kind in ("radar", "locks", "work"):
         store = config.state / kind / kept
         assert store.is_file()
+        if request.param == "closed":
+            store.chmod(0)
+            continue
+        for part in store.parent.glob(store.name + "*"):
+            part.unlink()
         if request.param == "damaged":
             store.write_bytes(b"this is no database " * 90)
         else:
-            store.chmod(0)
+            sqlite3.connect(store).execute("PRAGMA user_version=7").connection.close()
     return tool
 
 
@@ -320,8 +328,19 @@ def test_a_broken_store_of_the_folder_around_takes_nothing_from_a_hook(
     assert [tuple(row) for row in left] == [("tool.py", "two")]
 
 
-def test_a_command_says_that_it_cannot_read_the_folder_around(broken: Path) -> None:
-    config = paths.resolve()
+def test_a_command_says_that_it_cannot_read_the_folder_around(
+    broken: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config, here = paths.resolve(), f"--workspace={broken}"
+    for command in (
+        lambda: workflow.run_lock([here, "status"]),
+        lambda: radar_cli.run_radar([here]),
+        lambda: radar_cli.run_radar([here, "--check"]),
+        lambda: gc.run_gc(config, broken),
+    ):
+        with pytest.raises(HarnessError, match="around_unreadable"):
+            command()
+    assert capsys.readouterr().out == ""
     with pytest.raises((sqlite3.Error, OSError)):
         radar.active_claims(config, broken)
     with pytest.raises((sqlite3.Error, OSError)):

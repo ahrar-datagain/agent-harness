@@ -736,7 +736,8 @@ def run_lock(argv: Sequence[str]) -> int:
             print(f"Pruned {removed} expired lock(s).")
         return 0
 
-    active = locks.list_locks(config, ws)
+    radar.require_around(config, ws)
+    active = locks.list_locks(config, ws, strict=True)
     if as_json:
         print(json.dumps({"workspace": str(ws), "locks": active}, indent=2))
     elif not active:
