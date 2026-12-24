@@ -356,10 +356,11 @@ def _project_of(folder: Path) -> Path:
     if project == folder or (project / ".git").exists() or not project.is_dir():
         return folder
     try:
-        empty = (folder / ".git/info/exclude").read_text(encoding="utf-8").strip()
+        # Agents add lines of their own.
+        ignored = (folder / ".git/info/exclude").read_text(encoding="utf-8").split("\n")
     except OSError, UnicodeDecodeError:
         return folder
-    return project if empty == "*" else folder
+    return project if "*" in ignored else folder
 
 
 def canonical_workspace(root: Path) -> Path:
