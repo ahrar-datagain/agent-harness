@@ -88,6 +88,7 @@ def test_doctor_only_counts_current_work_on_request(
                 onboarding.review_hooks, "inspect_runtime_hooks", return_value=([], [])
             ),
             patch.object(onboarding, "workspace_checks", return_value=[]),
+            patch.object(onboarding, "git_packs_check", return_value=None),
             patch.object(
                 onboarding,
                 "reviewer_check",

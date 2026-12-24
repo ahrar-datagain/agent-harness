@@ -367,6 +367,10 @@ sudo apt install -y git
 For other systems see [Git's own page](https://git-scm.com/install/linux). Afterwards `git --version` has to say 2.54.0 or
 newer. If a command asks for a password, the agent shows it to you, and you run it.
 
+Git can lose a commit that several threads fetch at the same moment. One line in your Git settings prevents that for
+commits with a name: `git config --global repack.packKeptObjects true`. `harness onboard` writes it, unless you have set it
+yourself ([why, and how to take it back](docs/git-packs.md)).
+
 ### Let your agent set it up
 
 1. Install T3 Code and sign in to one agent on its **Welcome** page.

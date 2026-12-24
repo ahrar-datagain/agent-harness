@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import contextlib
 import errno
 import functools
 import io
@@ -38,12 +39,13 @@ from collections.abc import (
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Concatenate, NamedTuple, cast
+from typing import Any, Concatenate, Final, NamedTuple, cast
 
 from harness_core import (
     consult,
     fs,
     gc,
+    git_packs,
     landed_sources,
     landings,
     leak,
@@ -178,7 +180,10 @@ def _no_source(repo: Path, source: str) -> Refused:
             return _unreadable(repo)
         said = f"{source!r} is a {kind.stdout.strip()} in {repo.name}, not a commit."
     elif named:
-        said = f"Commit {source} is not in {repo.name}. Fetch it first."
+        said = (
+            f"Commit {source} is not in {repo.name}. Fetch it, also if you did already, and"
+            f" with a name: `{git_packs.WITH_A_NAME}`. Git can lose one without a name."
+        )
     else:
         said = f"{repo.name} has no branch, commit or checkout {source!r}."
     return Refused("invalid_source", said)
@@ -1642,23 +1647,46 @@ def pushed(stores: Iterable[Path], commit: str) -> bool | None:
     return known
 
 
+_BROUGHT: Final = "refs/harness/landing/"
+
+
 def _bring(lacking: Lacking) -> str:
-    """Fetch a commit into the root's checkout of a submodule: objects, no branch and no file."""
+    """Fetch a commit into the root's checkout of a submodule: objects and a name for them, no branch and no file.
+
+    Without a name Git could lose it again at once (`git_packs`), or throw it away before it is checked out there.
+    """
     fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
     fetch += ["--no-auto-maintenance", "--recurse-submodules=no"]
-    fetch += [str(lacking.source), lacking.commit]
-    done = _run_git(lacking.here, fetch, timeout=60, protocol="file")
+    name = f"+{lacking.commit}:{_BROUGHT}{lacking.commit}"
+    done = _run_git(
+        lacking.here,
+        [*fetch, str(lacking.source), name],
+        timeout=60,
+        protocol="file",
+    )
     if done.returncode == 0 and _has(lacking.here, lacking.commit):
+        _forget_earlier(lacking.here, lacking.commit)
         return ""
     told = re.search(r"^(?:error|fatal): (.+?)\.?$", done.stderr, re.MULTILINE)
     reason = f": {told[1][:500]}" if told else ""
-    way = _in(lacking.here, "fetch", str(lacking.source), lacking.commit)
+    way = _in(lacking.here, "fetch", str(lacking.source), name)
     return (
         f"Commit {lacking.commit[:12]} of the submodule {lacking.path!r} is in"
         f" {str(lacking.source)!r} alone, and Git could not bring it into the root's"
         f" checkout of it{reason}. Nothing was changed. Run {way}, then the same landing"
         " again."
     )
+
+
+def _forget_earlier(checkout: Path, commit: str) -> None:
+    """The names of earlier landings that this commit has in its history. So one stays for each line, and not one for
+    each landing."""
+    asked = ("for-each-ref", f"--merged={commit}", "--format=delete %(refname)")
+    # A name too many hurts nobody. The commit is here, and that is what the landing needs.
+    with contextlib.suppress(HarnessError):
+        found = os.fsdecode(parity.read(checkout, *asked, _BROUGHT)).splitlines()
+        if earlier := "".join(f"{x}\n" for x in found if not x.endswith(commit)):
+            parity.read(checkout, "update-ref", "--stdin", data=earlier.encode())
 
 
 def _left_behind(repo: Path, tip: str, before: Edits) -> str:

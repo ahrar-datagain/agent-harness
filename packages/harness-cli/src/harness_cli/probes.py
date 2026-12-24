@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
-from harness_core import git_version
+from harness_core import git_packs, git_version
 from harness_core.processes import finish_group
 from harness_core.skills import Home
 
@@ -101,6 +101,58 @@ def git_version_check() -> Check:
         "git.version",
         "ok",
         f"Git {version} has all that the harness uses (from {git_version.NEEDED} on).",
+    )
+
+
+def git_packs_check(repair: bool, changes: list[str]) -> Check | None:
+    """Git's setting against the loss of commits. Only a repair writes it, and only where nobody has set it."""
+    if not git_version.here():
+        return None
+    name = git_packs.SETTING
+
+    def said(
+        state: Literal["ok", "fix", "you"], what: str, way: str = "", note: bool = False
+    ) -> Check:
+        return Check("checkout", "git.kept_packs", state, what, way, note)
+
+    now = git_packs.setting()
+    danger = "Git can lose a commit that several fetches bring at the same moment"
+    if now.trouble:
+        return said(
+            "you",
+            f"Git can't say whether {name} is set ({now.trouble}).",
+            "Correct your Git settings. Then run harness doctor.",
+        )
+    if now.value is False:
+        return said(
+            "you",
+            f"{danger}: {name} is false in {now.where}.",
+            "Somebody has set it there, so the harness leaves it.",
+            note=True,
+        )
+    if now.value is None:
+        if not repair:
+            why = git_packs.hindrance()
+            way = (
+                f"The harness can't set it for you: {why} Run `{git_packs.SET}`, or set it where you keep it."
+                if why
+                else f"Run harness doctor --fix, or yourself `{git_packs.SET}`."
+            )
+            return said("you" if why else "fix", f"{danger}: {name} is not set.", way)
+        if trouble := git_packs.write():
+            return said(
+                "you",
+                f"{danger}: {name} is not set, and nothing was written. {trouble}",
+                f"Run `{git_packs.SET}`, or set it where you keep it.",
+            )
+        now = git_packs.setting()
+        changes.append(
+            f"Set {name} = true in {now.where}, so that Git keeps commits with a name when several fetches bring them at once."
+            f" To take it back: `{git_packs.BACK}`."
+        )
+    return said(
+        "ok",
+        f"Git keeps commits with a name when several fetches bring them at once ({name} in {now.where}).",
     )
 
 

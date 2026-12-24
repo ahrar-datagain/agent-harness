@@ -75,6 +75,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go, `spread.py` shares one set between several
 - `packages/harness-core/src/harness_core/move.py` — A thread that moves: the record, the way there and back (`move_there.py`: the other end, sent along; `move_code.py`: its code on this side; `move_t3.py`: the one request to T3; `move_projects.py`: whole projects and the table)
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
+- `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)
 - `packages/harness-core/src/harness_core/creds.py` — Scoped ephemeral sealed credentials vault
@@ -100,6 +101,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Who works where, on all machines, and how they are told: [docs/neighbours.md](docs/neighbours.md)
 - Our own pull requests that somebody has forgotten: [docs/pull-requests.md](docs/pull-requests.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
+- Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 

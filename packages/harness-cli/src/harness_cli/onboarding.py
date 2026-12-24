@@ -7,6 +7,7 @@ describe the last observation, changes only the work of this invocation.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -25,6 +26,7 @@ from harness_core import (
     catalog,
     colophon_tickets,
     gc,
+    git_packs,
     line_versions,
     parity,
     paths,
@@ -47,7 +49,14 @@ from harness_core.skills.snapshot import Visit
 from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
-from .probes import Check, agent_checks, git_checks, git_version_check, t3_check
+from .probes import (
+    Check,
+    agent_checks,
+    git_checks,
+    git_packs_check,
+    git_version_check,
+    t3_check,
+)
 
 VALIDATE = "Run uv run harness skills validate for details."
 RETRY = "Run uv run harness onboard."
@@ -717,6 +726,34 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                     note=True,
                 )
             )
+
+    for repo in repos:
+        # harness: allow-loop-io a repository has settings and names of its own
+        own_value = git_packs.setting(repo)
+        if own_value.value is False and own_value.scope in ("local", "worktree"):
+            checks.append(
+                Check(
+                    "workspace",
+                    "workspace.kept_packs",
+                    "you",
+                    f"{repo.name}: {git_packs.SETTING} is false in this repository, so Git can lose a commit that several"
+                    " fetches bring at the same moment.",
+                    "Somebody has set it there, so the harness leaves it.",
+                    note=True,
+                )
+            )
+        with contextlib.suppress(HarnessError):  # Said below, with all else.
+            # harness: allow-loop-io a repository has settings and names of its own
+            if gone := git_packs.lost(repo):
+                checks.append(
+                    Check(
+                        "workspace",
+                        "workspace.lost_commits",
+                        "you",
+                        str(gone),
+                        gone.way,
+                    )
+                )
 
     # 1. Nested .git trap. A submodule is a part of the root and no trap.
     unread = ""
@@ -1400,6 +1437,9 @@ def run(command: str, argv: Sequence[str]) -> int:
     effective_repair = command == "onboard" or fix_mode
     if effective_repair:
         result = onboard(result, changes, checkout_path=checkout_path)
+    if packs := git_packs_check(effective_repair, changes):
+        after = [i for i, one in enumerate(result.checks) if one.code == "git.version"]
+        result.checks.insert(after[0] + 1 if after else 0, packs)
     if (pin_checkout or fix_mode) and result.root is not None:
         if pin_checkout or not (paths.resolve().state / "checkout.json").is_file():
             authoring.remember_checkout(result.root)
