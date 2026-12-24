@@ -511,7 +511,7 @@ def _policy_hash(workspace: Path) -> str:
         if os.path.lexists(root / sensors.CONFIG):
             # One that is refused is another state than none, so what was proven with either is not taken for the other.
             said = workspace_policy.beside(root, sensors.CONFIG)
-            h.update(b"sensors:" + (said or b"") + b"\n")
+            h.update(b"refused\n" if said is None else b"sensors:" + said + b"\n")
             break
     return h.hexdigest()[:32]
 

@@ -287,6 +287,10 @@ def test_any_other_link_to_settings_is_refused_and_named(
             target.write_text(POLICY)
         to(target)
         refused(target)
+    # Two that lead to each other lead nowhere.
+    (group.parent / "round").symlink_to(link)
+    to(group.parent / "round")
+    refused(link)
     # The file of the project is a link itself.
     theirs.rename(group / "real.toml")
     theirs.symlink_to(group / "real.toml")
@@ -387,7 +391,12 @@ def test_a_link_elsewhere_switches_no_rule_off(
     (api / name).write_text(text)
     assert sensors.load_config(api) == off
     proven.add(receipts._policy_hash(api))  # pyright: ignore[reportPrivateUsage]
-    assert len(proven) == 3
+    (api / name).write_text("")
+    proven.add(receipts._policy_hash(api))  # pyright: ignore[reportPrivateUsage]
+    assert len(proven) == 4
+    # A folder that is reached through a link is no reason to refuse the file in it.
+    (group.parent / "way").symlink_to(group)
+    assert workspace_policy.beside(group.parent / "way", name) == text.encode()
     (api / name).unlink()
     (api / name).mkdir()
     assert sensors.load_config(api) == every

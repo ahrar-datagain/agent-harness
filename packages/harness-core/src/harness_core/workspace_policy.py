@@ -497,7 +497,8 @@ def _opened(path: Path) -> Generator[BinaryIO]:
     """A settings file. All of them are opened here, and none through a link, whether the file is one or a folder above
     it."""
     leads = Path(os.path.realpath(path))
-    if leads != path:
+    # Of links that lead round in a circle the path is as good as real.
+    if leads != path or path.is_symlink():
         _warn(
             f"{shown(path)} is a link to {shown(leads)}, and only the folder of a thread may link to settings, to those of "
             "its own project. Put a file there, or take the link out"
@@ -516,7 +517,7 @@ def _opened(path: Path) -> Generator[BinaryIO]:
 def beside(root: Path, name: str) -> bytes | None:
     """What a settings file holds that is no part of the policy, such as that of the sensors. None if there is none, or if
     it is refused like any other. A command says so then."""
-    path = _held(root, name)
+    path = _held(root.resolve(), name)
     try:
         if not _present(path):
             return None
