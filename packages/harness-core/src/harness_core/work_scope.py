@@ -64,11 +64,13 @@ class WorkElsewhere(NamedTuple):
 class Others(NamedTuple):
     """What other items have in one repository.
 
-    `handed_in` has the commits that they handed in. `open` says from when to when one of
-    them was open that has a folder or a branch in common with this item.
+    `handed_in` has the commits that they handed in, and `from_here` those from a folder or a
+    branch that this item has too. `open` says from when to when an item with such a place was
+    open.
     """
 
     handed_in: Sequence[str] = ()
+    from_here: Sequence[str] = ()
     open: Sequence[tuple[float, float]] = ()
 
 
@@ -731,6 +733,10 @@ class _Around(NamedTuple):
     # The tips of the other branches and folders, and the names of the item's own branches.
     tips: Sequence[str]
     mine: Collection[str]
+    # What this item handed in itself.
+    given: Collection[str]
+    # The names of the other branches. Their logs say where they were before.
+    names: Sequence[str]
 
 
 def _around(repo: Row, sources: Sequence[dict[str, str]], items: Others) -> _Around:
@@ -741,9 +747,11 @@ def _around(repo: Row, sources: Sequence[dict[str, str]], items: Others) -> _Aro
     mine = {s["branch"] for s in sources}
     mine |= {t["branch"] or "" for t in trees if t["path"] in folders}
     line = (repo["line"] or "").removeprefix(parity.REMOTE).partition("/")[2]
-    tips = [b["oid"] for b in repo["branches"] if b["branch"] not in {*mine, line}]
+    others = [b for b in repo["branches"] if b["branch"] not in {*mine, line}]
+    names, tips = [b["branch"] for b in others], [b["oid"] for b in others]
     tips += [t["oid"] for t in trees if not t["branch"] and t["path"] not in folders]
-    return _Around(items, [tip for tip in tips if tip], mine - {""})
+    given = {s["commit"] for s in sources} - {""}
+    return _Around(items, [tip for tip in tips if tip], mine - {""}, given, names)
 
 
 def _branch(here: Path) -> str:
@@ -917,37 +925,52 @@ class _Comparisons:
         self._leave_out_what_was_there()
 
     @cached_property
-    def alone(self) -> set[str]:
-        """What no other branch or folder has now, no remote, and no other item handed in."""
-        apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
-        others = [*self.around.tips, *self.around.items.handed_in]
-        how = (*apart, "--not", "--remotes")
-        return self._without(others, self.history.names, *how)
+    def elsewhere(self) -> tuple[set[str], set[str]]:
+        """What other items handed in from a place of this one, and what anybody else has.
 
-    def _without(
-        self, others: Sequence[str], tips: Sequence[str], *how: str
-    ) -> set[str]:
-        """What these tips have, and neither the line nor any of the others."""
-        asked = lines([*tips, "^" + self.line, *("^" + other for other in others)])
-        how = ("rev-list", "--ignore-missing", "--stdin", *how)
-        return {*parity.read(self.repo, *how, data=asked).decode("ascii").split()}
+        Whoever has work that the item made or handed in since its start got from there what
+        lies below it, if no log of a branch says that the branch was at it before.
+        """
+        apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
+        remotes = parity.read(self.repo, "rev-parse", *apart, "--remotes").decode()
+        items = self.around.items
+        others = [*items.handed_in, *self.around.tips, *remotes.split()]
+        done = self.made[0] | {*self.around.given}
+        since = done - self.history.below(*self.starts).keys()
+        # Git reads only the branches that have any of what is not published here.
+        parents, new = self.history.parents, self.unpublished
+        first = [c for c in parents if c in new and not new & {*parents[c]}]
+        near = (f"--ancestry-path={c}" for c in first)
+        found = self._graph(others, *near) if first else {}
+        there = {c: up for c, up in found.items() if c not in since}
+        refs = ["refs/heads/" + name for name in self.around.names]
+        were = [move[1] for ref in refs for move in parity.ref_moves(self.repo, ref)]
+        return {*_below(there, *items.from_here)}, {*_below(there, *others, *were)}
+
+    def _graph(self, tips: Collection[str], *how: str) -> dict[str, list[str]]:
+        """What these have and the line does not, latest first, each with its parents."""
+        asked = lines([*tips, "^" + self.line])
+        how = ("--parents", "--topo-order", "--ignore-missing", "--stdin", *how)
+        rows = parity.read(self.repo, "rev-list", *how, data=asked).decode("ascii")
+        return {c: up for c, *up in map(str.split, rows.splitlines())}
 
     def _theirs(self) -> set[str]:
         """What was there before the start, is not published, and is somebody else's.
 
-        First what other items say: one of them handed it in, or was open here when it was
-        made. Then whether the item's own branch made it, and who else has it.
+        First what other items of the same folder or branch say: one handed it in from there,
+        or was open when it was made. Then whether the item's own branch made it, and who
+        else has it.
         """
         if not self.older:
             return set()
-        items = self.around.items
-        own = self.alone | self.made[0] & self._without(items.handed_in, self.starts)
+        (from_here, there), spans = self.elsewhere, self.around.items.open
+        there = from_here | there - self.made[0]
         older, theirs = {*self.older}, set[str]()
         for commit in reversed(self.older):
             when, below = self.history.times[commit], self.history.parents[commit]
-            open_here = any(a <= when <= b for a, b in items.open)
+            open_here = any(a <= when <= b for a, b in spans)
             # On top of the item's own work it cannot be left out alone.
-            if (commit not in own or open_here) and older.intersection(below) <= theirs:
+            if (commit in there or open_here) and older.intersection(below) <= theirs:
                 theirs.add(commit)
         return theirs
 
@@ -970,10 +993,7 @@ class _Comparisons:
                 elif before.strip("0") and not _MOVED.match(why):
                     whole = False
         if rebased:
-            asked = lines([*{c for one in rebased for c in one}, "^" + self.line])
-            how = ("--parents", "--topo-order", "--ignore-missing", "--stdin")
-            rows = parity.read(self.repo, "rev-list", *how, data=asked)
-            above = {c: up for c, *up in map(str.split, rows.decode().splitlines())}
+            above = self._graph({c for one in rebased for c in one})
             for before, after, onto in rebased:
                 made |= _below(above, after).keys() - _below(above, before, onto).keys()
         return made, whole
@@ -983,8 +1003,8 @@ class _Comparisons:
 
         That is what was there before the start, and what came from another branch since.
         """
-        own = (self.made[0] | self.alone) - {*self.older}
-        return [c for c in self.history.parents if c in self.unpublished - own]
+        found = {*self.older} | self.elsewhere[1] - self.made[0]
+        return [c for c in self.history.parents if c in self.unpublished & found]
 
     def can_go(self, commit: str, place: _Folder) -> bool:
         """Whether a rebase of this folder can leave out this commit and all below it.
@@ -998,9 +1018,8 @@ class _Comparisons:
         below = self.history.below(commit).keys()
         above = self.history.below(place.commit).keys() - below
         merged = any(len(self.history.parents[c]) > 1 for c in above)
-        return (
-            whole and not merged and not (made & self.unpublished | self.alone) & below
-        )
+        goes = self.unpublished & below
+        return whole and not merged and goes <= self.elsewhere[1] - made
 
     def _leave_out_what_was_there(self) -> None:
         """What the target has had is no difference, also where the same lines changed again after it.
