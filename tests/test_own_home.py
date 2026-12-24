@@ -106,7 +106,7 @@ def test_an_environment_without_the_guard_does_not_start(tmp_path: Path) -> None
     assert "Missing required plugins: harness-tests-home" in said
 
 
-def _guarded(copy: Path, body: str) -> tuple[int, str, Path]:
+def _guarded(copy: Path, body: str, *more: str, **env: str) -> tuple[int, str, Path]:
     """One test in a copy with the root conftest.py, on a machine whose home is `copy / "machine"`."""
     listed = copy / "machine/.config/agent-harness/names.txt"
     listed.parent.mkdir(parents=True)
@@ -119,7 +119,8 @@ def _guarded(copy: Path, body: str) -> tuple[int, str, Path]:
         "touch = [sys.executable, '-c', f'open({ran!r}, \"w\")']\n"
         f"\n\ndef test_one(monkeypatch, tmp_path):\n    {body}\n"
     )
-    code, said = _run(copy, "test_it.py", HOME=str(copy / "machine"))
+    env = {"HOME": str(copy / "machine")} | env
+    code, said = _run(copy, *more, "test_it.py", **env)
     return code, said, listed
 
 
@@ -162,9 +163,25 @@ def test_a_program_with_a_home_of_the_test_starts(tmp_path: Path, body: str) -> 
     assert code == 0 and (tmp_path / "ran").exists(), said
 
 
-def test_a_run_during_which_the_settings_here_change_is_red(tmp_path: Path) -> None:
+@pytest.mark.parametrize("known_by", ["HOME", "XDG_CONFIG_HOME", "the password database"])  # fmt: skip
+def test_a_run_during_which_the_settings_here_change_is_red(
+    tmp_path: Path, known_by: str
+) -> None:
     # Nobody sees what a program does later. A service of the user has the real home in any case.
     change = f"echo x >> {tmp_path}/machine/.config/agent-harness/names.txt"
-    code, said, listed = _guarded(tmp_path, f"subprocess.run(['sh', '-c', {change!r}])")
+    more, env = list[str](), dict[str, str]()
+    if known_by != "HOME":
+        # As a part of `harness run` has it: a home of its own, that is empty.
+        env = {"HOME": str(tmp_path / "own")}
+    if known_by == "XDG_CONFIG_HOME":
+        env[known_by] = str(tmp_path / "machine/.config")
+    if known_by == "the password database":
+        (tmp_path / "invented.py").write_text(
+            "import pwd, types\n"
+            f"pwd.getpwuid = lambda _: types.SimpleNamespace(pw_dir={str(tmp_path / 'machine')!r})\n"
+        )
+        more, env = ["-p", "invented"], env | {"PYTHONPATH": str(tmp_path)}
+    body = f"subprocess.run(['sh', '-c', {change!r}])"
+    code, said, listed = _guarded(tmp_path, body, *more, **env)
     assert code == 1 and "1 passed" in said, said
     assert f"Changed while these tests ran: {listed}." in said
