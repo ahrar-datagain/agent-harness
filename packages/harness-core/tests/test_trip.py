@@ -387,11 +387,13 @@ def test_a_machine_behind_another_shell(world: World, how: str) -> None:
     assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
 
 
-@pytest.mark.parametrize("shell", ["bash -s", "bash -O execfail -s"])
+@pytest.mark.parametrize("shell", ["bash -s", "bash -O execfail -s", "bash -ls"])
 def test_bash_runs_nothing_of_what_was_meant_for_us(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
 ) -> None:
     """The entry names a Python that is not there. What we send then must not be read as commands."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".bash_profile").write_text("shopt -s execfail\n")
     ran, code = tmp_path / "ran", f"\ntouch {tmp_path / 'ran'}\n".encode()
     monkeypatch.setattr(trip, "_code", lambda: code)
     machine = trip.Machine(("sh", "-c"), "/nowhere/python", "uv", str(tmp_path), shell=f"exec {shell}")  # fmt: skip
@@ -574,6 +576,162 @@ def test_two_ends_that_wait_for_each_other_do_not_wait_for_ever(
     for line in (here, there):
         line.close()
         os.close(line.source)
+
+
+def frame(kind: bytes, body: bytes = b"") -> bytes:
+    return kind + len(body).to_bytes(4) + body
+
+
+@contextmanager
+def far_end(
+    monkeypatch: pytest.MonkeyPatch, stop: Stop, first: bytes, ever: bytes
+) -> Generator[None]:
+    """The other end at its worst. It never says how it ended, and never falls silent. After 8 seconds it is gone."""
+    down, up, over = os.pipe(), os.pipe(), threading.Event()
+
+    def talk() -> None:
+        os.write(down[1], first)
+        until = time.monotonic() + 8
+        while not over.wait(0.05) and time.monotonic() < until:
+            os.write(down[1], ever)
+        os.close(down[1])
+
+    @contextmanager
+    def connected(*_args: object, **_more: object) -> Generator[trip.Line]:
+        line = trip.Line(down[0], up[1], stop)
+        try:
+            yield line
+        finally:
+            line.close()
+
+    monkeypatch.setattr(trip, "outside", lambda: None)
+    monkeypatch.setattr(trip, "_connected", connected)
+    thread = threading.Thread(target=talk)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join()
+        os.close(down[0])
+        os.close(up[0])
+
+
+@pytest.mark.parametrize("ever", [frame(b"."), frame(b"s", b"in_line")], ids=["lives", "talks"])  # fmt: skip
+@pytest.mark.parametrize("moment", ["it waits", "content goes", "it runs", "changed"])
+def test_whoever_hangs_up_waits_so_long_and_no_longer(
+    monkeypatch: pytest.MonkeyPatch, moment: str, ever: bytes
+) -> None:
+    """Whatever else comes from there, and wherever the run was. What was not heard is not said."""
+    monkeypatch.setattr(trip, "_REPLY_S", 0.5)
+    stop, looks = Stop(), list[int]()
+
+    def packed(*_args: object) -> Generator[bytes]:
+        yield b"x"
+        if moment == "content goes":
+            stop.set()
+
+    def may() -> trip.Machine:
+        looks.append(1)
+        other = "elsewhere" if moment == "changed" and len(looks) == 2 else ""
+        return trip.Machine((), "", "", other)
+
+    monkeypatch.setattr(trip, "_packed", packed)
+    first = frame(b"s", b"in_line" if moment == "it waits" else b"content")
+    timer = threading.Timer(0.3, stop.set)
+    if moment in ("it waits", "it runs"):
+        timer.start()
+    with far_end(monkeypatch, stop, first, ever):
+        start = time.monotonic()
+        done = trip.travel(
+            trip.Machine((), "", "", ""), Path("/"), "tree", ["true"], may=may,
+            size=Size(1, 1, 0), purpose="check", limit=3600, wait=3600, stop=stop,
+        )  # fmt: skip
+        assert time.monotonic() - start < 4
+    how = {
+        "it runs": ("cancelled", ""),
+        "changed": ("not_started", "machine_settings_changed"),
+    }
+    assert ended(done) == how.get(moment, ("cancelled", "before_the_command"))
+    assert not (done.outcome.ended or done.outcome.removed)
+
+
+def test_waiting_ends_at_its_time_and_not_with_the_next_silence() -> None:
+    ends = os.pipe(), os.pipe()
+    line = trip.Line(ends[0][0], ends[1][1], Stop())
+    line.silence = 6
+    timer = threading.Timer(0.3, os.write, (ends[0][1], frame(b".")))
+    timer.start()
+    start = time.monotonic()
+    with pytest.raises(trip.Gone, match="stuck"):
+        line.receive(within=0.6)
+    assert 0.6 <= time.monotonic() - start < 3
+    line.close()
+    timer.join()
+    for fd in (*ends[0], ends[1][0]):
+        os.close(fd)
+
+
+@pytest.mark.parametrize("who", ["cancels", "hangs up", "hangs up beside a sign of life"])  # fmt: skip
+def test_an_end_that_takes_nothing_more_keeps_nobody(
+    monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    """The way there is full. Whoever wants to go would otherwise wait until that counts as silence."""
+    ends, stop = (os.pipe(), os.pipe()), Stop()
+    os.set_blocking(ends[1][1], False)
+    with suppress(BlockingIOError):
+        while True:
+            os.write(ends[1][1], bytes(1 << 16))
+    os.set_blocking(ends[1][1], True)
+    alone = who == "hangs up beside a sign of life"
+    monkeypatch.setattr(trip, "BEAT_S", 0.1 if alone else 60)
+    line = trip.Line(ends[0][0], ends[1][1], stop)
+    line.silence = 6 if alone else 24
+    said, start = list[str](), time.monotonic()
+
+    def say(what: Callable[[], object]) -> None:
+        try:
+            what()
+        except trip.Gone as gone:
+            said.append(str(gone))
+
+    ways = (lambda: line.send(b"c", b"x"), lambda: line.last(b"c", stop))
+    waits = [threading.Thread(target=say, args=(way,)) for way in ways if not alone]
+    for thread in waits:
+        thread.start()
+    time.sleep(0.6)
+    stop.set() if who == "cancels" else line.close()
+    for thread in waits:
+        thread.join()
+    line.close()
+    assert time.monotonic() - start < 4
+    assert said == ["closed"] * len(waits)
+    for fd in (*ends[0], ends[1][0]):
+        os.close(fd)
+
+
+def test_git_ends_with_the_content_and_not_with_the_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (world.repo / "large").write_bytes(os.urandom(LARGE))
+    world.commit()
+    started, pack = list[subprocess.Popen[bytes]](), content.pack
+
+    def seen(repo: Path, tree: str) -> subprocess.Popen[bytes]:
+        started.append(pack(repo, tree))
+        return started[-1]
+
+    class Broken:
+        def send(self, _kind: bytes, _body: bytes) -> None:
+            assert started[0].poll() is None
+            raise trip.Gone("closed")
+
+    monkeypatch.setattr(content, "pack", seen)
+    blocks = trip._packed(world.repo, content.tree_of(world.repo, "HEAD"), Stop())  # pyright: ignore[reportPrivateUsage]
+    line: Any = Broken()
+    assert trip._give(line, blocks, Stop()) == "connection_closed"  # pyright: ignore[reportPrivateUsage]
+    # The caller still has the blocks, and listens for the answer now.
+    assert started[0].poll() is not None and blocks is not None
 
 
 def test_a_line_that_is_reset_is_a_closed_one(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -953,8 +1111,8 @@ class Talk:
             self.met += 1
             yield self
 
-        def packed(*_args: object) -> Iterator[bytes]:
-            return iter([b"x"])
+        def packed(*_args: object) -> Generator[bytes]:
+            yield b"x"
 
         monkeypatch.setattr(trip, "outside", lambda: None)
         monkeypatch.setattr(trip, "_connected", connected)
@@ -1311,6 +1469,21 @@ def test_a_machine_without_the_tool_has_nothing_to_give(world: World) -> None:
     assert trip.look(machine, asked, ["loom-7", "dye-2"])["obstacle"] == "tool_hidden"
     large = Size(99, GIB // 4, 0)
     assert trip.look(machine, large, ["loom-7"])["obstacle"] == "room_too_large"
+
+
+@pytest.mark.parametrize("shell", ["", "exec bash -s"])
+def test_a_look_leaves_nothing_there(
+    world: World, monkeypatch: pytest.MonkeyPatch, shell: str
+) -> None:
+    """Also when it takes a while to clear up. On a machine that is only ever asked, nobody would do it later."""
+    there_too(
+        monkeypatch,
+        "remove=trip._remove; trip._remove=lambda *a: (__import__('time').sleep(1), remove(*a))",
+    )
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there), shell=shell)  # fmt: skip
+    for size, says in ((1, ""), (99, "room_too_large")):
+        assert trip.look(machine, Size(size, GIB // 4, 0))["obstacle"] == says
+        assert [*world.there.iterdir()] == []
 
 
 def test_a_preparation_runs_once_after_the_build_and_before_the_comparison(

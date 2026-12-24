@@ -18,6 +18,7 @@ from harness_core.errors import HarnessError
 
 # A program and the first number of its version. The program is also the name of the file.
 NAME: Final = re.compile(r"([a-z][a-z0-9_+-]{0,30})-(\d{1,4})")
+VERSION: Final = re.compile(r"\d+(\.\d+)+[\w.+-]*", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,9 @@ class Tool:
 def fits(name: str, version: str) -> bool:
     """Whether a program of this version is what `name` asks for."""
     named = NAME.fullmatch(name)
-    return bool(named) and version.partition(".")[0] == named[2]
+    if not named or not VERSION.fullmatch(version):
+        return False
+    return version.partition(".")[0] == named[2]
 
 
 def find(config: paths.HarnessPaths, name: str) -> Tool:
@@ -89,6 +92,6 @@ def _version(path: Path) -> str:
             timeout=10,
             check=True,
         )
-        if said := re.search(rb"\d+(\.\d+)+[\w.+-]*", done.stdout):
-            return said[0].decode()
+        if said := VERSION.search(done.stdout.decode(errors="replace")):
+            return said[0]
     return ""

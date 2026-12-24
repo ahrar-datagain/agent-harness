@@ -471,7 +471,7 @@ can take a pass away. It never makes one.**
 
 | Where this machine stands | "It ended so" | "It never began" | Silence, a broken line, something unknown | You cancel |
 | --- | --- | --- | --- | --- |
-| Before the end of the content | not believed: `not_started` | believed. Nothing can have run | `not_started` | `cancelled` as soon as it answers. Without an answer `ended` is false, and the exit is 70 |
+| Before the end of the content | not believed: `not_started` | believed. Nothing can have run | `not_started` | `cancelled` as soon as it answers. Without an answer after a minute `ended` is false, and the exit is 70 |
 | After it | believed if it adds up, otherwise `lost` | **only said** | `lost` | the same as above |
 | Parts of a set have come in | worked out here, as soon as every part is heard, also those that were never tried | only if every part says so | `lost`, with all results so far and the tests without one | the same as above |
 | The result is there | it stays | it stays | it stays, `removed` is false | it stays |

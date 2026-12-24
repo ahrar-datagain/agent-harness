@@ -30,8 +30,8 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -184,7 +184,7 @@ def _understood() -> Generator[None]:
 class Line:
     def __init__(self, source: int, sink: int, stop: Stop) -> None:
         self.source, self.sink, self.stop = source, sink, stop
-        self.silence = SILENCE_S
+        self.silence, self.until = SILENCE_S, math.inf
         self.lock, self.over = threading.Lock(), threading.Event()
         self.thread = threading.Thread(target=self._live, daemon=True)
         self.thread.start()
@@ -202,6 +202,8 @@ class Line:
         with self.lock:
             os.close(self.sink)
             self.sink = -1
+        # Whoever has hung up only waits for how it ended there. So long for all of it, whatever else is still said.
+        self.until = time.monotonic() + _REPLY_S
 
     def send(self, kind: bytes, body: bytes = b"") -> None:
         self.write(kind + len(body).to_bytes(4) + body)
@@ -211,34 +213,44 @@ class Line:
         rest = memoryview(data)
         with self.lock:
             while rest:
-                if self.sink < 0:
-                    raise Gone("closed")
-                if not select.select([], [self.sink], [], self.silence)[1]:
-                    raise Gone("silent")
+                self._writable()
                 try:
                     rest = rest[os.write(self.sink, rest[: select.PIPE_BUF]) :]
                 except OSError:
                     raise Gone("closed") from None
 
+    def _writable(self) -> None:
+        """Wait for an end that has stalled, but not once we want to hang up."""
+        if self.sink < 0:
+            raise Gone("closed")
+        until = time.monotonic() + self.silence
+        while not select.select([], [self.sink], [], 0.2)[1]:
+            if self.stop.is_set() or self.over.is_set():
+                raise Gone("closed")
+            if time.monotonic() > until:
+                raise Gone("silent")
+
     def last(self, kind: bytes, stop: Stop) -> bool:
         """Say what cannot be taken back, unless somebody wants to stop. It is so short that it goes at once or not."""
         with self.lock:
-            if self.sink < 0:
-                raise Gone("closed")
-            if not select.select([], [self.sink], [], self.silence)[1]:
-                raise Gone("silent")
+            self._writable()
             try:
                 return stop.before(lambda: os.write(self.sink, kind + bytes(4)))
             except OSError:
                 raise Gone("closed") from None
 
     def _take(self, size: int, until: float) -> bytes:
-        data = bytearray()
+        data, heard = bytearray(), time.monotonic()
         while len(data) < size:
-            if not select.select([self.source], [], [], self.silence)[0]:
-                raise Gone("silent")
-            if time.monotonic() > until:
+            now = time.monotonic()
+            left, quiet = min(until, self.until) - now, heard + self.silence - now
+            if left <= 0:
                 raise Gone("stuck")
+            if quiet <= 0:
+                raise Gone("silent")
+            if not select.select([self.source], [], [], min(left, quiet))[0]:
+                continue
+            heard = time.monotonic()
             try:
                 block = os.read(self.source, min(size - len(data), 1 << 16))
             except OSError:
@@ -342,6 +354,10 @@ def look(
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
+        if kind == b"r":
+            # Whoever leaves now ends it before it has removed its folder.
+            with suppress(Gone):
+                line.receive(_REPLY_S)
     with _understood():
         view = json.loads(said)
         if kind != b"r" or type(view["obstacle"]) is not str:
@@ -425,7 +441,6 @@ def travel(
                     if kept := _give(line, blocks, stop) if agreed() else _CHANGED:
                         # A service holds the place there by now. So hang up, which ends it, and hear how it ended.
                         line.close()
-                        most = _REPLY_S
                         continue
                     sent = True
                 tell(said)
@@ -498,11 +513,13 @@ def travel(
     return arrival(outcome, changed, seen)
 
 
-def _give(line: Line, blocks: Iterable[bytes], stop: Stop) -> str:
+def _give(line: Line, blocks: Generator[bytes], stop: Stop) -> str:
     """Send the content to its end, or say what has kept it. The answer may still come, also over a line that broke."""
     try:
-        for block in blocks:
-            line.send(b"c", block)
+        # Git here ends with it, and not only when that answer has come.
+        with closing(blocks):
+            for block in blocks:
+                line.send(b"c", block)
         return "" if line.last(b"c", stop) else "cancelled"
     except Gone as gone:
         return f"connection_{gone}"

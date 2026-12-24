@@ -127,6 +127,14 @@ def test_what_lies_beside_a_program_is_found_and_no_tool_hides_another(
     assert "the folder of another tool has a dye too" in tools.why(error.value)
 
 
+def test_only_a_whole_version_fits_a_name() -> None:
+    """The same as is read from the program itself, whoever says it."""
+    for version in ("7.1.0", "7.0", "7.0.0-rc.1", "7.2.0+local"):
+        assert tools.fits("loom-7", version), version
+    for version in ("", "7", "7.", "7.bad!", "7.1.0\n", "7.1 or so", "8.1.0", "70.1.0", "7.1.0\u00e9"):  # fmt: skip
+        assert not tools.fits("loom-7", version), version
+
+
 def test_a_name_is_a_program_and_the_first_number_of_its_version() -> None:
     for name in ("node-22", "loom-7", "c-lang-19", "g++-14"):
         assert tools.NAME.fullmatch(name), name
