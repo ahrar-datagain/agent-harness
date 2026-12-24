@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -103,6 +105,140 @@ def test_commit_rejects_interrupted_background_and_odd_input() -> None:
     assert compact.commit("git commit -m x", {"stdout": "[main abcd123] x"}) is None
     assert compact.commit(None, ok) is None
     assert compact.commit("git commit -m 'unterminated", ok) is None
+
+
+def run(folder: Path, command: str, **data: Any) -> dict[str, Any]:
+    """Really run a command, as the tool does, and give what the hook gets after it."""
+    began = time.time()
+    subprocess.run(["bash", "-c", command], cwd=folder, check=True, timeout=30)
+    return {
+        "cwd": str(folder),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "tool_response": {"stdout": "", "stderr": "", "interrupted": False},
+        "duration_ms": int(1000 * (time.time() - began)),
+        **data,
+    }
+
+
+def head(folder: Path) -> str:
+    done = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=folder, check=True, capture_output=True
+    )
+    return done.stdout.decode().strip()[:12]
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    (tmp_path / "message").write_text("Words of a file\n")
+    run(
+        folder,
+        "git init -q -b main && git config user.name Example && git config user.email example@example.com"
+        " && git commit -q --allow-empty -m Begin && git branch side && echo 1 > a.txt",
+    )
+    return folder
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add a.txt && git commit -q -m 'Fix the export'",
+        "git add a.txt && git commit -q -m 'Fix the export' && git log -1 --oneline",
+        "git add a.txt\ngit commit -q -m 'Fix the export'\ngit status --short",
+        "git add a.txt; git commit -qm 'Fix the export'; echo done",
+        "git add a.txt && git commit -q -F - <<'EOF'\nFix the export\n\nWhy.\nEOF",
+        "git add a.txt && git commit -q -m \"$(cat <<'EOF'\nFix the export\nEOF\n)\" && true",
+        'git add a.txt && git commit -q -m "Fix \\"the\\" export" && true',
+        "git commit -q --amend --allow-empty -m 'Fix the export'",
+        "bash -c \"git add a.txt && git commit -q -m 'Fix the export'\"",
+        "cd .. && git -C repo commit -q --allow-empty -m 'Fix the export' && ls",
+    ],
+)
+def test_the_log_of_git_shows_a_commit_without_a_summary(
+    repo: Path, command: str
+) -> None:
+    data = run(repo, command)
+    assert compact.commit(command, data["tool_response"]) is None
+    assert compact.logged(data, time.time()) == head(repo)
+
+
+def test_a_later_step_does_not_hide_the_commit(repo: Path) -> None:
+    data = run(
+        repo, "git commit -q --allow-empty -m 'Mine' && git rev-parse HEAD > ../it"
+    )
+    own = (repo.parent / "it").read_text()[:12]
+    run(repo, "git switch -q side && git reset -q --hard main~1")
+    assert compact.logged(data, time.time()) == own != head(repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -q -m 'Nothing is staged' || true",
+        "false && git commit -q --allow-empty -m 'Skipped' || true",
+        "git commit --dry-run --allow-empty -m 'Begin' > ../out || true",
+        "git -C missing commit -q --allow-empty -m 'Lost' 2> ../out || true",
+        "git switch -q side && echo git commit > ../out",
+        "git commit -q --amend --allow-empty --no-edit",
+        "git commit -q --allow-empty -F ../message",
+        "GIT_REFLOG_ACTION='commit (rebase)' git commit -q --allow-empty -m 'Inside'",
+        "GIT_COMMITTER_DATE='2020-01-02T03:04:05Z' git commit -q --allow-empty -m 'Old'",
+        "GIT_COMMITTER_DATE='2090-01-02T03:04:05Z' git commit -q --allow-empty -m 'Late'",
+    ],
+)
+def test_what_the_log_cannot_prove_does_not_count(repo: Path, command: str) -> None:
+    assert compact.logged(run(repo, command), time.time()) is None
+
+
+def test_the_commit_of_somebody_else_does_not_count(repo: Path) -> None:
+    run(repo, "git commit -q --allow-empty -m 'Theirs'")
+    data = run(repo, "git commit -q -m 'Mine' || true")
+    assert compact.logged(data, time.time()) is None
+    # They commit while my tests still run, and their subject stands inside a word of mine.
+    data = run(repo, "git commit -q --allow-empty -m 'Mine' && echo testing")
+    own = head(repo)
+    run(repo, "git commit -q --allow-empty -m 'test'")
+    assert compact.logged(data, time.time()) == own != head(repo)
+
+
+def test_a_relative_folder_that_the_session_has_entered(repo: Path) -> None:
+    data = run(repo.parent, "cd repo && git commit -q --allow-empty -m 'Mine' && true")
+    assert compact.logged(data, time.time()) == head(repo)
+    assert compact.logged({**data, "cwd": str(repo)}, time.time()) == head(repo)
+    (repo / "src").mkdir()
+    data = run(repo / "src", "cd .. && git commit -q --allow-empty -m 'Up' && true")
+    assert compact.logged({**data, "cwd": str(repo)}, time.time()) == head(repo)
+
+
+def test_the_log_is_only_asked_with_a_time_and_a_folder(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = run(repo, "git commit -q --allow-empty -m 'Mine' && true")
+    response = data["tool_response"]
+    changes: tuple[dict[str, Any], ...] = (
+        {"duration_ms": None},
+        {"duration_ms": True},
+        {"duration_ms": -1},
+        {"cwd": None},
+        {"cwd": "repo"},
+        {"cwd": str(repo.parent)},
+        {"tool_input": {}},
+        {"tool_input": {"command": "git commit -m 'unterminated"}},
+        {"tool_response": {**response, "interrupted": True}},
+        {"tool_response": {**response, "backgroundTaskId": "b1"}},
+        {"tool_response": "text"},
+    )
+    for change in changes:
+        assert compact.logged({**data, **change}, time.time()) is None, change
+    assert compact.logged(data, time.time() + 60) is None
+
+    def slow(*_: object) -> bytes:
+        raise subprocess.TimeoutExpired("git", 1)
+
+    monkeypatch.setattr(compact, "git", slow)
+    assert compact.logged(data, time.time()) is None
 
 
 def todo(content: str, status: str) -> dict[str, str]:
@@ -383,6 +519,19 @@ def test_commit_and_task_update_are_boundaries(session: Session) -> None:
         },
     )
     assert "finished a task" in advice(reply)
+
+
+def test_a_quiet_commit_is_a_boundary(session: Session, repo: Path) -> None:
+    session.add(assistant(200_000))
+    data = run(repo, f"git commit -q --allow-empty -m '{PRIVATE}' && git status")
+    assert "made a commit" in advice(session.fire("PostToolUse", **data))
+    text = session.fire("PreCompact", trigger="auto")
+    assert f"last commit {head(repo)}" in text and PRIVATE not in text
+    # A retry that has nothing to commit is no second one.
+    session.add(assistant(300_000))
+    data = run(repo, f"git commit -q -m '{PRIVATE}' || true")
+    assert compact.logged(data, time.time()) == head(repo)
+    assert session.fire("PostToolUse", **data) is None
 
 
 def test_t3_and_subagent_replies(

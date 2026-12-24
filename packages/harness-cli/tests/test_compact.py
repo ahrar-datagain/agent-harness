@@ -136,6 +136,33 @@ def test_install_cycle_and_launchers(
     assert "/compact" in reply["systemMessage"]
     pre = launch(settings, "PreCompact", trigger="auto", custom_instructions=PRIVATE)
     assert "When summarizing, keep" in pre and "last commit 1234abcd" in pre
+    # The real hook process also finds a commit that printed nothing.
+    quiet = f"git init -q . && git commit -q --allow-empty -m '{PRIVATE}' && git log -1"
+    who = {
+        f"GIT_{k}_{v}": "example"
+        for k in ("AUTHOR", "COMMITTER")
+        for v in ("NAME", "EMAIL")
+    }
+    work = home / "work"
+    work.mkdir()
+    subprocess.run(
+        ["sh", "-c", quiet],
+        cwd=work,
+        env=os.environ | who,
+        check=True,
+        capture_output=True,
+    )
+    done = launch(
+        settings,
+        "PostToolUse",
+        transcript_path=str(transcript(home, 45_000)),
+        cwd=str(work),
+        duration_ms=1000,
+        tool_name="Bash",
+        tool_input={"command": quiet},
+        tool_response={"stdout": "", "stderr": "", "interrupted": False},
+    )
+    assert "about 45k tokens" in done and "made a commit" in done
     assert (
         launch(settings, "PostCompact", trigger="auto", compact_summary=PRIVATE) == ""
     )

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from typing import Any, cast
 from harness_core import files, inbox
 from harness_core.errors import HarnessError
 from harness_core.guard import shell
+from harness_core.guard.decision import git
 
 EVENTS = ("PostToolUse", "PreCompact", "PostCompact", "SessionStart")
 TOOLS = (
@@ -36,6 +38,13 @@ SESSION = re.compile(
 )
 AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SUMMARY = re.compile(r"^\[[^\]\n]+ ([0-9a-f]{7,40})\]", re.M)
+# A line of Git's own log: the id, the second and the subject. What a rebase or cherry-pick replays is no boundary.
+LOGGED = re.compile(
+    r"([0-9a-f]{40,64}) HEAD@\{(\d+)\} commit(?: \((?:amend|initial|merge)\))?: (.*)"
+)
+LATE_S = 5  # so late a hook may start on a busy machine
+# With these `git commit` only shows something.
+SHOWS = frozenset(("--dry-run", "-h", "--help", "--short", "--long", "--porcelain"))
 KEEP = (
     "When summarizing, keep: the goal and plan, finished items, the item in progress and the next item, "
     "file paths touched, decisions and their reasons, failing checks and errors, and commands to re-run. "
@@ -101,12 +110,64 @@ def commit(command: object, response: object) -> str | None:
         or [a[0] for a in calls] != ["add"] * (direct - 1) + ["commit"]
     ):
         return None
-    if {"--dry-run", "-h", "--help", "--short", "--long", "--porcelain"} & set(
-        calls[-1][1:]
-    ):
+    if SHOWS & set(calls[-1][1:]):
         return None
     ids = SUMMARY.findall(out["stdout"])
     return ids[0][:12] if len(ids) == 1 else None
+
+
+def logged(data: dict[str, Any], now: float) -> str | None:
+    """The short id of the commit that this call made, by Git's own log of the folder. None when unsure.
+
+    With `-q` Git prints no summary, and in a longer chain nobody can tell whose line one is. The log has the
+    second of each commit, the call says how long it took, and the subject stands in the command. So the commit
+    that somebody else made in a shared folder meanwhile is not taken for this one.
+    """
+    command = _dict(data.get("tool_input")).get("command")
+    response, folder = _dict(data.get("tool_response")), data.get("cwd")
+    spent = _count(data.get("duration_ms"))
+    if (
+        not isinstance(command, str)
+        or "commit" not in command
+        or not isinstance(folder, str)
+        or not os.path.isabs(folder)
+        or spent is None
+        or response.get("interrupted") is not False
+        or response.get("backgroundTaskId")
+    ):
+        return None
+    # Between quotes a shell drops backslashes, and Git has the subject without them.
+    written = command.replace("\\", "")
+    try:
+        made = [
+            path
+            for path, argv, _ in shell.calls(command, Path(folder))
+            if argv[0] == "commit" and not SHOWS & set(argv)
+        ]
+        # The session may have followed a relative `cd` already, and then its own folder is the right one.
+        for place in dict.fromkeys((made[-1], Path(folder))) if made else ():
+            if not place.is_dir():
+                continue
+            log = git(
+                place, "reflog", "-n20", "--date=unix", "--format=%H %gd %gs", "HEAD"
+            )
+            for line in log.decode(errors="replace").splitlines():
+                if not (row := LOGGED.fullmatch(line)):
+                    continue
+                sha, at, subject = row.groups()
+                subject = re.escape(subject.replace("\\", "").strip())
+                if (
+                    now - spent / 1000 - LATE_S <= int(at) <= now + 1
+                    and subject
+                    # As a whole line or from quote to quote: "test" does not stand in "pytest".
+                    and re.search(
+                        rf"(?:^|[\"'])[ \t]*{subject}[ \t]*(?:$|[\"'])", written, re.M
+                    )
+                ):
+                    return sha[:12]
+    except ValueError, IndexError, RecursionError, OSError, subprocess.TimeoutExpired:
+        pass
+    return None
 
 
 def _todos(value: object) -> dict[str, str] | None:
@@ -367,11 +428,14 @@ def handle(
         }
 
     tool, response = data.get("tool_name"), data.get("tool_response")
-    sha = (
-        commit(_dict(data.get("tool_input")).get("command"), response)
-        if tool == "Bash"
-        else None
-    )
+    sha = None
+    if tool == "Bash":
+        sha = commit(_dict(data.get("tool_input")).get("command"), response)
+        if not sha and (sha := logged(data, now)):
+            known = _dict(files.read_state(checkpoint, default={})).get("commit")
+            # A retry that had nothing to commit finds the commit before it.
+            if isinstance(known, str) and known and sha.startswith(known):
+                sha = None
     moved, counts = task_result(tool, response)
     kind = "commit" if sha else "task" if moved else None
     edited = tool in EDITS and _dict(response).get("success", True) is not False
