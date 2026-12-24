@@ -402,9 +402,8 @@ LEGACY = "proof_identity_missing"
 
 
 def unread_tree() -> str:
-    return "Cannot read the source tree. " + (
-        git_version.too_old() or "Check repository access."
-    )
+    way = git_version.or_else("Check repository access.")
+    return "Cannot read the source tree. " + way
 
 
 def _plan(row: Row) -> Row:
@@ -948,7 +947,8 @@ def _precheck(row: Row, need: bool) -> str | None:
         return "" if cast(Row, plan).get("scope") == "untested" else UNBOUND
     if cast(Row, plan).get("scope") not in ("tree", "local", "moved", "unknown"):
         return UNBOUND
-    return None
+    # Without them nothing was compared, whatever the rest of the plan says.
+    return None if cast(Row, plan).get("members") else UNBOUND
 
 
 def _members(row: Row, keys: dict[str, str]) -> list[Row]:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    git_version,
     parity,
     paths,
     proof_plan,
@@ -201,6 +202,18 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
     return {plan.tests[i] for i in cast(list[int], positions)}
 
 
+def _compared(plan: dict[str, Any]) -> bool | None:
+    """Whether what the tests read is what the tree has. None: nothing here says that it was compared.
+
+    Only what a plan shows counts. A folder without Git has no tree to compare with.
+    """
+    if plan.get("scope") == "unbound":
+        return False
+    if plan.get("scope") == "plain" or (plan.get("members") and "reason" not in plan):
+        return True
+    return None
+
+
 class StrictCheck:
     def __init__(
         self,
@@ -258,8 +271,8 @@ class StrictCheck:
         if self.submit and proof_plan.settings_unproved(receipt):
             return False
         recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
-        if gaps is None and recorded.get("reason") == proof_plan.GIT_UNAVAILABLE:
-            return False  # Git can be able to read the tree by now.
+        if gaps is None and _compared(recorded) is None:
+            return False
         valid = receipts.receipt_has_executed_tests(receipt)
         steps = [
             s
@@ -296,17 +309,26 @@ class StrictCheck:
 
     def check_inputs(self, plan: dict[str, Any]) -> bool:
         """Check the input binding after coverage and any missing requirement."""
-        unread = plan.get("reason") == proof_plan.GIT_UNAVAILABLE
-        if plan.get("scope") != "unbound" and not unread:
+        matched = _compared(plan)
+        if matched:
             return True
+        unread = matched is None
         self.satisfied = False
         self.note = ""
         reason = proof_plan.GIT_UNAVAILABLE if unread else proof_plan.UNBOUND
         proof = proof_plan.describe(reason, {"proof_plan": plan})
         names = cast(list[str], proof["paths"])
         if unread:
-            message = proof["message"]
-            fix = "Nothing shows that the tests read what is being checked. Run harness doctor."
+            message = (
+                "Git could not read the tree, so nothing shows that the tests read what is"
+                " being checked."
+            )
+            at = self.ws / names[0] if names else self.ws
+            repo = next((r for r in self.grouped if at.is_relative_to(r)), self.ws)
+            fix = f"{parity.unreadable(repo)} Then run this check again."
+            if old := git_version.older():
+                reason, message = "git_too_old", f"{message} {old}"
+                fix = f"{git_version.how_to_get()} Then run this check again."
         elif plan.get("batch_failed") or not names:
             message = proof["message"]
             fix = "Check file access and Git clean filters before trying again."
