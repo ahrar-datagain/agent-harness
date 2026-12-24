@@ -387,6 +387,19 @@ def test_a_machine_behind_another_shell(world: World, how: str) -> None:
     assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
 
 
+@pytest.mark.parametrize("folder", ["ours/trips", "~/ours/trips"])
+def test_the_folder_is_in_the_home_folder_wherever_the_shell_starts(
+    world: World, folder: str
+) -> None:
+    """Where SSH ends in Windows it starts on the drive of Windows. There every file counts as a program."""
+    elsewhere = world.base / "elsewhere"
+    elsewhere.mkdir()
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, folder, shell=f"cd {elsewhere}; exec bash -s")  # fmt: skip
+    assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
+    assert (Path.home() / "ours/trips").is_dir()
+    assert not [*elsewhere.iterdir()]
+
+
 @pytest.mark.parametrize("shell", ["bash -s", "bash -O execfail -s", "bash -ls"])
 def test_bash_runs_nothing_of_what_was_meant_for_us(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
@@ -1484,6 +1497,18 @@ def test_a_look_leaves_nothing_there(
     for size, says in ((1, ""), (99, "room_too_large")):
         assert trip.look(machine, Size(size, GIB // 4, 0))["obstacle"] == says
         assert [*world.there.iterdir()] == []
+
+
+def test_a_look_does_not_wait_for_a_clean_up_that_hangs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer is there. One slow machine must not hold up a look at all of them."""
+    monkeypatch.setattr(trip, "_LEAVE_S", 0.5)
+    there_too(monkeypatch, "trip._remove=lambda *_: __import__('time').sleep(12)")
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there))
+    start = time.monotonic()
+    assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
+    assert time.monotonic() - start < 8
 
 
 def test_a_preparation_runs_once_after_the_build_and_before_the_comparison(

@@ -67,6 +67,7 @@ _PREPARE_S: Final = (
 )
 _LOOK_S: Final = 120.0
 _REPLY_S: Final = 60.0
+_LEAVE_S: Final = 5.0  # For the clean-up after a look, whose answer is there already.
 _LARGEST: Final = 1 << 26
 _ANSWER: Final = {
     "outcome": OUTCOME,
@@ -109,7 +110,8 @@ def take(n):
     while len(b)<n: b+=os.read(0,n-len(b)) or sys.exit(1)
     return b
 code=take(int.from_bytes(take(5)[1:]))
-top=os.path.expanduser(sys.argv[1]); os.makedirs(top,0o700,exist_ok=True)
+home=os.path.expanduser('~') # Not where the shell starts: through Windows that is a folder on its drive.
+top=os.path.join(home,os.path.expanduser(sys.argv[1])); os.makedirs(top,0o700,exist_ok=True)
 up=os.open(top,os.O_RDONLY); fcntl.flock(up,fcntl.LOCK_SH)
 own=tempfile.mkdtemp(prefix='trip-',dir=top)
 try:
@@ -355,9 +357,9 @@ def look(
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
         if kind == b"r":
-            # Whoever leaves now ends it before it has removed its folder.
+            # Whoever leaves now ends it before it has removed its folder. But nobody waits long for a disk that hangs.
             with suppress(Gone):
-                line.receive(_REPLY_S)
+                line.receive(_LEAVE_S)
     with _understood():
         view = json.loads(said)
         if kind != b"r" or type(view["obstacle"]) is not str:

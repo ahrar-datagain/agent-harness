@@ -374,6 +374,9 @@ any = true                        # they may go there with `--on any` too. Witho
 shell = "wsl.exe -- bash -ls"     # starts bash, which takes its commands from its input. No other shell will do
 ```
 
+`folder` has to lie in the file system of Linux, not below `/mnt/c`. On the drive
+of Windows every file counts as a program, so no file would be as in the commit.
+
 **List only a machine that you trust to tell the truth.** What runs there is proven
 by our own program, but that machine runs the program. All checks here are
 against faults, broken lines and answers that do not add up. None of them helps

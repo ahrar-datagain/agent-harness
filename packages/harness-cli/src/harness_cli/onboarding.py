@@ -801,6 +801,16 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                     "Fix syntax errors in t3.json.",
                 )
             )
+    elif len(child_repos) >= 2 and radar.merely_holds(ws):
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.t3_config",
+                "ok",
+                f"{ws.name} only holds projects beside each other. Each of them is a workspace of its own.",
+                note=True,
+            )
+        )
     elif len(child_repos) >= 2:
         checks.append(
             Check(
