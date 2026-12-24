@@ -1,6 +1,7 @@
 """Who may start. The service manager here is a stand-in. The real one is in test_run_service.py."""
 
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -529,6 +530,122 @@ def test_the_last_minute_is_known_from_what_others_saw(
     boot.write_text("another\n")
     monkeypatch.setattr(room, "_BOOT", boot)
     assert minute(1481, 9999) is None
+
+
+class Minute:
+    """One place on eight cores, seen by callers one after another. Nobody else works there unless `idle` says so."""
+
+    def __init__(self, config: paths.HarnessPaths) -> None:
+        self.config, self.file = config, config.state / "room/1/looks"
+        self.last: Reading | None = None
+
+    def __call__(
+        self, at: float, idle: float, *runs: Run, before: Reading | None = None
+    ) -> float | None:
+        now = look(at, idle, usage={run.unit: run.cpu_ns for run in runs})
+        before, self.last = before or self.last, now
+        place = room.Room(self.config, services=Stand())
+        return place._minute(now, before, runs)  # pyright: ignore[reportPrivateUsage]
+
+
+def used(seconds: float, **changes: Any) -> Run:
+    return held(cpu_ns=int(seconds * 1e9), **changes)
+
+
+def test_a_core_that_one_run_leaves_to_the_next_counts_once(
+    config: paths.HarnessPaths,
+) -> None:
+    minute = Minute(config)
+    minute(1000, 0)
+    minute(1010, 70, used(10))
+    minute(1030, 210, used(30))
+    # It ends, and a moment before that somebody has seen what it had used. Another one has its core from then on.
+    minute(1039, 273, used(39))
+    after = used(20, id=2, age=20)
+    free = minute(1060, 420, after)
+    assert free == pytest.approx((420 + 39) / 60)
+    limits = replace(LIMITS, keep_idle=6)
+    before, now = look(1059, 413, usage={after.unit: 19 * 10**9}), look(1060, 420)
+    now = replace(now, usage={after.unit: after.cpu_ns})
+    # One of eight cores is in use, all the time. So one more has room beside a reserve of almost six.
+    assert room.obstacle(ONE, limits, [after], before, now, free) == "idle_limit"
+    limits = replace(limits, keep_idle=5.9)
+    assert room.obstacle(ONE, limits, [after], before, now, free) == ""
+    assert room.obstacle(ONE, limits, [after], before, now, 420 / 60) == "idle_limit"
+
+
+def test_only_what_ended_runs_used_in_the_last_minute_is_added(
+    config: paths.HarnessPaths,
+) -> None:
+    minute = Minute(config)
+    long, stays = held(id=1, cpu_ns=500 * 10**9), held(id=2, cpu_ns=900 * 10**9)
+    minute(1000, 0, long, stays)
+    minute(1030, 180, replace(long, cpu_ns=530 * 10**9), replace(stays, cpu_ns=930 * 10**9))  # fmt: skip
+    # The first has ended, and the manager keeps it on its list, because it failed. The second goes on.
+    long = replace(long, cpu_ns=531 * 10**9, alive=False, state="failed")
+    stays = replace(stays, cpu_ns=960 * 10**9)
+    assert minute(1060, 389, long, stays) == pytest.approx((389 + 31) / 60)
+    # A minute later nothing of it is left, however long it stays there.
+    stays = replace(stays, cpu_ns=1020 * 10**9)
+    assert minute(1120, 809, long, stays) == pytest.approx(7)
+
+
+def test_the_end_of_a_run_is_kept_for_the_next_caller(
+    config: paths.HarnessPaths,
+) -> None:
+    minute = Minute(config)
+    minute(1000, 0)
+    minute(1020, 140, used(20))
+    seen = look(1023, 161, usage={held().unit: 23 * 10**9})
+    # Too soon after the last look to be kept, but the run has just ended.
+    minute(1024, 168, before=seen)
+    kept = minute.file.read_text()
+    minute(1024.5, 172, before=seen)
+    assert minute.file.read_text() == kept, "it is said once"
+    # Somebody who has waited for long comes to the front. What it saw then may have ended long ago.
+    stale = look(900, 0, usage={held().unit: 1, held(id=9).unit: 55 * 10**9})
+    assert minute(1060, 456, before=stale) == pytest.approx((456 + 23) / 60)
+
+
+def test_an_older_harness_beside_this_one_can_go_on(
+    config: paths.HarnessPaths,
+) -> None:
+    """A trip brings its own version along, and both keep their looks in one file."""
+    minute = Minute(config)
+    minute(1000, 0, used(100))
+    minute(1030, 210, used(130))
+    kept = json.loads(minute.file.read_text())
+    assert kept["looks"] == {"0,1,2,3,4,5,6,7": [[1000, 0], [1030, 210]]}
+    # It writes back what it knows. Then nobody can say what the run used, and it counts as before.
+    del kept["used"]
+    minute.file.write_text(json.dumps(kept))
+    assert minute(1060, 420, before=look(1059, 413)) == 7
+    # From the next minute on it is known again.
+    minute(1070, 490, used(10, id=2))
+    assert minute(1120, 850, before=look(1119, 842)) == pytest.approx((430 + 10) / 60)
+
+
+def test_nobody_counts_on_a_run_that_may_have_been_on_other_processors(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    minute = Minute(config)
+    minute(1000, 0)
+    minute(1030, 210, used(30))
+    with monkeypatch.context() as kept:
+
+        def two(_pid: int) -> set[int]:
+            return {0, 1}
+
+        kept.setattr(os, "sched_getaffinity", two)
+        minute(1031, 0, used(31))
+    assert minute(1060, 420) == 7
+
+
+def test_no_more_is_idle_than_there_is(config: paths.HarnessPaths) -> None:
+    minute = Minute(config)
+    minute(1000, 0, used(0))
+    minute(1030, 230, used(999))
+    assert minute(1060, 470) == 8
 
 
 def test_both_limits_are_off_unless_set_and_are_passed_on(
