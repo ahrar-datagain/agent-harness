@@ -110,6 +110,9 @@ They meet as soon as there is something new, otherwise every ten minutes while s
 answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
 radar` names it with the reason, and its threads stay in the list with the time it was last heard.
 
+A repository or a folder in which Git fails is left alone in the same way. What was last read of it goes on, and `harness
+radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
+
 **From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
 size, and up to about a minute where a look is expensive.** Measured between three machines at a load of 35 to 55, with
 a small invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a

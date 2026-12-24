@@ -65,9 +65,13 @@ def _base(git: Path) -> tuple[str, bool]:
 
 
 def offer(
-    projects: Iterable[tuple[str, str]], links: list[str], ids: Mapping[str, str]
+    projects: Iterable[tuple[str, str]],
+    links: list[str],
+    ids: Mapping[str, str],
+    failed: Collection[str] = (),
 ) -> tuple[Row, dict[str, str]]:
-    """What this machine has for new work, and what the repositories of its projects are called on every machine."""
+    """What this machine has for new work, and what the repositories of its projects are called on every machine. One that
+    has just failed is not asked again for that."""
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
@@ -79,10 +83,12 @@ def offer(
                 bases[_base(git)] += 1
                 # One that cannot be read says so in the look, and the others of the project count.
                 with suppress(HarnessError):
-                    if str(git) not in known:
+                    if str(git) not in known and (
+                        ids.get(str(git)) or str(git) not in failed
+                    ):
                         said = ids.get(str(git)) or own_changes.identity(repo)
                         known[str(git)] = said
-                    repos.append(known[str(git)])
+                    repos.append(known.get(str(git), ""))
         (base, server), _ = (bases.most_common(1) or [(("", False), 0)])[0]
         about = {"id": id_, "base": base, "server": server}
         found.append({**about, "repos": sorted(filter(None, repos))})

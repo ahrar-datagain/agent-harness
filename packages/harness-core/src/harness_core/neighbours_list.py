@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -472,7 +473,7 @@ def _world(
             both = (machine, to), address(sender)
             all_.heard[both] = max(all_.heard.get(both, 0.0), when + shift)
         all_.unread[machine] = [*filter(None, [said["trouble"]]), *said["unread"]]
-        for why, id_ in zip(said["unread"], said["whose"], strict=False):
+        for why, id_ in zip_longest(said["unread"], said["whose"], fillvalue=""):
             all_.whose.setdefault((machine, why), set()).add(id_)
         all_.offers[machine] = said["offer"]
     # What one machine knows to be published is published for all of them.

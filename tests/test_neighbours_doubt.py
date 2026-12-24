@@ -33,6 +33,7 @@ from harness_core import (
     threads,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak import repository
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -1197,13 +1198,171 @@ def test_one_repository_of_several_that_fails_stays_named(
     monkeypatch.setattr(own_changes, "checkouts", gone)
     one.ask(box)
     one.look(now + 15)
-    assert len(one.seen("alpha")["machines"][0]["unread"]) == 2
+    assert one.seen("alpha")["machines"][0]["unread"] == [
+        "could not read box of api (leak_git_failed)",
+        "could not read box of web (leak_git_failed)",
+        "could not read web (leak_git_failed)",
+    ]
     assert listed(one)["alpha"]["changes"]
     monkeypatch.setattr(own_changes, "checkouts", real_ones)
     monkeypatch.setattr(own_changes, "loose", real)
-    one.ask(box)
-    one.look(now + 20)
+    # Whoever goes on in the other one does not keep it from being tried again.
+    for later in (20, 30, 40, 50):
+        one.ask(box / "api")
+        one.look(now + later)
     assert not one.seen("alpha")["machines"][0]["unread"]
+
+
+def test_what_fails_is_tried_less_and_less_and_holds_up_nobody(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One repository fails from its first look on, and somebody works in the other one."""
+    box = one.home / "Documents/box"
+    for name in ("bad", "good"):
+        at = box / name
+        at.mkdir(parents=True)
+        (at / "app.py").write_text(CODE)
+        one.git("init", "-q", "-b", "main", at=at)
+        one.git("add", "-A", at=at)
+        one.git("commit", "-qm", name, at=at)
+    one.thread("alpha", folder=box)
+    real = neighbours_look._repository  # pyright: ignore[reportPrivateUsage]
+    now, tried, order = time.time(), list[int](), list[str]()
+
+    def fails(memory: Any, asked: Any, *more: Any) -> Any:
+        assert repository._time_left() <= neighbours_look.STEP_S  # pyright: ignore[reportPrivateUsage]
+        order.append(name := asked.git.parent.name)
+        if name == "bad":
+            tried.append(at_)
+            raise HarnessError("leak_git_failed")
+        return real(memory, asked, *more)
+
+    monkeypatch.setattr(neighbours_look, "_repository", fails)
+    for at_ in (0, 2, 4, 6, 8, *range(30, 1080, 30)):
+        order.clear()
+        one.ask(box / "good")
+        one.look(now + at_)
+        assert not at_ or order in (["good"], ["good", "bad"])
+    # After half a minute, one, two, four, and from then on every five.
+    assert tried == [0, 30, 90, 210, 450, 750, 1050]
+
+
+def test_a_repository_in_which_git_hangs_costs_one_step_and_not_the_look(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As on a disk that does not answer. All others are read meanwhile, and the next look does not wait for it."""
+    box = one.home / "Documents/box"
+    for name in ("bad", "good"):
+        at = box / name
+        at.mkdir(parents=True)
+        (at / "app.py").write_text(CODE)
+        one.git("init", "-q", "-b", "main", at=at)
+        one.git("add", "-A", at=at)
+        one.git("commit", "-qm", name, at=at)
+        (at / "app.py").write_text(CODE.replace("found = 0", "found = 7"))
+    one.thread("alpha", folder=box)
+    real, tools = shutil.which("git"), one.home / "tools"
+    tools.mkdir()
+    (tools / "git").write_text(
+        f'#!/bin/sh\ncase "$PWD" in */bad) sleep 60;; esac\nexec {real} "$@"\n'
+    )
+    (tools / "git").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setattr(neighbours_look, "STEP_S", 1)
+    now, took = time.time(), list[float]()
+
+    def lines(later: float) -> str:
+        one.ask(box / "good")
+        began = time.monotonic()
+        one.look(now + later)
+        took.append(time.monotonic() - began)
+        return str(one.seen("alpha")["machines"][0]["unread"])
+
+    # It comes first in this folder, so the other one has no time left at the first look, and all of it at the next.
+    first = lines(0)
+    assert "bad (leak_git_failed)" in first and "good (no_time_left)" in first
+    then = lines(5)
+    assert "bad (leak_git_failed)" in then and "good" not in then
+    assert "total" in str(listed(one)["alpha"]["changes"])
+    assert took[-1] < 1 < took[0] < 10
+    # When it is tried again the same holds.
+    lines(40)
+    assert "good" not in lines(41)
+
+
+def test_whatever_had_no_time_is_next_and_keeps_its_distance(one: Machine) -> None:
+    look = neighbours_look._Look(one.config, 1000.0, [], neighbours_look.Memory())  # pyright: ignore[reportPrivateUsage]
+    look.failed = {"hung": ["leak_git_failed", 900.0, 60]}
+    look.ends = 0.0
+    for what in ("hung", "well"):
+        assert look.tries(what, lambda: "new", "last") == "last" and look.again(what)
+    assert look.failed["hung"] == ["leak_git_failed", 900.0, 60]
+    look.ends = float("inf")
+    assert look.tries("well", lambda: "new", "last") == "new"
+    assert look.tries("hung", lambda: str(int("x")), "last") == "last"
+    assert look.failed == {"hung": ["ValueError", 1000.0, 120]}
+
+
+def test_what_failed_and_is_gone_is_forgotten(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder, a thread that was settled, and a project that was switched off."""
+    real = own_changes.loose
+
+    def fails(checkout: Path, languages: str) -> Any:
+        if checkout.name in ("beta", "gamma"):
+            raise HarnessError("leak_git_failed")
+        return real(checkout, languages)
+
+    monkeypatch.setattr(own_changes, "loose", fails)
+    one.thread("alpha")
+    b = one.thread("beta")
+    one.thread("gamma")
+    now = time.time()
+
+    def lines() -> int:
+        return len(one.seen("alpha")["machines"][0]["unread"])
+
+    one.look(now)
+    assert lines() == 2
+    shutil.rmtree(b)
+    one.ask(b)
+    one.look(now + 5)
+    assert lines() == 1
+    one.sql(
+        "DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'mcp:gamma'"
+    )
+    one.look(now + 10)
+    assert lines() == 0
+    with neighbours.writing(one.config.state) as db:
+        assert db.execute("SELECT said FROM kept WHERE name = 'failed'").fetchall() == [
+            ("{}",)
+        ]
+
+
+def test_a_look_that_is_cut_off_does_not_begin_again_with_what_failed(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.edits(one.thread("alpha"), "found = 0", "found = 7")
+    now, tried = time.time(), list[int]()
+
+    def fails(*_: object) -> Any:
+        tried.append(1)
+        raise HarnessError("leak_git_failed")
+
+    def cut(*_: object) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(neighbours_look, "_repository", fails)
+    with monkeypatch.context() as patch:
+        patch.setattr(neighbours_look, "_say_all", cut)
+        with pytest.raises(KeyboardInterrupt):
+            one.look(now)
+    one.look(now + 5)
+    assert len(tried) == 1
+    assert one.seen("alpha")["machines"][0]["unread"] == [
+        "could not read project (leak_git_failed)"
+    ]
 
 
 def test_a_first_look_that_is_cut_off_goes_on_from_there(

@@ -15,7 +15,13 @@ from tests.test_neighbours import another as another
 from tests.test_neighbours import one as one
 
 import harness_cli
-from harness_core import neighbours, neighbours_list, neighbours_place, radar
+from harness_core import (
+    neighbours,
+    neighbours_list,
+    neighbours_place,
+    own_changes,
+    radar,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -251,6 +257,43 @@ def test_a_name_that_several_repositories_have_is_not_taken_for_one(
     assert answer["answer"] == "unknown"
     assert "could not read without-a-commit" in answer["text"]
     assert not answer["machines"][0]["not"]
+
+
+def test_the_room_asks_no_repository_that_has_just_failed(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that hangs would hold up each look. What the others are called is still known."""
+    monkeypatch.setattr(neighbours_place, "_busy", lambda: 0.0)
+    asked: list[str] = []
+
+    def identity(repo: Path) -> str:
+        asked.append(repo.name)
+        return "id"
+
+    monkeypatch.setattr(own_changes, "identity", identity)
+    git, project = str(one.root / ".git"), [("p", str(one.root))]
+    for ids, failed, repos in (({}, [git], []), ({git: "x"}, [git], ["x"])):
+        said, _ = neighbours_place.offer(project, [], ids, failed)
+        assert said["projects"][0]["repos"] == repos and not asked
+    said, _ = neighbours_place.offer(project, [], {}, [])
+    assert said["projects"][0]["repos"] == ["id"] and asked == [one.root.name]
+
+
+def test_a_line_that_does_not_say_whose_it_is_counts_everywhere(one: Machine) -> None:
+    """Another harness may send fewer of them than lines."""
+    one.thread("alpha", own=False)
+    has(one)
+    with neighbours.writing(one.config.state) as db:
+        name = neighbours_list.THREADS
+        [(_, said)] = [
+            of for part, of in neighbours_list.own(db, one.id).items() if part == name
+        ]
+        line = "could not read other (leak_git_failed)"
+        said = {**said, "unread": [line, line], "whose": ["other"]}
+        neighbours_list.say(db, one.id, {name: said}, time.time())
+        neighbours_list.keep(db, time.time())
+        all_, _ = neighbours_list.world(db, one.id)
+    assert all_.whose == {(one.id, line): {"other", ""}}
 
 
 def test_a_repository_is_told_apart_from_another_one_of_its_name(one: Machine) -> None:
