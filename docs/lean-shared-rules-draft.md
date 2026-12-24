@@ -22,12 +22,12 @@
 - **Commit & format by path only:** Never `git add -A`, `git stash`, `git checkout -- .`, `git restore .`, `git reset --hard`, or `git clean` in a shared checkout. Run `harness verify-changed <paths>` and `harness land-check <paths>` before committing.
 - **Only the active lead pushes** (with owner authorization); helpers return commits/checks to the lead. Land one patch at a time via `harness land` and gate on a clean `git archive` export (delete temp exports afterward).
 - **Migrations & singleton locks:** Reserve revision numbers via `harness migration next` and deploy slots via `harness lock acquire`; single linear head required (`arch.alembic_multi_head`, `arch.alembic_untracked_parent`).
-- **T3 Code PRs:** Use `ahrar-azmat` via checkout account pin (never switch global `gh` login). Branch from `upstream/main`, target `pingdotgg/t3code:main`, include repro + verification.
+- **T3 Code PRs:** Use the account of your fork via checkout account pin (never switch global `gh` login). Branch from `upstream/main`, target `pingdotgg/t3code:main`, include repro + verification.
 - **Model comparisons:** Check live public benchmarks matching task/version/effort/metric; keep private details out of searches; no unrequested benchmark trials.
 
 ## Engineering
 
-- **Use installed skills on demand** instead of duplicating them here: `centaur` (before planning/editing/reporting/reviewing), `scale-architect` (data/cache/job/capacity changes), `colophon` (authorized uploads to `cloud-ahrar`, default `unlisted`, a walk `private`), `walkthrough` (host Playwright/Chrome default; SmartPay always host, Drive `Smartpay Updates/Walks`).
+- **Use installed skills on demand** instead of duplicating them here: `centaur` (before planning/editing/reporting/reviewing), `scale-architect` (data/cache/job/capacity changes), `colophon` (authorized uploads to your workspace, default `unlisted`, a walk `private`), `walkthrough` (host Playwright/Chrome default).
 - **Complete behavior, no silent scoping:** Cover error paths, edge cases, concurrency, and production scale. Unbounded work scales (async job, streaming, pagination, batching); hard limits require threat, measured sizing, config, loud 413/422/429 rejection, tests, and 80% alarm. Never defer scope via code comment.
 - **Reuse, never rebuild:** Extend existing components/helpers/endpoints; variants are states, not second implementations. Minimal diffs, boring over clever.
 - **Configurability before customization:** Model customer/org/role/jurisdiction/time variation as validated, DB-backed settings applied through shared code — no customer-specific branches (`arch.hardcoded_customer_branch`).

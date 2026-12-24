@@ -140,7 +140,7 @@ It stops as well where [nobody can say which settings hold](workspace-policy.md#
 gives them once more:
 
 ```sh
-harness migration give 1242 --for SMARTPAY-438
+harness migration give 1242 --for SHOP-438
 harness migration give 1234-1240 --for mcp:launch:0123 --by "the owner"
 harness migration give < page.txt
 ```
@@ -148,7 +148,7 @@ harness migration give < page.txt
 A page has one line for each number or range, and whom or what it is for can be a ticket, a thread or any words:
 
 ```
-1234-1235 = SMARTPAY-775
+1234-1235 = SHOP-775
 1242 = author columns, part two
 ```
 
@@ -169,7 +169,7 @@ the list says where it is, and on a line it leaves the list.
 
 If the file is clearly of another ticket or thread, it is not settled but red. Whoever gave the number, whoever it is
 for and the branch that has the file read it. It stays red when the file lands, until somebody releases the number. Only
-tickets like `SMARTPAY-438` and thread IDs can be told apart like that. With other words compare for yourself what the
+tickets like `SHOP-438` and thread IDs can be told apart like that. With other words compare for yourself what the
 list says.
 
 Nothing is written either if a line is no number with somebody it is for, if one line has several numbers, if a number

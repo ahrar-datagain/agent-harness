@@ -1,8 +1,200 @@
 # agent-harness
 
-Share instructions that work across coding agents. Each **skill** is a folder
-with a `SKILL.md` file that tells the agent when to act, what to do and how to
-check the result.
+Agent Harness lets many coding agents build the same software at the same time, on one computer or on
+several, without losing each other's work and without calling something finished that nobody checked.
+
+It works with Claude Code, Codex and Antigravity (Gemini), and has four parts:
+
+- **One program, `harness`.** Agents and people type the same commands.
+- **Small hooks inside each agent.** They tell it what it should know right now, for example that somebody
+  else is changing the same function.
+- **Skills.** Written instructions for jobs that come up again and again.
+- **A record.** Which work is open, who has it, what was checked, what was decided.
+
+Two other tools stand beside it. In [T3 Code](https://github.com/pingdotgg/t3code) people and agents talk,
+one conversation per thread. Colophon keeps the tickets and the pages that are shared.
+
+**New here?** Read [How it works](#how-it-works) from top to bottom, about ten minutes. To try it, go to the
+[quick start](#quick-start).
+
+## How it works
+
+### The problems it solves
+
+One agent on one task needs none of this. With ten or more at once, the same things go wrong every day:
+
+| What goes wrong | What the harness does |
+| --- | --- |
+| Two agents change the same function and find out when they merge. | Tells both within seconds to about a minute, and gives each the address of the other. |
+| Two agents take the same number for a database migration. | Shows everybody all migrations on all branches, and gives out the next free number. |
+| An agent says "done", and nobody looked. | Says at the close what the word rests on: checks, an independent review, a walk through the running product. |
+| Work sits on a branch that somebody then deletes. | Refuses to close an item while its work is missing on the published line, and names the commits. |
+| An agent forgets everything when its conversation gets long or ends. | Keeps open work, decisions and the text of what was said where the next agent can find them. |
+| One computer is overloaded while the others are idle. | Knows how much room each machine has, sends heavy jobs there and takes whole conversations along. |
+| A key or a client's name ends up in a commit. | Checks what is about to be committed or pushed, and stops it. |
+
+### Who does what
+
+| Role | What they do |
+| --- | --- |
+| **Owner** | A person. Says what is wanted, decides what only a person can decide, and accepts the result. |
+| **Lead** | One agent per project. Divides the work, reads every change, puts it together and publishes it. Nobody else does. |
+| **Writer** | An agent with one bounded job, in a working copy of its own. Hands in a commit and its checks. |
+| **Reviewer** | An agent that did not write the change and runs on **another provider's** model. Tries to break it, and answers "install" or "fix" with evidence. |
+
+A second provider matters: models of one family tend to miss the same things.
+
+### One piece of work, from request to done
+
+```mermaid
+flowchart LR
+    A[Owner asks] --> B[Lead divides<br/>and looks who holds it]
+    B --> C[Writer works<br/>in its own copy]
+    C --> D[Checks of<br/>what changed]
+    D --> E[Independent review]
+    E -- fix --> C
+    E -- install --> F[Lead lands it]
+    F --> G[Whole check,<br/>release]
+    G --> H[Walk through the<br/>running product]
+    H --> I[Close]
+```
+
+1. **Look first.** `harness work place "Totals in the export" --files app/export.py` says who already changes
+   that file, which machine has room, and prints the finished call to start a thread. It starts nothing itself.
+2. **Start.** `harness work start` makes a work item and its ticket. `harness work spec` writes down what has to
+   be true at the end, before anybody writes code.
+3. **Write.** The writer usually works in a Git worktree, a second folder of the same repository with a branch of its
+   own. Nobody shares files that are half done.
+4. **Check.** `harness verify app/export.py` runs only the checks that belong to the changed files. The result is
+   tied to the exact content, so nobody has to run it twice for the same files, and it counts for nothing else.
+5. **Hand in.** `harness work submit` names the commit that is meant.
+6. **Review.** `harness consult` picks a reviewer from another provider and writes the brief for it. What the
+   reviewer finds goes back to the same writer.
+7. **Land.** Only the lead does this, one change at a time: `harness land BRANCH`. It shows what would happen and
+   changes something only with `--apply`.
+8. **Release.** All that landed is checked together, on exactly the commit that goes out.
+9. **Walk through it.** For anything a person can see, an agent goes through the running product in a real browser
+   and checks the promised results. `harness ui publish` turns the recording into a page.
+10. **Close.** `harness work done` prints one of three words:
+
+| Word | What it means |
+| --- | --- |
+| `CERTIFIED` | Every promised point rests on evidence a machine produced, and an independent judge passed this exact content. |
+| `VERIFIED, not certified` | The close is in order, but a named part of that is missing. The answer says which, and how to supply it. |
+| `CLOSED-UNVERIFIED` | Closed on purpose without it, with a written reason. Nobody can take it for checked later. |
+
+### How agents hear of each other
+
+Agents don't read a board. After an edit, a command or a new message, the hook gives them one or two lines if
+there is something to know:
+
+```
+Same place, another thread: "Export by batch" on agents-2 (running) also changes total in app/export.py (backend).
+Write to it only if your lines meet: t3_thread_send(…)
+```
+
+- **They settle it with each other** and ask the lead only for a decision.
+- **Only what matters is said.** Two threads that share something small in a large project are listed in
+  `harness radar`, not interrupted.
+- **Every machine knows it.** The machines exchange their lists directly, and any of them may be switched off.
+
+The same way, whoever writes a database migration sees which ones come before it, which others are being
+written, and which number is free (`harness migration`). For things that only one may do at a time there are
+locks (`harness lock`).
+
+More: [who works where](docs/neighbours.md) · [migrations](docs/migrations.md)
+
+### Several machines as one
+
+- **`harness machines`** shows which machine has room.
+- **`harness run --cores 4 --memory 6 --limit 20m -- COMMAND`** waits until there is room, starts the command and
+  ends all of it at the limit. With `--on any --commit REV` that commit goes to a machine that has room. Releases
+  go first. (Linux)
+- **`harness move thread --to agents-2`** takes a conversation to another machine, with its branches, its
+  unsaved changes and its notes. If anything goes wrong before it leaves, both machines are as before.
+
+More: [room for heavy commands](docs/room.md) · [moving](docs/move.md)
+
+### What it remembers
+
+| Question | Command | What it holds |
+| --- | --- | --- |
+| Where does everything stand? | `harness brief` | Ten lines at the start of a session |
+| What is open, and who has it? | `harness work status` | Work items and their tickets |
+| What did we decide, and why? | `harness memory find "export format"` | Short dated notes, and which of them still hold |
+| Who said what, word for word? | `harness history find "export format"` | Every conversation as plain text, one file per day, with secrets removed |
+| How does the next agent take over? | `harness work handoff` | A short packet for a new session |
+
+All of this stays on your own machines. Tickets and published pages are on Colophon.
+
+### What stops you, and what only tells you
+
+The harness informs. It doesn't lock agents out of their work, because one wrong lock can stop everybody. A few
+things do say no, each at a point where the damage would be hard to undo:
+
+- **A push or commit with a key or a private name in it**, where [protection](docs/protect-a-repository.md) is on.
+- **A close that would leave work behind**, or that lacks a proof the project demands.
+- **A landing that fails its checks** or clashes with the line.
+- **A migration number**, if it isn't certain which one is free.
+
+A refusal says why and what to do next. If the harness doesn't know something, it says "I don't know"
+instead of guessing.
+
+### How the harness itself is changed
+
+The same way. A writer builds one part, a reviewer from another provider tries to break it, and the lead reads all
+of it. Then about 16,000 tests run on our own machines, and the installation is rehearsed on a copy. A checked
+version goes onto every machine at once, and each keeps a way back to the version before. GitHub runs
+nothing by itself. More: [release check](docs/release-check.md).
+
+### Where things are
+
+| Place | What is there |
+| --- | --- |
+| `packages/harness-cli`, `packages/harness-core` | The program: the commands, and what they do |
+| `skills/` | The skills |
+| `integrations/t3-delivery/` | The connection to T3 Code |
+| `docs/` | One page per subject, with all details |
+| `tests/`, `evals/` | Tests, and real mistakes turned into permanent checks |
+| `AGENTS.md` | The map of the code, for agents and developers |
+| `.harness.toml` in **your** project | What your project demands: who reviews, which proofs, which files are ignored |
+| `~/.config/agent-harness` | Settings of this machine, such as the list of other machines |
+| `~/.local/state/agent-harness` | The record of this machine |
+
+### Words you will meet
+
+| Word | Meaning |
+| --- | --- |
+| **Thread** | One conversation with one agent in T3 Code. |
+| **Worktree** | A second folder of the same Git repository, on another branch. |
+| **Work item** | One piece of work with its ticket, its promised results and its proofs. |
+| **The line** | The published branch, usually `main`. |
+| **Landing** | Putting a finished change onto the line. |
+| **Receipt** | The record that a check ran, on exactly which content, and how it ended. |
+| **Sensor** | A fast check for one kind of mistake, such as a database query inside a loop. |
+| **Walk** | Going through the running product step by step, with pictures or a video as proof. |
+| **Hook** | A small program that an agent calls by itself, for example after every edit. |
+
+### The commands you need most
+
+| Command | What it does |
+| --- | --- |
+| `harness brief` | Where everything stands, in ten lines |
+| `harness radar` · `harness radar who PATH` | Who works on what · who changes this file |
+| `harness work place` · `start` · `submit` · `done` | From "who has this?" to the close |
+| `harness verify PATH…` · `harness land check PATH…` | Check what changed · check before a commit |
+| `harness land BRANCH` | Put a finished change onto the line. For the lead |
+| `harness consult` | Find an independent reviewer and write the brief |
+| `harness machines` · `run` · `move` | Room on all machines, heavy jobs, moving a conversation |
+| `harness memory find` · `harness history find` | What we know · what was said |
+| `harness doctor` | Is everything set up here? |
+
+`harness --help` lists the rest, and every command has its own `--help`.
+
+## Skills
+
+Each **skill** is a folder with a `SKILL.md` file that tells the agent when to act, what to do and how to check the
+result. Most of them work without the rest of the harness too.
 
 | Skill | Try saying | What to expect |
 | --- | --- | --- |
@@ -16,6 +208,7 @@ check the result.
 | [Hook Adapter](skills/hook-adapter/SKILL.md) | “Adapt this Claude Code hook for Codex and Antigravity.” | Compare triggers, preview provider settings and flag behavior that needs a different design. |
 | [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
 | [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
+| [Move Thread](skills/move-thread/SKILL.md) | “Move this thread to the other machine.” | Take a conversation with its branches, open changes and notes to another machine. |
 | [Walkthrough](skills/walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” or “Can a reviewer finish the task without help and tell which records changed?” | Plan, build, record, review and deliver a walk through a task. A full role-aware recording, frame review, a comparison of effort and recovery, and verified delivery when requested. |
 
 Council uses Centaur to check findings. It needs three eligible providers
@@ -58,7 +251,7 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-Expect `ok: 11 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
+Expect `ok: 14 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
 The preview lists links for detected agents. If none appear, set up an agent
 and preview again. To install all skills, run
 
