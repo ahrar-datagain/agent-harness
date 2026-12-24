@@ -459,7 +459,11 @@ def test_news_never_push_out_what_can_hurt_somebody_now(
         radar.claim_paths(cfg, ws, writer, ["shared.py"], goal="the same file")
     locks.acquire_lock(cfg, ws, one, "deploy")
     news = [f"Model news {n}" for n in range(6)]
-    monkeypatch.setattr(radar, "_model_reminders", lambda _config: news[:amount])
+
+    def model_news(_config: paths.HarnessPaths) -> list[str]:
+        return news[:amount]
+
+    monkeypatch.setattr(radar, "_model_reminders", model_news)
 
     def brief() -> list[str]:
         return radar.build_brief(cfg, ws, shm_root=tmp_path / "no")[0].splitlines()
