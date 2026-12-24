@@ -2664,17 +2664,18 @@ def leave_out_older_commits(said: str, area: Path, *, solved: str = "") -> None:
         subprocess.run(ways[1], capture_output=True, check=True)
 
 
-# What became of the branch that an item was started on, and whether that still has its commit.
+# What became of the branch that an item was started on, and what a close says then. It prints a
+# rebase only where somebody else still has what that leaves out.
 STACKED = {
-    "is as it was": True,
-    "has gone on": True,
-    "is gone, and its item handed the commit in": True,
-    "is only on the remote": True,
-    "was rebased": False,
-    "went on, and the item was rebased onto it": False,
-    "is gone": False,
-    "is gone, and this item's own branch was pushed": False,
-    "changed the line beside it": False,
+    "is as it was": "certified",
+    "has gone on": "certified",
+    "is gone, and its item handed the commit in": "certified",
+    "is only on the remote": "certified",
+    "was rebased": "refused",
+    "went on, and the item was rebased onto it": "refused, with a rebase",
+    "is gone": "refused",
+    "is gone, and this item's own branch was pushed": "refused",
+    "changed the line beside it": "refused, with a rebase",
 }
 
 
@@ -2727,7 +2728,7 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
 
     closed = close()
     decided = closed["decision"]["parity"]
-    if STACKED[parent]:
+    if STACKED[parent] == "certified":
         assert closed["ok"] and decided["work_elsewhere"] == []
         assert "does not have" in str(decided["warnings"])
         return
@@ -2736,8 +2737,13 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     said = issue["message"]
     assert not closed["ok"] and "commits from before the start" in said
     assert below[:7] in said and "unfinished" in said
-    solved = "mine\n2\n3\n4\n5\n" if "beside" in parent else ""
-    leave_out_older_commits(said, area, solved=solved)
+    if "rebase" in STACKED[parent]:
+        solved = "mine\n2\n3\n4\n5\n" if "beside" in parent else ""
+        leave_out_older_commits(said, area, solved=solved)
+    else:
+        # Nobody else has that commit now. Only somebody who knows whose it is leaves it out.
+        assert " rebase " not in said and "hand in a commit without them" in said
+        git(area, "rebase", "-q", "--onto", LINE, below)
     submit(config, area, wid)
     closed = close()
     assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
@@ -2838,19 +2844,24 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
     assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
 
 
-# How the item's first change came to lie among the commits of a parent branch, and whether
-# the parent's can be left out alone. That branch is gone, except where it went on from it.
+# How the item's first change came to lie among the commits of a parent branch. Where that has
+# gone, or nobody else has all that lies below, no rebase is printed.
 FIRST_CHANGE = {
-    "the parent went on from it": False,
-    "the parent went on from it since the start": False,
-    "it was amended before that": False,
-    "it was rebased before that": False,
-    "it was picked before that": False,
-    "it was made on no branch": False,
-    "Git's log is gone": False,
-    "there is no parent": False,
-    "it was rebased onto the parent": True,
-    "it was merged with the parent": True,
+    "the parent went on from it": "",
+    "the parent went on from it since the start": "",
+    "it was amended before that": "",
+    "it was rebased before that": "",
+    "it was picked before that": "",
+    "it was made on no branch, and the parent is gone": "",
+    "it was made on no branch, and the parent has it": "",
+    "it was made in a folder that is gone, like the parent": "",
+    "it was made in a folder that is gone, on top of the parent": "",
+    "only the log of the folder is gone, on top of the parent": "",
+    "Git's log is gone": "",
+    "there is no parent": "",
+    "it was merged with the parent": "",
+    "it was rebased onto the parent, which is gone": "",
+    "it was rebased onto the parent": "a rebase",
 }
 
 
@@ -2867,10 +2878,16 @@ def test_no_printed_command_takes_out_what_was_made_for_the_item(
 
     root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
     git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
-    how = ["--detach"] if "no branch" in first else ["-b", "topic"]
-    git(root, "worktree", "add", "-q", *how, str(area))
+    if below := "on top of the parent" in first:
+        git(root, "worktree", "add", "-qb", "parent", str(above))
+        edit(above, "5", "unfinished")
+    onto = "parent" if below else LINE
+    detached = "no branch" in first or "folder" in first
+    made = tmp_path / "made" if "in a folder that is gone" in first else area
+    how = ["--detach"] if detached else ["-b", "topic"]
+    git(root, "worktree", "add", "-q", *how, str(made), onto)
     wid = start(config, area, "item") if "since" in first else ""
-    own = edit(area, "3", "own")
+    own = edit(made, "3", "own")
     if "amended" in first:
         git(area, "commit", "-q", "--amend", "-m", "own")
     if "before that" in first:
@@ -2880,33 +2897,69 @@ def test_no_printed_command_takes_out_what_was_made_for_the_item(
     if "picked" in first:
         git(area, "reset", "-q", "--hard", LINE)
         git(area, "cherry-pick", own)
-    if "no branch" in first:
-        git(area, "switch", "-qc", "topic")
-    onto = LINE if "the parent" in first and "it was" in first else "topic"
-    if "no parent" not in first:
-        git(root, "worktree", "add", "-qb", "parent", str(above), onto)
+    if detached:
+        git(made, "switch", "-qc", "topic")
+    if made != area:
+        # The log of its HEAD goes with the folder. That of the branch only says where it began.
+        git(root, "worktree", "remove", "--", str(made))
+        git(root, "worktree", "add", "-q", str(area), "topic")
+    if "log of the folder" in first:
+        git(area, "reflog", "expire", "--expire=now", "HEAD")
+    if not below and "no parent" not in first:
+        joins = "rebased onto" in first or "merged" in first
+        base = LINE if joins else "topic"
+        git(root, "worktree", "add", "-qb", "parent", str(above), base)
         edit(above, "5", "unfinished")
-        joins = ["rebase", "-q"] if "rebased onto" in first else ["merge", "-q"]
-        git(area, *joins, "parent")
-    if "went on" not in first and above.exists():
+        way = ["rebase", "-q"] if "rebased onto" in first else ["merge", "-q"]
+        git(area, *way, "parent")
+    if "is gone" in first and not below and above.exists():
         git(root, "worktree", "remove", "--", str(above))
         git(root, "branch", "-D", "parent")
     wid = wid or start(config, area, "item")
     edit(area, "1", "mine")
     submit(config, area, wid)
-    if "log is gone" in first:
+    if "Git's log" in first:
         git(root, "reflog", "expire", "--expire=now", "--all")
-    line = edit(root, "1", "mine")
+    # What the parent has too is left to that branch. So nothing of the item is there yet.
+    alone = "the parent has it" not in first
+    line = edit(root, "1", "mine") if alone else change(root, "a peer's", "more")
     git(root, "update-ref", LINE, line)
     refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=line)
     [issue] = refused["decision"]["parity"]["issues"]
-    ways = [p for p in issue["message"].split("`")[1::2] if " rebase --onto " in p]
-    assert not refused["ok"] and "--unverified-close" in issue["message"]
-    assert bool(ways) == FIRST_CHANGE[first], issue["message"]
+    said = issue["message"]
+    ways = [p for p in said.split("`")[1::2] if " rebase --onto " in p]
+    assert not refused["ok"] and "--unverified-close" in said
+    assert bool(ways) == bool(FIRST_CHANGE[first]), said
     for way in ways:
         subprocess.run(shlex.split(way), capture_output=True, check=True)
         assert "unfinished" not in (area / "item").read_text()
     assert "own" in (area / "item").read_text()
+    # What nobody can take out by a command can be the item's too. Then it is work to publish.
+    unsure = "If they are somebody else's" in said and not ways
+    assert ("What is the item's own among them has to be published" in said) == unsure
+
+
+def test_the_printed_rebase_goes_into_the_folder_of_the_item(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """Whoever closes it can have the hand-in too, on a branch of their own."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    made, above = tmp_path / "made", tmp_path / "above"
+    git(root, "worktree", "add", "-qb", "parent", str(made))
+    below = change(made, "unfinished", "helper")
+    # The folder that they made it in is gone, and its log went with it.
+    git(root, "worktree", "remove", "--", str(made))
+    git(root, "worktree", "add", "-q", str(above), "parent")
+    git(root, "worktree", "add", "-qb", "topic", str(area), below)
+    wid = start(config, area, "item")
+    change(area, "mine")
+    submit(config, area, wid)
+    git(above, "merge", "-q", "--no-ff", "topic")
+    git(root, "update-ref", LINE, change(root, "of a peer", "other"))
+    closed = work.done_work(config, above, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    assert not closed["ok"] and f"{below[:7]} unfinished" in issue["message"]
+    leave_out_older_commits(issue["message"], area)
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -2920,7 +2973,6 @@ def test_an_open_edit_is_committed_before_the_printed_rebase(
     change(root, "unfinished")
     git(root, "worktree", "add", "-qb", "topic", str(area))
     git(root, "switch", "-q", "main")
-    git(root, "branch", "-D", "parent")
     wid = start(config, area, "item")
     change(area, "mine", "more")
     submit(config, area, wid)

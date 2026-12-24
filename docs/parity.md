@@ -198,10 +198,12 @@ example. Whose they are is decided in this order:
 The close names somebody else's commits and goes through. Wherever a refusal sends somebody to
 publish commits from before the start or from another branch, it names them, and prints the
 way without them: a `git rebase --onto` in the item's folder and a new hand-in, or a close as
-unverified. It prints the rebase only where Git's logs show that nothing goes with it that was
-made in the item's branch or in that folder. Where a log is gone, or says something that is not
-known here, it prints none. What the item's own branch made before the start is named apart, as
-work that has to be published too.
+unverified. It prints the rebase only for a folder on the item's own branch, and only where
+somebody else has every commit that this leaves out now: another branch or folder, a remote or
+the hand-in of another item. Git's logs must not show any of them as made in the item's branch
+or in that folder. Where a log is gone, or says something that is not known here, or a merge of
+the item lies above them, it prints none. What the item's own branch made before the start is
+named apart, as work that has to be published too.
 
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count.

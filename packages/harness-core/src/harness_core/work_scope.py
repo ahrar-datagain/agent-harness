@@ -916,14 +916,13 @@ class _Comparisons:
         self.found = dict(zip(merges, found, strict=True))
         self._leave_out_what_was_there()
 
-    def _own(self, tips: Sequence[str]) -> set[str]:
-        """Of what these have, what the item's own branches made or nobody else has.
-
-        What no log says was made there is left to the other branches and folders.
-        """
+    @cached_property
+    def alone(self) -> set[str]:
+        """What no other branch or folder has now, no remote, and no other item handed in."""
         apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
-        others = self.around.tips
-        return self.made[0] | self._without(others, tips, *apart, "--not", "--remotes")
+        others = [*self.around.tips, *self.around.items.handed_in]
+        how = (*apart, "--not", "--remotes")
+        return self._without(others, self.history.names, *how)
 
     def _without(
         self, others: Sequence[str], tips: Sequence[str], *how: str
@@ -942,7 +941,7 @@ class _Comparisons:
         if not self.older:
             return set()
         items = self.around.items
-        own = self._own(self.starts) & self._without(items.handed_in, self.starts)
+        own = self.alone | self.made[0] & self._without(items.handed_in, self.starts)
         older, theirs = {*self.older}, set[str]()
         for commit in reversed(self.older):
             when, below = self.history.times[commit], self.history.parents[commit]
@@ -984,18 +983,24 @@ class _Comparisons:
 
         That is what was there before the start, and what came from another branch since.
         """
-        own = self._own(self.history.names) - {*self.older}
+        own = (self.made[0] | self.alone) - {*self.older}
         return [c for c in self.history.parents if c in self.unpublished - own]
 
-    def came_from_elsewhere(self, commit: str, folder: str) -> bool:
-        """Whether Git's logs show it of this and of all below it that is not published.
+    def can_go(self, commit: str, place: _Folder) -> bool:
+        """Whether a rebase of this folder can leave out this commit and all below it.
 
-        Then nothing of the item goes with them, and nothing that was made in this folder.
+        Somebody else has all of that now, and no log shows any of it as made here. Nor does
+        a merge lie above it: a rebase drops those, with what was solved in them.
         """
         made, whole = self.made
-        moves = parity.ref_moves(Path(folder), "HEAD")
+        moves = parity.ref_moves(Path(place.checkout), "HEAD")
         made = made | {after for _, after, _, why in moves if _MADE.match(why)}
-        return whole and not made & self.unpublished & self.history.below(commit).keys()
+        below = self.history.below(commit).keys()
+        above = self.history.below(place.commit).keys() - below
+        merged = any(len(self.history.parents[c]) > 1 for c in above)
+        return (
+            whole and not merged and not (made & self.unpublished | self.alone) & below
+        )
 
     def _leave_out_what_was_there(self) -> None:
         """What the target has had is no difference, also where the same lines changed again after it.
@@ -1545,19 +1550,20 @@ def _member_issues(
     def without_them(commit: str, others: Sequence[str]) -> tuple[str, str]:
         """How to leave these out, and what to do where Git stops at a conflict.
 
-        No command takes a commit out of a branch that can have been made for the item.
+        No command takes a commit out of a branch that can have been made for the item, and
+        none goes into a branch that is not the item's.
         """
         heads = checks.history.latest(others, commit)
-        folder = next(
-            (p for p in places if may_merge(p) and holds(p.commit, commit)), None
-        )
+        own = (p for p in places if p.branch in checks.around.mine and may_merge(p))
+        folder = next((p for p in own if holds(p.commit, commit)), None)
         if (
             not folder
             or len(heads) != 1
             or heads[0] == commit
-            or not checks.came_from_elsewhere(heads[0], folder.checkout)
+            or not checks.can_go(heads[0], folder)
         ):
-            return "hand in a commit without them", ""
+            too = " What is the item's own among them has to be published too."
+            return "hand in a commit without them", too
         there = ["git", "-C", folder.checkout]
         cut = shlex.join([*there, "rebase", "--onto", label, heads[0]])
         goes_on = shlex.join([*there, "-c", "core.editor=true", "rebase", "--continue"])
