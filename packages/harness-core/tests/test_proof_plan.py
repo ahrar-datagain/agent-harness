@@ -664,7 +664,7 @@ def test_unsupported_object_mode_names_the_required_git(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import harness_cli
-    from harness_core import parity, proof_plan
+    from harness_core import git_version, parity
 
     valid = _run(repo)
 
@@ -683,15 +683,15 @@ def test_unsupported_object_mode_names_the_required_git(
         return read(root, *args, data=data, missing=missing)
 
     monkeypatch.setattr(parity, "read", unsupported)
+    monkeypatch.setattr(git_version, "here", lambda: "2.50.1")
     row = _run(repo)
     # Both the policy batch and the test inventory need object modes.
     assert attempted == [1, 1]
     assert _reason(repo, row) == "proof_git_unavailable"
     assert _reason(repo, valid) == "proof_git_unavailable"
     detail = row["proof_plan"]["detail"]
-    assert "Git" in detail and "objectmode" in detail
-    requirement = f"Git {proof_plan.MINIMUM_GIT}"
-    assert requirement in detail
+    requirement = f"Git {git_version.NEEDED}"
+    assert "has Git 2.50.1." in detail and requirement in detail
     doc = Path(__file__).resolve().parents[3] / "docs/mapped-verification.md"
     assert requirement in doc.read_text()
     assert (
@@ -702,6 +702,27 @@ def test_unsupported_object_mode_names_the_required_git(
     )
     output = capsys.readouterr().out
     assert "cannot prove" in output and requirement in output and "service.py" in output
+    ask = ["work", "verify", "--workspace", str(repo), "--files", "service.py"]
+    assert harness_cli.main(ask) == 0
+    output = capsys.readouterr().out
+    assert "cannot prove" in output and requirement in output
+    # With a newer Git the run is made again, and then it proves the tree.
+    monkeypatch.undo()
+    again = verify.verify_changed(
+        paths.resolve(), repo, radar.current_actor(), ["service.py"], run_tests=True
+    )
+    assert not again["cached"] and again["verification_proof"]["code"] == ""
+
+
+@pytest.mark.parametrize("scope", ["tree", "local", "moved", "unknown"])
+def test_a_plan_without_members_is_no_proof(repo: Path, scope: str) -> None:
+    from harness_core import proof_plan
+
+    row = _run(repo)
+    assert proof_plan.recorded(row, ["service.py"])["grade"]  # pyright: ignore[reportOptionalSubscript]
+    row = {**row, "proof_plan": {"version": 1, "scope": scope}}
+    said = proof_plan.recorded(row, ["service.py"])
+    assert said and said["code"] == "proof_inputs_unbound" and said["grade"] is None
 
 
 @pytest.mark.parametrize("conversion", ["crlf", "filter", "filemode"])
@@ -2086,6 +2107,51 @@ def test_fresh_landing_cannot_use_an_ignored_test_input(
     retried = preview()
     assert retried["verdict"] == "READY", retried["reasons"]
     assert retried["verification_proof"]["grade"] == "exact_tree"
+
+
+def test_a_landing_whose_tests_were_compared_with_nothing_is_blocked(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fixture that Git ignores took part in the run. Only the comparison would show it."""
+    from harness_core import git_version, land, parity
+
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    with (repo / ".git/info/exclude").open("a") as out:
+        out.write("conftest.py\n")
+    (task / "conftest.py").write_text("# local fixture\n")
+    read = parity.read
+
+    def older(
+        root: Path, *args: str, data: bytes = b"", missing: bool = False
+    ) -> bytes:
+        words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
+        return read(root, *words, data=data, missing=missing)
+
+    def preview(*, run_tests: bool):
+        return land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            str(task),
+            into_ref="main",
+            run_tests=run_tests,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(parity, "read", older)
+        patch.setattr(git_version, "here", lambda: "2.50.1")
+        result = preview(run_tests=True)
+        assert result["verdict"] == "BLOCKED", result["reasons"]
+        assert "has Git 2.50.1." in " ".join(result["reasons"])
+        # Who asks for no tests lands as before.
+        assert preview(run_tests=False)["verdict"] == "READY"
+    # What was recorded then is not used again, so a Git that can read it finds the fixture.
+    result = preview(run_tests=True)
+    assert result["verdict"] == "BLOCKED"
+    assert result["verification_proof"]["code"] == "proof_inputs_unbound"
+    (task / "conftest.py").unlink()
+    assert preview(run_tests=True)["verdict"] == "READY"
 
 
 @pytest.mark.parametrize(

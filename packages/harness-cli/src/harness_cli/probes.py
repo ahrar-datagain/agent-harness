@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
+from harness_core import git_version
 from harness_core.processes import finish_group
 from harness_core.skills import Home
 
@@ -81,6 +82,26 @@ def run(
         finally:
             if process.stdout:
                 process.stdout.close()
+
+
+def git_version_check() -> Check:
+    if old := git_version.too_old():
+        return Check("checkout", "git.version", "you", old, "Then run harness doctor.")
+    if not (version := git_version.here()):
+        return Check(
+            "checkout",
+            "git.version",
+            "unknown",
+            f"No version of Git found. The harness needs {git_version.NEEDED} or newer.",
+            git_version.how_to_get(),
+            True,
+        )
+    return Check(
+        "checkout",
+        "git.version",
+        "ok",
+        f"Git {version} has all that the harness uses (from {git_version.NEEDED} on).",
+    )
 
 
 def git_checks(root: Path) -> Iterator[Check]:

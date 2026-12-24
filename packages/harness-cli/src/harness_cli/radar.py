@@ -521,6 +521,13 @@ def _print_input_notes(steps: list[dict[str, Any]]) -> None:
         print(f"  [receipt] {note}")
 
 
+def print_unproved(proof: dict[str, Any]) -> None:
+    print(
+        "  The verification result stands, but it cannot prove this tree. "
+        + proof["message"]
+    )
+
+
 def print_strict_evidence(report: dict[str, Any]) -> None:
     _print_input_notes(report.get("steps", []))
     if note := report.get("strict_note"):
@@ -878,10 +885,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         )
         proof = report.get("verification_proof")
         if proof and proof["grade"] is None:
-            print(
-                "  The verification result stands, but it cannot prove this tree. "
-                + proof["message"]
-            )
+            print_unproved(proof)
         elif proof and proof["grade"] == "surroundings":
             print("  " + proof["message"])
         _print_comparison(report)

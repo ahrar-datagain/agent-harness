@@ -129,6 +129,17 @@ def _contents(path: Path) -> bytes:
     return mode + content
 
 
+def without_git(folder: Path) -> bool:
+    """Whether `capture` calls this folder plain. A `.git` that is broken or closed is not the same as none."""
+    try:
+        (folder / ".git").lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def capture(
     repo: Path,
     targets: Sequence[str],

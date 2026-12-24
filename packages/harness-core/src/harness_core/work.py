@@ -39,6 +39,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     colophon_tickets,
     files,
+    git_version,
     landings,
     leak,
     locks,
@@ -7762,6 +7763,8 @@ def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
         " read, so nothing shows that it is a run on this tree",
         proof_plan.GIT_UNAVAILABLE: "Git could not read the tree it names",
     }.get(answer, f"the proof check answered {answer}")
+    if answer == proof_plan.GIT_UNAVAILABLE and (old := git_version.too_old()):
+        return f"{said} no longer counts: {why}. {old} Then run {again}."
     return f"{said} no longer counts: {why}. Run {again}."
 
 

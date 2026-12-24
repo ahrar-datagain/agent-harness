@@ -5,11 +5,12 @@ files that exercise them. Use `--no-cache` to repeat the checks instead of
 using a fresh receipt. A test file supplied explicitly joins the same batch
 as the tests discovered from source files.
 
-Portable proof requires [Git 2.51.0 or newer](https://git-scm.com/docs/git-cat-file/2.51.0).
-The verifier uses `git cat-file --batch-check` with `%(objectmode)` and
+The harness needs Git 2.54.0 or newer
+([why, and how to get it](protect-a-repository.md#which-git-it-needs)). For portable proof
+the verifier uses `git cat-file --batch-check` with `%(objectmode)` and
 `-Z` to read file modes and object IDs from the recorded tree. If Git
 cannot read that format, the test result still stands, but it cannot
-prove the tree. Check `git --version` and repository access, then rerun
+prove the tree, and a [strict check](#strict-landing-and-submission) does not pass. Run `harness doctor` and check repository access, then rerun
 `harness verify --no-cache` on the same source paths.
 
 ## When a result can be used again
@@ -367,6 +368,21 @@ supply evidence. A cached result missing current file evidence triggers
 one fresh verification. If the run passed but evidence is missing, a strict
 submission leaves the work item, receipt history and outbound queue untouched.
 Failed, timed-out and unverified attempts still enter verification history.
+
+What the tests read in a repository has to match the tree being checked. An
+edit that is not in the check refuses it, also when files outside that
+repository are checked with it. A folder without Git, such as the one around
+several repositories, has no commit to compare its files with. A strict check
+runs their tests, does not compare the files and names them in its note. That
+alone refuses nothing. If the approved settings of a repository ask for a test
+that was not selected, `harness work submit --strict` refuses for that reason,
+with such files in the check or without them. `harness land-check --strict` does
+not compare those settings.
+
+A file counts as one in a folder without Git only if no `.git` of any kind stands
+between the two. A workspace sees the repositories right below it. If there is one
+further down, or a `.git` that leads nowhere, the strict check refuses its files,
+names that `.git` and says which `--workspace` to use.
 
 ## Repository commands
 

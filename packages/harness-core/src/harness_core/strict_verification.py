@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import shlex
+from functools import cache
 from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    git_version,
     parity,
     paths,
     proof_plan,
@@ -15,6 +17,7 @@ from harness_core import (
     receipts,
     unmapped,
     verify,
+    verify_inputs,
     verify_plan,
     verify_policy,
 )
@@ -201,6 +204,24 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
     return {plan.tests[i] for i in cast(list[int], positions)}
 
 
+def _compared(plan: dict[str, Any], beside: list[str]) -> bool | None:
+    """Whether what the tests read is what the tree has. None: nothing here says that it was compared.
+
+    Only what a plan shows counts. A folder without Git has no tree to compare with. A run
+    names its files there once the repositories are compared. An older build ended before that.
+    They have to be those that this check names itself, in `beside`. A repository whose `.git`
+    goes away during the run is none of them.
+    """
+    if plan.get("scope") == "unbound":
+        return False
+    if plan.get("scope") == "plain":
+        left = (plan.get("paths"), plan.get("path_count"))
+        same = beside and left == (beside[:3], len(beside))
+        # An older build did not say what the settings of the repositories ask for.
+        return True if same and "settings_issue" in plan else None
+    return True if plan.get("members") and "reason" not in plan else None
+
+
 class StrictCheck:
     def __init__(
         self,
@@ -247,15 +268,78 @@ class StrictCheck:
                     )
         if not self.required and not self.note:
             self.note = "The current strict rules require no test for these targets."
-        self.failures: list[dict[str, Any]] = []
+        self.beside = beside = self._without_git()
+        if beside:
+            more = f" and {len(beside) - 3} more" if len(beside) > 3 else ""
+            self.note = (
+                f"{self.note} Not compared with a commit, because the folder has no Git: "
+                f"{', '.join(map(repr, beside[:3]))}{more}. The same goes for what tests there read."
+            ).strip()
+        self.failures = self._unseen()
+        if self.failures:
+            self.note = ""
         self.selected_imports: dict[str, set[str]] = {}
-        self.satisfied = not self.required
+        self.satisfied = not self.required and not self.failures
+
+    def _without_git(self) -> list[str]:
+        """The files of this check that are in a folder without Git now."""
+        return sorted(
+            (repo / name).relative_to(self.ws).as_posix()
+            for repo, names in self.grouped.items()
+            if verify_inputs.without_git(repo)
+            for name in names
+        )
+
+    def _unseen(self) -> list[dict[str, Any]]:
+        """Refuse a file as one in a folder without Git if any `.git` stands between the two.
+
+        A workspace knows the repositories right below it, and those only by a `.git` that leads
+        somewhere. Nothing compares the files of any other.
+        """
+        clear = cache(verify_inputs.without_git)
+        inside: dict[Path, list[str]] = {}
+        for name in self.beside:
+            for folder in (self.ws / name).parents:
+                if folder in self.grouped:
+                    break
+                if not clear(folder):
+                    inside.setdefault(folder, []).append(name)
+                    break
+        return [
+            dict(
+                category="verify",
+                rule="strict.repository_unseen",
+                path=names[0],
+                line=1,
+                message=(
+                    f"{(folder / '.git').relative_to(self.ws).as_posix()!r} is there, but this "
+                    "workspace does not see a repository in that folder. So nothing compares "
+                    + (f"{len(names)} files" if len(names) > 1 else "this file")
+                    + " with a commit."
+                ),
+                fix=(
+                    "Run this check in that repository, with --workspace "
+                    f"{shlex.quote(str(folder))}. If its .git is broken, repair it first."
+                ),
+                command=shlex.join(
+                    [
+                        *("harness", "land-check", "--strict"),
+                        *("--workspace", str(folder), "--"),
+                        *((self.ws / n).relative_to(folder).as_posix() for n in names),
+                    ]
+                ),
+            )
+            for folder, names in sorted(inside.items())
+        ]
 
     def validate(
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
     ) -> bool:
         """Return False on an unusable cached step so the caller can refresh once."""
         if self.submit and proof_plan.settings_unproved(receipt):
+            return False
+        recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
+        if gaps is None and _compared(recorded, self.beside) is None:
             return False
         valid = receipts.receipt_has_executed_tests(receipt)
         steps = [
@@ -293,13 +377,32 @@ class StrictCheck:
 
     def check_inputs(self, plan: dict[str, Any]) -> bool:
         """Check the input binding after coverage and any missing requirement."""
-        if plan.get("scope") != "unbound":
+        matched = _compared(plan, self.beside)
+        if matched:
             return True
+        unread = matched is None
         self.satisfied = False
         self.note = ""
-        proof = proof_plan.describe(proof_plan.UNBOUND, {"proof_plan": plan})
+        reason = proof_plan.GIT_UNAVAILABLE if unread else proof_plan.UNBOUND
+        proof = proof_plan.describe(reason, {"proof_plan": plan})
         names = cast(list[str], proof["paths"])
-        if plan.get("batch_failed") or not names:
+        if unread:
+            # A repository that has gone away since the start is the reason, not what was beside it.
+            names = [n for n in self._without_git() if n not in self.beside] or names
+            message = (
+                "Git could not read the tree, so nothing shows that the tests read what is"
+                " being checked."
+            )
+            # An old Git is a case of its own. That a part of the history is missing stays
+            # beside it, because nothing shows which of the two it is.
+            reason = "git_too_old" if git_version.older() else reason
+            # The folder around a repository holds its files too, so the innermost one counts.
+            repos = sorted(self.grouped, key=lambda r: len(r.parts), reverse=True)
+            at = [self.ws / name for name in names[:1]]
+            near = [r for r in repos if at and at[0].is_relative_to(r)]
+            repo = next(iter([*near, *repos]), self.ws)
+            fix = f"{parity.unreadable(repo)} Then run this check again."
+        elif plan.get("batch_failed") or not names:
             message = proof["message"]
             fix = "Check file access and Git clean filters before trying again."
         else:
@@ -313,7 +416,9 @@ class StrictCheck:
         self.failures.append(
             dict(
                 category="verify",
-                rule=proof_plan.UNBOUND if self.submit else "strict.inputs_unbound",
+                rule=reason
+                if self.submit
+                else "strict." + reason.removeprefix("proof_"),
                 path=names[0] if names else ".",
                 line=1,
                 message=message,

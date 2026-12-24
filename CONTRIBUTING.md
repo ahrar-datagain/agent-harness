@@ -20,8 +20,8 @@ the repository folder and continue with [Add a skill](#add-a-skill) or
 
 Use macOS or Linux. On Windows, use Windows Subsystem for Linux (WSL).
 Run the commands and your agent inside the same Linux environment.
-You'll need access to this repository on GitHub, [Git](https://git-scm.com/downloads)
-with `git switch` support and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+You'll need access to this repository on GitHub, Git 2.54.0 or newer
+([how to get it](README.md#what-the-machine-needs)) and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 0.13.7 or later. uv manages Python and the packages this repository uses.
 
 If you already have a local copy, open its top folder and skip the clone.

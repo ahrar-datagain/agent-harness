@@ -1577,6 +1577,9 @@ def receipt_refusal(
     from harness_core import proof_plan, verify, verify_plan
 
     plan: dict[str, Any] = rec.get("proof_plan") or {}
+    if plan.get("reason") == proof_plan.GIT_UNAVAILABLE:
+        # By now Git can be able to read the tree, so a new run can be worth more.
+        return proof_plan.GIT_UNAVAILABLE
     if plan.get("scope") == "unbound" and (tree_only or local_steps is None):
         return proof_plan.UNBOUND
     if tree_only and not verify_plan.tree_bound(rec):

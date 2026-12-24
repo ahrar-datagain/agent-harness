@@ -2712,6 +2712,9 @@ def _run_work(
                 print(f"  [FLAKY] {fw}")
             if res["not_tested"]:
                 print(f"  {res['not_tested']}")
+            proof = v.get("verification_proof")
+            if res["ok"] and proof and proof["grade"] is None:
+                radar_cli.print_unproved(proof)
             if not res["work_id"] and (told := _kept_around(ws, actor)):
                 print(f"  For no work item. {told}")
         return 0 if res["ok"] else 3

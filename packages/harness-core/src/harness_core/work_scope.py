@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import (
+    git_version,
     landed_sources,
     landings,
     merge_preview,
@@ -1957,7 +1958,8 @@ def close_projection(
         )
         return {
             **_issue("parity_scan_failed", name, [], inspect),
-            "message": "Could not read the item's Git history or checkouts. Check the repository and retry.",
+            "message": "Could not read the item's Git history or checkouts. "
+            + git_version.or_else("Check the repository and retry."),
         }
 
     members: dict[str, Path] = {}

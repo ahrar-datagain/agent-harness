@@ -144,6 +144,9 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/watchdog.py" = [
   "tests/test_handoff_intervals.py", "tests/test_harness_v3.py",
 ]
+"packages/harness-core/src/harness_core/git_version.py" = [
+  "tests/test_git_version.py",
+]
 "packages/harness-core/src/harness_core/work_scope.py" = [
   "tests/test_close_parity.py", "tests/test_close_walks.py",
 ]

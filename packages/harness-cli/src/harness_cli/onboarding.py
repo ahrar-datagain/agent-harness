@@ -47,7 +47,7 @@ from harness_core.skills.snapshot import Visit
 from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
-from .probes import Check, agent_checks, git_checks, t3_check
+from .probes import Check, agent_checks, git_checks, git_version_check, t3_check
 
 VALIDATE = "Run uv run harness skills validate for details."
 RETRY = "Run uv run harness onboard."
@@ -1031,6 +1031,7 @@ def inspect(
     checkout_path: Path | None = None,
 ) -> Inspection:
     result = Inspection()
+    result.checks.append(git_version_check())
     verified = None
     root = None
     try:

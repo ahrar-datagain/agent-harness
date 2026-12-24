@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    git_version,
     mapped_runner,
     parity,
     radar,
     receipts,
     verify,
+    verify_inputs,
     verify_plan,
     verify_policy,
     workspace_policy,
@@ -33,7 +35,6 @@ type Key = tuple[str, bool]
 type Batch = tuple[str, list[str], str]
 type Object = tuple[str, str]  # Git mode and blob ID
 
-MINIMUM_GIT = "2.51.0"
 UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
 NO_TESTS = "no_executed_tests"
@@ -399,11 +400,11 @@ LINE_REMEDY = (
 )
 POLICY_DIRTY = "proof_policy_dirty"
 LEGACY = "proof_identity_missing"
-GIT_DETAIL = (
-    "Cannot read the source tree. Check repository access and git --version. "
-    f"Portable proof needs Git {MINIMUM_GIT} or newer for "
-    "git cat-file --batch-check with %(objectmode) and -Z."
-)
+
+
+def unread_tree() -> str:
+    way = git_version.or_else("Check repository access.")
+    return "Cannot read the source tree. " + way
 
 
 def _plan(row: Row) -> Row:
@@ -419,6 +420,9 @@ def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str]
     if reason == POLICY_DIRTY:
         return [".harness.toml"], 1
     plan = _plan(receipt)
+    if reason == LOCAL and plan.get("scope") == "plain" and plan.get("settings_issue"):
+        # Its files have no Git, so none of them is what the settings of a repository beside them are about.
+        return [".harness.toml"], 1
     if reason == LOCAL or (reason in (UNBOUND, GIT_UNAVAILABLE) and "reason" in plan):
         sample = plan.get("paths")
         if isinstance(sample, list):
@@ -523,7 +527,7 @@ def explain(
             f"This proof was recorded before portable test identities existed. {rerun}"
         )
     if reason == GIT_UNAVAILABLE:
-        return f"{detail or GIT_DETAIL} Affected paths include {names}. {rerun}"
+        return f"{detail or unread_tree()} Affected paths include {names}. {rerun}"
     if reason == POLICY_DIRTY:
         return (
             f"The required plan and verification settings differ.{need} "
@@ -531,7 +535,11 @@ def explain(
         )
     if reason == UNBOUND:
         if plan.get("scope") == "plain":
-            return f"No Git tree covers {names}. Verify these paths in a Git checkout."
+            told = f"No Git tree covers {names}. Verify these paths in a Git checkout."
+            if plan.get("settings_issue"):
+                # The repositories checked with them have settings of their own to answer for.
+                told += " " + explain(LOCAL, row, targets=targets, command=command)
+            return told
         if plan.get("scope") == "unbound":
             if plan.get("batch_failed"):
                 return (
@@ -765,6 +773,7 @@ def record(
     """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
     unbound: set[str] = set()
+    without_tree: set[str] = set()
     batch_failed = False
     scope = "tree"
     detail = ""
@@ -776,7 +785,13 @@ def record(
         owner = repo.relative_to(ws).as_posix()
         key = receipts.canonical_repo_key(repo, ws)
         tree = fingerprint.repo_trees.get(key)
-        if tree is None or any(p.inputs.scope == "plain" for p in batch):
+        if verify_inputs.without_git(repo) and all(
+            p.inputs.scope == "plain" for p in batch
+        ):
+            # There is nothing to compare these with. The repositories inside still have a tree.
+            without_tree.update((Path(owner) / name).as_posix() for name in targets)
+            continue
+        if tree is None:
             return {"version": 1, "scope": "plain", "reason": "plain"}
         files = before[repo]
         deleted = {name for name in targets if files[name] is None}
@@ -829,7 +844,7 @@ def record(
                 "version": 1,
                 "scope": "unknown",
                 "reason": GIT_UNAVAILABLE,
-                "detail": GIT_DETAIL,
+                "detail": unread_tree(),
                 **_sample({(Path(owner) / name).as_posix() for name in targets}),
             }
         for path, observed in files.items():
@@ -857,6 +872,16 @@ def record(
             "settings_gap": gap,
             "batch_failed": batch_failed,
             **_sample(unbound),
+        }
+    if without_tree:
+        # The paths also show that every repository of the run was compared before this was written.
+        return {
+            "version": 1,
+            "scope": "plain",
+            "reason": "plain",
+            "settings_issue": settings,
+            "settings_gap": gap,
+            **_sample(without_tree),
         }
     digest = settings_digest(policy)
     if settings:
@@ -947,7 +972,8 @@ def _precheck(row: Row, need: bool) -> str | None:
         return "" if cast(Row, plan).get("scope") == "untested" else UNBOUND
     if cast(Row, plan).get("scope") not in ("tree", "local", "moved", "unknown"):
         return UNBOUND
-    return None
+    # Without them nothing was compared, whatever the rest of the plan says.
+    return None if cast(Row, plan).get("members") else UNBOUND
 
 
 def _members(row: Row, keys: dict[str, str]) -> list[Row]:
