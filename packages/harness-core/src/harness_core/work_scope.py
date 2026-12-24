@@ -1397,6 +1397,7 @@ def _member_issues(
     can_publish: bool,
     escape: str,
     by_commit: str,
+    asks: str,
     issues: list[Row],
     warnings: list[Row],
     elsewhere: list[WorkElsewhere],
@@ -1552,12 +1553,14 @@ def _member_issues(
         unverified = escape and f"close unverified with a reason using `{escape}`"
         said = ""
         if others:
-            log = shlex.join(["git", "-C", str(root), "log", f"{label}..{commit}"])
+            # The whole range: whose each of them is, only a person can say.
+            since = f"{label.removeprefix(parity.REMOTE)}..{commit[:12]}"
+            who = ["harness", "radar", "who", "--commit", since, "--work=" + asks]
             without = f", or {unverified}" if unverified else ""
             said = (
                 " With it come commits from before the start or from another branch that"
                 f" {label} does not have: {titles(others)}. Look whose they are with"
-                f" `{log}`. What is the item's own among them has to be published too."
+                f" `{shlex.join(who)}`. What is the item's own among them has to be published too."
                 " If their branch was landed and removed since, leave them in: have the lead"
                 " publish that landing too, and close again."
                 f" If they are somebody else's, hand in a commit without them{without}."
@@ -2094,6 +2097,7 @@ def close_projection(
                 can_publish=can_publish and repo["line_source"] != "approved",
                 escape=escape,
                 by_commit=by_commit,
+                asks=str(item.get("id", "")),
                 issues=issues,
                 warnings=warnings,
             )

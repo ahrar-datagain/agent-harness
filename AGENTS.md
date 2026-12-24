@@ -23,7 +23,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 ## Daily Core CLI
 
 - `harness brief` — Compact (<10-line) situational brief for session start / handoff
-- `harness radar [threads | who PATH]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address
+- `harness radar [threads | who PATH | who --commit COMMIT]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address. Of a commit: where it was made and lies, who handed it in and which landing has it
 - `harness work [place|start|status|spec|prove|waive|context|handoff|verify|submit|land|done|sync|config]` — [Who already holds what new work is about, and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place), and the unified Colophon work-item lifecycle with versioned acceptance contracts, structural Context Pack, offline sync, and proof-gated completion
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
@@ -64,6 +64,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/landings.py` — Which commit each landed source became, read by landing and the unit board (`landed_sources.py`: what is still there of one, and when a command that removes it may be printed)
+- `packages/harness-core/src/harness_core/who_has.py` — What Git and the store say of a commit, as a list without a conclusion (`tests/check_who_has.py` counts on how many collected days it leads to whoever made it)
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & the reservations of migration numbers
 - `packages/harness-core/src/harness_core/migration_map.py` — The one map of all migrations, read from Git (`migration_view.py`: what one agent sees of it, without Git, at a turn; `migration_giver.py`: one machine gives the numbers and all others ask it)
 - `packages/harness-core/src/harness_core/neighbours.py` — Who changes the same place, on all machines: what a hook reads and a person is shown (`threads.py`: T3's open threads; `own_changes.py`: what a branch has made itself, and where; `neighbours_look.py`: one look at this machine; `neighbours_list.py`: the list and what is told once; `neighbours_clash.py`: whether the lines of two clash; `neighbours_meet.py`: the exchange; `neighbours_place.py`: where new work belongs)

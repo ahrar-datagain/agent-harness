@@ -95,6 +95,7 @@ effort = "xhigh"
 ]
 "packages/harness-cli/src/harness_cli/radar.py" = [
   "tests/test_parity.py", "tests/test_gc_scope.py", "tests/test_cleanup_links.py",
+  "tests/test_who_has.py",
   "packages/harness-cli/tests/test_track_b.py",
   "packages/harness-core/tests/test_quick_paths.py",
 ]
@@ -508,7 +509,9 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/neighbours_clash.py" = ["tests/test_neighbours_clash.py", "tests/test_neighbours.py"]
 "packages/harness-core/src/harness_core/neighbours_place.py" = ["tests/test_neighbours_place.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-cli/src/harness_cli/place.py" = ["tests/test_neighbours_place.py"]
-"packages/harness-core/src/harness_core/own_changes.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py"]
+"packages/harness-core/src/harness_core/own_changes.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_who_has.py"]
+"packages/harness-core/src/harness_core/who_has.py" = ["tests/test_who_has.py"]
+"tests/check_who_has.py" = ["tests/test_who_has.py"]
 "packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/publication.py" = [
   "packages/harness-core/tests/test_board_append.py",

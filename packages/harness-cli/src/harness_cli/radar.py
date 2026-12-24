@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
 from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
+from harness_core.errors import HarnessError
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -38,12 +39,13 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
 # A command of ours in a line, up to where its own words begin. The proof check ends a
 # sentence with its command and puts no quotes around it.
 _NAMED: Final = re.compile(
-    r"(`harness (?:work|verify|land|consult|ui)|\b[Rr]un harness verify)(?= )"
+    r"(`harness (?:work|verify|land|consult|ui|radar)|\b[Rr]un harness verify)(?= )"
     r"(?![^`]*--workspace)"
 )
 # A command on its own. A note in it can hold anything, a quote too.
 _ALONE: Final = re.compile(
-    r"\A(harness (?:work|verify|land|consult|ui))(?= )(?!.*--workspace)", re.DOTALL
+    r"\A(harness (?:work|verify|land|consult|ui|radar))(?= )(?!.*--workspace)",
+    re.DOTALL,
 )
 # The members of a result whose text this program wrote. Titles, notes, a reviewer's
 # words and what a test printed are somebody else's, and stay as they are.
@@ -146,6 +148,18 @@ def run_radar(argv: Sequence[str]) -> int:
     )
     who_p.add_argument(
         "paths", nargs="*", help="Optional path(s) to look up active Radar owners for."
+    )
+    who_p.add_argument(
+        "--commit",
+        nargs="+",
+        default=[],
+        help="Where these commits were made, on which branches they lie, who handed them in and which landing has them. A range works too, such as origin/main..abc1234.",
+    )
+    who_p.add_argument(
+        "--work",
+        default="",
+        metavar="ITEM",
+        help="With --commit: the item that asks. Its own lines are marked.",
     )
 
     claim = sub.add_parser(
@@ -355,6 +369,23 @@ def run_radar(argv: Sequence[str]) -> int:
                 f"lease_minutes={saved['lease_minutes']} scratch_warn_mb={saved['scratch_warn_mb']}"
             )
         return 0
+
+    if action == "who" and (opts.commit or opts.work):
+        from harness_core import who_has
+
+        if opts.paths or not opts.commit:
+            cli.error("--commit takes commits alone, and --work goes with it")
+        try:
+            found = who_has.listing(config, ws, opts.commit, opts.work)
+        except HarnessError as exc:
+            if exc.code != "work_item_not_found":
+                raise
+            cli.error(f"there is no item {opts.work!r} in this workspace")
+        if as_json:
+            print(json.dumps({"workspace": str(ws), **found}))
+        else:
+            print("\n".join(who_has.lines_of(found)))
+        return 1 if found["unknown"] or found["unread"] or found["shut"] else 0
 
     # who <path...> lookup mode
     who_paths = list(getattr(opts, "paths", ()) or ())

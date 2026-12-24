@@ -65,7 +65,54 @@ nobody waits for an answer.
 | `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
 | `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
+| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit): where it was made and lies, who handed it in, which landing has it |
 | `harness brief` | The other machines in one line, and what is not settled yet |
+
+## Whose is this commit: `harness radar who --commit`
+
+```
+harness radar who --commit origin/main..05ad472a8fce --work=EX-2
+
+bd57aaf  24 Dec 15:03  Writer  Read the pins once
+    Made on 'b1', which does not have it. On 'b3', 'b2'.
+    24 Dec 15:05     EX-1 handed it in, open, ticket last seen as 'In Review'.
+    24 Dec 15:11     EX-3 handed it in, open. It was already there when EX-3 started.
+    24 Dec 15:17     EX-2, which asks, handed it in, open. It was already there when EX-2 started.
+    time not stored  Landing fdd3dae of 'b1', made from bd57aaf. On 'main', not on 'origin/main'.
+05ad472  24 Dec 15:15  Writer  Sort the slots by time
+    Made on 'b2'. On 'b2'.
+    24 Dec 15:17     EX-2, which asks, handed it in, open.
+    No other item handed it in and no other landing has it, as far as this machine knows.
+```
+
+A refused close prints this command for commits that are not the item's own. It takes commits and ranges as `git log`
+does in the folder where you are. `--work` names the item that asks, so nobody is sent back to themselves.
+
+**It lists facts and draws no conclusion.** Whoever reads them says who has to publish the commit. Every rule that tried
+to say it named the wrong item on some ordinary day.
+
+| What it says | Where that is from |
+| --- | --- |
+| Made on 'b1' | Git's log of that branch. A copy that a rebase or a landing made was made where the first one was. Of a merge the list doesn't say it |
+| which does not have it | The branch was amended or reset since, or the commit is such a copy |
+| On 'main', 'b3' | The branches that have it now, here and at the server: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
+| EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
+| It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
+| Its hand-in of … does not have it any more | The last hand-in of that item |
+| Landing fdd3dae of 'b1' | What was landed, for which item, and where the result is now. It has a time only if it brought its item (`--work`) a new commit. The others come last. An older version did not write down where a landing began. There it says "It can have been there before" |
+
+- **If nobody else handed it in and no landing has it, the list says that.** Then the branches, the author and the date
+  are the way to whoever made it.
+- **It knows this workspace on this machine.** What was handed in on another one is not in it. Of a branch that was
+  deleted without a hand-in or a landing, no name is left anywhere. Of an item that handed in with an older version, only
+  the last commit is known.
+- What can't be read is named, a single entry as well as a whole store. Then the list never says that nobody has the
+  commit, and the command exits with 1, as it does for a commit that Git doesn't know.
+- Commits of which the same is known stand together. A long range begins with those of which the store says something,
+  and every part says how much it leaves out. `--json` has all of it.
+
+On 620 of 711 collected days the list leads to whoever made the commit. On the others that branch was deleted without a
+trace. `uv run python tests/check_who_has.py` measures it again after a change.
 
 ## Before a thread is opened: `harness work place`
 

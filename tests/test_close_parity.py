@@ -2648,14 +2648,23 @@ def test_work_from_before_the_start_counts_in_a_folder_of_the_item(
         assert closed["ok"] and place.why == "published" and place.commit == finished
 
 
-def shown_by_the_only_git_command(said: str) -> str:
+def listed_by_the_only_command(said: str, root: Path) -> str:
     """A refusal prints one to look with, and none that takes a commit out of a branch."""
     import shlex
-    import subprocess
+    from contextlib import redirect_stdout
+    from io import StringIO
 
-    [way] = [shlex.split(p) for p in said.split("`")[1::2] if p.startswith("git ")]
-    assert way[3] == "log" and " rebase " not in said
-    return subprocess.run(way, capture_output=True, check=True, text=True).stdout
+    import harness_cli
+
+    ways = [
+        shlex.split(p) for p in said.split("`")[1::2] if "unverified-close" not in p
+    ]
+    [way] = [way for way in ways if way[0] == "git" or way[1] == "radar"]
+    assert way[:4] == ["harness", "radar", "who", "--commit"] and " rebase " not in said
+    with redirect_stdout(StringIO()) as out:
+        assert harness_cli.main([*way[1:], "--workspace", str(root)]) == 0
+    assert ", which asks, handed " in out.getvalue()
+    return out.getvalue()
 
 
 # What became of the branch that an item was started on, and whether its log still says that it
@@ -2738,7 +2747,16 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     said = issue["message"]
     assert not closed["ok"] and "commits from before the start" in said
     assert below[:7] in said and "unfinished" in said
-    assert f"commit {below}" in shown_by_the_only_git_command(said)
+    # The list leads to whoever made it, as long as anything is left of that.
+    trace = "Made on 'parent'"
+    if first:
+        trace = f"{first['item']['id']} handed it in, open."
+    elif "gone" in parent:
+        trace = "No other item handed it in and no other landing has it"
+    elif "remote" in parent:
+        trace = "'origin/parent'"
+    shown = listed_by_the_only_command(said, root)
+    assert f"{below[:7]}  " in shown and trace in shown
     assert "hand in a commit without them, or close unverified" in said
     # Only somebody who knows whose they are leaves them out.
     git(area, "reset", "-q", "--hard", LINE)
@@ -2965,7 +2983,7 @@ def test_a_refusal_names_the_first_change_and_takes_nothing_out(
     said, own = issue["message"], git(area, "rev-parse", ":/own").decode().strip()
     assert not refused["ok"] and "--unverified-close" in said and own[:7] in said
     if "If they are somebody else's" in said:
-        assert f"commit {own}" in shown_by_the_only_git_command(said)
+        assert f"{own[:7]}  " in listed_by_the_only_command(said, root)
         assert "item's own among them has to be published too" in said
     assert "`git " not in said.partition("made these before the start")[2]
 
@@ -3001,7 +3019,7 @@ def test_a_landed_commit_is_named_and_nothing_takes_it_out(
     [issue] = closed["decision"]["parity"]["issues"]
     said = issue["message"]
     assert not closed["ok"] and f"{landed[:7]} " in said
-    assert f"commit {landed}" in shown_by_the_only_git_command(said)
+    assert f"{landed[:7]}  " in listed_by_the_only_command(said, root)
 
 
 def finished_before(root: Path, area: Path, made: str) -> str:
