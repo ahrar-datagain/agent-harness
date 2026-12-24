@@ -328,14 +328,15 @@ def long_ago() -> float:
     return time.time() - 7200
 
 
-def adds_much(one: Machine, at: Path) -> None:
+def adds_much(one: Machine, at: Path, name: str = "") -> None:
     """A thread changes much in a file of its own."""
     more = "".join(f"\n\ndef more{n}(x):\n    return x + {n}\n" for n in range(12))
-    (at / f"{at.name}.py").write_text(CODE + more)
-    one.git("add", f"{at.name}.py", at=at)
-    one.git("commit", "-qm", at.name, at=at)
+    file = f"{name or at.name}.py"
+    (at / file).write_text(CODE + more)
+    one.git("add", file, at=at)
+    one.git("commit", "-qm", file, at=at)
     for n in range(12):
-        one.edits(at, f"x + {n}\n", f"x - {n}\n", f"{at.name}.py")
+        one.edits(at, f"x + {n}\n", f"x - {n}\n", file)
 
 
 def much_else(one: Machine, *names: str) -> list[Path]:
@@ -484,6 +485,27 @@ def test_a_talk_long_before_it_begins_has_settled_nothing(one: Machine) -> None:
     assert "Settle it directly" in one.told("alpha")
     seen = one.seen("alpha")["overlaps"]
     assert len(seen) == 2 and not any(thing["settled"] for thing in seen)
+
+
+def test_what_is_settled_stays_so_beside_a_small_part(one: Machine) -> None:
+    a, b = much_else(one)
+    one.edits(a, "found += row", "found += 2 * row", when=long_ago())
+    one.edits(b, "found += row", "found += 3 * row")
+    one.look()
+    now = time.time()
+    # Two places are less than a tenth of so much.
+    adds_much(one, a, "more-a")
+    adds_much(one, b, "more-b")
+    one.edits(a, "found *= row", "found *= 2 * row")
+    one.edits(b, "found *= row", "found *= 3 * row")
+    one.look()
+    assert "changes other in app.py" in one.told("alpha")
+    one.wrote("alpha", one, "beta")
+    one.wrote("beta", one, "alpha")
+    for later in (9, 7200):
+        one.look(now + later)
+        shown = "\n".join(neighbours.render(one.seen("alpha"), now + later))
+        assert "· settled ·" in shown, later
 
 
 def test_a_small_part_that_is_gone_leaves_nothing(one: Machine) -> None:

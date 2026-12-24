@@ -596,10 +596,11 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         :most
     ]:
         one = things[0]
-        settled = all(thing["settled"] for thing in things)
         known = (
             "not answered yet"
-            if any(thing["told"] for thing in things)
+            if any(map(_waits, things))
+            else "settled"
+            if any(t["told"] for t in things) or all(t["settled"] for t in things)
             else "a small part"
             if any(thing["told"] is None for thing in things)
             else "there before you were told"
@@ -616,7 +617,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
             else send(*address(one["peer"]))
         )
         out.append(
-            f"  * {called(one)} on {one['machine']}: {_where(things)} · {'settled' if settled else known} · {way}"
+            f"  * {called(one)} on {one['machine']}: {_where(things)} · {known} · {way}"
         )
     if len(peers) > most:
         out.append(f"  * {len(peers) - most} more: harness radar --json")
