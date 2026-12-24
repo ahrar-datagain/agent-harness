@@ -1296,6 +1296,9 @@ def _unread_around(
         ("locks", "locks", "resource_locks"),
         ("open work", "work", "work_items"),
     ):
+        # Locks and open work are read there only by a workspace that they can be about.
+        if not there.shared and kind != "radar":
+            continue
         if (path := there.store(config, kind)).is_file():
             try:
                 with closing(files.open_sqlite(path, timeout=1.0)) as db:
