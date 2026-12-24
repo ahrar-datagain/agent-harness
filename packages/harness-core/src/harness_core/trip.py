@@ -67,6 +67,7 @@ _PREPARE_S: Final = (
 )
 _LOOK_S: Final = 120.0
 _REPLY_S: Final = 60.0
+_LEAVE_S: Final = 5.0  # For the clean-up after a look, whose answer is there already.
 _LARGEST: Final = 1 << 26
 _ANSWER: Final = {
     "outcome": OUTCOME,
@@ -355,9 +356,9 @@ def look(
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
         if kind == b"r":
-            # Whoever leaves now ends it before it has removed its folder.
+            # Whoever leaves now ends it before it has removed its folder. But nobody waits long for a disk that hangs.
             with suppress(Gone):
-                line.receive(_REPLY_S)
+                line.receive(_LEAVE_S)
     with _understood():
         view = json.loads(said)
         if kind != b"r" or type(view["obstacle"]) is not str:

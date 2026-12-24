@@ -1486,6 +1486,18 @@ def test_a_look_leaves_nothing_there(
         assert [*world.there.iterdir()] == []
 
 
+def test_a_look_does_not_wait_for_a_clean_up_that_hangs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer is there. One slow machine must not hold up a look at all of them."""
+    monkeypatch.setattr(trip, "_LEAVE_S", 0.5)
+    there_too(monkeypatch, "trip._remove=lambda *_: __import__('time').sleep(12)")
+    machine = trip.Machine(("sh", "-c"), sys.executable, world.uv, str(world.there))
+    start = time.monotonic()
+    assert trip.look(machine, Size(1, GIB // 4, 0))["obstacle"] == ""
+    assert time.monotonic() - start < 8
+
+
 def test_a_preparation_runs_once_after_the_build_and_before_the_comparison(
     world: World, capfd: pytest.CaptureFixture[str]
 ) -> None:
