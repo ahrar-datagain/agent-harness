@@ -16,6 +16,7 @@ from harness_core import (
     context_pack,
     files,
     locks,
+    migration_giver,
     migration_view,
     neighbours,
     paths,
@@ -144,6 +145,29 @@ def test_it_waits_no_longer_than_the_connection_does(
         first.execute("COMMIT")
         assert files.share_sqlite(second) == "wal"
         assert _limit(second) == wait * 1000
+
+
+def test_whoever_asks_for_a_number_waits_and_a_turn_does_not(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ledger = locks.db_path(config, tmp_path)
+    with locks.open_db(config, tmp_path, write=True) as db:
+        db.execute("INSERT INTO numbers VALUES('f', '1')")
+    with closing(
+        sqlite3.connect(ledger, isolation_level=None, check_same_thread=False)
+    ) as alone:
+        # As in the moment in which a list becomes shared, only longer.
+        alone.execute("PRAGMA journal_mode=DELETE")
+        alone.execute("BEGIN EXCLUSIVE")
+        begun = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            migration_view.numbers(ledger)
+        assert time.monotonic() - begun < 1
+        ends = threading.Timer(0.5, alone.execute, ["COMMIT"])
+        ends.start()
+        known = migration_giver._here(config, tmp_path)  # pyright: ignore[reportPrivateUsage]
+        assert known == {"f": ["1"]}
+        ends.join()
 
 
 def test_what_waiting_does_not_cure_is_said_at_once(tmp_path: Path) -> None:

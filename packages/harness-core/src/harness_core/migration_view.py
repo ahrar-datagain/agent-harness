@@ -178,10 +178,12 @@ def free(m: Row, numbers: Collection[str]) -> str:
     return found
 
 
-def numbers(ledger: Path) -> dict[str, list[str]]:
-    """Every number that was ever seen, by folder. `locks` writes them, and they are never fewer."""
+def numbers(ledger: Path, wait: float = 0.1) -> dict[str, list[str]]:
+    """Every number that was ever seen, by folder. `locks` writes them, and they are never fewer.
+
+    A turn waits no longer than this. Whoever asks for a number has time."""
     found: dict[str, list[str]] = {}
-    with closing(files.open_sqlite(ledger, timeout=0.1)) as db:
+    with closing(files.open_sqlite(ledger, timeout=wait)) as db:
         for folder, number in db.execute("SELECT folder, number FROM numbers"):
             found.setdefault(folder, []).append(number)
     return found
