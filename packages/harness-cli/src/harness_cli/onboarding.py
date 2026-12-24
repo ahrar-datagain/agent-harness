@@ -1069,6 +1069,8 @@ def inspect(
 ) -> Inspection:
     result = Inspection()
     result.checks.append(git_version_check())
+    if packs := git_packs_check():
+        result.checks.append(packs)
     verified = None
     root = None
     try:
@@ -1437,9 +1439,10 @@ def run(command: str, argv: Sequence[str]) -> int:
     effective_repair = command == "onboard" or fix_mode
     if effective_repair:
         result = onboard(result, changes, checkout_path=checkout_path)
-    if packs := git_packs_check(effective_repair, changes):
-        after = [i for i, one in enumerate(result.checks) if one.code == "git.version"]
-        result.checks.insert(after[0] + 1 if after else 0, packs)
+        result.checks = [
+            (git_packs_check(changes) or one) if one.code == "git.kept_packs" else one
+            for one in result.checks
+        ]
     if (pin_checkout or fix_mode) and result.root is not None:
         if pin_checkout or not (paths.resolve().state / "checkout.json").is_file():
             authoring.remember_checkout(result.root)

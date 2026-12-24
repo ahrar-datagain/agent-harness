@@ -181,8 +181,8 @@ def _no_source(repo: Path, source: str) -> Refused:
         said = f"{source!r} is a {kind.stdout.strip()} in {repo.name}, not a commit."
     elif named:
         said = (
-            f"Commit {source} is not in {repo.name}. Fetch it, also if you did already, and"
-            f" with a name: `{git_packs.WITH_A_NAME}`. Git can lose one without a name."
+            f"Commit {source} is not in {repo.name}. Fetch it with a name, also if you have"
+            f" fetched it before: `{git_packs.WITH_A_NAME}`. Git can lose one without."
         )
     else:
         said = f"{repo.name} has no branch, commit or checkout {source!r}."

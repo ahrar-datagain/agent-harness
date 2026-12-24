@@ -104,8 +104,9 @@ def git_version_check() -> Check:
     )
 
 
-def git_packs_check(repair: bool, changes: list[str]) -> Check | None:
-    """Git's setting against the loss of commits. Only a repair writes it, and only where nobody has set it."""
+def git_packs_check(changes: list[str] | None = None) -> Check | None:
+    """Git's setting against the loss of commits. Only a repair writes it, which has a list for what it changes, and only
+    where nobody has set it."""
     if not git_version.here():
         return None
     name = git_packs.SETTING
@@ -131,7 +132,7 @@ def git_packs_check(repair: bool, changes: list[str]) -> Check | None:
             note=True,
         )
     if now.value is None:
-        if not repair:
+        if changes is None:
             why = git_packs.hindrance()
             way = (
                 f"The harness can't set it for you: {why} Run `{git_packs.SET}`, or set it where you keep it."

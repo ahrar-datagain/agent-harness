@@ -839,8 +839,10 @@ def test_a_landing_brings_the_commit_of_a_submodule_and_waits_until_it_stands_th
     apply = ["--apply", "--keep", "--work", item]
     first = types(3, *apply)
     assert first.startswith("APPLIED") and alone in first and has()
-    # Objects came, and nothing else: no branch and no file.
-    assert git(comp, "rev-parse", "HEAD") == old and git(comp, "for-each-ref") == refs
+    # Objects came with a name, so that Git keeps them, and nothing else: no branch and no file.
+    name = f"{new} commit\trefs/harness/landing/{new}"
+    assert git(comp, "rev-parse", "HEAD") == old
+    assert {*git(comp, "for-each-ref").splitlines()} == {*refs.splitlines(), name}
     # It asks no remote: nobody but this machine has the commit yet.
     update = f"git -C {root} submodule update --no-fetch --recursive -- comp"
     for _ in range(2):
@@ -1327,7 +1329,8 @@ def test_a_landing_that_cannot_bring_the_commit_of_a_submodule_does_not_begin(
     )
     asked = land.land_branch(cfg, root, ACTOR, "topic", apply=True, work_id=wid)
     assert (asked["verdict"], asked["applied"]) == ("BLOCKED", False), asked
-    way = f"git -C {comp} fetch {task / 'comp'} {new}"
+    name = f"+{new}:refs/harness/landing/{new}"
+    way = f"git -C {comp} fetch {task / 'comp'} {name}"
     assert asked["apply_error"] == (
         f"Commit {new[:12]} of the submodule 'comp' is in '{task / 'comp'}' alone, and"
         " Git could not bring it into the root's checkout of it: unable to write file:"
