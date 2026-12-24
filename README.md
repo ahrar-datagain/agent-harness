@@ -14,8 +14,9 @@ It works with Claude Code, Codex and Antigravity (Gemini), and has four parts:
 Two other tools stand beside it. In [T3 Code](https://github.com/pingdotgg/t3code) people and agents talk,
 one conversation per thread. Colophon keeps the tickets and the pages that are shared.
 
-**New here?** Read [How it works](#how-it-works) from top to bottom, about ten minutes. To try it, go to the
-[quick start](#quick-start).
+**New here?** Read [How it works](#how-it-works) from top to bottom, about ten minutes. Every command and what it is
+good for stands in [Everything it offers](#everything-it-offers), and the instructions for agents in
+[Skills](#skills). To try it, go to the [quick start](#quick-start).
 
 ## How it works
 
@@ -175,21 +176,134 @@ nothing by itself. More: [release check](docs/release-check.md).
 | **Walk** | Going through the running product step by step, with pictures or a video as proof. |
 | **Hook** | A small program that an agent calls by itself, for example after every edit. |
 
-### The commands you need most
+## Everything it offers
 
-| Command | What it does |
+This is the whole list, by what you want to do. Agents use nearly all of it by themselves. You don't have to learn a
+command: say what you want, and the agent finds it. `harness --help` and `harness COMMAND --help` have every option.
+
+### What happens by itself
+
+Once it is set up, nobody has to think of these. The hooks act at fixed moments, take a fraction of a second as a rule,
+and never keep an agent from working.
+
+| When | What the agent gets |
+| --- | --- |
+| **A session starts** or goes on after a break | Ten lines: branch, open work, who else is here, what a cut-off conversation has to know again |
+| **A person or another agent writes** | What is new and concerns this agent: messages, decisions, migrations before and after its own |
+| **A file was edited** | Who else changes the same place, and whether the lines would clash. A warning if the edit holds a known mistake |
+| **The same step fails again and again** | A hint that it goes round in circles, and what to try instead |
+| **The conversation gets too long** and is shortened | What was in progress is saved before and handed back after |
+| **A thread arrives from another machine** | Its last answer, what nobody has answered yet, where its code and notes are |
+| **Something is committed or pushed** | A check for keys and private names, where that protection is on |
+| **Every night** | All conversations of the day as plain text, with secrets removed, where that is switched on |
+
+### Dividing work and bringing it to an end
+
+| Command | What it offers |
+| --- | --- |
+| `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
+| `harness work start` | One work item, bound to its ticket, its thread and its branch. Works without a connection too, and catches up later |
+| `harness work spec` | What has to be true at the end, as numbered promises. Changing them later leaves a trace |
+| `harness work prove` · `waive` | Evidence for one promise · a written exception that ends by itself |
+| `harness work context` | For an agent that is new to the task: promises, affected routes, data shapes, callers and tests in one packet |
+| `harness work submit` | Hands in an exact commit and its checks |
+| `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
+| `harness work handoff` | A short packet so that a new session goes on where this one stops |
+| `harness work status` · `sync` | What is open · sends what waited for a connection |
+| `harness task` | A small list of tasks with "this one waits for that one", without any ticket system |
+| `harness team` | For a lead: who owes what, corrections that have to reach everybody, and handing over the lead |
+
+### Checking code
+
+| Command | What it offers |
+| --- | --- |
+| `harness verify PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
+| `harness land check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
+| `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last |
+| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists |
+| `harness candidate` | Puts all accepted work together before it is published, and says which exact commit to test and which to release |
+| `harness eval` | Turns a bug that was fixed into a permanent check, so that it cannot come back unseen |
+| `harness stats` | What the checks caught, how long they take, which tests are shaky |
+
+### Having it judged by somebody else
+
+| Command | What it offers |
+| --- | --- |
+| `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
+| `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
+| `harness consult --mode evaluate` | An independent judge for the finished product. Without one no close is `CERTIFIED` |
+| `harness roster` | Which models are there, how each did on this kind of work here, and which version is in use. A new version is tried first, and a person can always go back |
+
+### Screens and walks
+
+| Command | What it offers |
+| --- | --- |
+| `harness ui routes` · `specs` | Which pages a change affects · which design belongs to them |
+| `harness ui capture` | Pictures of these pages as a visitor gets them, next to the design |
+| `harness ui walkthrough` | Goes through the running product in a real browser and compares what it finds with what was promised, numbers and units included |
+| `harness ui publish` | Puts a finished walk with its pictures and videos on a page, reads every file back, and says which local copies can go |
+| `harness ux` | Measures how many steps and corrections a task takes, before and after a change |
+
+### Putting it together
+
+| Command | What it offers |
+| --- | --- |
+| `harness land BRANCH` | For the lead: shows what landing a branch would do. With `--apply` it does it. On request it runs the tests of the branch first and puts its migrations behind those that landed meanwhile |
+| `harness migration` | Every migration on every branch and machine, what doesn't fit, and the next free number, which is given out only once |
+| `harness lock` | For things only one may do at a time, such as a deployment. A lock ends by itself after its time, so nobody waits for an agent that is gone |
+
+### Who works where, on all machines
+
+| Command | What it offers |
+| --- | --- |
+| `harness radar` | Who works on what in this project, and what collides |
+| `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
+| `harness machines` | Which machine has room now, what runs there, who waits |
+| `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on any` takes a machine that has room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
+| `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |
+| `harness move project` | Sets a whole project up on another machine, also one of several repositories |
+
+### Remembering
+
+| Command | What it offers |
 | --- | --- |
 | `harness brief` | Where everything stands, in ten lines |
-| `harness radar` · `harness radar who PATH` | Who works on what · who changes this file |
-| `harness work place` · `start` · `submit` · `done` | From "who has this?" to the close |
-| `harness verify PATH…` · `harness land check PATH…` | Check what changed · check before a commit |
-| `harness land BRANCH` | Put a finished change onto the line. For the lead |
-| `harness consult` | Find an independent reviewer and write the brief |
-| `harness machines` · `run` · `move` | Room on all machines, heavy jobs, moving a conversation |
-| `harness memory find` · `harness history find` | What we know · what was said |
-| `harness doctor` | Is everything set up here? |
+| `harness memory find` · `add` · `retire` | What we know and decided, with dates. A note that no longer holds is marked and not lost |
+| `harness history find` | What was said, word for word, in T3, Codex and Claude. `forget` removes a conversation for good |
+| `harness decision` · `records` | Decisions of a project · a private handoff that opens on another device |
 
-`harness --help` lists the rest, and every command has its own `--help`.
+### Keeping secrets in
+
+| Command | What it offers |
+| --- | --- |
+| `harness leak protect` | Checks every commit and push of a repository for keys, tokens and private names, and stops it. A person can approve a single exception |
+| `harness leak scan` | The same check on request, for files or a range of commits |
+| `harness creds` | Keeps a password or key for an agent and gives it to one command, without ever printing it. One that nobody uses for 90 days is deleted |
+
+### Keeping it tidy and healthy
+
+| Command | What it offers |
+| --- | --- |
+| `harness doctor` | Is everything set up here, and what is missing? |
+| `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
+| `harness skills` · `rules` | Links the skills for all three agents · checks the shared rules |
+| `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |
+| `harness guard` · `scale` · `compact` · `hooks` | Optional helpers, each switched on by itself. [What they do](#optional-checks-and-shared-rules) |
+
+### What works with what
+
+| | Claude Code | Codex | Antigravity (Gemini) |
+| --- | --- | --- | --- |
+| All commands and skills | yes | yes | yes |
+| Start of a session, edits, new messages | yes | yes | yes |
+| Saving the state before a long conversation is shortened | yes | no | no |
+
+**You can use a part of it.** The skills work alone. The checks (`verify`, `sensors`, `leak`) need only Git. Messages
+between threads, `move` and the list of all threads need T3 Code. Tickets and published pages need Colophon, and
+without it work items stay on your machine.
+
+**What it is not.** It writes no code itself and decides nothing that is yours. It doesn't replace your own tests: it
+picks them, runs them and remembers the result. It is no wall against somebody who wants to get around it.
 
 ## Skills
 
