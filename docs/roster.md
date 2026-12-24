@@ -55,8 +55,9 @@ commands says that it is switched off. The runs are read in all the same.
 
 **If `host.toml` is there and cannot be used**, nobody can tell whether it is switched
 on. One misspelled part or a missing bracket is enough, also in the lines of another
-part. Then it is off, so no choice and no trial holds. Every session start, doctor and
-`harness roster` name the file and what is wrong. Without the file nothing is said.
+part, and so is `on = "true"` or `onn = true` in this one. Then it is off, so no choice
+and no trial holds. Every session start, doctor and `harness roster` name the file and
+what is wrong. Without the file, or without this part in it, nothing is said.
 
 Nothing says which version is in use. **It is worked out each time**, from what T3 lists,
 what a look has found out about each version, and what people said. The first of these
