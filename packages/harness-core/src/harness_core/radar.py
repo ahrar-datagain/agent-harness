@@ -37,6 +37,8 @@ from harness_core.actor import owns_thread as owns_thread
 from harness_core.errors import HarnessError
 
 EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
+# What the folder for threads from other machines is called, after the name of its project.
+MOVED: Final = "_moved"
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
@@ -339,6 +341,23 @@ def _is_container_excluded(path: Path) -> bool:
     return False
 
 
+def _project_of(folder: Path) -> Path:
+    """The project whose threads from other machines come into this folder. Any other folder is its own.
+
+    T3 moves a thread only into a repository. So beside a project with several of them lies an empty one, `NAME_moved`,
+    that ignores every file. Whoever works in one of its folders works in the project: claims and locks are the same.
+    """
+    name = folder.name.removesuffix(MOVED)
+    project = folder.with_name(name) if name else folder
+    if project == folder or (project / ".git").exists() or not project.is_dir():
+        return folder
+    try:
+        empty = (folder / ".git/info/exclude").read_text(encoding="utf-8").strip()
+    except OSError, UnicodeDecodeError:
+        return folder
+    return project if empty == "*" else folder
+
+
 def canonical_workspace(root: Path) -> Path:
     """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
     return _canonical_workspace(root, repo_owner, _child_git_repos)
@@ -351,9 +370,9 @@ def _canonical_workspace(
 ) -> Path:
     r = root.resolve()
     if (r / ".git").is_file():
-        return owner(r) or r
+        return _project_of(owner(r) or r)
     if (r / ".git").is_dir():
-        return r
+        return _project_of(r)
     if _is_container_excluded(r):
         return r
     # Multi-repo T3 Task Folder: child repos are linked worktrees pointing back to sibling repos
