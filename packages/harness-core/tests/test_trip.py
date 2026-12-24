@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import content, paths, room, trip
+from harness_core import content, fs, paths, room, trip
 from harness_core.errors import HarnessError
 from harness_core.room import Reading, Room
 from harness_core.run_service import (
@@ -35,6 +35,7 @@ from harness_core.run_service import (
     Stop,
     UserServices,
     Work,
+    clear,
     unheld,
 )
 
@@ -1820,6 +1821,44 @@ def test_a_temporary_folder_that_nobody_could_find_again_is_removed(
     monkeypatch.setattr(trip, "_TEMP", tmp_path)
     with pytest.raises(FileNotFoundError):
         trip._short(tmp_path / "gone")  # pyright: ignore[reportPrivateUsage]
+    assert [*tmp_path.iterdir()] == []
+
+
+def test_a_temporary_folder_that_cannot_be_removed_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the trip's own folder says where the other is."""
+    own, temp = tmp_path / "trips/trip-abcdefgh", tmp_path / "temp"
+    own.mkdir(parents=True)
+    temp.mkdir()
+    monkeypatch.setattr(trip, "_TEMP", temp)
+    short, remove = trip._short(own), fs.SafeDir.remove_tree  # pyright: ignore[reportPrivateUsage]
+
+    def refuse(area: fs.SafeDir, name: str, *args: Any, **more: Any) -> None:
+        if name == short.name:
+            raise HarnessError("tree_changed")
+        remove(area, name, *args, **more)
+
+    with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        with monkeypatch.context() as patch:
+            patch.setattr(fs.SafeDir, "remove_tree", refuse)
+            clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
+        assert short.is_dir() and (own / "short").is_file()
+        clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
+    assert not short.exists() and not own.exists()
+
+
+@pytest.mark.parametrize("said", ["", "123", "{", "[]", "[1, 2, 3]", '["../x", 1, 2]', None])  # fmt: skip
+def test_a_note_that_nobody_can_read_keeps_no_trip_there(
+    tmp_path: Path, said: str | None
+) -> None:
+    """Neither the one with the note nor any after it."""
+    for name in ("trip-abcdefgh", "trip-bcdefghi"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "short").write_text(said or "")
+        (tmp_path / name / "short").chmod(0o600 if said is not None else 0)
+    with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+        clear(area, trip._FOLDER, (), trip._remove)  # pyright: ignore[reportPrivateUsage]
     assert [*tmp_path.iterdir()] == []
 
 

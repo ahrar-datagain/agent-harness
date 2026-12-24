@@ -841,15 +841,27 @@ def forget(place: Path) -> None:
             area.remove_tree("packages", packages, stage=True)
 
 
+def _made(own: Path) -> tuple[str, list[int]]:
+    """The temporary folder that a trip has made: its name, and which one it was. Nothing if that cannot be read."""
+    with suppress(OSError, ValueError, TypeError):
+        name, *which = json.loads((own / "short").read_text())
+        if type(name) is str:
+            return name, which
+    return "", []
+
+
 def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
 
-    Nobody else uses them any more, so what a test has left without the right to change it goes as well.
+    Nobody else uses them any more, so what a test has left without the right to change it goes as well. If the
+    temporary one cannot be removed, the trip stays too, for the next one to try again: only it says where that is.
     """
-    with suppress(FileNotFoundError, ValueError, HarnessError):
-        short, *made = json.loads((area.path / name / "short").read_text())
+    short, made = _made(area.path / name)
+    if short and _TEMP.is_dir():
         with fs.SafeDir.open(_TEMP, root=_TEMP) as temp:
-            found = temp.info(short, directory=True)
+            found = None
+            with suppress(HarnessError):  # It is a link by now, or something else.
+                found = temp.info(short, directory=True)
             if found is not None and [found.st_dev, found.st_ino] == made:
                 temp.remove_tree(short, found, stage=True)
     area.remove_tree(name, info, stage=True)
