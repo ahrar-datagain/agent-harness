@@ -14,8 +14,9 @@ import sqlite3
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import Collection, Generator, Iterable, Sequence
+from contextlib import AbstractContextManager, contextmanager, suppress
+from itertools import islice
 from pathlib import Path
 from typing import Any, Final
 
@@ -74,9 +75,28 @@ def _db_at(config: paths.HarnessPaths, root: Path) -> Path:
     return config.state / "locks" / (inbox.identity(root) + ".sqlite3")
 
 
+def _stores(config: paths.HarnessPaths, workspace: Path) -> list[Path]:
+    """The stores with the locks that count here: that of the workspace, and after it that of the folder around it.
+
+    The name of a lock does not say what it is about. So one of the folder around counts only where that has been the
+    workspace: a project with several repositories never waited for it.
+    """
+    there = radar.around(workspace)
+    around = there.store(config, "locks") if there and there.shared else None
+    own = db_path(config, workspace)
+    return [own, around] if around and around.is_file() else [own]
+
+
+def open_db(
+    config: paths.HarnessPaths, workspace: Path, *, write: bool = False
+) -> AbstractContextManager[Any]:
+    return _open_store(config, db_path(config, workspace), write=write)
+
+
 @contextmanager
-def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
-    path = db_path(config, workspace)
+def _open_store(
+    config: paths.HarnessPaths, path: Path, *, write: bool = False
+) -> Generator[Any]:
     if not write and not path.is_file():
         yield None
         return
@@ -170,50 +190,62 @@ def acquire_lock(
     expires = ts + ttl
     clean_note = " ".join(note.split())[:200]
     checkout = radar.checkout_label(workspace)
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        conn.execute("DELETE FROM resource_locks WHERE expires_at <= ?", (ts,))
-        existing = conn.execute(
-            "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
-        ).fetchone()
-        if existing is not None and not radar.owns_thread(
-            actor, str(existing["owner_thread"])
-        ):
-            holder = _lock_row(existing, ts)
+
+    def take(path: Path, *, new: bool) -> dict[str, Any]:
+        """Take, renew or refuse it in one store. An empty answer: nobody has it there, and it shall not be a new one."""
+        with _open_store(config, path, write=True) as conn:
+            conn.execute("DELETE FROM resource_locks WHERE expires_at <= ?", (ts,))
+            existing = conn.execute(
+                "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
+            ).fetchone()
+            if existing is None and not new:
+                return {}
+            if existing is not None and not radar.owns_thread(
+                actor, str(existing["owner_thread"])
+            ):
+                holder = _lock_row(existing, ts)
+                return {
+                    "ok": False,
+                    "name": clean_name,
+                    "holder": holder,
+                    "remaining_s": holder["remaining_s"],
+                }
+            renewed = existing is not None
+            conn.execute(
+                """INSERT INTO resource_locks(name, owner_thread, provider, checkout, note, acquired_at, expires_at)
+                   VALUES(?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET
+                     provider=excluded.provider,
+                     checkout=excluded.checkout,
+                     note=CASE WHEN excluded.note != '' THEN excluded.note ELSE resource_locks.note END,
+                     expires_at=excluded.expires_at""",
+                (
+                    clean_name,
+                    actor.thread_id,
+                    actor.provider,
+                    checkout,
+                    clean_note,
+                    ts,
+                    expires,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
+            ).fetchone()
+            assert row is not None
             return {
-                "ok": False,
-                "name": clean_name,
-                "holder": holder,
-                "remaining_s": holder["remaining_s"],
+                "ok": True,
+                "renewed": renewed,
+                "lock": _lock_row(row, ts),
             }
-        renewed = existing is not None
-        conn.execute(
-            """INSERT INTO resource_locks(name, owner_thread, provider, checkout, note, acquired_at, expires_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(name) DO UPDATE SET
-                 provider=excluded.provider,
-                 checkout=excluded.checkout,
-                 note=CASE WHEN excluded.note != '' THEN excluded.note ELSE resource_locks.note END,
-                 expires_at=excluded.expires_at""",
-            (
-                clean_name,
-                actor.thread_id,
-                actor.provider,
-                checkout,
-                clean_note,
-                ts,
-                expires,
-            ),
-        )
-        row = conn.execute(
-            "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
-        ).fetchone()
-        assert row is not None
-        return {
-            "ok": True,
-            "renewed": renewed,
-            "lock": _lock_row(row, ts),
-        }
+
+    own, *around = _stores(config, workspace)
+    # One that is held for the folder around is refused or renewed there, also if this workspace has one of that name:
+    # then two have it, and whoever asks here has to hear of the other. A new one is for this workspace.
+    for path in around:
+        if answer := take(path, new=False):
+            return answer
+    return take(own, new=True)
 
 
 def release_lock(
@@ -228,25 +260,33 @@ def release_lock(
     """Release a held resource lock if owned by actor (or with force=True)."""
     clean_name = name.strip()
     ts = int(time.time()) if now is None else now
-    if not db_path(config, workspace).is_file():
-        return {"ok": True, "released": False, "name": clean_name}
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        conn.execute("DELETE FROM resource_locks WHERE expires_at <= ?", (ts,))
-        existing = conn.execute(
-            "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
-        ).fetchone()
-        if existing is None:
-            return {"ok": True, "released": False, "name": clean_name}
-        if not force and not radar.owns_thread(actor, str(existing["owner_thread"])):
-            return {
-                "ok": False,
-                "released": False,
-                "name": clean_name,
-                "holder": _lock_row(existing, ts),
-            }
-        conn.execute("DELETE FROM resource_locks WHERE name = ?", (clean_name,))
-        return {"ok": True, "released": True, "name": clean_name}
+
+    def give(path: Path) -> dict[str, Any]:
+        """Give it back in one store, or say who has it there. An empty answer: nobody."""
+        with _open_store(config, path, write=True) as conn:
+            existing = conn.execute(
+                "SELECT * FROM resource_locks WHERE name = ? AND expires_at > ?",
+                (clean_name, ts),
+            ).fetchone()
+            if existing is None:
+                return {}
+            if not force and not radar.owns_thread(
+                actor, str(existing["owner_thread"])
+            ):
+                return {
+                    "ok": False,
+                    "released": False,
+                    "name": clean_name,
+                    "holder": _lock_row(existing, ts),
+                }
+            conn.execute("DELETE FROM resource_locks WHERE name = ?", (clean_name,))
+            return {"ok": True, "released": True, "name": clean_name}
+
+    # Whoever has it in both gives both back. By force only the first one goes.
+    found = filter(None, map(give, filter(Path.is_file, _stores(config, workspace))))
+    answers = [*islice(found, 1)] if force else [*found]
+    nobody: dict[str, Any] = {"ok": True, "released": False, "name": clean_name}
+    return max(answers, key=lambda answer: answer["released"], default=nobody)
 
 
 def list_locks(
@@ -258,19 +298,19 @@ def list_locks(
 ) -> list[dict[str, Any]]:
     """Return all active (unexpired) resource locks for the canonical workspace."""
     ts = int(time.time()) if now is None else now
-    with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return []
+    rows: list[sqlite3.Row] = []
+    query = "SELECT * FROM resource_locks WHERE expires_at > ?"
+    for path in _stores(config, workspace):
         try:
-            rows = conn.execute(
-                "SELECT * FROM resource_locks WHERE expires_at > ? ORDER BY acquired_at ASC",
-                (ts,),
-            ).fetchall()
-        except sqlite3.Error:
+            with _open_store(config, path) as conn:
+                # harness: allow-loop-io at most two stores, whatever is in them
+                rows += conn.execute(query, (ts,)) if conn else ()
+        except sqlite3.Error, OSError, HarnessError:
             if strict:
                 raise
-            return []
-    return [_lock_row(r, ts) for r in rows]
+    return [
+        _lock_row(row, ts) for row in sorted(rows, key=lambda row: row["acquired_at"])
+    ]
 
 
 def prune_expired_locks(
@@ -352,6 +392,14 @@ def git_alembic_graphs(
     }
 
 
+def _repositories(ws: Path) -> list[tuple[Path, list[Path]]]:
+    """Every repository here once, with its checkouts here: its own place before a worktree beside it."""
+    found: dict[Path, list[Path]] = {}
+    for repo in radar.discover_repos(ws):
+        found.setdefault(radar.canonical_workspace(repo), []).append(repo)
+    return [(m, sorted(at, key=lambda repo: repo != m)) for m, at in found.items()]
+
+
 def _resolve_migration_repo(
     workspace: Path, repo_rel: str, versions_dir: str
 ) -> tuple[Path, str, str]:
@@ -360,7 +408,7 @@ def _resolve_migration_repo(
     from harness_core.migration_map import one_name
 
     ws = workspace.resolve()
-    repos = radar.discover_repos(ws)
+    repos = [repo for _, here in _repositories(ws) for repo in here]
     if repo_rel:
         named = [
             r
@@ -715,9 +763,11 @@ def _slot_stores(
     With each comes what its repository is called in there, all of them if that is empty, and what it is called here."""
     ws = radar.canonical_workspace(workspace)
     found: list[tuple[Path, list[str], str]] = [(ws, [*repos], "")]
-    for repo in radar.discover_repos(ws):
-        main, here = radar.canonical_workspace(repo), radar.repo_key(repo, ws)
-        if not repos or here in repos:
+    for main, checkouts in _repositories(ws):
+        # Whoever stands in a worktree calls it by that. The map calls it by its main checkout.
+        names = [radar.repo_key(repo, ws) for repo in (*checkouts, main)]
+        here = names[0]
+        if not repos or not {*names}.isdisjoint(repos):
             found += [
                 (root, [radar.repo_key(main, root)], here)
                 for root in (main, *main.parents)
@@ -854,8 +904,7 @@ def release_thread_resources_batch(
 ) -> dict[str, int]:
     """Set-based O(1) release of resource locks and reserved migration slots owned by `thread_id`.
 
-    Executes one statement for the locks and one for each store of reservations, regardless of
-    whether the thread owns 1 or 1,000 of them. When `repo` or `repos` is provided, migration
+    Executes one statement for each store of locks or reservations, regardless of whether the thread owns 1 or 1,000 of them. When `repo` or `repos` is provided, migration
     slot updates are scoped strictly to those repository key(s).
     """
     if migration_status not in ("released", "landed"):
@@ -874,12 +923,11 @@ def release_thread_resources_batch(
     )
     owners = sorted(radar.owner_ids(thread_id))
     freed = closed = 0
-    if db_path(config, workspace).is_file():
-        with open_db(config, workspace, write=True) as conn:
-            freed = conn.execute(
-                "DELETE FROM resource_locks WHERE owner_thread IN (SELECT value FROM json_each(?))",
-                (json.dumps(owners),),
-            ).rowcount
+    query = "DELETE FROM resource_locks WHERE owner_thread IN (SELECT value FROM json_each(?))"
+    for path in filter(Path.is_file, _stores(config, workspace)):
+        with _open_store(config, path, write=True) as conn:
+            # harness: allow-loop-io at most two stores, whatever is in them
+            freed += conn.execute(query, (json.dumps(owners),)).rowcount
     if release_migrations:
         closed = _close(config, workspace, target_repos, migration_status, now, owners)
     return {"locks": freed, "migrations": closed}

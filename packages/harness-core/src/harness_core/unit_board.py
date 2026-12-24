@@ -454,13 +454,19 @@ def _begin(db: sqlite3.Connection) -> None:
     db.execute("BEGIN")
 
 
-def _work(board: _Board, ws: Path, db: sqlite3.Connection) -> None:
+def _work(
+    board: _Board, ws: Path, db: sqlite3.Connection, only: Collection[str] | None = None
+) -> None:
+    """The open work in this store. `only` are the items about this workspace in the one of the folder around it."""
     _begin(db)
     cols = {r[1] for r in db.execute("PRAGMA table_info(work_items)")}
     events = {r[1] for r in db.execute("PRAGMA table_info(work_events)")}
     if not {"id", "thread_id", "status"} <= cols:
         raise HarnessError("work_schema")
-    if {"pending_sync_json", "synced", "updated_at", "colophon_key"} <= cols:
+    if (
+        only is None
+        and {"pending_sync_json", "synced", "updated_at", "colophon_key"} <= cols
+    ):
         board.waiting = work.waiting_tickets(db, 25)
     lifecycle = (
         """(SELECT kind FROM work_events e WHERE e.work_id=w.id AND
@@ -483,12 +489,16 @@ def _work(board: _Board, ws: Path, db: sqlite3.Connection) -> None:
     # Match the partial work_active_summary index. Ordering by id alone
     # walks the primary key of every closed item as history accumulates.
     order = "updated_at DESC,id DESC" if "updated_at" in cols else "id"
-    items = db.execute(f"""SELECT id,thread_id,status,{optional},{lifecycle} AS lifecycle
-        FROM work_items w WHERE status NOT IN ('done','landed','closed_unverified') ORDER BY {order}""").fetchall()
+    items = db.execute(
+        f"""SELECT id,thread_id,status,{optional},{lifecycle} AS lifecycle
+        FROM work_items w WHERE status NOT IN ('done','landed','closed_unverified')
+        AND (?1 IS NULL OR id IN (SELECT value FROM json_each(?1))) ORDER BY {order}""",
+        (None if only is None else json.dumps([*only]),),
+    ).fetchall()
     by_branch: dict[tuple[str, str], list[_Unit]] = defaultdict(list)
     by_checkout: dict[tuple[str, str], _Unit] = {}
     for u in board.units:
-        if u.row["branch"]:
+        if u.row.get("branch"):
             by_branch[u.row["repo"], u.row["branch"]].append(u)
         if u.checkout:
             by_checkout[u.row["repo"], u.checkout] = u
@@ -500,6 +510,9 @@ def _work(board: _Board, ws: Path, db: sqlite3.Connection) -> None:
         except HarnessError:
             board.issue("work", "invalid_scope")
             saved.append({})
+    if only is not None:
+        # An item of the folder around can be about other projects as well.
+        saved = [{n: s for n, s in scope.items() if n in repos} for scope in saved]
     try:
         read = work_scope.read_scopes(ws, saved)
     except HarnessError:
@@ -640,10 +653,12 @@ def _landed(board: _Board, landed: dict[str, landings.Records]) -> None:
 
 
 def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
-    held: dict[tuple[str, str], tuple[Any, ...]] = {
-        (c.thread_id, c.path): (c.thread_id, c.path, c.checkout, c.updated_at)
-        for c in radar.claims_from_around(config, ws, now=board.now)
-    }
+    held: dict[tuple[str, str], tuple[Any, ...]] = {}
+    try:
+        for c in radar.claims_from_around(config, ws, now=board.now):
+            held[c.thread_id, c.path] = c.thread_id, c.path, c.checkout, c.updated_at
+    except _READ_ERRORS:
+        board.issue("claims", "claims_around_unavailable")
     with radar.open_db(config, ws) as db:
         if db is None:
             _claimed(board, ws, held.values())
@@ -987,15 +1002,26 @@ def observe(
                 {"id": "repo/" + name},
             )
     with ExitStack() as stack:
+        missing = False
         try:
             db = stack.enter_context(work.open_db(config, ws))
             if db is None:
-                board.issue("work", "work_store_missing")
+                missing = True
             else:
                 _work(board, ws, db)
         except _READ_ERRORS:
             db = None
             board.issue("work", "work_unavailable")
+        try:
+            folder, kept = work.items_around(config, ws)
+            if kept:
+                with work.open_db(config, folder) as there:
+                    _work(board, ws, there, {row["id"] for row in kept})
+                board.work_read = missing
+            elif missing:
+                board.issue("work", "work_store_missing")
+        except _READ_ERRORS:
+            board.issue("work", "work_around_unavailable")
         for field_name, read in (("claims", _claims), ("receipts", _receipts)):
             try:
                 read(board, config, ws)

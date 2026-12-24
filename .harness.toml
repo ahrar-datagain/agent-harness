@@ -60,6 +60,7 @@ effort = "xhigh"
   "tests/test_policy_doubt.py",
 ]
 "packages/harness-core/src/harness_core/work.py" = [
+  "tests/test_folder_around.py",
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_work_ticket_reasons.py",
   "tests/test_work_ticket_fields.py", "tests/test_work_item_owners.py",
   "tests/test_certification_integrity.py",
@@ -129,6 +130,7 @@ effort = "xhigh"
   "tests/test_workspace_leak_policy.py", "tests/test_land_range.py",
 ]
 "packages/harness-core/src/harness_core/locks.py" = [
+  "tests/test_folder_around.py",
   "tests/test_landing_batches.py", "tests/test_radar_actor_ids.py", "tests/test_harness_v2.py",
 ]
 "packages/harness-core/src/harness_core/telemetry.py" = [
@@ -197,6 +199,7 @@ effort = "xhigh"
   "packages/harness-cli/tests/test_release_placements.py",
 ]
 "packages/harness-core/src/harness_core/handoff.py" = [
+  "tests/test_folder_around.py",
   "tests/test_handoff_intervals.py",
 ]
 "packages/harness-core/src/harness_core/paths.py" = [
@@ -508,6 +511,7 @@ effort = "xhigh"
   "packages/harness-core/tests/test_publication_matrix.py",
 ]
 "packages/harness-core/src/harness_core/radar.py" = [
+  "tests/test_folder_around.py",
   "packages/harness-core/tests/test_session_start.py",
   "tests/test_actor_resolution.py",
   "tests/test_moved_folder.py",
