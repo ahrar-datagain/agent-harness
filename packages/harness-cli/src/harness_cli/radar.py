@@ -302,10 +302,18 @@ def run_radar(argv: Sequence[str]) -> int:
                 try:
                     ends = pulls.end_of(opts.until) if opts.until else pulls.FOR_GOOD
                 except ValueError:
-                    cli.error(f"no day such as 2027-01-15: {opts.until}")
+                    cli.error(
+                        f"no day such as 2027-01-15, and for ever is --for-good: {opts.until}"
+                    )
                 if ends <= now:
                     cli.error(f"that day is over: {opts.until}")
-            pulls.leave(config.state, opts.urls, ends, now)
+            try:
+                pulls.leave(config.state, opts.urls, ends, now)
+            except ValueError:
+                # Nobody writes over what somebody has decided, also if it is damaged.
+                cli.error(
+                    f"{pulls.left_file(config.state)} is damaged. Repair it, or remove it if nothing in it matters."
+                )
             found = pulls.of_project(config.state, ws)
         print(json.dumps(found) if as_json else "\n".join(pulls.listing(found, now)))
         return 0

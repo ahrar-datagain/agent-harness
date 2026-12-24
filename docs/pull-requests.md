@@ -37,7 +37,9 @@ harness radar pulls again URL                              # takes it back
 ```
 
 That is said once, holds on all machines, and is kept in the harness. Nothing of it is seen on GitHub. If two machines
-say different things, the later one counts. `harness radar` counts those that are left alone.
+say different things, the later one counts. `harness radar` counts those that are left alone. A day ends at midnight UTC,
+so that it is the same one on machines in several countries. If the file with these decisions is damaged, nobody writes
+over it: all pull requests are shown again, and `harness radar` names the file.
 
 ## What counts as forgotten
 
@@ -83,8 +85,17 @@ nothing, and the line says that. `harness radar` counts those that are on hold.
 - Only up to 200 open pull requests of an account are read. `harness radar` says how many more there are, and how many
   came in a form that nobody could read.
 
-**A project that cannot be asked for is named** in `harness radar`, with the reason: no `gh` there, `gh` is not signed in for
-it, or GitHub has not answered. Not if another machine can, and not in the first two days if it was possible before.
+**A repository that cannot be asked for is named** in `harness radar`, with the reason: no `gh` there, `gh` is not signed in
+for it, GitHub has not answered, or something went wrong here. Not if another machine can, and not in the first two days if
+it was possible before.
+
+**`harness radar pulls` accounts for every repository of the project**, so that none is missing without a word: when GitHub
+was asked for it last, that there is nothing to ask for (no remote on GitHub, no commit yet), or that nobody has asked yet.
+Two checkouts of the same repository are one, and it names both:
+
+> GitHub was asked 3 h ago for app (also in app-2).
+> Not asked for, because there is no remote on GitHub: mirror.
+
 `harness radar config --disable` in a project leaves all of it out, also if its account is asked for another project.
 
 ## What is never said

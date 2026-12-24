@@ -259,12 +259,12 @@ def _pulls(said: Any) -> Row:
 def _left(said: Any) -> Row:
     """Which pull requests somebody has said to leave alone: until when, and when that was said."""
 
-    def one(both: Any) -> list[float]:
-        until, at = both
-        return [_time(until), _time(at)]
+    def one(row: Any) -> tuple[str, list[float]]:
+        url, (until, at) = row
+        return _url(url), [_time(until), _time(at)]
 
     with suppress(*ODD):
-        return _table(said, _url, one)
+        return dict(_those([*said.items()], one))
     return {}
 
 

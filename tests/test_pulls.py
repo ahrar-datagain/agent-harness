@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import sys
 import threading
@@ -182,7 +183,7 @@ def test_only_what_we_do_ourselves_starts_the_time_again(
 
 
 def test_a_pull_request_can_say_that_it_is_meant_to_lie() -> None:
-    today = date.fromtimestamp(NOW)
+    today = datetime.fromtimestamp(NOW, UTC).date()
 
     def body(day: object) -> dict[str, Any]:
         return pull(ago=90 * DAY, body=f"Text.\n**On hold until {day}**\n", **BAD)
@@ -285,6 +286,19 @@ def links(*numbers: int, **more: Any) -> dict[str, Any]:
 
 def due(n: int = 1, **more: Any) -> dict[str, Any]:
     return pull(n, now=time.time(), **{**BAD, **more})
+
+
+def raising(exc: Exception) -> Callable[..., Any]:
+    def fails(*_: object) -> Any:
+        raise exc
+
+    return fails
+
+
+def listed(machine: Machine, at: Path | None = None) -> list[str]:
+    """What `harness radar pulls` says."""
+    found = pulls.of_project(machine.config.state, at or machine.root)
+    return pulls.listing(found, time.time())
 
 
 def shown(machine: Machine, at: Path | None = None) -> str:
@@ -433,6 +447,7 @@ def test_what_cannot_be_asked_for_is_said_after_two_days(
         # For a week, and it says how old it is.
         assert ("/pull/1 " in text) is ("on hold: 1" in text and day < 7), day
         assert (f"seen {day * 24} h ago" in text or f"seen {day} days ago" in text) is (day < 7), day  # fmt: skip
+        assert ("on hold" in text) is (day < 7), "it is no more certain than the others"
 
 
 def test_a_clock_that_was_set_back_a_little_is_no_new_day() -> None:
@@ -713,6 +728,38 @@ def test_a_project_that_is_switched_off_is_left_out_whoever_asks(
     asks(one)
     assert [row["title"] for row in kept(one)["of"]] == ["Part 1", "Part 3"]
     assert "of no project here: 1" in shown(one)
+    assert listed(one, off)[:1] == ["GitHub is not asked for this project, because it is switched off."]  # fmt: skip
+
+
+def test_a_project_that_nobody_can_read_holds_up_none_of_the_others(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha")
+    one.look()
+    broken = one.home / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("gitdir: /nonexistent/x\n")
+    hub.says(due(1), due(2, body="on hold until 2099-01-01"))
+    with neighbours.writing(one.config.state) as db:
+        gits = migration_view.kept(db, "offer")["offer"]["ids"]
+    said, _ = pulls_ask.ask(gits, {}, time.time(), [str(broken)])
+    assert [row["title"] for row in said["of"]] == ["Part 1"]
+    # One of ours says why it is missing, and is not taken for one that has nothing there.
+    with monkeypatch.context() as patch:
+        patch.setattr(pulls_ask, "names", raising(HarnessError("leak_git_failed")))
+        said, _ = pulls_ask.ask(gits, {}, time.time())
+    assert [*said["lacks"].values()] == ["Git could not read its remotes"]
+    assert not said["none"]
+    asks(one)
+    # Whatever nobody has thought of is named as well, and what was known goes on.
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 3 * DAY)
+    monkeypatch.setattr(pulls_ask, "ask", raising(ZeroDivisionError()))
+    asks(one)
+    text = shown(one)
+    assert "are not looked at: it went wrong (ZeroDivisionError) on" in text
+    assert "/pull/1 " in text and "seen 3 days ago" in text and "on hold: 1" in text
 
 
 def test_a_thread_in_another_form_stops_nothing(one: Machine, hub: Hub) -> None:
@@ -872,6 +919,9 @@ def test_somebody_can_say_once_to_leave_one_alone(
         ["leave", "https://github.com/ours/project/pull/9", "--for-good"],
         ["leave", "https://github.com/ours/project/pull/1", "--until", "soon"],
         ["leave", "https://github.com/ours/project/pull/1", "--until", "2026-01-01"],
+        ["leave", "https://github.com/ours/project/pull/1", "--until", "4822-01-01"],
+        ["leave", "https://github.com/ours/project/pull/1", "--until", "5200-01-01"],
+        ["leave", "https://github.com/ours/project/pull/1", "--until", "9999-12-31"],
         ["leave", "https://github.com/ours/project/pull/1"],
         ["leave", "https://github.com/client/secret/pull/2", "--for-good"],
     ],
@@ -890,23 +940,92 @@ def test_what_cannot_be_meant_is_refused(
     assert not pulls.left(one.config.state)
 
 
+@pytest.mark.parametrize(
+    "said", ["{", "[]", '{"x": 7}', '{"x": [1]}', '{"x": [NaN, 1]}', '{"x": [1, "2"]}']
+)
 def test_a_damaged_decision_is_named_and_nobody_writes_over_it(
-    one: Machine, hub: Hub
+    one: Machine, hub: Hub, said: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     on_github(one)
     one.thread("alpha")
     state = one.config.state
+    at = pulls.left_file(state)
     pulls.leave(state, ["x"], pulls.FOR_GOOD, time.time())
-    at = state / "pulls/left.json"
-    at.write_text("{")
+    at.write_text(said)
     one.look()
     hub.says(due())
     asks(one)
     [here] = one.seen("alpha")["machines"]
     assert "could not read which pull requests are to be left alone" in here["unread"]
-    with pytest.raises(ValueError):
-        pulls.leave(state, ["y"], pulls.FOR_GOOD, time.time())
-    assert at.read_text() == "{"
+    # Nothing is hidden because of it.
+    assert "/pull/1 " in shown(one)
+    assert f"Which ones are to be left alone cannot be read: {at}" in shown(one)
+    one.here()
+    url = "https://github.com/ours/project/pull/1"
+    command = ["radar", "--workspace", str(one.root), "pulls", "leave", url]
+    assert harness_cli.main([*command, "--for-good"]) == 2
+    assert f"{at} is damaged" in capsys.readouterr().err and at.read_text() == said
+
+
+def test_what_comes_back_is_there_at_once_and_is_told(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between two looks somebody takes it back, or the day is over."""
+    on_github(one)
+    one.thread("alpha", **links(1, 2))
+    one.look()
+    hub.says(due(1), due(2))
+    asks(one)
+    state, real = one.config.state, time.time
+    urls = [f"https://github.com/ours/project/pull/{n}" for n in (1, 2)]
+
+    def brief() -> str:
+        me = "mcp:lead"
+        return radar.build_brief(one.config, one.root, self_thread=me, advisory=False)[0]  # fmt: skip
+
+    pulls.leave(state, urls, pulls.FOR_GOOD, time.time())
+    one.look(time.time() + 45)
+    assert not neighbours.lying(state), "what lay ready has gone away unread"
+    pulls.leave(state, urls, 0.0, time.time())
+    for text in (shown(one), brief(), "\n".join(listed(one))):
+        assert text.count('Its thread hears of it: "The work of alpha"') == 2
+    one.look(time.time() + 90)
+    assert neighbours.lying(state), "and none of it was read"
+    pulls.leave(state, urls[:1], time.time() + 3600, time.time())
+    one.look(time.time() + 180)
+    # Something else still lies ready for the same thread, and only that is read.
+    assert "/pull/2 " in (said := one.told("alpha")) and "/pull/1 " not in said
+    monkeypatch.setattr(time, "time", lambda: real() + 2 * 3600)
+    assert brief().count("Its thread hears of it") == 2
+    one.look()
+    assert "/pull/1 " in (said := one.told("alpha")) and "/pull/2 " not in said
+
+
+def test_a_day_is_the_same_one_in_every_country(
+    one: Machine, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_github(one)
+    one.thread("alpha")
+    one.look()
+    hub.says(due())
+    asks(one)
+    url = "https://github.com/ours/project/pull/1"
+    try:
+        for said, read in (
+            ("UTC", "Asia/Kolkata"),
+            ("Asia/Kolkata", "America/Lima"),
+            ("America/Lima", "UTC"),
+        ):
+            monkeypatch.setenv("TZ", said)
+            time.tzset()
+            ends = pulls.end_of("2099-01-15")
+            pulls.leave(one.config.state, [url], ends, time.time())
+            monkeypatch.setenv("TZ", read)
+            time.tzset()
+            assert "is left alone until 2099-01-15." in "\n".join(listed(one))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_a_slow_answer_of_github_holds_up_no_look(one: Machine, hub: Hub) -> None:
@@ -956,6 +1075,47 @@ def test_the_command_shows_it(
     assert json.loads(capsys.readouterr().out)["pull_requests"]["hold"] == 1
 
 
+def test_none_of_the_repositories_is_missing_without_a_word(
+    one: Machine, hub: Hub
+) -> None:
+    """In one project: two checkouts of the same one, one that is only here, one without a commit, one that is refused."""
+    top = one.home / "several"
+    top.mkdir()
+    for name in ("app", "app-2", "mirror", "apart"):
+        one.git("clone", "-q", str(one.root), str(top / name))
+    for name in ("mirror", "apart"):
+        one.git("commit", "-q", "--amend", "--allow-empty", "-m", name, at=top / name)
+        one.git("checkout", "-q", "--orphan", "x", at=top / name)
+        one.git("commit", "-q", "--allow-empty", "-m", name, at=top / name)
+        one.git("branch", "-q", "-D", "main", at=top / name)
+    one.git("init", "-q", str(top / "new"))
+    for name in ("app", "app-2", "apart"):
+        one.git("remote", "add", "hub", f"git@github.com:ours/{name[:3]}.git", at=top / name)  # fmt: skip
+    one.sql("INSERT INTO projection_projects VALUES('s', 'Several', ?, NULL, NULL)", str(top))  # fmt: skip
+    one.thread("alpha")
+    one.look()
+    hub.says(**{str(top / "apart"): {"code": 4}})
+    assert listed(one, top) == ["GitHub has not been asked yet."]
+    asks(one)
+    first, *more, refused = listed(one, top)
+    assert re.fullmatch(r"GitHub was asked .* ago for app \(also in app-2\)\.", first)
+    assert more == [
+        "Not asked for, because there is no remote on GitHub: mirror.",
+        "Not asked for, because there is no commit yet: new.",
+        "No pull request of ours is forgotten.",
+    ]
+    why = "Pull requests of apart are not looked at: gh is not signed in for it on "
+    assert refused.startswith(why)
+    # Nobody could look, so nobody says that all is well.
+    assert listed(one, top / "mirror") == more[:1]
+    # One that has only come since.
+    one.git("init", "-q", str(top / "later"))
+    one.git("commit", "-q", "--allow-empty", "-m", "later", at=top / "later")
+    one.look(time.time() + 90)
+    assert "GitHub has not been asked yet for later." in listed(one, top)
+    assert "No repository of a project in T3 is known here yet." in listed(one, one.home / "elsewhere")  # fmt: skip
+
+
 def test_what_comes_from_another_machine_goes_through_the_door() -> None:
     row = {
         **dict(url="https://github.com/a/b/pull/1", repo="a/b", title="x", branch="y"),
@@ -994,8 +1154,10 @@ def test_what_comes_from_another_machine_goes_through_the_door() -> None:
     }
     assert through(linked={"to": 1})["linked"] == {}
     assert through(left={address: [5, 1.0]})["left"] == {address: [5, 1.0]}
-    for wrong in ({"x": [1, 2]}, {address: [1]}, {address: "x"}, {address: ["x", 1]}):
-        assert through(left=wrong)["left"] == {}
+    other = f"{address}2"
+    for wrong in ({"x": [1, 2]}, {other: [1]}, {other: "x"}, {other: [1e12, 1]}):
+        assert through(left={**wrong, address: [5, 1]})["left"] == {address: [5, 1]}
+    assert through(left=[1])["left"] == {}
     # A harness that does not know these yet says nothing of them.
     del about["pulls"], about["linked"], about["left"]
     assert through()["pulls"] == {}

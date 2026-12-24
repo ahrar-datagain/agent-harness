@@ -21,6 +21,7 @@ from typing import Final
 
 from harness_core import migration_view, neighbours, own_changes, paths, pulls
 from harness_core.errors import HarnessError
+from harness_core.leak import repository
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import keep
 
@@ -151,11 +152,10 @@ def _all(at: Path) -> tuple[list[Row], int]:
 
 
 def names(at: Path) -> set[str]:
-    """What a repository is called on GitHub, by its remotes. None if it is not there."""
-    try:
-        raw = own_changes.ask(at, "config", "--get-regexp", r"^remote\..*\.url$")
-    except HarnessError:
-        return set()
+    """What a repository is called on GitHub, by its remotes. None if it is not there. That Git could not say it is something
+    else, and is no answer."""
+    asked = "config", "--get-regexp", r"^remote\..*\.url$"
+    raw = os.fsdecode(repository.git(at, *asked, missing=True))
     urls = (line.partition(" ")[2] for line in raw.splitlines())
     return {name[1].lower() for url in urls if (name := _REMOTE.fullmatch(url))}
 
@@ -283,18 +283,32 @@ def ask(
     ends = time.monotonic() + ALL_S
     known: dict[str, tuple[str, Path]] = {}
     places: list[tuple[str, Path, set[str]]] = []
+    lacks: dict[str, str] = {}
+    # By repository why there is nothing to ask for. So nobody has to wonder where it is.
+    none: dict[str, str] = {}
     for git, id_ in sorted(gits.items()):
         at = Path(git).parent
-        if Path(git).name == ".git" and id_ and (its := names(at)):
+        if Path(git).name != ".git" or not id_:
+            none[git] = "no commit yet" if not id_ else "no checkout of its own"
+            continue
+        try:
+            its = names(at)
+        except HarnessError:
+            lacks[id_] = "Git could not read its remotes"
+            continue
+        if its:
             places.append((id_, at, its))
             known |= {name: (id_, at) for name in its - known.keys()}
+        else:
+            none[git] = "no remote on GitHub"
     # Their account may be asked for another project.
-    hidden = {
-        name
-        for folder in off
-        for at, _ in own_changes.around(Path(folder))
-        for name in names(at)
-    } - known.keys()
+    hidden = set[str]()
+    for folder in off:
+        # One that cannot be read holds up none of the others. Then nothing of it is known, so nothing of it is said.
+        with suppress(HarnessError, OSError, ValueError):
+            for at, _ in own_changes.around(Path(folder)):
+                with suppress(HarnessError):
+                    hidden |= names(at) - known.keys()
     silent: list[object] = []
 
     def tries[T](question: Callable[[], T]) -> T | str:
@@ -311,7 +325,6 @@ def ask(
             return _NOTHING
 
     asked: dict[str, float] = {}
-    lacks: dict[str, str] = {}
     of: dict[str, list[tuple[str, Path]]] = defaultdict(list)
     open_: list[tuple[Row, str]] = []
     more = 0
@@ -358,21 +371,33 @@ def ask(
             # In a form that nobody has thought of. It is said that there is one.
             more += 1
     lacks = {id_: why for id_, why in lacks.items() if id_ not in asked}
-    # What was known of those that cannot be asked for today goes on for a while, with the time at which it was seen.
-    new = {row["url"] for row in found}
-    found += [
+    said: Row = {"of": found, "holds": holds, "covered": asked, "lacks": lacks}
+    said |= {"more": more, "none": none}
+    return _goes_on(said, last, now, bool(silent)), unknown
+
+
+def _goes_on(said: Row, last: Row, now: float, silent: bool) -> Row:
+    """What was known of those that cannot be asked for today goes on for a while, with the time at which it was seen."""
+    lacks: dict[str, str] = said["lacks"]
+    new = {row["url"] for row in said["of"]}
+    found = [
         row
         for row in last.get("of", ())
         if (row["id"] in lacks or silent and not row["id"])
         and row["url"] not in new
         and now - row["asked"] < GOES_ON_S
     ]
-    holds |= {id_: n for id_, n in last.get("holds", {}).items() if id_ in lacks}
     # When each was seen last says whether anybody has to know that it cannot be seen today.
     covered = {id_: at for id_, at in last.get("covered", {}).items() if id_ in lacks}
-    asked = covered | asked
-    said: Row = {"of": found, "holds": holds, "covered": asked, "lacks": lacks}
-    return {**said, "more": more}, unknown
+    holds = {
+        id_: n
+        for id_, n in last.get("holds", {}).items()
+        if now - covered.get(id_, 0.0) < GOES_ON_S
+    }
+    return {
+        **{**said, "of": [*said["of"], *found]},
+        **{"holds": holds | said["holds"], "covered": covered | said["covered"]},
+    }
 
 
 class Asker:
@@ -410,7 +435,15 @@ class Asker:
         now: float,
         second: bool,
     ) -> None:
-        said, unknown = ask(gits, last, now, off)
+        try:
+            said, unknown = ask(gits, last, now, off)
+        except Exception as exc:
+            # Nobody waits for this, so nobody would see it. It is named like any other reason, and the rest goes on.
+            why = f"it went wrong ({type(exc).__name__})"
+            lacks = {id_: why for id_ in gits.values() if id_}
+            none: Row = {"of": [], "holds": {}, "covered": {}, "lacks": lacks}
+            said = _goes_on({**none, "more": 0, "none": {}}, last, now, True)
+            unknown = False
         again = now + UNKNOWN_S if unknown and not second else 0
         tried = last["tried"] if second else now
         with neighbours.writing(self.state) as db:

@@ -11,9 +11,9 @@ import os
 import time
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import suppress
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from harness_core import files, migration_view, neighbours
 from harness_core.errors import HarnessError
@@ -63,32 +63,51 @@ def validate(raw: Mapping[str, Any]) -> Row:
 
 
 def end_of(day: str) -> float:
-    """The end of a day such as 2027-01-15, where this machine is."""
+    """The end of a day such as 2027-01-15. In UTC, so that it is the same day on machines in several countries."""
     try:
         end = date.fromisoformat(day) + timedelta(1)
-        return datetime.combine(end, datetime.min.time()).timestamp()
-    except OverflowError, OSError:
-        raise ValueError("no such day") from None
+        ends = datetime.combine(end, datetime.min.time(), UTC).timestamp()
+    except OverflowError:
+        ends = FOR_GOOD
+    if ends >= FOR_GOOD:
+        raise ValueError("too far away")
+    return ends
+
+
+def day_of(ends: float) -> str:
+    """The day that somebody has named, from its end."""
+    return str(datetime.fromtimestamp(ends - 1, UTC).date())
 
 
 # ---- What somebody has said to leave alone ------------------------------------------------------------------------------
 
 
-def _left(state: Path) -> Path:
+def left_file(state: Path) -> Path:
     return state / "pulls" / "left.json"
 
 
 def left(state: Path) -> dict[str, list[float]]:
-    """By address until when, and when that was said. In a file of its own: the list can be read anew, and this cannot."""
+    """By address until when, and when that was said. In a file of its own: the list can be read anew, and this cannot.
+    One that is damaged is an error in any form, so that nobody takes it for an empty one and writes over it."""
     try:
-        return json.loads(_left(state).read_bytes())
+        said: object = json.loads(left_file(state).read_bytes())
     except FileNotFoundError:
         return {}
+
+    def fits(both: object) -> bool:
+        if not isinstance(both, list) or len(times := cast(list[object], both)) != 2:
+            return False
+        # That leaves out what is no number as well.
+        return all(type(one) in (int, float) and abs(cast(float, one)) <= FOR_GOOD for one in times)  # fmt: skip
+
+    if not isinstance(said, dict) or not all(map(fits, cast(Row, said).values())):
+        raise ValueError(f"{left_file(state)} is damaged")
+    return cast(dict[str, list[float]], said)
 
 
 def leave(state: Path, urls: Collection[str], until: float, now: float) -> None:
     """Say nothing more of these until then. A time that is over takes it back."""
-    at = _left(state)
+    at = left_file(state)
     files.ensure_private_dir(at.parent, base=state)
     with files.exclusive_lock(at.with_suffix(".lock")):
         said = {**left(state), **{url: [until, now] for url in urls}}
@@ -164,33 +183,34 @@ def tell(
     times = {me: neighbours.read_at(state, me) or now for me in {me for me, _ in gone}}
     told |= {(me, url): times[me] for me, url in gone}
     shown: list[Row] = []
+    lies: set[tuple[str, str]] = set()
     # The latest first: something can still be done about it.
     for url, row in sorted(all_.pulls.items(), key=lambda one: -one[1]["since"]):
         if all_.over.get(url, 0.0) > row["asked"]:
             continue
         row = {**row, "left": all_.left.get(url, (0.0, 0.0))}
-        if row["left"][1] > now:
-            shown.append({**row, "hears": [], "how": "", "of": ""})
-            continue
+        # Also for one that is left alone. It can come back at any time, and then it is shown before the next look.
         who, how = hearer(all_, row)
         title = neighbours.called(all_.people[who]) if who else ""
         shown.append(
             {**row, "hears": list(who) if who else [], "how": how, "of": title}
         )
-        if who and who[0] == here:
+        if who and who[0] == here and row["left"][1] <= now:
             key = who[1], url
             at = told.get(key, 0.0)
             if at > 0 and (row["asked"] <= at or 0 <= now - at < AGAIN_S):
                 continue
             told[key] = READY
+            lies.add(key)
             yield who[1], {**row, "peer": "", "pull": url, "how": how}
-    keep = {key: at for key, at in told.items() if at == READY or at > now - KEPT_S}
-    names = {row["url"] for row in shown}
+    # What no longer lies ready was not read.
+    keep = [
+        (*key, at)
+        for key, at in told.items()
+        if (key in lies if at == READY else at > now - KEPT_S)
+    ]
     db.execute("DELETE FROM pulls")
-    db.executemany(
-        "INSERT INTO pulls VALUES(?, ?, ?)",
-        [(*key, at) for key, at in keep.items() if at != READY or key[1] in names],
-    )
+    db.executemany("INSERT INTO pulls VALUES(?, ?, ?)", keep)
     from harness_core.neighbours_list import keep as remember
 
     lacks = {
@@ -247,7 +267,7 @@ def told(things: list[Row], now: float) -> list[str]:
 
 def _of_project(state: Path, ws: Path) -> Row:
     """What `tell` has left for a project, by the repositories that lie in its folder."""
-    from harness_core import own_changes, radar
+    from harness_core import own_changes, radar, threads
 
     with neighbours.opened(state, 0.1) as db:
         if not db:
@@ -260,16 +280,35 @@ def _of_project(state: Path, ws: Path) -> Row:
     # A folder of several can have only a link to one of them.
     roots = [root, *map(Path, own_changes.linked(root))]
     gits: dict[str, str] = kept.get("offer", {}).get("ids", {})
-    ids = {
-        id_: Path(git).parent.name
-        for git, id_ in gits.items()
-        if id_ and any(Path(git).parent.is_relative_to(at) for at in roots)
-    }
+    # Two checkouts can be of one repository. That one is asked for once.
+    same: dict[str, list[str]] = {}
+    for git, id_ in sorted(gits.items(), key=lambda one: Path(one[0]).parent):
+        if any(Path(git).parent.is_relative_to(at) for at in roots):
+            same.setdefault(id_ or git, []).append(git)
+    none: dict[str, str] = kept.get("pulls", {}).get("none", {})
+    repos: dict[str, Row] = {}
+    for id_, its in same.items():
+        ways = [Path(git) for git in its]
+        name, *also = [
+            threads.one_line((way.parent if way.name == ".git" else way).name, 80)
+            for way in ways
+        ]
+        repos[id_] = {
+            **{"name": name, "also": also, "asked": shown["covered"].get(id_, 0.0)},
+            **{"lacks": shown["lacks"].get(id_, "")},
+            "none": next((none[git] for git in its if git in none), ""),
+        }
+    off: list[str] = [] if repos else kept.get("offer", {}).get("off", [])
     # What was said here just now counts at once, also before the next look.
-    now, mine = time.time(), left(state)
+    now, mine, damaged = time.time(), dict[str, list[float]](), ""
+    try:
+        mine = left(state)
+    except OSError, ValueError:
+        # Then more is shown than somebody wants, and nothing is missing.
+        damaged = str(left_file(state))
     rows = list[Row]()
     for row in shown["rows"]:
-        if row["id"] in ids:
+        if row["id"] in repos:
             until, at = mine.get(row["url"], (0.0, 0.0))
             # Whoever has said something last, here or on another machine.
             _, until = max((at, until), tuple(row["left"]))
@@ -278,11 +317,10 @@ def _of_project(state: Path, ws: Path) -> Row:
         "here": kept.get("here", {}).get("id", ""),
         "rows": [row for row in rows if not row["until"]],
         "left": [row for row in rows if row["until"]],
-        "asked": max((shown["covered"].get(id_, 0.0) for id_ in ids), default=0.0),
-        "hold": sum(n for id_, n in shown["holds"].items() if id_ in ids),
-        "lacks": sorted(
-            {(ids[id_], why) for id_, why in shown["lacks"].items() if id_ in ids}
-        ),
+        "damaged": damaged,
+        "off": any(radar.canonical_workspace(Path(one)) == root for one in off),
+        "repos": [{"id": id_, **about} for id_, about in repos.items()],
+        "hold": sum(n for id_, n in shown["holds"].items() if id_ in repos),
         "nowhere": sum(not row["id"] for row in shown["rows"]),
         "more": shown["more"],
     }
@@ -297,7 +335,7 @@ def of_project(state: Path, ws: Path) -> Row:
 
 def _one(row: Row, now: float) -> str:
     who = f"{row['how']} hears of it: {row['of']}" if row["hears"] else row["how"]
-    return f"{_what(row, now)} {who[0].upper()}{who[1:]}."
+    return f"{_what(row, now)} {who[:1].upper()}{who[1:]}."
 
 
 def brief(
@@ -350,23 +388,42 @@ def render(found: Row, now: float | None = None) -> list[str]:
 
 def listing(found: Row, now: float) -> list[str]:
     """For `harness radar pulls`: each one, also the very old ones and those that are left alone."""
-    if not found or not found["asked"]:
-        asked = "GitHub has not been asked yet for this project."
-        return [asked, *(_numbers(found) if found else [])]
-    out = [f"GitHub was asked {since(now - found['asked'])} ago."]
+    if not found:
+        return ["GitHub has not been asked yet."]
+    out = _asked(found, now)
     out += [f"  * {_one(row, now)}" for row in found["rows"]]
     for row in found["left"]:
         good = row["until"] >= FOR_GOOD
-        day = date.fromtimestamp(row["until"] - 1) if not good else ""
-        how = "for good" if good else f"until {day}"
+        how = "for good" if good else f"until {day_of(row['until'])}"
         out.append(f"  * {row['url']} {neighbours.called(row)} is left alone {how}.")
     if found["rows"]:
         out.append(
             "To leave one alone: `harness radar pulls leave URL --until YYYY-MM-DD`, or `--for-good`."
         )
-    elif not found["left"]:
+    elif not found["left"] and any(one["asked"] for one in found["repos"]):
         out.append("No pull request of ours is forgotten.")
     return out + _numbers(found)
+
+
+def _asked(found: Row, now: float) -> list[str]:
+    """What became of each repository of the project, so that none of them is missing without a word."""
+    lines: dict[str, list[str]] = {}
+    for one in found["repos"]:
+        if one["asked"]:
+            how = f"GitHub was asked {since(now - one['asked'])} ago for"
+        elif one["lacks"]:
+            # That is said with the numbers, in `harness radar` as well.
+            continue
+        else:
+            how = one["none"] and f"Not asked for, because there is {one['none']}:"
+        also = f" (also in {migration_view.listed(one['also'])})" if one["also"] else ""
+        name = f"{one['name']}{also}"
+        lines.setdefault(how or "GitHub has not been asked yet for", []).append(name)
+    if found["off"]:
+        return ["GitHub is not asked for this project, because it is switched off."]
+    if not found["repos"]:
+        return ["No repository of a project in T3 is known here yet."]
+    return [f"{how} {migration_view.listed(its, 20)}." for how, its in lines.items()]
 
 
 def _numbers(found: Row) -> list[str]:
@@ -382,7 +439,12 @@ def _numbers(found: Row) -> list[str]:
     if found["more"]:
         out.append(f"Open pull requests that nobody has looked at: {found['more']}")
     out += [
-        f"Pull requests of {name} are not looked at: {why}"
-        for name, why in found["lacks"]
+        f"Pull requests of {one['name']} are not looked at: {one['lacks']}"
+        for one in found["repos"]
+        if one["lacks"]
     ]
+    if found["damaged"]:
+        out.append(
+            f"Which ones are to be left alone cannot be read: {found['damaged']}"
+        )
     return out
