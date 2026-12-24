@@ -14,6 +14,7 @@ from harness_core import (
     git_version,
     parity,
     paths,
+    proof_plan,
     radar,
     receipts,
     verify,
@@ -425,6 +426,8 @@ def test_a_damaged_repository_is_refused_and_named_beside_a_healthy_one(
         # Others were left out than this check names, or more of them.
         {"scope": "plain", "reason": "plain", "path_count": 1, "paths": ["api/api.py"]},
         {"scope": "plain", "reason": "plain", "path_count": 2, "paths": ["README.md"]},
+        # One that does not say what the settings of the repository ask for.
+        {"scope": "plain", "reason": "plain", "path_count": 1, "paths": ["README.md"]},
     ],
 )
 def test_an_older_record_of_a_mixed_run_is_not_believed(
@@ -488,6 +491,58 @@ def test_many_files_beside_a_repository_are_counted_and_believed_again(
         said = _invoke(capsys, repo, *check, expected=0)
         assert _beside(*names[:3], more=" and 2 more") in said["strict_note"]
         assert said["receipt"]["cached"] is cached
+
+
+@pytest.mark.parametrize(
+    ("line", "issue", "words"),
+    [
+        ("[verify]\n", "", ""),
+        (
+            '[verify.mappings]\n"api.py" = ["other.py"]\n',
+            "different",
+            "origin/main asks for 'api/other.py' for 'api/api.py'.",
+        ),
+        ("[verify\n", "invalid", "The committed .harness.toml could not be validated"),
+        ('[parity]\nline = "origin/gone"\n', "unknown", "Git could not confirm"),
+        # Nothing says which of the remote's branches is the line.
+        ("", "no_line", proof_plan.LINE_REMEDY),
+    ],
+)
+def test_a_file_beside_a_repository_hides_nothing_its_settings_ask_for(
+    repo: Path, capsys: pytest.CaptureFixture[str], line: str, issue: str, words: str
+) -> None:
+    _repositories(repo, "api")
+    api = repo / "api"
+    settings = api / ".harness.toml"
+    (api / "other.py").write_text("def test_other():\n    assert False\n")
+    settings.write_text(line)
+    git(api, "add", "--", "other.py", settings.name)
+    git(api, "commit", "-qm", "what the line asks for")
+    git(api, "remote", "add", "origin", str(repo.parent / "unused"))
+    name = "topic" if issue == "no_line" else "main"
+    git(api, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+    git(api, "switch", "-qc", "feature")
+    settings.write_text("[verify]\n# of the branch\n")
+    git(api, "commit", "-qam", "ask for less")
+
+    alone = _invoke(capsys, repo, "verify", "api/api.py", expected=0)
+    both = _invoke(capsys, repo, "verify", "api/api.py", "README.md", expected=0)
+    for ran in (alone, both):
+        assert ran["receipt"]["proof_plan"]["settings_issue"] == issue
+        assert words in ran["verification_proof"]["message"]
+    told = both["verification_proof"]["message"]
+    covers = "No Git tree covers 'README.md'. Verify these paths in a Git checkout."
+    assert told.startswith(covers) and (told == covers) is not bool(issue)
+    assert "paths include 'README.md'" not in told
+
+    _work_item(repo, ["api/api.py"])
+    for more in ((), ("--files", "README.md")):
+        if not issue and more:
+            continue  # An item takes no file of a folder without Git.
+        submit = ["work", "submit", "sample", "--strict", *more]
+        said = _invoke(capsys, repo, *submit, expected=3 if issue else 0)
+        rules = [f["rule"] for f in said["land_check"]["actionable_failures"]]
+        assert rules == ([proof_plan.POLICY_DIRTY] if issue else [])
 
 
 def test_a_passing_mapped_test_does_not_cover_another_source(

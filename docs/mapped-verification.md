@@ -373,7 +373,11 @@ What the tests read in a repository has to match the tree being checked. An
 edit that is not in the check refuses it, also when files outside that
 repository are checked with it. A folder without Git, such as the one around
 several repositories, has no commit to compare its files with. A strict check
-runs their tests, does not compare the files and names them in its note.
+runs their tests, does not compare the files and names them in its note. That
+alone refuses nothing. If the approved settings of a repository ask for a test
+that was not selected, `harness work submit --strict` refuses for that reason,
+with such files in the check or without them. `harness land-check --strict` does
+not compare those settings.
 
 ## Repository commands
 

@@ -215,7 +215,9 @@ def _compared(plan: dict[str, Any], beside: list[str]) -> bool | None:
         return False
     if plan.get("scope") == "plain":
         left = (plan.get("paths"), plan.get("path_count"))
-        return True if beside and left == (beside[:3], len(beside)) else None
+        same = beside and left == (beside[:3], len(beside))
+        # An older build did not say what the settings of the repositories ask for.
+        return True if same and "settings_issue" in plan else None
     return True if plan.get("members") and "reason" not in plan else None
 
 

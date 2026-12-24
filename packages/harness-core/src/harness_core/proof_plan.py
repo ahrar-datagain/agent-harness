@@ -532,7 +532,15 @@ def explain(
         )
     if reason == UNBOUND:
         if plan.get("scope") == "plain":
-            return f"No Git tree covers {names}. Verify these paths in a Git checkout."
+            told = f"No Git tree covers {names}. Verify these paths in a Git checkout."
+            if plan.get("settings_issue"):
+                # The repositories checked with them have settings of their own to answer for.
+                about = plan | {"paths": [".harness.toml"], "path_count": 1}
+                about = explain(
+                    LOCAL, {"proof_plan": about}, targets=targets, command=command
+                )
+                told += " " + about
+            return told
         if plan.get("scope") == "unbound":
             if plan.get("batch_failed"):
                 return (
@@ -872,6 +880,8 @@ def record(
             "version": 1,
             "scope": "plain",
             "reason": "plain",
+            "settings_issue": settings,
+            "settings_gap": gap,
             **_sample(without_tree),
         }
     digest = settings_digest(policy)
