@@ -1137,7 +1137,10 @@ def create_issue(
                 raise HarnessError("file_identity_changed")
             cleanup.callback(area.remove_file, name, saved)
             args.extend(["--description-file", str(area.path / name)])
-        proc = _run_colophon(args, binary=binary, timeout=timeout)
+        # Without `--created-in` the client takes the place from this variable. Then a wrong one would keep the ticket
+        # from being made, and a replay from another shell would be another request under the same key.
+        env = {k: v for k, v in os.environ.items() if k != "COLOPHON_CONVERSATION"}
+        proc = _run_colophon(args, binary=binary, timeout=timeout, env=env)
     finally:
         # A cleanup refusal must never turn a completed create into a retry.
         try:

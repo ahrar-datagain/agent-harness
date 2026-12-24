@@ -107,7 +107,7 @@ def _fake_colophon(tmp_path: Path) -> tuple[Path, Path]:
     script = tmp_path / "fake-colophon"
     script.write_text(
         f"""#!{sys.executable}
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 
 STATE = Path({str(state_file)!r})
@@ -129,18 +129,26 @@ def flag(flag_name, default=""):
 
 def is_conversation(text):
     # As `isConversation` in the client's cli.ts, version 0.20.0.
-    c = json.loads(text)
+    try:
+        c = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(c, dict):
+        return False
     segment = lambda x: isinstance(x, str) and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._:-]{{0,199}}", x)
-    if c["kind"] == "t3":
+    if c.get("kind") == "t3":
         return segment(c.get("environment_id")) and segment(c.get("thread_id")) and len(c) == 3
-    return (c["kind"] == "native" and re.fullmatch("[a-z0-9][a-z0-9._-]{{0,39}}", c.get("provider", ""))
+    provider = c.get("provider")
+    return (c.get("kind") == "native" and isinstance(provider, str) and re.fullmatch("[a-z0-9][a-z0-9._-]{{0,39}}", provider)
             and segment(c.get("session_id")) and ("device" not in c or segment(c["device"]))
             and set(c) <= {{"kind", "provider", "session_id", "device"}})
 
 save()
-if "--created-in" in args and not is_conversation(flag("--created-in")):
+made_in = flag("--created-in") or os.environ.get("COLOPHON_CONVERSATION", "").strip()
+if name == "issue create" and made_in and not is_conversation(made_in):
     # Before anything is sent: no key is used up by it.
-    refuse("--created-in needs T3 or native conversation JSON. See colophon help.")
+    where = "--created-in" if "--created-in" in args else "COLOPHON_CONVERSATION"
+    refuse(where + " needs T3 or native conversation JSON. See colophon help.")
 description_path = flag("--description-file")
 description_text = Path(description_path).read_text(encoding="utf-8") if description_path else ""
 if description_path and db["swap_description"]:
@@ -185,7 +193,7 @@ elif name == "issue create":
     request = {{
         "project": proj, "summary": flag("--summary"), "type": flag("--type"),
         "priority": flag("--priority"), "parent": flag("--parent"), "assignee": flag("--assignee"),
-        "labels": flag("--labels"), "fields": fields, "created_in": flag("--created-in"),
+        "labels": flag("--labels"), "fields": fields, "created_in": made_in,
         "description": description_text,
     }}
     key = flag("--idempotency-key")
@@ -779,6 +787,28 @@ def test_a_ticket_names_where_it_was_made_only_as_the_client_takes_it(
     ((create),) = _state(state_file)["creates"]
     told = create["request"]["created_in"]
     assert (json.loads(told) if told else None) == sent
+
+
+@pytest.mark.parametrize(
+    "said", ["no JSON", '{"kind":"native","provider":"claude","session_id":"s-9"}']
+)
+def test_a_place_that_the_shell_names_changes_no_ticket(
+    env: Env, monkeypatch: pytest.MonkeyPatch, said: str
+) -> None:
+    """The client takes it where it is told no other. A wrong one would refuse the ticket, any would change a replay."""
+    cfg, ws, _actor, fake_bin, state_file = env
+    monkeypatch.setenv("COLOPHON_CONVERSATION", said)
+    started = work.start_work(
+        cfg,
+        ws,
+        radar.current_actor({"T3CODE_THREAD_ID": DELEGATED}),
+        title="Tidy up",
+        project_key="OTHER",
+        colophon_bin=str(fake_bin),
+    )
+    assert started["item"]["colophon_key"] == "OTHER-1"
+    ((create),) = _state(state_file)["creates"]
+    assert not create["request"]["created_in"]
 
 
 def test_a_create_that_waits_with_a_conversation_without_its_machine_goes_through(
