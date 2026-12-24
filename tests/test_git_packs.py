@@ -262,6 +262,7 @@ def test_the_way_back_loses_nothing(
     elif where in ("main", "linked"):
         run(page("reset"), FOLDER=folder)
         assert git(folder, "rev-parse", "HEAD") == old
+        assert not git(folder, "diff", "--cached", "--name-only")
         status = git(folder, "status", "--short").splitlines()
         assert [x.split() for x in status] == [
             *(["M", "f0"], ["D", "f1"], ["M", "f2"], ["D", "f3"]),
@@ -330,6 +331,7 @@ def test_other_states_that_git_refuses(
     elif state == "bare":
         assert gone.names[0][1] == f"HEAD of {shop}"
         run(page("symbolic-ref"), FOLDER=shop, BRANCH="main")
+        assert git(shop, "rev-parse", "HEAD") == git(shop, "rev-parse", "main")
         assert git_packs.lost(shop) is None
         (shop / "HEAD").write_text(new + "\n")
     if state not in ("dropped", "stash"):
