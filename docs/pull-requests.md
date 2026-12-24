@@ -21,7 +21,22 @@ Nobody is woken for it, and nothing is ever written on GitHub.
 
 **The lead sees all of a project** in `harness radar`, each with who hears of it. `harness brief` has the first three, in
 the main folder of the project only, because the lead works there. At the start of a session each thread there reads
-the same one once a day.
+the same one once a day. `harness radar pulls` has each of them.
+
+**What is older than 60 days stands in one line together, with the number.** Nobody does something about each of them, and
+in lines of their own they would hide the others.
+
+## Leaving one alone
+
+```bash
+harness radar pulls                                        # each one, with its address
+harness radar pulls leave URL [URL ...] --until 2027-01-15 # nothing more of it until the end of that day
+harness radar pulls leave URL [URL ...] --for-good
+harness radar pulls again URL                              # takes it back
+```
+
+That is said once, holds on all machines, and is kept in the harness. Nothing of it is seen on GitHub. If two machines
+say different things, the later one counts. `harness radar` counts those that are left alone.
 
 ## What counts as forgotten
 
@@ -36,16 +51,17 @@ that somebody else has put there. Since when there are conflicts GitHub does not
 check that was skipped or called off, or that a maintainer has to release first, has not failed. The first two numbers
 come from 47 merged pull requests of ours: 46 of them were merged within eight hours.
 
-A project sets its own times in `.harness.toml`:
+A project sets its own times in `.harness.toml`. `old_days` is the age from which on they stand in one line:
 
 ```toml
 [pull_requests]
 trouble_hours = 24
 quiet_days = 3
 review_days = 7
+old_days = 60
 ```
 
-**One that is meant to lie says so itself**, with a label `on hold`, or in its text with `on hold until 2027-01-15`. It
+**One that is meant to lie can also say so itself**, with a label `on hold`, or in its text with `on hold until 2027-01-15`. It
 is left alone until the end of that day, and from then on the time runs again. A date that nobody can read counts for
 nothing, and the line says that. `harness radar` counts those that are on hold.
 
@@ -59,8 +75,11 @@ nothing, and the line says that. `harness radar` counts those that are on hold.
 - If GitHub is still working out whether there are conflicts, it is asked a second time five minutes later, and no third.
 - If GitHub refuses, nobody tries again before the next day. What was known goes on, and says how old it is.
 - It happens beside the looks at [who works where](neighbours.md), so only on a machine where somebody works, and none of
-  them waits for it. The other machines hear it with the list.
-- Only up to 200 open pull requests of an account are read. `harness radar` says how many more there are.
+  them waits for it. With 26 checkouts and three accounts it took 42 seconds one after the other on a busy machine, so now
+  four are asked at a time, and after two minutes at the latest it is over for that day. The other machines hear it with
+  the list.
+- Only up to 200 open pull requests of an account are read. `harness radar` says how many more there are, and how many
+  came in a form that nobody could read.
 
 **A project that cannot be asked for is named** in `harness radar`, with the reason: no `gh` there, or `gh` is not signed in
 for it. Not if another machine can. `harness radar config --disable` in a project leaves all of it out.

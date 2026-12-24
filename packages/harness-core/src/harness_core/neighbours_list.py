@@ -230,6 +230,7 @@ def _pull(said: Row) -> Row:
         **{"title": _texts(120)(said["title"]), "branch": _texts(400)(said["branch"])},
         **{"id": _id_or_none(said["id"]), "why": why, "date": bool(said["date"])},
         **{key: _time(said[key]) for key in ("since", "asked")},
+        "old": _number(said["old"]),
     }
 
 
@@ -243,6 +244,18 @@ def _pulls(said: Any) -> Row:
             "lacks": _table(said["lacks"], _id, _texts(80)),
             "more": _number(said["more"]),
         }
+    return {}
+
+
+def _left(said: Any) -> Row:
+    """Which pull requests somebody has said to leave alone: until when, and when that was said."""
+
+    def one(both: Any) -> list[float]:
+        until, at = both
+        return [_time(until), _time(at)]
+
+    with suppress(*ODD):
+        return _table(said, _url, one)
     return {}
 
 
@@ -294,6 +307,7 @@ def plain(name: str, said: Row) -> Row:
                 "offer": _offer(said.get("offer", {})),
                 "pulls": _pulls(said.get("pulls", {})),
                 "linked": _linked(said.get("linked", {})),
+                "left": _left(said.get("left", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
@@ -447,6 +461,9 @@ class World:
         default_factory=dict[str, list[list[str]]]
     )
     over: dict[str, float] = field(default_factory=dict[str, float])
+    left: dict[str, tuple[float, float]] = field(
+        default_factory=dict[str, tuple[float, float]]
+    )
     # By repository: how many are on hold, when it was asked for last, and why it cannot be.
     holds: dict[str, int] = field(default_factory=dict[str, int])
     covered: dict[str, float] = field(default_factory=dict[str, float])
@@ -468,7 +485,12 @@ class World:
             at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
             at[place] = max(at.get(place, 0.0), when)
 
-    def add_pulls(self, name: str, shift: float, said: Row, linked: Row) -> None:
+    def add_pulls(self, name: str, shift: float, all_: Row) -> None:
+        said, linked = all_.get("pulls", {}), all_.get("linked", {})
+        for url, (until, at) in all_.get("left", {}).items():
+            # Whoever has said something last, on whichever machine.
+            new = at + shift, until
+            self.left[url] = max(new, self.left.get(url, new))
         for row in said.get("of", ()):
             row = {**row, "since": row["since"] + shift, "asked": row["asked"] + shift}
             last = self.pulls.get(row["url"], row)
@@ -555,7 +577,7 @@ def _world(
             all_.whose.setdefault((machine, why), set()).add(id_)
         all_.offers[machine] = said["offer"]
         name = machines[machine][0] if machine in machines else "another machine"
-        all_.add_pulls(name, shift, said.get("pulls", {}), said.get("linked", {}))
+        all_.add_pulls(name, shift, said)
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.

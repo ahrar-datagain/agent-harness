@@ -6,14 +6,16 @@ there. What is not of a project here is only counted, so that nobody reads the n
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import suppress
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from harness_core import migration_view, neighbours
+from harness_core import files, migration_view, neighbours
 from harness_core.errors import HarnessError
 from harness_core.neighbours import READY, Row, address, since
 
@@ -24,8 +26,10 @@ if TYPE_CHECKING:
     from harness_core.threads import Address
 
 SECTION: Final = "pull_requests"
-USUAL: Final = {"trouble_hours": 24, "quiet_days": 3, "review_days": 7}
-"""Of 47 pull requests of ours that were merged 46 were so within eight hours."""
+USUAL: Final = {"trouble_hours": 24, "quiet_days": 3, "review_days": 7, "old_days": 60}
+"""Of 47 pull requests of ours that were merged 46 were so within eight hours. What is older than the last one stands in one
+line together: nobody does something about each of them, and in lines of their own they would hide the others."""
+FOR_GOOD: Final = 9e10
 LONGEST: Final = 365
 AGAIN_S: Final = 20 * 3600
 """What GitHub says is a day newer each time, give or take what a process takes to begin."""
@@ -33,6 +37,7 @@ OLD_S: Final = 2 * 86_400
 KEPT_S: Final = 30 * 86_400
 MOST: Final = 3
 SHOWN: Final = "pulls_shown"
+_OLD: Final = "old"
 
 WHY: Final = {
     "conflicts": "has conflicts",
@@ -52,6 +57,42 @@ def validate(raw: Mapping[str, Any]) -> Row:
             detail = {"key": f"{SECTION}.{key}"}
             raise HarnessError("workspace_policy_invalid", detail=detail)
     return {**USUAL, **raw}
+
+
+def end_of(day: str) -> float:
+    """The end of a day such as 2027-01-15, where this machine is."""
+    try:
+        end = date.fromisoformat(day) + timedelta(1)
+        return datetime.combine(end, datetime.min.time()).timestamp()
+    except OverflowError, OSError:
+        raise ValueError("no such day") from None
+
+
+# ---- What somebody has said to leave alone ------------------------------------------------------------------------------
+
+
+def _left(state: Path) -> Path:
+    return state / "pulls" / "left.json"
+
+
+def left(state: Path) -> dict[str, list[float]]:
+    """By address until when, and when that was said. In a file of its own: the list can be read anew, and this cannot."""
+    try:
+        return json.loads(_left(state).read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def leave(state: Path, urls: Collection[str], until: float, now: float) -> None:
+    """Say nothing more of these until then. A time that is over takes it back."""
+    at = _left(state)
+    files.ensure_private_dir(at.parent, base=state)
+    with files.exclusive_lock(at.with_suffix(".lock")):
+        said = {**left(state), **{url: [until, now] for url in urls}}
+        files.atomic_write(at, json.dumps(said).encode())
+    # The next look says it to the other machines, and takes away what lies ready.
+    if neighbours.wants(state, str(Path.home()), now):
+        neighbours.begin()
 
 
 # ---- Who hears of it ----------------------------------------------------------------------------------------------------
@@ -109,8 +150,13 @@ def tell(
             # What lay ready and is gone was read.
             told[me, url] = now
     shown: list[Row] = []
-    for url, row in sorted(all_.pulls.items(), key=lambda one: one[1]["since"]):
+    # The latest first: something can still be done about it.
+    for url, row in sorted(all_.pulls.items(), key=lambda one: -one[1]["since"]):
         if all_.over.get(url, 0.0) > row["asked"]:
+            continue
+        row = {**row, "left": all_.left.get(url, (0.0, 0.0))}
+        if row["left"][1] > now:
+            shown.append({**row, "hears": [], "how": "", "of": ""})
             continue
         who, how = hearer(all_, row)
         title = neighbours.called(all_.people[who]) if who else ""
@@ -138,7 +184,7 @@ def tell(
         if not 0 <= now - all_.covered.get(id_, 0.0) < OLD_S
     }
     said = {"rows": shown, "holds": all_.holds, "lacks": lacks, "more": all_.more}
-    remember(db, now, **{SHOWN: said})
+    remember(db, now, **{SHOWN: {**said, "covered": all_.covered}})
 
 
 # ---- What is said -------------------------------------------------------------------------------------------------------
@@ -155,10 +201,20 @@ def _what(row: Row, now: float) -> str:
     return f"{text}.{wrong}"
 
 
+def _old(rows: Collection[Row], whose: str) -> list[str]:
+    """All that are very old, in one line."""
+    if not (days := [row["old"] for row in rows if row["old"]]):
+        return []
+    many = "1 forgotten pull request" if len(days) == 1 else f"{len(days)} forgotten pull requests"  # fmt: skip
+    verb = "is" if len(days) == 1 else "are"
+    return [f"{many}{whose} {verb} older than {min(days)} days: `harness radar pulls`."]
+
+
 def told(things: list[Row], now: float) -> list[str]:
     """For the thread itself, one line for each."""
     way = "Go on with it, close it, or write `on hold until YYYY-MM-DD` into its text."
     out: list[str] = []
+    old, things = things, [one for one in things if not one["old"]]
     for one in things[:MOST]:
         whose = {
             "its thread": "Your pull request",
@@ -170,9 +226,9 @@ def told(things: list[Row], now: float) -> list[str]:
         )
     if len(things) > MOST:
         out.append(
-            f"{len(things) - MOST} more pull requests of yours: {neighbours.MORE}."
+            f"{len(things) - MOST} more pull requests of yours: `harness radar pulls`."
         )
-    return out
+    return out + _old(old, " of yours")
 
 
 def _of_project(state: Path, ws: Path) -> Row:
@@ -193,9 +249,20 @@ def _of_project(state: Path, ws: Path) -> Row:
         for git, id_ in gits.items()
         if id_ and Path(git).parent.is_relative_to(root)
     }
+    # What was said here just now counts at once, also before the next look.
+    now, mine = time.time(), left(state)
+    rows = list[Row]()
+    for row in shown["rows"]:
+        if row["id"] in ids:
+            until, at = mine.get(row["url"], (0.0, 0.0))
+            # Whoever has said something last, here or on another machine.
+            _, until = max((at, until), tuple(row["left"]))
+            rows.append({**row, "until": until if until > now else 0.0})
     return {
         "here": kept.get("here", {}).get("id", ""),
-        "rows": [row for row in shown["rows"] if row["id"] in ids],
+        "rows": [row for row in rows if not row["until"]],
+        "left": [row for row in rows if row["until"]],
+        "asked": max((shown["covered"].get(id_, 0.0) for id_ in ids), default=0.0),
         "hold": sum(n for id_, n in shown["holds"].items() if id_ in ids),
         "lacks": sorted(
             {(ids[id_], why) for id_, why in shown["lacks"].items() if id_ in ids}
@@ -226,12 +293,13 @@ def brief(
         mine = {(found["here"], one) for one in me}
         rows = [row for row in rows if tuple(row["hears"]) not in mine]
         rows = _not_yet(state, min(me, default=""), rows, now)
+    old, rows = rows, [row for row in rows if not row["old"]]
     out = [f"Forgotten pull request: {_one(row, now)}" for row in rows[:MOST]]
     if len(rows) > MOST:
         out.append(
-            f"{len(rows) - MOST} more forgotten pull requests: {neighbours.MORE}."
+            f"{len(rows) - MOST} more forgotten pull requests: `harness radar pulls`."
         )
-    return out
+    return out + _old(old, "")
 
 
 def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
@@ -240,12 +308,15 @@ def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
     with suppress(*neighbours.broken()), neighbours.writing(state, 0.1) as db:
         ask = "SELECT url FROM pulls WHERE me = ? AND at > ?"
         done = {url for (url,) in db.execute(ask, (who, now - AGAIN_S))}
-        new = [row for row in rows if row["url"] not in done]
+        new = [row for row in rows if row["url"] not in done and not row["old"]]
+        # All that are very old are one line, so they are written down as one.
+        old = [row for row in rows if row["old"] and _OLD not in done]
+        said = [row["url"] for row in new[:MOST]] + ([_OLD] if old else [])
         db.executemany(
             "INSERT OR REPLACE INTO pulls VALUES(?, ?, ?)",
-            [(who, row["url"], now) for row in new[:MOST]],
+            [(who, url, now) for url in said],
         )
-        return new
+        return new + old
     return rows
 
 
@@ -254,9 +325,38 @@ def render(found: Row, now: float | None = None) -> list[str]:
     if not found:
         return []
     now = time.time() if now is None else now
-    rows = found["rows"]
+    rows = [row for row in found["rows"] if not row["old"]]
     out = [f"Forgotten pull requests: {len(rows)}"] if rows else []
     out += [f"  * {_one(row, now)}" for row in rows]
+    out += _old(found["rows"], "")
+    return out + _numbers(found)
+
+
+def listing(found: Row, now: float) -> list[str]:
+    """For `harness radar pulls`: each one, also the very old ones and those that are left alone."""
+    if not found or not found["asked"]:
+        asked = "GitHub has not been asked yet for this project."
+        return [asked, *(_numbers(found) if found else [])]
+    out = [f"GitHub was asked {since(now - found['asked'])} ago."]
+    out += [f"  * {_one(row, now)}" for row in found["rows"]]
+    for row in found["left"]:
+        good = row["until"] >= FOR_GOOD
+        day = date.fromtimestamp(row["until"] - 1) if not good else ""
+        how = "for good" if good else f"until {day}"
+        out.append(f"  * {row['url']} {neighbours.called(row)} is left alone {how}.")
+    if found["rows"]:
+        out.append(
+            "To leave one alone: `harness radar pulls leave URL --until YYYY-MM-DD`, or `--for-good`."
+        )
+    elif not found["left"]:
+        out.append("No pull request of ours is forgotten.")
+    return out + _numbers(found)
+
+
+def _numbers(found: Row) -> list[str]:
+    out: list[str] = []
+    if found["left"]:
+        out.append(f"Pull requests left alone: {len(found['left'])}")
     if found["hold"]:
         out.append(f"Pull requests on hold: {found['hold']}")
     if found["nowhere"]:

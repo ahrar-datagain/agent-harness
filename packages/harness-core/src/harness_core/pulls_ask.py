@@ -10,10 +10,12 @@ import re
 import signal
 import subprocess
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
-from datetime import date, datetime, timedelta
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -26,8 +28,10 @@ DAY_S: Final = 86_400
 UNKNOWN_S: Final = 300
 """GitHub works out whether there are conflicts only once somebody asks. So it is asked a second time, and no third."""
 ANSWER_S: Final = 20
-ALL_S: Final = 75
-"""How long GitHub may take for one question, and for all of one day."""
+ALL_S: Final = 120
+"""How long GitHub may take for one question, and for all of one day. On a busy machine 29 questions, one after the other,
+took between 42 seconds and more than 50."""
+AT_ONCE: Final = 4
 OFTEN_S: Final = 60
 PAGES: Final = 4
 LARGEST: Final = 32 << 20
@@ -59,6 +63,9 @@ _RED: Final = frozenset(("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))
 _HOLD: Final = re.compile(r"\bon[ -]hold until\b[\s:*_`]*(\S*)", re.IGNORECASE)
 _LABELS: Final = frozenset(("on hold", "on-hold"))
 _WRITES: Final = frozenset(("ADMIN", "MAINTAIN", "WRITE"))
+
+
+_NOTHING: Final = "GitHub has not answered"
 
 
 class _Cannot(Exception):
@@ -182,11 +189,8 @@ def hold(text: str, labels: Iterable[str]) -> tuple[float, bool]:
     ends, wrong = 0.0, False
     for said in _HOLD.findall(text):
         try:
-            day = date.fromisoformat(said.rstrip(".,;:!)*_`"))
-            # To the end of that day, where this machine is.
-            end = datetime.combine(day + timedelta(1), datetime.min.time())
-            ends = max(ends, end.timestamp())
-        except ValueError, OverflowError, OSError:
+            ends = max(ends, pulls.end_of(said.rstrip(".,;:!)*_`")))
+        except ValueError:
             wrong = True
     return ends, wrong and not ends
 
@@ -232,6 +236,7 @@ def judge(node: Row, login: str, rule: Row, now: float) -> tuple[Row | None, boo
         **{"url": node["url"], "repo": node["repository"]["nameWithOwner"]},
         **{"title": node["title"], "branch": node["headRefName"]},
         **{"why": why, "since": since, "asked": now, "date": wrong},
+        "old": rule["old_days"] if now - since >= rule["old_days"] * DAY_S else 0,
     }, False
 
 
@@ -249,39 +254,57 @@ def ask(gits: Mapping[str, str], last: Row, now: float) -> tuple[Row, bool]:
     list. And whether GitHub is still working out something."""
     ends = time.monotonic() + ALL_S
     known: dict[str, tuple[str, Path]] = {}
-    asked: dict[str, float] = {}
-    lacks: dict[str, str] = {}
-    open_: list[tuple[Row, str]] = []
-    accounts, more, silent = set[str](), 0, 0
+    places: list[tuple[str, Path, set[str]]] = []
     for git, id_ in sorted(gits.items()):
         at = Path(git).parent
-        if Path(git).name != ".git" or not id_ or not (its := names(at)):
-            continue
-        known |= {name: (id_, at) for name in its - known.keys()}
-        # Whoever is cut off or refused twice is not going to be answered today.
-        if silent > 1 or time.monotonic() > ends:
-            lacks.setdefault(id_, "GitHub has not answered")
-            continue
+        if Path(git).name == ".git" and id_ and (its := names(at)):
+            places.append((id_, at, its))
+            known |= {name: (id_, at) for name in its - known.keys()}
+    silent: list[object] = []
+
+    def tries[T](question: Callable[[], T]) -> T | str:
+        """What GitHub says, or why it says nothing. Whoever is cut off or refused twice is not going to be answered today."""
+        if len(silent) > 1 or time.monotonic() > ends:
+            silent.append(1)
+            return _NOTHING
         try:
-            login, now_ = _who(at, its)
-            known |= {name: (id_, at) for name in now_ - known.keys()}
-            if login not in accounts:
-                nodes, left = _all(at)
-                accounts.add(login)
-                open_ += [(node, login) for node in nodes]
-                more += left
-            asked[id_] = now
+            return question()
         except _Cannot as exc:
-            lacks.setdefault(id_, str(exc))
+            return str(exc)
         except _Silent, KeyError, TypeError:
-            silent += 1
-            lacks.setdefault(id_, "GitHub has not answered")
+            silent.append(1)
+            return _NOTHING
+
+    asked: dict[str, float] = {}
+    lacks: dict[str, str] = {}
+    of: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+    open_: list[tuple[Row, str]] = []
+    more = 0
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        whose = [pool.submit(tries, partial(_who, at, its)) for _, at, its in places]
+        for (id_, at, _), one in zip(places, whose, strict=True):
+            if isinstance(who := one.result(), str):
+                lacks.setdefault(id_, who)
+                continue
+            login, now_ = who
+            of[login].append((id_, at))
+            known |= {name: (id_, at) for name in now_ - known.keys()}
+        # Each account once, from the first checkout that it belongs to.
+        all_ = [pool.submit(tries, partial(_all, its[0][1])) for its in of.values()]
+        for (login, its), one in zip(of.items(), all_, strict=True):
+            if isinstance(what := one.result(), str):
+                lacks |= {id_: what for id_, _ in its}
+                continue
+            nodes, left = what
+            asked |= {id_: now for id_, _ in its}
+            open_ += [(node, login) for node in nodes]
+            more += left
     found: list[Row] = []
     holds: dict[str, int] = {}
     rules: dict[Path, Row] = {}
     unknown = False
     for node, login in open_:
-        with suppress(KeyError, TypeError, ValueError, AttributeError):
+        try:
             unknown |= node["mergeable"] == "UNKNOWN"
             ways: list[Row] = [node["repository"], node["headRepository"] or {}]
             its = (known.get(str(one.get("nameWithOwner")).lower()) for one in ways)
@@ -293,6 +316,9 @@ def ask(gits: Mapping[str, str], last: Row, now: float) -> tuple[Row, bool]:
                 holds[id_] = holds.get(id_, 0) + 1
             if row:
                 found.append({**row, "id": id_})
+        except KeyError, TypeError, ValueError, AttributeError:
+            # In a form that nobody has thought of. It is said that there is one.
+            more += 1
     if silent:
         # What was known of those goes on, with the time at which it was seen.
         new = {row["url"] for row in found}
@@ -319,7 +345,7 @@ class Asker:
 
     def goes(self) -> None:
         """Begin if a day is over. That is written down first, so that whoever is ended meanwhile asks no more today."""
-        if time.monotonic() < self.next or (self.now and not self.now.done()):
+        if time.monotonic() < self.next or self.busy():
             return
         self.next = time.monotonic() + OFTEN_S
         now = time.time()
@@ -343,8 +369,12 @@ class Asker:
         # The next look says it to the others and to the threads here.
         neighbours.notes(self.state, str(Path.home()))
 
+    def busy(self) -> bool:
+        """Whoever stays goes on looking until GitHub has answered. Nobody else could look meanwhile."""
+        return bool(self.now and not self.now.done())
+
     def ends(self) -> None:
-        self.pool.shutdown()
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
 
 def due(last: Row, now: float) -> str:

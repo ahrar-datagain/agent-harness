@@ -28,6 +28,7 @@ from harness_core import (
     neighbours_place,
     own_changes,
     paths,
+    pulls,
     pulls_ask,
     threads,
 )
@@ -648,6 +649,11 @@ class _Look:
         linked = self.linked(kept, pulls_)
         more = {"offer": offer["said"], "linked": linked}
         more["pulls"] = pulls_ask.said(forgotten)
+        try:
+            more["left"] = pulls.left(state)
+        except ValueError, OSError:
+            # Somebody has decided it, so nobody writes over it and it is named.
+            broken.add("could not read which pull requests are to be left alone")
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
@@ -1072,8 +1078,8 @@ def _reads(config: paths.HarnessPaths) -> bool:
                     with neighbours.writing(state) as db:
                         keep(db, time.time(), cost=round(cost, 3))
             asker.goes()
-            over = now - began > LIFE_S
-            idle = now - last > STAYS_S and now >= ready
+            over = now - began > LIFE_S and not asker.busy()
+            idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and teller.due() == float("inf")):
                 neighbours.leaves(state)
                 # Whoever noted something in this moment took this one for alive.
