@@ -19,6 +19,7 @@ from harness_cli import workflow
 from harness_core import (
     colophon_tickets,
     land,
+    move,
     neighbours_list,
     paths,
     threads,
@@ -244,6 +245,9 @@ class Two:
     def sync(self, **more: Any) -> dict[str, Any]:
         more.setdefault("older", self.older)
         return work.sync_work(self.config, self.shop, self.who, **more)
+
+    def status(self) -> dict[str, Any]:
+        return work.status_work(self.config, self.shop, self.who)
 
     def holder(self) -> dict[str, str]:
         return ticket_marks.holder(self.db()["issue"])
@@ -471,6 +475,116 @@ def test_a_start_beside_somebody_who_works_on_it_is_refused(
     done = two.close(commit)
     assert done["ok"] is not contract
     assert two.holder()["thread_id"] == "on-b"
+
+
+def _in_t3(two: Two, thread: str, **about: object) -> None:
+    """What T3 on this machine knows of a thread."""
+    data = Path.home() / ".t3/userdata"
+    for folder in data.parent, data:
+        folder.chmod(0o700)
+    with closing(sqlite3.connect(data / "statev2.sqlite")) as db, db:
+        for table, columns in move._COLUMNS.items():  # pyright: ignore[reportPrivateUsage]
+            named = ", ".join(f"{name} {kind}" for name, kind in columns.items())
+            db.execute(f"CREATE TABLE IF NOT EXISTS {table}({named})")
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_threads(thread_id, title, payload_json) VALUES(?, ?, ?)",
+            (thread, f"title of {thread}", json.dumps(about)),
+        )
+
+
+@pytest.mark.parametrize("lead", ["elsewhere", "has moved there", "was here"])
+def test_a_writer_goes_on_with_the_ticket_of_its_own_lead(
+    two: Two, lead: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T3 names whoever gave a thread its work, also from another machine and after that one has moved."""
+    two.start()
+    number = two.item()["id"]
+    two.use("b")
+    two.heard("on-a")
+    if lead == "elsewhere":
+        far = {"environmentId": "env-a", "threadId": "on-a", "title": "Totals"}
+        _in_t3(two, "on-b", lineage={}, delegatedFrom=far)
+    else:
+        lineage = {"relationshipToParent": "subagent", "parentThreadId": "old"}
+        _in_t3(two, "on-b", lineage=lineage)
+        to = {"environmentId": "env-a", "threadId": "on-a"}
+        _in_t3(two, "old", handoff=to | {"state": "departed"})
+    if lead == "was here":
+        old = {"kind": "t3", "environment_id": "env-b", "thread_id": "old"}
+        two.set(issue=two.db()["issue"] | {"current_worker": {"conversation": old}})
+    started = two.start()
+    assert "works on EX-1, and has given this thread its work." in started["warning"]
+    assert "So EX-1 goes on here." in started["warning"]
+    assert two.holder()["thread_id"] == "on-b"
+    assert not two.start()["warning"]
+    # The lead's own item says to whom it went, and its next start doesn't take it back by mistake.
+    two.use("a")
+    (item,) = two.status()["local_items"]
+    assert item["id"] in ("EX-1", number)
+    assert (
+        '`t3_thread_send(threadId="on-b", environmentId="env-b")`'
+        in (item["goes_on_with"])
+    )
+    assert workflow.run_work(["--workspace", str(two.shop), "status"]) == 0
+    assert "\n      its ticket goes on with the thread" in capsys.readouterr().out
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_ticket_held" and "on-b" in caught.value.said
+
+
+def test_the_contract_of_ones_own_lead_is_not_left_behind_by_itself(two: Two) -> None:
+    two.start()
+    two.contract()
+    two.use("b")
+    two.heard("on-a")
+    far = {"environmentId": "env-a", "threadId": "on-a", "title": "Totals"}
+    _in_t3(two, "on-b", lineage={}, delegatedFrom=far)
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_contract_elsewhere" and not two.item()
+    assert "works on EX-1, and has given this thread its work." in caught.value.said
+    assert two.holder()["thread_id"] == "on-a"
+
+
+@pytest.mark.parametrize(
+    "about",
+    [
+        None,
+        {},
+        {"lineage": {"relationshipToParent": "fork", "parentThreadId": "on-a"}},
+        {"lineage": {"relationshipToParent": "subagent", "parentThreadId": "on-a"}},
+        {"delegatedFrom": {"environmentId": "env-a", "threadId": "x", "title": "X"}},
+        {"delegatedFrom": {"threadId": "on-a"}},
+    ],
+)
+def test_a_ticket_stays_with_whoever_t3_does_not_name_as_the_lead(
+    two: Two, about: dict[str, object] | None
+) -> None:
+    """The fourth names a thread of the same number on this machine, which is another one."""
+    two.start()
+    two.use("b")
+    two.heard("on-a")
+    if about is not None:
+        _in_t3(two, "on-b", **about)
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_ticket_held" and not two.item()
+    assert "has given this thread its work" not in caught.value.said
+
+
+def test_a_status_says_what_it_could_not_read_and_asks_only_about_its_own_items(
+    two: Two,
+) -> None:
+    two.start()
+    assert "goes_on_with" not in two.status()["local_items"][0]
+    two.set(refuse=["issue view"])
+    said = two.status()
+    assert "issue_view" in [one["call"] for one in said["ticket_warnings"]]
+    two.who = Actor("another-one", "claude", True)
+    before = two.db()["calls"].count("issue view")
+    said = two.status()
+    assert "issue_view" not in [one["call"] for one in said["ticket_warnings"]]
+    assert two.db()["calls"].count("issue view") == before
 
 
 def test_a_thread_that_is_not_open_any_more_holds_nothing(two: Two) -> None:

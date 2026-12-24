@@ -32,6 +32,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -1926,6 +1927,21 @@ def _worker_ref(actor: radar.Actor) -> dict[str, str] | None:
     return ref if colophon_tickets.takes_conversation(ref) else None
 
 
+def _is_own_lead(held: Mapping[str, str], actor: radar.Actor) -> bool:
+    """Whether T3 says that the thread that holds a ticket has given the caller its work. If it can't be asked, no."""
+    if not actor.steerable or held["kind"] != "t3":
+        return False
+    from harness_core import move
+
+    try:
+        lead = move.lead_of(actor.thread_id)
+    except HarnessError, OSError, sqlite3.Error, LookupError, TypeError, ValueError:
+        return False
+    # The ticket can still name the place that its lead has moved away from.
+    places = lead and [lead["first"], [lead["environment"], lead["thread"]]]
+    return list(ticket_marks.address(held)) in (places or [])
+
+
 # harness: commands-about ticket
 def _may_start(
     config: paths.HarnessPaths,
@@ -1940,9 +1956,11 @@ def _may_start(
 ) -> tuple[dict[str, str], str]:
     """The items this one goes on instead of, and what to say. Refuses to start beside somebody else's work.
 
-    `own` is this store's item for the ticket. Who takes that one over does it here, as ever.
+    `own` is this store's item for the ticket. Who takes that one over does it here, as ever. Nothing speaks against going
+    on with what one's own lead works on, only against leaving a contract behind.
     """
     against: list[tuple[str, str]] = []
+    from_lead = ""
     others: dict[str, str] = {}
     warning = ""
     try:
@@ -1966,16 +1984,25 @@ def _may_start(
         # machine without T3 has none.
         here = ticket_marks.address(held)[1] in own.get("parties", ())
         if not here and (who := ticket_marks.who(config.state, held, ts)):
-            against.append(("work_ticket_held", f"{who} works on {ticket}."))
+            if _is_own_lead(held, actor):
+                from_lead = (
+                    f"{who} works on {ticket}, and has given this thread its work."
+                )
+            else:
+                against.append(("work_ticket_held", f"{who} works on {ticket}."))
     if not own.get("colophon_key") and issue.get("status_category") == "done":
         against.append(("work_ticket_done", f"{ticket} is done."))
     if against and not take_over:
+        every = [said for _, said in against] + ([from_lead] if from_lead else [])
         raise LocalRefusal(
             against[0][0],
-            " ".join(said[0].upper() + said[1:] for _, said in against)
+            " ".join(said[0].upper() + said[1:] for said in every)
             + " Go on there, or write to whoever has it. If that work is given up or finished, take the ticket over:"
             f" `harness work start --ticket {ticket} --take-over`. Nothing was started.",
         )
+    if from_lead and not take_over:
+        said = from_lead[0].upper() + from_lead[1:]
+        warning = f"{said} So {ticket} goes on here. {warning}".strip()
     return others, warning
 
 
@@ -3193,6 +3220,52 @@ def complete_pending_create(
     }
 
 
+def _who_goes_on(
+    config: paths.HarnessPaths,
+    items: Iterable[dict[str, Any]],
+    actor: radar.Actor,
+    workspace: str,
+    ruleset: leak.Ruleset | None,
+    colophon_bin: str | None,
+) -> list[dict[str, str]]:
+    """Add to the caller's own items which other thread works on their ticket now. The answer is what could not be read.
+
+    A list of tickets doesn't say that, so each is read by itself, some at the same time.
+    """
+    ids = _ids_of(actor)
+    own = [
+        item
+        for item in items
+        if item["colophon_key"]
+        and item["thread_id"] in ids
+        and item["colophon_workspace_id"] in ("", workspace)
+    ]
+
+    def read(item: Mapping[str, Any]) -> dict[str, Any] | HarnessError:
+        try:
+            key = str(item["colophon_key"])
+            return colophon_tickets.view_issue(key, binary=colophon_bin) or {}
+        except HarnessError as exc:
+            return exc
+
+    failed: list[dict[str, str]] = []
+    with ThreadPoolExecutor(_VIEWS_AT_ONCE) as pool:
+        for item, issue in zip(own, pool.map(read, own), strict=True):
+            if isinstance(issue, HarnessError):
+                key = str(item["colophon_key"])
+                failed.append(_ticket_failure("issue_view", issue, ruleset, ticket=key))
+                continue
+            held = ticket_marks.holder(issue)
+            if held and not ticket_marks.is_one_of(held, ids):
+                # harness: allow-loop-io the name of a thread that has taken a ticket over, which is rare
+                if who := ticket_marks.who(config.state, held, time.time()):
+                    item["goes_on_with"] = who
+    return failed
+
+
+_VIEWS_AT_ONCE: Final = 6
+
+
 def status_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -3258,6 +3331,10 @@ def status_work(
         ws, explicit=project_key, saved=saved_proj, projects=projects
     )
 
+    if include_remote and online:
+        ticket_warnings += _who_goes_on(
+            config, local_items, actor, status.workspace_id, ruleset, colophon_bin
+        )
     remote_issues: list[dict[str, Any]] = []
     if include_remote and online and resolved_proj:
         raw_issues: list[dict[str, Any]] = []

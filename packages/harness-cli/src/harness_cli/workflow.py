@@ -3256,6 +3256,8 @@ def _run_work(
                 print(
                     f"    * {it['id']} [{it['status']}]{sync_s}{rcpt_s} ({it['branch'] or it['checkout']}) — {it['title']}"
                 )
+                if it.get("goes_on_with"):
+                    print(f"      its ticket goes on with {it['goes_on_with']}")
             if any("kept_for" in it for it in local_items):
                 print(f"  {_kept_around(ws)}")
         else:

@@ -350,6 +350,10 @@ refused before anything is saved:
 someone hands you a ticket that they started themselves. Within one repository of one machine nothing changes: there the
 start takes the item over, as above, and needs no option.
 
+**Your own lead's ticket needs no option either.** If the thread that works on it gave you your work, and T3 says so, the
+start takes the ticket over and tells you. The lead's `harness work status` then names the thread it went to. If the lead
+has pinned a contract, the start is still refused: a takeover would leave that contract behind.
+
 **Who works on a ticket is a field of the ticket.** A start enters its thread and the number of its machine, and a close
 takes them out again, if they are still the item's own. Of two starts at the same moment one is faster, and the other one
 finds the ticket held. A thread that its own machine no longer lists as open holds nothing. If the field can't be
