@@ -525,4 +525,4 @@ def test_statement_count(stores: Path, n: int, monkeypatch: pytest.MonkeyPatch) 
             ).fetchone()[0]
             == n
         )
-    assert len(calls) == 12
+    assert len(calls) == 13
