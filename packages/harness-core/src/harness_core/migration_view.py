@@ -742,16 +742,21 @@ def in_time(ask: Callable[[], str], what: str) -> str:
     import signal
     import sys
 
-    def late(*_: object) -> None:
-        raise Late
+    over, found = False, ""
 
-    before, found = signal.signal(signal.SIGALRM, late), ""
+    def late(*_: object) -> None:
+        if not over:
+            raise Late
+
+    before = signal.signal(signal.SIGALRM, late)
     try:
         try:
             signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
             found = ask()
         finally:
-            # The time can be up in this very moment. Then `late` comes from here, and the answer is there all the same.
+            # The time can be up in this very moment. Before this line `late` still comes from here, and the answer is there
+            # all the same. After it a signal that arrives late does nothing, so the old handler always comes back.
+            over = True
             signal.setitimer(signal.ITIMER_REAL, 0)
     except (Exception, Late) as exc:
         if not found:

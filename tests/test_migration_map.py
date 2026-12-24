@@ -2549,30 +2549,43 @@ def test_nothing_that_goes_wrong_ends_a_turn(
     assert "Migrations not shown (Late)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("moment", ["switched off", "handler back"])
 def test_a_time_that_is_up_in_the_moment_the_answer_is_there_harms_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], moment: str
 ) -> None:
     """Seen in four turns: it went off while it was being switched off, and the hook ended with a traceback."""
-    switch, before = signal.setitimer, signal.getsignal(signal.SIGALRM)
+    switch, handler = signal.setitimer, signal.signal
+    before, hits = signal.getsignal(signal.SIGALRM), list[str]()
 
-    def meets(which: int, seconds: float) -> tuple[float, float]:
+    def hit(now: str) -> None:
+        if now == moment:
+            hits.append(now)
+            os.kill(os.getpid(), signal.SIGALRM)
+
+    def off(which: int, seconds: float) -> tuple[float, float]:
         left = switch(which, seconds)
         if not seconds:
-            os.kill(os.getpid(), signal.SIGALRM)
+            hit("switched off")
         return left
 
-    monkeypatch.setattr(signal, "setitimer", meets)
-    assert migration_view.in_time(lambda: "the answer", "Migrations") == "the answer"
-    assert capsys.readouterr().err == ""
-    assert migration_view.in_time(lambda: "", "Migrations") == ""
+    def back(which: int, what: Any) -> Any:
+        if what == before:
+            hit("handler back")
+        return handler(which, what)
+
+    monkeypatch.setattr(signal, "setitimer", off)
+    monkeypatch.setattr(signal, "signal", back)
 
     def wrong() -> str:
         raise ValueError
 
+    said = migration_view.in_time(lambda: "the answer", "Migrations")
+    assert said == "the answer" and capsys.readouterr().err == ""
     assert migration_view.in_time(wrong, "Migrations") == ""
-    assert "not shown" in capsys.readouterr().err
+    assert "not shown (ValueError)" in capsys.readouterr().err
     assert signal.getsignal(signal.SIGALRM) == before
     assert switch(signal.ITIMER_REAL, 0) == (0.0, 0.0), "none is left running"
+    assert len(hits) == 2
 
 
 def test_brief_and_radar_show_it_too(world: World) -> None:
