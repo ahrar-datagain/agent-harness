@@ -37,15 +37,37 @@ repository in it is a workspace of its own:
 - Something in it is a workspace of its own: a folder with several
   repositories, a plain folder with a `t3.json`, or an enrolled team. Linked
   worktrees do not count, they belong to their main checkout.
-- It holds more than 10,000 entries in its folders. Nobody looks further.
+- It holds more than 1,000 folders, or more than 10,000 entries in them.
+  Nobody looks further.
 
 A `.harness.toml` in a folder with several repositories always keeps them
 together. **One case cannot be told apart:** single repositories in a folder
 such as `~/code`, unrelated and with nothing else beside them, count as one
 workspace.
 
-A claim that was made from the folder around a repository is seen in the
-repository too, and whoever made it can release it there.
+The folder of a T3 thread has no mark of its own. It goes the way of the folder
+that its checkouts come from.
+
+### What is kept for the folder around
+
+A session can also stand in the folder around a repository, and that folder can
+have been the workspace until now. What such a session holds counts in the
+repository too:
+
+| Kept for the folder around | In the repository |
+|---|---|
+| A claim on one of its files | seen, and released by whoever made it |
+| A lock | seen, refused to others, renewed and released by whoever has it |
+| A reserved migration number | seen, and closed by whoever has it |
+| An open work item about one of its files, or without files | shown, with the command to go on |
+
+A work item stays in the folder it was started for, because its files, contract
+and proof are named from there. Go on with it there:
+`harness work --workspace=FOLDER status`. A project with several repositories
+was always a workspace of its own, so it sees only the claims.
+
+The other way round nothing is shown: a session in the folder around does not see
+what is held in a repository.
 
 ## When nobody can say which file holds
 

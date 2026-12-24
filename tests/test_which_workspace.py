@@ -154,6 +154,28 @@ def test_the_folder_of_a_thread_is_its_workspace(home: Path) -> None:
     assert radar.canonical_workspace(threads / "shop/small") == shop
 
 
+def test_the_folder_of_a_thread_goes_the_way_of_its_project(home: Path) -> None:
+    """It has none of the marks, and what lies in it can look like a workspace of its own."""
+    marked = group(home / "Documents/shop")
+    (marked / ".harness.toml").touch()
+    mine = home / ".t3/worktrees/shop/fix"
+    for name in ("api", "web"):
+        linked(mine / name, marked / name)
+    # Two folders with a repository in it, as in a checkout with parts that are repositories.
+    for name in ("one", "two"):
+        repository(mine / "api" / name)
+        repository(marked / "api" / name)
+    assert radar.resolve_workspace(marked / "api") == marked
+    assert radar.resolve_workspace(mine / "api") == mine
+    assert radar.workspace_id(mine) == radar.workspace_id(marked)
+    # Without the mark each repository is one of its own, in the thread as well.
+    (marked / ".harness.toml").unlink()
+    for name in ("api", "web"):
+        assert radar.resolve_workspace(marked / name) == marked / name
+        there = radar.resolve_workspace(mine / name)
+        assert radar.canonical_workspace(there) == marked / name
+
+
 def test_a_folder_with_a_checkout_of_a_single_project_is_not_the_folder_of_all(
     home: Path,
 ) -> None:
@@ -242,6 +264,52 @@ def test_how_much_is_looked_at_does_not_grow_with_the_projects(
     monkeypatch.setattr(radar, "_MOST_INSIDE", 20)
     assert radar.resolve_workspace(there) == there
     assert len(looked) <= 25
+
+
+def test_folders_beside_each_other_are_counted_and_looked_at_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = group(home / "code")
+    for number in range(30):
+        (code / f"empty{number}").mkdir()
+    looked: list[str] = []
+    scan = os.scandir
+
+    def counted(path: Any = ".") -> Any:
+        looked.append(str(path))
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", counted)
+    # A team anywhere has every folder above asked for its workspace as well.
+    enrol(repository(home / "team/one"))
+    assert radar.resolve_workspace(code / "api") == code
+    assert len(looked) == len(set(looked))
+    looked.clear()
+    monkeypatch.setattr(radar, "_MOST_BESIDE", 20)
+    assert radar.resolve_workspace(code / "api") == code / "api"
+    assert len(looked) < 10
+
+
+def test_a_repository_that_leads_nowhere_is_no_plain_folder(home: Path) -> None:
+    code = group(home / "code")
+    broken = code / "broken"
+    broken.mkdir()
+    (broken / "t3.json").write_text("{}")
+    assert radar.resolve_workspace(code / "api") == code / "api"
+    (broken / ".git").symlink_to(home / "gone")
+    assert radar.resolve_workspace(code / "api") == code
+
+
+def test_a_home_folder_that_nobody_can_name_stops_no_hook(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = group(home / "code")
+
+    def nobody() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", nobody)
+    assert radar.resolve_workspace(code / "api") == code
 
 
 def test_a_folder_with_too_much_in_it_is_no_single_project(

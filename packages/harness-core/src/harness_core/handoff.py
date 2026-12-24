@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -307,7 +307,22 @@ def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[R
         ]
 
 
-def _open_work(cfg: paths.HarnessPaths, ws: Path, now: int, full: bool) -> list[Row]:
+def _work(cfg: paths.HarnessPaths, ws: Path, now: int, full: bool) -> list[Row]:
+    """The open work of this workspace, and what is kept about it for the folder around it."""
+    folder, kept = work.items_around(cfg, ws)
+    rows = _open_work(cfg, ws, now, full)
+    return rows + (
+        _open_work(cfg, folder, now, full, {row["id"] for row in kept}) if kept else []
+    )
+
+
+def _open_work(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    now: int,
+    full: bool,
+    only: Collection[str] | None = None,
+) -> list[Row]:
     """Local status, including failed verifies. Reopening retains old receipt IDs."""
     with work.open_db(cfg, ws) as db:
         if db is None:
@@ -329,11 +344,15 @@ def _open_work(cfg: paths.HarnessPaths, ws: Path, now: int, full: bool) -> list[
         )
         rows: list[Row] = [
             dict(r)
-            for r in db.execute(f"""
+            for r in db.execute(
+                f"""
             SELECT id, thread_id, title, status, synced, last_receipt_id, last_tree_sha,
                    {generation} AS generation, {lifecycle} AS lifecycle
             FROM work_items w WHERE status NOT IN ('done','landed','closed_unverified')
-            ORDER BY updated_at DESC,id DESC""")
+            AND (?1 IS NULL OR id IN (SELECT value FROM json_each(?1)))
+            ORDER BY updated_at DESC,id DESC""",
+                (None if only is None else json.dumps([*only]),),
+            )
         ]
         for item in rows:
             if not item["thread_id"]:
@@ -574,7 +593,7 @@ def collect_state(
         ),
         {"repos": [], "issues": [], "complete": False, "ready": False},
     )
-    items = read("work", lambda: _open_work(config, ws, ts, full), [])
+    items = read("work", lambda: _work(config, ws, ts, full), [])
     open_tasks = read("tasks", lambda: _tasks(config, ws), [])
     open_tasks.extend(read("team", lambda: _team_tasks(config, ws, actor), []))
     remote = read(

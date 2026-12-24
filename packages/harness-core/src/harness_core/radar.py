@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, inbox, paths, read_budget
 from harness_core.actor import Actor as Actor
@@ -43,6 +44,7 @@ MOVED: Final = "_moved"
 _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
 # How much is looked at to see whether a folder merely holds projects. One with more in it is no single project.
 _MOST_INSIDE: Final = 10_000
+_MOST_BESIDE: Final = 1_000
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 START_S: Final = 15
 """How long a session may wait at its start for what the hooks say. After that they are ended and nothing is said."""
@@ -425,7 +427,7 @@ def merely_holds(folder: Path, teams: frozenset[str] | None = None) -> bool:
     enrolled = _teams(paths.resolve().state) if teams is None else teams
     if _says_so(folder, enrolled) or os.path.isfile(folder / ".harness.toml"):
         return False
-    home = Path.home().resolve()
+    home = paths.resolve().home
     if folder == home or (folder.parent == home and folder.name in _HOME_FOLDERS):
         return True
     return _once("holds", folder, lambda: _has_a_workspace_in_it(folder, enrolled))
@@ -437,12 +439,14 @@ def _has_a_workspace_in_it(folder: Path, enrolled: frozenset[str]) -> bool:
         beside = folders_in(folder)
     except OSError:
         return False
+    if len(beside) > _MOST_BESIDE:
+        return True
     for entry in beside:
         if not _can_be_project(entry):
             continue
         if enrolled and inbox.identity(Path(entry)) in enrolled:
             return True
-        if os.path.isfile(f"{entry.path}/t3.json") and not os.path.exists(
+        if os.path.isfile(f"{entry.path}/t3.json") and not os.path.lexists(
             f"{entry.path}/.git"
         ):
             return True
@@ -506,6 +510,37 @@ def workspace_id(root: Path) -> str:
     return inbox.identity(canonical_workspace(root))
 
 
+_LOOK: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("look", default=None)
+
+
+@contextmanager
+def one_look() -> Generator[None]:
+    """In here a folder is listed once, whoever asks for it. Only for what asks: a folder that comes or goes in between is
+    not seen."""
+    token = _LOOK.set({}) if _LOOK.get() is None else None
+    try:
+        yield
+    finally:
+        if token:
+            _LOOK.reset(token)
+
+
+def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
+    seen = _LOOK.get()
+    if seen is None:
+        return ask()
+    if (what, where) not in seen:
+        try:
+            seen[what, where] = ask(), None
+        except OSError as exc:
+            seen[what, where] = None, exc
+    answer, error = seen[what, where]
+    if error:
+        raise error.with_traceback(None)
+    return answer
+
+
+@one_look()
 def resolve_workspace(
     start: Path | None = None,
     *,
@@ -544,45 +579,18 @@ def resolve_workspace(
             and not _is_container_excluded(parent)
             and (
                 _says_so(parent, teams)
+                # The folder of a thread has no mark. It is judged as the folder is that its checkouts come from.
                 or (
                     _multiple_repositories(children(parent), owner)
-                    and not merely_holds(parent, teams)
+                    and not merely_holds(
+                        _canonical_workspace(parent, owner, children), teams
+                    )
                 )
             )
         ):
             return parent
         return nearest_git
     return base
-
-
-_LOOK: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("look", default=None)
-
-
-@contextmanager
-def one_look() -> Generator[None]:
-    """In here a folder is listed once, whoever asks for it. Only for what asks: a folder that comes or goes in between is
-    not seen."""
-    token = _LOOK.set({}) if _LOOK.get() is None else None
-    try:
-        yield
-    finally:
-        if token:
-            _LOOK.reset(token)
-
-
-def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
-    seen = _LOOK.get()
-    if seen is None:
-        return ask()
-    if (what, where) not in seen:
-        try:
-            seen[what, where] = ask(), None
-        except OSError as exc:
-            seen[what, where] = None, exc
-    answer, error = seen[what, where]
-    if error:
-        raise error.with_traceback(None)
-    return answer
 
 
 def folders_in(where: Path) -> list[os.DirEntry[str]]:
@@ -619,6 +627,31 @@ def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
         return found
 
     return _once("repositories", where, ask)
+
+
+class Around(NamedTuple):
+    """The folder around a workspace, for which claims, locks and open work in this workspace can be kept as well."""
+
+    folder: Path
+    below: str  # How the paths of this workspace begin there.
+    shared: bool  # What names no file can be about this workspace too.
+
+    def store(self, config: paths.HarnessPaths, kind: str) -> Path:
+        return config.state / kind / (inbox.identity(self.folder) + ".sqlite3")
+
+
+def around(workspace: Path) -> Around | None:
+    """Where else to look for what is held in this workspace.
+
+    A session can stand in the folder of all projects, and until that folder stopped being a workspace, it was the one of
+    each repository in it. What is kept for it stays there, because it can be about several of them. So whoever asks in a
+    repository reads it there, is refused by it and gives it back there. A project with several repositories was always a
+    workspace of its own: only what names one of its files is about it.
+    """
+    main = canonical_workspace(workspace)
+    if main.parent == main:
+        return None
+    return Around(main.parent, main.name + "/", (main / ".git").exists())
 
 
 def _child_git_repos(root: Path) -> list[Path]:
@@ -1035,10 +1068,11 @@ def claim_paths(
         ).fetchall()
         peers, contact = _claim_records(conn, rows, ts, actor.thread_id)
     _record_thread_workspace(config, actor.thread_id, ws)
+    mine = actor_ids(actor)
     peers += [
         c
         for c in claims_from_around(config, ws, now=ts)
-        if c.path in normalized and c.thread_id != actor.thread_id
+        if c.path in normalized and c.thread_id not in mine
     ]
     holders, me = reported_claims(peers, viewer=actor.thread_id, viewer_host=contact)
     return normalized, [c for c in holders if c.thread_id != me]
@@ -1074,13 +1108,15 @@ def _release_claims(
         query += " AND path IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(normalized))
     released = 0
-    main = canonical_workspace(ws)
-    if mine := [
-        f"{main.name}/{c.path}"
-        for c in claims_from_around(config, ws)
-        if not normalized or c.path in normalized
-    ]:
-        released = _release_claims(config, main.parent, ids, mine)
+    there = around(ws)
+    if there and (
+        mine := [
+            there.below + c.path
+            for c in claims_from_around(config, ws)
+            if c.thread_id in ids and (not normalized or c.path in normalized)
+        ]
+    ):
+        released = _release_claims(config, there.folder, ids, mine)
     if not _db_path(config, ws).is_file():
         return released
     with open_db(config, ws, write=True) as conn:
@@ -1196,19 +1232,19 @@ def claims_from_around(
     A claim belongs to its file. It must not matter that a session began in the folder of all projects, or that this folder
     counted as a workspace when the claim was made and does not any more.
     """
-    main = canonical_workspace(workspace)
-    store = config.state / "radar" / (inbox.identity(main.parent) + ".sqlite3")
-    with _open_store(config, store) as conn:
-        if conn is None or main.parent == main:
+    if (there := around(workspace)) is None:
+        return []
+    with _open_store(config, there.store(config, "radar")) as conn:
+        if conn is None:
             return []
         ts = int(time.time()) if now is None else now
         cutoff = ts - int(effective_settings(conn)["lease_minutes"]) * 60
-        claims, _ = _claims_since(conn, cutoff, ts, below=main.name + "/")
+        claims, _ = _claims_since(conn, cutoff, ts, below=there.below)
     return [
         replace(
             c,
-            path=c.path.removeprefix(main.name + "/"),
-            checkout=c.checkout and str(Path(c.checkout) / main.name),
+            path=c.path.removeprefix(there.below),
+            checkout=c.checkout and str(Path(c.checkout) / there.below),
         )
         for c in claims
     ]
@@ -2173,9 +2209,15 @@ def build_brief(
             if work_summary.get("unsynced")
             else ""
         )
+        kept = (
+            f" {work_summary['kept_count']} of them kept for {folder}: "
+            f"`harness work {shlex.quote(f'--workspace={folder}')} status`."
+            if (folder := work_summary.get("kept_for"))
+            else ""
+        )
         lines.append(
             f"Work: {work_summary['active_count']} active ({work_summary['top_id']}: "
-            f"{work_summary['top_title']} [{work_summary['top_status']}]{unsync})."
+            f"{work_summary['top_title']} [{work_summary['top_status']}]{unsync}).{kept}"
         )
     if stuck_threads:
         st_str = ", ".join(

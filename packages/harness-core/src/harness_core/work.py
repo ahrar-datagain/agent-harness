@@ -32,7 +32,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -437,9 +437,16 @@ def db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
     return config.state / "work" / (radar.workspace_id(workspace) + ".sqlite3")
 
 
+def open_db(
+    config: paths.HarnessPaths, workspace: Path, *, write: bool = False
+) -> AbstractContextManager[Any]:
+    return _open_store(config, db_path(config, workspace), write=write)
+
+
 @contextmanager
-def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
-    path = db_path(config, workspace)
+def _open_store(
+    config: paths.HarnessPaths, path: Path, *, write: bool = False
+) -> Generator[Any]:
     if not write and not path.is_file():
         yield None
         return
@@ -545,6 +552,30 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         raise
     finally:
         conn.close()
+
+
+def items_around(
+    config: paths.HarnessPaths, workspace: Path, limit: int = -1
+) -> tuple[Path, list[sqlite3.Row]]:
+    """The open items about this workspace that are kept for the folder around it, newest first, and that folder.
+
+    They are only shown here. Their files, their contract and all that proves them are named from that folder, so whoever
+    goes on with one does it there. An item without files can be about any of the repositories it was started for.
+    """
+    there = radar.around(workspace)
+    if there is None or not there.shared:
+        return workspace, []
+    with _open_store(config, there.store(config, "work")) as conn:
+        if conn is None:
+            return there.folder, []
+        rows = conn.execute(
+            """SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified')
+               AND (files_json = '[]' OR EXISTS (
+                     SELECT 1 FROM json_each(files_json) WHERE substr(value, 1, length(?1)) = ?1))
+               ORDER BY updated_at DESC, id DESC LIMIT ?2""",
+            (there.below, limit),
+        )
+        return there.folder, rows.fetchall()
 
 
 def drop_store_rules(config: paths.HarnessPaths, workspace: Path) -> list[str]:
@@ -2679,6 +2710,9 @@ def status_work(
                     (limit,),
                 )
             ]
+
+    folder, kept = items_around(config, ws, limit)
+    local_items += [{**_row_to_item(row), "kept_for": str(folder)} for row in kept]
 
     status = colophon_tickets.whoami(binary=colophon_bin)
     online = status.authenticated and status.tickets_enabled
@@ -6098,35 +6132,48 @@ def sync_work(
 
 def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] | None:
     """Fast read-only peek for `harness brief` (0ms when work DB does not exist)."""
+    try:
+        folder, kept = items_around(config, workspace, 5)
+    except sqlite3.Error:
+        folder, kept = workspace, []
+    rows, waiting = _open_and_waiting(config, workspace)
+    rows += kept
+    if not rows:
+        return {"waiting_tickets": waiting} if waiting else None
+    unsynced = sum(1 for r in rows if int(r["synced"]) == 0)
+    top = rows[0]
+    return {
+        "active_count": len(rows),
+        "waiting_tickets": waiting,
+        "unsynced": unsynced,
+        "top_id": str(top["colophon_key"] or top["id"]),
+        "top_title": str(top["title"])[:80],
+        "top_status": str(top["status"]),
+        "kept_for": str(folder) if kept else "",
+        "kept_count": len(kept),
+    }
+
+
+def _open_and_waiting(
+    config: paths.HarnessPaths, workspace: Path
+) -> tuple[list[sqlite3.Row], list[str]]:
     path = db_path(config, workspace)
     if not path.is_file():
-        return None
+        return [], []
     try:
         conn = files.open_sqlite(path, timeout=1.0)
         conn.row_factory = sqlite3.Row
     except sqlite3.Error:
-        return None
+        return [], []
     try:
         rows = conn.execute(
             "SELECT id, colophon_key, title, status, synced FROM work_items "
             "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
             "ORDER BY updated_at DESC, id DESC LIMIT 5"
         ).fetchall()
-        waiting = waiting_tickets(conn)
-        if not rows:
-            return {"waiting_tickets": waiting} if waiting else None
-        unsynced = sum(1 for r in rows if int(r["synced"]) == 0)
-        top = rows[0]
-        return {
-            "active_count": len(rows),
-            "waiting_tickets": waiting,
-            "unsynced": unsynced,
-            "top_id": str(top["colophon_key"] or top["id"]),
-            "top_title": str(top["title"])[:80],
-            "top_status": str(top["status"]),
-        }
+        return rows, waiting_tickets(conn)
     except sqlite3.Error:
-        return None
+        return [], []
     finally:
         conn.close()
 

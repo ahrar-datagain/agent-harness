@@ -1935,11 +1935,29 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 if command:
                     print(f"  {command}")
                     print("  Keep the other options of the command you ran.")
+        elif exc.code == "work_item_not_found" and (
+            told := _kept_around(parsed.get("workspace"))
+        ):
+            print(_refusal_object(exc.code, told) if as_json else told)
         elif isinstance(exc, work.LocalRefusal):
             # Its sentence can name paths of this checkout: it is printed, never recorded.
             told = here(exc.said)
             print(_refusal_object(exc.code, told) if as_json else told)
         raise
+
+
+def _kept_around(ws: Path | None, owner: radar.Actor | None = None) -> str:
+    """That open items about this workspace are kept for the folder around it, and how to go on with them there."""
+    config = paths.resolve()
+    folder, items = work.items_around(config, ws) if ws else (ws, [])
+    if owner:
+        items = [row for row in items if radar.owns_thread(owner, row["thread_id"])]
+    if not folder or not items:
+        return ""
+    names = ", ".join(row["id"] for row in items[:5])
+    more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+    run = radar_cli.typed_here("harness work status", folder, config)
+    return f"Kept for {folder}: {names}{more}. Go on there: `{run}`"
 
 
 def _say_unrecorded(res: dict[str, Any]) -> None:
@@ -2665,6 +2683,8 @@ def _run_work(
                 print(f"  [FLAKY] {fw}")
             if res["not_tested"]:
                 print(f"  {res['not_tested']}")
+            if not res["work_id"] and (told := _kept_around(ws, actor)):
+                print(f"  For no work item. {told}")
         return 0 if res["ok"] else 3
 
     if action == "spec":
@@ -3182,6 +3202,8 @@ def _run_work(
                 print(
                     f"    * {it['id']} [{it['status']}]{sync_s}{rcpt_s} ({it['branch'] or it['checkout']}) — {it['title']}"
                 )
+            if any("kept_for" in it for it in local_items):
+                print(f"  {_kept_around(ws)}")
         else:
             print("  Active local work: none")
         for notice in res.get("waiting_tickets", []):
