@@ -24,7 +24,6 @@ from contextlib import closing
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,6 +40,7 @@ from harness_core import (
     move_projects,
     move_t3,
     move_there,
+    neighbours,
     paths,
     radar,
     work,
@@ -2175,8 +2175,8 @@ def test_machines_have_the_names_that_people_use(world: World, name: str) -> Non
         assert state == world.home("a") / ".local/state/agent-harness"
         return name
 
-    ours = SimpleNamespace(name_here=name_here)
-    world.patch.setitem(sys.modules, "harness_core.neighbours", ours)
+    # Only this one answer: others in the same process need the rest of it.
+    world.patch.setattr(neighbours, "name_here", name_here)
     folder = world.thread(world.project("shop", "api"))
     there = Path(world.go()["arrived"]["folder"])
     world.use("b")

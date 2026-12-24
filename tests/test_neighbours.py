@@ -47,9 +47,14 @@ CREATE TABLE peer_environment_links(environment_id TEXT PRIMARY KEY, label TEXT)
 CREATE TABLE orchestration_v2_projection_threads(
  thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, payload_json TEXT);
 CREATE TABLE orchestration_v2_projection_runs(
- run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT);
+ run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT,
+ payload_json TEXT);
 CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx
  ON orchestration_v2_projection_runs(thread_id, ordinal);
+CREATE INDEX orchestration_v2_projection_runs_thread_status_idx
+ ON orchestration_v2_projection_runs(thread_id, status);
+CREATE INDEX orchestration_v2_projection_runs_recovery_idx ON orchestration_v2_projection_runs(status, thread_id)
+ WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting');
 CREATE TABLE orchestration_v2_projection_messages(
  message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, updated_at TEXT, payload_json TEXT);
 CREATE INDEX orchestration_v2_projection_messages_latest_user_idx
@@ -151,7 +156,7 @@ class Machine:
         return at if own else self.root
 
     def runs(self, name: str, state: str, ago: float = 0) -> None:
-        add = "INSERT OR REPLACE INTO orchestration_v2_projection_runs VALUES(?, ?, 1, ?, ?, NULL)"
+        add = "INSERT OR REPLACE INTO orchestration_v2_projection_runs VALUES(?, ?, 1, ?, ?, NULL, NULL)"
         self.sql(add, f"run:{name}", f"mcp:{name}", state, stamp(time.time() - ago))
 
     def wrote(self, to: str, sender: Machine, name: str, when: float = 0) -> None:

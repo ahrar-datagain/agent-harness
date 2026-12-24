@@ -270,6 +270,22 @@ def _left(said: Any) -> Row:
     return {}
 
 
+def _waits(said: Any) -> Row:
+    """How many messages wait for a thread in T3's queue, since when, and whether they are held. And which threads are
+    shown them at every step."""
+
+    def one(row: Any) -> tuple[str, list[Any]]:
+        id_, (n, at, held) = row
+        return _id(id_), [_number(n), _time(at), int(bool(held))]
+
+    with suppress(*ODD):
+        return {
+            "of": dict(_those([*said["of"].items()], one)),
+            "reads": _those(said["reads"], _id),
+        }
+    return {}
+
+
 def _linked(said: Any) -> Row:
     """Which threads belong to a pull request, by its address, and since when it is over."""
 
@@ -325,6 +341,7 @@ def plain(name: str, said: Row) -> Row:
                 "pulls": _pulls(said.get("pulls", {})),
                 "linked": _linked(said.get("linked", {})),
                 "left": _left(said.get("left", {})),
+                "waits": _waits(said.get("waits", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
@@ -486,6 +503,10 @@ class World:
     covered: dict[str, float] = field(default_factory=dict[str, float])
     lacks: dict[str, str] = field(default_factory=dict[str, str])
     more: int = 0
+    # By thread: how many messages wait in T3's queue, since when, and whether they are held.
+    waits: dict[Address, tuple[int, float, bool]] = field(
+        default_factory=dict[Address, tuple[int, float, bool]]
+    )
     # What a machine could not read, and why it knows no threads.
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     # By machine and line of these: the repositories, and an empty one if it is not known. Two can have one name.
@@ -598,6 +619,8 @@ def _world(
         all_.offers[machine] = said["offer"]
         name = machines[machine][0] if machine in machines else "another machine"
         all_.add_pulls(name, shift, said)
+        for id_, (n, at, held) in said.get("waits", {}).get("of", {}).items():
+            all_.waits[machine, id_] = n, at + shift, bool(held)
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.
@@ -921,7 +944,14 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     counts: dict[str, int] = defaultdict(int)
     for machine, _ in all_.people:
         counts[machine] += 1
-    keep(db, now, counts=counts, unread=all_.unread)
+    waits: list[Row] = [
+        {
+            **{"environment": who[0], "thread": who[1], "n": n, "at": at, "held": held},
+            "title": all_.people[who]["title"] if who in all_.people else who[1],
+        }
+        for who, (n, at, held) in all_.waits.items()
+    ]
+    keep(db, now, counts=counts, unread=all_.unread, waits=waits)
     return Asked(here, now, asks)
 
 

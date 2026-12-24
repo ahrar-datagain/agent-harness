@@ -120,10 +120,11 @@ def test_repair_does_not_enrol_other_profiles(
     hook_install(home, "second")
     config = paths.resolve()
     checks, changes = review_hooks.inspect_runtime_hooks(config)
-    assert not changes and len(checks) == 1 and checks[0].state == "fix"
-    assert checks[0].next.endswith("doctor --fix")
+    # The radar, and the waiting messages that come and go with it.
+    assert not changes and [check.state for check in checks] == ["fix", "fix"]
+    assert all(check.next.endswith("doctor --fix") for check in checks)
     checks, changes = review_hooks.inspect_runtime_hooks(config, repair=True)
-    assert len(changes) == 1 and checks[0].state == "ok"
+    assert len(changes) == 2 and [check.state for check in checks] == ["ok", "ok"]
     assert not (second / "hooks.json").exists()
     contents = (first / "hooks.json").read_bytes()
     assert b"PreToolUse" not in contents and b"/second/bin/python" in contents

@@ -31,6 +31,7 @@ from harness_core import (
     pulls,
     pulls_ask,
     threads,
+    waiting,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
@@ -649,6 +650,10 @@ class _Look:
         linked = self.linked(kept, pulls_)
         more = {"offer": offer["said"], "linked": linked}
         more["pulls"] = pulls_ask.said(forgotten)
+        try:
+            more["waits"] = waiting.everywhere(state)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read which messages wait in T3's queue")
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
