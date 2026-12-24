@@ -1022,9 +1022,33 @@ def test_the_last_rule_goes_on_while_its_file_cannot_be_read(one: Machine) -> No
     one.edits(b, "found = 0", "found = 8")
     one.look(now + 620)
     assert not listed(one)["beta"]["changes"]
-    rule.write_text("")
-    changes, shown = seen(1300)
-    assert changes and "could not read" not in shown
+    # Whoever wrote it is done. Then it holds at the next look, in all worktrees.
+    rule.write_text("[neighbours]\n")
+    assert one.look(now + 635)
+    people = listed(one)
+    assert people["alpha"]["changes"] and people["beta"]["changes"]
+    shown = "\n".join(neighbours.render(one.seen("alpha"), now + 635))
+    assert "could not read" not in shown
+
+
+def test_a_new_rule_holds_in_all_worktrees_at_once(one: Machine) -> None:
+    for n in range(12):
+        one.edits(one.thread(f"t{n}"), "found = 0", f"found = {n + 2}")
+    one.look()
+    assert all(row["changes"] for row in listed(one).values())
+    with neighbours.writing(one.config.state) as db:
+        # As a version left them that knew no broken ones.
+        old = '"broken":"",'
+        db.execute("UPDATE kept SET said = replace(said, ?, '')", (old,))
+        left = "SELECT 1 FROM kept WHERE instr(said, 'broken')"
+        assert not db.execute(left).fetchall()
+    (one.root / ".harness.toml").write_text('[neighbours]\nignore = ["*"]\n')
+    # A worktree that begins is read, and with it the rule.
+    late = one.thread("late")
+    one.edits(late, "found = 0", "found = 99")
+    one.ask(late)
+    assert one.look()
+    assert not any(row["changes"] for row in listed(one).values())
 
 
 def test_a_first_look_that_is_cut_off_goes_on_from_there(

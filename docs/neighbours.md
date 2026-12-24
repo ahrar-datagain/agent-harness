@@ -155,9 +155,8 @@ or by path, also with `*`:
 ignore = ["registry.json", "app/generated/*"]
 ```
 
-While that file cannot be read, the last settings that could be read go on, and `harness radar` says so. A change holds for
-a thread that works within ten minutes, and for one that rests when its folder is read again: that took up to 42 minutes
-on a machine with 50 folders.
+While that file cannot be read, the last settings that could be read go on, and `harness radar` says so. It is read again
+when somebody works in the repository and ten minutes have passed, and then it holds in all its folders on this machine.
 
 `harness radar config --disable` switches it off for a project, and then nothing in it is read. `HARNESS_RADAR=0` does it
 for a session.

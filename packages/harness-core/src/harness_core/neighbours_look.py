@@ -451,6 +451,8 @@ class _Look:
     loose: dict[str, Row] = field(default_factory=dict[str, Row])
     # The repositories of which something was read that is in no part yet, also by a look that was cut off.
     due: set[str] = field(default_factory=set[str])
+    # By repository, what its policy says now.
+    rules: dict[str, Row] = field(default_factory=dict[str, Row])
 
     def keep(self, said: Mapping[str, object]) -> None:
         with neighbours.writing(self.config.state) as db:
@@ -480,6 +482,7 @@ class _Look:
         shared = _shared(who, folders)
         self.folders(shared, kept, folders, settings, languages)
         who |= shared
+        self.one_rule(folders, settings)
         of_git: dict[str, set[str]] = defaultdict(set)
         lines: dict[str, dict[str, None]] = defaultdict(dict)
         for at, one in folders.items():
@@ -617,13 +620,16 @@ class _Look:
             folders[at] = kept.get(f"folder:{at}", (0.0, {}))[1]
         named = [Path(folder) for folder in self.asked]
         of: dict[Path, bool] = {}
-        rules: dict[str, Row] = {}
-        was: dict[str, Row] = {
-            git: rule
-            for at in who
-            for checkout, git in folders[at].get("checkouts", ())
-            if (rule := settings[at].get("of", {}).get(checkout))
-        }
+        was: dict[str, Row] = {}
+        broken: dict[str, list[str]] = {}
+        for at in who:
+            for checkout, git in folders[at].get("checkouts", ()):
+                if rule := settings[at].get("of", {}).get(checkout):
+                    was[git] = rule
+                    if rule.get("broken"):
+                        broken[git] = [checkout, git]
+        # Whoever was writing the file is soon done.
+        _rules(broken.values(), self.rules, was)
 
         def quiet(at: str) -> bool:
             """All folders of one project have the same settings."""
@@ -672,12 +678,24 @@ class _Look:
                     new[f"folder:{at}"] = folders[at]
                     inside = {checkout for checkout, _ in one["checkouts"]}
                     if at in old or inside - settings[at]["of"].keys():
-                        found = _rules(one["checkouts"], rules, was)
+                        found = _rules(one["checkouts"], self.rules, was)
                         if found != settings[at].get("of"):
                             self.due.update(git for _, git in one["checkouts"])
                         settings[at] = {"quiet": at in off, "of": found}
                         new[f"settings:{at}"] = settings[at]
                 self.keep({**new, "due": sorted(self.due)})
+
+    def one_rule(self, folders: Mapping[str, Row], settings: dict[str, Row]) -> None:
+        """What was read now of a repository holds in all its folders, also in those whose turn comes later."""
+        new: dict[str, object] = {}
+        for at, folder in folders.items():
+            last = settings[at]["of"]
+            of = {c: self.rules.get(git, last[c]) for c, git in folder["checkouts"]}
+            if of != last:
+                self.due.update(git for _, git in folder["checkouts"])
+                new[f"settings:{at}"] = settings[at] = {**settings[at], "of": of}
+        if new:
+            self.keep({**new, "due": sorted(self.due)})
 
     def wanted(
         self, who: Mapping[str, _Folder], kept: Mapping[str, tuple[float, Any]]
