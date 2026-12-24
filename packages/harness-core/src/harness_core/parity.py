@@ -10,7 +10,7 @@ import stat
 import subprocess
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,12 +110,14 @@ class UnsafeCheckout(HarnessError):
         super().__init__("parity_unsafe_checkout", paths=[path])
         self.path = path
         self.reason = reason
+        # The path can lead far away from the repository that it is about.
+        self.repo = path.name
 
     def issue(self) -> Row:
         return {
             "code": self.code,
             "paths": [str(self.path)],
-            "repo": self.path.name,
+            "repo": self.repo,
             "count": 1,
             "message": self.reason,
             "next_command": shlex.join(["ls", "-ld", "--", str(self.path)]),
@@ -370,12 +372,66 @@ def checked_workspace(workspace: Path, *, children: bool = True) -> Path:
 
     Without `children` the caller checks the one it works in. The others are not its own.
     """
+    ws, broken = usable(workspace, children=children)
+    for exc in broken.values():
+        raise exc
+    return ws
+
+
+type Broken = HarnessError | OSError | ValueError
+
+
+def apart[T](
+    repos: Iterable[Path], ask: Callable[[Path], T]
+) -> tuple[dict[Path, T], dict[Path, Broken]]:
+    """What `ask` finds for each of these repositories, and why there is nothing for the others.
+
+    Whoever goes through all repositories of a workspace to show something goes this way: one that is broken is named, and
+    hides none of its neighbours. Whoever changes something refuses all of them instead, by `checked_workspace`."""
+    found: dict[Path, T] = {}
+    broken: dict[Path, Broken] = {}
+    for repo in repos:
+        try:
+            found[repo] = ask(repo)
+        except (HarnessError, OSError, ValueError) as exc:
+            broken[repo] = exc
+    return found, broken
+
+
+def usable(
+    workspace: Path, *, children: bool = True
+) -> tuple[Path, dict[Path, Broken]]:
+    """As `checked_workspace`, but it says of each repository in a plain folder why it cannot be used, and refuses none."""
     ws = checked_path(workspace)
     if os.path.lexists(ws / ".git"):
-        return checked_checkout(ws)
-    for child in radar.discover_repos(ws) if children else ():
-        checked_checkout(child)
-    return ws
+        return checked_checkout(ws), {}
+    _, broken = apart(radar.discover_repos(ws) if children else (), checked_checkout)
+    for repo, exc in broken.items():
+        if isinstance(exc, UnsafeCheckout):
+            exc.repo = repo.name
+    return ws, broken
+
+
+def said_of(repo: Path, exc: Broken) -> str:
+    """What is wrong with a repository that Git cannot open, and the way on."""
+    dot = repo / ".git"
+    to = radar.git_folder(repo) if dot.is_file() else dot
+    if to is None:
+        why = "its .git does not say where the repository is"
+    elif not to.is_dir():
+        why = f"its .git leads to {to}, which is not there"
+    else:
+        why = f"Git cannot read it ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})"
+    look = shlex.join(["git", "-C", str(repo), "status"])
+    return f"{why}. `{look}` shows it. Repair it, or take the folder away from here"
+
+
+def _issue(repo: Path, exc: Broken) -> Row:
+    """Always by the one code that everybody refuses who is handed an inventory and cleans up by it."""
+    if not isinstance(exc, UnsafeCheckout):
+        why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+        exc = UnsafeCheckout(repo, f"cannot be read ({why})")
+    return exc.issue()
 
 
 def unreadable(repo: Path) -> str:
@@ -1456,10 +1512,12 @@ def leftovers_snapshot(
     topics: TopicComparison = "requested",
     unit: UnitRefs | None = None,
     only: Collection[Path] | None = None,
+    shown: bool = False,
 ) -> Row:
     """What is open in the repositories of a workspace, or in `only` some of them.
 
-    The settings and the claims are always those of the whole workspace.
+    The settings and the claims are always those of the whole workspace. If it is only `shown`, one that is broken is
+    named and hides none of the others. Whoever decides something by it gets none of them then.
     """
     if unit is not None and (topics != "ancestry" or advisory):
         raise HarnessError("parity_invalid_unit_scope")
@@ -1468,7 +1526,9 @@ def leftovers_snapshot(
     # Hooks never walk topic history, even if a caller requests comparisons.
     comparison = "not_requested" if advisory else topics
     try:
-        asked = checked_workspace(workspace, children=only is None)
+        asked, broken = usable(workspace, children=only is None)
+        for exc in () if shown else broken.values():
+            raise exc
         ws = radar.canonical_workspace(asked)
     except UnsafeCheckout as exc:
         return {
@@ -1493,7 +1553,8 @@ def leftovers_snapshot(
         except HarnessError:
             # The scan of the workspace itself says what Git cannot read there.
             repos = radar.discover_repos(ws)
-    issues: list[Row] = []
+    repos = [repo for repo in repos if asked / repo.relative_to(ws) not in broken]
+    issues = [_issue(repo, exc) for repo, exc in broken.items()]
     try:
         settings: Row = policy(ws)
         # A member's inherited policy may configure other members too, and submodules.
@@ -1539,7 +1600,7 @@ def leftovers_snapshot(
         result = [scan(repo) for repo in repos]
     for r in result:
         issues.extend(r["issues"])
-    if not repos:
+    if not repos and not broken:
         issues.append(
             {
                 "code": "parity_no_repositories",

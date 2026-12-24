@@ -1727,6 +1727,7 @@ def snapshot(
         lease_minutes=int(cfg["lease_minutes"]),
         advisory=advisory,
         topics="requested" if compare_topics else "not_requested",
+        shown=True,
     )
     # What is said about this checkout is read from its own files, branch and history. The
     # inventory has every checkout of the workspace.
@@ -1971,7 +1972,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
     if repos:
         lines.append("Repos: " + " | ".join(_format_repo_chip(r) for r in repos))
     else:
-        lines.append("Repos: none detected")
+        some = any(i["code"] != "parity_no_repositories" for i in inventory["issues"])
+        lines.append(f"Repos: none {'that can be read' if some else 'detected'}")
     threads = cast(list[dict[str, Any]], data["threads"])
     lines.append(
         f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); "

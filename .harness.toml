@@ -121,6 +121,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/gc.py" = [
   "tests/test_gc_scope.py", "tests/test_cleanup_links.py", "packages/harness-core/tests/test_sensors_verify_gc.py",
   "tests/test_removal_layer.py",
+  "tests/test_broken_member.py",
 ]
 "packages/harness-core/src/harness_core/leak/repository.py" = [
   "tests/test_land_range.py", "packages/harness-core/tests/leak/test_leak_git.py",
@@ -521,6 +522,7 @@ effort = "xhigh"
   "tests/test_session_start_cost.py",
   "tests/test_which_workspace.py",
   "tests/test_workspace_members.py",
+  "tests/test_broken_member.py",
 ]
 "packages/harness-core/src/harness_core/read_budget.py" = [
   "packages/harness-cli/tests/test_session_budget.py",

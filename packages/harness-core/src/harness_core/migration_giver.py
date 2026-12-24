@@ -270,10 +270,17 @@ def give(
     return _ask(config, main, "give", actor, open=rows, folder=m["folder"], **more)
 
 
-def mains(config: paths.HarnessPaths, ws: Path, only: str) -> list[Path]:
-    """The repositories of a workspace that have migrations. Mostly that is one."""
+def mains(
+    config: paths.HarnessPaths, ws: Path, only: str, shown: bool = False
+) -> list[Path]:
+    """The repositories of a workspace that have migrations. Mostly that is one. For what is only `shown`, one that cannot
+    be opened hides none of the others."""
     ws = radar.canonical_workspace(ws)
-    some = {m["repo"] for m in migration_map.of_workspace(config, ws, only)}
+    if shown:
+        maps, _ = migration_map.each(config, ws, only)
+    else:
+        maps = migration_map.of_workspace(config, ws, only)
+    some = {m["repo"] for m in maps}
     repos = dict.fromkeys(radar.repo_owner(r) or r for r in parity.members(ws))
     return [repo for repo in repos if radar.repo_key(repo, ws) in some]
 

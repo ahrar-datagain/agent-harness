@@ -467,17 +467,13 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
     One that is broken has its own `.git` as its Git folder. Whoever reads that fails for this one alone, and names it."""
     from harness_core import parity
 
-    def store(repo: Path) -> Path:
-        try:
-            return parity.store(repo).resolve()
-        except HarnessError, OSError, ValueError:
-            return repo / ".git"
-
     if not folder.is_dir():
         return []
     around = (at for at in (folder, *folder.parents) if os.path.lexists(at / ".git"))
     top = next(around, folder)
-    return [(repo, store(repo)) for repo in parity.members(top)]
+    repos = parity.members(top)
+    found, _ = parity.apart(repos, lambda repo: parity.store(repo).resolve())
+    return [(repo, found.get(repo, repo / ".git")) for repo in repos]
 
 
 def linked(folder: Path) -> list[str]:

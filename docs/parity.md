@@ -309,6 +309,12 @@ both ways to say it: `--repo=.` and `--repo=./NAME`. Earlier versions wrote the 
 for both. An open item is still read right, by its checkout. Receipts, migration numbers
 and landings from then count for the workspace. Settings by folder name apply to both.
 
+**One repository of a workspace can be broken**, for example because its `.git` file leads to a folder that is gone.
+Whatever only shows something names it and shows the others all the same: `harness radar`, `harness brief`, `harness radar
+units`, `harness migration status` and who works where. Whatever changes something by the whole workspace, such as
+`harness gc`, refuses all of it. In the program the first is `parity.apart` (or `parity.usable`), the second
+`parity.checked_workspace`.
+
 `--workspace` can name a linked checkout of a repository, or the command can run in one.
 A landing means its repository then, with the root checkout, the settings, the items and
 the records of it. That linked checkout stays, also when it is the source: a landing does

@@ -1208,19 +1208,30 @@ def of_workspace(
     only: str = "",
     git: Path | None = None,
 ) -> list[Row]:
-    """The maps of every repository of a workspace that has migrations, or of one of them."""
+    """The maps of every repository of a workspace that has migrations, or of one of them. Whoever changes something by
+    them needs all of them, so one that cannot be opened is refused. `each` is for whoever only shows them."""
+    maps, broken = each(config, ws, only, git)
+    for exc in broken.values():
+        raise exc
+    return maps
+
+
+def each(
+    config: paths.HarnessPaths, ws: Path, only: str = "", git: Path | None = None
+) -> tuple[list[Row], dict[Path, parity.Broken]]:
+    """These maps, and the repositories that Git cannot open, each with the reason. Any other trouble, such as a setting
+    that makes no sense, is refused all the same."""
     ws = radar.canonical_workspace(ws)
-    found: list[Row] = []
     # Where only a worktree of a repository lies here, the map is that of the repository, by either name.
     names: dict[Path, set[str]] = {}
     for at in parity.members(ws):
         main = radar.repo_owner(at) or at
         called = {n for one in (at, main) for n in (one.name, radar.repo_key(one, ws))}
         names.setdefault(main, {""}).update(called)
-    for repo, called in names.items():
-        if only in called and git in (None, parity.store(repo)):
-            found += read(config, ws, repo)
-    return found
+    asked = (repo for repo, called in names.items() if only in called)
+    whole, broken = parity.apart(asked, parity.store)
+    mine = [repo for repo, store in whole.items() if git in (None, store)]
+    return [m for repo in mine for m in read(config, ws, repo)], broken
 
 
 def reader() -> None:
@@ -1246,9 +1257,7 @@ def reader() -> None:
         with files.exclusive_lock(lock, timeout_s=0):
             with suppress(*_ERRORS):
                 refresh_if_old(config, radar.canonical_workspace(folder))
-            of_workspace(
-                config, radar.resolve_workspace(folder, config=config), git=git
-            )
+            each(config, radar.resolve_workspace(folder, config=config), git=git)
     except HarnessError as exc:
         # Another one reads already.
         if exc.code != "state_lock_busy":

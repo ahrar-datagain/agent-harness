@@ -912,17 +912,20 @@ def run_migration(argv: Sequence[str]) -> int:
 
     why = ""
     if migration_giver.giver(config):
-        repos = migration_giver.mains(config, ws, repo_rel)
+        repos = migration_giver.mains(config, ws, repo_rel, shown=True)
         why = migration_giver.refresh(config, repos)
     items = locks.list_migrations(config, ws, repo_rel=repo_rel)
-    maps = migration_map.of_workspace(config, ws, only=repo_rel)
+    maps, broken = migration_map.each(config, ws, only=repo_rel)
+    unread = [
+        {"repo": repo.name, "why": parity.said_of(repo, exc)}
+        for repo, exc in broken.items()
+    ]
+    # Whoever has asked for that one alone has got nothing.
+    code = 1 if unread and not maps else 0
     if as_json:
-        print(
-            json.dumps(
-                {"workspace": str(ws), "migrations": items, "maps": maps}, indent=2
-            )
-        )
-        return 0
+        said = {"workspace": str(ws), "migrations": items, "maps": maps}
+        print(json.dumps({**said, "unread": unread}, indent=2))
+        return code
     here = Path(named or Path.cwd())
     if why:
         print(f"{why}.")
@@ -930,9 +933,11 @@ def run_migration(argv: Sequence[str]) -> int:
         place = migration_view.place_of(m, str(here.resolve()))
         whole = getattr(opts, "all", False)
         print(migration_view.render(m, place, radar.actor_ids(actor), whole))
-    if not maps:
+    for one in unread:
+        print(f"NOT READ: {one['repo']}, {one['why']}.")
+    if not maps and not unread:
         print(f"migrations ({ws.name}): no folder of migrations here")
-    return 0
+    return code
 
 
 def _applied(report: Mapping[str, Any]) -> str:
