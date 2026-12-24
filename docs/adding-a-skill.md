@@ -212,6 +212,8 @@ again after every edit.
 ## Try it in your agent
 
 Use the machine where the agent runs. Open the agent once to set it up.
+If that machine has an installed harness release, read
+[the next section](#on-a-machine-with-an-installed-release) first.
 Preview the installation first.
 
 ```sh
@@ -266,6 +268,56 @@ side effects. See [the shipped workflows](skill-checks.md) for
 further examples. Revisit the instructions after real misses and trim
 workarounds that are no longer needed.
 
+### On a machine with an installed release
+
+Where `~/.local/bin/harness` is an installed release, agents get their
+skills from that release and from nowhere else. No flag or setting changes
+this. There `skills install`, `onboard` and `doctor --fix` never link a
+checkout into an agent's skills folder, and `--release-root` is refused
+(`skill_release_only`). Your skill reaches those agents with the release
+that ships it.
+
+Do not copy an edited skill into an agent's folder by hand. No record names
+such a copy, so no later release replaces it, and every session on the machine
+reads it at once.
+
+To try an edited skill in Claude Code before then, with your own sign-in, link
+it into a throwaway project folder and start Claude Code there with the
+project's settings only:
+
+```sh
+trial="$(mktemp -d)"
+mkdir -p "$trial/.claude/skills"
+ln -s "$PWD/skills/release-notes" "$trial/.claude/skills/release-notes"
+cd "$trial" && claude --setting-sources project
+```
+
+Only that session reads your copy, and saved edits reach it at once. Without
+`--setting-sources project` the installed skill of the same name wins. With it
+the session also runs without your own settings, hooks and other skills.
+Delete the folder when you finish.
+
+Codex reads skills from `.agents/skills` in the folder it is started in, and
+shows both when two have the same name. That way has not been tried here, and
+none is known for Antigravity.
+
+To try the whole set, install into a scratch home. A home without an
+installed release links from the checkout exactly as described above.
+
+```sh
+scratch="$(mktemp -d)"
+HOME="$scratch" uv run harness skills install --home "claude=$scratch/.claude/skills"
+```
+
+Expect `claude / release-notes  installed` and `ok:` with a count. The
+links and their records are all inside the scratch folder. Nothing in your
+own home changes. If you set `XDG_STATE_HOME`, unset it for this command so
+the records stay there too.
+
+An agent loads the skill only when it starts with the same `HOME`. It has
+no sign-in there, so sign in first or run the trial on a machine without an
+installed release. Delete the scratch folder when you finish.
+
 ## Submit the change
 
 ```sh
@@ -299,8 +351,9 @@ uv run harness skills install
 ```
 
 Git updates `main` or reports it's current. Installation links new skills
-and removes links to retired skills. Skills found only in another copy
-keep their links.
+and deletes links to retired skills. Skills found only in another copy
+keep their links. On a machine with an installed release the new skill
+arrives with the next release instead, and the output says so.
 
 ## Common problems
 
@@ -319,8 +372,9 @@ For `left alone` (exit 3), check the reason. Only `install` adds the error code.
 | What you see | What to do |
 | --- | --- |
 | `left as it is. It comes from another checkout.` | No action needed. Only the other copy has this skill. |
-| `left alone. Cannot read the installation record` followed by a path (`skill_receipt_invalid`) | `Delete that file and run uv run harness skills install again.` Delete only the named `receipt.json`. |
+| `left alone. Cannot read the installation record` followed by a path (`skill_receipt_invalid`) | `If its permissions are not 0600, set them to that and run the same command again. Otherwise delete that file and run uv run harness skills install again.` Delete only the named `receipt.json`. |
 | `left alone. Something else has that name.` (`skill_path_occupied`) | `If this is your own older copy, move it outside the agent's skills folder and run uv run harness skills install again. If it is your own outdated link, delete just that link and run uv run harness skills install again. Otherwise, pick another name.` [Backup steps](#switch-to-the-shared-copy). |
+| `left as it is.` or `not closed yet` with a code that starts `skill_checkout_`, `skill_move_` or `skill_retired`, or `carries no skill bundle` | This machine has an installed release. See [Skills on a machine with an installed release](release-check.md#skills-on-a-machine-with-an-installed-release). |
 | Git says `Repository not found` | Check the URL under **Code**. Git may be using the wrong account. For SSH, `ssh -T -l git github.com` names the account in its greeting. For HTTPS, check the account saved for GitHub in your credential manager. If Git uses GitHub CLI to sign in, run `gh auth status --active --hostname github.com`. |
 | No checkout found | Return to the folder containing `README.md` and `pyproject.toml`. |
 | Invalid name or skill already exists | Choose a new lowercase name with single internal hyphens, or edit the existing skill. |

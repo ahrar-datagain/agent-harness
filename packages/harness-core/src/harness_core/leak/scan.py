@@ -309,6 +309,10 @@ class Scanner:
         return self.rs.binary_allowed(path)
 
     def _note_archive(self, run: ArchiveRun) -> None:
+        if run.cleanup_failures:
+            self._stats["archive_cleanup_failures"] = (
+                self._stats.get("archive_cleanup_failures", 0) + run.cleanup_failures
+            )
         self._stats["archive_depth"] = max(
             self._stats.get("archive_depth", 0), run.depth
         )
@@ -383,6 +387,10 @@ class Scanner:
             suffix, line, col, pid = item
             if covered and pid.startswith("scan."):
                 continue
+            # Keep matches in the sink for path redaction and clean-blob
+            # cache eligibility. Count them only once per emitted finding.
+            if self.rs.allow_literal(pid):
+                continue
             hit = Hit(self.display(prefix + suffix), line, col, pid)
             self._hits.add(hit)
             if self.evidence is not None:
@@ -410,7 +418,10 @@ class Scanner:
         hits = tuple(
             sorted(self._hits, key=lambda h: (h.path, h.line, h.col, h.pattern_id))
         )
-        return ScanResult(hits, self.rs.notes, tuple(sorted(self._stats.items())))
+        notes = self.rs.notes
+        if failed := self._stats.get("archive_cleanup_failures"):
+            notes = (*notes, f"archive_cleanup_failed count={failed}")
+        return ScanResult(hits, notes, tuple(sorted(self._stats.items())))
 
     def __repr__(self) -> str:
         return f"Scanner(hits={len(self._hits)})"
@@ -558,7 +569,7 @@ def scan_json_text(rs: Ruleset, document: str, *, path: str = "fields") -> ScanR
     return scan_fields(rs, value, path=path)
 
 
-def _regular_reader(path: str, flags: int) -> int:
+def regular_reader(path: str, flags: int) -> int:
     """Opener shared by the tree and archive scanners. Validate what we opened."""
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
@@ -591,7 +602,7 @@ def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
         sink.add("", 0, 0, "scan.not_regular")
         return
     try:
-        with open(full, "rb", opener=_regular_reader) as handle:
+        with open(full, "rb", opener=regular_reader) as handle:
             first = read_upto(handle.read, SEGMENT_BYTES)
             if sc.evidence is not None:
                 kind = sc.object_content(sink, first, handle.read, substring=True)
@@ -687,7 +698,7 @@ def scan_archive(
         kind = sc.content(sink, "", first, read, substring=True, run=None)
     else:
         try:
-            with open(source, "rb", opener=_regular_reader) as handle:
+            with open(source, "rb", opener=regular_reader) as handle:
                 first = read_upto(handle.read, SEGMENT_BYTES)
                 if archive_kind(first) is not None:
                     handle.seek(0)

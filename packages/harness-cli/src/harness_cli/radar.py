@@ -1,0 +1,975 @@
+"""CLI commands for live shared-checkout radar, auto-brief, and safe landing checks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any, Final, cast
+
+from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
+from harness_core.guard import settings
+
+from . import private_list, review_hooks
+
+
+def hook_entry(
+    event: str, root: Path, is_codex: bool, acp: bool = False
+) -> settings.Registration:
+    return review_hooks.entry("radar", event, root, is_codex, acp)
+
+
+_CHANGING: Final = (
+    *("environment", "thread", "link", "title", "machine", "state", "finished"),
+    "places",
+)
+
+
+def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
+    if explicit is not None:
+        return explicit.resolve()
+    return radar.resolve_workspace(config=config)
+
+
+# A command of ours in a line, up to where its own words begin. The proof check ends a
+# sentence with its command and puts no quotes around it.
+_NAMED: Final = re.compile(
+    r"(`harness (?:work|verify|land|consult|ui)|\b[Rr]un harness verify)(?= )"
+    r"(?![^`]*--workspace)"
+)
+# A command on its own. A note in it can hold anything, a quote too.
+_ALONE: Final = re.compile(
+    r"\A(harness (?:work|verify|land|consult|ui))(?= )(?!.*--workspace)", re.DOTALL
+)
+# The members of a result whose text this program wrote. Titles, notes, a reviewer's
+# words and what a test printed are somebody else's, and stay as they are.
+_OUR_LINES: Final = frozenset(
+    {
+        *("reasons", "message", "hint", "fix", "warnings", "elsewhere", "not_closed"),
+        *("command", "commands", "next", "next_command", "not_tested"),
+        *("deployment_pending", "not_judged_here", "gaps", "closed_item"),
+    }
+)
+
+
+def typed_here[T](value: T, ws: Path, config: paths.HarnessPaths) -> T:
+    """A line or a result as it is printed: each command in it is for this workspace.
+
+    What is stored names no folder, so a line has none. The person who reads it can have
+    asked about another workspace than the one they are in, and there the command would
+    act on theirs. Every command that prints such lines passes them through here.
+    """
+    if radar.resolve_workspace(config=config) == ws:
+        return value
+    option = shlex.quote(f"--workspace={ws}")
+
+    def said(part: Any, ours: bool) -> Any:
+        if isinstance(part, str):
+            if not ours:
+                return part
+            command = _ALONE if part.startswith("harness ") else _NAMED
+            return command.sub(lambda m: f"{m[1]} {option}", part)
+        if isinstance(part, Mapping):
+            rows = cast(Mapping[str, Any], part)
+            return {name: said(row, name in _OUR_LINES) for name, row in rows.items()}
+        if isinstance(part, list | tuple):
+            return [said(row, ours) for row in cast(Sequence[Any], part)]
+        return part
+
+    return cast(T, said(value, True))
+
+
+def run_radar(argv: Sequence[str]) -> int:
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--workspace",
+        dest="sub_workspace",
+        type=Path,
+        default=None,
+        help="Workspace root (auto-detected by default).",
+    )
+    sub_common.add_argument(
+        "--json",
+        dest="sub_json",
+        action="store_true",
+        default=False,
+        help="Print JSON output.",
+    )
+
+    cli = argparse.ArgumentParser(
+        prog="harness radar",
+        description="Live git-aware cross-worktree radar: track active thread claims, collisions, drift, locks, and dirty hotspots.",
+    )
+    cli.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Workspace root (auto-detected by default).",
+    )
+    cli.add_argument(
+        "--json", action="store_true", default=False, help="Print JSON output."
+    )
+    cli.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 3 on unowned leftovers or collisions.",
+    )
+    sub = cli.add_subparsers(dest="action")
+
+    sub.add_parser(
+        "units",
+        parents=[sub_common],
+        help="Read open sources and local evidence across the workspace.",
+    )
+    status_p = sub.add_parser(
+        "status",
+        parents=[sub_common],
+        help="Show active threads, claimed files, collisions, drift, and dirty hotspots.",
+    )
+    status_p.add_argument("--check", dest="sub_check", action="store_true")
+    threads_p = sub.add_parser(
+        "threads",
+        parents=[sub_common],
+        help="Every open T3 thread on every machine that works in these repositories, and what it changes.",
+    )
+    threads_p.add_argument(
+        "--all", action="store_true", help="The threads of every project."
+    )
+    who_p = sub.add_parser(
+        "who",
+        parents=[sub_common],
+        help="Show owners for specific paths (or full status when no paths given).",
+    )
+    who_p.add_argument(
+        "paths", nargs="*", help="Optional path(s) to look up active Radar owners for."
+    )
+
+    claim = sub.add_parser(
+        "claim",
+        parents=[sub_common],
+        help="Claim one or more workspace paths for this thread.",
+    )
+    claim.add_argument(
+        "paths", nargs="+", help="Relative or absolute paths inside the workspace."
+    )
+    claim.add_argument(
+        "--goal", default="", help="Short 1-line goal for peer visibility."
+    )
+
+    rel = sub.add_parser(
+        "release",
+        parents=[sub_common],
+        help="Release claimed paths (or all claims for this thread).",
+    )
+    rel.add_argument(
+        "paths", nargs="*", help="Specific paths to release; omit to release all."
+    )
+    rel.add_argument(
+        "--thread", help="Release claims for a specific thread ID instead of current."
+    )
+
+    sub.add_parser("prune", parents=[sub_common], help="Remove expired radar claims.")
+
+    cfg_cmd = sub.add_parser(
+        "config",
+        parents=[sub_common],
+        help="View or update per-workspace radar settings.",
+    )
+    cfg_cmd.add_argument(
+        "--lease-minutes",
+        type=int,
+        help="Inactivity lease expiry in minutes (5-10080).",
+    )
+    cfg_cmd.add_argument(
+        "--session-step-budget",
+        type=int,
+        help="Positive automatic read allowance in sampled SQLite steps plus fetched bytes.",
+    )
+    cfg_cmd.add_argument(
+        "--scratch-warn-mb",
+        type=int,
+        help="/dev/shm warning threshold in MB (16-65536).",
+    )
+    toggle = cfg_cmd.add_mutually_exclusive_group()
+    toggle.add_argument(
+        "--enable",
+        action="store_true",
+        help="Enable radar advisory hooks in this workspace.",
+    )
+    toggle.add_argument(
+        "--disable",
+        action="store_true",
+        help="Disable radar advisory hooks in this workspace.",
+    )
+    wtoggle = cfg_cmd.add_mutually_exclusive_group()
+    wtoggle.add_argument(
+        "--whispers-on",
+        action="store_true",
+        help="Enable silent-on-clean PostToolUse AST sensor whispers (default).",
+    )
+    wtoggle.add_argument(
+        "--whispers-off",
+        action="store_true",
+        help="Disable PostToolUse AST sensor whispers in this workspace.",
+    )
+
+    hooks_cmd = sub.add_parser(
+        "hooks",
+        help="Manage advisory-only (zero PreToolUse) radar hooks across Claude, Codex, and Antigravity.",
+    )
+    hsub = hooks_cmd.add_subparsers(dest="hook_action", required=True)
+    for name in ("show", "add", "status", "remove"):
+        hp = hsub.add_parser(name)
+        hp.add_argument("--agent", choices=("claude", "codex", "antigravity"))
+        if name in ("add", "remove"):
+            hp.add_argument("--dry-run", action="store_true")
+
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    action = opts.action or "status"
+    ws_arg = getattr(opts, "sub_workspace", None) or opts.workspace
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
+
+    check = bool(opts.check or getattr(opts, "sub_check", False))
+    if check and action != "status":
+        cli.error("--check applies to radar status only")
+    if action == "units":
+        from harness_core import unit_board
+
+        report = unit_board.observe(
+            config, ws_arg or radar.resolve_workspace(config=config)
+        )
+        print(json.dumps(report) if as_json else unit_board.render(report))
+        return 0 if report["repos"] else 1
+    if action == "hooks":
+        hook_opts = argparse.Namespace(
+            action=opts.hook_action,
+            agent=opts.agent,
+            dry_run=getattr(opts, "dry_run", False),
+        )
+        return review_hooks.manage("radar", hook_entry, hook_opts, config)
+
+    ws = _resolve_ws(ws_arg, config)
+    actor = radar.current_actor()
+
+    if action == "threads":
+        from harness_core import neighbours_list, threads
+
+        now = time.time()
+        found = neighbours_list.listing(config.state, None if opts.all else ws, now)
+        if as_json:
+            print(json.dumps(found))
+        else:
+            lines = neighbours_list.lines_of(found, now)
+            none = (
+                "No thread has been read yet." if threads.machine() else "No T3 here."
+            )
+            print("\n".join(lines) or none)
+        return 0
+
+    if action == "claim":
+        claimed, collisions = radar.claim_paths(
+            config, ws, actor, opts.paths, goal=opts.goal, source="manual"
+        )
+        out: dict[str, Any] = {
+            "workspace": str(ws),
+            "thread_id": actor.thread_id,
+            "claimed": claimed,
+            "collisions": [
+                {
+                    "path": c.path,
+                    "thread_id": c.thread_id,
+                    "provider": c.provider,
+                    "goal": c.goal,
+                }
+                for c in collisions
+            ],
+        }
+        if as_json:
+            print(json.dumps(out))
+        else:
+            print(f"Claimed {len(claimed)} path(s) for {actor.thread_id} in {ws.name}.")
+            if collisions:
+                print("WARNING — active peer collisions (steer owner to coordinate):")
+                for c in collisions:
+                    goal = f" ({c.goal})" if c.goal else ""
+                    print(f"  ! {c.path} -> {c.thread_id}{goal}")
+        return 3 if collisions else 0
+
+    if action == "release":
+        target_thread = opts.thread or actor.thread_id
+        removed = radar.release_paths(config, ws, target_thread, opts.paths or None)
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "workspace": str(ws),
+                        "thread_id": target_thread,
+                        "released": removed,
+                    }
+                )
+            )
+        else:
+            print(f"Released {removed} claim(s) for {target_thread} in {ws.name}.")
+        return 0
+
+    if action == "prune":
+        removed = radar.prune_expired(config, ws)
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "pruned": removed}))
+        else:
+            print(f"Pruned {removed} expired claim(s) in {ws.name}.")
+        return 0
+
+    if action == "config":
+        enabled_arg: bool | None = None
+        if opts.enable:
+            enabled_arg = True
+        elif opts.disable:
+            enabled_arg = False
+        whispers_arg: bool | None = None
+        if opts.whispers_on:
+            whispers_arg = True
+        elif opts.whispers_off:
+            whispers_arg = False
+        saved = radar.configure(
+            config,
+            ws,
+            lease_minutes=opts.lease_minutes,
+            scratch_warn_mb=opts.scratch_warn_mb,
+            session_step_budget=opts.session_step_budget,
+            enabled=enabled_arg,
+            whispers=whispers_arg,
+        )
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "settings": saved}))
+        else:
+            print(
+                f"Radar settings ({ws.name}): enabled={saved['enabled']} "
+                f"whispers={saved['whispers']} "
+                f"session_step_budget={saved['session_step_budget']} "
+                f"lease_minutes={saved['lease_minutes']} scratch_warn_mb={saved['scratch_warn_mb']}"
+            )
+        return 0
+
+    # who <path...> lookup mode
+    who_paths = list(getattr(opts, "paths", ()) or ())
+    if action == "who" and who_paths:
+        claims, _ = radar.active_claims(config, ws)
+        holders_by_actor, _ = radar.reported_claims(claims)
+        by_path: dict[str, list[radar.ClaimRecord]] = {}
+        for c in holders_by_actor:
+            by_path.setdefault(c.path, []).append(c)
+        from harness_core import neighbours, neighbours_list
+
+        everywhere = neighbours_list.listing(config.state, ws, time.time())
+        results: list[dict[str, Any]] = []
+        for raw in who_paths:
+            norm = radar.normalize_claim_path(ws, raw) or raw
+            # Whoever has claimed a folder has claimed what is in it.
+            around = (norm, *map(str, PurePosixPath(norm).parents))
+            holders = [one for at in around for one in by_path.get(at, [])]
+            changing = neighbours_list.holding(everywhere, ws, norm)
+            results.append(
+                {
+                    "path": norm,
+                    "holders": [
+                        {
+                            "thread_id": h.thread_id,
+                            "provider": h.provider,
+                            "goal": h.goal,
+                            "source": h.source,
+                            "claimed": h.path,
+                        }
+                        for h in holders
+                    ],
+                    "changing": [
+                        {key: row[key] for key in _CHANGING} for row in changing
+                    ],
+                }
+            )
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "paths": results}))
+        else:
+            for row in results:
+                holders_list = cast(list[dict[str, Any]], row["holders"])
+                if not holders_list:
+                    print(f"  {row['path']}: unclaimed")
+                else:
+                    desc = ", ".join(
+                        f"{h['thread_id']} ({h['provider']}"
+                        + (
+                            f", has {h['claimed']}/)"
+                            if h["claimed"] != row["path"]
+                            else ")"
+                        )
+                        for h in holders_list
+                    )
+                    print(f"  {row['path']}: {desc}")
+                for one in cast(list[dict[str, Any]], row["changing"]):
+                    where = ", ".join(one["places"]) or "the file"
+                    way = neighbours.send(one["environment"], one["thread"])
+                    way = "finished, don't write there" if one["finished"] else way
+                    print(
+                        f"    {neighbours.called(one)} on {one['machine']} changes {where} · {way}"
+                    )
+        return 0
+
+    # status / who (no paths)
+    snap = radar.snapshot(config, ws, self_thread=actor.thread_id, compare_topics=check)
+    if check:
+        parity.require_workspace(snap["leftovers"])
+    if as_json:
+        if not check:
+            snap["leftovers"] = parity.display_snapshot(snap["leftovers"])
+        print(json.dumps(snap))
+    else:
+        print(radar.format_radar_text(snap))
+    return 3 if check and (snap["collisions"] or not snap["leftovers"]["ready"]) else 0
+
+
+def run_brief(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness brief",
+        description="Print a compact (<10-line) situational brief for the current workspace.",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    cli.add_argument(
+        "--quiet-if-clean",
+        action="store_true",
+        help="Emit nothing if there are no active peers, collisions, warnings, or large dirty buildup.",
+    )
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+    text, data = radar.build_brief(
+        config,
+        ws,
+        self_thread=actor.thread_id,
+        quiet_if_clean=opts.quiet_if_clean,
+    )
+    if opts.json:
+        data["leftovers"] = parity.display_snapshot(data["leftovers"])
+        print(json.dumps({"brief": text, "snapshot": data}))
+    elif text:
+        print(text)
+    return 0
+
+
+def _print_comparison(report: dict[str, Any]) -> None:
+    print(f"  {report['older_count']} older finding(s)")
+    for step in report.get("steps", []):
+        if step.get("comparison") == "not compared":
+            print(f"  [not compared] {step['repo']} / {step['name']}")
+    for error in report["comparison_errors"]:
+        print(f"  [unverified] {error}")
+    for note in report["comparison_notes"]:
+        print(f"  [note] {note}")
+    for item in report["format_findings"]:
+        print(f"  [ruff-format] {item['path']}:{item['line']}")
+    for item in report["lint_findings"]:
+        print(f"  [{item['rule']}] {item['path']}:{item['line']}:{item['col']}")
+    for item in report["older_findings"]:
+        print(
+            f"  [older] {item['path']}:{item['line']} ({item.get('rule') or item.get('pattern')})"
+        )
+
+
+def _quick_files(
+    workspace: Path, values: list[str], as_json: bool, *, explicit: bool
+) -> list[str]:
+    """Resolve shell paths from the invoking member before workspace normalization."""
+    here = Path.cwd()
+    resolved: list[str] = []
+    for value in values:
+        candidate = workspace / value
+        if not explicit and here.is_relative_to(workspace) and here != workspace:
+            local = here / value
+            if local.exists() or not candidate.exists():
+                candidate = local
+        if candidate.is_dir():
+            hint = "Pass individual changed file paths. A folder may include unrelated edits."
+        elif path := radar.normalize_claim_path(workspace, candidate):
+            resolved.append(path)
+            continue
+        else:
+            hint = "A supplied file path is invalid or outside the selected workspace."
+        print(
+            json.dumps({"ok": False, "status": "usage_error", "hint": hint})
+            if as_json
+            else hint
+        )
+        raise SystemExit(2)
+    return resolved
+
+
+def _print_input_notes(steps: list[dict[str, Any]]) -> None:
+    for note in dict.fromkeys(
+        step[key]
+        for step in steps
+        for key in ("reuse_error", "input_note")
+        if key in step
+    ):
+        print(f"  [receipt] {note}")
+
+
+def print_unproved(proof: dict[str, Any]) -> None:
+    print(
+        "  The verification result stands, but it cannot prove this tree. "
+        + proof["message"]
+    )
+
+
+def print_strict_evidence(report: dict[str, Any]) -> None:
+    _print_input_notes(report.get("steps", []))
+    if note := report.get("strict_note"):
+        print(f"  [strict] {note}")
+    for failure in report.get("actionable_failures", []):
+        if failure["rule"].startswith("strict."):
+            print(
+                f"  [{failure['rule']}] {failure['path']} — {failure['message']}\n    {failure['fix']}"
+            )
+
+
+@private_list.with_report
+def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness land-check",
+        description="Pre-landing safety check for path-scoped commits with Tree-SHA receipt reuse.",
+    )
+    cli.add_argument(
+        "paths",
+        nargs="*",
+        help="Paths to verify (defaults to this thread's active Radar claims).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    cli.add_argument(
+        "--strict",
+        action="store_true",
+        help="Enforce a passing verification receipt (running verify if needed) plus all AST/leak/collision gates.",
+    )
+    cli.add_argument(
+        "--no-receipt",
+        action="store_true",
+        help="Skip Tree-SHA verification receipt reuse and re-scan directly.",
+    )
+    cli.add_argument(
+        "--skip-sensors",
+        action="store_true",
+        help="Skip architectural AST sensors (run collisions + leak scan only).",
+    )
+    cli.add_argument(
+        "--require-visual",
+        action="store_true",
+        help="Require a fresh Tree-SHA Visual Proof Receipt covering all affected default UI routes.",
+    )
+    cli.add_argument(
+        "--review-packet",
+        action="store_true",
+        help="Emit a context-rich, architecture-grounded review packet for cross-provider critique.",
+    )
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+    workspace_policy.validate(ws)
+    workspace_policy.settled(ws)
+    report = radar.land_check(
+        config,
+        ws,
+        actor,
+        _quick_files(ws, opts.paths, opts.json, explicit=opts.workspace is not None),
+        scan=scan,
+        include_sensors=not opts.skip_sensors,
+        review_packet=opts.review_packet,
+        strict=opts.strict,
+        use_receipt=not opts.no_receipt,
+        require_visual=opts.require_visual,
+    )
+    if opts.review_packet:
+        print_strict_evidence(report)
+        if not report["targets"]:
+            print(
+                "No target paths provided and no active Radar claims for this thread.",
+            )
+            return 2
+        if (
+            report["leak_hits"]
+            or report["comparison_errors"]
+            or any(r["category"] == "leak" for r in report["older_findings"])
+        ):
+            print(
+                "Refusing to emit review packet while leak hits are present. Fix leaks first."
+            )
+            return 3
+        print(radar.build_review_packet(ws, report))
+        return 0 if report["ok"] else 3
+    if opts.json:
+        print(json.dumps(report))
+    else:
+        targets = cast(list[str], report["targets"])
+        collisions = cast(list[dict[str, Any]], report["collisions"])
+        leaks = cast(list[dict[str, Any]], report["leak_hits"])
+        arch_hits = cast(list[dict[str, Any]], report.get("sensor_findings", []))
+        scratch = cast(list[dict[str, Any]], report["scratch_warnings"])
+        rcpt = cast(dict[str, Any] | None, report.get("receipt"))
+        if not targets:
+            print(
+                "No target paths provided and no active Radar claims for this thread. "
+                "Pass paths explicitly: harness land-check <path> ..."
+            )
+            return 2
+        status = (
+            "UNVERIFIED"
+            if report["comparison_errors"]
+            else "OK"
+            if report["ok"]
+            else "BLOCKED"
+        )
+        rcpt_tag = (
+            f", receipt={rcpt['receipt_id']}{'[cached]' if rcpt.get('cached') else ''}"
+            if rcpt
+            else ""
+        )
+        print(
+            f"land-check: {status} ({len(targets)} path(s), "
+            f"{len(collisions)} peer collision(s), {len(leaks)} leak hit(s), "
+            f"{len(arch_hits)} arch sensor hit(s), "
+            f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
+        )
+        _print_comparison(report)
+        print_strict_evidence(report)
+        if rcpt and rcpt.get("unselected_importers") is not None:
+            print(
+                f"  [receipt] {rcpt['unselected_importers']} importing Python test file(s) outside that selection"
+            )
+        for col in collisions:
+            peers = ", ".join(p["thread_id"] for p in col["peers"])
+            print(f"  [collision] {col['path']} is claimed by active peer: {peers}")
+        for hit in leaks[:10]:
+            print(
+                f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
+            )
+        for sf in arch_hits[:10]:
+            print(
+                f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
+                f"    fix: {sf['fix']}"
+            )
+        for step in cast(list[dict[str, Any]], report.get("steps", [])):
+            if not step.get("ok"):
+                print(
+                    f"  [verify-FAIL] {step['repo']} / {step['name']} ({step['duration_ms']}ms)"
+                )
+        for miss in cast(list[str], report["missing"])[:10]:
+            print(f"  [missing] {miss}")
+        if scratch:
+            top = scratch[0]
+            print(
+                f"  [scratch] {top['path']} ({top['size_mb']} MB, {top['age_hours']}h old)"
+            )
+        if report.get("same_provider_review_warning"):
+            print(f"  [review-warning] {report['same_provider_review_warning']}")
+        if report.get("consult_suggestion"):
+            print(f"  [consult] {report['consult_suggestion']}")
+        vp = cast(dict[str, Any] | None, report.get("visual_proof"))
+        if vp:
+            for w in cast(list[str], vp.get("warnings", []))[:6]:
+                print(f"  [visual] {w}")
+            for r in cast(list[str], vp.get("reasons", []))[:6]:
+                print(f"  [visual-BLOCK] {r}")
+        if report["ok"] and report["safe_git_add"]:
+            print(f"Safe path-scoped stage: {report['safe_git_add']}")
+    return 0 if report["ok"] else 3
+
+
+def run_sensors(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness sensors",
+        description="Run fast architectural AST sensors with actionable remediation hints.",
+    )
+    cli.add_argument(
+        "paths",
+        nargs="*",
+        help="Paths to scan (defaults to current thread's Radar claims).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+    if opts.paths:
+        targets = sorted(
+            {
+                p
+                for raw in opts.paths
+                if (p := radar.normalize_claim_path(ws, raw)) is not None
+            }
+        )
+    else:
+        claims, _ = radar.active_claims(config, ws)
+        targets = radar.owned_paths(claims, radar.actor_ids(actor))
+    if not targets:
+        print("No target paths provided and no active Radar claims for this thread.")
+        return 2
+    findings = sensors.scan_paths(ws, targets)
+    if opts.json:
+        print(
+            json.dumps(
+                {
+                    "ok": not findings,
+                    "workspace": str(ws),
+                    "targets": targets,
+                    "findings": [f.to_dict() for f in findings],
+                }
+            )
+        )
+    else:
+        if not findings:
+            print(f"sensors: OK ({len(targets)} path(s), 0 findings)")
+        else:
+            print(f"sensors: {len(findings)} finding(s) across {len(targets)} path(s):")
+            for f in findings:
+                print(f"  [{f.rule}] {f.path}:{f.line} — {f.message}")
+                print(f"    fix: {f.fix}")
+    return 0 if not findings else 3
+
+
+def _print_import_gaps(gaps: dict[str, Any], disabled: bool) -> None:
+    if not gaps["incomplete"] and not gaps["count"]:
+        return
+    if gaps["incomplete"]:
+        print("  [incomplete] Could not inspect " + ", ".join(gaps["incomplete"]))
+    elif gaps["sources"]:
+        print(
+            f"  {gaps['count']} distinct importing Python test file(s) outside this selection"
+        )
+    if disabled and gaps["sources"]:
+        print("  Omit --no-tests to run mapped tests.")
+    for source, row in gaps["sources"].items():
+        if row["count"]:
+            remaining = row["count"] - len(row["tests"])
+            more = f" ({remaining} more in --json)" if remaining else ""
+            print(
+                f"  [not selected] {source} has {row['count']} importing test file(s){more}"
+            )
+            print(f"    [verify.mappings] entry  {row['mapping']}")
+    print("  " + gaps["limitations"])
+
+
+def run_verify_changed(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness verify",
+        description="Changed-files-only fast verification loop with Tree-SHA receipts (AST sensors + lint + typecheck + mapped tests).",
+    )
+    cli.add_argument(
+        "paths",
+        nargs="*",
+        help="Paths to verify (defaults to current thread's Radar claims).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument(
+        "--work",
+        dest="work_id",
+        default="",
+        metavar="ID",
+        help="Verify every file of this work item, open or closed, and any path given. Nothing is recorded on the item.",
+    )
+    cli.add_argument(
+        "--no-tests",
+        action="store_true",
+        help="Skip mapped unit tests (lint/typecheck/sensors only).",
+    )
+    cli.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Force re-running all checks instead of reusing a fresh Tree-SHA receipt.",
+    )
+    cli.add_argument(
+        "--no-flaky-retry",
+        action="store_true",
+        help="Disable 1x quarantine retry for known-flaky test steps.",
+    )
+    cli.add_argument(
+        "--unmapped",
+        action="store_true",
+        help="List all source files with no selected tests across the workspace, without running checks.",
+    )
+    cli.add_argument(
+        "--fix",
+        action="store_true",
+        help="Auto-format only the target files before checking.",
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    if opts.unmapped:
+        if (
+            opts.paths
+            or opts.work_id
+            or opts.no_tests
+            or opts.no_cache
+            or opts.no_flaky_retry
+            or opts.fix
+        ):
+            cli.error("--unmapped accepts only --workspace and --json")
+        from harness_core import unmapped
+
+        inventory = unmapped.inventory(ws)
+        if opts.json:
+            print(json.dumps(inventory))
+        else:
+            print(f"{inventory['count']} source file(s) with no selected tests")
+            for name in inventory["unmapped"]:
+                print(f"  {name}")
+            print(inventory["limitations"])
+        return 0
+    actor = radar.current_actor()
+    targets = _quick_files(
+        ws, opts.paths, opts.json, explicit=opts.workspace is not None
+    )
+    if opts.work_id:
+        from harness_core import work
+
+        try:
+            targets = work.files_to_run(config, ws, actor, opts.work_id, targets)
+        except work.LocalRefusal as exc:
+            told = {"ok": False, "status": "usage_error", "hint": exc.said}
+            print(json.dumps(told) if opts.json else exc.said)
+            return 2
+    report = verify.verify_changed(
+        config,
+        ws,
+        actor,
+        targets,
+        run_tests=not opts.no_tests,
+        fix_format=opts.fix,
+        use_cache=not opts.no_cache,
+        retry_flaky=not opts.no_flaky_retry,
+    )
+    from harness_core import watchdog
+
+    watchdog.command_result(config, ws, actor, "verify", report)
+    if opts.json:
+        print(json.dumps(report))
+    else:
+        if not report["targets"]:
+            print(str(report.get("hint", "No target paths to verify.")))
+            return 2
+        status = "OK" if report["ok"] else str(report["status"]).upper()
+        steps = cast(list[dict[str, Any]], report["steps"])
+        arch_hits = cast(list[dict[str, Any]], report["sensor_findings"])
+        cache_tag = " [receipt cached]" if report.get("cached") else ""
+        rcpt_tag = (
+            f", receipt={report['receipt_id']}" if report.get("receipt_id") else ""
+        )
+        print(
+            f"verify: {status}{cache_tag} status={report['status']} ({len(report['targets'])} path(s), "
+            f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms{rcpt_tag})"
+        )
+        proof = report.get("verification_proof")
+        if proof and proof["grade"] is None:
+            print_unproved(proof)
+        elif proof and proof["grade"] == "surroundings":
+            print("  " + proof["message"])
+        _print_comparison(report)
+        for hit in report["leak_hits"]:
+            print(
+                f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
+            )
+        for path in report.get("untested", []):
+            print(f"  [untested] {path}")
+        _print_import_gaps(report["import_gaps"], opts.no_tests)
+        for fw in cast(list[str], report.get("flaky_warnings", [])):
+            print(f"  [FLAKY] {fw}")
+        _print_input_notes(steps)
+        for sf in arch_hits[:10]:
+            print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
+            print(f"    fix: {sf['fix']}")
+        for step in steps:
+            mark = step.get("status", "passed" if step["ok"] else "failed")
+            runtime = f" {step['runtime']}" if step.get("runtime") else ""
+            print(
+                f"  [{mark}] {step['repo']} / {step['name']} ({step['duration_ms']}ms){runtime}"
+            )
+            if not step["ok"] and step["output"]:
+                for ln in str(step["output"]).splitlines()[:15]:
+                    print(f"    {ln}")
+    if not report["targets"]:
+        return 2
+    if report["status"] == "timeout":
+        return 124
+    return 0 if report["ok"] else 3
+
+
+def run_gc(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness gc",
+        description="Continuous workspace & state garbage collection (read-only by default; safe cleanup with --fix).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument(
+        "--worktrees",
+        action="store_true",
+        help="Inspect (and with --fix, safely remove) clean fully-merged linked worktrees.",
+    )
+    cli.add_argument(
+        "--branches",
+        action="store_true",
+        help="Inspect (and with --fix, safely delete by expected commit) merged non-protected local branches.",
+    )
+    cli.add_argument(
+        "--fix",
+        action="store_true",
+        help="Safely remove expired claims, dead >24h git locks, and (with --worktrees/--branches) merged worktrees/branches.",
+    )
+    cli.add_argument(
+        "--check",
+        action="store_true",
+        help="Also exit 3 on drift from the cached remote line.",
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    cli.add_argument(
+        "--scratch",
+        action="store_true",
+        help="With --fix, remove only stale unused directories with this workspace’s scratch prefix.",
+    )
+    opts = cli.parse_args(list(argv))
+    if opts.scratch and not opts.fix:
+        cli.error("--scratch requires --fix")
+    config = paths.resolve()
+    ws = opts.workspace or _resolve_ws(None, config)
+    report = gc.run_gc(
+        config,
+        ws,
+        apply=opts.fix,
+        include_worktrees=opts.worktrees,
+        include_branches=opts.branches,
+        check_parity=opts.check,
+        scratch=opts.scratch,
+    )
+    if opts.json:
+        if not opts.check:
+            report["leftovers"] = parity.display_snapshot(report["leftovers"])
+        print(json.dumps(report))
+    else:
+        print(gc.format_gc_text(report))
+    return 3 if (opts.check and not report["ok"]) or report.get("repair_failed") else 0

@@ -23,6 +23,8 @@ Use one `--env NAME` per application setting you need. The names stay in your pr
 
 Choose a private command during project setup for a different test program. Enter one direct, offline command during approval. You can quote arguments. There is no shell expansion, pipeline or automatic installation. Never enter a credential in the command. Private mode always reports only the command exit, even for a direct pytest call. For test counts, set the project’s suite to pytest with `harness project propose --suite pytest`, review the shared change and approve it locally.
 
+The shared file can only say `python`, and many machines have no program of that name outside an environment. If your terminal has none on its path, approval proposes `.venv/bin/python` of this project and shows where it is before anything runs. Folders above the project are not searched. Without that one either, activate the project's environment and approve again.
+
 The executable location is pinned locally. An agent's different search path cannot select a different interpreter. Restore a missing executable or approve its replacement.
 
 For an optional test with a real substitute, use `--optional 3=1` during approval. The numbers refer to the displayed collection. Explain why test 3 may be skipped when test 1 passes. A substitute must actually pass. The exception lasts seven days by default, ending sooner if approval ends. Choose another period with `--optional-days`, up to the end of the approval. An approved skip has a separate line with its end date. Neither a skip nor an expected failure counts as a pass. After the exception ends the case is required again. You can run the suite as usual. Another skip then means incomplete coverage.

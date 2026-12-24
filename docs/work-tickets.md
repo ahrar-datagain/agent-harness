@@ -1,0 +1,378 @@
+# Work items and their tickets
+
+`harness work start` makes a work item and its Colophon ticket. This page covers what a ticket can be
+given, what happens when Colophon refuses a call, and how a work item that is still waiting for its ticket
+is completed.
+
+## Which ticket program runs
+
+The harness runs the ticket program that is named: by `HARNESS_COLOPHON_BIN`, or by the `binary` argument
+of a Python call. Only the installed release (the one `~/.local/bin/harness` points to) also looks for
+`colophon` on the path.
+
+Every other build finds no ticket program by itself: a checkout or a worktree run with `uv run harness`,
+an export of a tree, a wheel in a test or CI environment. It answers as where the program is not installed.
+A start is saved and waits, a close or a hand-in queues its comment and transition, and `harness work sync`
+from the installed release sends them. So a test run, a probe and CI behave the same on every machine, and
+none of them can reach a real ticket by accident. Such a build says so wherever it says why tickets are
+offline, and `harness doctor` prints the one line that allows real tickets on purpose:
+
+```
+HARNESS_COLOPHON_BIN="$(sh -c 'command -v colophon || { echo "colophon is not on the path" >&2; false; }')" && export HARNESS_COLOPHON_BIN
+```
+
+The line names the program by its place on the path. When `colophon` is not on the path it says so, fails
+and exports nothing; an alias or a shell function of that name is never taken for the program.
+
+The installed release under a home that is not the user's finds no launcher there and needs the same line.
+Which build a process is, it works out once and keeps: a process that was running before an installation
+existed, or across an upgrade, keeps its answer until it ends. Only the launcher and its prefix are asked,
+not the release record, and an answer that could not be worked out, because a launcher is there and cannot be
+read, is not kept: the next call asks again. Where no program is found, every ticket call
+says why: `colophon_not_installed` with `reason=program_not_named` and the variable's name, or with
+`reason=not_on_path` in the installed release.
+
+The repository's tests add one check of their own (the root `conftest.py`). Whatever `HARNESS_COLOPHON_BIN`
+held in the shell that started the tests is not passed on to a test, and a test that would run a ticket
+program outside the folder pytest made for the run fails at that call.
+
+## What a create can carry
+
+| Flag on `harness work start` | Sent to Colophon as | Check before anything is stored or sent |
+|---|---|---|
+| `--type NAME` | the issue type | 1 to 80 printable characters |
+| `--priority NAME` | the priority | 1 to 80 printable characters |
+| `--parent KEY-1` | the parent issue | an issue key |
+| `--assignee me\|EMAIL` | the assignee | 1 to 254 characters, no spaces |
+| `--labels a,b` | labels | at most 50, each 1 to 64 characters, no spaces and no comma |
+| `--field id=value` (repeatable) | a custom field | id `[A-Za-z][A-Za-z0-9_.-]{0,63}`; value 1 to 8,192 bytes; at most 50 fields; no id twice |
+
+Colophon's command line reads a field value that looks like a number, `true`, `false`, `null`, a list or an
+object as JSON, and anything else as text.
+
+A value that breaks a check is refused by name and nothing is stored or sent. Every value passes the leak
+screen, at start and again when it is sent. An assignee is personal data: it is stored and sent, and never
+printed. Every result that holds a work item or the saved settings shows it as `(set, not shown)`, because
+the mask is applied where data leaves the store, and it is taken out of Colophon's answer when a refusal
+repeats it.
+
+The bounds are constants in `colophon_tickets.py`. They are input checks: one argument to the ticket CLI
+must stay well below Linux's 131,072-byte limit for a single argument, and the pending create is stored
+whole in the work item's row.
+
+Colophon's command line cannot send components, fix or affected versions, a due date, an estimate or
+remaining time when it creates an issue. A type that requires one of these cannot be created from
+`harness work start`; the message says which.
+
+## Defaults for a project
+
+```
+harness work config --project DEMO --default-type Widget --default-parent DEMO-7 \
+    --default-field severity=normal --default-labels triage
+harness work config                      # shows the saved settings; an assignee shows as (set, not shown)
+harness work config --project DEMO --clear-defaults
+```
+
+Defaults are stored with the other work settings, per project. A default set for one project is never
+applied to a create in another. With a default flag, `--project` names whose defaults change; it does not
+change the workspace's own project. A flag on `harness work start` wins over a default. Defaults fill what a
+pending create lacks when it is sent, so setting them and running `harness work sync` completes every
+pending create of that project.
+
+Defaults also belong to one Colophon workspace: a parent, a field or a person of one workspace means
+nothing in another, and is never sent there. `harness work config` saves them for the Colophon workspace
+this folder's work store is bound to (its first online start or bind does that) or, before that, for the
+one you are signed in to. The setting is named for both: `create_defaults:<workspace id>:<PROJECT>`. A
+create takes only the defaults of the Colophon workspace it goes to; a start whose create goes to another
+one says that the saved defaults were not applied.
+
+Defaults with no Colophon workspace on them are used by no create. These are the ones saved while none was
+known (not signed in, in a folder that never reached Colophon) and the ones a build from before this rule
+left under `create_defaults:<PROJECT>`. `harness work config` names their projects under
+`create_defaults_not_used`, and it and `harness work start` say the same sentence, with the command to run
+and none of the saved values:
+
+```
+The create defaults saved for DEMO have no Colophon workspace on them, so no create uses them. Save them again while signed in to Colophon (`colophon login`): harness work config --project DEMO --default-type <name> --default-parent <KEY>
+```
+
+Any save for that project while a Colophon workspace is known takes them along, also a save of the values
+that are already there, and says once that it did. `--clear-defaults` removes every default the project has
+in this folder, whatever Colophon workspace is on it.
+
+A checkout build from before this rule reads only `create_defaults:<PROJECT>` and uses it for every create
+of that project, wherever the create goes. It does not see a default this build saved for a workspace, so
+it sends without it. The installed release before this one has no defaults and applies none of these
+settings; its `harness work config` prints them as they are stored, an assignee included.
+
+## Before the create
+
+When `harness work start` is about to create a ticket online it reads the project's configuration once
+(`colophon project export KEY`). If the issue type requires something the command was not given, the create
+is not attempted, nothing is stored, the exit status is 1, and each missing name is listed with the flag
+that supplies it and, for a choice field, up to 12 of its option ids. If the configuration cannot be read,
+a warning says why and the create goes ahead: Colophon decides.
+
+The result says what the check did, as `field_check.state`: `checked`; `not_needed` (nothing was sent);
+`unreadable` (the read was refused, with its code); or `skipped`, with the reason. A skipped check is also
+printed as a note.
+
+When the project key is already known (from `--project`, `.harness.toml` or the saved setting) the project
+list is not read, so a configured workspace still runs three ticket processes: sign-in, configuration,
+create.
+
+## When Colophon refuses a call
+
+Every refused ticket call shows Colophon's own sentence, as `reason`: one line, at most 500 characters,
+without control characters. It passes the leak screen first, with this workspace's rules, and all of it is
+read before it is cut: a name the workspace protects withholds the whole answer, wherever in the answer it
+stands and even where the cut would have left it out. A withheld answer is one sentence, next to the code
+of the call:
+
+```
+(withheld: this workspace's leak rules do not allow Colophon's answer to be shown here, or could not check it. To read it, run the same colophon command yourself.)
+```
+
+The same sentence stands where the rules could not be read (`harness doctor` on a workspace whose rules are
+broken still runs, and shows no answer) and where a command holds no rules for the workspace. The code
+names the call: `colophon_issue_view_failed` is `colophon issue view KEY`, `colophon_project_list_failed`
+is `colophon project list`.
+
+- `harness work sync`: each `errors` line has a matching entry in `error_details` (`scope`, `op`, `code`,
+  `reason`, `hints`). In text the reason and each hint follow the `!` line.
+- `harness work submit`, `land`, `done`: the reason is printed, and under `--json` an object with
+  `ok: false`, `action`, `code`, `reason` and `hints`. The exit status is 1, as before.
+- `harness work start`: a create that Colophon refuses exits 1 and prints the reason and the command that
+  completes the item. The work item is saved as `[pending-sync]`; under `--json` the result has `ok: false`
+  and `create_failure` (`code`, `reason`, `hints`). A failure before anything was sent (a bad flag, a leak,
+  a missing required field) saves nothing and prints an object with `ok: false`, `action`, `code`, `reason`
+  and `hints`.
+- A read that fails without stopping the command (a status refresh, a project list, a ticket read before a
+  transition) is listed under `ticket_warnings` and printed with `~`. It does not change `ok` or the exit
+  status.
+
+## A work item that is waiting for its ticket
+
+A work item whose create has not succeeded is `[pending-sync]` and has an id that starts with `LOCAL-`.
+`harness work sync` sends its create again. One command changes what that create will send:
+
+```
+harness work start --work LOCAL-fix-login-1a2b3c4d --type Widget --field severity=high --parent DEMO-7
+harness work sync
+```
+
+It adds to the pending create and never makes a second work item. The create keeps its idempotency key:
+the key comes from the work item's id and the operation's id, and neither changes. It takes every flag a
+create can carry, and so every flag a hint names. `--description` replaces the description the create holds.
+`--project` is for an item that was saved without a project; for an item that has another one the command
+ends with `work_item_has_project` and changes nothing. With `--ticket` the ticket decides the project.
+
+Running `harness work start "<the same title>"` again does the same thing: it finds the saved item, sends
+nothing, adds what was given (flags, a description, a project for an item that has none) to the pending
+create, and says so. The caller is recognised under every ID it is known by (a host thread and its native
+session are one caller), so starting again under the other ID still finds the item. For separate work, start it
+under a different title.
+
+A repeated start writes only while the create still waits. If the ticket was made in the meantime, a start that
+gives something, files included, ends with `work_no_pending_create` and the ticket's key, and saves nothing. One
+that gives nothing changes nothing, names the ticket and exits 0. If another thread has taken the item over by
+then, it says so with the command that takes it back, and exits 1. Under `--json` both carry `not_started`.
+
+A project named for a start without `--ticket` has to be a project key: a letter, then letters and digits, in
+either case. Anything else ends with `invalid_project_key` before anything is read, stored or sent.
+
+The completion command acts for the item's owner. Anyone else, such as a lead completing a writer's item,
+adds `--allow-cross-thread`; the item's event records who did it. When `harness work sync` is run by someone
+other than the owner, the command it prints already carries that option.
+
+### One key for one work item
+
+The online attempt at `harness work start` and every later replay use the same key. If Colophon does not
+answer in time, the work item is saved as pending with a warning that the ticket may already exist;
+`harness work sync` then repeats the same request under the same key and Colophon answers with the ticket
+it made the first time.
+
+The key of an online start is made from the project, the title and the minute, and it is recorded with
+the create. Nothing is saved before Colophon has answered, so a start whose process ends first (a crash,
+or a caller's time limit while Colophon is still answering) leaves no work item behind. Run again within
+the same minute of the clock, it is the same request, and Colophon answers it with the first ticket. Two starts of one
+title in one project in one minute are therefore one ticket. If they are not the same request (another
+owner, or other flags), Colophon refuses the second: that start ends with `colophon_create_failed`,
+nothing created and nothing saved, and says to bind the ticket the other start made
+(`harness work start --ticket <KEY>`) or, for separate work, to start again in a minute. After the minute,
+a repeated start whose first attempt saved nothing is a new request and can make a second ticket. A
+create that was queued while offline has no recorded key; it is sent under a key made from its work item.
+
+Once a create has been sent, the work item is saved whatever the answer, because only its key makes a
+retry safe. That includes a command interrupted while the create is out, or one that ends with an error
+of another kind. Such a command has no result to print, so before it stops it writes one line to standard
+error, `warning work_item_saved_before_stop id=<work item>`, which says that the create may have reached
+Colophon and that `harness work sync` settles it under the same key.
+
+### What the key guarantees, and for how long
+
+A close can be complete here while its move or comment is waiting for the ticket service.
+Each new close comment includes a short reference such as `Ref 3f9a2c7b1d04`.
+Run `harness work sync` with the same account and program. For up to 12 hours it can
+repeat the original request, including the version read before a move.
+
+**A late close never undoes a move that somebody made after it, and a comment
+never becomes a move.** When replay is unavailable, sync looks for the exact
+comment. For an older close without a reference, the comment must also have a
+usable date at least as recent as the close. After 15 minutes without a match,
+sync can make a fresh request if the original ticket version still holds.
+If the ticket is already at the requested destination, sync sends only the missing comment.
+
+Any status change since the close stops a late move, whoever made the change.
+That includes a pause and forward progress. A new ticket's initial status,
+comments, links and decisions do not count as moves. Sync checks up to 200
+history entries, back to the original version or, for an offline close, its
+time. A failed history read is retried on the next sync, while a gap requires a decision.
+If the local clock is ahead of the service, a move made during that time difference
+can appear to predate an offline close. A comment can appear twice if somebody
+deleted the first one or the original request arrived very late.
+
+If the ticket has moved, inspect its current status. Move it by hand and settle
+the old request, or settle that request and close the item again to ask for a
+fresh move. The item owner can
+run `harness work sync --settle 3f9a2c7b1d04 --note "Checked the reopen"` using the
+reference shown for that operation. This records who decided, when and why, and stops
+further retries of just that operation. It sends nothing and cannot recall an in-flight call.
+The notice names the owning thread. To settle on its behalf, add
+`--allow-cross-thread` to that command. The override is recorded and ownership stays
+with the original thread.
+Run `harness work sync` again for any remaining work.
+
+An older build such as `6731eaba` can report `OK (synced=0, refreshed=0)` while leaving
+the new close and everything behind it on that item for a newer build to continue.
+After upgrading, run `harness work sync` only with the new build because an older
+build can still send its own queued moves over a later status change.
+
+Facts about the Colophon server, read on 2026-12-21:
+
+- the same key with the same request returns the first answer;
+- the same key with a changed request is refused;
+- a refused request stores nothing, so the corrected request runs under the same key;
+- answers are kept for 7 days (`IDEMPOTENCY_KEY_DAYS` in `colophon_tickets.py`; a server can be configured
+  differently).
+
+So two cases need a decision from a person or agent, and `harness work sync` reports them instead of
+guessing:
+
+1. **The pending create was changed after an attempt that Colophon accepted**, or another start of the
+   same title in the same project and minute came first. Colophon refuses the key. The message says an
+   earlier attempt probably created the ticket. Find it and bind it:
+   `harness work start --work LOCAL-… --ticket DEMO-41`. If that ticket is other work that only shares
+   the title, confirm a ticket of its own: `harness work start --work LOCAL-… --new-ticket`.
+2. **The create may have been sent more than 6 days ago** (7 days less a day's margin). It is not sent,
+   and the rest of the page is still synced. Either bind the ticket that exists, as above, or confirm that
+   a new one should be made: `harness work start --work LOCAL-… --new-ticket`, which gives the create a
+   new key.
+
+For a create that carries fields, the harness records the moment just before it first sends it, so a
+process that stops mid-send cannot leave a sent create looking unsent. A plain create can also be sent by
+an older harness build that records nothing, so its own age is used. Adding a field, a parent, an
+assignee or labels to a plain create that is still pending does not start those days again: the create
+keeps its key and its own age. Only `--new-ticket` does, because it gives the create a new key.
+
+## Whose work item it is
+
+A command that names a work item acts for the item's owner. The owner is known under every ID recorded for
+it: a host thread and its native session are one owner, whichever of the two the command runs under.
+
+Anyone else adds `--allow-cross-thread`, on purpose. Without it the command ends with
+`work_item_thread_mismatch` and prints the command to run, with its action and the work item and nothing
+else that was typed:
+
+```
+This work item belongs to another thread. To act on it on purpose, run the same command with --allow-cross-thread.
+  harness work spec DEMO-41 --allow-cross-thread
+  Keep the other options of the command you ran.
+```
+
+The action in that command is the one the command line parsed. Under `--json` the same is one object with
+`ok`, `code`, `hint` and `command`, for every one of the seven actions. The error line itself goes to
+standard error, as for any other refusal.
+
+The option is taken by `work start --work`, `work verify`, `work submit`, `work spec`, `work prove`,
+`work land` and `work done`. It lets a caller who is not an owner do what the owner can, and each change is
+recorded. A waiver is another party's by design and is checked by its own rules: `work waive` refuses the
+option, in a sentence or, under `--json`, in one object with `ok`, `code` (`work_waive_takes_no_override`)
+and `hint`.
+
+**The record.** Whenever a caller who is not an owner changes an item that has one, the item's history gets
+one `cross_thread` event for that command, with `command`, `by` (the caller's ID) and `override`: `true`
+when the option was passed, `false` where none is asked for (a closed item, below, or an item started again
+from its ticket). The record follows the change, not the option: a hand-in that stops after it has changed
+the item is recorded, an owner who passes the option is not, and an item with no owner never is. One
+command leaves one record, under its own name: a check that also attaches proof for the item's `test`
+criteria leaves the one `verify` record. An event written by an earlier build has no `override` member;
+that build wrote one only under the option.
+
+- **A command typed at a plain terminal** has an ID of its own, `shell:` and the number of its process, so
+  a person's next command is another caller. At a terminal, name the work item and add the option.
+- **A caller with no usable thread ID** acts on no work item and starts none, with or without the option:
+  `work start`, `start --work`, `verify`, `submit`, `spec`, `prove`, `land` and `done` end with
+  `work_caller_unidentified` before anything is read from or sent to Colophon. An ID is read in one form
+  by every comparison: without the padding around it, and only when every character in it can be seen. An
+  ID that is empty, or holds a control or format character such as a null or a zero-width space, is no ID.
+  So a caller's ID is never stored empty, padded or unreadable, as an owner, a submitter, a contract's
+  author, a prover or the author of a receipt. Only code that builds a caller by hand has no usable ID.
+- **A work item with no stored owner** is open to any caller that has an ID, and gets no record. A stored
+  owner is compared exactly as it is stored, by the check that lets a caller in and by the record alike. A
+  row that code outside the commands left with a padded or unreadable owner belongs to an ID no caller has:
+  it is reached with the option, and that is recorded.
+- **Starting an item again from its ticket** (`harness work start --ticket KEY`) is open to any thread that
+  has an ID, on an open item and on a closed one. It makes that thread the item's owner, reopens a closed
+  item, and leaves the record when the thread was not an owner before.
+
+**A takeover moves ownership.** When a thread that is not an owner starts an item again, the item becomes
+that thread's in the same write that records it. The earlier owner stays on the item as a party and stops
+being an owner: its next command on that item is another thread's, refused without the option and recorded
+with it. It takes the item back the way it was taken, with `harness work start --ticket KEY`, and that is
+recorded too. An owner is known under every ID recorded for it, so a session that arrives under a new ID
+next to one the item already holds is still the owner, and takes nothing over. A party that arrives only
+under IDs the store cannot link to its earlier ones is treated as another thread: its start is recorded,
+and ownership follows the IDs it arrived under.
+
+### A closed work item
+
+`harness work submit` and `harness work verify WORK_ID` are for open work. On a closed item they end with
+`work_item_closed` before anything runs or is sent, for every caller, and print the ways on for the item
+as it is:
+
+```
+This work item is closed, so the command did not run.
+  To add proof to it, with the criterion's code and one of --receipt ID, --walkthrough ID, --visual ID or --manual:
+    harness work prove DEMO-41 --criterion=CODE
+  To work on it again (this reopens it and makes you its owner):
+    harness work start --ticket DEMO-41
+```
+
+Each way is a command that works for that item, so two things change what is printed:
+
+- **No contract.** Proof is for a criterion, so the first way gives the closed item one instead:
+  `harness work spec WORK_ID --ac "CODE|CLASS|TEXT"`.
+- **No ticket.** An item is started again from its ticket. One whose create still waits is given a ticket
+  first, `harness work start --work WORK_ID --ticket KEY` with the key of a ticket that exists, and is then
+  started from it with `harness work start --ticket KEY`. One with no ticket and no create waiting cannot
+  be reopened; the way on is a new item.
+
+Under `--json` the same is one object: `ok`, `code`, `hint` and `commands`.
+
+The pending create of a closed item is still its owner's: `harness work start --work` asks for the owner or
+the option there too. The commands that close an item, change its contract or record proof for it
+(`work land`, `work done`, `work spec`, `work prove`) accept another thread on a closed item without the
+option, as earlier builds do, and that change is recorded like any other thread's.
+
+## Two builds side by side
+
+A pending create with no type-specific values is written exactly as older builds write it, and any build
+can send it. One that carries fields, a parent, an assignee or labels is written as `create_v2`. An older
+build does not send it and does not fail on it: its `harness work sync` reports `OK` with nothing synced
+and the item stays `[pending-sync]` until a current build syncs it.
+
+A takeover is marked on the earlier owner's rows in the work store. A store an older build wrote gains the
+mark at this build's first write to it, and until then no owner in it counts as displaced. An older build
+does not read the mark. The installed release keeps only the stored owner, so it refuses the earlier owner
+as this build does; a checkout build from between the two still takes the earlier owner for an owner.

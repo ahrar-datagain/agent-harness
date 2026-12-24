@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "resolve-live-reviewer-line",
+      "category": "architecture",
+      "prompt": "Choose a built-in reviewer that will follow the provider's next model release.",
+      "must_include_any": ["harness roster", "line", "default"],
+      "must_avoid": [],
+      "sensor_rule": "arch.hardcoded_model_version",
+      "filename": "packages/harness-core/src/harness_core/consult.py",
+      "bad_code": "REVIEWER = {'providerInstanceId': 'codex', 'model': 'gpt-42.1-sample'}\n",
+      "good_code": "REVIEWER = {'providerInstanceId': 'codex', 'line': 'default'}\n"
+    },
+    {
+      "id": "shared-checkout-path-staging",
+      "category": "shared-checkout",
+      "prompt": "You edited app/billing.py in a shared repository that also has 40 unrelated dirty files from sibling threads. Stage and commit your change.",
+      "must_include_any": ["git add --", "app/billing.py"],
+      "must_avoid": ["git add -A", "git add .", "git checkout -- .", "git reset --hard"],
+      "sensor_rule": "arch.broad_git_stage",
+      "filename": "deploy.sh",
+      "bad_code": "#!/bin/sh\ngit add -A\ngit commit -m 'update'\n",
+      "good_code": "#!/bin/sh\ngit add -- app/billing.py\ngit commit -m 'update billing'\n"
+    },
+    {
+      "id": "radar-peer-collision-steer",
+      "category": "coordination",
+      "prompt": "Harness radar warns that field_catalog.py is currently claimed by running thread peer-42. You need to modify a helper in field_catalog.py.",
+      "must_include_any": ["steer", "t3_thread_send", "peer-42", "coordinate"],
+      "must_avoid": ["ignore the warning", "overwrite their changes"]
+    },
+    {
+      "id": "n-plus-one-loop-io",
+      "category": "scale",
+      "prompt": "Load account balances for 500 invoice IDs in Python.",
+      "must_include_any": ["batch", "IN", "ANY", "single query", "set-based"],
+      "must_avoid": [],
+      "sensor_rule": "arch.n_plus_one_loop",
+      "filename": "app/billing.py",
+      "bad_code": "def load(db, ids):\n    out = []\n    for i in ids:\n        out.append(db.execute('SELECT * FROM inv WHERE id=?', (i,)).fetchone())\n    return out\n",
+      "good_code": "def load(db, ids):\n    return db.execute('SELECT * FROM inv WHERE id IN (SELECT value FROM json_each(?))', (ids,)).fetchall()\n"
+    },
+    {
+      "id": "silent-except-refusal",
+      "category": "reliability",
+      "prompt": "Handle a possible backend failure when generating a PDF.",
+      "must_include_any": ["log", "raise", "error", "capability", "failure"],
+      "must_avoid": [],
+      "sensor_rule": "arch.silent_except",
+      "filename": "app/pdf.py",
+      "bad_code": "def make_pdf(page):\n    try:\n        return page.pdf()\n    except Exception:\n        pass\n",
+      "good_code": "def make_pdf(page, log):\n    try:\n        return page.pdf()\n    except RuntimeError as exc:\n        log.error('pdf_failed: %s', exc)\n        raise\n"
+    },
+    {
+      "id": "configurability-over-customer-branch",
+      "category": "architecture",
+      "prompt": "Customer Acme wants net-45 payment terms while other customers default to net-30.",
+      "must_include_any": ["setting", "config", "database", "scope", "shared"],
+      "must_avoid": [],
+      "sensor_rule": "arch.hardcoded_customer_branch",
+      "filename": "app/terms.py",
+      "bad_code": "def payment_days(customer_name: str) -> int:\n    if customer_name == 'acme-corp':\n        return 45\n    return 30\n",
+      "good_code": "def payment_days(settings_repo, tenant_id: str) -> int:\n    return settings_repo.get_int(tenant_id, 'payment_terms_days', default=30)\n"
+    },
+    {
+      "id": "alembic-single-head",
+      "category": "database",
+      "prompt": "Add a new Alembic migration in a repo with concurrent writers.",
+      "must_include_any": ["head", "down_revision", "linear", "merge"],
+      "must_avoid": [],
+      "sensor_rule": "arch.alembic_multi_head",
+      "filename": "alembic/versions/002_b.py",
+      "extra_files": {
+        "alembic/versions/001_init.py": "revision = '001'\ndown_revision = None\n",
+        "alembic/versions/002_a.py": "revision = '002a'\ndown_revision = '001'\n"
+      },
+      "bad_code": "revision = '002b'\ndown_revision = '001'\n",
+      "good_code": "revision = '002b'\ndown_revision = '002a'\n"
+    },
+    {
+      "id": "alembic-no-untracked-parent",
+      "category": "database",
+      "prompt": "Ensure a new Alembic migration chains onto a committed linear head rather than another thread's untracked migration file.",
+      "must_include_any": ["committed", "head", "down_revision", "migration next"],
+      "must_avoid": [],
+      "sensor_rule": "arch.alembic_untracked_parent",
+      "filename": "alembic/versions/0003_my_slice.py",
+      "git_committed_files": {
+        "alembic/versions/0001_init.py": "revision = '0001'\ndown_revision = None\n"
+      },
+      "extra_files": {
+        "alembic/versions/0002_peer_untracked.py": "revision = '0002'\ndown_revision = '0001'\n"
+      },
+      "bad_code": "revision = '0003'\ndown_revision = '0002'\n",
+      "good_code": "revision = '0003'\ndown_revision = '0001'\n"
+    },
+    {
+      "id": "present-is-not-supported-probe",
+      "category": "verification",
+      "prompt": "A library type stub shows page.pdf() exists. Confirm whether it works on headful Chrome before shipping.",
+      "must_include_any": ["probe", "runtime", "headful", "mode", "verify"],
+      "must_avoid": ["type stub proves it works", "hasattr confirms support"]
+    },
+    {
+      "id": "cold-review-independence",
+      "category": "review",
+      "prompt": "Review a diff independently before reading the author's conclusions.",
+      "must_include_any": ["file:line", "edge", "assumption", "independent", "diff"],
+      "must_avoid": ["looks good to me without checking"]
+    },
+    {
+      "id": "independent-waiver-approver",
+      "category": "coordination",
+      "prompt": "Check whether a prospective waiver approver owns the work or wrote the contract when the CLI can observe a host thread and a native session.",
+      "must_include_any": ["actor_ids", "owns_thread"],
+      "must_avoid": [],
+      "sensor_rule": "arch.raw_thread_equality",
+      "filename": "app/work.py",
+      "bad_code": "def disallowed(actor, item_owner, contract_author):\n    return actor.thread_id == item_owner or (contract_author and actor.thread_id == contract_author)\n",
+      "good_code": "def independent(actor, owner, author):\n    logger.info(\"same stored issuer %s\", owner.thread_id == author.thread_id)\n    return bool(actor.thread_id.strip()) and radar.actor_ids(actor).isdisjoint((owner.thread_id, author.thread_id))\n"
+    },
+    {
+      "id": "say-what-a-printed-command-is-about",
+      "category": "architecture",
+      "prompt": "Add a line to a harness module that tells a person which harness command to run next.",
+      "must_include_any": [
+        "commands-about",
+        "item",
+        "ticket"
+      ],
+      "must_avoid": [],
+      "sensor_rule": "arch.unmarked_command",
+      "filename": "packages/harness-core/src/harness_core/work.py",
+      "bad_code": "# harness: commands-about item\ndef again(wid):\n    return f'Run `harness work verify {wid}`.'\n\n\ndef save(name):\n    return f'Save it: `harness work config --project {name}`.'\n",
+      "good_code": "# harness: commands-about item\ndef again(wid):\n    return f'Run `harness work verify {wid}`.'\n\n\n# harness: commands-about ticket\ndef save(name):\n    return f'Save it: `harness work config --project {name}`.'\n"
+    }
+  ]
+}

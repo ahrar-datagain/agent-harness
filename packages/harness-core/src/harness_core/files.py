@@ -29,10 +29,14 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final, Literal
 
+from harness_core import _directories, fs
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError, os_error
+
+if TYPE_CHECKING:
+    import sqlite3
 
 __all__ = [
     "DIR_MODE",
@@ -41,7 +45,11 @@ __all__ = [
     "atomic_write",
     "ensure_private_dir",
     "exclusive_lock",
+    "lock_is_held",
+    "may_write",
+    "open_dir_below",
     "open_private_append",
+    "read_bytes",
     "read_state",
     "shared_lock",
     "sweep_stale_temps",
@@ -60,6 +68,7 @@ _DIRECTORY: Final = getattr(os, "O_DIRECTORY", 0)
 _NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
 _TEMP_RE: Final = re.compile(r"\..+\.(?:[0-9a-f]{16}|locked)\.tmp")
 _LOCK_MAX_DELAY_S: Final = 0.005
+_TICK_NS: Final = 10_000_000  # the longest one of a file time that Linux is built with
 
 
 def _unsafe(path: str | os.PathLike[str], reason: str) -> HarnessError:
@@ -267,23 +276,28 @@ def atomic_write(
         _temp_name if _temp_name is not None else f".{name}.{secrets.token_hex(8)}.tmp"
     )
     try:
-        dfd = os.open(parent, os.O_RDONLY | _DIRECTORY | _CLOEXEC)
-    except OSError as exc:
-        raise os_error("file", exc, paths=[parent]) from None
+        dfd = _directories.open_folder(parent, fd=None, owner="any", search=False)
+    except _directories.Refused as refusal:
+        if refusal.why == "link":
+            raise _unsafe(parent, "symlink") from None
+        if refusal.error is None:
+            raise HarnessError("file_path_invalid", paths=[parent]) from None
+        raise os_error("file", refusal.error, paths=[parent]) from None
     fd = -1
     created = True
-    owns_temp = False
+    folder = fs.SafeDir(Path(parent), dfd)
+    identity: os.stat_result | None = None
     try:
         if _temp_name is not None:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temp, dir_fd=dfd)
+            if old := folder.info(temp):
+                folder.remove_file(temp, old)
         fd = os.open(
             temp,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | _NOFOLLOW,
             mode,
             dir_fd=dfd,
         )
-        owns_temp = True
+        identity = os.fstat(fd)
         os.fchmod(fd, mode)
         write_all(fd, data)
         if durable:
@@ -299,16 +313,21 @@ def atomic_write(
                 )
             except FileExistsError:
                 created = False
-            os.unlink(temp, dir_fd=dfd)
-        owns_temp = False
+            folder.remove_file(temp, identity, published=name if created else None)
+        identity = None
         if durable:
             _sync(dfd)
     except BaseException as exc:
         if fd >= 0:
             os.close(fd)
-        if owns_temp:
-            with contextlib.suppress(OSError):
-                os.unlink(temp, dir_fd=dfd)
+        if identity is not None:
+            try:
+                folder.remove_file(temp, identity)
+            except FileNotFoundError:
+                # The rename completed before a later step failed.
+                identity = None
+            except OSError as cleanup:
+                raise os_error("file", cleanup, paths=[target]) from None
         if isinstance(exc, OSError):
             raise os_error("file", exc, paths=[target]) from None
         if isinstance(exc, NotImplementedError):
@@ -322,36 +341,43 @@ def atomic_write(
 def sweep_stale_temps(
     directory: str | os.PathLike[str],
     *,
-    min_age_s: float = 3600.0,
+    min_age_s: float | None = 3600.0,
     clock: Clock = SYSTEM,
+    of: re.Pattern[str] | None = None,
 ) -> int:
     """Remove temp files that `atomic_write` left behind when a writer was killed, and return how many.
 
+    With ``of`` only those for a file whose whole name it matches. Who holds the one lock of these files can take them at
+    any age, with ``min_age_s=None``. Then no clock is asked, which can have been set back.
+
     Only names of the exact temp form (``.<name>.<16 hex>.tmp`` or ``.<name>.locked.tmp``), regular, ours, and last
     changed at least ``min_age_s`` ago. A live write takes milliseconds, so an hour old is never a live one."""
-    cutoff = clock.now_ns() / 1_000_000_000 - min_age_s
+    cutoff = clock.now_ns() / 1_000_000_000 - (min_age_s or 0)
     removed = 0
-    euid = os.geteuid()
+
+    folder = Path(directory)
     try:
-        entries = list(os.scandir(directory))
+        with _directories.directory(folder) as fd:
+            area = fs.SafeDir(folder, fd)
+            for name in os.listdir(fd):
+                if not _TEMP_RE.fullmatch(name):
+                    continue
+                if of and not of.fullmatch(name[1:].rsplit(".", 2)[0]):
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if (
+                        stat.S_ISREG(info.st_mode)
+                        and info.st_uid == os.geteuid()
+                        and info.st_nlink == 1
+                        and (min_age_s is None or info.st_mtime <= cutoff)
+                    ):
+                        area.remove_file(name, info)
+                        removed += 1
+                except FileNotFoundError:
+                    continue
     except OSError as exc:
         raise os_error("file", exc, paths=[directory]) from None
-    for entry in entries:
-        if not _TEMP_RE.fullmatch(entry.name):
-            continue
-        try:
-            info = entry.stat(follow_symlinks=False)
-            if (
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == euid
-                and info.st_mtime <= cutoff
-            ):
-                os.unlink(entry.path)
-                removed += 1
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise os_error("file", exc, paths=[entry.path]) from None
     return removed
 
 
@@ -578,12 +604,80 @@ def _lock(
         os.close(fd)
 
 
-def _read_json(path: str, default: JSON) -> JSON:
-    """A missing file gives a copy of ``default``; anything unreadable is loud."""
+def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
+    """Whether somebody holds the exclusive lock at this moment, in this process or another. For a reader: it needs
+    no right to write, creates nothing, and a missing file means that nobody holds it. It takes a shared lock for an
+    instant, so whoever takes the exclusive one should wait a moment instead of trying once."""
     try:
-        fd = os.open(path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
+        fd = os.open(lock_path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
     except FileNotFoundError:
-        return copy.deepcopy(default)
+        return False
+    except OSError as exc:
+        raise os_error("state_lock", exc, paths=[lock_path]) from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError as exc:
+        raise os_error("state_lock", exc, paths=[lock_path]) from None
+    finally:
+        os.close(fd)  # releases it too
+    return False
+
+
+def _state_path(path: str | os.PathLike[str]) -> Path:
+    absolute = Path(path).absolute()
+    if ".." in absolute.parts or "\0" in str(absolute):
+        raise HarnessError("file_path_invalid", paths=[path])
+    return absolute
+
+
+@contextlib.contextmanager
+def open_dir_below(
+    path: str | os.PathLike[str], *, base: str | os.PathLike[str]
+) -> Generator[int | None]:
+    """Open the directory ``path`` for reading, reached from ``base`` one name at a time.
+
+    ``base`` is the caller's anchor: resolve it first. From it down to ``path`` no name may be a symlink, each
+    must be a directory and belong to this user, otherwise ``file_unsafe`` says which of the three
+    (``symlink``, ``not_dir``, ``owner``). A link is refused, never followed. Yields ``None`` if ``base`` or a
+    directory below it is not there. Creates nothing and changes no mode."""
+    target = _state_path(path)
+    top = _state_path(base)
+    if not target.is_relative_to(top):
+        raise HarnessError(
+            "file_path_invalid", paths=[target], detail={"reason": "outside_base"}
+        )
+    names = target.relative_to(top).parts
+    with contextlib.ExitStack() as stack:
+        try:
+            leaf = _directories.open_path(
+                stack, names, base=top, owner="user", missing="none"
+            )
+        except _directories.Refused as refusal:
+            shown = top.joinpath(*names[: refusal.depth])
+            if refusal.why == "error" and refusal.error is not None:
+                raise os_error("state", refusal.error, paths=[shown]) from None
+            if refusal.why == "name":
+                raise HarnessError("file_path_invalid", paths=[shown]) from None
+            reasons = {"link": "symlink", "not_folder": "not_dir", "owner": "owner"}
+            raise _unsafe(shown, reasons[refusal.why]) from None
+        yield leaf
+
+
+def read_bytes(
+    path: str | os.PathLike[str], *, dir_fd: int | None = None, shown: str | None = None
+) -> bytes | None:
+    """What one of the harness's own files holds, or None if there is none. Anything else is loud.
+
+    With ``dir_fd``, ``path`` is a name in that directory and ``shown`` is its whole path for a message."""
+    name, path = path, shown or path
+    try:
+        fd = os.open(
+            name, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK, dir_fd=dir_fd
+        )
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise _unsafe(path, "symlink") from None
@@ -601,9 +695,19 @@ def _read_json(path: str, default: JSON) -> JSON:
         raise os_error("state", exc, paths=[path]) from None
     finally:
         os.close(fd)
+    return b"".join(chunks)
+
+
+def _read_json(
+    path: str, default: JSON, *, dir_fd: int | None = None, shown: str | None = None
+) -> JSON:
+    """A missing file gives a copy of ``default``; anything unreadable is loud."""
+    data = read_bytes(path, dir_fd=dir_fd, shown=shown)
+    if data is None:
+        return copy.deepcopy(default)
+    path = shown or path
     try:
-        text = b"".join(chunks).decode("utf-8")
-        value: JSON = json.loads(text)
+        value: JSON = json.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
         raise HarnessError(
             "state_file_invalid", paths=[path], detail={"reason": "utf8"}
@@ -617,11 +721,117 @@ def _read_json(path: str, default: JSON) -> JSON:
     return value
 
 
-def read_state(path: str | os.PathLike[str], *, default: JSON = None) -> JSON:
+def read_state(
+    path: str | os.PathLike[str],
+    *,
+    default: JSON = None,
+    base: str | os.PathLike[str] | None = None,
+) -> JSON:
     """Read a state file written by `update_state`, without the lock. Safe, because writes only rename complete
     files into place. Missing gives a copy of ``default`` (``{}`` when ``None``); a corrupt file is
-    ``state_file_invalid``, never the default."""
-    return _read_json(os.path.abspath(path), {} if default is None else default)
+    ``state_file_invalid``, never the default.
+
+    Without ``base`` only the file's own name is protected from being a symlink. With ``base`` the file is
+    reached through `open_dir_below`, so nothing from ``base`` down is a link or someone else's."""
+    fallback: JSON = {} if default is None else default
+    if base is None:
+        return _read_json(os.path.abspath(path), fallback)
+    target = _state_path(path)
+    with open_dir_below(target.parent, base=base) as folder:
+        if folder is None:
+            return copy.deepcopy(fallback)
+        return _read_json(target.name, fallback, dir_fd=folder, shown=str(target))
+
+
+def may_write(path: Path) -> bool:
+    """Whether this session may write a file and create others beside it. The file and its folders need not exist."""
+    folder = path.parent
+    while not folder.exists():
+        folder = folder.parent
+    return os.access(folder, os.W_OK) and (
+        not path.exists() or os.access(path, os.W_OK)
+    )
+
+
+def open_sqlite(
+    path: Path,
+    *,
+    write: bool = False,
+    timeout: float = 5,
+    isolation_level: Literal["DEFERRED"] | None = "DEFERRED",
+) -> sqlite3.Connection:
+    """Open one of the harness's own stores.
+
+    SQLite wants to create its shared files beside a store, also for reading, once its last writer has closed it. A
+    session that may not write there reads a store whose changes are all in the main file from a copy in memory.
+    SQLite could read the file as unchangeable instead, and then a writer that comes meanwhile gives an answer
+    that is half old and half new, and nobody notices.
+
+    Only for our own stores: whoever writes one of them keeps its log beside it until everything is in the main file."""
+
+    # Most hooks need no store, and they start more often than anything else.
+    import sqlite3
+
+    def connect(name: str) -> sqlite3.Connection:
+        return sqlite3.connect(
+            name, uri=True, timeout=timeout, isolation_level=isolation_level
+        )
+
+    if write:
+        return connect(path.as_uri() + "?mode=rwc")
+    whole = None if may_write(path) else _settled_store(path)
+    if whole is None:
+        return connect(path.as_uri() + "?mode=ro")
+    db = connect(":memory:")
+    if whole:
+        db.deserialize(whole)
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+def _settled_store(path: Path) -> bytes | None:
+    """The whole store as it stood at one moment. None if its changes are still in the log, which SQLite reads.
+
+    The file system gives times in ticks of one to ten milliseconds, so two changes in one tick look the same. A store
+    that was changed just now is therefore looked at a little later. Then every further change has another time,
+    unless the clock is set back in that very moment."""
+
+    def look() -> tuple[int, int, int, int | None]:
+        info = path.stat()
+        try:
+            log = path.with_name(path.name + "-wal").stat().st_size
+        except FileNotFoundError:
+            log = None
+        return info.st_ino, info.st_size, info.st_mtime_ns, log
+
+    try:
+        for _ in range(2):
+            if abs(time.time_ns() - path.stat().st_mtime_ns) < 2 * _TICK_NS:
+                time.sleep(3 * _TICK_NS / 1e9)
+            before = look()
+            if before[-1]:
+                return None
+            whole = path.read_bytes()
+            if look() == before and len(whole) == before[1]:
+                # Bytes 18 and 19 say that there is a log. In memory there can be none, and it is empty.
+                return (
+                    whole[:18] + b"\1\1" + whole[20:]
+                    if whole[18:20] == b"\2\2"
+                    else whole
+                )
+    except OSError:
+        raise _sqlite_error("unable to open database file", "SQLITE_CANTOPEN") from None
+    raise _sqlite_error("the store changed twice while it was read", "SQLITE_BUSY")
+
+
+def _sqlite_error(text: str, name: str) -> sqlite3.OperationalError:
+    """As SQLite itself raises it, so that every caller does with it what it does with that."""
+    import sqlite3
+
+    error = sqlite3.OperationalError(text)
+    error.sqlite_errorname = name
+    error.sqlite_errorcode = getattr(sqlite3, name)
+    return error
 
 
 def _state_bytes(value: JSON, target: str) -> bytes:

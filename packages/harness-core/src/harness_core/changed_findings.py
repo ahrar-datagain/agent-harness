@@ -1,0 +1,633 @@
+"""Read-only, occurrence-based comparison for path checks, independent of release scans."""
+
+import ast
+import difflib
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+import warnings
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import parity, radar, receipts, sensors
+from harness_core.errors import HarnessError
+from harness_core.leak.git import object_batch, scan_git
+from harness_core.leak.model import BlobRef, Match
+from harness_core.leak.registration import State
+from harness_core.leak.repository import Repository, git, oid
+from harness_core.leak.review import Review
+from harness_core.leak.rules import Ruleset
+from harness_core.leak.scan import scan_tree
+from harness_core.processes import finish_group
+
+type Row = dict[str, Any]
+type Occurrence = tuple[tuple[str, ...], Row]
+type Tools = Callable[[Path, str], list[str] | None]
+
+
+@dataclass
+class Comparison:
+    new: list[Row] = field(default_factory=list[Row])
+    older: list[Row] = field(default_factory=list[Row])
+    bases: list[str] = field(default_factory=list[str])
+    errors: list[str] = field(default_factory=list[str])
+    notes: list[str] = field(default_factory=list[str])
+
+    def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
+        # Never serialize identity keys. An earlier occurrence can cover only one
+        # current occurrence, even if a duplicate appeared on the very same line.
+        available = Counter(key for key, _ in before)
+        for key, row in after:
+            if available[key]:
+                available[key] -= 1
+                self.older.append(row)
+            else:
+                self.new.append(row)
+
+    def findings(self, category: str) -> list[Row]:
+        return [r for r in self.new if r["category"] == category]
+
+    def report(self) -> Row:
+        return {
+            "older_count": len(self.older),
+            "older_findings": self.older,
+            "format_findings": self.findings("format"),
+            "lint_findings": self.findings("lint"),
+            "leak_hits": self.findings("leak"),
+            "comparison_errors": self.errors,
+            "comparison_notes": self.notes,
+        }
+
+    def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
+        # Domain separation in both directions. A differential pass is never a
+        # whole-tree pass, including for readers predating the comparison.
+        payload = json.dumps(
+            [fp.policy_hash, self.bases, self.new, self.older], sort_keys=True
+        )
+        return replace(
+            fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest()
+        )
+
+
+class CutHistory(ValueError):
+    """The history here was fetched in part, and ends before the common commit."""
+
+    def __str__(self) -> str:
+        return (
+            "its history is cut (a shallow clone), so the commit it shares with the"
+            " root checkout cannot be found. Run `git fetch --unshallow` there and"
+            " check again"
+        )
+
+
+class Unreadable(ValueError):
+    """A program of this machine gave no answer that can be read here."""
+
+    def __init__(self, tool: Sequence[str], root: Path, code: int) -> None:
+        said = "answered something that this check cannot read"
+        if code not in (0, 1):
+            said = f"ended with {code}"
+        if code == 2:
+            said += ", as it does for a file or for settings that it cannot read"
+        try:
+            _, version = _run(root, [*tool, "--version"], 10)
+        except OSError, subprocess.SubprocessError:
+            version = b""
+        known = re.match(rb"[\w-]+ \d[\w.+-]*", version)
+        name = known[0].decode() if known else "a program of unknown version"
+        place = shlex.join(tool).replace(str(Path.home()) + os.sep, "~/")
+        super().__init__(f"{name} (`{place}`) {said}")
+
+
+def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
+    with subprocess.Popen(
+        cmd,
+        cwd=root,
+        # Somebody may force colors, for example in a pipeline. This one goes first.
+        env=os.environ | {"NO_COLOR": "1"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as child:
+        try:
+            stdout, _ = child.communicate(timeout=limit)
+        finally:
+            finish_group(child)
+    return child.returncode, stdout
+
+
+def _base(repo: Path) -> str:
+    if not (repo / ".git").exists():
+        return ""
+    head = git(
+        repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True
+    ).strip()
+    if not head:
+        # A genuinely unborn branch has no baseline. Missing history is an error.
+        ref = git(repo, "symbolic-ref", "HEAD").decode().strip()
+        if git(repo, "for-each-ref", "--format=%(refname)", ref):
+            raise ValueError("unreadable HEAD")
+        return ""
+    canonical = radar.canonical_workspace(repo)
+    if canonical != repo:
+        target = oid(
+            git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        )
+        # Match landing's choice of one best ancestor. Unrelated histories
+        # have no old findings to subtract. Other Git failures still raise.
+        base = git(repo, "merge-base", target, head.decode(), missing=True)
+        if not base:
+            # Git answers the same where the history ends before the common commit.
+            if parity.history_cut(repo):
+                raise CutHistory
+            return ""
+        head = base.strip()
+    return oid(head.decode())
+
+
+def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
+    if not base or not selected:
+        return {}
+    # Use a private index for identifying unstaged renames. A copy with its
+    # original still present must not inherit the original's allowance.
+    deleted = git(
+        repo,
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--diff-filter=D",
+        "--name-only",
+        "-z",
+        base,
+        "--",
+    )
+    missing = [os.fsdecode(p) for p in deleted.split(b"\0") if p]
+    names = {p: p for p in selected}
+    if missing:
+        tree = receipts.compute_tree_fingerprint(
+            repo, sorted(set(selected + missing))
+        ).tree_sha
+        if not tree:
+            raise ValueError("missing candidate tree")
+        raw = git(
+            repo,
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--ignore-submodules=none",
+            "-M",
+            "--diff-filter=R",
+            "--name-status",
+            "-z",
+            base,
+            tree,
+        )
+        if raw:
+            fields = iter(raw.rstrip(b"\0").split(b"\0"))
+            for status, old, new in zip(fields, fields, fields, strict=True):
+                if not status.startswith(b"R"):
+                    raise ValueError("unexpected rename")
+                if os.fsdecode(new) in names:
+                    names[os.fsdecode(new)] = os.fsdecode(old)
+    refs: dict[str, BlobRef] = {}
+    raw = git(
+        repo,
+        "--literal-pathspecs",
+        "ls-tree",
+        "-rz",
+        base,
+        "--",
+        *sorted(set(names.values())),
+    )
+    for row in raw.split(b"\0"):
+        if not row:
+            continue
+        header, name = row.split(b"\t", 1)
+        mode, kind, blob = header.split()
+        if kind == b"blob" and mode.startswith(b"100"):
+            path = os.fsdecode(name)
+            refs[path] = BlobRef(path, oid(blob.decode()))
+    return {path: refs[prior] for path, prior in names.items() if prior in refs}
+
+
+def _stage(parent: Path, prior: dict[str, BlobRef], repo: Path) -> None:
+    if not prior:
+        return
+    with object_batch(repo) as batch:
+        for ref in prior.values():
+            obj = batch.request(ref.sha)
+            if not obj or obj[0] != "blob":
+                raise ValueError("missing old blob")
+            dest = parent / ref.path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(batch.whole(obj[1]))
+
+
+def _sensor_rows(
+    root: Path,
+    files: list[str],
+    cfg: sensors.SensorConfig,
+    prefix: str,
+    aliases: dict[str, str] | None = None,
+) -> Iterable[Occurrence]:
+    sources: dict[str, list[str]] = {}
+    nodes: dict[str, dict[int, list[str]]] = {}
+    for finding in sensors.scan_paths(root, files, config=cfg):
+        path = finding.path
+        if finding.rule.startswith("arch.alembic"):
+            signature = finding.message
+        else:
+            if path not in sources:
+                source = (root / path).read_text()
+                sources[path] = source.splitlines()
+                nodes[path] = {}
+                if path.endswith(".py"):
+                    stack: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
+                    while stack:
+                        node, scope = stack.pop()
+                        if isinstance(
+                            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                        ):
+                            scope += "." + node.name
+                        if isinstance(
+                            node, (ast.Call, ast.ExceptHandler, ast.If, ast.Compare)
+                        ):
+                            body = node.test if isinstance(node, ast.If) else node
+                            nodes[path].setdefault(node.lineno, []).append(
+                                scope + ":" + ast.dump(body)
+                            )
+                        stack.extend(
+                            (child, scope) for child in ast.iter_child_nodes(node)
+                        )
+            signature = json.dumps(
+                nodes[path].get(finding.line) or sources[path][finding.line - 1].strip()
+            )
+        yield (
+            ((aliases or {}).get(path, path), finding.rule, signature),
+            {**finding.to_dict(), "path": prefix + path, "category": "sensor"},
+        )
+
+
+def _ruff[T](
+    root: Path,
+    files: list[str],
+    tool: list[str],
+    ask: Sequence[str],
+    read: Callable[[str], T],
+) -> T:
+    """What `read` makes of the answer to one call for all files.
+
+    The program is the one of this machine, of any age. So nothing is asked for that it calls
+    unstable, and an answer that is not understood is never taken for a good one.
+    """
+    code, answer = _run(root, [*tool, *ask, "--no-cache", "--", *files])
+    try:
+        if code not in (0, 1):
+            raise ValueError("no whole answer")
+        found = read(answer.decode())
+        if bool(found) != bool(code):
+            raise ValueError("the answer is not the one of this exit code")
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
+        raise Unreadable(tool, root, code) from exc
+    return found
+
+
+def _lint_rows(
+    root: Path,
+    files: list[str],
+    tool: list[str],
+    prefix: str,
+    aliases: dict[str, str] | None = None,
+) -> Iterable[Occurrence]:
+    if not files:
+        return
+    allowed = set(files)
+
+    def read(answer: str) -> list[tuple[str, str, str, int, int, int]]:
+        found: list[tuple[str, str, str, int, int, int]] = []
+        for row in cast(list[Row], json.loads(answer)):
+            rel = Path(row["filename"]).relative_to(root).as_posix()
+            if rel not in allowed or not row["code"]:
+                raise ValueError("unexpected lint result")
+            start, stop = row["location"], row["end_location"]
+            place = int(start["row"]), int(stop["row"]), int(start["column"])
+            found.append((rel, str(row["code"]), str(row["message"]), *place))
+        return found
+
+    sources: dict[str, list[str]] = {}
+    ask = ("check", "--output-format=json")
+    for rel, code, message, start, stop, col in _ruff(root, files, tool, ask, read):
+        if rel not in sources:
+            sources[rel] = (root / rel).read_text().splitlines()
+        source = "\n".join(sources[rel][start - 1 : stop]).strip()
+        yield (
+            ((aliases or {}).get(rel, rel), code, message, source),
+            {
+                "category": "lint",
+                "rule": code,
+                "path": prefix + rel,
+                "line": start,
+                "col": col,
+            },
+        )
+
+
+_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@\n")
+
+
+def _lines(text: str) -> list[str]:
+    """With their ends, and split only there. `splitlines` splits at a form feed too."""
+    return list(io.StringIO(text, newline=""))
+
+
+def _formatted(
+    root: Path, files: set[str], answer: str
+) -> dict[str, tuple[list[str], list[str]]]:
+    """Each file that a diff of `ruff format --diff` changes: its lines now, and formatted.
+
+    What the diff says of the lines now has to be what they are, or it was misread.
+    """
+    rows, at = _lines(answer), 0
+    found: dict[str, tuple[list[str], list[str]]] = {}
+    while at < len(rows):
+        rel = rows[at].removeprefix("--- ").removesuffix("\n")
+        if rel not in files or rel in found or rows[at + 1] != f"+++ {rel}\n":
+            raise ValueError("not the diff of one of these files")
+        at += 2
+        hunks: list[tuple[int, list[list[str]]]] = []
+        while at < len(rows) and (head := _HUNK.fullmatch(rows[at])):
+            old, new = int(head[2] or 1), int(head[3] or 1)
+            hunks.append((int(head[1]) - 1, part := []))
+            at += 1
+            while old > 0 or new > 0:
+                mark, text = rows[at][0], rows[at][1:]
+                at += 1
+                if at < len(rows) and rows[at].startswith("\\"):
+                    text = text.removesuffix("\n")  # "No newline at end of file"
+                    at += 1
+                part.append([mark, text])
+                old, new = old - (mark in " -"), new - (mark in " +")
+                if mark not in " -+" or old < 0 or new < 0:
+                    raise ValueError("not a line of a diff")
+        # An empty line ends each file. After a bare carriage return it looks like a part of it.
+        if at < len(rows) and rows[at] == "\n":
+            at += 1
+        elif hunks and hunks[-1][1][-1][1].endswith("\r\n"):
+            hunks[-1][1][-1][1] = hunks[-1][1][-1][1][:-1]
+        else:
+            raise ValueError("no end")
+        lines = _lines((root / rel).read_bytes().decode("utf-8"))
+        target: list[str] = []
+        done = 0
+        for start, part in hunks:
+            stop = start + sum(mark in " -" for mark, _ in part)
+            if start < done or lines[start:stop] != [t for m, t in part if m in " -"]:
+                raise ValueError("a diff of something else")
+            target += lines[done:start] + [t for m, t in part if m in " +"]
+            done = stop
+        found[rel] = lines, target + lines[done:]
+        if lines == found[rel][1]:
+            raise ValueError("a diff without a change")
+    return found
+
+
+def _parses(path: Path) -> bool:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(path.read_bytes())
+    except SyntaxError, ValueError:
+        return False
+    return True
+
+
+def _format_rows(
+    root: Path,
+    files: list[str],
+    tool: list[str],
+    prefix: str,
+    aliases: dict[str, str] | None = None,
+) -> Iterable[Occurrence]:
+    if not files:
+        return
+
+    def read(answer: str) -> dict[str, tuple[list[str], list[str]]]:
+        return _formatted(root, set(files), answer)
+
+    # A diff, for one replacement of `--output-format=json` may span many separate edits, and
+    # that form is an unstable one: older versions answer it in plain text.
+    changed = _ruff(root, files, tool, ("format", "--diff"), read)
+    for rel, (lines, target) in changed.items():
+        for tag, i, j, k, end in difflib.SequenceMatcher(
+            None, lines, target
+        ).get_opcodes():
+            if tag != "equal":
+                key = (
+                    (aliases or {}).get(rel, rel),
+                    "".join(lines[i:j]),
+                    "".join(target[k:end]),
+                )
+                yield (
+                    key,
+                    {
+                        "category": "format",
+                        "path": prefix + rel,
+                        "line": i + 1,
+                        "rule": "ruff-format",
+                    },
+                )
+
+
+def _configure(parent: Path, repo: Path, files: list[str]) -> None:
+    # Preserve the selected files' configuration hierarchy on the prior side.
+    directories = {d for f in files for d in Path(f).parents}
+    for directory in directories:
+        for config in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
+            path = directory / config
+            if (repo / path).is_file():
+                (parent / path).write_bytes((repo / path).read_bytes())
+
+
+def _leaks(
+    result: Comparison,
+    repo: Path,
+    prefix: str,
+    files: list[str],
+    prior: dict[str, BlobRef],
+    review: Review,
+) -> None:
+    before, after = review.state.evidence(), review.state.evidence()
+    scan_tree(review.rules, repo, paths=files, evidence=after)
+    if not after.matches:
+        return
+    if prior:
+        scan_git(review.rules, repo, blobs=list(prior.values()), evidence=before)
+    rename = {
+        after.token("path", path): before.token("path", ref.path)
+        for path, ref in prior.items()
+        if path != ref.path
+    }
+
+    def rows(matches: Sequence[Match], *, old: bool) -> Iterable[Occurrence]:
+        for match in review.filter(matches):
+            hit = match.hit
+            if hit.pattern_id.startswith("scan."):
+                raise ValueError("incomplete leak scan")
+            path = match.path
+            if not old and hit.line:
+                path = rename.get(path, path)
+            # A missing comparison token is never evidence for suppression.
+            value = match.value or ("before" if old else "after")
+            yield (
+                (path, hit.pattern_id, value),
+                {
+                    "category": "leak",
+                    "path": prefix + hit.path,
+                    "line": hit.line,
+                    "col": hit.col,
+                    "pattern": hit.pattern_id,
+                    "denylist": hit.is_denylist,
+                },
+            )
+
+    result.add(rows(before.matches, old=True), rows(after.matches, old=False))
+
+
+def compare(
+    ws: Path,
+    grouped: dict[Path, list[str]],
+    tools: Tools,
+    review_for: Callable[[Repository], Review],
+    *,
+    include_sensors: bool = True,
+    ruleset: Ruleset | None = None,
+    local_rules: Callable[[Path], Ruleset] | None = None,
+) -> Comparison:
+    result = Comparison()
+    cfg = sensors.load_config(ws)
+    for repo, files in sorted(grouped.items()):
+        prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+        try:
+            base = _base(repo)
+            result.bases.append(base)
+            selected = [
+                p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()
+            ]
+            prior = _prior(repo, base, selected)
+            if (repo / ".git").exists():
+                review = review_for(Repository.at(repo))
+                _leaks(result, repo, prefix, files, prior, review)
+                if ruleset and ruleset.hash != review.rules.hash:
+                    extra = Comparison()
+                    _leaks(
+                        extra,
+                        repo,
+                        prefix,
+                        files,
+                        prior,
+                        Review(review.repo, ruleset, State(strict=True), {}, None),
+                    )
+                    # An explicitly stricter caller may add observations without
+                    # duplicating the repository's existing findings.
+                    for dest, observations in (
+                        (result.new, extra.new),
+                        (result.older, extra.older),
+                    ):
+                        seen = {json.dumps(r, sort_keys=True) for r in dest}
+                        dest.extend(
+                            r
+                            for r in observations
+                            if json.dumps(r, sort_keys=True) not in seen
+                        )
+            else:
+                scan = scan_tree(
+                    ruleset or (local_rules(repo) if local_rules else Ruleset.local()),
+                    repo,
+                    paths=files,
+                )
+                for hit in scan.hits:
+                    result.new.append(
+                        {
+                            "category": "leak",
+                            "path": prefix + hit.path,
+                            "line": hit.line,
+                            "col": hit.col,
+                            "pattern": hit.pattern_id,
+                            "denylist": hit.is_denylist,
+                        }
+                    )
+            with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
+                parent = Path(folder).resolve()
+                source_prior = {
+                    name: ref
+                    for name, ref in prior.items()
+                    if name.endswith(
+                        (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
+                    )
+                }
+                _stage(parent, source_prior, repo)
+                aliases = {ref.path: name for name, ref in source_prior.items()}
+                broken = {
+                    path
+                    for path in aliases
+                    if path.endswith(".py") and not _parses(parent / path)
+                }
+                if include_sensors:
+                    result.add(
+                        _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
+                        _sensor_rows(repo, selected, cfg, prefix),
+                    )
+                py = [p for p in selected if p.endswith(".py")]
+                tool = tools(repo, "ruff") if py else None
+                if tool:
+                    # One file that ruff cannot parse would leave it without an answer for all of them.
+                    old = [
+                        prior[p].path
+                        for p in py
+                        if p in prior
+                        and prior[p].path.endswith(".py")
+                        and prior[p].path not in broken
+                    ]
+                    _configure(parent, repo, old)
+                    result.add(
+                        _format_rows(parent, old, tool, prefix, aliases),
+                        _format_rows(repo, py, tool, prefix),
+                    )
+                    result.add(
+                        _lint_rows(parent, old, tool, prefix, aliases),
+                        _lint_rows(repo, py, tool, prefix),
+                    )
+                result.notes += [
+                    f"{prefix}{aliases[path]} could not be parsed before this change, "
+                    "so what ruff and the code sensors find in it counts as new"
+                    for path in sorted(broken)
+                ]
+            if _base(repo) != base:
+                raise ValueError("base changed")
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            HarnessError,
+            subprocess.SubprocessError,
+        ) as exc:
+            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable)) else ""
+            if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
+                why = f": {parity.unreadable(repo)}"
+            result.errors.append(
+                f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
+            )
+    return result

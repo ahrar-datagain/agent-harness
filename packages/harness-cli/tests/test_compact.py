@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,13 +21,18 @@ PRIVATE = "private sentence"
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_install: Callable[[Path, str], Path],
+) -> Path:
     for key in list(os.environ):
         if key.startswith(("XDG_", "CODEX_", "CLAUDE_", "T3CODE_", "ANTIGRAVITY_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".claude/projects/-work").mkdir(parents=True)
+    hook_install(tmp_path, "runtime")
     return tmp_path
 
 
@@ -110,7 +116,7 @@ def test_install_cycle_and_launchers(
     old = b'{ "other":"private sentence", "hooks": {"Stop":[{"hooks":[{"type":"command","command":"echo 1"}]}]}}\n'
     settings.write_bytes(old)
     assert call(capsys, "show") == call(capsys, "add --dry-run")
-    assert settings.read_bytes() == old and not (home / ".local").exists()
+    assert settings.read_bytes() == old and not (home / ".local/state").exists()
     out = call(capsys, "add --soft 20000 --step 10000")
     assert "20,000" in out and "No auto-compact window" in out
     data = json.loads(settings.read_bytes())

@@ -49,6 +49,7 @@ def _changes(hit: Refusal) -> str:
             "-z",
             "--no-renames",
             "--untracked-files=all",
+            "--ignore-submodules=none",
         )
     except OSError, subprocess.TimeoutExpired:
         return ""

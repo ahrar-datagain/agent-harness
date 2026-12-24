@@ -90,6 +90,7 @@ class HttpResult:
     error: str | None = None
     retry_after: str | None = None
     replayed: bool = False
+    etag: str | None = None
 
 
 def http_request(
@@ -143,6 +144,7 @@ def http_request(
             b"".join(parts),
             retry_after=response.getheader("Retry-After"),
             replayed=response.getheader("Idempotent-Replay") == "true",
+            etag=response.getheader("ETag"),
         )
     except Exception as error:  # noqa: BLE001 - reported by type name only
         return HttpResult(None, b"", type(error).__name__)

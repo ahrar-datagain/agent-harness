@@ -41,9 +41,12 @@ __all__ = [
     "resolve",
     "root_tier",
     "safe_name",
+    "t3_home",
 ]
 
 APP: Final = "agent-harness"
+# The state folder for receipts of placements made from an installed release.
+SKILL_RELEASE_RECORDS: Final = "skills-release"
 
 type Platform = Literal["linux", "darwin"]
 
@@ -101,6 +104,15 @@ def _home(env: Mapping[str, str]) -> Path:
     return Path(os.path.normpath(entry))
 
 
+def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -> Path:
+    """Resolve the same T3 directory for explicit hook environments and CLI defaults."""
+    source = os.environ if env is None else env
+    configured = source.get("T3CODE_HOME")
+    if configured:
+        return Path(configured)
+    return (home if home is not None else _home(source)) / ".t3"
+
+
 def _xdg(env: Mapping[str, str], var: str, default: Path | None) -> Path | None:
     value = env.get(var, "")
     if not value:
@@ -147,6 +159,11 @@ class HarnessPaths:
         return self.config / "host.toml"
 
     @property
+    def history_toml(self) -> Path:
+        """Where the daily text of what was said is kept, and the time zone that ends a day."""
+        return self.config / "history.toml"
+
+    @property
     def leak_denylist(self) -> Path:
         return self.config / "leak-denylist.txt"
 
@@ -187,6 +204,11 @@ class HarnessPaths:
 
     # --- state ----------------------------------------------------------------------------------------------------
     @property
+    def tickets_dir(self) -> Path:
+        """Local ticket records, separate from the remote credential and session journal."""
+        return self.state / "tickets"
+
+    @property
     def journal_dir(self) -> Path:
         return self.state / "journal"
 
@@ -204,6 +226,16 @@ class HarnessPaths:
     def decisions_dir(self) -> Path:
         return self.state / "decisions"
 
+    @property
+    def teams_dir(self) -> Path:
+        """Local work projections and receipts, isolated from the sealed decision log."""
+        return self.state / "teams"
+
+    @property
+    def memory_dir(self) -> Path:
+        """Notes the harness owns: the machine-wide ones, and an old archive."""
+        return self.state / "memory"
+
     def evidence_dir(self, stream: str) -> Path:
         return self.state / "evidence" / safe_name(stream, what="stream")
 
@@ -216,6 +248,12 @@ class HarnessPaths:
     @property
     def skills_dir(self) -> Path:
         return self.state / "skills"
+
+    @property
+    def skill_release_records_dir(self) -> Path:
+        """Receipts of placements made from an installed release. Apart from `skills_dir`, whose receipts an
+        older build in checkout mode acts on."""
+        return self.state / SKILL_RELEASE_RECORDS
 
     @property
     def triggers_dir(self) -> Path:
@@ -263,6 +301,17 @@ class HarnessPaths:
     @property
     def user_guard_client(self) -> Path:
         return self.data / "bin" / "harness-guard"
+
+    @property
+    def skill_releases_dir(self) -> Path:
+        """Skill bundles, one folder per manifest digest. Beside the runtime, because a bundle must outlive a
+        prefix that is backed up and restored whole."""
+        return self.data / "skill-releases"
+
+    @property
+    def skill_revisions_dir(self) -> Path:
+        """One record per released revision, naming the digest of the bundle it shipped."""
+        return self.data / "skill-revisions"
 
     # --- runtime --------------------------------------------------------------------------------------------------
     def require_runtime(self) -> Path:

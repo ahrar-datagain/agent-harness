@@ -2,6 +2,19 @@
 
 ## Before dispatch
 
+Give investigators the outcome, evidence, known risks, relevant revision and
+protected behavior. Ask for the strongest counterexample and what observation
+would change the decision. Let the evidence determine whether to remove a
+step, repair a component or redesign the workflow. Preserve independent
+first assessments before sharing proposed solutions. An informed critique
+is useful but cannot count as a second independent assessment.
+
+When project coordination is enabled, use `harness team brief` and the
+`lead-handoff` coordination guide. Share changed facts with affected peers
+directly. Keep the lead informed of holds and conflicts. A correction belongs
+to its original author. Never present your proposed implementation as an
+owner instruction. Confirm the affected work applied the new revision.
+
 On a lead change or interrupted assignment, use `lead-handoff` when
 available. A handoff draft or an old worker's notification grants no new
 authority. Check the current owner before resuming.

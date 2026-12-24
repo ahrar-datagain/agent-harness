@@ -20,14 +20,18 @@ import hashlib
 import io
 import lzma
 import os
-import shutil
+import sys
 import tarfile
 import tempfile
 import zipfile
 from collections.abc import Buffer, Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Final, Protocol, final
+
+from harness_core import fs
+from harness_core.errors import HarnessError
 
 from .model import LeakError
 from .text import SEGMENT_BYTES, Reader
@@ -216,7 +220,9 @@ class ArchiveRun:
         self.depth = 1
         self._stack: list[_Item] = []
         self._seen: dict[str, int] = {}
-        self._spill_dir: str | None = None
+        self._spill_dir: fs.SafeDir | None = None
+        self._spills = ExitStack()
+        self.cleanup_failures = 0
         self._open: list[BinaryIO] = []
         self._current: frozenset[str] = frozenset()
 
@@ -244,15 +250,19 @@ class ArchiveRun:
     def _spill_file(self) -> BinaryIO:
         try:
             if self._spill_dir is None:
-                parent = self._limits.spill_dir
-                self._spill_dir = tempfile.mkdtemp(prefix="leak-spill-", dir=parent)
-            fd, name = tempfile.mkstemp(dir=self._spill_dir)
-        except OSError:
+                self._spill_dir = self._spills.enter_context(
+                    fs.temporary_area("leak-spill-", parent=self._limits.spill_dir)
+                )
+            area = self._spill_dir
+            fd, name = tempfile.mkstemp(dir=str(area.path))
+            try:
+                area.remove_file(Path(name).name, os.fstat(fd))
+                handle = os.fdopen(fd, "w+b")
+            except BaseException:
+                os.close(fd)
+                raise
+        except OSError, HarnessError:
             raise LeakError("leak_spill_unavailable", rule="G.2") from None
-        os.unlink(
-            name
-        )  # anonymous from here on: nothing to clean up if the process dies
-        handle = os.fdopen(fd, "w+b")
         self._open.append(handle)
         return handle
 
@@ -342,7 +352,15 @@ class ArchiveRun:
                 handle.close()
             self._open.clear()
             if self._spill_dir is not None:
-                shutil.rmtree(self._spill_dir, ignore_errors=True)
+                try:
+                    self._spills.close()
+                except OSError, HarnessError:
+                    # An incomplete cleanup must not change a completed scan's verdict.
+                    self.cleanup_failures += 1
+                    print(
+                        "warning archive_cleanup_failed: retained private spill directory",
+                        file=sys.stderr,
+                    )
                 self._spill_dir = None
 
     def _one(self, sink: Sink, item: _Item) -> None:

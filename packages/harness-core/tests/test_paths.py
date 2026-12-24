@@ -149,6 +149,9 @@ def test_named_paths(tmp_path: Path) -> None:
     assert harness.guard_socket_user == state / "guard.sock"
     assert harness.release_dir("1.2.3") == data / "1.2.3"
     assert harness.user_guard_client == data / "bin" / "harness-guard"
+    assert harness.skill_releases_dir == data / "skill-releases"
+    assert harness.skill_release_records_dir == state / "skills-release"
+    assert harness.skill_revisions_dir == data / "skill-revisions"
 
 
 def test_safe_names() -> None:

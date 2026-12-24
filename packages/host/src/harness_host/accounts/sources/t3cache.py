@@ -7,11 +7,11 @@ the shape (schema fields and types only) kept for the log. The account's email s
 
 import datetime as dt
 import json
-import os
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
+from harness_core.paths import t3_home as t3_home
 from harness_host.accounts._jsonish import arr, num, obj, text
 from harness_host.accounts.inputs import read_input
 from harness_host.accounts.readings import REDACTED, Window, safe_scope
@@ -38,12 +38,6 @@ class T3Snapshot:
     instance_id: str | None = None
     problem: str | None = None
     shape: str | None = None
-
-
-def t3_home(env: dict[str, str] | None = None) -> Path:
-    environ = os.environ if env is None else env
-    base = environ.get("T3CODE_HOME")
-    return Path(base) if base else Path.home() / ".t3"
 
 
 def parse_time(value: object) -> float | None:

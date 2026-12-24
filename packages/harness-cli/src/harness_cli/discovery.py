@@ -1,8 +1,9 @@
 """Find agent homes without reading agent settings."""
 
 import os
+import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from harness_core import skills
 from harness_core.errors import HarnessError
@@ -59,11 +60,23 @@ def locations(home: Path) -> list[Agent]:
     return agents
 
 
-def skill_homes(agents: list[Agent]) -> list[skills.Home]:
+def _default_skill_mode(provider: str) -> Literal["link", "copy"]:
+    # Antigravity's read_file blocks symlinks whose realpath leaves config/skills/.
+    # Use verified physical copies on Linux where copy identity handles are supported.
+    if sys.platform == "linux" and (
+        provider == "Antigravity" or provider.startswith("T3 Antigravity ")
+    ):
+        return "copy"
+    return "link"
+
+
+def skill_homes(agents: list[Agent], *, absent: bool = False) -> list[skills.Home]:
+    """Homes of the agents that are set up. ``absent`` also returns the others, for a listing."""
     return [
-        skills.Home(a.provider, a.skills_dir)
+        skills.Home(a.provider, a.skills_dir, _default_skill_mode(a.provider))
         for a in agents
-        if a.instructions.parent.is_dir()
+        if absent
+        or a.instructions.parent.is_dir()
         or (a.provider == "Codex" and a.skills_dir.is_dir())
     ]
 

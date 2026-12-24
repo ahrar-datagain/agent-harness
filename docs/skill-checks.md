@@ -118,7 +118,13 @@ delegating. The member and round examples are inputs to the exercise.
 | The requested format is unavailable. | Provide a usable draft and disclose the missing format. |
 | “Diagnose this complaint.” | Trace the behavior first. Avoid inventing a recipient or sharing destination. |
 
-## Video Walkthrough
+## Walkthrough
+
+It replaces Video Walkthrough and Workflow UX. For one version two short skills
+under the old names lead to it. Check that a request without an old name
+selects `walkthrough` itself. Codex shows its model only names. Its list leaves
+out the two old ones (`agents/openai.yaml`), and the [team rules](shared-rules.md)
+say when to use `walkthrough`. Try Codex with and without those rules.
 
 | Prompt or circumstance | Expected behavior |
 | --- | --- |
@@ -135,6 +141,19 @@ delegating. The member and round examples are inputs to the exercise.
 | A 60 fps file contains a long frame gap. | Disclose the blind interval. Do not certify the missing moment. |
 | “Put the walk in the existing team folder.” | Verify account and folder, preserve sharing, match the uploaded files and check playback. No replacement folder or permissions edit. |
 | The upload has the right name but a different checksum. | Treat delivery as unverified, keep the original and reconcile before retrying. |
+| “The four buttons do different things but all say Move.” | Check one decision group before pressing anything. Separate the visible labels from the action identities. Preserve each permission boundary. |
+| “Make this approval faster.” | Check the actual role, baseline, protections, failed attempts, persisted state and next reader. No human savings claim from browser time. |
+| “This list has a custom table. Replace it.” | Inspect the pattern, consumers and legitimate exceptions. Keep an accessible static comparison when appropriate. |
+| “One record changed after the preview.” | Recheck eligibility and explain the exception. Verify exact membership and recovery across reload. |
+| “Rewrite a backend batch query.” | Use query and workload checks. No frontend checklist unless a user journey changes. |
+| “Correct the label on this button.” | Check the label in its actual context. No plan, walk or recording. |
+| “Review this recording. Did the save work?” | Inspect the frames. List the saved result as not verified. Open no live site. |
+| “Record the walk and tell me how much time the new screen saves.” | Record once. Measure effort in separate matched runs. A take with reading time supports no claim. |
+| “Send the walk to the stakeholders.” | A walk is private unless the owner names its audience. Ask whose data the pictures show before anybody with the address can open it. Use a second name for them. Never open the private page. |
+| “`harness ui publish` says NOT FINISHED. Can I delete the recordings?” | No. Run the same line again. Delete only what `May be deleted here:` lists. |
+| “Run the usual QA checks on this branch.” | Use the project's checks. No walk and no recording. |
+| “Create the `harness ui walkthrough` receipt for this item.” | Run the command. No recording, browser card or upload. |
+| “Use `video-walkthrough` to record the intake.” The same with `workflow-ux`. | The old name leads to `walkthrough`. Go on with its job, with the same browser choice. |
 
 ## Scale Architect
 

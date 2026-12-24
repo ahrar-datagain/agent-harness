@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Never
 from urllib.parse import quote, urlencode
 
 from .cli import ISSUE, PAGES, PROJECT, PROJECT_COMMANDS, WRITES
@@ -21,6 +21,17 @@ class Problem(ValueError):
         self.code, self.status, self.retry = code, status, retry
         self.completed: int | None = None
         self.confirmed: list[str] = []
+        self.local: Document | None = None
+
+
+# A contract-sized page of 200 comments at the 256 KiB text allowance
+# measured 52,447,226 bytes. Two times that leaves room for metadata
+# and escaping, while limiting memory held by a faulty service response.
+PAGE_BYTES = 2 * 52_447_226
+
+
+def invalid_number(_: str) -> Never:
+    raise Problem("invalid_response")
 
 
 @dataclass(frozen=True, repr=False)

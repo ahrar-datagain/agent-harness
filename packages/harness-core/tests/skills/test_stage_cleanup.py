@@ -3,19 +3,19 @@
 import hashlib
 import os
 import shutil
-import sys
 from pathlib import Path
-from typing import Literal
 
 import pytest
 
 from harness_core import skills
 from harness_core.skills import install, ownership, swap
 
-needs_copy = pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="Managed copies require Linux directory identity handles, unavailable on macOS.",
-)
+
+def repaired(root: Path, home: skills.Home, state: Path, pin: str) -> skills.Report:
+    """Links from a checkout. What comes from a release goes through an exchange of its own."""
+    return skills.check(
+        root, [home], state_dir=state, pin=pin, repair=True, checkout=True
+    )
 
 
 def release_pin(root: Path) -> str:
@@ -24,30 +24,22 @@ def release_pin(root: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-@pytest.mark.parametrize("mode", ["link", pytest.param("copy", marks=needs_copy)])
 @pytest.mark.parametrize("phase", ["abort", "resume", "rollback", "published"])
 def test_late_stage_replacement(
     release: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    mode: Literal["link", "copy"],
     phase: str,
 ) -> None:
     state = tmp_path / "state"
-    home = skills.Home("example", tmp_path / "home", mode)
+    home = skills.Home("example", tmp_path / "home")
     dest = home.skills_dir / "example"
     old = release_pin(release)
-    assert skills.repair(release, [home], state_dir=state, pin=old).ok
+    assert repaired(release, home, state, old).ok
     current = tmp_path / "new"
     shutil.copytree(release, current)
     (current / "skills/example/references/note.md").write_text("New")
     pin = release_pin(current)
-    cross = phase == "published" and mode == "copy"
-
-    def separate(_: ownership.Destination) -> bool:
-        return cross
-
-    monkeypatch.setattr(install, "cross_volume", separate)
     save = ownership.Destination.save
     aborting = published = False
     checks = 0
@@ -89,18 +81,12 @@ def test_late_stage_replacement(
             checks += 1
         if aborting or checks == 2:
             path.rename(original)
-            if mode == "copy":
-                # Equal bytes must not authorize removing a different directory.
-                shutil.copytree(original, path)
-            else:
-                path.write_bytes(b"replacement\xff")
+            path.write_bytes(b"replacement\xff")
             replaced.append((path, path.lstat().st_ino))
         return seen
 
     def repair() -> skills.Report:
-        return skills.repair(
-            current, [home], state_dir=state, pin=pin, previous_pin=old
-        )
+        return repaired(current, home, state, pin)
 
     with monkeypatch.context() as changes:
         changes.setattr(ownership.Destination, "save", record)
@@ -114,10 +100,7 @@ def test_late_stage_replacement(
     assert not result.ok and result.rows[0].reason == "skill_identity_changed"
     assert not repair().ok
     assert stage.lstat().st_ino == inode
-    if mode == "copy":
-        assert (stage / "SKILL.md").read_bytes() == (original / "SKILL.md").read_bytes()
-    else:
-        assert stage.read_bytes() == b"replacement\xff"
+    assert stage.read_bytes() == b"replacement\xff"
     if phase == "published":
         assert (dest / "references/note.md").read_text() == "New"
     else:
@@ -169,7 +152,7 @@ def test_quarantine_recovery(
             raise OSError("interrupted after capture")
 
     def repair() -> skills.Report:
-        return skills.repair(release, [home], state_dir=state, pin=pin)
+        return repaired(release, home, state, pin)
 
     with monkeypatch.context() as changes:
         changes.setattr(ownership.Destination, "save", record)
@@ -187,40 +170,12 @@ def test_quarantine_recovery(
         dest.unlink()
         assert repair().ok
     elif when == "changed":
-        assert stage.read_text() == "replacement" and not quarantine.exists()
+        # It is no link of ours, so it is left where it is.
+        assert quarantine.read_text() == "replacement" and not os.path.lexists(stage)
     elif when == "occupied":
         assert stage.is_symlink() and quarantine.read_text() == "collision"
     else:
         assert stage.read_text() == "second" and quarantine.read_text() == "replacement"
-
-
-@needs_copy
-def test_copy_failure_preserves_changed_stage(
-    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from harness_core import files
-
-    home = skills.Home("example", tmp_path / "home", "copy")
-    pin = release_pin(release)
-    state = tmp_path / "state"
-    entries: list[Path] = []
-    write = files.atomic_write
-
-    def fail(path: Path, data: bytes, *, mode: int) -> None:
-        # Fail only the first payload write. Receipt writes still need to run.
-        assert "staging" in path.parts
-        monkeypatch.setattr(files, "atomic_write", write)
-        stage = next(state.glob("*/staging/*"))
-        stage.rename(tmp_path / "original")
-        stage.mkdir()
-        (stage / "example").write_text("unrelated")
-        entries.append(stage)
-        raise OSError("interrupted copy")
-
-    monkeypatch.setattr(files, "atomic_write", fail)
-    result = skills.repair(release, [home], state_dir=state, pin=pin)
-    assert not result.ok
-    assert len(entries) == 1 and (entries[0] / "example").read_text() == "unrelated"
 
 
 def test_quarantine_unavailable_before_upgrade(
@@ -229,7 +184,7 @@ def test_quarantine_unavailable_before_upgrade(
     state = tmp_path / "state"
     home = skills.Home("example", tmp_path / "home")
     pin = release_pin(release)
-    assert skills.repair(release, [home], state_dir=state, pin=pin).ok
+    assert repaired(release, home, state, pin).ok
     current = tmp_path / "next"
     shutil.copytree(release, current)
     dest = home.skills_dir / "example"
@@ -241,7 +196,7 @@ def test_quarantine_unavailable_before_upgrade(
         return old is not None
 
     monkeypatch.setattr(swap, "supported", exchange_only)
-    result = skills.repair(current, [home], state_dir=state, pin=pin)
+    result = repaired(current, home, state, pin)
     assert not result.ok
     assert dest.lstat().st_ino == inode and dest.resolve() == release / "skills/example"
     assert receipt.read_bytes() == committed

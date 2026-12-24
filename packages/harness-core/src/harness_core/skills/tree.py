@@ -4,35 +4,25 @@ import hashlib
 import os
 import stat
 import unicodedata
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Generator, Iterable
 from pathlib import Path
 
+from harness_core import _directories
+from harness_core._directories import DIR as DIR
+from harness_core._directories import Owner as Owner
+from harness_core._directories import Refused as Refused
+from harness_core._directories import Why as Why
+from harness_core._directories import below as below
+from harness_core._directories import directory as directory
+from harness_core._directories import key as key
+from harness_core._directories import steps as steps
 from harness_core.errors import HarnessError
 
-DIR = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
-
-
-@contextmanager
-def directory(path: Path, *, owned: bool = False) -> Generator[int]:
-    """Open each component relative to the preceding handle. Never follow a parent link."""
-    fd = os.open("/", DIR)
-    try:
-        for component in path.absolute().parts[1:]:
-            if component == "..":
-                raise HarnessError("skill_tree_path")
-            child = os.open(component, DIR, dir_fd=fd)
-            os.close(fd)
-            fd = child
-            if owned and os.fstat(fd).st_uid not in (0, os.geteuid()):
-                raise HarnessError("skill_tree_owner")
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def key(info: os.stat_result) -> tuple[int, ...]:
-    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino
+# The ignored leftovers a bounded walk accepts in one skill's tree before it
+# stops: a cache folder, an editor's swap file, a finder file per folder.
+# Measured on 22 Dec in this repository's working copy: none in any skill, and
+# the largest skill holds 23 entries in all.
+LEFTOVERS = 64
 
 
 def valid_path(rel: str) -> bool:
@@ -55,11 +45,50 @@ def leftover(name: str, mode: int) -> bool:
     )
 
 
-def children(fd: int, *, checkout: bool) -> Generator[tuple[str, os.stat_result]]:
-    for name in os.listdir(fd):
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if not checkout or not leftover(name, info.st_mode):
-            yield name, info
+def allowance(paths: Iterable[str]) -> int:
+    """The entries of a tree that holds exactly these files: each file and each folder above one."""
+    folders: set[str] = set()
+    count = 0
+    for rel in paths:
+        count += 1
+        parts = rel.split("/")[:-1]
+        folders.update("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+    return count + len(folders)
+
+
+def _listed_type(entry: os.DirEntry[str]) -> int:
+    """An entry's type as the listing gives it, in the form `leftover` reads."""
+    if entry.is_dir(follow_symlinks=False):
+        return stat.S_IFDIR
+    if entry.is_file(follow_symlinks=False):
+        return stat.S_IFREG
+    return 0
+
+
+def children(
+    fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None
+) -> Generator[tuple[str, os.stat_result]]:
+    """``lazy`` reads the folder as it goes, so a walk can stop inside a huge one.
+
+    A lazy walk judges a leftover by its name and listed type before it looks
+    at the entry, and ``spare`` holds how many more leftovers the caller
+    accepts in all. Beyond that it stops (``skill_tree_leftovers``), so its work
+    follows what the caller expects and never what happens to lie in a folder.
+    """
+    if not lazy:
+        for name, info in _directories.children(fd):
+            if not checkout or not leftover(name, info.st_mode):
+                yield name, info
+        return
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            if checkout and leftover(entry.name, _listed_type(entry)):
+                if spare is not None:
+                    spare[0] -= 1
+                    if spare[0] < 0:
+                        raise HarnessError("skill_tree_leftovers")
+                continue
+            yield entry.name, os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
 
 
 def inventory(
@@ -68,14 +97,31 @@ def inventory(
     checkout: bool = False,
     nested_git: list[str] | None = None,
     folders: set[str] | None = None,
+    limit: int | None = None,
+    at: int | None = None,
 ) -> dict[str, os.stat_result]:
-    """Include dotfiles, refuse links/special files and ambiguous portable names."""
+    """Include dotfiles, refuse links/special files and ambiguous portable names.
+
+    With a limit the walk stops at the first entry beyond it, however large the
+    tree is, and at the first ignored leftover beyond `LEFTOVERS`. Without one
+    it visits every entry. With ``at`` the tree is the folder that is already
+    open there, and ``folder`` is not looked up.
+    """
     result: dict[str, os.stat_result] = {}
+    remaining = limit
+    spare = [LEFTOVERS] if limit is not None else None
 
     def walk(fd: int, prefix: str) -> None:
+        nonlocal remaining
         before = os.fstat(fd)
         names: set[str] = set()
-        for name, info in children(fd, checkout=checkout):
+        for name, info in children(
+            fd, checkout=checkout, lazy=limit is not None, spare=spare
+        ):
+            if remaining is not None:
+                remaining -= 1
+                if remaining < 0:
+                    raise HarnessError("skill_tree_entries")
             if name.casefold() in names or not valid_path(name):
                 raise HarnessError("skill_tree_path")
             names.add(name.casefold())
@@ -101,35 +147,53 @@ def inventory(
         if key(os.fstat(fd)) != key(before):
             raise HarnessError("skill_tree_changed")
 
-    with directory(folder) as root:
-        walk(root, "")
+    if at is not None:
+        walk(at, "")
+    else:
+        with directory(folder) as root:
+            walk(root, "")
     return dict(sorted(result.items()))
 
 
 def read(
-    path: Path, expected: os.stat_result | None = None, *, digest: bool = False
+    path: Path,
+    expected: os.stat_result | None = None,
+    *,
+    digest: bool = False,
+    at: int | None = None,
 ) -> bytes:
-    """Hash in a stream on the presence path, without opening a pipe or chasing a link."""
-    with directory(path.parent) as parent:
-        fd = os.open(
-            path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent
+    """Hash in a stream on the presence path, without opening a pipe or chasing a link.
+
+    With ``at``, ``path`` is read below the folder that is already open there
+    and nothing is looked up from the root.
+    """
+    if at is None:
+        with directory(path.parent) as parent:
+            return _read(parent, path.name, expected, digest)
+    try:
+        with below(at, path.parent.parts) as parent:
+            return _read(parent, path.name, expected, digest)
+    except Refused as refusal:
+        raise refusal.plain() from None
+
+
+def _read(
+    parent: int, name: str, expected: os.stat_result | None, digest: bool
+) -> bytes:
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise HarnessError("skill_tree_type")
+        before = key(expected if expected is not None else info)
+        if key(info) != before:
+            raise HarnessError("skill_tree_changed")
+        data = (
+            hashlib.file_digest(source, "sha256").digest() if digest else source.read()
         )
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                raise HarnessError("skill_tree_type")
-            before = key(expected if expected is not None else info)
-            if key(info) != before:
-                raise HarnessError("skill_tree_changed")
-            data = (
-                hashlib.file_digest(source, "sha256").digest()
-                if digest
-                else source.read()
-            )
-            if (
-                key(os.fstat(fd)) != before
-                or key(os.stat(path.name, dir_fd=parent, follow_symlinks=False))
-                != before
-            ):
-                raise HarnessError("skill_tree_changed")
-            return data
+        if (
+            key(os.fstat(fd)) != before
+            or key(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before
+        ):
+            raise HarnessError("skill_tree_changed")
+        return data

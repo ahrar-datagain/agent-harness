@@ -4,15 +4,15 @@ import argparse
 import json
 import os
 import shlex
-import shutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import compact, files, paths
+from harness_core import compact, files, fs, paths
 from harness_core.guard import settings
 
+from . import review_hooks
 from .discovery import agent_home
 from .guard import PROBLEMS, recovery_order
 
@@ -45,7 +45,7 @@ def entry(
     handler = {
         "type": "command",
         "command": f"# {marker}\nexec " + shlex.join(argv),
-        "timeout": 5,
+        "timeout": review_hooks.limit(event),
     }
     spec: dict[str, Any] = {"hooks": [handler]}
     if event == "PostToolUse":
@@ -103,11 +103,12 @@ def for_home(
     root = config.state / "compact"
     projects = Path(os.path.realpath(path.parent / "projects"))
     remove = action == "remove"
+    runtime = None if remove else review_hooks.installed_runtime(config.home, "compact")
     preview = action == "show" or dry
     order = tuple(reversed(compact.EVENTS)) if remove else compact.EVENTS
 
     def plan(event: str) -> settings.Change:
-        spec = entry(event, root, conf, projects)
+        spec = review_hooks.bind(entry(event, root, conf, projects), runtime)
         return settings.plan(path, root / event, remove=remove, registration=spec)
 
     # Refuse a foreign edit in any group before making the first change.
@@ -127,9 +128,21 @@ def for_home(
                 label = "would refresh ownership receipt only"
             print(ev, label)
             if not remove:
-                spec = entry(ev, root, conf, projects)
+                spec = review_hooks.bind(entry(ev, root, conf, projects), runtime)
                 print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
+    # Validate shared state before editing the first event, then check the
+    # same parent and children again before removing them.
+    cleanup = None
+    if remove and any(
+        c.before != c.after or c.removal_applied for c in changes.values()
+    ):
+        with fs.SafeDir.open(root, root=config.state) as area:
+            cleanup = (
+                os.fstat(area.fd),
+                area.info("sessions", directory=True),
+                area.info("config.json"),
+            )
     if action in ("add", "remove"):
         for ev in order:
             change = plan(ev)
@@ -143,11 +156,13 @@ def for_home(
                 change.save()
     if remove:
         # Shared state goes only with an installation this call actually removed.
-        if any(c.before != c.after or c.removal_applied for c in changes.values()):
-            sessions = root / "sessions"
-            if sessions.is_dir() and not sessions.is_symlink():
-                shutil.rmtree(sessions)
-            (root / "config.json").unlink(missing_ok=True)
+        if cleanup is not None:
+            parent, sessions, thresholds = cleanup
+            with fs.SafeDir.open(root, root=config.state, expected=parent) as area:
+                if sessions is not None:
+                    area.remove_tree("sessions", sessions)
+                if thresholds is not None:
+                    area.remove_file("config.json", thresholds)
             print("Removed. Session checkpoints and saved thresholds deleted.")
         else:
             print("Absent here. Shared checkpoints and thresholds kept.")

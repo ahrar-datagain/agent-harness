@@ -120,7 +120,7 @@ def test_foreign_is_preserved(release: Path, tmp_path: Path, kind: str) -> None:
     assert not result.ok and result.rows[0].state == "foreign"
     assert result.rows[0].reason == "skill_path_occupied"
     assert preservation(dest) == original
-    assert not list(state.rglob("backups"))
+    assert not list(state.rglob("backups/*"))
 
 
 @pytest.mark.parametrize(
@@ -160,9 +160,10 @@ def test_copy_repair_and_backup(
     )
     row = fixed.rows[0]
     assert fixed.ok and row.before == "drifted" and row.state == "ok"
-    assert row.backup and row.backup.is_relative_to(state)
-    assert row.backup.stat().st_ino == old and ":" not in row.backup.name
-    assert row.backup.name.startswith("19700101T000000.000Z-")
+    (backup,) = row.backups
+    assert backup.is_relative_to(state)
+    assert backup.stat().st_ino == old and ":" not in backup.name
+    assert backup.name.startswith("19700101T000000.000Z-")
     assert (
         ref.read_bytes() == (release / "skills/example/references/note.md").read_bytes()
     )
@@ -396,8 +397,7 @@ def test_repeated_backup_name_never_overwrites(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     entry = home.skills_dir / "example/SKILL.md"
     entry.write_text("first")
-    saved = skills.repair(release, [home], state_dir=state, pin=pin).rows[0].backup
-    assert saved
+    (saved,) = skills.repair(release, [home], state_dir=state, pin=pin).rows[0].backups
     entry.write_text("second")
     result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert not result.ok
@@ -409,7 +409,7 @@ def test_repeated_backup_name_never_overwrites(
 def test_io_failure_before_switch_keeps_tree(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: int
 ) -> None:
-    from harness_core.skills import install
+    from harness_core.skills import placing
 
     def fail(*args: object, **kwargs: object) -> None:
         raise OSError(failure, "forbidden detail")
@@ -421,7 +421,7 @@ def test_io_failure_before_switch_keeps_tree(
     entry = home.skills_dir / "example/SKILL.md"
     entry.write_text("first")
     with monkeypatch.context() as changes:
-        changes.setattr(install, "publish", fail)
+        changes.setattr(placing, "publish", fail)
         result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert not result.ok and entry.read_text() == "first"
     assert "forbidden detail" not in repr(result)
@@ -462,7 +462,7 @@ def test_bad_source_cannot_repair(
     assert not result.ok
     assert (preservation(dest) if os.path.lexists(dest) else None) == before
     assert not (home.skills_dir / "other").exists()
-    assert not list(state.rglob("backups"))
+    assert not list(state.rglob("backups/*"))
     if prior == "drifted":
         assert (dest / "SKILL.md").read_text() == "mine"
 
@@ -578,7 +578,7 @@ def test_listing_scope_and_duplicate_homes(release: Path, tmp_path: Path) -> Non
 def test_staging_and_probe_outside_discovery(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from harness_core.skills import install, swap
+    from harness_core.skills import placing, swap
 
     home = skills.Home("example", tmp_path / "home", "copy")
     pin = publish(release)
@@ -600,7 +600,7 @@ def test_staging_and_probe_outside_discovery(
         publish_stage(stage, destination, new, old)
 
     monkeypatch.setattr(swap, "supported", probe)
-    monkeypatch.setattr(install, "publish", publication)
+    monkeypatch.setattr(placing, "publish", publication)
     assert not skills.check(release, [home], state_dir=state, pin=pin).ok
     assert not observed and not probed
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
@@ -612,7 +612,7 @@ def test_staging_and_probe_outside_discovery(
 def test_separate_backup_volume_branch(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrent: bool
 ) -> None:
-    from harness_core.skills import install, swap
+    from harness_core.skills import install, placing, swap
 
     state = tmp_path / "state"
     home = skills.Home("example", tmp_path / "home", "copy")
@@ -620,6 +620,7 @@ def test_separate_backup_volume_branch(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     entry = home.skills_dir / "example/SKILL.md"
     entry.write_text("before")
+    folder = entry.parent.stat().st_ino
 
     def separate(*_: object) -> bool:
         return True
@@ -633,14 +634,14 @@ def test_separate_backup_volume_branch(
             entry.write_text("after")
         operation(stage, destination, new, old)
 
-    monkeypatch.setattr(install, "publish", change)
+    monkeypatch.setattr(placing, "publish", change)
     report = skills.repair(release, [home], state_dir=state, pin=pin)
-    assert report.ok != concurrent
-    assert next(state.rglob("SKILL.md")).read_text() == "before"
+    # The folder itself is kept, so a late save is in it. No copy of it can be behind.
+    (kept,) = report.rows[0].backups
+    assert report.ok and kept.stat().st_ino == folder
+    assert (kept / "SKILL.md").read_text() == ("after" if concurrent else "before")
     assert entry.read_bytes() == (release / "skills/example/SKILL.md").read_bytes()
-    if concurrent:
-        assert report.rows[0].reason == "skill_backup_conflict"
-        assert any(p.read_text() == "after" for p in tmp_path.rglob("SKILL.md"))
+    assert not list(state.rglob("SKILL.md"))
 
 
 @needs_copy
@@ -662,7 +663,7 @@ def test_foreign_recreation_at_same_path(
     result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert result.rows[0].state == "foreign"
     assert (path / "SKILL.md").read_text() == "unowned"
-    assert not list(state.rglob("backups"))
+    assert not list(state.rglob("backups/*"))
 
 
 def test_foreign_state_redirect_does_not_change_permissions(
@@ -716,7 +717,7 @@ def test_existing_managed_link_can_be_converted_to_copy(
 def test_copy_required_during_link_recovery(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
 ) -> None:
-    from harness_core.skills import install, swap
+    from harness_core.skills import placing, swap
 
     pin = publish(release)
     state = tmp_path / "state"
@@ -730,7 +731,7 @@ def test_copy_required_during_link_recovery(
         raise OSError("interrupted")
 
     with monkeypatch.context() as changes:
-        changes.setattr(install, "publish", interrupt)
+        changes.setattr(placing, "publish", interrupt)
         assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
     assert dest.is_symlink() == published
     recovered = skills.repair(release, [copy], state_dir=state, pin=pin)
@@ -948,51 +949,6 @@ def test_lock_busy(
 
 
 @needs_copy
-def test_foreign_replacement_during_exchange(
-    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from harness_core.skills import install, swap
-
-    home = skills.Home("example", tmp_path / "home", "copy")
-    state = tmp_path / "state"
-    pin = publish(release)
-    assert skills.repair(release, [home], state_dir=state, pin=pin).ok
-    dest = home.skills_dir / "example"
-    (dest / "SKILL.md").write_text("prior")
-    foreign = tmp_path / "third-party"
-    foreign.mkdir()
-    (foreign / "SKILL.md").write_text("untouched")
-    inode = foreign.stat().st_ino
-
-    def change(stage: Path, destination: Path, new: str, old: str | None) -> None:
-        destination.rename(tmp_path / "moved")
-        foreign.rename(destination)
-        swap.publish(stage, destination, new, old)
-
-    monkeypatch.setattr(install, "publish", change)
-    result = skills.repair(release, [home], state_dir=state, pin=pin)
-    assert not result.ok and result.rows[0].state == "foreign"
-    assert dest.stat().st_ino == inode
-    assert (dest / "SKILL.md").read_text() == "untouched"
-    assert (
-        skills.check(release, [home], state_dir=state, pin=pin).rows[0].state
-        == "foreign"
-    )
-    # After the operator removes the unrelated folder, a retry must be able to install.
-    shutil.rmtree(dest)
-    assert (
-        skills.check(release, [home], state_dir=state, pin=pin).rows[0].state
-        == "missing"
-    )
-    assert not list(state.rglob("SKILL.md"))
-    monkeypatch.setattr(install, "publish", swap.publish)
-    assert skills.repair(release, [home], state_dir=state, pin=pin).ok
-    assert (dest / "SKILL.md").read_bytes() == (
-        release / "skills/example/SKILL.md"
-    ).read_bytes()
-
-
-@needs_copy
 def test_read_only_unavailable_identity(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1039,18 +995,23 @@ def test_darwin_copy_refusal(
 def test_fresh_inodes_are_inconclusive(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from harness_core import fs
     from harness_core.skills import ownership
 
     # Holding the removed directories open prevents Linux reusing their inodes.
-    real_rmdir = Path.rmdir
+    real_remove = fs.SafeDir.remove_empty
     held: list[int] = []
 
-    def hold(path: Path) -> None:
-        held.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
-        real_rmdir(path)
+    def hold(parent: fs.SafeDir, name: str, expected: os.stat_result) -> None:
+        held.append(
+            os.open(
+                name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent.fd
+            )
+        )
+        real_remove(parent, name, expected)
 
     monkeypatch.setattr(ownership, "_PROVEN", dict[int, bool]())
-    monkeypatch.setattr(Path, "rmdir", hold)
+    monkeypatch.setattr(fs.SafeDir, "remove_empty", hold)
     try:
         pin = publish(release)
         home = skills.Home("example", tmp_path / "home", "copy")
@@ -1072,7 +1033,7 @@ def test_foreign_arrival_during_link_upgrade(
     as_link: bool,
     interrupted: bool,
 ) -> None:
-    from harness_core.skills import install, swap
+    from harness_core.skills import placing, swap
 
     home = skills.Home("example", tmp_path / "home")
     state = tmp_path / "state"
@@ -1090,8 +1051,6 @@ def test_foreign_arrival_during_link_upgrade(
     else:
         foreign.write_bytes(payload)
     inode = foreign.lstat().st_ino
-    receipt = next(state.rglob("receipt.json"))
-    committed = receipt.read_bytes()
 
     def arrive(stage: Path, destination: Path, new: str, old: str | None) -> None:
         assert new == old == "link"
@@ -1106,30 +1065,22 @@ def test_foreign_arrival_during_link_upgrade(
         )
 
     with monkeypatch.context() as changes:
-        changes.setattr(install, "publish", arrive)
+        changes.setattr(placing, "publish", arrive)
         result = upgrade()
     if interrupted:
         assert result.rows[0].reason == "skill_io_error"
         result = upgrade()
-    assert (result.ok, result.rows[0].state, dest.lstat().st_ino) == (
-        False,
-        "foreign",
-        inode,
-    )
-    assert result.rows[0].reason == "skill_path_occupied"
-    if as_link:
-        assert os.readlink(dest) == "../unrelated"
-    else:
-        assert dest.read_bytes() == payload
-    assert receipt.read_bytes() == committed
-    assert not list((receipt.parent / "staging").iterdir())
-    assert (
-        skills.check(new_root, [home], state_dir=state, pin=pin).rows[0].state
-        == "foreign"
-    )
-    dest.unlink()
-    assert upgrade().ok
+    # The one exchange was made. What it met is kept where it says, and nothing is exchanged back.
+    row = result.rows[0]
+    assert (result.ok, row.reason) == (False, "skill_kept_unexpected")
     assert dest.resolve() == new_root / "skills/example"
+    (kept,) = row.backups
+    assert kept.lstat().st_ino == inode
+    if as_link:
+        assert os.readlink(kept) == "../unrelated"
+    else:
+        assert kept.read_bytes() == payload
+    assert upgrade().ok and kept.lstat().st_ino == inode
 
 
 def test_abort_keeps_replaced_stage(
@@ -1150,7 +1101,7 @@ def test_abort_keeps_replaced_stage(
         save(target, record)
         if record and record.pending and not target.path.exists():
             target.path.write_text("foreign")
-            stage = target.private / "staging" / record.pending.stage
+            stage = target.private / "backups" / record.pending.stage
             stage.unlink()
             stage.write_text("unexpected")
 
@@ -1158,7 +1109,7 @@ def test_abort_keeps_replaced_stage(
     assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
     assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
     assert (home.skills_dir / "example").read_text() == "foreign"
-    assert [p.read_text() for p in state.glob("*/staging/*")] == ["unexpected"]
+    assert [p.read_text() for p in state.glob("*/backups/*")] == ["unexpected"]
 
 
 @pytest.mark.parametrize("prior_link", [False, True])
@@ -1187,4 +1138,4 @@ def test_unowned_folder_without_copy_identity(
             "skill_path_occupied",
         )
         assert preservation(dest) == before and file.read_bytes() == b"untouched"
-        assert not list(state.rglob("backups"))
+        assert not list(state.rglob("backups/*"))

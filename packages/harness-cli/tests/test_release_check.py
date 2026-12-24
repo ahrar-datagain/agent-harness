@@ -434,6 +434,9 @@ def release_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     local.git("update-ref", "refs/remotes/origin/main", base)
     monkeypatch.setattr(release, "checker_version", Mock(return_value=base))
     monkeypatch.setattr(skills, "validate", Mock())
+    monkeypatch.setattr(
+        release, "carry_skills", Mock(return_value={"release_id": "0" * 64})
+    )
     monkeypatch.setattr(release, "binding", Mock(return_value={}))
 
     def installed(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
@@ -494,6 +497,75 @@ def test_inventory_must_match_pin_even_after_acceptance(
     assert report["accepted"] and report["matrix"]["executed"] == 1
     (hold,) = report["holds"]
     assert "inventory" in hold and "pin" in hold
+
+
+def test_the_export_must_publish_its_skills_as_an_installation_will(
+    release_repo: Repo,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+
+    from harness_cli import release_check
+    from harness_core.errors import HarnessError
+
+    release_repo.add("guide", "one")
+    release_repo.commit()
+    assert main(["release", "check"]) == 0
+    assert "Skills bundle " + "0" * 64 in capsys.readouterr().out
+
+    monkeypatch.undo()
+    export, work = tmp_path / "export", tmp_path / "work"
+    skill = export / "skills/example"
+    skill.mkdir(parents=True)
+    work.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: example\ndescription: Read\n---\n")
+    raw = skills.build_manifest(export, harness_version="0.0.0")
+    (export / "skills/manifest.json").write_bytes(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    carried = release_check.carry_skills(export, work, "c" * 40, pin)
+    assert carried == {
+        "revision": "c" * 40,
+        "release_id": pin,
+        "published": True,
+        "recorded": True,
+        "skills": 1,
+        "files": 1,
+        "closed": False,
+    }
+    published = work / "skill-releases" / pin / "skills/example/SKILL.md"
+    assert published.read_bytes() == (skill / "SKILL.md").read_bytes()
+    # A leftover in the export is not part of the release, so nothing is published for it.
+    (skill / ".DS_Store").write_bytes(b"x")
+    with pytest.raises(HarnessError) as refused:
+        release_check.carry_skills(export, tmp_path, "d" * 40, pin)
+    assert refused.value.code == "skill_file_extra"
+    assert not (tmp_path / "skill-releases").exists()
+
+
+def test_a_release_whose_skills_cannot_be_published_is_held(
+    release_repo: Repo,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    from harness_cli import release_check
+    from harness_core.errors import HarnessError
+
+    monkeypatch.setattr(
+        release_check,
+        "carry_skills",
+        Mock(side_effect=HarnessError("skill_file_extra")),
+    )
+    release_repo.add("guide", "one")
+    release_repo.commit()
+    assert main(["release", "check", "--json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    (hold,) = report["holds"]
+    assert "published as a bundle" in hold and "skill_file_extra" in hold
+    assert "skills_bundle" not in report and report["verdict"] == "hold"
 
 
 @pytest.mark.parametrize("target", ["candidate", "base", "neither"])

@@ -1,35 +1,43 @@
 name: ci
 
+# Manual only. The same checks run on our own machines before a commit goes to `main`: docs/release-check.md.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  # A newer push to a pull request supersedes its older run; pushes to main always finish.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  REVISION: ${{ github.sha }}
+  ATTEMPT: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
-  check:
-    name: lock, lint, format, types, tests
+  prepare:
+    name: Prepare and collect tests
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
     runs-on: ubuntu-24.04
-    # Only a guard against a hung run. On 2026-12-12 the whole suite took 980 s of pytest (about 17.5 min
-    # with setup) on a busy shared host, its durable store tests about 6 min of that. 45 min allows about 2.5 times.
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
     steps:
-      - name: Check out
+      - &checkout
+        name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
 
-      - name: Install uv
+      - &node
+        name: Use the repository Node version
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - &uv
+        name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"
@@ -38,12 +46,14 @@ jobs:
           enable-cache: "false"
 
       - name: Install Python (from .python-version)
+        timeout-minutes: 5
         run: uv python install
 
       - name: Lock file matches pyproject.toml
         run: uv lock --check
 
       - name: Install the locked workspace
+        timeout-minutes: 5
         run: uv sync --frozen
 
       - name: Validate skills
@@ -72,9 +82,163 @@ jobs:
           set -euo pipefail
           # Run the offline fixture with the scanner's own Python and media dependencies.
           {
-            sed -n '1,4p' skills/video-walkthrough/scripts/frame_scan.py
+            sed -n '1,4p' skills/walkthrough/scripts/frame_scan.py
             cat tests/check_video_frames.py
           } | uv run --python 3.12 --script -
 
-      - name: Tests
-        run: uv run --no-sync pytest
+      - name: Check delivery routing without a live agent
+        run: node --test integrations/t3-delivery/route.test.mjs
+
+      - name: Exercise browser journeys without live users
+        run: |
+          set -euo pipefail
+          timeout -k 5 5m npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
+          timeout -k 5 90 node --test integrations/playwright/ux.test.mjs
+          timeout -k 5 120 bash integrations/playwright/check.sh
+          timeout -k 5 120 node integrations/playwright/team.mjs
+
+      - name: Collect tests and plan four parts
+        id: plan
+        run: |
+          set -euo pipefail
+          timeout -k 10 5m uv run --no-sync python -Im harness_core.pytest_parts plan \
+            --revision "$REVISION" --run "$ATTEMPT" --parts 4 --output "$RUNNER_TEMP/plan.json" \
+            --separate-file tests/test_harness_v33.py --separate-file tests/test_ui_visual_proof.py \
+            --require-pass tests/test_harness_v33.py::test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e \
+            --require-pass tests/test_harness_v33.py::test_claude_fable_r6_live_chrome_bare_route_and_query_strip \
+            --require-pass tests/test_ui_visual_proof.py::test_real_browser_capture_side_by_side_auth_redirect_console_err_and_tamper_gate \
+            --require-pass tests/test_ui_visual_proof.py::test_real_browser_redirects_spec_403_and_distinct_route_slugs
+          echo "digest=$(sha256sum "$RUNNER_TEMP/plan.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-${{ env.ATTEMPT }}
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+          retention-days: 1
+
+  parts:
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    name: Pytest part ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - *checkout
+      - *node
+      - *uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-${{ env.ATTEMPT }}
+          path: ${{ runner.temp }}
+      - name: Install the locked workspace and browser runtime
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          uv python install
+          uv sync --frozen
+          npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
+          cp -R integrations/playwright/node_modules/playwright-core "$RUNNER_TEMP/playwright-core"
+      - name: Run assigned cases
+        env:
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+          PART: ${{ matrix.part }}
+          HARNESS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/playwright-core
+        run: |
+          timeout -k 10 40m uv run --no-sync python -Im harness_core.pytest_parts run-part \
+            --revision "$REVISION" --run "$ATTEMPT" --part "$PART" \
+            --manifest "$RUNNER_TEMP/plan.json" --digest "$DIGEST" --output "$RUNNER_TEMP/report.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: result-${{ env.ATTEMPT }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/report.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Give a verdict even after a preparation failure or a missing matrix job.
+  check:
+    needs: [prepare, parts]
+    if: ${{ always() }}
+    name: lock, lint, format, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check prerequisites
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$PREPARE" != success ]]; then
+            echo "Preparation did not finish successfully. No verified test inventory." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-${{ env.ATTEMPT }}
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-${{ env.ATTEMPT }}-*
+          path: ${{ runner.temp }}/reports
+          merge-multiple: false
+      - name: Compare assignments and outcomes
+        if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+        env:
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+          PARTS: ${{ needs.parts.result }}
+        run: |
+          set -euo pipefail
+          timeout -k 5 60 python3 -IB packages/harness-core/src/harness_core/pytest_parts.py reconcile \
+            --revision "$REVISION" --run "$ATTEMPT" --manifest "$RUNNER_TEMP/plan.json" \
+            --digest "$DIGEST" --reports "$RUNNER_TEMP/reports" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$PARTS" == success ]]
+      - name: Refuse a cancelled attempt
+        if: ${{ cancelled() }}
+        run: exit 1
+
+  mapped-node:
+    name: Mapped Node tests (${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24", "26"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          require-checksums: "true"
+          enable-cache: "false"
+      - name: Install the locked workspace
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          uv python install
+          uv sync --frozen
+      - name: Exercise the selected Node executable and both reporter protocols
+        run: |
+          set -euo pipefail
+          node --version
+          EXPECTED_NODE_BIN="$(command -v node)"
+          export EXPECTED_NODE_BIN
+          timeout -k 10 5m uv run --no-sync pytest -q \
+            packages/harness-core/tests/test_mapped_runner.py \
+            packages/harness-core/tests/test_verify_plan.py \
+            packages/harness-core/tests/test_runner_signals.py

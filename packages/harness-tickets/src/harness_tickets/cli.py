@@ -14,6 +14,7 @@ from typing import Any, Never, cast
 
 PROJECT = r"[A-Z][A-Z0-9]{1,9}"
 ISSUE = PROJECT + r"-[1-9][0-9]*"
+LOCAL_KEY = rf"({PROJECT})-LOCAL-([a-f0-9]{{32}})-([1-9][0-9]*)"
 WRITES = {"setup", "create", "edit", "move", "comment", "link"}
 PAGES = {"projects", "list", "mine", "comments", "history", "links"}
 PROJECT_COMMANDS = {"project", "list", "mine", "create", "init", "setup", "config"}
@@ -33,6 +34,7 @@ def parser() -> Parser:
         prog="harness tk",
         allow_abbrev=False,
         description="Work with your team's ticket service. Output is JSON.",
+        epilog="Use harness tk coverage PROJECT for proof gaps and scoped references, tk inbox PROJECT --kind milestones for milestones, tk deadlines PROJECT for dates, tk brief ISSUE for current work, tk investigation ISSUE for authorized metadata, tk artifacts ISSUE to find a file, tk handoff ISSUE to share context and tk progress ISSUE for selected steps. In enrolled workspaces use tk refresh ISSUE to select a live issue, or tk current to display the last local receipt.",
     )
     sub = p.add_subparsers(dest="action", required=True)
     for name, description in (
@@ -43,14 +45,14 @@ def parser() -> Parser:
         ("init", "print the server's project preset for review"),
         ("setup", "preview a versioned project configuration from JSON on stdin"),
         ("config", "read the current project configuration"),
-        ("list", "list project issues"),
+        ("list", "list project issues, or saved text records with --local"),
         ("mine", "list project issues assigned to you"),
         ("view", "read an issue and its version"),
         ("history", "read issue history"),
         ("comments", "read issue comments"),
         ("links", "read issue links"),
         ("transitions", "read available transitions"),
-        ("create", "create an issue or a batch from JSON on stdin"),
+        ("create", "create from JSON on stdin, saving locally if the service is down"),
         ("edit", "change fields from JSON on stdin"),
         ("move", "apply a transition"),
         ("comment", "add a comment from text on stdin"),
@@ -67,6 +69,37 @@ def parser() -> Parser:
             cmd.add_argument("--cursor", help="the previous page's next value")
             cmd.add_argument(
                 "--page-size", type=int, default=200, help="1 to 200 rows per request"
+            )
+        if name in ("list", "view", "projects"):
+            cmd.add_argument(
+                "--local",
+                nargs="?",
+                const="current",
+                choices=("current", "offline"),
+                help="read saved text only. Use --local offline for records made before connecting",
+            )
+        if name == "list":
+            cmd.add_argument(
+                "--date",
+                metavar="YYYY-MM-DD",
+                help="local tickets created on this calendar date",
+            )
+            cmd.add_argument(
+                "--zone",
+                metavar="IANA_ZONE",
+                help="time zone for --date (default: system)",
+            )
+        if name == "create":
+            mode = cmd.add_mutually_exclusive_group()
+            mode.add_argument(
+                "--local",
+                action="store_true",
+                help="save a private text record without contacting the service",
+            )
+            mode.add_argument(
+                "--require-service",
+                action="store_true",
+                help="require a remote result, without local fallback",
             )
         if name == "init":
             cmd.add_argument("--name")
@@ -122,8 +155,14 @@ def request(argv: Sequence[str]) -> dict[str, Any]:
         raise Usage
     if "key" in data:
         pattern = PROJECT if name in PROJECT_COMMANDS else ISSUE
-        if not re.fullmatch(pattern, data["key"]):
+        if name == "view" and re.fullmatch(LOCAL_KEY, data["key"]):
+            data["local"] = data["local"] or "current"
+        elif not re.fullmatch(pattern, data["key"]) or name == "view" and data["local"]:
             raise Usage
+    if name == "list" and (
+        data["date"] and not data["local"] or data["zone"] and not data["date"]
+    ):
+        raise Usage
     if name == "link" and not re.fullmatch(ISSUE, data["to"]):
         raise Usage
     if "version" in data and data["version"] < (0 if name == "setup" else 1):

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import files
+from harness_core import files, inbox
 from harness_core.errors import HarnessError
 from harness_core.guard import shell
 
@@ -293,6 +293,25 @@ def _update(path: Path, fn: Callable[[files.JSON], files.JSON]) -> None:
     files.update_state(path, fn, timeout_s=LOCK_S)
 
 
+def _observe(data: dict[str, Any], state: Path, kind: str) -> str:
+    if data.get("agent_id"):
+        return ""
+    from harness_core import paths, radar, watchdog
+
+    config = paths.resolve(state_dir=str(state.parent.resolve()))
+    folder = data.get("cwd")
+    workspace = radar.resolve_workspace(
+        Path(folder) if isinstance(folder, str) and folder else None, config=config
+    )
+    return watchdog.record_observation(
+        config,
+        workspace,
+        radar.current_actor(session_id=data.get("session_id")),
+        kind=kind,
+        boundary="commit" if kind == "commit" else "",
+    )
+
+
 def handle(
     event: str,
     data: dict[str, Any],
@@ -316,6 +335,7 @@ def handle(
 
     if event == "PostCompact":
         _update(advice, lambda s: {**_dict(s), "advised": 0, "compacted": now})
+        _observe(data, state, "compaction")
         return None
 
     if event == "SessionStart":
@@ -373,9 +393,15 @@ def handle(
     if not kind:
         return None
 
+    line = _observe(data, state, "commit") if sha else ""
+    reminder = (
+        {"hookSpecificOutput": {"hookEventName": event, "additionalContext": line}}
+        if line
+        else None
+    )
     fd = transcript(data, roots)
     if fd is None:
-        return None
+        return reminder
     lines = tail(fd)
     tokens, sampled = usage(lines)
     seen = boundary_time(lines)
@@ -402,7 +428,7 @@ def handle(
 
     _update(advice, decide)
     if not advise or tokens is None:
-        return None
+        return reminder
     size = f"about {tokens // 1000}k tokens"
     if data.get("agent_id"):
         text = (
@@ -417,6 +443,8 @@ def handle(
         "state the remaining items and verification status in your next message. If the work is complete, give your "
         "final report as usual."
     )
+    if line:
+        text += "\n" + line
     reply: dict[str, Any] = {
         "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }
@@ -440,12 +468,16 @@ def hook() -> None:
     event = sys.argv[2]
     if event not in EVENTS:
         return
+    data: object = None
     try:
         state, soft, step = Path(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
-        if (state / "disabled").exists():
+        off = (state / "disabled").exists()
+        if off and event != "PostToolUse":
             return
         data = json.load(sys.stdin.buffer)
-        reply = handle(event, _dict(data), state, soft, step, roots_from(sys.argv[6]))
+        roots = roots_from(sys.argv[6])
+        # Whoever has switched this off still wants to know who else changes the same thing.
+        reply = None if off else handle(event, _dict(data), state, soft, step, roots)
     except (
         OSError,
         ValueError,
@@ -457,7 +489,15 @@ def hook() -> None:
         OverflowError,
     ):
         reply = KEEP if event == "PreCompact" else None
-    if isinstance(reply, str):
-        print(reply)
-    elif reply:
-        print(json.dumps(reply))
+    if event == "PostToolUse" and _dict(data).get("tool_name") not in EDITS:
+        # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
+        from harness_core import neighbours
+
+        if said := neighbours.at_event(_dict(data), Path(sys.argv[3]).parent):
+            known = _dict(_dict(reply).get("hookSpecificOutput")).get(
+                "additionalContext"
+            )
+            text = "\n\n".join(filter(None, (known, said)))
+            reply = {**_dict(reply), **inbox.context(event, False, text)}
+    if reply:
+        inbox.emit("compact", data, reply)

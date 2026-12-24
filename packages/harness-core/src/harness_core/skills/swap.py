@@ -55,6 +55,15 @@ def _move(stage: Path, destination: Path, *, exchange: bool) -> None:
         move_at(src, stage.name, dst, destination.name, exchange=exchange)
 
 
+def closed(path: Path) -> bool:
+    """True for a folder without write permission. The system moves such a folder into no other one.
+
+    Its permissions are its owner's to change. A step that changed them for a
+    moment could stop before it had put them back.
+    """
+    return not path.is_symlink() and path.is_dir() and not os.access(path, os.W_OK)
+
+
 def exchange_back(stage: Path, dest: Path) -> None:
     """Undo an exchange with an unexpected occupant. Always preserve both names."""
     _move(stage, dest, exchange=True)

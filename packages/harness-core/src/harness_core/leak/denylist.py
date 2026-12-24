@@ -236,6 +236,16 @@ class Denylist:
         """Load the plaintext list. A missing file is ``leak_denylist_missing``: the caller decides (the hooks fail closed)."""
         return cls.parse(_read_text(path, "leak_denylist_missing"))
 
+    @classmethod
+    def load_optional(cls, path: Path) -> Self | None:
+        """Only an absent, unconfigured machine list is optional."""
+        try:
+            return cls.load(path)
+        except LeakError as exc:
+            if exc.code != "leak_denylist_missing" or path.is_symlink():
+                raise
+            return None
+
     @property
     def literal_count(self) -> int:
         return len(self._literals)

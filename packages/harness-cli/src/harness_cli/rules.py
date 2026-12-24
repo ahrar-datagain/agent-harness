@@ -89,6 +89,14 @@ def _check(agent: Agent, plan: rules.Plan, action: str) -> Check:
             f"{label}. Could not read {plan.detail or agent.instructions.name} safely.",
             "Check the link, permissions and UTF-8 encoding.",
         )
+    if state == "shared" and not plan.detail and action in ("doctor", "onboard"):
+        return Check(
+            "rules",
+            code,
+            "ok",
+            f"{label} are managed by shared rules.",
+            note=True,
+        )
     if state in ISSUES:
         message, step = ISSUES[state]
         return Check(

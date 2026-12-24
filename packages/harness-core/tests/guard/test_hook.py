@@ -202,7 +202,7 @@ def test_copying_advice_never_selects_someone_elses_path(
     subprocess.run(
         ["/bin/sh", "-c", command],
         cwd=tmp_path,
-        env={"PATH": str(tmp_path)},
+        env={"PATH": str(tmp_path), "HOME": str(tmp_path)},
         capture_output=True,
         timeout=5,
     )
@@ -211,15 +211,37 @@ def test_copying_advice_never_selects_someone_elses_path(
     assert "mine.py" not in command and "<your file" in command
 
 
-def test_stdlib_precedes_guard() -> None:
-    assert "sys.path.append(" in launcher.START
+@pytest.mark.parametrize("prepend", [False, True])
+@pytest.mark.parametrize("spelling", ["direct", "trailing", "link"])
+def test_stdlib_precedes_guard(prepend: bool, spelling: str, tmp_path: Path) -> None:
     core = Path(launcher.__file__).resolve().parents[1]
-    modules = {
-        file.stem
-        for file in core.iterdir()
-        if file.suffix == ".py" or (file / "__init__.py").is_file()
-    }
-    assert not modules.intersection(sys.stdlib_module_names)
+    if spelling == "link":
+        link = tmp_path / "linked"
+        link.symlink_to(core, target_is_directory=True)
+        core = link
+    root = str(core) + ("/" if spelling == "trailing" else "")
+    start = launcher.START.removesuffix("run()")
+    if prepend:
+        start = start.replace("sys.path.append(", "sys.path.insert(0, ")
+    # Exercise the registered bootstrap and its historical search order.
+    # No sibling may remain discoverable or have supplied an import during startup.
+    probe = (
+        "import sys; before = sys.path.copy(); "
+        + start
+        + """
+assert sys.path == before, sys.path
+assert run.__module__ == "guard.hook"
+assert "guard" not in sys.stdlib_module_names
+for name, module in sys.modules.copy().items():
+    if (getattr(module, "__file__", None) or "").startswith(sys.argv[1].rstrip("/") + "/"):
+        assert name == "guard" or name.startswith("guard."), name
+"""
+    )
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", probe, root],
+        check=True,
+        timeout=10,
+    )
 
 
 def test_registered_text_is_stable() -> None:

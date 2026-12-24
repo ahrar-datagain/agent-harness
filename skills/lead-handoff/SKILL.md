@@ -1,9 +1,25 @@
 ---
 name: "lead-handoff"
-description: "Use when transferring leadership, taking over paused work or resuming after an interruption. Reconcile ownership and unfinished work. A late notification alone never restarts work."
+description: "Use to coordinate linked tasks, route a changed decision to affected teammates, transfer leadership or resume after an interruption. Reconcile owners, pending actions and evidence."
 ---
 
 # Lead handoff
+
+In an enrolled project start with `harness team brief` and
+`harness team inbox`. On versions with `team catch-up`, check it and
+`harness team deadlines` for obligations outside the last conversation.
+Protect the whole user outcome before assigning work. Keep an investigator's
+first assessment independent of recommendations from the lead.
+In an unassigned thread the user opened, take independent work directly
+with `harness team take` when available. Do not route ordinary user requests
+through the lead for permission. Respect active claims and existing controls.
+When the user authorizes project threads for separate outcomes, check the
+live owners on each request. Route independent work to them or start the
+new linked threads yourself through the [T3 host procedure](references/hosts/t3-code.md).
+Verify joins and handoffs. Do not have the user carry messages between agents.
+Follow the [coordination workflow](references/coordination.md)
+when the team command is available. If project state is unavailable, state
+the gap and recover it before issuing another assignment or repeating work.
 
 Leave the next authorized lead able to act without guessing or duplicating
 work. Start with the requested action. Preparing a handoff produces a draft.
@@ -43,6 +59,64 @@ or user through the permitted channel.
 4. Recheck ownership and changes immediately before acting. An edit, new
    instruction, still-running writer or changed target can invalidate the
    plan. Resolve only the affected rows. Never start a competing writer.
+
+## Hand off at a safe interval
+
+Check `harness work handoff --help` on the installed build first. If it
+lacks `--lead`, `--check` or `--draft`, use the manual checklist and flag
+the runtime gap.
+
+1. At a completed unit or interval reminder, run
+   `harness work handoff --check --json`. Correct any policy error named on
+   stderr. Exit 3 means resolve the listed reasons and recheck. Close units,
+   merge your outstanding checkouts and have each holder release finished
+   locks and migration reservations. No selection overrides those checks.
+   Repeat `--in-flight THREAD_ID` for every peer holding claims, open work
+   or tasks, including clean checkouts. A screened alias also works. Match
+   `actor_ref` in `harness radar --json` and confirm any contact hint with
+   the host. Repeat `--carry ID` for all your open work and unassigned
+   items, using the reported IDs including `task:ID` and `team:ID`.
+   Carrying an item leaves its proof and ownership unchanged.
+   A file nobody claimed in a linked checkout is accounted for when you name
+   a thread with a live claim there, or one T3 records in that folder. Name
+   the second by its thread ID. The reason `unowned_leftover` gives the
+   checkout as `repository@branch`. In the checkout you run in, settle every
+   file yourself.
+2. A pass covers local state only. The reported fetch age cannot establish
+   that remote refs are current. Confirm the remote, CI, host jobs,
+   deployments and children without claims separately. A repository with
+   no remote has no parity comparison. An unpublished line is still ahead.
+   A workspace without repositories still has work and resource checks.
+3. Use the same selections with `harness work handoff --lead --notes -`.
+   Supply one JSON object on stdin with four nonempty strings. Use
+   `decisions` for dated owner quotes, `in_flight` for holders and work,
+   `unverified` for evidence gaps and `next_action` for the first safe
+   action. Say “none” where appropriate. Correct any leak screening failure.
+   Unsafe requests exit 3 without saving. To save an unfinished packet,
+   use `--lead --draft`. A draft cannot displace a prepared packet.
+   Only transfer a **prepared** packet after a fresh check. Confirm the
+   author and revision if two leads are active.
+4. When authorized, start a fresh lead in the same workspace with the
+   [host procedure](references/hosts/t3-code.md). Give it the exact packet
+   path. `harness brief` also locates the latest prepared packet, or a draft
+   when none is prepared. Private state retains eight packets per workspace.
+   The receiver checks the packet, assignment, current refs, claims and carried
+   work before accepting. Follow the transfer checks below and the enrolled
+   team's inspect/accept procedure. Use the host guide to settle the old
+   thread only after confirmed transfer and with settlement authority.
+
+The advisory uses positive integers in the workspace's `[handoff]` table.
+Tune the initial values to local practice. They came from 19 h 48 min of
+telemetry covering 16 threads, with file scans and checks as proxies.
+The first successful boundary after `observed_events = 200`,
+`boundary_events = 6` or `age_minutes = 240` can fire. Repeat at most once
+per `interval_minutes = 120`. Count observed Radar edits, confirmed Claude
+commits and outer command attempts including failures (`verify` and its
+`verify-changed` alias, `work verify`, `work submit`, `land --apply`,
+`work land` and `work done`). Reported compactions have a separate count.
+The next Radar event may repeat the line. An overdue brief keeps it visible.
+`harness stats` counts firings and packet writes. `harness gc --fix` removes
+watchdog slots idle for 30 days.
 
 ## Close or resume
 

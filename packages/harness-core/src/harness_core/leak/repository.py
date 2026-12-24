@@ -5,10 +5,13 @@ import re
 import signal
 import subprocess
 import tarfile
-from collections.abc import Sequence
+import time
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Final
 
 from harness_core.errors import HarnessError
 
@@ -24,6 +27,42 @@ _RAW = (
     "--ignore-submodules=none",
     "-z",
 )
+
+
+def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment of every question to Git: it is about what is here.
+
+    Without it Git fetches what a partial clone lacks, wherever it is asked. Then an
+    object that is missing is an answer of its own, and never the same as one that is not
+    there.
+    """
+    return dict(os.environ if env is None else env) | {
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+GIT_S: Final = 120
+_ends: float | None = None
+
+
+@contextmanager
+def within(seconds: float) -> Generator[None]:
+    """In here Git has so many seconds, for all questions together. One that it has not answered by then has failed.
+
+    For a hook that is ended at a fixed moment. It can still say what it knows, and what it could not ask.
+    """
+    global _ends
+    before, _ends = _ends, time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _ends = before
+
+
+def _time_left() -> float:
+    return GIT_S if _ends is None else max(0.0, min(GIT_S, _ends - time.monotonic()))
 
 
 def git(
@@ -43,15 +82,10 @@ def git(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            env=(dict(os.environ) if env is None else env)
-            | {
-                "GIT_NO_REPLACE_OBJECTS": "1",
-                "GIT_NO_LAZY_FETCH": "1",
-                "GIT_TERMINAL_PROMPT": "0",
-            },
+            env=offline(env),
         ) as proc:
             try:
-                out, _ = proc.communicate(data, timeout=120)
+                out, _ = proc.communicate(data, timeout=_time_left())
             except BaseException:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -63,7 +97,11 @@ def git(
                 return out
             if missing and proc.returncode == 1:
                 return b""
-    except OSError, ValueError, subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired:
+        raise LeakError(
+            "leak_git_failed", rule="G.2", detail={"reason": "timeout"}
+        ) from None
+    except OSError, ValueError:
         pass
     raise LeakError("leak_git_failed", rule="G.2") from None
 
@@ -86,10 +124,15 @@ class Repository:
 
     @classmethod
     def current(cls) -> Repository:
+        return cls.at(Path.cwd())
+
+    @classmethod
+    def at(cls, folder: Path) -> Repository:
+        """Resolve the actual Git directories without changing process cwd."""
         try:
             root, gitdir, common = (
                 git(
-                    Path.cwd(),
+                    folder,
                     "rev-parse",
                     "--show-toplevel",
                     "--absolute-git-dir",

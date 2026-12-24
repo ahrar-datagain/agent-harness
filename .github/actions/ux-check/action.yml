@@ -1,0 +1,60 @@
+name: Check UX evidence
+description: Check reviewed private journey evidence with independently approved SHA-256 values.
+inputs:
+  revision:
+    description: Full candidate Git revision from the job
+    required: true
+  plan:
+    description: Approved task plan file
+    required: true
+  plan_sha256:
+    description: Trusted plan digest
+    required: true
+  report:
+    description: Candidate report from the QA collector
+    required: true
+  report_sha256:
+    description: Trusted candidate report digest
+    required: true
+  review:
+    description: Independent assessment file
+    required: true
+  review_sha256:
+    description: Trusted review digest
+    required: true
+  evidence:
+    description: Private evidence directory
+    required: true
+  baseline:
+    description: Matched prior observations when required
+    required: false
+    default: ''
+  baseline_sha256:
+    description: Trusted prior report digest when required
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Verify the approved task set, outcomes and effort
+      shell: bash
+      env:
+        REVISION: ${{ inputs.revision }}
+        PLAN: ${{ inputs.plan }}
+        PLAN_PIN: ${{ inputs.plan_sha256 }}
+        REPORT: ${{ inputs.report }}
+        REPORT_PIN: ${{ inputs.report_sha256 }}
+        REVIEW: ${{ inputs.review }}
+        REVIEW_PIN: ${{ inputs.review_sha256 }}
+        EVIDENCE: ${{ inputs.evidence }}
+        BEFORE: ${{ inputs.baseline }}
+        BEFORE_PIN: ${{ inputs.baseline_sha256 }}
+      run: |
+        set -euo pipefail
+        args=(--revision="$REVISION" --plan="$PLAN" --plan-sha256="$PLAN_PIN"
+              --run="$REPORT" --run-sha256="$REPORT_PIN" --review="$REVIEW"
+              --review-sha256="$REVIEW_PIN" --evidence-dir="$EVIDENCE")
+        if [[ -n "$BEFORE" || -n "$BEFORE_PIN" ]]; then
+          args+=(--baseline="$BEFORE" --baseline-sha256="$BEFORE_PIN")
+        fi
+        exec uv run --no-sync --project "$GITHUB_ACTION_PATH/../../.." python -IB -m harness_cli ux verify "${args[@]}"

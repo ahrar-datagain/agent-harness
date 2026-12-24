@@ -1,0 +1,112 @@
+# Active T3 delivery
+
+This optional client connects a project's existing relay to a running
+T3 conversation. It uses the matching T3 CLI's thread tools. No daemon,
+provider account, session export or service restart is required. The
+relay owns the durable queue, retry identity and receipt checks.
+
+## Build for the installed T3 release
+
+The CLI's TypeScript client is an internal interface. Use the source and
+installed dependencies for the release reported by `t3 --version`. This
+integration was exercised with the exact T3 v0.1.16 release tag, Node 24 and esbuild 0.28.2.
+Verify the release commit. The same package version can appear on development
+commits with an incompatible client. If the server reports that it owns its
+database, leave the server and database intact and check the build revision.
+Run from this directory. Set `T3` to the prepared T3 source directory and
+`ESBUILD` to the absolute path of its esbuild executable. Keep the output
+in a private build directory outside the repository.
+
+```sh
+node --test route.test.mjs
+src="$PWD"
+(
+  cd "$T3/apps/server"
+  "$ESBUILD" --bundle --platform=node --target=node24 --format=esm \
+    '--external:*.node' \
+    --banner:js='import {createRequire as __hRequire} from "node:module";const require=__hRequire(import.meta.url);' \
+    --alias:harness-route="$src/route.mjs" --outfile="$OUT/deliver.mjs" <"$src/driver.mjs"
+)
+```
+
+From the harness root, preview the build digest. Supply the actual target
+workspace, project ID and an existing running thread for verification.
+For project coordination add `--team` to each installer command. That
+requires the enrolled host project to match. It leaves the original
+workspace inbox and its client approval unchanged.
+
+```sh
+uv run python -I -B integrations/t3-delivery/install.py \
+  --workspace "$WORKSPACE" --project-id "$PROJECT" --thread-id "$THREAD" \
+  --bundle "$OUT/deliver.mjs" --license "$T3/LICENSE" --version 0.1.16
+```
+
+After reviewing the build, repeat with `--verify-sha256` and the digest to
+exercise single and page reads without installation or sending a message.
+Repeat with `--apply-sha256` and the reviewed digest to activate.
+
+For explicitly authorized project thread routing, add `--team --project-threads`
+and supply the current enrolled lead's thread. Verification checks the
+active lead and a project-filtered roster. This binds the approval to the
+exact team instance. It leaves relay delivery, delegation preferences,
+provider profiles, operator trust and project roles alone. Installing a team
+client without the extra option removes this capability for that project.
+An operator's explicit manual routing decision takes precedence.
+
+Only the active provider uses the native launch tools. The local client
+verifies the originating project, identity and first assignment, then returns
+the identity hashes and the selected provider and model. For a direct
+personal claim, the client checks the attribution of user messages in the
+current run. It requests the smallest text window and processes metadata
+only. The first message
+is used only for matching the generated assignment. No chat is saved.
+For presence it pages the active roster and returns statuses for requested
+actors only. See the [provider procedure](../../skills/lead-handoff/references/hosts/t3-code.md).
+Installation probes the target with a read only. It refuses to activate
+on version mismatch or a missing, idle, archived, settled or foreign
+thread. A local build includes T3 code under its MIT license. Keep its
+license beside the bundle. Do not commit generated bundles.
+
+## Relay contract
+
+The project coordinator uses the page form of this protocol. Rebuild and
+review the current bundle before enabling team delivery. A previous client
+that does not support pages fails inspection before any send. Single-thread
+relays keep their original interface.
+
+A page supplies one project ID, an ordered list of unique destinations
+in `notices`, and an explicit `inspect` boolean. Inspection contains no
+message. Sending adds a stable batch key per destination and a single
+fixed notice. One client connection serves each phase, with up to four
+active requests and one result per recipient. A caller requesting
+`stream: true` gets one JSON line per completed recipient with the input
+index and result. Keep verified lines across an interruption. If a
+recipient becomes idle before any send, the client can defer it safely.
+Check delivery and read
+receipts independently. Unavailable recipients remain deferred. A lost
+reply remains uncertain until the recipient catches up.
+
+Read the binding under the harness config directory at
+`delivery/<sha256 of the canonical workspace path>.json`. Project
+coordination uses `delivery/teams/<same hash>.json` with protocol
+`team-v1`. Verify its
+workspace, installed T3 version and bundle digest before sending.
+The private bundle lives in the harness data directory under
+`t3-client/<digest>/deliver.mjs`. Removing the workspace binding disables
+new sends from a relay that uses this binding.
+
+Use a bounded process with a private stdin pipe. Supply one JSON object
+with `threadId`, `projectId`, a stable `batch` identity and `text`.
+Never log the body or put it in command arguments. The preflight form
+uses `inspect: true` and omits the body and batch. On a send, the client
+uses `mode: steer` and a stable request ID. If the run changes, the client
+rechecks the same thread and project before accepting the new receipt or
+promoting the original queue entry to the current running turn.
+
+The JSON response identifies the thread, run and message. A queued
+response remains pending. Save the receipt before any retry and follow
+that same message if it moves to another run. Confirm the provider read
+the exact message in the intended thread before acknowledging the
+original notice. An unavailable receipt stays pending. On a failed or
+interrupted turn, reconcile by identity before retrying. Do not start a
+new thread, answer a pending question or wake a settled thread to deliver.

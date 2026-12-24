@@ -60,17 +60,16 @@ without following a final link and reads at most 256 KB.
 
 ## Set up
 
-Use the [harness environment](../CONTRIBUTING.md#set-up). Run in the harness
-checkout.
+Use the [installed runtime](release-check.md#refresh-installed-hooks). The stable launcher selects the interpreter and module directory.
 
 ```sh
-uv run harness compact show
-uv run harness compact add --dry-run
-uv run harness compact add            # advice from 250,000 tokens, then every 75,000
-uv run harness compact add --soft 200000 --step 50000
-uv run harness compact status
-uv run harness compact remove --dry-run
-uv run harness compact remove
+"$HOME/.local/bin/harness" compact show
+"$HOME/.local/bin/harness" compact add --dry-run
+"$HOME/.local/bin/harness" compact add            # advice from 250,000 tokens, then every 75,000
+"$HOME/.local/bin/harness" compact add --soft 200000 --step 50000
+"$HOME/.local/bin/harness" compact status
+"$HOME/.local/bin/harness" compact remove --dry-run
+"$HOME/.local/bin/harness" compact remove
 ```
 
 The thresholds are saved, so `status` and later `add` calls keep them.

@@ -1,39 +1,149 @@
 """The harness command-line tool. A command receives only its own arguments."""
 
+import json
 import sys
 from collections.abc import Sequence
 from importlib import import_module
 
 from harness_core.errors import HarnessError, value_free_main
 
-_COMMANDS = {
+_PRIMARY_COMMANDS = {
+    "brief": ("harness_cli.radar", "run_brief"),
+    "radar": ("harness_cli.radar", "run_radar"),
+    "work": ("harness_cli.workflow", "run_work"),
+    "verify": ("harness_cli.radar", "run_verify_changed"),
+    "land": ("harness_cli.workflow", "run_land"),
+    "lock": ("harness_cli.workflow", "run_lock"),
+    "migration": ("harness_cli.workflow", "run_migration"),
     "doctor": ("harness_cli.onboarding", "doctor_main"),
+}
+
+_UTILITY_COMMANDS = {
+    "candidate": ("harness_cli.candidate", "run"),
+    "ui": ("harness_cli.workflow", "run_ui"),
+    "consult": ("harness_cli.workflow", "run_consult"),
+    "roster": ("harness_cli.roster", "run"),
+    "run": ("harness_cli.room", "run"),
+    "machines": ("harness_cli.room", "machines"),
+    "move": ("harness_cli.move", "run"),
+    "routes": ("harness_cli.workflow", "run_routes"),
+    "stats": ("harness_cli.workflow", "run_stats"),
+    "eval": ("harness_cli.workflow", "run_eval"),
+    "creds": ("harness_cli.creds", "run"),
+    "leak": ("harness_cli.leak", "run"),
+    "scale": ("harness_cli.scale", "run"),
+    "skills": ("harness_cli.skills", "run"),
+    "gc": ("harness_cli.radar", "run_gc"),
+    "sensors": ("harness_cli.radar", "run_sensors"),
+    "t3-sync": ("harness_cli.t3_sync", "run"),
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "run"),
-    "skills": ("harness_cli.skills", "run"),
-    "leak": ("harness_cli.leak", "run"),
-    "guard": ("harness_cli.guard", "run"),
-    "scale": ("harness_cli.scale", "run"),
-    "compact": ("harness_cli.compact", "run"),
+    "history": ("harness_cli.history", "run"),
+    "memory": ("harness_cli.memory", "run"),
+}
+
+_CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
+
+_COMPAT_COMMANDS = {
+    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
+    "land-check": ("harness_cli.radar", "run_land_check"),
+    "task": ("harness_cli.workflow", "run_task"),
+    "team": ("harness_cli.team", "run"),
+    "tk": ("harness_tickets.cli", "run"),
     "board": ("harness_core.publication", "board_main"),
-    "decision": ("harness_cli.decision_verify", "run"),
+    "status": ("harness_cli.status", "run"),
+    "check": ("harness_cli.check", "run"),
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.release_check", "run"),
-    "check": ("harness_cli.check", "run"),
-    "status": ("harness_cli.status", "run"),
-    "tk": ("harness_tickets.cli", "run"),
+    "decision": ("harness_cli.decision_verify", "run"),
+    "records": ("harness_cli.records", "run"),
+    "ux": ("harness_cli.ux", "run"),
+    "hooks": ("harness_cli.hooks", "run"),
+    "guard": ("harness_cli.guard", "run"),
+    "compact": ("harness_cli.compact", "run"),
 }
+
+# Nobody types these. Another machine of the same owner starts them over ssh.
+_BETWEEN_MACHINES = {
+    "neighbours": ("harness_core.neighbours_meet", "serve"),
+}
+
+_COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
+
+
+def _usage() -> str:
+    primary = ",".join(_PRIMARY_COMMANDS)
+    compat = ",".join(_COMPAT_COMMANDS)
+    return (
+        f"usage: harness {{{primary},...}} ...\n"
+        f"\n"
+        f"Core autonomous workflow:\n"
+        f"  brief       Compact (<10-line) situational project brief for session start / handoff\n"
+        f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
+        f"  work        Unified Colophon work-item lifecycle (start, status, verify, submit, land, done, sync)\n"
+        f"  verify      Changed-files verification with deterministic Tree-SHA receipts (alias: verify-changed)\n"
+        f"  land        Pre-landing check (`land check`) and Lead branch landing (`land <branch>`)\n"
+        f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
+        f"  migration   Atomic cross-worktree Alembic revision allocator (status/list, next, release, mark-landed)\n"
+        f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
+        f"\n"
+        f"Utilities & inspection:\n"
+        f"  candidate   Prepare the accepted work together and show the exact test and release commits\n"
+        f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
+        f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
+        f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
+        f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
+        f"  machines    Who has room on this machine, who waits, and what is idle\n"
+        f"  move        Take a thread or a project to another machine, or see what stands where and what is on its way\n"
+        f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
+        f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
+        f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"
+        f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
+        f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
+        f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
+        f"  creds       Scoped ephemeral sealed credentials vault\n"
+        f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
+        f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
+        f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
+        f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
+        f"  rules       Verify shared rule files\n"
+        f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
+        f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire)\n"
+        f"\n"
+        f"Compatibility / opt-in: {{{compat}}}"
+    )
 
 
 def _dispatch(argv: Sequence[str]) -> int:
     if not argv or argv[0] not in _COMMANDS:
         help_requested = bool(argv and argv[0] in ("-h", "--help"))
+        stream = sys.stdout if help_requested else sys.stderr
         print(
-            "usage: harness {" + ",".join(_COMMANDS) + "} ...",
-            file=sys.stdout if help_requested else sys.stderr,
+            _usage()
+            if help_requested
+            else "usage: harness {" + ",".join(_CORE_COMMANDS) + "} ...",
+            file=stream,
         )
         return 0 if help_requested else 2
     module, function = _COMMANDS[argv[0]]
+    if argv[0] == "tk" and len(argv) > 1 and argv[1] in ("refresh", "current"):
+        module, function = "harness_guardd.ticket_gate", "command"
+    if (
+        argv[0] == "tk"
+        and len(argv) > 1
+        and argv[1]
+        in (
+            "brief",
+            "handoff",
+            "deadlines",
+            "artifacts",
+            "inbox",
+            "progress",
+            "coverage",
+            "investigation",
+        )
+    ):
+        module, function = "harness_guardd.ticket_share", "command"
     try:
         command = import_module(module)
     except ModuleNotFoundError as exc:
@@ -43,11 +153,45 @@ def _dispatch(argv: Sequence[str]) -> int:
     handler = getattr(command, function, None)
     if not callable(handler):
         raise HarnessError(argv[0] + "_unavailable")
-    result = handler(argv[1:])
+    if module in {
+        "harness_cli.radar",
+        "harness_cli.workflow",
+        "harness_cli.onboarding",
+        "harness_cli.leak",
+    }:
+        from harness_core import workspace_policy
+
+        with workspace_policy.command_scope():
+            try:
+                result = handler(argv[1:])
+            except workspace_policy.InDoubt as exc:
+                told = {"ok": False, "code": exc.code, "folder": exc.name}
+                print(
+                    json.dumps({**told, "message": exc.said})
+                    if "--json" in argv
+                    else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
+                )
+                return 3
+    else:
+        result = handler(argv[1:])
     if type(result) is not int:
         raise HarnessError("command_status_invalid")
     return result
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    return value_free_main(lambda: _dispatch(sys.argv[1:] if argv is None else argv))
+    given = sys.argv[1:] if argv is None else argv
+    status = value_free_main(lambda: _dispatch(given))
+    # 2 is a command that does not exist like this. And these two say it themselves.
+    says_it = {"doctor", "onboard"}.intersection(given[:1])
+    if status not in (0, 2, 130) and not says_it:
+        value_free_main(_name_an_old_git)
+    return status
+
+
+def _name_an_old_git() -> None:
+    """A call to Git can fail far below, where nobody asks which one it is."""
+    from harness_core import git_version
+
+    if old := git_version.too_old():
+        print("harness: " + old, file=sys.stderr)

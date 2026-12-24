@@ -1,7 +1,9 @@
 """Ordinary commands through the installed dispatcher and the project opener."""
 
 import os
+import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from .test_project_resolution import CONFIG, configure
 from .test_project_resolution import checkout as checkout
 
 TWO = "def test_one(): pass\ndef test_two(): pass\n"
+COLLECT = "Collection runs project code in a clean copy. Collect now? [y/N] "
 PRIVATE = CONFIG.replace('"python -m pytest -q"', "")
 
 
@@ -307,6 +310,112 @@ def test_commit_stays_pinned_after_environment_switch(
     program.unlink()
     assert main(["check"]) != 0
     assert "The approved executable is missing." in capsys.readouterr().out
+
+
+@pytest.fixture
+def no_python(checkout: Repo, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    """A terminal as many machines have it: Git is on its path, and no program called `python`."""
+    tools = checkout.home / "tools"
+    tools.mkdir()
+    git = shutil.which("git")
+    assert git
+    (tools / "git").symlink_to(git)
+    monkeypatch.setenv("PATH", str(tools))
+    checkout.add("test_demo.py", TWO)
+    configure(checkout)
+    # As the tools that make such an environment do it.
+    (checkout.root / ".git/info").mkdir(exist_ok=True)
+    (checkout.root / ".git/info/exclude").write_text(".venv\n")
+    return checkout
+
+
+def test_without_python_on_the_path_the_environment_of_the_project_is_proposed(
+    no_python: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (no_python.root / ".venv").symlink_to(sys.prefix)
+    own = no_python.root / ".venv/bin/python"
+    seen: list[tuple[str, str]] = []
+
+    def answer(question: str) -> str:
+        seen.append((question, capsys.readouterr().out))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert main(["check", "approve"]) == 0
+    # Its whole place stands there before anything of the project runs, and before anything is recorded.
+    before = "".join(out for _, out in seen[: [q for q, _ in seen].index(COLLECT) + 1])
+    assert f"This terminal has no python on its path.\nExecutable: {own} " in before
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    assert "2 of 2 passed" in capsys.readouterr().out
+
+
+def test_nothing_of_the_environment_runs_without_a_yes(
+    no_python: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = no_python.home / "ran"
+    own = no_python.root / ".venv/bin/python"
+    own.parent.mkdir(parents=True)
+    own.write_text(f"#!/bin/sh\necho x > '{ran}'\n")
+    own.chmod(0o755)
+
+    def answer(question: str) -> str:
+        return "n" if question == COLLECT else "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert main(["check", "approve"]) == 2
+    assert not ran.exists()
+    assert main(["check"]) == 2
+
+
+def test_python_on_the_path_comes_before_the_environment_of_the_project(
+    no_python: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (no_python.root / ".venv").symlink_to(sys.prefix)
+    on_path = no_python.home / "tools/python"
+    on_path.write_text(f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n")
+    on_path.chmod(0o755)
+    assert main(["check", "approve"]) == 0
+    out = capsys.readouterr().out
+    assert f"Executable: {on_path} " in out and "no python on its path" not in out
+
+
+def nowhere(own: Path) -> None:
+    own.symlink_to(own.with_name("gone"))
+
+
+def not_a_program(own: Path) -> None:
+    own.write_text("text")
+
+
+@pytest.mark.parametrize("made", [None, nowhere, not_a_program, Path.mkdir])
+def test_without_any_python_the_way_on_is_named(
+    no_python: Repo,
+    capsys: pytest.CaptureFixture[str],
+    made: Callable[[Path], None] | None,
+) -> None:
+    # The one of a folder above is not this project's.
+    above = no_python.root.parent / ".venv"
+    above.symlink_to(sys.prefix)
+    if made:
+        own = no_python.root / ".venv/bin/python"
+        own.parent.mkdir(parents=True)
+        made(own)
+    assert main(["check", "approve"]) == 2
+    out = capsys.readouterr().out
+    assert "This terminal has no python on its path" in out
+    assert "activate the project's environment" in out and "Executable" not in out
+
+
+def test_a_place_that_may_not_be_shown_is_named_inside_the_project(
+    no_python: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (no_python.root / ".venv").symlink_to(sys.prefix)
+    no_python.names("an example")
+    assert main(["check", "approve"]) == 0
+    out = capsys.readouterr().out
+    assert "Executable: .venv/bin/python in this project " in out
+    assert str(no_python.root) not in out
 
 
 def test_discovery_cannot_hide_a_required_case(

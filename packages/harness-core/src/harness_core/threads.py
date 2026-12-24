@@ -1,0 +1,224 @@
+"""The open threads of this machine as T3 has them, where the moved ones went, and who has written to whom.
+
+It only reads, and one statement answers for all threads."""
+
+import json
+import os
+import re
+import sqlite3
+from collections.abc import Mapping
+from contextlib import suppress
+from datetime import UTC, datetime
+from functools import lru_cache
+from typing import Any, Final, NamedTuple
+
+from harness_core import paths, t3_runs
+from harness_core.errors import HarnessError
+
+type Address = tuple[str, str]
+"""The environment and the thread, as T3's `t3_thread_send` takes them."""
+
+HEARD_S: Final = 86_400
+"""How far back it is read who has written to whom, where nobody has read it before."""
+
+_THREADS: Final = "orchestration_v2_projection_threads"
+_MESSAGES: Final = "orchestration_v2_projection_messages"
+_RUNS: Final = "orchestration_v2_projection_runs"
+_PROJECTS: Final = "projection_projects"
+_LINKS: Final = "peer_environment_links"
+_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
+    _THREADS: dict.fromkeys(
+        ("thread_id", "project_id", "title", "payload_json"), "TEXT"
+    ),
+    _MESSAGES: dict.fromkeys(
+        ("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"
+    ),
+    _RUNS: {
+        **dict.fromkeys(("thread_id", "status", "requested_at"), "TEXT"),
+        **{"completed_at": "TEXT", "ordinal": "INTEGER"},
+    },
+    _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), "TEXT"),
+}
+# Not every T3 has these. Without them only the advice for new work knows less.
+_FOR_WORK: Final[dict[str, Mapping[str, str]]] = {
+    _PROJECTS: {
+        name: "TEXT"
+        for name in ("project_id", "workspace_root", "deleted_at", "archived_at")
+    },
+    _LINKS: {"environment_id": "TEXT"},
+}
+_INDEXES: Final = {
+    # Only what somebody wrote to a thread is in this one. Its own answers are the many.
+    _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
+    _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+}
+
+
+def _json(row: str, *names: str) -> str:
+    wanted = ", ".join(f"'$.{name}'" for name in names)
+    return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
+
+
+# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says
+# where it went.
+_OPEN: Final = f"""
+    WITH open AS MATERIALIZED (
+      SELECT t.thread_id, t.project_id, t.title,
+             {_json("t", "worktreePath", "branch", "lineage.parentThreadId", "lineage.relationshipToParent")} about,
+             {_json("t", "handoff.state", "handoff.environmentId", "handoff.threadId")} gone,
+             {_json("t", "updatedAt")} updated
+        FROM {_THREADS} t
+       WHERE {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
+         AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
+    SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
+           r.status, r.requested_at, r.completed_at
+      FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
+      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = (
+           SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id)
+"""
+_HEARD: Final = f"""
+    SELECT m.thread_id, {_json("m", "senderThreadId")} here, {_json("m", "linkedSender.threadId")} there,
+           {_json("m", "linkedSender.environmentId")} machine, max(m.updated_at)
+      FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+     WHERE m.thread_id = k.value AND m.updated_at >= ?2 AND m.role = 'user' AND coalesce(here, there) IS NOT NULL
+     GROUP BY 1, 2, 3, 4
+"""
+_QUOTES: Final = str.maketrans('`"', "''")
+_TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
+
+
+class Thread(NamedTuple):
+    id: str
+    title: str
+    project: str
+    # The folder of the project, and the thread's own worktree if it has one.
+    root: str
+    folder: str
+    branch: str
+    parent: str
+    # A child of another thread that has done its task. A message to it would start a new one.
+    finished: bool
+    state: str
+    last: float
+    ticket: str
+
+
+class Look(NamedTuple):
+    machine: str
+    threads: list[Thread]
+    # Where a thread that has left is now, and its own worktree here if it had one.
+    moved: dict[str, tuple[Address, str]]
+    # The last time a thread of this machine got a message from another thread.
+    heard: dict[tuple[str, Address], float]
+    # Why T3 could not be read. Empty if it was.
+    trouble: str = ""
+
+
+def machine() -> str:
+    """T3's own ID of this machine. Empty without T3."""
+    try:
+        at = paths.t3_home() / "userdata" / "environment-id"
+        found = at.read_text().strip()
+    except OSError, ValueError:
+        return ""
+    return found if re.fullmatch(r"[\w-]{1,64}", found) else ""
+
+
+def one_line(text: object, most: int = 160) -> str:
+    """A name that somebody else has given, for a line of ours. Nothing in it can end the line or the quotes around it."""
+    return _line(str(text or ""), most)
+
+
+@lru_cache(1 << 14)
+def _line(text: str, most: int) -> str:
+    """The same files are named again at each look."""
+    words = " ".join(text.split())
+    clean = "".join(c for c in words if c.isprintable()).translate(_QUOTES)
+    return clean if len(clean) <= most else clean[: most - 1] + "…"
+
+
+def _seconds(text: object) -> float:
+    with suppress(TypeError, ValueError):
+        return datetime.fromisoformat(str(text)).timestamp()
+    return 0.0
+
+
+def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
+    name, title, project, root, _, _, updated, state, began, ended = row
+    folder, branch, parent, kind = about
+    known = _TICKET.search(str(title or ""))
+    return Thread(
+        id=name,
+        title=one_line(title),
+        project=one_line(project, 80),
+        # As Git names them: on a Mac the way to a folder often leads through a link.
+        root=os.path.realpath(root) if root else "",
+        folder=os.path.realpath(folder) if folder else "",
+        branch=one_line(branch, 200),
+        parent=str(parent or ""),
+        finished=kind == "subagent" and state in t3_runs.FINISHED,
+        state=str(state or "new"),
+        last=max(map(_seconds, (updated, began, ended))),
+        ticket=known[0] if known else "",
+    )
+
+
+def look(since: float) -> Look | None:
+    """All of it at one moment, with the messages since then. None if there is no T3 here."""
+    if not (here := machine()):
+        return None
+    functions = ("coalesce", "json_extract", "json_valid", "max")
+    try:
+        with t3_runs.table_reader(
+            _COLUMNS, _INDEXES, functions=functions, queries=("open",)
+        ) as db:
+            rows = db.execute(_OPEN).fetchall()
+            begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
+            ids = json.dumps([row[0] for row in rows])
+            wrote = db.execute(_HEARD, (ids, begin)).fetchall()
+    except OSError, sqlite3.OperationalError:
+        return Look(here, [], {}, {}, "T3 cannot be read there now")
+    except sqlite3.Error, HarnessError:
+        return Look(
+            here, [], {}, {}, "T3 there has a form that this harness cannot read"
+        )
+    found: list[Thread] = []
+    moved: dict[str, tuple[Address, str]] = {}
+    for row in rows:
+        about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
+        state, machine_, thread = json.loads(row[5] or "[null, null, null]")
+        if state == "departed":
+            if isinstance(machine_, str) and isinstance(thread, str):
+                moved[row[0]] = (machine_, thread), str(about[0] or "")
+            continue
+        found.append(_thread(row, about))
+    heard: dict[tuple[str, Address], float] = {}
+    for to, local, linked, machine_, when in wrote:
+        sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
+        heard[to, sender] = max(heard.get((to, sender), 0.0), _seconds(when))
+    return Look(here, found, moved, heard)
+
+
+def follow(moved: Mapping[Address, Address], address: Address) -> Address:
+    """Where a thread is now, however often it moved."""
+    seen = {address}
+    while (then := moved.get(address)) and then not in seen:
+        seen.add(address := then)
+    return address
+
+
+def for_work() -> tuple[list[tuple[str, str]], list[str]]:
+    """The projects, each with its ID and folder, and the machines whose T3 this one can start a thread in. A T3 that
+    lacks one of these still says the other."""
+
+    def ask(table: str, statement: str) -> list[tuple[Any, ...]]:
+        with suppress(OSError, sqlite3.Error, HarnessError):
+            columns = {table: _FOR_WORK[table]}
+            with t3_runs.table_reader(columns, {}, functions=()) as db:
+                return db.execute(statement).fetchall()
+        return []
+
+    projects = f"""SELECT project_id, workspace_root FROM {_PROJECTS}
+                    WHERE deleted_at IS NULL AND archived_at IS NULL AND workspace_root <> ''"""
+    links = ask(_LINKS, f"SELECT environment_id FROM {_LINKS} ORDER BY environment_id")
+    return [(a, b) for a, b in ask(_PROJECTS, projects)], [id_ for (id_,) in links]

@@ -1,0 +1,527 @@
+"""What each branch has changed itself, and in which place. The one definition of both.
+
+A branch holds much that others have made: what it began from, what it took over, what was joined. It has made what its
+own log says it committed, amended or picked. If several branches say so of one commit, it belongs to the one that did it
+first. A copy of a commit has the same author, time and subject, so it is the same one. A rebase only copies.
+
+A place is the function around a change, as Git names it in the head of each hunk. Where Git names none, as at the top
+of a file or in one without functions, the whole file is the place.
+
+The number of commands does not depend on how many branches, commits or files there are."""
+
+import hashlib
+import os
+import re
+import time
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import suppress
+from pathlib import Path
+from typing import Any, Final, NamedTuple
+
+from harness_core.errors import HarnessError
+from harness_core.leak.repository import git, lines
+
+type Places = dict[str, dict[str, str]]
+"""The places in each file, each with a mark of what was changed there. A place without a name is the whole file."""
+
+type Dated = dict[str, list[Any]]
+"""The places in a file, each with the time of its last change and that mark."""
+
+type Diffs = dict[Path, tuple[list[Any], dict[str, tuple[Any, dict[str, str]]]]]
+"""What Git has said of the open files of each checkout, for whoever asks again: for which commit and which rules, and by
+file for which `sign`."""
+
+READER: Final = "1"
+"""What a commit says depends on these rules. Raise it with them."""
+COPIES_S: Final = 90 * 86_400
+"""How far back a commit on a published line is recognised as a copy."""
+YOUNG_NS: Final = 2_000_000_000
+"""A file that was written so shortly before it was read may be written again without a sign, because the clock of a disk
+goes in steps. So nothing is remembered of it."""
+FEW: Final = 100
+"""Of up to so many files Git is asked by name. Of more it is asked for all."""
+MANY: Final = 2_000
+"""Of more new files than this in one checkout only the folders are said."""
+
+# What Git can take apart. For the others it takes a line that begins with a letter, which is right for TypeScript.
+_DRIVERS: Final = {
+    **dict.fromkeys(("py", "pyi"), "python"),
+    **dict.fromkeys(("css", "scss", "less"), "css"),
+    **dict.fromkeys(("c", "h", "cc", "cpp", "hpp"), "cpp"),
+    **{"md": "markdown", "go": "golang", "rs": "rust", "java": "java"},
+    **{"kt": "kotlin", "rb": "ruby", "sh": "bash", "php": "php", "cs": "csharp"},
+    **dict.fromkeys(("ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"), ""),
+}
+_NAMED: Final = re.compile(
+    r"\b(?:def|class|function\*?|const|let|var|interface|type|enum|func|fn|struct|trait|module|namespace)"
+    r"\s+([A-Za-z_$][\w$]*)"
+)
+_HEAD: Final = re.compile(r"(?:import|from|export\s+(?:\*|\{)|package|use|require)\b")
+_MADE: Final = re.compile(
+    r"(?:commit|cherry-pick|revert|am)\b|[^:]*\((?:reword|squash|fixup|edit)\)"
+)
+_ESCAPED: Final = re.compile(r"\\([0-7]{3}|.)")
+_ESCAPES: Final = {
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+class Commit(NamedTuple):
+    key: str
+    parents: list[str]
+
+
+class Checkout(NamedTuple):
+    folder: str
+    head: str
+    branch: str
+
+
+def ask(repo: Path, *args: str, data: bytes = b"") -> str:
+    """One question to Git about what is here. It locks nothing and writes nothing.
+
+    Nobody waits for it, so it takes one processor: to share a few thousand files out costs up to as much again."""
+    plain = ("--no-optional-locks", "-c", "core.fsmonitor=false")
+    plain += ("-c", "core.preloadIndex=false")
+    return os.fsdecode(
+        git(repo, *plain, "-c", "core.quotePath=false", *args, data=data)
+    )
+
+
+def key_of(author: str, when: str, subject: str) -> str:
+    text = f"{author}\0{when}\0{subject}".encode(errors="surrogateescape")
+    return hashlib.sha256(text).hexdigest()[:16]
+
+
+def place_in(path: str, said: str) -> str:
+    """The name of the place in the head of a hunk. Nothing where it is no place of its own."""
+    said = said.strip()
+    if path.rpartition(".")[2].lower() not in _DRIVERS or _HEAD.match(said):
+        return ""
+    if named := _NAMED.search(said):
+        return named[1]
+    return " ".join(said.lstrip("#").split())[:60]
+
+
+def _path_in(line: str) -> str:
+    """The file that `diff --git` names. Nothing is renamed, so it is the same path twice, each after a letter and a
+    slash. Git puts one in quotes that has some special character."""
+    both = line[len("diff --git ") :]
+    one = both[: len(both) // 2]
+    if not one.startswith('"'):
+        return one[2:]
+
+    def plain(found: re.Match[str]) -> str:
+        said = found[1]
+        return chr(int(said, 8)) if len(said) == 3 else _ESCAPES.get(said, said)
+
+    return _ESCAPED.sub(plain, one[3:-1])
+
+
+def _hunks(text: str) -> Places:
+    """The places of each file in a patch without context. Lines of the content begin with a sign, so none is taken for
+    a head."""
+    found: dict[str, dict[str, Any]] = {}
+    at: dict[str, Any] = {}
+    path, mark = "", None
+    for line in text.split("\n"):
+        if line[:1] in "+-" and mark is not None and line:
+            mark.update(os.fsencode(line))
+        elif line.startswith("diff --git "):
+            path, mark = _path_in(line), None
+            at = found.setdefault(path, {})
+        elif path and line.startswith("@@ "):
+            place = place_in(path, line.partition(" @@")[2])
+            mark = at.setdefault(place, hashlib.blake2b(digest_size=6))
+    return {
+        # A change at the top of a file as well says nothing more than the functions do.
+        path: {
+            name: one.hexdigest() for name, one in at.items() if name or len(at) == 1
+        }
+        or {"": ""}
+        for path, at in found.items()
+    }
+
+
+def attributes(folder: Path) -> str:
+    """The option that tells Git which file has which language."""
+    at = folder / "languages"
+    said = "".join(f"*.{end} diff={how}\n" for end, how in _DRIVERS.items() if how)
+    if not at.is_file() or at.read_text() != said:
+        from harness_core import files
+
+        files.atomic_write(at, said.encode())
+    return f"core.attributesFile={at}"
+
+
+_PATCH: Final = (
+    *("-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"),
+    *("--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules"),
+)
+# Of a larger file only is said that it was changed. A pattern for what is code would make Git five times slower.
+_LARGE: Final = ("-c", "core.bigFileThreshold=2m")
+
+
+def sign(path: Path, now: int) -> tuple[int, ...] | None:
+    """What is another one as soon as somebody has written the file, also with the same size and time. Nothing for one that
+    is too young to say so."""
+    try:
+        at = path.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return ()
+    if at.st_ctime_ns > now - YOUNG_NS:
+        return None
+    return at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns
+
+
+def _open(
+    checkout: Path,
+    languages: str,
+    store: Path,
+    known: Diffs,
+    head: str,
+    rows: Mapping[str, str],
+) -> Places:
+    """The places of the open files that Git knows, each with what `status` calls it. Git is asked only for those that have
+    changed since the last time: what it says follows from the commit, the rules, the file, and whether it is in the
+    index."""
+    now = time.time_ns()
+    rules = checkout / ".gitattributes", store / "info/attributes", store / "config"
+    about = [head, languages, *(sign(at, now) for at in rules)]
+    last, said = known.pop(checkout, ([], {}))
+    said = said if last == about and None not in about else {}
+    signs = {path: (kind, sign(checkout / path, now)) for path, kind in rows.items()}
+    at = {
+        path: said[path][1]
+        for path, one in signs.items()
+        if path in said and said[path][0] == one
+    }
+    if lacks := [path for path in rows if path not in at]:
+        diff = "-c", languages, "diff", "HEAD", *_PATCH, "--"
+        named = lacks if len(lacks) <= FEW else []
+        new = _hunks(ask(checkout, "--literal-pathspecs", *_LARGE, *diff, *named))
+        at |= {path: new.get(path, {}) for path in lacks}
+    old = {path: (one, at[path]) for path, one in signs.items() if one[1] is not None}
+    known[checkout] = about, old
+    return at
+
+
+# How many words `status` says before the path, by the kind of the line.
+_BEFORE: Final = {"1": 8, "u": 10, "?": 1}
+
+
+def loose(
+    checkout: Path, languages: str, store: Path, known: Diffs
+) -> dict[str, tuple[float, dict[str, str]]]:
+    """What is in no commit yet: when each file was changed, and its places, each with the mark of its content.
+
+    `store` is where Git keeps what belongs to all checkouts of the repository."""
+    raw = ask(
+        checkout,
+        *("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "-uall"),
+        *("--no-renames", "--ignore-submodules=all"),
+    )
+    head, rows = "", dict[str, str]()
+    for row in raw.split("\0"):
+        if row.startswith("# branch.oid "):
+            head = row
+        elif words := _BEFORE.get(row[:1]):
+            *_, path = row.split(" ", words)
+            rows[path] = row[:4]
+    if not rows:
+        return {}
+    at: Places = {}
+    if tracked := {path: kind for path, kind in rows.items() if kind[0] != "?"}:
+        if any(path.endswith(".gitattributes") for path in rows):
+            # Rules can lie in any folder. Those that were committed go with the commit.
+            known = {}
+        # Before the first commit there is nothing to compare with.
+        with suppress(HarnessError):
+            at = _open(checkout, languages, store, known, head, tracked)
+    new = [path for path, kind in rows.items() if kind[0] == "?"]
+    if len(new) > MANY:
+        # Somebody has unpacked something. That is no work on so many files.
+        for path in new:
+            del rows[path]
+        rows |= {path.partition("/")[0]: "?" for path in new}
+    found: dict[str, tuple[float, dict[str, str]]] = {}
+    for path in rows:
+        when = _changed(checkout / path)
+        # Of a file that Git does not know yet only the time says whether it is still the same.
+        found[path] = when, at.get(path) or {"": str(when)}
+    return found
+
+
+def dated(when: float, places: Mapping[str, str], before: Mapping[str, Any]) -> Dated:
+    """The places of a file that was changed at this time. One that has the same content as before keeps its time."""
+    return {
+        name: [min(when, last[0]), mark]
+        if (last := before.get(name)) and last[1] == mark
+        else [when, mark]
+        for name, mark in places.items()
+    }
+
+
+def _changed(path: Path) -> float:
+    """When a file was last changed. Of one that is deleted the folder says it, as long as nothing else happens there."""
+    for one in (path, *path.parents):
+        with suppress(OSError):
+            return one.lstat().st_mtime
+    return 0.0
+
+
+def _read(repo: Path, *asked: str, data: bytes) -> dict[str, Commit]:
+    raw = ask(
+        repo,
+        *("log", "--stdin", "--no-show-signature", *asked),
+        "--format=%H%x00%P%x00%an%x00%at%x00%s",
+        data=data,
+    )
+    found: dict[str, Commit] = {}
+    for line in raw.splitlines():
+        if line.count("\0") >= 4:
+            oid, parents, author, when, subject = line.split("\0", 4)
+            found[oid] = Commit(key_of(author, when, subject), parents.split())
+    return found
+
+
+def commits(
+    repo: Path,
+    tips: Collection[str],
+    published: Collection[str],
+    before: Collection[str] = (),
+    known: Mapping[str, Commit] | None = None,
+) -> dict[str, Commit]:
+    """What is on these branches and on no published line, each commit before its parents.
+
+    If somebody knows what it was `before` for other branches, with the same published lines, Git says only what is new."""
+    if not tips:
+        return {}
+    known = known or {}
+    without = ["^" + tip for tip in (*published, *before)]
+    new: dict[str, Commit] = {}
+    if not {*tips} <= {*known, *before}:
+        new = _read(repo, "--topo-order", data=lines([*sorted(tips), *without]))
+    if not before:
+        return new
+    # No new one is the parent of one that was known, so each is still before its parents.
+    both, has, todo = {**new, **known}, set[str](), [*tips]
+    while todo:
+        if (oid := todo.pop()) in both and oid not in has:
+            has.add(oid)
+            todo += both[oid].parents
+    return {oid: commit for oid, commit in both.items() if oid in has}
+
+
+def left(repo: Path, oids: Collection[str]) -> dict[str, Commit]:
+    """Commits that are on no branch any more, because each was made anew by a rebase or an amend. Without them the new
+    one would look as if it had just been made."""
+    found = here(repo, oids)
+    return _read(repo, "--no-walk=unsorted", data=lines(found)) if found else {}
+
+
+def copies(repo: Path, published: Collection[str], now: float) -> set[str]:
+    """What the published lines have, so that a copy of it on a branch is no open change any more."""
+    if not published:
+        return set()
+    raw = ask(
+        repo,
+        *("log", "--stdin", "--no-merges", "--no-show-signature"),
+        *(f"--since=@{int(now - COPIES_S)}", "--format=%an%x00%at%x00%s"),
+        data=lines(sorted(published)),
+    )
+    rows = (line.split("\0", 2) for line in raw.splitlines() if line.count("\0") >= 2)
+    return {key_of(*row) for row in rows}
+
+
+class Log(NamedTuple):
+    """What one log of Git says: when each commit was made there, and when each came there first, however it did."""
+
+    made: dict[str, int]
+    came: dict[str, int]
+
+
+def read_log(log: Iterable[tuple[str, str, int, str]]) -> Log:
+    found = Log({}, {})
+    for _, oid, when, why in log:
+        found.came[oid] = min(found.came.get(oid, when), when)
+        if _MADE.match(why) and "(merge)" not in why:
+            found.made[oid] = min(found.made.get(oid, when), when)
+    return found
+
+
+def together(one: Log, other: Log) -> Log:
+    """The log of a branch and that of the folder it is in."""
+
+    def first(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
+        return {**a, **b, **{oid: min(a[oid], b[oid]) for oid in a.keys() & b.keys()}}
+
+    return Log(first(one.made, other.made), first(one.came, other.came))
+
+
+class Mine(NamedTuple):
+    """A commit of one's own: when it was made first, which one it is now, and since when it is that one."""
+
+    first: float
+    oid: str
+    since: float
+
+
+def _holders(
+    found: Mapping[str, Commit], checkouts: Sequence[Checkout]
+) -> dict[str, int]:
+    """Which checkouts have each commit in their history, one bit for each. Children come before their parents."""
+    has: dict[str, int] = defaultdict(int)
+    for bit, checkout in enumerate(checkouts):
+        if checkout.head in found:
+            has[checkout.head] |= 1 << bit
+    for oid, commit in found.items():
+        if mine := has.get(oid, 0):
+            for parent in commit.parents:
+                has[parent] |= mine
+    return has
+
+
+def own(
+    found: Mapping[str, Commit],
+    published: Collection[str],
+    checkouts: Sequence[Checkout],
+    logs: Mapping[str, Log],
+    old: Mapping[str, Commit],
+) -> list[dict[str, Mine]]:
+    """For each checkout its own open commits by their key.
+
+    `logs` has the log of every branch, by the folder of the checkout or by the name of a branch that is in none.
+    `old` are the commits in them that no branch has any more.
+    """
+    bit = {checkout.folder: n for n, checkout in enumerate(checkouts)}
+    first: dict[str, tuple[int, str]] = {}
+    for where, log in logs.items():
+        for oid, when in log.made.items():
+            commit = found.get(oid) or old.get(oid)
+            if commit and len(commit.parents) < 2 and commit.key not in published:
+                first[commit.key] = min(
+                    first.get(commit.key, (when, where)), (when, where)
+                )
+    has = _holders(found, checkouts)
+    result: list[dict[str, Mine]] = [{} for _ in checkouts]
+    for oid, commit in found.items():
+        when, where = first.get(commit.key, (0, ""))
+        # Whoever made it and has thrown it away since does not have it any more.
+        if where in bit and has.get(oid, 0) >> bit[where] & 1:
+            mine = Mine(when, oid, logs[where].came.get(oid, when))
+            its = result[bit[where]]
+            last = its.get(commit.key)
+            # Of two copies it is the one that came last. If one is below the other, that one is named later.
+            if last is None or mine.since > last.since:
+                its[commit.key] = mine
+    return result
+
+
+def facts(repo: Path, wanted: Collection[str], languages: str) -> dict[str, Places]:
+    """What each of these commits changed. It never changes, so whoever asks keeps it."""
+    if not wanted:
+        # Without a commit Git would answer for the one that is checked out.
+        return {}
+    asked = ("--stdin", "--no-walk=unsorted", "--no-show-signature", "--format=%x00%H")
+    raw = ask(
+        repo,
+        *_LARGE,
+        "-c",
+        languages,
+        "log",
+        *asked,
+        "-p",
+        *_PATCH,
+        data=lines(sorted(wanted)),
+    )
+    # A line of a file has a sign before it, so none begins like a commit.
+    parts = (part.partition("\n") for part in ("\n" + raw).split("\n\0")[1:])
+    return {oid: _hunks(patch) for oid, _, patch in parts}
+
+
+def here(repo: Path, tips: Collection[str]) -> list[str]:
+    """Those of these commits that this repository has. Git refuses a question about one that it lacks."""
+    if not tips:
+        return []
+    raw = ask(
+        repo,
+        "cat-file",
+        "--batch-check=%(objectname) %(objecttype)",
+        data=lines(sorted(tips)),
+    )
+    return [row.split()[0] for row in raw.splitlines() if row.endswith(" commit")]
+
+
+def checkouts(folder: Path) -> list[tuple[Path, Path]]:
+    """The repositories that a folder lies in or holds, each with its Git folder: the same ones that are landed in and
+    cleaned up. So a worktree beside its repository is no other one, and a submodule belongs to what it lies in."""
+    from harness_core import parity
+
+    if not folder.is_dir():
+        return []
+    around = (at for at in (folder, *folder.parents) if os.path.lexists(at / ".git"))
+    top = next(around, folder)
+    return [(repo, parity.store(repo).resolve()) for repo in parity.members(top)]
+
+
+def linked(folder: Path) -> list[str]:
+    """The repositories that a folder has only a link to, where they really lie."""
+    if not folder.is_dir():
+        return []
+    with os.scandir(folder) as inside:
+        links = [one.path for one in inside if one.is_symlink()]
+    return sorted(
+        {os.path.realpath(at) for at in links if os.path.lexists(f"{at}/.git")}
+    )
+
+
+def around(folder: Path) -> list[tuple[Path, Path]]:
+    """All repositories that somebody in this folder can change: `checkouts`, and those that it links to."""
+    links = [one for at in linked(folder) for one in checkouts(Path(at))]
+    return [*dict.fromkeys([*checkouts(folder), *links])]
+
+
+def published(
+    repo: Path, wanted: Sequence[str], told: Collection[str]
+) -> tuple[list[str], list[str]]:
+    """Where the published lines stand, and which of these this repository knows itself.
+
+    A machine that is no copy of the server knows none. It takes what another one has told, and else its own main."""
+    raw = ask(
+        repo,
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        *wanted,
+        # A fork follows the line of somebody else.
+        "refs/remotes/*/main",
+        "refs/remotes/*/master",
+        "refs/heads/main",
+        "refs/heads/master",
+    )
+    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    mine = [oid for name, oid in refs.items() if name.startswith("refs/remotes/")]
+    # Another machine may have fetched later. What it knows to be published is so here too, if the commits are here.
+    both = {*mine, *here(repo, told)}
+    return sorted(both or set(refs.values())), sorted({*mine})
+
+
+def identity(repo: Path) -> str:
+    """What a repository is called on every machine: its first commit. Empty as long as nobody has made one."""
+    from harness_core import parity
+
+    try:
+        raw = ask(repo, "rev-list", "--max-parents=0", "--first-parent", "HEAD")
+    except HarnessError:
+        # One that lost its branch has nothing to show either, but its log says that there was one.
+        if (parity.store(repo) / "logs").exists() or ask(repo, "for-each-ref"):
+            raise
+        return ""
+    return raw.split()[0]

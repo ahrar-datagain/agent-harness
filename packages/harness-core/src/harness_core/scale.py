@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -14,6 +15,7 @@ from harness_core.errors import HarnessError
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
 ACP_EVENTS = ("PreInvocation", "PostToolUse", "SessionStart")
+LOCK_S = 1.0
 PLAN = "Use scale-architect. Trace one real operation through readers and workers. Identify existing mechanisms, cost per completion and the first capacity limit."
 REVIEW = "Check correctness, isolated scopes and work at 1 and 1,000 items, skew and fixed output with more history. Use the evidence check before claiming readiness."
 HINTS = {
@@ -32,10 +34,15 @@ RULES = {
     "events": r"\b(?:kafka\w*|cdc|debezium|outbox\w*|ktable|kstream|changelog|eventing|repartition|tombstone)\b|\.(?:publish|produce)\(",
     "write": r"\b(?:update\s+\w+\s+set|delete\s+from|insert\s+into|create\s+trigger|alter\s+table|upsert)\b|\.(?:commit|flush|bulk_write|update_many|bulk_create)\(",
     "work": r"\b(?:temporal|workflow\.|celery|rabbitmq|prefetch|backpressure|continue_as_new|task_queue|execute_activity|worker_concurrency|job queue|batch processing)\b",
-    "capacity": r"\b(?:replicas|maxsurge|pool_size|max_overflow|autoscaling|capacity planning|scale-architect|scalability|throughput|concurrent users|resource budget)\b",
+    "capacity": r"\b(?:replicas|maxsurge|pool_size|max_overflow|autoscaling|capacity planning|scalability|throughput|concurrent users|resource budget)\b",
     "search": r"\b(?:opensearch|elasticsearch|search_after|tsvector|bulk_index)\b",
 }
 DETECT = {k: re.compile(v, re.I) for k, v in RULES.items()}
+INTENT = re.compile(
+    r"\b(?:design|plan|implement|build|add|fix|debug|optimi[sz]e|migrate|tune|refactor|"
+    r"index|invalidate|batch|profile|speed up|scale(?!-architect)|improve|reduce|avoid|trace|handle)\b",
+    re.I,
+)
 GROWTH = re.compile(
     r"\b(?:scal(?:e|ing) (?:up|out|this|our|the|to|for|an?)|(?:times|[0-9]+x) (?:the )?(?:traffic|load|users|data)|"
     r"(?:million|billion) (?:rows|records|events)|full (?:history|table) scan|quadratic|batching|per[- ]row (?:calls?|queries)|"
@@ -99,22 +106,67 @@ def risks(text: str) -> set[str]:
     return result
 
 
-def location(state: Path, session: object = None) -> Path | None:
-    for marker in (
-        "T3CODE_THREAD_ID",
-        "CODEX_THREAD_ID",
-        "CLAUDE_CODE_SESSION_ID",
-        "ANTIGRAVITY_CONVERSATION_ID",
-    ):
-        if marker in os.environ:
-            session = os.environ[marker]
-            break
-    else:
-        marker = "session_id"
-    if not isinstance(session, str) or not session.strip():
-        return None
+def _slot(state: Path, marker: str, session: str) -> Path:
     key = hashlib.sha256((marker + "\0" + session).encode()).hexdigest()
     return state / "pending" / (key + ".json")
+
+
+def location(state: Path, session: object = None) -> Path | None:
+    from harness_core.inbox import native_session
+
+    native = native_session(session)
+    return _slot(state, "session_id", native) if native else None
+
+
+def locations(state: Path) -> set[Path]:
+    """CLI reads only directly observed native IDs and their legacy slots."""
+    from harness_core.actor import native_markers
+
+    markers = native_markers()
+    slots = {_slot(state, "session_id", value) for _, value in markers}
+    slots.update(_slot(state, key, value) for key, value in markers)
+    if host := os.getenv("T3CODE_THREAD_ID", "").strip():
+        slots.add(_slot(state, "T3CODE_THREAD_ID", host))
+    return slots
+
+
+def _seen(data: files.JSON) -> set[str]:
+    if not isinstance(data, list) or not all(
+        isinstance(t, str) and t in HINTS for t in data
+    ):
+        raise ValueError
+    return set(cast(list[str], data))
+
+
+def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
+    """The pending lock serializes new writers. Never add a second advisory wait for old writers."""
+    new = topics.copy()
+
+    def claim(data: files.JSON) -> files.JSON:
+        seen = _seen(data)
+        new.difference_update(seen)
+        return list(sorted(seen | topics))
+
+    if topics:
+        files.update_state(
+            slot.with_suffix(".seen"), claim, default=[], timeout_s=timeout_s
+        )
+    return new
+
+
+def _update_advisory(
+    slot: Path, change: Callable[[files.JSON], files.JSON], payload: dict[str, Any]
+) -> bool:
+    try:
+        files.update_state(slot, change, timeout_s=LOCK_S)
+        return True
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            raise
+        from harness_core import inbox
+
+        inbox.record_hook("scale", payload, skipped_busy=True)
+        return False
 
 
 def unpack(data: files.JSON) -> tuple[set[str], str]:
@@ -146,9 +198,29 @@ def acknowledge(path: Path, ticket: str) -> None:
         pending, latest = unpack(data)
         if not pending or latest != ticket:
             raise ValueError
+        _claim(path, pending, timeout_s=LOCK_S)
         return {}
 
     files.update_state(path, remove)
+
+
+_T3_ENVELOPE_TAGS = re.compile(
+    r"<(t3_code_instructions|runtime_info|workspace_folders|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</\1>",
+    re.I,
+)
+# Case-sensitive: match T3's inner <user_request>, never Antigravity's outer <USER_REQUEST>.
+_USER_REQUEST_TAG = re.compile(r"<user_request>\s*([\s\S]*?)\s*</user_request>")
+
+
+def _prompt_body(prompt: str) -> str:
+    """Inspect only the current user message, not T3 wrappers or historical handoffs."""
+    cleaned = _T3_ENVELOPE_TAGS.sub("", prompt)
+    match = _USER_REQUEST_TAG.search(cleaned)
+    body = match.group(1) if match else cleaned
+    stripped = body.lstrip()
+    if stripped.startswith("Context handoff (") and "\nUser message:\n" in stripped:
+        return stripped.rsplit("\nUser message:\n", 1)[1]
+    return body
 
 
 def context(
@@ -157,11 +229,19 @@ def context(
     if data.get("hook_event_name") != event:
         return ""
     if event == "UserPromptSubmit":
-        prompt = data.get("prompt")
-        if not isinstance(prompt, str):
+        raw_prompt = data.get("prompt")
+        if not isinstance(raw_prompt, str):
             return ""
-        if re.search(r"\b(typo|spelling|punctuation|rename only)\b", prompt, re.I):
-            return ""
+        prompt = " ".join(
+            part
+            for part in re.split(r"[.!?]\s+|\n", _prompt_body(raw_prompt))
+            if INTENT.search(part)
+            and not re.search(
+                r"\b(typo|spelling|punctuation|rename only|heading|wording|caption)\b",
+                part,
+                re.I,
+            )
+        )
         found = risks(prompt)
         if GROWTH.search(prompt) and not re.search(
             r"\bscale (?:this |the |our |an? )?(?:image|picture|font|logo|icon|canvas|svg)\b",
@@ -169,42 +249,53 @@ def context(
             re.I,
         ):
             found.add("capacity")
-        if re.search(r"\b(review|deploy|ship|release|ready|handoff)\b", prompt, re.I):
-            slot = location(state, data.get("session_id"))
-            if slot:
-                found.update(unpack(files.read_state(slot))[0])
-            return f"{PLAN} {describe(found)} {REVIEW}" if found else ""
-        return f"{PLAN} {describe(found)}" if found else ""
-    slot = location(state, data.get("session_id"))
-    if event == "SessionStart" and slot:
-        pending, _ = unpack(files.read_state(slot))
-        return (
-            f"Resume scale-architect. {describe(pending)} {REVIEW}" if pending else ""
-        )
-    if event != "PostToolUse":
+    elif event == "PostToolUse":
+        from harness_core import radar
+
+        if radar.tool_failed(data):
+            return ""
+        found = risks(changed(data))
+    else:
         return ""
-    found = risks(changed(data))
     if not found:
         return ""
-    new = found.copy()
-    if slot:
-
-        def record(data: files.JSON) -> files.JSON:
-            current, _ = unpack(data)
-            new.difference_update(current)
-            topics: list[files.JSON] = list(sorted(current | found))
-            result: dict[str, files.JSON] = {
-                "topics": topics,
-                "ticket": secrets.token_hex(12),
-            }
-            if defer and (new or isinstance(data, dict) and data.get("notify")):
-                result["notify"] = True
-            return result
-
-        files.ensure_private_dir(slot.parent, base=state)
-        files.update_state(slot, record, timeout_s=1.0)
-    if not new:
+    slot = location(state, data.get("session_id"))
+    if not slot:
         return ""
+    new: set[str] = set()
+
+    def record(data: files.JSON) -> files.JSON:
+        current, _ = unpack(data)
+        fresh = found - current
+        if event == "UserPromptSubmit":
+            new.update(_claim(slot, fresh))
+            return data
+
+        queued = isinstance(data, dict) and data.get("notify")
+        if defer:
+            if fresh and not queued:
+                _claim(slot, current)
+        elif queued:
+            new.update(_claim(slot, fresh))
+        elif fresh:
+            # Pending topics suppress repeats until acknowledge transfers them to .seen.
+            # Prompts take this same slot lock, so the history read cannot race a claim.
+            new.update(
+                fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[]))
+            )
+        result: dict[str, files.JSON] = {
+            "topics": list(sorted(current | found)),
+            "ticket": secrets.token_hex(12),
+        }
+        if queued or defer and fresh:
+            result["notify"] = True
+        return result
+
+    files.ensure_private_dir(slot.parent, base=state)
+    if not _update_advisory(slot, record, data) or not new:
+        return ""
+    if event == "UserPromptSubmit":
+        return f"{PLAN} {describe(new)}"
     return f"Scale Architect review hint. {describe(new)} {REVIEW}"
 
 
@@ -223,6 +314,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
             dict(
                 hook_event_name=event,
                 session_id=sid,
+                cwd=payload.get("cwd"),
                 tool_name="Edit",
                 tool_input={
                     "file_path": fields.get("Path"),
@@ -247,10 +339,11 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
 
             def take(data: files.JSON) -> files.JSON:
                 if isinstance(data, dict) and data.pop("notify", False) is True:
-                    ready.update(unpack(data)[0])
+                    ready.update(_claim(slot, unpack(data)[0]))
                 return data
 
-            files.update_state(slot, take, timeout_s=1.0)
+            if not _update_advisory(slot, take, payload):
+                return ""
             if ready:
                 return f"Scale Architect review hint. {describe(ready)} {REVIEW}"
     if payload.get("invocationNum") == 0:
@@ -259,6 +352,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
             dict(
                 hook_event_name="UserPromptSubmit",
                 session_id=sid,
+                cwd=payload.get("cwd"),
                 prompt=payload.get("lastUserInput"),
             ),
             state,
@@ -272,6 +366,7 @@ def hook() -> None:
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):
         return
+    data: object = None
     try:
         data = json.load(sys.stdin.buffer)
         handler = acp_context if acp else context
@@ -289,25 +384,19 @@ def hook() -> None:
         RecursionError,
         OverflowError,
     ):
-        message = "Scale Architect could not read this event or session. Review the change manually."
-    if acp:
-        if message and event != "PostToolUse":
-            print(
-                json.dumps(
-                    {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
-                )
-            )
-        else:
-            print("{}")
-        return
-    if message:
-        print(
-            json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": event,
-                        "additionalContext": message,
-                    }
-                }
-            )
-        )
+        print("Scale Architect could not read this event or session.", file=sys.stderr)
+        message = ""
+    if isinstance(data, dict):
+        # This process runs at every turn anyway, so it brings the migrations along.
+        # It brings what is to be said about other threads as well, also after an edit.
+        from harness_core import migration_view, neighbours
+
+        payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
+        said = migration_view.at_event(event, payload, state)
+        # After an edit Antigravity can take no text.
+        others = neighbours.at_event(payload, state, not acp or event != "PostToolUse")
+        message = "\n\n".join(filter(None, (message, said, others)))
+    if message or acp:
+        from harness_core import inbox
+
+        inbox.emit("scale", data, inbox.context(event, acp, message))

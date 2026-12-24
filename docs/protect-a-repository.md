@@ -18,10 +18,9 @@ harness leak status
 
 Look for `Protection active.` Check each Git program listed. The preview
 tests whether the current Git actually runs hooks from configuration.
-If it can't, nothing is installed. Use Git 2.54 or newer. On macOS, run
-`brew install git` and make sure your shell selects the new Git. On Linux,
-use a current Git package for your distribution. Repeat the three commands.
-An editor, agent or desktop app using another Git may still miss the checks.
+If it can't, nothing is installed. [Get a newer Git](#which-git-it-needs) and
+repeat the three commands. An editor, agent or desktop app using another Git
+may still miss the checks.
 
 Protection applies to this local repository and its linked worktrees.
 Other contributors must enable it in their own copies. Git reads an extra
@@ -33,6 +32,21 @@ The first time you enable protection it trusts that existing tracking
 branches belong to the configured remote. If you just changed the
 remote address, run `harness leak scan --range HEAD` before enabling
 protection to check the branch's entire available history.
+
+## Which Git it needs
+
+The harness needs Git 2.54.0 or newer. `harness doctor` checks it. With an
+older one most commands still work. One that fails names the version it found
+and the one it needs. A release candidate counts as older. These parts came last:
+
+| Since | What uses it |
+| --- | --- |
+| [2.54](https://github.com/git/git/blob/v2.54.0/Documentation/RelNotes/2.54.0.adoc) | Checks of commits and pushes that are set up in Git's configuration |
+| [2.51](https://github.com/git/git/blob/v2.51.0/Documentation/RelNotes/2.51.0.adoc) | `%(objectmode)` of `git cat-file`: which files a proof stands for |
+| [2.45](https://github.com/git/git/blob/v2.45.0/Documentation/RelNotes/2.45.0.txt) | Trees in place of commits for `git merge-tree`: what a close compares |
+
+[These commands](../README.md#what-the-machine-needs) bring a newer one. An agent
+that finds an older Git updates it itself.
 
 ## Choose private names
 
@@ -53,6 +67,32 @@ and how many files use each. Those terms are allowed here after protection.
 This lets you use your own project's name inside the project. Read the
 preview first. Run `protect` again after changing the list.
 An uncommitted edit cannot grant itself that allowance.
+
+### Private workspace checks
+
+Workspace checks block names on the local list by default. When a private
+workspace is allowed to share those names in reviews, handoffs and tickets,
+its maintainer can set this in the workspace's `.harness.toml`.
+
+```toml
+[leak]
+private_names = "allow"
+```
+
+To allow a name in a private workspace, list it as a literal. Regular
+expressions (`re:`), secret and credential checks still apply. Set
+`private_names = "block"` or remove the key to restore the default.
+
+The setting applies to `land-check`, `land`, `consult`, `work start`,
+`submit`, `land`, `done`, `sync`, `handoff` and an explicit `leak scan`
+in an unprotected product repository. A landing reads the destination
+workspace's policy. Linked checkouts can inherit their original container's
+policy. An invalid setting stops the check.
+
+In allow mode, stderr includes `leak private_names=allow allowed_matches=N`,
+even with `--json`. The count includes all scanning passes, so a name in a
+file and the resulting review brief can count more than once. Installed Git
+protection, strict repository scans, CI and release checks are unchanged.
 
 ## Try it in a disposable repository
 

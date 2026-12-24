@@ -8,17 +8,23 @@ import shutil
 import sys
 from collections.abc import Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
-from harness_core import files, leak, terminal
+from harness_core import files, git_version, leak, terminal
 from harness_core.errors import HarnessError
 from harness_core.leak import registration as hooks
 from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.model import Match
 from harness_core.leak.repository import Repository
-from harness_core.leak.review import Review, entries, push_selection
+from harness_core.leak.review import (
+    PRODUCT_NOTES,
+    Group,
+    Review,
+    group_findings,
+    push_selection,
+    repository_review,
+)
 from harness_core.leak.scan import Scanner
 
 from . import private_list
@@ -109,13 +115,12 @@ def _client_report(rules: leak.Ruleset) -> bool:
     scanner = Scanner(rules)
     programs = hooks.clients()
     if not programs or not programs[0][1]:
-        remedy = (
-            "brew install git"
-            if sys.platform == "darwin"
-            else "install your distribution's latest Git package"
+        needs = (
+            git_version.too_old()
+            or f"The harness needs Git {git_version.NEEDED} or newer. {git_version.how_to_get()}"
         )
         print(
-            f"This Git cannot run configured hooks. For Git 2.54 or newer, {remedy}, then run {_command(rules)} protect again."
+            f"This Git cannot run configured hooks. {needs} Then run {_command(rules)} protect again."
         )
     for program, supported in programs:
         path = str(program)
@@ -129,38 +134,26 @@ def _client_report(rules: leak.Ruleset) -> bool:
     return bool(programs and programs[0][1])
 
 
+def _identity_notice(check: Review) -> None:
+    if check.state.identity and check.identity is None:
+        print(
+            f"Git identity changed. Check your settings and run {_command(check.rules)} protect again. [identity_changed]"
+        )
+
+
 def _review(
-    repo: Repository, state: hooks.State, *, record: bool = False, notice: bool = False
+    repo: Repository,
+    state: hooks.State,
+    *,
+    record: bool = False,
+    notice: bool = False,
 ) -> Review:
     private, note = private_list.read()
     if notice and note:
         print("Private names are not checked.", note)
-    state.strict = state.strict or repo.strict()
-    allowed = None
-    if state.strict:
-        allowed = leak.AllowBinary.parse(repo.committed_policy())
-    rs = leak.Ruleset.local(
-        private,
-        classes=leak.STRICT if state.strict else leak.PRODUCT,
-        allow_binary=allowed,
-    )
-    current = repo.identity()
-    token = state.identity_token(current)
-    if record:
-        state.identity = token
-    if state.identity != token:
-        if state.identity:
-            print(
-                f"Git identity changed. Check your settings and run {_command(rs)} protect again. [identity_changed]"
-            )
-        current = None
-    return Review(
-        repo,
-        rs,
-        state,
-        entries(private, state.evidence(), strict=state.strict),
-        current,
-    )
+    check = repository_review(repo, state, private, record=record)
+    _identity_notice(check)
+    return check
 
 
 def _profile(state: hooks.State) -> str:
@@ -327,55 +320,13 @@ def _remember(
 # Bound the default output to 20 groups even for thousands of repeated log
 # lines. Scan every byte regardless. A manual scan can display all groups.
 _REPORT_LIMIT = 20
-_NOTES = {
-    "path.home": "your home path",
-    "path.uid_runtime": "a user-specific runtime path",
-    "addr.ipv4_tailnet": "a private network address",
-    "addr.tailnet_host": "a private network host",
-    "ref.t3": "a T3 reference",
-}
-
-
-@dataclass(slots=True)
-class _Group:
-    first: Match
-    note: bool
-    places: int = 1
-    # Only commit notes collapse different files into a single line.
-    files: set[str] | None = None
-
-    def priority(self) -> int:
-        hit = self.first.hit
-        if hit.is_denylist or hit.pattern_id.startswith("token."):
-            return 0
-        return 2 if self.note else 1
-
-
-def _group(findings: list[Match], strict: bool, hook: str) -> list[_Group]:
-    groups: dict[tuple[str, str, str], _Group] = {}
-    for m in findings:
-        rule = m.hit.pattern_id
-        note = not strict and rule in _NOTES
-        if note and hook == "pre-push":
-            continue
-        summary = note and hook == "commit-msg"
-        # Use the private path and value digests. Two distinct files may
-        # have the very same redacted display path.
-        key = ("", rule, "") if summary else (m.path, rule, m.value)
-        if group := groups.get(key):
-            group.places += 1
-            if group.files is not None:
-                group.files.add(m.path)
-        else:
-            groups[key] = _Group(m, note, files={m.path} if summary else None)
-    return sorted(groups.values(), key=_Group.priority)
 
 
 def _file_count(n: int) -> str:
     return f"{n} {'file' if n == 1 else 'files'}"
 
 
-def _more(hidden: list[_Group], command: str, target: str, hook: str) -> None:
+def _more(hidden: list[Group], command: str, target: str, hook: str) -> None:
     paths = {path for g in hidden for path in (g.files or (g.first.path,))}
     if hook == "commit-msg":
         targets: list[str] = []
@@ -407,7 +358,7 @@ def _show(
     target: str = "--staged",
 ) -> int:
     strict = check.state.strict
-    groups = _group(findings, strict, hook)
+    groups = group_findings(findings, strict, hook)
     visible = groups if show_all else groups[:_REPORT_LIMIT]
     blocking = [g.first for g in visible if not g.note]
     ids = _remember(check, blocking, address)
@@ -425,7 +376,7 @@ def _show(
         hit = m.hit
         if group.files is not None:
             print(
-                f"Note ({hit.pattern_id})  {_NOTES[hit.pattern_id]} in {_file_count(len(group.files))}, first at {hit.path}:{hit.line}:{hit.col}. This may not work on another machine."
+                f"Note ({hit.pattern_id})  {PRODUCT_NOTES[hit.pattern_id]} in {_file_count(len(group.files))}, first at {hit.path}:{hit.line}:{hit.col}. This may not work on another machine."
             )
             continue
         if group.note and not heading:
@@ -491,10 +442,20 @@ def _show(
     return 3 if blocking else 0
 
 
-def _check(repo: Repository, args: argparse.Namespace) -> int:
-    state = hooks.load(repo) or hooks.State()
-    check = _review(repo, state)
-    records = state.evidence()
+def range_hits(
+    scan: private_list.WorkspaceScan, repo: Repository, expr: str
+) -> list[leak.Hit]:
+    """Compatibility entry point for callers supplying a command-scoped scan."""
+    return scan.range_hits(repo, expr)
+
+
+@private_list.with_report
+def _check(
+    scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace
+) -> int:
+    check = scan.review(repo)
+    _identity_notice(check)
+    records = check.state.evidence()
     if args.tree:
         leak.scan_tree(
             check.rules, repo.root, paths=repo.tree_paths(), evidence=records
@@ -587,6 +548,10 @@ def run(argv: Sequence[str]) -> int:
             return 0
         return _decision(repo, args.ids, approve=args.action == "approve")
     except (HarnessError, OSError, UnicodeError) as error:
+        if isinstance(error, HarnessError) and error.code.startswith(
+            "workspace_policy_"
+        ):
+            raise
         if (
             isinstance(error, leak.LeakError)
             and error.code == "leak_allow_binary_bad_line"

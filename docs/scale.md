@@ -10,37 +10,41 @@ hooks and grants no infrastructure permissions.
 | Stage | Trigger | Behavior |
 | --- | --- | --- |
 | Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |
+| Migrations | The same prompt | Say what of [everybody's migrations](migrations.md) concerns this agent, where the repository has any. |
 | Implementation | PostToolUse | Inspect the edit payload for potential repeated work and capacity changes. |
 | Consistency | The same edit | Identify affected writes, consumers, search and cache scopes to verify. |
-| Recovery | SessionStart | Return outstanding topics for the same session, including after compaction. |
+| Recovery | SessionStart | Keep the delivery record across compaction and resume. |
 | Review | Explicit evidence checker in review mode | Compare measured work and outcomes against the approved policy. |
 | Release | Explicit evidence checker in release mode | Require the revision, independently pinned report and source files. |
 
-The first four are local reminders from three synchronous hooks. They supply
+The first five are local reminders from three synchronous hooks. They supply
 context and never approve, deny or run a tool. They do not execute project
-code or read project files. They cannot see every edit. For example, shell
-redirects, externally generated code and changes on another machine need
-separate review. Token matches can miss indirect effects and can also flag
-safe changes. No repeated reminder for an already pending topic is needed.
-A new edit still invalidates the previous acknowledgement ticket.
+code or read what is in project files. The one for migrations reads the map
+that the harness keeps, and which migrations are newer than that. If the map is
+old, it starts one reader in the background. The reminders cannot see every
+edit. For example, shell redirects, externally generated code and changes on
+another machine need separate review. Token matches can miss indirect effects and can also flag
+safe changes. A prompt needs engineering intent as well as a matching
+topic. A generic review request stays quiet. Each topic can add guidance
+once per native session across prompts and successful edits. A new edit
+still invalidates the previous acknowledgement ticket.
 
 ## Set up the optional reminders
 
-Use the [harness environment](../CONTRIBUTING.md#set-up). Open each agent
-once to create its settings directory. Run in the harness checkout.
+Use the [installed runtime](release-check.md#refresh-installed-hooks). Open each agent once to create its settings directory.
 
 ```sh
-uv run harness scale show
-uv run harness scale add --dry-run
+"$HOME/.local/bin/harness" scale show
+"$HOME/.local/bin/harness" scale add --dry-run
 ```
 
 Read the commands and approve the destinations before installation. They
 run the harness interpreter in isolated mode with site packages disabled.
-Keep the checkout and interpreter in place. Only use a trusted installation.
+Keep the installed wheel environment in place. The stable launcher selects the interpreter and module directory.
 
 ```sh
-uv run harness scale add
-uv run harness scale status
+"$HOME/.local/bin/harness" scale add
+"$HOME/.local/bin/harness" scale status
 ```
 
 Use `--agent claude`, `--agent codex` or `--agent antigravity` to select a
@@ -82,34 +86,48 @@ If an older installation reports a missing command, preview with
 `--dry-run` to upgrade the owned entries. Start a fresh session.
 The post-edit response always leaves the tool result alone. PreInvocation
 delivers new topics once, or checks the request at invocation zero.
-SessionStart recovers outstanding reminders. The adapter assumes no
-additional startup event during compaction. Check the shared rule and
+SessionStart leaves queued topics for PreInvocation. Check the shared rule and
 pending topics explicitly after recovery. See the active client's hooks
 view when available. Status verifies the registered definitions only.
 
 ## Reminders and privacy
 
-For a relevant edit, the runtime saves only topic names, a random
-ticket and an optional pending delivery flag under the private harness
-state directory in `scale/pending`.
-It keys them by a digest of the T3 thread ID or a provider session ID.
-No prompt, patch, source text or project name is saved. A conversation
-covering multiple repositories shares reminders. A separate conversation
-or host needs an explicit handoff. If only the host's event payload has
-the ID, the shell command may have no matching session.
+The private `scale/pending` directory holds pending topics, a random ticket
+and an optional delivery flag in a JSON file. Pending topics suppress
+repeat reminders until acknowledgement transfers them to the `.seen` file
+alongside earlier prompt and deferred deliveries. The key uses a
+digest of the event's native session ID, falling back to a provider
+environment ID. With neither, the hook stays quiet. Two native sessions
+sharing one T3 thread have separate delivery records. A conversation
+covering multiple repositories shares reminders.
 
 From the same agent environment run `harness scale pending`. It returns 3
 if reminders need review. After reviewing them, use `harness scale
 acknowledge TICKET` with the current ticket. This clears just the reminder
-list. It never certifies evidence. A missing session or changed ticket
-cannot clear a newer finding. For registration commands, exit 3 means
+list. Delivery history survives acknowledgement. The CLI checks the
+provider IDs visible in its environment and legacy marker-specific slots,
+including the T3 thread slot. An ID available only in the event payload
+can be invisible to the CLI. A ticket must match exactly one slot and
+still be current under lock. Acknowledgement never certifies evidence.
+For registration commands, exit 3 means
 unavailable, incomplete or unverified. Read all provider results.
+
+`harness stats` shows the most recent session with hook activity in the
+workspace. `harness stats --json` lists each retained session and hook
+under `hook_text`. Use `--all` to include other workspaces. One addition
+is one hook response with text, including any associated system message.
+When Scale cannot acquire its state lock, it stays quiet and records one
+`skipped_busy` event. A skip contributes zero additions and zero characters.
+The report estimates one token per four characters. Local telemetry
+stores a session digest and text length, omitting the message body.
+Output without a native ID is grouped as `unattributed`. A busy or
+unavailable telemetry store can leave a gap in these counts.
 
 To remove only the managed entries run
 
 ```sh
-uv run harness scale remove --dry-run
-uv run harness scale remove
+"$HOME/.local/bin/harness" scale remove --dry-run
+"$HOME/.local/bin/harness" scale remove
 ```
 
 Existing neighboring commands are preserved. A Codex group may be left

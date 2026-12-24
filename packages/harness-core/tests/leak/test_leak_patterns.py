@@ -159,7 +159,8 @@ def test_ipv4_target_only_in_address_positions() -> None:
 
 
 GREEN = [
-    word(4) + "_live_<token>",
+    # Keep the sample random without changing the case ID on each collection.
+    pytest.param(word(4) + "_live_<token>", id="generated-live-placeholder"),
     "check_live_reload_works_2024 and is_test_case_for_the_parser_v2",
     "unit_test_ab12cd unit_test_ab12cd34ef56gh unit_test_ParseJsonBody2Quickly",
     "s" + "k-ant-<your key>",
@@ -653,6 +654,71 @@ def test_product_homes_follow_login_and_home_and_invalidate_cache(
         )
 
 
+@pytest.mark.parametrize(
+    ("text", "strict_stops", "product_stops"),
+    [
+        # What stands behind the host is no password, although an "@" comes after it. In strict an e-mail address stops
+        # a push by itself. "§" is written for "@", so that this file holds no address.
+        ("https" + "://user:${PASS}§example.com?email=alice§example.com", False, False),
+        (
+            "postgres"
+            + "://user:password§localhost:5432?options=-c%20user=ops§corp.com",
+            True,
+            False,
+        ),
+        (
+            "https" + "://user:${TOKEN}§registry.example.com:443?pkg=§myorg",
+            False,
+            False,
+        ),
+        ("postgres" + "://user:${DB_PASS}§db.example.com:5432#ref§1", False, False),
+        ("postgres" + "://user:${PASS}§${HOST:-a§b}:5432/db", False, False),
+        (
+            "[db](https" + "://user:password§example.com)(mailto:alice§example.com)",
+            False,
+            False,
+        ),
+        ("|postgres" + "://user:password§localhost:5432|ops§corp.com|", True, False),
+        (
+            "URL=https" + "://user:pass§localhost:8080?x=1&to=alice§example.com",
+            False,
+            False,
+        ),
+        (
+            "smtp"
+            + "://user:${SMTP_PASS}§smtp.example.com:587?from=noreply§example.com",
+            False,
+            False,
+        ),
+        ("smtp" + "://admin:admin§localhost:1025", False, False),
+        ("ftp" + "://anonymous:guest§ftp.example.org/pub", False, False),
+        ("ftp" + "://anonymous:alice§example.com§mirror.example.org/pub", False, False),
+        ("ftp" + "://anonymous:anonymous§ftp.example.org/pub", False, False),
+        ("ldap" + "://cn=admin,dc=example,dc=com:secret§localhost:389", False, False),
+        ("sftp" + "://deploy:${SFTP_PASS}§files.example.com/uploads", False, False),
+        (
+            "https" + "://user:${PASS}§example.com/?email=alice§example.com",
+            False,
+            False,
+        ),
+        ("https" + "://user:${PASS}§example.com/§scope/pkg", False, False),
+        ("postgres" + "://app:P§ssw0rd!2026§db.prod.io:5432/prod", True, True),
+        ("postgres" + "://app:P§ss§w0rd!2026§db.prod.io:5432/prod", True, True),
+        ("postgres" + "://app:P§ss,w0rd!2026§db.prod.io:5432/prod", True, True),
+        ("smtp" + "://alice§corp.com:Summer2026!x§smtp.corp.com:587", True, False),
+    ],
+)
+def test_an_address_stops_a_push_only_for_its_password(
+    text: str, strict_stops: bool, product_stops: bool
+) -> None:
+    """Whoever is stopped for nothing learns to go around the check. So what is widened for reading a text (the history's
+    own rule) is not widened here."""
+    text = text.replace("§", "@")
+    for classes, stops in ((STRICT, strict_stops), (PRODUCT, product_stops)):
+        hits = scan_text(Ruleset.local(classes=classes), text, path="doc.md").hits
+        assert bool(hits) is stops, (text, hits)
+
+
 def test_product_dsn_context_does_not_weaken_strict() -> None:
     secret = mixed(32)
     prefix = "postgresql://" + word() + ":" + secret + "@"
@@ -760,6 +826,35 @@ def test_product_examples_still_stop_keys() -> None:
         "test_token_12_34",
     ):
         assert found(product, 'token = "' + value + '"')
+
+
+def test_mixed_prefixed_sample_with_repeated_characters() -> None:
+    """A fixed draw of mixed(20) with 13 distinct characters, below 3.5 bits."""
+    from harness_core import credential_text
+
+    prefix = "tjp" + "_test"
+    tail = "NMdyn1w3NNiL3iGb33fG"
+    assert len(tail) == 20 and len(set(tail)) == 13
+    value = prefix + tail
+    product = Ruleset.local(classes=PRODUCT)
+    for profile in (STRICT, PRODUCT):
+        assert (1, 1, "token.prefixed") in found(Ruleset.local(classes=profile), value)
+    for user, password in ((value, "x"), ("x", value), (value, value)):
+        sample = f"https://{user}:{password}@localhost/"
+        assert (1, 1, "token.dsn") in found(product, sample)
+    assert any(
+        hit.kind == "prefixed secret" and hit.sure
+        for hit in credential_text.find(value)
+    )
+    for example in (
+        "ParseJsonBody2Quickly",
+        "<enter-your-value-here>",
+        "X" * 20,
+        "aB1x" * 5,
+        "aB1x" * 4 + "x2Q",
+        "aB1x" * 3 + "-" + "aB1x" * 2,
+    ):
+        assert not found(product, prefix + example)
 
 
 @pytest.mark.parametrize("target", ["basic", "service", "localhost", "db.example.net"])

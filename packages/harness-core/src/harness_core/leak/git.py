@@ -83,16 +83,17 @@ class _CatFile:
     def request(self, oid: str) -> tuple[str, int] | None:
         """Ask for an object: (type, size), or None when the repository does not have it."""
         try:
-            self._in.write(oid.encode("ascii") + b"\n")
+            self._in.write(os.fsencode(oid) + b"\n")
             self._in.flush()
             header = self._out.readline()
         except OSError:
             raise LeakError(
                 "leak_git_failed", rule="G.2", detail={"reason": "pipe"}
             ) from None
-        parts = header.split()
-        if len(parts) == 2 and parts[1] == b"missing":
+        # What was asked for comes back, and a path can have spaces.
+        if header.endswith(b" missing\n"):
             return None
+        parts = header.split()
         if len(parts) != 3 or not parts[2].isdigit():
             raise LeakError(
                 "leak_git_failed", rule="G.2", detail={"reason": "protocol"}

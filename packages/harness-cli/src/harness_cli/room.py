@@ -1,0 +1,665 @@
+"""Run a command once this machine has room for it, and show who has room now."""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import signal
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from types import FrameType
+from typing import Any
+
+from harness_core import (
+    content,
+    durations,
+    files,
+    parts,
+    paths,
+    room,
+    spread,
+    tools,
+    trip,
+)
+from harness_core import machines as machines_
+from harness_core.errors import HarnessError, Root, render
+from harness_core.results import ENDS
+from harness_core.run_service import GIB, Ask, Outcome, Size, Step, Stop, Work, way_out
+
+_WHY = {
+    "in_line": "others are before this one",
+    "paused": "another project holds the pause file of this machine",
+    "cores_taken": "the cores for runs are taken",
+    "memory_taken": "the memory for runs is taken",
+    "disk_taken": "the disk space for runs is taken",
+    "cores_in_use": "too few cores are idle",
+    "memory_in_use": "too little memory is free",
+    "disk_in_use": "too little disk space is free",
+    "load_limit": "the load limit of this machine is reached",
+    "disk_wait_limit": "too much waiting for the disk in the last minute",
+    "idle_limit": "too few cores were idle over the last minute",
+    "minute_unknown": "the last minute is not measured yet",
+    "settings_invalid": "host.toml is not valid at this moment",
+    "run_unknown": "nobody can say what one of the runs takes. `harness machines` says which, and what ends it",
+}
+_ENDED = {
+    "measuring": "what is idle was not measured in that time",
+    "tests": "not every test has exactly one result",
+    "content_changed": "the command changed files of the commit",
+    "not_looked_at": "nobody could look at what it left",
+    "before_the_command": "it had not begun",
+    "not_all_found": "not all tests could be found",
+    "part_missing": "not every part has said how it ended",
+    "part_cancelled": "a part had run already",
+    "part_no_room": "a part got no room in the time given",
+    "part_not_started": "a part could not be started",
+    "connection_closed": "the connection broke",
+    "connection_silent": "the other end gave no sign of life",
+    "machine_not_for_this_checkout": "not for this checkout",
+    "machine_settings_changed": "host.toml has changed meanwhile, so the content was not sent",
+    "content_differs": "what arrived, or what the build made of it, is not the commit",
+    "room_not_set": "that machine has no [room] yet, see `harness machines`",
+    "room_too_large": "it asks for more than that machine gives to runs",
+    "room_too_few_processors": "it asks for more cores than it may use there",
+    "room_disk_never_enough": "the whole disk there is too small for it",
+    "room_run_unknown": "nobody can say what one of the runs there takes, see above",
+    "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
+    "tool_unknown": "[tools] in its host.toml has no such line",
+    "tool_missing": "[tools] in its host.toml does not lead to such a program",
+    "tool_wrong_version": "the program that [tools] in its host.toml leads to has another version",
+    "tool_hidden": "two of the tools are in each other's way there",
+    "tool_settings_invalid": "[tools] in its host.toml is no table",
+    "prepare_failed": "a preparation did not succeed",
+    "other_tests": "it found other tests than the machine before it, so it got no part",
+    "clean_up_not_heard": "It has not said yet that it has cleared up",
+    "room_not_for_shared_sets": "its [room] says shared_sets = false",
+    "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
+}
+_NOT_SET = {
+    "room_not_set": "this machine has not said what runs may take. `harness machines` shows the lines for host.toml, --set-up writes a new one",
+    "machines_not_set": "nothing goes with --on until host.toml has a [machines]. An empty one is enough for `here`",
+}
+_SAID = {
+    "no_room": "not run: no room in the time given",
+    "timed_out": "ended at its time limit",
+    "cancelled": "cancelled",
+    "out_of_memory": "ended: it needed more memory than --memory allows",
+    "lost": "lost: no result, neither passed nor failed. Start it again",
+    "not_started": "not started",
+    "incomplete": "incomplete: this run proves nothing",
+}
+_EXIT = {
+    "no_room": 75,
+    "timed_out": 124,
+    "cancelled": 130,
+    "out_of_memory": 137,
+    "lost": 70,
+    "not_started": 70,
+    "incomplete": 70,
+}
+REFUSED = 70
+_SHOWN = 20
+
+
+def _seconds(text: str) -> float:
+    match = re.fullmatch(r"(\d{1,6})(s|m|h)", text)
+    if not match:
+        raise argparse.ArgumentTypeError("write a time as 90s, 5m or 1h")
+    return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+
+
+def _limit(text: str) -> float:
+    if not (value := _seconds(text)):
+        raise argparse.ArgumentTypeError("a run needs some time")
+    return value
+
+
+def _bytes(text: str) -> int:
+    if not re.fullmatch(r"\d{1,6}(\.\d{1,3})?", text):
+        raise argparse.ArgumentTypeError("write a size in GB as 2 or 0.5")
+    return int(float(text) * GIB)
+
+
+def _memory(text: str) -> int:
+    if not (value := _bytes(text)):
+        raise argparse.ArgumentTypeError("a run needs some memory")
+    return value
+
+
+def _cores(text: str) -> int:
+    if not text.isdecimal() or not (value := int(text)):
+        raise argparse.ArgumentTypeError("write a number of cores from 1")
+    return value
+
+
+def _count(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= parts.MOST:
+        raise argparse.ArgumentTypeError(f"write a number from 1 to {parts.MOST}")
+    return int(text)
+
+
+def _machine(text: str) -> str:
+    """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
+    if not machines_.NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "name a [machines.NAME] of host.toml, here, any, or all"
+        )
+    return text
+
+
+def _tool(text: str) -> str:
+    if not tools.NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "name a program and the first number of its version, as node-22"
+        )
+    return text
+
+
+def _one_command(text: str) -> list[str]:
+    """Split as a shell would, and nothing else of a shell. What looks like more of one is most likely meant as that."""
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        argv = []
+    if not argv or {*argv} & {"|", "||", "&", "&&", ";", "<", ">", ">>"}:
+        raise argparse.ArgumentTypeError(
+            "write one command without a shell, and --prepare again for the next one"
+        )
+    return argv
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="harness run",
+        description="Wait for room, then run one command in a service that ends all processes left in it. Here, or with --on "
+        "on another machine.",
+        epilog="Exit: the command's own code. 75 no room, 124 time limit, 130 cancelled, 137 out of memory, "
+        "70 anything else. A command can return these too, so read --report to be sure.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--limit", type=_limit, required=True, metavar="TIME")
+    parser.add_argument("--cores", type=_cores, default=1)
+    parser.add_argument("--memory", type=_memory, default=2 * GIB, metavar="GB")
+    parser.add_argument("--disk", type=_bytes, default=GIB, metavar="GB")
+    parser.add_argument("--for", dest="purpose", choices=room.PURPOSES, default="check")
+    parser.add_argument(
+        "--wait", type=_seconds, default=3600.0, metavar="TIME", help="default 1h"
+    )
+    parser.add_argument("--label", default="", help="shown by `harness machines`")
+    parser.add_argument(
+        "--report", type=Path, metavar="FILE", help="a new file for the outcome as JSON"
+    )
+    there = parser.add_argument_group(
+        "on a clean copy",
+        "The command runs at the top of a copy of the checkout, on exactly what is committed.",
+    )
+    there.add_argument(
+        "--on",
+        type=_machine,
+        metavar="MACHINE",
+        help="a [machines.NAME] of host.toml, here, any: the first that has room now, or all: a set in parts on all of them at once",
+    )
+    there.add_argument("--commit", metavar="REV", help="default HEAD")
+    there.add_argument(
+        "--tests",
+        action="store_true",
+        help="a pytest run: believed only if every test found has exactly one result",
+    )
+    there.add_argument(
+        "--parts",
+        type=_count,
+        default=0,
+        metavar="N",
+        help="cut the tests into N parts, each with a place, --cores, --memory and --limit of its own",
+    )
+    there.add_argument(
+        "--tool",
+        type=_tool,
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a program that has to be there, as node-22. That machine's [tools] says where. Can be repeated",
+    )
+    there.add_argument(
+        "--prepare",
+        type=_one_command,
+        action="append",
+        default=[],
+        metavar="COMMAND",
+        help="one command to run once before that, as 'npm ci'. Its time is taken off --limit. Can be repeated",
+    )
+    there.add_argument(
+        "--temp-in-memory",
+        action="store_true",
+        help="keep the temporary files in memory. They count in --memory",
+    )
+    parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
+    return parser
+
+
+def _say(text: str) -> None:
+    print(f"harness run: {text}", file=sys.stderr, flush=True)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _report(path: Path | None, since: str, row: dict[str, Any]) -> None:
+    if path is not None:
+        row = {"schema": 1, "started_at": since, "finished_at": _now(), **row}
+        try:
+            files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
+        except (HarnessError, OSError) as error:
+            why = (
+                error.code if isinstance(error, HarnessError) else type(error).__name__
+            )
+            _say(f"no report could be written ({why}). What is said here holds")
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    command: list[str] = args.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        parser.error("name a command after --")
+    if args.on is None and (
+        args.commit is not None
+        or args.tests
+        or args.tool
+        or args.prepare
+        or args.temp_in_memory
+    ):
+        parser.error(
+            "--commit, --tests, --tool, --prepare and --temp-in-memory go with --on"
+        )
+    if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
+        parser.error("name each program with one version")
+    if args.parts and not args.tests:
+        parser.error("--parts goes with --tests")
+    if args.on == machines_.ALL and not args.parts:
+        parser.error("--on all goes with --parts")
+    if args.report is not None:
+        # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
+        try:
+            args.report.touch(mode=0o600, exist_ok=False)
+        except OSError as error:
+            parser.error(f"--report needs a new file ({type(error).__name__})")
+    since, stop, size = _now(), Stop(), Size(args.cores, args.memory, args.disk)
+
+    def cancel(_number: int, _frame: FrameType | None) -> None:
+        stop.by_signal()
+
+    before = {
+        number: signal.signal(number, cancel)
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    }
+    last = ""
+
+    def tell(reason: str) -> None:
+        nonlocal last
+        if reason != last and reason in _WHY:
+            _say(f"waiting: {_WHY[reason]}")
+            if not last:
+                _say(
+                    f"it waits up to {args.wait / 60:.3g} min (--wait). `harness machines` shows who has room"
+                )
+            last = reason
+
+    more: dict[str, Any] = {}
+    try:
+        if args.on is not None:
+            done, more = _travel(args, command, size, stop, tell)
+        else:
+            here = Path.cwd()
+            step = Step("command", command, here, dict(os.environ))
+            work = Work(step, args.limit)
+            ask = Ask(work, here, size, args.purpose, args.wait, args.label)
+            done = room.Room(paths.resolve()).run(ask, stop=stop, tell=tell)
+    except HarnessError as error:
+        _report(args.report, since, {"outcome": "refused", "reason": error.code})
+        roots = None
+        if args.on is not None:
+            with suppress(HarnessError):
+                roots = (Root("checkout", str(content.top(Path.cwd()))),)
+        _say(f"refused: {render(error, roots=roots)}")
+        if error.code in _NOT_SET:
+            _say(_NOT_SET[error.code])
+        if said := way_out(error):
+            _say(said)
+        return REFUSED
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    proof = "tests" if args.tests else "exit_code"
+    _report(args.report, since, done.to_dict() | more | {"proof": proof})
+    if args.on is not None and not args.tests and done.outcome == "finished":
+        _say("only its exit code says how it went. No result was checked")
+    return _finish(done)
+
+
+def _travel(
+    args: argparse.Namespace,
+    command: list[str],
+    size: Size,
+    stop: Stop,
+    tell: Callable[[str], None],
+) -> tuple[Outcome, dict[str, Any]]:
+    """Run it on the other machine, and say what a reader of the exit code alone would miss."""
+    config, repo = paths.resolve(), content.top(Path.cwd())
+    unasked, shared = args.on == machines_.ANY, args.on == machines_.ALL
+    everyone = machines_.unasked(config, repo) if shared else {}
+    if shared:
+        machine = everyone[machines_.HERE]
+    elif not unasked:
+        machine = machines_.for_checkout(config, args.on, repo)
+    else:
+        args.on, machine, full = machines_.first_free(config, repo, size, args.tool)
+        how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
+        told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
+        _say(f"{how} {args.on}{told}")
+    if args.on == machines_.HERE or shared:
+        # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
+        trip.forget(config.state / "trips")
+    commit = content.commit_of(repo, args.commit or "HEAD")
+    tree = content.tree_of(repo, commit)
+    if content.uncommitted(repo):
+        _say("what is not committed does not travel")
+    seconds: dict[str, float] = {}
+    if args.parts:
+        try:
+            seconds = durations.known(config, repo)
+        except (HarnessError, OSError) as error:
+            _say(
+                f"no times of earlier runs, so every test counts the same ({_unread(error)})"
+            )
+
+    heard = _early()
+
+    def go(machine: trip.Machine, **more: Any) -> trip.Arrival:
+        return trip.travel(
+            *(machine, repo, tree, command),
+            size=size,
+            purpose=args.purpose,
+            limit=args.limit,
+            wait=args.wait,
+            label=args.label,
+            tests=args.tests,
+            count=args.parts,
+            seconds=seconds,
+            needs=args.tool,
+            prepare=args.prepare,
+            in_memory=args.temp_in_memory,
+            heard=heard,
+            **more,
+        )
+
+    def may(name: str) -> trip.Machine:
+        return machines_.for_checkout(config, name, repo, unasked=unasked or shared)
+
+    ends: dict[str, Any] = {}
+    if shared:
+        spread_ = spread.travel(everyone, go, may=may, stop=stop, tell=_each(args.wait))
+        came = spread_.arrival
+        for name, end in spread_.ends.items():
+            ran, broke = spread_.ran[name], spread_.broke[name]
+            ends[name] = {
+                **{"outcome": end.outcome, "reason": end.reason},
+                **{"parts": ran, "broke_off": broke},
+            }
+            _say(f"{name}: {_ran(end, ran, broke)}")
+            if name != machines_.HERE and end.reason != spread.NOT_NEEDED:
+                machines_.note(config, repo, end)
+    else:
+        came = go(machine, may=partial(may, args.on), stop=stop, tell=tell)
+        if args.on != machines_.HERE:
+            machines_.note(config, repo, came.outcome)
+    seen = came.tests or {}
+    if seen:
+        try:
+            durations.learn(config, repo, seen["seconds"])
+        except (HarnessError, OSError) as error:
+            # Nothing that is only of use may stand between the end of a run and its report.
+            _say(
+                f"how long the tests took is not kept ({_unread(error)}). The result holds"
+            )
+        counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
+        in_parts = f" in {seen['of']} parts" if "of" in seen else ""
+        _say(f"{seen['tests']} tests found{in_parts}: {counts}")
+    for row in came.prepare:
+        if row["exit_code"] != 0:
+            _say(f"preparation: {shlex.join(row['argv'])}: exit {row['exit_code']}")
+    for title, rows in (
+        ("not as in the commit", [": ".join(row) for row in came.changed]),
+        ("failed", seen["not_passed"] if "of" in seen else []),
+        ("tests", [": ".join(row) for row in seen.get("wrong", ())]),
+        ("part", [_part(row) for row in seen.get("parts", ()) if _bad(row)]),
+    ):
+        for row in rows[:_SHOWN]:
+            _say(f"{title}: {row}")
+        if len(rows) > _SHOWN:
+            _say(f"{title}: {len(rows) - _SHOWN} more, see --report")
+    if came.outcome.reason == "tests_failed":
+        _say("a test has failed, though the command returned 0. So this returns 1")
+    if not came.outcome.removed:
+        _say("no word that its folder there was removed. The next run there clears it.")
+    return came.outcome, {
+        "machine": args.on,
+        "commit": commit,
+        "tree": tree,
+        "command": command,
+        "changed": came.changed,
+        "tests": came.tests,
+        "tools": came.tools,
+        "prepare": came.prepare,
+        "temp_in_memory": args.temp_in_memory,
+        **({"machines": ends} if shared else {}),
+    }
+
+
+def _early() -> Callable[[parts.Gathered], None]:
+    """Name a failed test as soon as its part has ended, and say once how it stands when most parts have.
+
+    A part can end without a result for its tests. So those that have one are counted, and the others are told.
+    """
+    start, turn, told = time.monotonic(), threading.Lock(), set[str]()
+    most = list[int]()
+
+    def heard(so_far: parts.Gathered) -> None:
+        with turn:
+            after = f"after {time.monotonic() - start:.0f} s"
+            rows = [*so_far.rows]
+            failed = {name for said, name in rows if said == "failed"}
+            known = {name for said, name in rows if said in ENDS}
+            for name in sorted(failed - told)[: max(0, _SHOWN - len(told))]:
+                _say(f"{after}: failed: {name}")
+            told.update(failed)
+            ended = [
+                name for number in so_far.ends for name in so_far.parts[number - 1]
+            ]
+            of = sum(map(len, so_far.parts))
+            if not most and of * 3 / 4 <= len(ended) < of:
+                most.append(of)
+                how = f"{len(failed)} failed" if failed else "none failed"
+                if none := sum(name not in known for name in ended):
+                    how += f", and {none} have none though their part has ended"
+                _say(
+                    f"{after}: {len(known)} of {of} tests have a result, {how}. The others go on"
+                )
+
+    return heard
+
+
+def _each(wait: float) -> Callable[[str, str], None]:
+    """Say once for each machine what it waits for."""
+    said, turn = dict[str, str](), threading.Lock()
+
+    def tell(name: str, reason: str) -> None:
+        with turn:
+            if reason not in _WHY or said.get(name) == reason:
+                return
+            if not said:
+                _say(f"each machine waits up to {wait / 60:.3g} min for room (--wait)")
+            said[name] = reason
+            _say(f"{name}: waiting: {_WHY[reason]}")
+
+    return tell
+
+
+def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
+    """What one machine did for a set that several shared."""
+    had = f"{len(ran)} parts" if len(ran) != 1 else "1 part"
+    if end.reason == spread.NOT_CLEARED:
+        return f"{had}. {_ENDED[end.reason]}"
+    if end.outcome == "finished" or end.reason == spread.NOT_NEEDED:
+        return had
+    why = f"{_SAID[end.outcome]}{_because(end.reason)}"
+    if broke:
+        # A part that ends its machine and passes on the next one is worth a look.
+        why += f". Part {', '.join(map(str, broke))} may have been at work there"
+    return f"{had}, then {why}" if ran else f"{had}: {why}"
+
+
+def _unread(error: HarnessError | OSError) -> str:
+    """Why, and which file it is. `docs/room.md` says that it can be deleted."""
+    return render(error) if isinstance(error, HarnessError) else type(error).__name__
+
+
+def _bad(row: Mapping[str, Any]) -> bool:
+    """A part whose end is not told by the tests that failed in it."""
+    if row["outcome"] == "not_started" and row["reason"] == parts.NOT_TRIED:
+        return False  # The part that stopped the others says why.
+    return row["outcome"] != "finished" or bool(row["exit_code"] and not row["failed"])
+
+
+def _part(row: Mapping[str, Any]) -> str:
+    if row["outcome"] == "finished":
+        return f"{row['part']}: exit {row['exit_code']}, and no test in it failed"
+    return f"{row['part']}: {_SAID[row['outcome']]}{_because(row['reason'])}"
+
+
+def _text(reason: str) -> str:
+    return {**_WHY, **_ENDED}.get(reason, reason)
+
+
+def _because(reason: str) -> str:
+    why = _text(reason)
+    return f" ({why})" if why else ""
+
+
+def _finish(done: Outcome) -> int:
+    # Also if the command has not begun: the service that holds its place may have been there. Where none was, `ended` is true.
+    unseen = not done.ended
+    if unseen:
+        _say(
+            "nobody has seen the end of all that it started. What still runs keeps its place"
+        )
+    if done.outcome == "finished":
+        code = done.exit_code or 0
+        return 128 - code if code < 0 else code
+    _say(_SAID[done.outcome] + _because(done.reason))
+    # Whoever reads 130 takes it for a clean end.
+    return REFUSED if done.outcome == "cancelled" and unseen else _EXIT[done.outcome]
+
+
+def machines(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="harness machines",
+        description="Show who has room, who waits and what is idle, here and on the machines of host.toml.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--set-up",
+        action="store_true",
+        help="give runs a quarter of this machine: writes host.toml if there is none, else shows the lines to add",
+    )
+    args = parser.parse_args(argv)
+    config = paths.resolve()
+    if args.set_up:
+        room.set_up(config)
+    others = dict(machines_.load(config))
+    repo = None
+    with suppress(HarnessError):  # Outside of a checkout nobody has helpers.
+        repo = content.top(Path.cwd())
+    if repo:
+        others |= machines_.helpers(config, repo)
+    with ThreadPoolExecutor(len(others) + 1) as pool:
+        asked = {name: pool.submit(_look, row) for name, row in others.items()}
+        views = {machines_.HERE: room.look(config)}
+        views |= {name: answer.result() for name, answer in asked.items()}
+    ends = machines_.ends(config)
+    if args.json:
+        rows = [{"name": name, **view} for name, view in views.items()]
+        print(json.dumps({"schema": 1, "machines": rows, "trips": ends}))
+        return 0
+    for name, view in views.items():
+        if others:
+            print(f"--- {name}")
+        if "unreachable" in view:
+            print(f"No answer: {view['unreachable']}")
+        elif "not_set" in view:
+            print("Nothing runs here yet. Its host.toml needs all of these lines:\n")
+            print(view["not_set"])
+        else:
+            _show(view)
+    if ends:
+        told = ", ".join(f"{count} {how}" for how, count in ends.items())
+        print(f"Trips of the last 30 days: {told}")
+    return 0
+
+
+def _look(row: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        return trip.look(machines_.reach(row))
+    except trip.Gone as gone:
+        return {"unreachable": f"connection_{gone}"}
+
+
+def _show(view: Mapping[str, Any]) -> None:
+    most, taken, now = view["ceiling"], view["taken"], view["machine"]
+    for said in view["blocked"]:
+        print(f"Blocked: {said}")
+    only = view["only_on_cpus"]
+    where = f"Processors {only}, for runs" if only else "The machine"
+    print(
+        f"Room for runs: {taken['cores']} of {most['cores']} cores, "
+        f"{taken['memory_gb']:g} of {most['memory_gb']:g} GB memory, "
+        f"{taken['disk_gb']:g} of {most['disk_gb']:g} GB disk taken"
+    )
+    print(
+        f"{where}: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
+        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free, "
+        f"somebody waited for the disk in {now['disk_wait']:g} % of the last minute"
+    )
+    share = view["against_sessions"]
+    if share is not None and share > 1 and not only:
+        print(
+            f"Runs do not give way to login sessions here: on a core they share, a run gets {share:g} times as much. "
+            "Set only_on_cpus in host.toml to keep them apart."
+        )
+    if view["paused"]:
+        print("Paused: another project holds the pause file. No run starts.")
+    for row in view["runs"]:
+        label = f" {row['label']}" if row["label"] else ""
+        print(
+            f"  {row['for']:<8} {row['cores']} cores, {row['memory_gb']:g} GB, "
+            f"{row['since_s']} s, {row['state']}{label}"
+        )
+    waiting = view["waiting"]
+    print(f"Waiting: {', '.join(waiting) if waiting else 'nobody'}")
+    if view["leftovers"]:
+        print(
+            f"Left behind in {len(view['leftovers'])} folder(s). They hold no room. "
+            "The next run clears those it can identify."
+        )

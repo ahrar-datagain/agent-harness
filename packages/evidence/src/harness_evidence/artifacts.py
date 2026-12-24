@@ -143,6 +143,7 @@ class Archives:
         return d.VersionRef.from_dict(prior)
 
     def forget(self, start: d.VersionRef) -> None:
+        # harness: allow-private-unlink Prior admission pointer keyed by the start version under private evidence state.
         self._prior_path(start).unlink(missing_ok=True)
 
     def save(self, value: Fact) -> str:
@@ -188,6 +189,7 @@ class Archives:
                         require(
                             self._tag(type(value).__name__ + "/1", content.raw) == old
                         )
+                        # harness: allow-private-unlink Sealed orphan in private evidence state under the publish lock.
                         orphan.unlink()
             record = canonical([family.to_dict(), tag]).encode()
             files.atomic_write(
@@ -195,6 +197,7 @@ class Archives:
             )
             self._put(self.path(tag), raw, self.store.paths.state)
             yield tag
+            # harness: allow-private-unlink Pending marker in private evidence state under the publish lock.
             marker.unlink()
 
     def load[T: Fact](self, tag: str, cls: type[T]) -> T:

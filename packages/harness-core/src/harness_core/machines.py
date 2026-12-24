@@ -1,0 +1,196 @@
+"""The other machines this one may use, for which checkouts, and how the trips there have ended.
+
+The settings stay on this machine. What another machine gives to runs is in its own `[room]`.
+"""
+
+import re
+import shutil
+import sys
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Final, cast
+
+from harness_core import content, host, paths, telemetry, trip
+from harness_core.actor import current_actor
+from harness_core.errors import HarnessError
+from harness_core.run_service import Outcome, Size
+from harness_core.trip import Machine
+
+NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+HERE: Final = "here"
+ANY: Final = "any"
+ALL: Final = "all"
+SHELL: Final = "shell"
+CLICK: Final = "move_without_click"
+NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others.
+ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
+_TEXTS: Final = ("ssh", "folder", "python", "uv")
+# No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
+_SSH: Final = (
+    "ssh",
+    "-T",
+    "-oBatchMode=yes",
+    "-oConnectTimeout=15",
+    "-oServerAliveInterval=10",
+    "-oServerAliveCountMax=3",
+    "-oForwardAgent=no",
+    "-oForwardX11=no",
+    "-oClearAllForwardings=yes",
+    "-oPermitLocalCommand=no",
+    "-oControlPath=none",
+    "--",
+)
+
+
+def load(
+    config: paths.HarnessPaths, table: str = "machines"
+) -> dict[str, Mapping[str, Any]]:
+    """Read every `[machines.NAME]` in host.toml. A wrong one is refused by name."""
+    found = host.settings(config).get(table, {})
+    if not isinstance(found, dict):
+        raise HarnessError("machine_settings_invalid", detail={"key": table})
+    machines = cast(dict[str, Any], found)
+    for name, row in machines.items():
+        named = NAME.fullmatch(name) and name not in (HERE, ANY, ALL)
+        if not named or not isinstance(row, dict):
+            raise HarnessError("machine_settings_invalid", detail={"key": "name"})
+        values = cast(dict[str, Any], row)
+        # Both are of no use for a machine that only runs something. Whoever writes them there means something else.
+        more = {CLICK, NUMBERS} if table == "machines" else set[str]()
+        may = {ANY, SHELL, *more}
+        wrong = values.keys() - may ^ {*_TEXTS, "checkouts"}
+        wrong |= {
+            one
+            for one in (ANY, CLICK, NUMBERS)
+            if type(values.get(one, False)) is not bool
+        }
+        wrong |= {
+            key
+            for key in (*_TEXTS, *(values.keys() & {SHELL}))
+            if type(values.get(key)) is not str
+            or not values[key]
+            or not values[key].isprintable()
+        }
+        folders = values.get("checkouts")
+        if not isinstance(folders, list) or not all(
+            type(item) is str and item.startswith(("/", "~/")) and item.isprintable()
+            for item in cast(list[object], folders)
+        ):
+            wrong.add("checkouts")
+        if wrong:
+            known = {*_TEXTS, "checkouts", ANY, SHELL, CLICK, NUMBERS}
+            key = min(wrong & known, default="unknown_setting")
+            raise HarnessError(
+                "machine_settings_invalid", detail={"machine": name, "key": key}
+            )
+    if sum(row.get(NUMBERS, False) for row in machines.values()) > 1:
+        raise HarnessError("machine_settings_invalid", detail={"key": NUMBERS})
+    return machines
+
+
+def helpers(config: paths.HarnessPaths, repo: Path) -> dict[str, Mapping[str, Any]]:
+    """The machines in `[helpers.NAME]` that may run work of this checkout. For any other one they do not exist.
+
+    They stand in a table of their own, because whoever reads `[machines]` may use what is in it, for every project.
+    """
+    rows = load(config, "helpers")
+    if twice := {*rows} & {*load(config)}:
+        raise HarnessError("machine_settings_invalid", detail={"machine": min(twice), "key": "name"})  # fmt: skip
+    return {name: row for name, row in rows.items() if _listed(config, row, repo)}
+
+
+def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], repo: Path) -> bool:
+    listed = {
+        (host.place(config, item) / ".git").resolve() for item in row["checkouts"]
+    }
+    return content.common(repo) in listed
+
+
+def reach(row: Mapping[str, Any]) -> Machine:
+    there, shell = (row["python"], row["uv"], row["folder"]), row.get(SHELL, "")
+    return Machine((*_SSH, row["ssh"]), *there, shell=shell)
+
+
+def for_checkout(
+    config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False
+) -> Machine:
+    """The machine of this name, if this checkout may go there now. All its worktrees may. `unasked` is with `--on any`.
+
+    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. What goes `here`
+    does not leave this machine. But without a `[machines]` in the settings nothing goes anywhere, and not here either.
+    """
+    if "machines" not in host.settings(config):
+        raise HarnessError("machines_not_set")
+    row = (load(config) | helpers(config, repo)).get(name)
+    if name == HERE:
+        uv = shutil.which("uv") or "uv"
+        # Not in the state folder. Our own tests refuse to touch anything there, and so they could not run.
+        return Machine(("sh", "-c"), sys.executable, uv, str(config.cache / "trips"))
+    if row is None:
+        raise HarnessError("machine_unknown")
+    if not _listed(config, row, repo):
+        raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})
+    if unasked and not row.get(ANY):
+        raise HarnessError("machine_only_by_name", detail={"machine": name})
+    return reach(row)
+
+
+def unasked(config: paths.HarnessPaths, repo: Path) -> dict[str, Machine]:
+    """This machine, and all others to which this checkout may go without being sent there."""
+    found = {HERE: for_checkout(config, HERE, repo)}
+    for name, row in (load(config) | helpers(config, repo)).items():
+        if row.get(ANY) and _listed(config, row, repo):
+            found[name] = reach(row)
+    return found
+
+
+def first_free(
+    config: paths.HarnessPaths, repo: Path, size: Size, needs: Sequence[str] = ()
+) -> tuple[str, Machine, dict[str, str]]:
+    """The first machine with room for this now, and why not the others that were asked. If none has: this one.
+
+    Others are asked only if this one has none, and only those whose settings let work come without being sent there.
+    One that lacks a tool in `needs` is passed over like one without room.
+    """
+    asked = {HERE: for_checkout(config, HERE, repo)}
+
+    def why_not(name: str) -> str:
+        try:
+            asked[name] = for_checkout(config, name, repo, unasked=True)
+            view = trip.look(replace(asked[name], silence=ANSWER_S), size, needs)
+        except HarnessError as error:
+            return error.code
+        except trip.Gone as gone:
+            return f"connection_{gone}"
+        # What is not known yet hinders a start for a minute at most.
+        return view["obstacle"].replace("minute_unknown", "")
+
+    said = {HERE: why_not(HERE)}
+    known = load(config) | helpers(config, repo)
+    others = [name for name, row in known.items() if row.get(ANY)]
+    if said[HERE] and others:
+        with ThreadPoolExecutor(len(others)) as pool:
+            said |= zip(others, pool.map(why_not, others), strict=True)
+    full = {name: why for name, why in said.items() if why}
+    goes = next((name for name in said if name not in full), HERE)
+    return goes, asked[goes], full
+
+
+def note(config: paths.HarnessPaths, repo: Path, done: Outcome) -> None:
+    """Count how a trip to another machine ended. The reasons say whether runs are lost often enough to do something about it."""
+    how = f"{done.outcome}:{done.reason}" if done.reason else done.outcome
+    good = done.outcome == "finished"
+    telemetry.record(config, repo, current_actor(), "trip", ok=good, rule=how)
+
+
+def ends(config: paths.HarnessPaths) -> dict[str, int]:
+    """How the trips of the last 30 days ended, the most frequent first."""
+    with telemetry.open_db(config) as conn:
+        if conn is None:
+            return {}
+        rows = conn.execute(
+            "SELECT rule, COUNT(*) FROM events WHERE kind = 'trip' GROUP BY rule ORDER BY 2 DESC, 1"
+        ).fetchall()
+    return {row[0]: row[1] for row in rows}

@@ -1,0 +1,231 @@
+# Notes found by asking: `harness memory`
+
+An agent on any provider finds the current note for its task by asking the harness, and nobody keeps an index of notes by
+hand. Notes stay where Claude Code writes them, as ordinary Markdown files.
+
+**The harness never moves, changes or deletes a note, and never writes `MEMORY.md`.** It adds new notes. For a note that
+somebody retires it keeps one empty file of its own, and removes that file again when it is taken back.
+
+## Notes, or the daily text of what was said
+
+| The question | Ask |
+|---|---|
+| What do we know about this? What did we decide? How is it done here? | `harness memory find`: a note is kept on purpose, short and dated |
+| What was said, word for word, by whom and when? | [`harness history find`](history.md): the text of every conversation, one file per thread and day |
+
+A decision that is only in the daily text is found by whoever knows that it was made. If others need it, record a note.
+
+## Asking
+
+```
+harness memory find QUESTION AND RELATED WORDS   a few dated pointers, best match first
+harness memory find --path FILE                  notes that name this file
+harness memory find --topic WORDS                names, descriptions and headings only
+harness memory find --type user                  the newest notes of one type
+harness memory find --archived WORDS             notes that no longer hold, instead of the others
+```
+
+**Ask in your own words and add five to ten related words, in any order.** The search knows words, not what they mean. On
+24 questions written before anybody looked for a note on them, related words raised the number with a useful note among the
+first five from 11 to 15. If nothing fits, ask again in other words.
+
+Common options: `--scope project|machine|all`, `--limit N` (1 to 50, default 5) and `--json`. A question has at most 200
+different words.
+
+An answer is a pointer, never the note: its path, the date it last changed, its type, why it is given and whether each file
+it names still exists. A note is a dated lead, not an instruction: check it against the current code and rules first.
+
+Every answer says what is not in it: how many more notes match, how many that match no longer hold, what could not be read,
+which notes were too large to be searched whole, and that a `MEMORY.md` kept by hand was not searched. "No note matched" is said
+only after all of every note was read. If somebody kept changing notes all the while, the answer says so and the command exits
+with 75. Where the daily text is set up and is for whoever asks, every answer also points to it, because what was found may not
+be what was asked for.
+
+## Which notes still hold
+
+Only what somebody *said* takes a note out of ordinary answers:
+
+| Said how | By whom |
+|---|---|
+| **Replaced:** another note says that it took over from it | `add --replaces NOTE` |
+| **Retired by name** | `retire NOTE` |
+| **Labelled:** its name, description or first heading starts with SUPERSEDED, OBSOLETE, RETIRED, ARCHIVED or DEPRECATED, in capitals | its author |
+
+- **An old word leads to the current note.** If only a replaced note has the words, `find` gives the note that took over from
+  it, along the whole chain, and names the old one.
+- **Two notes that took over from the same one both stand**, and `find` and `status` say so.
+- **Age hides nothing.** A `project` note whose file is more than 60 days behind the newest current note of its folder is
+  *old*. Old notes come after the others, marked, in two places of their own (more where the others leave some free). An idle
+  project keeps its latest state, because age is counted from its own last activity.
+
+```
+harness memory retire NOTE           this one no longer holds; by its path or its file name
+harness memory retire NOTE --back    take that back
+```
+
+**To take back a replacement, retire the new note.** The command names the note that is current again because of it.
+
+`retire` and `add --replaces` look again when they are done, and say only what holds then:
+
+| What they say | Exit |
+|---|---:|
+| It is retired, or replaced | 0 |
+| Somebody changed the note, or decided otherwise about it, in the same moment. What it says now stays as it is: repeat the command if that should go too | 1 |
+| The notes were being changed all the while, so nobody can say for certain | 75 |
+
+Neither takes anything back by itself. `add` records the new note in all three cases. Only if the old one was changed before
+that, it writes nothing.
+
+What follows from this:
+
+- A replacement names the old note's path and everything in it. If somebody goes on writing in the old note, or renames it, it
+  is current again. `find` says so beside both notes, and `status` lists it.
+- If somebody rewrites the new note and drops the line that says what it replaced, both are current and nothing is left to
+  tell it.
+- Retiring is about exactly this content under this name. A note that is saved again is current again. The same bytes under the
+  same name are retired again.
+- If the folder is copied without `.harness/`, notes retired by name are current again and nothing says so: a note too many,
+  never one too few. If it is copied without the files' times, no note is old for a while.
+
+## Recording a note
+
+```
+harness memory add --type T --name SLUG --description LINE [--body-file FILE | -]
+harness memory add ... --replaces NOTE       the old note stays where it is and is no longer given as current
+harness memory add ... --scope machine       a note for every project
+```
+
+`add` writes one new file in the format Claude Code writes, only if no file has that name. The file gets its name when it is
+complete and flushed, so nobody ever reads half of one. A note is never written over, and one that replaces another needs a
+name of its own.
+
+Refused, with nothing written: a project with no notes folder (use `--scope machine`), a notes folder that nobody can place, a
+token-shaped value, a credential-looking or reserved name, a note over `max_note_bytes`, and a body file that is itself a note
+this caller does not get.
+
+**Three lines for the top of a `MEMORY.md`,** for whoever keeps one:
+
+```
+Notes are found by asking, not by reading this list: `harness memory find QUESTION` with five to ten related words.
+Record with `harness memory add`. Nobody has to add a line here for a note.
+What stands only here is not searched. Move it into a note.
+```
+
+## Who gets what
+
+- **Project notes** go to every provider by default. A workspace narrows that in its `.harness.toml`:
+
+  ```toml
+  [memory]
+  project_readers = ["claude", "shell"]   # any of: claude, codex, antigravity, shell (a person), any
+  ```
+
+  A caller outside the list is told so in one line, gets nothing from the project's notes, and may not record or retire them.
+  It still gets machine-wide notes. Only the owner or the lead changes the list, never the agent that asks.
+- **A policy file that cannot be read opens nothing.** The error names the key, and in a folder of several repositories the
+  repository. `--scope machine` still works.
+- **A person is only who shows no sign of an agent.** The harness knows the caller by what its program sets for the commands it
+  runs. A program that sets nothing at all cannot be told from a person.
+- **The rule belongs to the repository, not to the question.** In a folder of several repositories the folder's own
+  `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, from wherever somebody asks.
+- **No command looks into the notes of a project outside its workspace.**
+- **Two projects can have one folder.** Claude Code turns every sign of a path into `-`, so `app-x` and `app/x` give the same
+  name and their notes are already mixed. A reader gets them only if both projects allow it.
+- **A linked worktree has the rules of its main checkout.** If its `.git` cannot be read or does not lead to a checkout that is
+  there, nobody gets the notes. The same holds for a plain folder with such a repository in it or beside it.
+- **The table of the folder around holds as long as its repositories show that it is one.** If that table does not hold and a
+  repository beside this one cannot be read, nobody knows why, and nobody gets the notes.
+- **The answer names the folder** that could not be read or leads nowhere, and says what to do: open, repair or remove it, and
+  the notes are there again. If it belongs to another project with the same notes folder, only the path is named that this
+  folder's name gives away. `harness memory status` there says the rest. A closed folder of another user, such as the files of
+  a database, counts as no repository. If it does hold a worktree of yours, nobody notices.
+- **What nobody can place is given to nobody**, and the command says why: a notes folder that is a link or lies under one, that
+  belongs to another user, that `autoMemoryDirectory` moved, or that this session named with `CLAUDE_CODE_PROJECT_DIR_NAME`. The
+  same holds if a folder on the way to the project cannot be listed: another project may then have the same notes folder.
+- **Machine-wide notes** go to every caller in every project, so a note is machine-wide only if all of it passes the leak scan
+  with your private list (`~/.config/agent-harness/leak-denylist.txt`). It is checked when it is written and each time it is
+  given. A note over the size limit is withheld, because nobody checked all of it. Without a private list nothing is
+  machine-wide. Whoever names a note that is withheld gets the same answer as for one that is not there.
+- The harness never sends a note anywhere, runs no model and makes no network call. The reader rule decides who is handed notes
+  by this command, not who can read files on the machine: every agent runs as the same user.
+
+## Credential lines
+
+One rule says what a credential is, for notes and for the [daily text of what was said](history.md): `credential_text.py`. It
+names tokens the shared leak rules know, private keys, a value beside or below its name (`password is ...`, `token: ...`,
+`pwd: ...`), what looks like a password near a word such as "login", a code or PIN, and a table row under a heading that names
+a credential.
+
+**Such a line is taken out of every note, and of `MEMORY.md`, before anything is read from it.** So it is in no answer, and no
+answer depends on it: not on a word in it, nor on a type, an "OBSOLETE", a link or a replaced note that only such a line names. A
+hidden word that made another word rarer would show itself in the order of the results. A name or a description that would have
+come from such a line comes from the next thing that can stand there: the file's name, the heading or the first line. What is
+printed is checked once more as it is printed.
+
+A line left out costs one line in a search, and the note itself still has it. The name alone hides nothing: "rotate the token
+monthly" stays searchable. A file whose name, or the name of a folder it lies in, suggests credentials is
+never opened, and `status` counts them.
+
+## What a session hears
+
+- `harness brief` and a handoff say in one line how many notes there are and how to ask, wherever this caller gets some. They
+  list the folder and open no note.
+- `harness doctor` has one row: how many notes, a folder nobody can open or place, and a `MEMORY.md` at 80% of what a session
+  loads.
+- `harness memory status` has the rest: notes by type, what no longer holds and why, what could not be read, the lines of
+  `MEMORY.md` that lead to notes that no longer hold, and notes in the folder of a linked worktree. Claude Code keeps notes in the
+  main checkout's folder, so nobody finds those.
+
+## What it costs
+
+There is no search store. Every question reads the notes of its workspace, so there is nothing to repair and nothing out of
+date. Counted for one folder, the same at 1 and at 1,000 notes: 3 SQL statements on a table in memory and 2 listings, and each
+note is opened once. `retire` looks twice: before and after.
+
+Whole commands, start of Python included, on invented notes shaped like real ones, on a machine with 18 cores and a load between 50 and
+95 (23 December 2026):
+
+| Notes | Read from memory | Read from disk |
+|---:|---:|---:|
+| 50 (0.3 MB) | 0.5 to 0.9 s | 0.8 s |
+| 925 (3.8 MB) | 1.7 to 2.4 s | 3.6 s |
+| 5,000 (22 MB) | 14 to 29 s | 51 s |
+
+The credential rule takes most of it. In processor time it is about 1.6 ms for each note, so 5,000 notes take about 8 s on an
+idle machine. `status` says so from 3,000 notes on.
+
+## Where things are
+
+| What | Where | Whose |
+|---|---|---|
+| Project notes | `~/.claude/projects/<name>/memory/*.md` (a worktree uses the main checkout's) | Claude Code's and yours |
+| Which of them are retired by name | `.harness/retired/` in that folder: one empty file each | the harness |
+| Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
+| Notes that a script moved out of their folders on 21 December 2026 | `$STATE/memory/archive/run-*/`, found with `--archived` | yours: only read |
+
+`$STATE` is `~/.local/state/agent-harness`, unless `XDG_STATE_HOME` says otherwise.
+
+## Exit status
+
+0 done; 1 refused or failed, with one value-free line (`error code=...`) and one sentence saying what to do, or nothing found
+and not everything read, or a note recorded without replacing the old one; 2 a usage error; 3 the caller may not read this
+workspace's project notes; 75 the notes were being changed all the while, so ask again in a few seconds.
+
+An SQLite built without FTS5 is named (`memory_search_unsupported`). The notes are still ordinary files.
+
+## Policy
+
+```toml
+[memory]
+project_readers = ["any"]     # who is handed project notes
+old_after_days = 60           # a status note this far behind the newest one is given last, and marked
+max_note_bytes = 4194304      # a larger note is found by name and description only; add refuses one
+```
+
+An unknown key or a wrong value stops every command that reads the policy, as for any other table. The error names the key. In
+a worktree the policy is the main checkout's.
+
+## Not built, on purpose
+
+A search store or index, a generated `MEMORY.md`, hiding notes by age, hooks that push notes into a prompt, model calls,
+embeddings, a background process, and moving notes out of Claude Code's folders.

@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, cast
 
-from harness_core import files
+from harness_core import files, fs
 from harness_core.errors import HarnessError
 from harness_core.paths import safe_name
 
@@ -93,14 +93,20 @@ def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
     return hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
 
 
-_PROVEN: dict[int, bool | None] = {}
+_PROVEN: dict[tuple[int, str], bool | None] = {}
 _LOCK = Lock()
 
 
-def _probe_generation(scratch: Path) -> bool | None:
+def _probe_generation(scratch: Path, mode: str) -> bool | None:
+    def make(path: Path) -> None:
+        if mode == "link":
+            path.symlink_to("probe")
+        else:
+            path.mkdir()
+
     with tempfile.TemporaryDirectory(dir=scratch) as area:
         first, second = Path(area) / "first", Path(area) / "second"
-        first.mkdir()
+        make(first)
         original = copy_generation(first)
         if original is None:
             return None
@@ -108,16 +114,20 @@ def _probe_generation(scratch: Path) -> bool | None:
         first.rename(second)
         if copy_generation(second) != original:
             return False
-        (second / "probe").touch()
-        if copy_generation(second) != original:
-            return False
-        (second / "probe").unlink()
+        if mode == "copy":
+            (second / "probe").touch()
+            if copy_generation(second) != original:
+                return False
+            with fs.SafeDir.open(second, root=scratch) as sample:
+                sample.remove_file("probe", (second / "probe").lstat())
         # A fresh inode trivially has a different handle. Require actual reuse.
         # 49/50 immediate recreations reused the inode on the measured volume.
         # Bound setup to eight attempts, then withhold the capability.
         for _ in range(8):
-            second.rmdir()
-            second.mkdir()
+            with fs.SafeDir.open(Path(area), root=scratch) as parent:
+                gone = parent.remove_link if mode == "link" else parent.remove_empty
+                gone(second.name, second.lstat())
+            make(second)
             inode = second.lstat().st_ino
             fresh = copy_generation(second)
             if fresh is None:
@@ -128,18 +138,22 @@ def _probe_generation(scratch: Path) -> bool | None:
         return False
 
 
-def stable_identity(scratch: Path) -> bool | None:
-    """True after observed reuse, False if unproven, None if unavailable."""
+def stable_identity(scratch: Path, mode: str = "copy") -> bool | None:
+    """True after observed reuse, False if unproven, None if unavailable.
+
+    A folder and a link are asked about apart: what a volume does for one says
+    nothing about the other.
+    """
     if sys.platform != "linux":
         return None
     volume = scratch.stat().st_dev
     with _LOCK:
-        if volume not in _PROVEN:
+        if (volume, mode) not in _PROVEN:
             try:
-                _PROVEN[volume] = _probe_generation(scratch)
+                _PROVEN[volume, mode] = _probe_generation(scratch, mode)
             except OSError:
                 raise HarnessError("skill_identity_probe_failed") from None
-        return _PROVEN[volume]
+        return _PROVEN[volume, mode]
 
 
 def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
@@ -160,6 +174,11 @@ def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
     return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
 
 
+def key(path: Path) -> str:
+    """The name of the folder of records for a place in an agent's folder."""
+    return hashlib.sha256(os.fsencode(path)).hexdigest()
+
+
 @dataclass(frozen=True)
 class Pending:
     old: Identity | None
@@ -169,6 +188,7 @@ class Pending:
     previous_identity: Identity | None = None
     aborting: bool = False
     quarantine: str | None = None
+    # "creating", "retiring": a checkout link before it has its place and after it left it.
     phase: str = ""
 
     def document(self) -> dict[str, files.JSON]:
@@ -209,7 +229,8 @@ class Receipt:
         }
 
 
-def _identity(data: dict[str, Any]) -> Identity:
+def _identity(data: dict[str, Any], *, proven: bool = True) -> Identity:
+    """``proven``: a folder needs its proof. One that stood in a place that a link took can be without."""
     fields = Identity(
         *(data[k] for k in ("mode", "owner_uid", "dev", "ino", "target", "copy_id"))
     )
@@ -233,8 +254,8 @@ def _identity(data: dict[str, Any]) -> Identity:
             fields.mode == "copy"
             and (
                 fields.target is not None
-                or not fields.copy_id
-                or not DIGEST.fullmatch(fields.copy_id)
+                or (proven and fields.copy_id is None)
+                or not (fields.copy_id is None or DIGEST.fullmatch(fields.copy_id))
             )
         )
     ):
@@ -267,7 +288,7 @@ def _parse(value: object) -> Receipt:
             if phase not in ("", "creating", "retiring"):
                 raise ValueError
             pending = Pending(
-                _identity(op["old"]) if op["old"] else None,
+                _identity(op["old"], proven=False) if op["old"] else None,
                 stage,
                 op["cross"],
                 prior,
@@ -378,7 +399,7 @@ class Destination:
 
     @property
     def key(self) -> str:
-        return hashlib.sha256(os.fsencode(self.path)).hexdigest()
+        return key(self.path)
 
     @property
     def private(self) -> Path:
@@ -404,6 +425,7 @@ class Destination:
     def forget(self) -> None:
         # The destination lock is held. Never remove lock files or backups.
         with tree.directory(self.private, owned=True) as fd:
+            # harness: allow-private-unlink Private skill ownership receipt under its destination lock.
             os.unlink(self.receipt.name, dir_fd=fd)
             os.fsync(fd)
 
@@ -440,6 +462,37 @@ class Destination:
         return identity.target is not None and self.approved_link(identity.target)
 
 
+def records(state: Path, *, unread: set[str] | None = None) -> dict[str, Receipt]:
+    """Read every receipt in one pass over the state folder, by destination key.
+
+    A receipt that fails the usual checks has no trustworthy name and is left
+    out. ``unread`` collects the keys of those, so a caller that needs the
+    reason reads only them again. A folder that holds no receipt is in neither.
+    """
+    result: dict[str, Receipt] = {}
+    try:
+        with tree.directory(state, owned=True) as parent:
+            keys = os.listdir(parent)
+    except FileNotFoundError:
+        return result
+    for key in keys:
+        if not DIGEST.fullmatch(key):
+            continue
+        certain = False
+        try:
+            record = _stored(state / key)
+        except HarnessError:
+            record = None
+        else:
+            # A folder with only its lock holds no receipt, and that is certain.
+            certain = record is None or record.destination_key == key
+        if record and certain:
+            result[key] = record
+        elif not certain and unread is not None:
+            unread.add(key)
+    return result
+
+
 def retired(
     state: Path, root: Path, homes: set[Path], active: Mapping[str, object]
 ) -> dict[Path, set[str]]:
@@ -449,22 +502,7 @@ def retired(
     Old receipts had no checkout tag, so only this checkout can retire those.
     """
     result: dict[Path, set[str]] = {}
-    try:
-        with tree.directory(state, owned=True) as parent:
-            keys = os.listdir(parent)
-    except FileNotFoundError:
-        return result
-    for key in keys:
-        if not DIGEST.fullmatch(key):
-            continue
-        try:
-            record = _stored(state / key)
-        except HarnessError:
-            # No trustworthy name for retirement. Active destinations report
-            # their own failure when read under the destination lock.
-            continue
-        if not record:
-            continue
+    for key, record in records(state).items():
         name = record.skill
         if name in active or record.identity.mode != "link":
             continue

@@ -87,9 +87,29 @@ class Visit:
         self.clock = clock
         self.hashed_files = 0
 
-    def compare(self, path: Path, pin: str, expected: tuple[Entry, ...]) -> str | None:
+    def compare(
+        self,
+        path: Path,
+        pin: str,
+        expected: tuple[Entry, ...],
+        *,
+        bounded: bool = False,
+        at: int | None = None,
+    ) -> str | None:
+        """``bounded`` stops reading a tree once it holds more than ``expected`` allows.
+
+        With ``at`` the tree is the folder that is already open there. It is
+        listed and every file is read below that folder, so what the caller
+        made sure of is what is compared, and ``path`` only names it.
+        """
         try:
-            actual = tree.inventory(path, checkout=self.checkout)
+            limit = tree.allowance(row.path for row in expected) if bounded else None
+            # A caller that hands over no folder reaches both functions as it always did.
+            actual = (
+                tree.inventory(path, checkout=self.checkout, limit=limit)
+                if at is None
+                else tree.inventory(path, checkout=self.checkout, limit=limit, at=at)
+            )
             if any(row.path not in actual for row in expected):
                 return "skill_file_missing"
             if len(expected) != len(actual):
@@ -104,7 +124,12 @@ class Visit:
                 ):
                     continue
                 self.hashed_files += 1
-                if tree.read(file, info, digest=True).hex() != row.sha256:
+                found = (
+                    tree.read(file, info, digest=True)
+                    if at is None
+                    else tree.read(Path(row.path), info, digest=True, at=at)
+                )
+                if found.hex() != row.sha256:
                     return "skill_file_changed"
                 if self.snapshot:
                     self.snapshot.record(file, info, pin, read_ns(clock=self.clock))

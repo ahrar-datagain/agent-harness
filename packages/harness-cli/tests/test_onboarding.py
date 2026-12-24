@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sys
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,12 @@ EMAIL = "acme" + "@" + "example.com"
 
 def test_setup_prompt() -> None:
     prompt = (ROOT / "docs/setup-prompt.txt").read_text()
-    assert len(prompt) < 1500
+    assert len(prompt) < 2100
     commands = [
+        "git --version",
+        "2.54.0",
+        "brew install git",
+        "ppa:git-core/ppa",
         "git clone PASTE_URL_HERE",
         "command -v uv",
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
@@ -165,7 +170,16 @@ def test_one_agent(
     assert len(done["changes"]) == 1
     assert check(done, "skills.link")["state"] == "ok"
     target = home / folder / "example"
-    assert target.is_symlink() and target.resolve() == Path.cwd() / "skills/example"
+    assert (
+        "immediately live" in check(done, "skills.link")["message"]
+    ) == target.is_symlink()
+    if sys.platform == "linux" and binary in ("agy", "antigravity"):
+        assert not target.is_symlink() and target.is_dir()
+        assert (target / "SKILL.md").read_bytes() == (
+            Path.cwd() / "skills/example/SKILL.md"
+        ).read_bytes()
+    else:
+        assert target.is_symlink() and target.resolve() == Path.cwd() / "skills/example"
     before = snapshot(home.parent)
     assert not report(capsys, "onboard", 0)["changes"]
     assert snapshot(home.parent) == before
@@ -213,7 +227,14 @@ def test_profiles_and_conflict(home: Path, capsys: pytest.CaptureFixture[str]) -
     assert "profile" not in json.dumps(data)
     assert len(data["changes"]) == 4
     for folder in profiles.iterdir():
-        assert (folder / "config/skills/example").is_symlink()
+        entry = folder / "config/skills/example"
+        if sys.platform == "linux":
+            assert not entry.is_symlink() and entry.is_dir()
+            assert (entry / "SKILL.md").read_bytes() == (
+                Path.cwd() / "skills/example/SKILL.md"
+            ).read_bytes()
+        else:
+            assert entry.is_symlink()
     assert marker.read_text() == "unchanged" and not foreign.is_symlink()
     assert check(data, "skills.link")["state"] == "you"
     assert "left alone" in check(data, "skills.link")["message"].lower()
@@ -273,9 +294,10 @@ def test_failed_check(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     private.parent.mkdir(parents=True)
     private.write_text("re:[")
     data = report(capsys, "onboard", 1)
-    assert (
-        not data["changes"] and check(data, "checkout.validation")["state"] == "unknown"
-    )
+    assert not data["changes"]
+    # What is kept could hold a private name, so it is said that nobody has looked.
+    for code in ("checkout.validation", "skills.kept"):
+        assert check(data, code)["state"] == "unknown"
 
 
 def test_timeout_kills_descendant(

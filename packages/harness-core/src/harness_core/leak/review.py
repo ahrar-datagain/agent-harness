@@ -4,14 +4,19 @@ from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import cached_property
+from pathlib import Path
 
 from harness_core import files, paths
 from harness_core.errors import HarnessError
 
+from . import registration
+from .allow import AllowBinary
+from .builtins import PRODUCT, STRICT
 from .cache import ScanCache
 from .denylist import Denylist
 from .git import Identity, object_batch, scan_git
-from .model import BlobRef, Evidence, LeakError, Match
+from .model import BlobRef, Evidence, Hit, LeakError, Match
 from .registration import State
 from .repository import Repository, Selection, oid
 from .rules import Ruleset
@@ -85,10 +90,10 @@ class Review:
             and (not approvals or self.signature(m) not in approvals)
         ]
 
-    def inspect(self, selection: Selection) -> list[Match]:
+    def inspect(self, selection: Selection, *, use_cache: bool = True) -> list[Match]:
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
-            cache = cache_for(stack)
+            cache = cache_for(stack) if use_cache else None
             before: dict[str, list[BlobRef]] = {}
             after = list(selection.direct)
             for commit, change in selection.changes.items():
@@ -167,6 +172,150 @@ class Review:
                         findings.append(replace(match, commit=commit[:12]))
                         break
             return findings
+
+
+PRODUCT_NOTES = {
+    "path.home": "your home path",
+    "path.uid_runtime": "a user-specific runtime path",
+    "addr.ipv4_tailnet": "a private network address",
+    "addr.tailnet_host": "a private network host",
+    "ref.t3": "a T3 reference",
+}
+
+
+@dataclass(slots=True)
+class Group:
+    first: Match
+    note: bool
+    places: int = 1
+    # Only commit notes collapse different files into a single line.
+    files: set[str] | None = None
+
+    def priority(self) -> int:
+        hit = self.first.hit
+        if hit.is_denylist or hit.pattern_id.startswith("token."):
+            return 0
+        return 2 if self.note else 1
+
+
+def group_findings(findings: list[Match], strict: bool, hook: str) -> list[Group]:
+    groups: dict[tuple[str, str, str], Group] = {}
+    for m in findings:
+        rule = m.hit.pattern_id
+        note = not strict and rule in PRODUCT_NOTES
+        if note and hook == "pre-push":
+            continue
+        summary = note and hook == "commit-msg"
+        # Use the private path and value digests. Two distinct files may
+        # have the very same redacted display path.
+        key = ("", rule, "") if summary else (m.path, rule, m.value)
+        if group := groups.get(key):
+            group.places += 1
+            if group.files is not None:
+                group.files.add(m.path)
+        else:
+            groups[key] = Group(m, note, files={m.path} if summary else None)
+    return sorted(groups.values(), key=Group.priority)
+
+
+class WorkspaceScan:
+    """One local policy decision and match counter per CLI invocation."""
+
+    def __init__(self, config: paths.HarnessPaths | None = None) -> None:
+        self.config = config
+        self.allowed_matches: int | None = None
+
+    @cached_property
+    def private(self) -> Denylist:
+        return (
+            Denylist.load_optional((self.config or paths.resolve()).leak_denylist)
+            or Denylist.empty()
+        )
+
+    def _count(self) -> None:
+        assert self.allowed_matches is not None
+        self.allowed_matches += 1
+
+    def ruleset(
+        self,
+        workspace: Path,
+        *,
+        classes: frozenset[str] = STRICT,
+    ) -> Ruleset:
+        from harness_core import workspace_policy
+
+        allow = workspace_policy.allow_private_names(workspace)
+        if allow and self.allowed_matches is None:
+            self.allowed_matches = 0
+        return Ruleset.local(
+            self.private,
+            classes=classes,
+            on_allowed_literal=self._count if allow else None,
+        )
+
+    def review(self, repo: Repository) -> Review:
+        """Validate explicit scans even if Git protection forbids all exceptions."""
+        from harness_core import workspace_policy
+
+        with workspace_policy.reader_scope():
+            workspace_policy.validate(repo.root)
+            state = registration.load(repo)
+            protected = state is not None or registration.included(repo)
+            return repository_review(
+                repo, state or State(), self.private, scan=None if protected else self
+            )
+
+    def range_hits(
+        self, repo: Repository, expr: str, *, ruleset: Ruleset | None = None
+    ) -> list[Hit]:
+        """Use the range CLI's effective policy and approvals, without writing state."""
+        check = self.review(repo)
+        selected = repo.commit_range(expr)
+        findings = check.inspect(selected, use_cache=False)
+        hits = [
+            group.first.hit
+            for group in group_findings(findings, check.state.strict, "")
+            if not group.note
+        ]
+        # A caller-supplied policy may impose additional checks, never
+        # substitute for the repository's own protections.
+        if ruleset is not None and ruleset.hash != check.rules.hash:
+            extra = Review(repo, ruleset, State(strict=True), {}, None)
+            hits.extend(m.hit for m in extra.inspect(selected, use_cache=False))
+        return hits
+
+
+def repository_review(
+    repo: Repository,
+    state: State,
+    private: Denylist,
+    *,
+    record: bool = False,
+    scan: WorkspaceScan | None = None,
+) -> Review:
+    """Resolve the same profile, binary policy, identity and private term baselines for all Git readers."""
+    state.strict = state.strict or repo.strict()
+    if scan is not None and not state.strict:
+        rules = scan.ruleset(repo.root, classes=PRODUCT)
+    else:
+        rules = Ruleset.local(
+            private,
+            classes=STRICT if state.strict else PRODUCT,
+            allow_binary=AllowBinary.parse(repo.committed_policy())
+            if state.strict
+            else None,
+        )
+    current = repo.identity()
+    token = state.identity_token(current)
+    if record:
+        state.identity = token
+    return Review(
+        repo,
+        rules,
+        state,
+        entries(private, state.evidence(), strict=state.strict),
+        current if state.identity == token else None,
+    )
 
 
 def push_selection(

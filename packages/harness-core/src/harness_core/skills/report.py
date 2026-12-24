@@ -68,7 +68,8 @@ class Row:
     action: str
     reason: str | None
     observations: Mapping[str, Observation]
-    backup: Path | None = field(default=None, repr=False)
+    # Where every folder is that was taken out of this place.
+    backups: tuple[Path, ...] = field(default=(), repr=False)
     receipt_key: str | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, object]:
@@ -80,7 +81,7 @@ class Row:
             "state": self.state,
             "action": self.action,
             "reason": self.reason,
-            "backup": self.backup is not None,
+            "backup": bool(self.backups),
             "observations": {
                 name: value.to_dict() for name, value in self.observations.items()
             },

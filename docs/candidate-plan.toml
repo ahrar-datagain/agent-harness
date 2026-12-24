@@ -1,0 +1,182 @@
+[[candidate.steps]]
+name = "lock"
+command = ["uv", "lock", "--check"]
+
+[[candidate.steps]]
+name = "lint"
+command = ["uv", "run", "--no-sync", "ruff", "check"]
+
+[[candidate.steps]]
+name = "format"
+command = ["uv", "run", "--no-sync", "ruff", "format", "--check"]
+
+[[candidate.steps]]
+name = "types"
+command = ["uv", "run", "--no-sync", "pyright"]
+tool = "node-26"
+
+[[candidate.steps]]
+name = "skills"
+command = ["uv", "run", "--no-sync", "harness", "skills", "validate"]
+
+[[candidate.steps]]
+name = "scale"
+command = [
+  "uv",
+  "run",
+  "--no-sync",
+  "python",
+  "tests/check_release_step.py",
+  "scale",
+  "skills/scale-architect/references/example/observed.json",
+  "skills/scale-architect/scripts/evidence_check.py",
+  "review",
+  "--revision=1111111111111111111111111111111111111111",
+  "--policy=skills/scale-architect/references/example/policy.json",
+  "--policy-sha256=d65314c96db1f216c0f8c622425f0a66422e0f2fd784140d5b20a8ea0ad870bc",
+]
+
+[[candidate.steps]]
+name = "frames"
+command = ["uv", "run", "--no-sync", "python", "tests/check_release_step.py", "frames"]
+
+[[candidate.steps]]
+name = "routing"
+command = ["node", "--test", "integrations/t3-delivery/route.test.mjs"]
+tool = "node-26"
+
+[[candidate.steps]]
+name = "ux"
+command = ["node", "--test", "integrations/playwright/ux.test.mjs"]
+tool = "node-26"
+prepare = ["npm", "ci", "--prefix", "integrations/playwright", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+[[candidate.steps]]
+name = "journeys"
+command = ["bash", "integrations/playwright/check.sh"]
+tool = "node-26"
+prepare = ["npm", "ci", "--prefix", "integrations/playwright", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+[[candidate.steps]]
+name = "team"
+command = ["node", "integrations/playwright/team.mjs"]
+tool = "node-26"
+prepare = ["npm", "ci", "--prefix", "integrations/playwright", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+[[candidate.steps]]
+name = "mapped 22"
+command = [
+  "uv",
+  "run",
+  "--no-sync",
+  "pytest",
+  "packages/harness-core/tests/test_mapped_runner.py",
+  "packages/harness-core/tests/test_verify_plan.py",
+  "packages/harness-core/tests/test_runner_signals.py",
+]
+tool = "node-22"
+scope = "selection"
+runtimes = { node = "22" }
+limit_s = 900
+
+[[candidate.steps]]
+name = "mapped 24"
+command = [
+  "uv",
+  "run",
+  "--no-sync",
+  "pytest",
+  "packages/harness-core/tests/test_mapped_runner.py",
+  "packages/harness-core/tests/test_verify_plan.py",
+  "packages/harness-core/tests/test_runner_signals.py",
+]
+tool = "node-24"
+scope = "selection"
+runtimes = { node = "24" }
+limit_s = 900
+
+[[candidate.steps]]
+name = "mapped 26"
+command = [
+  "uv",
+  "run",
+  "--no-sync",
+  "pytest",
+  "packages/harness-core/tests/test_mapped_runner.py",
+  "packages/harness-core/tests/test_verify_plan.py",
+  "packages/harness-core/tests/test_runner_signals.py",
+]
+tool = "node-26"
+scope = "selection"
+runtimes = { node = "26" }
+limit_s = 900
+
+[[candidate.steps]]
+name = "suite"
+command = ["uv", "run", "--no-sync", "pytest"]
+tool = "node-26"
+scope = "full"
+parts = 14
+runtimes = { python = "3.15", uv = "0.13.7", node = "26" }
+[candidate.steps.platform_only]
+"packages/evidence/tests/test_check_controls.py::test_native_group_before_and_after_wait[False]" = "Not proved on a Mac yet"
+"packages/evidence/tests/test_check_controls.py::test_native_group_before_and_after_wait[True]" = "Not proved on a Mac yet"
+"packages/harness-cli/tests/test_project_resolution.py::test_case_insensitive_checkout_spelling" = "Not proved on a Mac yet"
+
+[[candidate.steps]]
+name = "browser"
+command = ["uv", "run", "--no-sync", "python", "tests/check_release_step.py", "browser"]
+scope = "required"
+on = "here"
+tool = "node-26"
+prepare = ["npm", "ci", "--prefix", "integrations/playwright", "--ignore-scripts", "--no-audit", "--no-fund"]
+must_pass = [
+  "tests/test_harness_v33.py::test_claude_fable_r6_live_chrome_bare_route_and_query_strip",
+  "tests/test_harness_v33.py::test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e",
+  "tests/test_ui_visual_proof.py::test_real_browser_capture_side_by_side_auth_redirect_console_err_and_tamper_gate",
+  "tests/test_ui_visual_proof.py::test_real_browser_redirects_spec_403_and_distinct_route_slugs",
+  "tests/test_walkthrough_origins.py::test_a_walkthrough_uses_the_addresses_of_the_environment_it_names",
+  "tests/test_walkthrough_origins.py::test_configured_absolute_version_url[False]",
+  "tests/test_walkthrough_origins.py::test_configured_absolute_version_url[True]",
+  "tests/test_walkthrough_origins.py::test_override_cannot_certify_a_policy_deployment[flag]",
+  "tests/test_walkthrough_origins.py::test_override_cannot_certify_a_policy_deployment[flow]",
+  "tests/test_walkthrough_origins.py::test_response_header_origin[/api-True]",
+  "tests/test_walkthrough_origins.py::test_response_header_origin[/bad-False]",
+  "tests/test_walkthrough_origins.py::test_response_header_origin[/other-False]",
+  "tests/test_walkthrough_origins.py::test_response_header_origin[/other-True]",
+  "tests/test_walkthrough_origins.py::test_unlisted_version_cannot_grant_itself_trust",
+  "tests/test_walkthrough_origins.py::test_where_an_address_is_named_the_page_can_only_disagree[newer-None]",
+  "tests/test_walkthrough_origins.py::test_where_an_address_is_named_the_page_can_only_disagree[short-aaaaaaa]",
+  "tests/test_walkthrough_origins.py::test_where_an_address_is_named_the_page_can_only_disagree[version-]",
+]
+
+[[candidate.steps]]
+name = "latency"
+command = ["env", "CI=true", "uv", "run", "--no-sync", "pytest"]
+scope = "required"
+tool = "node-26"
+must_pass = ["tests/test_provider_hook_contracts.py::test_warm_post_tool_use_latency"]
+
+[[candidate.steps]]
+name = "history"
+command = ["uv", "run", "--no-sync", "pytest"]
+on = "here"
+prepare = [
+  "git",
+  "fetch",
+  "-q",
+  "--no-write-fetch-head",
+  "--no-tags",
+  "--no-recurse-submodules",
+  "--no-auto-maintenance",
+  "--depth=1",
+  "--",
+  "{repo}",
+  "6731eabaa555dbc283bf1e021b2e85ab1fa8883b",
+]
+prepare_hint = "Check that the local repository folder has commit 6731eabaa555dbc283bf1e021b2e85ab1fa8883b."
+scope = "required"
+must_pass = [
+  "tests/test_landing_retry.py::test_an_attempt_that_was_cut_off_hides_no_landing_of_an_older_version[the attempt-the real one]",
+  "tests/test_landing_retry.py::test_an_attempt_that_was_cut_off_hides_no_landing_of_an_older_version[the older version-the real one]",
+]

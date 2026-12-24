@@ -4,6 +4,7 @@ import hashlib
 import json
 import secrets
 import shutil
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -286,12 +287,23 @@ def test_profiles_and_aliases(
     for folder in (
         custom / "skills",
         home / ".agents/skills",
+    ):
+        link = folder / "centaur"
+        assert link.is_symlink() and link.resolve() == checkout / "skills/centaur"
+    for folder in (
         global_skills,
         profile / "first/config/skills",
         profile / "second/config/skills",
     ):
-        link = folder / "centaur"
-        assert link.is_symlink() and link.resolve() == checkout / "skills/centaur"
+        entry = folder / "centaur"
+        if sys.platform == "linux":
+            # Antigravity read_file rejects symlinks whose realpath leaves config/skills/.
+            assert not entry.is_symlink() and entry.is_dir()
+            assert (entry / "SKILL.md").read_bytes() == (
+                checkout / "skills/centaur/SKILL.md"
+            ).read_bytes()
+        else:
+            assert entry.is_symlink() and entry.resolve() == checkout / "skills/centaur"
     assert not (home / ".claude/skills").exists()
     assert run("install") == 0
     assert capsys.readouterr().out.count("already installed") == 5
@@ -814,7 +826,7 @@ def test_bad_receipt_is_local(
                 f"$XDG_STATE_HOME/agent-harness/skills/{receipt.parent.name}/receipt.json"
                 in out
             )
-            assert "Delete that file" in out and "uv run harness skills install" in out
+            assert "delete that file" in out and "uv run harness skills install" in out
             assert (
                 "skill_receipt_invalid" in out
                 and str(directory.parent) not in out + err

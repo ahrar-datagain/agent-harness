@@ -52,8 +52,11 @@ The first source supplies `MEMORY.md`. The newest note wins. If modification
 times tie, the lexically last machine name wins. Review
 `~/agent-memory-backup/report-demo.txt` and the losing copies in
 `conflicts/demo/`. Check `merged-index.md` and its pointer near the start of
-`MEMORY.md`. Trim an oversized index before linking. The merge stages its work
-and refuses a nonempty destination.
+`MEMORY.md`. Shorten an oversized index before linking, and move what only the index
+says into a note first. The merge stages its work and refuses a nonempty destination.
+
+Once a project is linked, [`harness memory`](../../docs/memory.md) no longer reads its
+notes and says so: it serves only notes in Claude Code's own folder for the project.
 
 Review and copy the intended global rules to `~/agent-memory/CLAUDE.md` on
 this first machine. Do not replace an existing shared file without comparing it.

@@ -1,0 +1,240 @@
+# Who works where: every thread on every machine
+
+Whoever changes something is told who else is changing the same place, on whichever machine, and how to write to them.
+Nobody runs a command for it.
+
+**It shows, tells and records. It never stops anybody, never wakes a thread and sends no messages.** The two threads
+settle it with each other.
+
+## What a thread reads
+
+After an edit, a shell command (Claude) or at the start of a turn, two lines for each other thread:
+
+```
+Same place, another thread: "Export by batch" on big (running) also changes total in app/export.py (backend).
+Settle it directly with that thread, and copy the lead only on a decision. Write to it now: `t3_thread_send(…)`
+```
+
+- **A line comes only if there is something to do.** That is one of three things:
+  - What the two share is a tenth or more of what one of them changes. Whoever takes away or rewrites a whole file shares
+    every place in it. Then all that they share is named, and both are told.
+  - Both have a migration with the same number. Both are told.
+  - Both change the same function, however long ago, and no more than three threads change it. What more than three
+    threads change is mostly a large screen or a helper of many tests. What is said then depends on what Git says, below.
+- **Everything else is a small part and only listed**, in `harness radar` and `harness radar who`. Most threads of a large
+  project share something small with many others. A small part that grows is told then.
+- **Where both work on one machine, Git is asked whether their lines clash**, with what lies in the two folders now:
+  - "Your lines would clash in total in app/export.py": Git could not merge there what the two have done themselves. Then
+    they are asked to settle it, however small it is, also where more than three threads change it, and at the top of a file
+    outside of any function.
+  - "Git would merge your lines without a clash so far": it says no more than that. Two that share much are still asked to
+    settle it, because one can break the other's work without a clash. Two that share only a function are told nothing.
+  - Nothing is said where nobody can know it: two machines, a file that is new, renamed or deleted, one that is not text or
+    has another way to merge in `.gitattributes`, or no answer from Git. Nor if one of them works right beside a line that
+    the other one only took over from others: then it could be a clash with somebody else. Then of one function both are
+    told "Write to it only if your lines meet", and nobody waits for an answer.
+  - Nothing new is said to two threads while Git is asked for them, except one number for two migrations. A clash that begins
+    later is told, once for each pair and place. That it is over is only shown in `harness radar`. Once the two have talked
+    about it, nothing more is said of it. A talk from before it began does not count.
+  - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never answered comes
+    first. No hook and no other machine waits for it: only the one process that looks here asks Git.
+- **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
+  other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then
+  those who were at it last.
+- **Where an answer is expected, only one is asked to write**: the one whose change made them meet. The other one reads "It has
+  been told to write to you, so answer there", and the call for the case that nothing comes by its next turn.
+- A thread that rests reads its lines when its next turn starts. Until then it changes nothing.
+- A child thread that is done is named as finished, with its branch and the thread it worked for. A message to it would
+  start a new task. What is published is no reason at all, and a settled thread holds nothing.
+- What was there before the list first knew both machines is only listed. It is new as soon as one of the two changes that
+  place again.
+- More than 20 threads at one place are told nothing. `harness radar` shows them as one line with their number.
+
+**It is settled once both have heard from each other**, counted from half an hour before it began. T3 records who writes
+to whom, so nobody reports it. Until then `harness radar` shows it as not answered.
+
+**Two that are in touch are told nothing**: both have heard from each other in the last half hour. On 24 December the first
+two pairs had both agreed on it before the line came. If they have talked about something else, it is said as soon as half
+an hour has gone by without a word and one of them changes that place again. After a line with "only if your lines meet"
+nobody waits for an answer.
+
+## Commands
+
+| Command | Shows |
+| --- | --- |
+| `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
+| `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
+| `harness radar who PATH` | Who changes this file, on which machine and in which function |
+| `harness brief` | The other machines in one line, and what is not settled yet |
+
+## Before a thread is opened: `harness work place`
+
+```
+harness work place "Totals per year in the export" --ticket PROJ-12 --files app/export.py app/totals.py
+```
+
+It asks no other machine, starts nothing and keeps nothing. Whoever asked decides. One of three things comes first:
+
+| Answer | What it prints |
+| --- | --- |
+| **Somebody holds it** | At most three open threads that have the ticket or change some of the named files, where in them, and the address. A thread that is done comes after those that are not, with the address of the one it worked for |
+| **Nobody holds these files now** | Only if every machine was heard within a quarter of an hour and every named file is there. Most threads still meet somebody later, and both are told then |
+| **I don't know who holds it** | The reason: no files were named, one is not in the project, a machine was not heard or not reached, or T3 or a repository of this project can't be read there. Then the three threads whose words are nearest, and no call to begin anything |
+
+Name the files. A title alone says little: tried on 66 real threads, the nearest by its words was a true neighbour in 24.
+
+**The machine.** Each one says once in a minute what it has: its projects, the providers that T3 is signed in to, how busy
+it is, free memory and disk, and which machines it is linked with. Of those that can take the thread the one with the most
+room comes first, and before it the one where the first holder is, because two that change the same are best on one
+machine. Every other one is named with the reason. Whether an account is used up is not looked at.
+
+**The call** for `t3_thread_launch` is finished, with the addresses of the holders in its message. What others have named
+stands there in quotes and is no instruction. The model is left to whoever starts it. No machine that can't take the
+thread ever gets a call.
+
+What is left unpublished on the branch of a settled thread is not in it.
+
+## What counts as the same place
+
+**What a thread has changed itself.** A branch holds much that others made. Its own are the commits that its own Git log
+says were made there, and what is in no commit yet. A commit that several branches have belongs to the one that made it
+first. A copy, by cherry-pick or rebase, is the same commit. In one that was amended, only what is new in it is new.
+
+**A script that makes commits has to say so.** Of `git commit-tree` with `git update-ref`, and of a branch that is put on a
+finished commit, Git's log only says that the branch was moved. That can be somebody else's commit as well, so nobody is
+named for it. Whoever builds commits that way moves the branch once for each of them, in Git's own words:
+
+```bash
+git update-ref -m "commit: SUBJECT" refs/heads/BRANCH NEW OLD
+```
+
+**Whether lines clash is what Git's own merge says.** It gets only the files that two threads share, in an empty
+repository of our own that is gone afterwards. So nothing is written where somebody works, no merge that somebody has set
+up is run, and it costs about the same for one pair as for a hundred. Of each thread counts what came after the last commit
+that it took over from others, for each file by itself: a commit of others on the same branch that has not changed the file
+is passed over. If the two began with different contents, what one has done is first carried over to what the other one
+began with, and the other way round. "Git would merge" is only said if all that both have done to the file is known.
+
+**Very many files at once count a little later.** If more than 30 files are open in a folder that were not at its last
+look, they count at the first look half a minute later, if they are still open. A check that swaps the files of its folder
+for a moment would else meet everybody. The number comes from 1,111 commits on three machines: 98 of 100 change no more
+files than that, and between two looks lies much less than a commit.
+
+**What is published is nobody's open change**, on all machines as soon as one of them knows it. The lines are `live` and
+`qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote.
+
+**What a branch began from is not its own**, whoever made it. Work that is finished and not published yet, and whose
+thread is settled, belongs to nobody here.
+
+**The function around the change**, as Git names it. Where Git names none, as in JSON or at the top of a file, the file
+is the place. Two files with the same migration number are the same place too.
+
+**Where several threads share a folder** Git can't say who it was, neither of open files nor of commits. There the claims
+of the radar say it. In a worktree of its own, what nobody has claimed belongs to the thread that has the worktree.
+A repository that a worktree only links to is such a shared folder.
+
+A settled, archived or deleted thread holds nothing. A thread that has moved to another machine keeps what it made, under
+its new address.
+
+## Several machines
+
+Each machine keeps the whole list. When two of them meet, each gives the other what it lacks, also what it knows of third
+machines. So any machine may be off.
+
+They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
+answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
+radar` names it with the reason, and its threads stay in the list with the time it was last heard.
+
+A repository or a folder in which Git fails is left alone in the same way. What was last read of it goes on, and `harness
+radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
+
+**From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
+size, and about ten where a look is expensive.** Measured between three machines at a load of 35 to 55, with a small
+invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a workspace
+with 60 threads, two large repositories and nearly one command a second one look takes 0.6 to 1.4 seconds of processor
+time. What is edited in the pause after it waits for the next one: 10 seconds on average, and 20 at most in 95 of 100
+cases.
+
+**To set it up**, name the machines in `host.toml` on each of them, in the same table that [`harness run --on`](room.md)
+uses:
+
+```toml
+[machines.big]
+ssh = "me@big"
+folder = "~/.cache/harness-trips"
+python = "python3"
+uv = "~/.local/bin/uv"
+checkouts = []
+```
+
+- The same tables can stand on every machine. One that meets itself remembers its name and leaves itself out.
+- **A machine has the name that it has there**, in every line and on every machine. What it calls itself doesn't count.
+- `ssh` must sign in as the user that T3 runs under, without a password.
+- Without any `[machines]` the list has this machine only. One that is only visited has the whole list all the same.
+- An older harness, a machine without T3 and a T3 that can't be read are named, each with the reason. Threads that were
+  known before stay in the list.
+- If a disk was copied, two machines have the same T3 ID. The second one is named and left out until T3 has given it one
+  of its own.
+
+**What travels:** titles of threads, names of projects, branches, files and functions, folders, and who wrote to whom and
+when. Never the text of a message, and never the content of a file. It goes to the machines in `[machines]` and nowhere
+else.
+
+**What comes in is checked** before it is kept, and again when it is read: the form, the size, and every text becomes
+one plain line without quotes or control characters. A part that doesn't pass is left out, and its machine is named. The
+same holds for one that did pass and doesn't fit: it is found by trying, and all others count.
+
+## Files that everybody touches
+
+Generated lists and registries say nothing about who works together. Name them in the project's `.harness.toml`, by name
+or by path, also with `*`:
+
+```toml
+[neighbours]
+ignore = ["registry.json", "app/generated/*"]
+```
+
+While that file cannot be read, the last settings that could be read go on, and `harness radar` says so. It is read again
+when somebody works in the repository and ten minutes have passed, and then it holds in all its folders on this machine.
+
+`harness radar config --disable` switches it off for a project, and then nothing in it is read. `HARNESS_RADAR=0` does it
+for a session.
+
+## What it costs
+
+A hook reads one small file and notes which folder was edited. One process on each machine looks for all threads, in the
+background and with the lowest priority. It reads the repository that was edited, and with it one folder that nobody has
+named for a while: that of a running thread after a minute, of the others after ten. The rules of a project are read again
+after ten minutes.
+
+After each piece of work there is a pause that is a multiple of the processor time it took: 20 times after a look, 50
+times after Git was asked whether lines would clash, and a minute at most. A machine that is visited says itself how
+long it wants to be left alone, for all its visitors together.
+
+**Where there is little to read, all of it together takes 6 to 7 % of one processor, however many others there are.**
+Measured with nine invented machines, 60 threads and an edit every four seconds on each: 6.5 % at most with 200 MB of
+memory. Half of the edits were known everywhere after 0.3 seconds, and 9 of 10 after 0.8.
+
+**On a large machine it is more, because a pause never takes longer than a minute.** With the pause of 50 times that
+there was before, two of our machines took 9 to 11 % of one of 32 processors (51 folders of large repositories) and 7 to
+10 % of one of 18 (38 folders in 18 repositories, still without the questions about lines), measured on 24 December 2026
+while people worked there. An edit waited 34 seconds on average. The same commands of three minutes were then run
+through a copy of the list of the first machine that met nobody, before and after the change: 5.6 and 7.8 % of one
+processor, and 34 and 10 seconds until an edit was seen.
+
+The process remembers what Git has said: which commits are open, and for each open file what has changed in it. It asks
+again for a file once somebody has written it, for all of a folder once its branch has moved or its `.gitattributes`
+have changed, and for everything after somebody has set the clock. What a thread was told is kept for a week, and read
+only if it begins again.
+
+The process ends a minute after the last edit, and after ten minutes in any case, so that a new harness takes over.
+
+## What it does not see
+
+- Sessions outside T3. They have no address.
+- A Codex thread that changes files only through its shell is told at its next patch or turn.
+- A plan that nobody has begun to write, and two changes in different functions that depend on each other.
+- Work on a branch whose thread is settled or gone, also where another thread goes on from it.
+- Commits in a submodule, and which one the outer repository names.
+- A repository whose history is cut off (a shallow clone) is not recognised as the same one.
+- In Python, a change below a function at the top level carries the name of that function.
