@@ -203,16 +203,19 @@ def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
     return {plan.tests[i] for i in cast(list[int], positions)}
 
 
-def _compared(plan: dict[str, Any]) -> bool | None:
+def _compared(plan: dict[str, Any], beside: list[str]) -> bool | None:
     """Whether what the tests read is what the tree has. None: nothing here says that it was compared.
 
     Only what a plan shows counts. A folder without Git has no tree to compare with. A run
     names its files there once the repositories are compared. An older build ended before that.
+    They have to be those that this check names itself, in `beside`. A repository whose `.git`
+    goes away during the run is none of them.
     """
     if plan.get("scope") == "unbound":
         return False
     if plan.get("scope") == "plain":
-        return True if plan.get("paths") else None
+        left = (plan.get("paths"), plan.get("path_count"))
+        return True if beside and left == (beside[:3], len(beside)) else None
     return True if plan.get("members") and "reason" not in plan else None
 
 
@@ -262,7 +265,7 @@ class StrictCheck:
                     )
         if not self.required and not self.note:
             self.note = "The current strict rules require no test for these targets."
-        beside = sorted(
+        self.beside = beside = sorted(
             (repo / name).relative_to(ws).as_posix()
             for repo, names in grouped.items()
             if verify_inputs.without_git(repo)
@@ -285,7 +288,7 @@ class StrictCheck:
         if self.submit and proof_plan.settings_unproved(receipt):
             return False
         recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
-        if gaps is None and _compared(recorded) is None:
+        if gaps is None and _compared(recorded, self.beside) is None:
             return False
         valid = receipts.receipt_has_executed_tests(receipt)
         steps = [
@@ -323,7 +326,7 @@ class StrictCheck:
 
     def check_inputs(self, plan: dict[str, Any]) -> bool:
         """Check the input binding after coverage and any missing requirement."""
-        matched = _compared(plan)
+        matched = _compared(plan, self.beside)
         if matched:
             return True
         unread = matched is None

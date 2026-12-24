@@ -422,6 +422,9 @@ def test_a_damaged_repository_is_refused_and_named_beside_a_healthy_one(
         # What two older builds wrote about such a run without comparing the repository.
         {"version": 1, "scope": "plain", "reason": "plain"},
         {"version": 1, "scope": "unknown", "reason": "proof_git_unavailable"},
+        # Others were left out than this check names, or more of them.
+        {"scope": "plain", "reason": "plain", "path_count": 1, "paths": ["api/api.py"]},
+        {"scope": "plain", "reason": "plain", "path_count": 2, "paths": ["README.md"]},
     ],
 )
 def test_an_older_record_of_a_mixed_run_is_not_believed(
@@ -443,6 +446,48 @@ def test_an_older_record_of_a_mixed_run_is_not_believed(
     assert failure["rule"] == "strict.inputs_unbound"
     test.write_text(committed)
     assert _invoke(capsys, repo, *check, expected=0)["ok"]
+
+
+def test_a_repository_that_goes_away_during_the_run_is_no_folder_without_git(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It has no test of its own in the check, so nothing else would notice."""
+    _repositories(repo, "api", "web")
+    test = repo / "api/test_api.py"
+    test.write_text(
+        "import os\n\n\ndef test_value():\n"
+        "    if os.path.exists('../web/.git'):\n"
+        "        os.rename('../web/.git', '../web/gone')\n"
+    )
+    git(repo / "api", "commit", "-qam", "a test that moves it away")
+    words = "web/more/words.txt"
+    for more in ((), ("README.md",)):
+        check = ["land-check", "--strict", "api/api.py", words, *more]
+        said = _invoke(capsys, repo, *check, expected=3)
+        (failure,) = said["actionable_failures"]
+        assert failure["rule"] == "strict.git_unavailable"
+        # From now on it has none, and the check says so.
+        said = _invoke(capsys, repo, *check, expected=0)
+        assert _beside(*more, words) in said["strict_note"]
+        # That run says nothing about the repository when it is back.
+        (repo / "web/gone").rename(repo / "web/.git")
+        _invoke(capsys, repo, *check, expected=3)
+        (repo / "web/gone").rename(repo / "web/.git")
+
+
+def test_many_files_beside_a_repository_are_counted_and_believed_again(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _repositories(repo, "api")
+    (repo / "notes").mkdir()
+    names = [f"notes/{n}.txt" for n in range(5)]
+    for name in names:
+        (repo / name).touch()
+    check = ["land-check", "--strict", "api/api.py", *names]
+    for cached in (False, True):
+        said = _invoke(capsys, repo, *check, expected=0)
+        assert _beside(*names[:3], more=" and 2 more") in said["strict_note"]
+        assert said["receipt"]["cached"] is cached
 
 
 def test_a_passing_mapped_test_does_not_cover_another_source(
