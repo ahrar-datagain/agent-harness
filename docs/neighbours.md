@@ -17,19 +17,22 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
 
 - **A line comes only if there is something to do.** That is one of three things:
   - What the two share is a tenth or more of what one of them changes. Whoever takes away or rewrites a whole file shares
-    every place in it. Then all that they share is named.
-  - Both have a migration with the same number.
-  - Both changed the same function within an hour of each other, and no more than three threads change it. What more of
-    them change is mostly a large screen or a helper of many tests.
+    every place in it. Then all that they share is named, and both are told.
+  - Both have a migration with the same number. Both are told.
+  - Both change the same function, however long ago, and no more than three threads change it. Both are told "Write to it
+    only if your lines meet". Nobody can see from here whether they do, so nobody waits for an answer. What more than
+    three threads change is mostly a large screen or a helper of many tests.
 - **Everything else is a small part and only listed**, in `harness radar` and `harness radar who`. Most threads of a large
   project share something small with many others. A small part that grows is told then.
-- **Both are told**, each by its own machine, and once for each pair and place. More edits there are no new reason.
-- **Only one of the two is asked to write**, the one whose change made them meet. The other one reads "It has been told
-  to write to you, so answer there", and the call for the case that nothing comes by its next turn.
+- **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
+  other threads are named in one reading: first those that wait for an answer, then those who were at it last.
+- **Where an answer is expected, only one is asked to write**: the one whose change made them meet. The other one reads "It has
+  been told to write to you, so answer there", and the call for the case that nothing comes by its next turn.
 - A thread that rests reads its lines when its next turn starts. Until then it changes nothing.
-- A child thread that is done is named as finished, with the thread it worked for. A message to it would start a new task.
-- What was there before the list first knew both machines is only listed. As soon as one of the two changes that place
-  again, both are told.
+- A child thread that is done is named as finished, with its branch and the thread it worked for. A message to it would
+  start a new task. What is published is no reason at all, and a settled thread holds nothing.
+- What was there before the list first knew both machines is only listed. It is new as soon as one of the two changes that
+  place again.
 - More than 20 threads at one place are told nothing. `harness radar` shows them as one line with their number.
 
 **It is settled once both have heard from each other**, counted from half an hour before it began. T3 records who writes
@@ -37,7 +40,8 @@ to whom, so nobody reports it. Until then `harness radar` shows it as not answer
 
 **Two that are in touch are told nothing**: both have heard from each other in the last half hour. On 24 December the first
 two pairs had both agreed on it before the line came. If they have talked about something else, it is said as soon as half
-an hour has gone by without a word and one of them changes that place again.
+an hour has gone by without a word and one of them changes that place again. After a line with "only if your lines meet"
+nobody waits for an answer.
 
 ## Commands
 
@@ -123,6 +127,10 @@ or by path, also with `*`:
 [neighbours]
 ignore = ["registry.json", "app/generated/*"]
 ```
+
+While that file cannot be read, the last settings that could be read go on, and `harness radar` says so. A change holds for
+a thread that works within ten minutes, and for one that rests when its folder is read again: that took up to 42 minutes
+on a machine with 50 folders.
 
 `harness radar config --disable` switches it off for a project, and then nothing in it is read. `HARNESS_RADAR=0` does it
 for a session.
