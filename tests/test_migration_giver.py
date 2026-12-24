@@ -5,6 +5,7 @@
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -18,10 +19,12 @@ import pytest
 import harness_cli
 from harness_core import (
     files,
+    handoff,
     locks,
     machines,
     migration_giver,
     migration_map,
+    move,
     paths,
     radar,
 )
@@ -402,6 +405,50 @@ def test_it_is_given_back_there(pair: Pair) -> None:
     assert pair.slots() == [("1159", "y")]
     assert give_back(b, "y", "1159")["updated"] == 1 and not pair.slots()
     assert give_back(b, "y", "1158")["updated"] == 1
+
+
+def test_whoever_takes_over_sees_what_is_reserved_there(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What was asked for here holds up a hand-off as before. What others asked for is only named, on both sides."""
+    a, b = pair.a, pair.b
+    take = radar.Actor("another", "codex", True, observed=frozenset({"another"}))
+
+    def handed(world: Any) -> tuple[list[str], list[str], str]:
+        state = handoff.collect_state(world.config, world.repo, take, full=True)
+        verdict = handoff.safe_point(state)
+        held = [r for r in verdict["reasons"] if r["code"] == "migration_reserved"]
+        far = [slot["revision"] for slot in state["migrations_far"]]
+        text = handoff.render(state | {"draft": True}, verdict, None)
+        return [r["subject"] for r in held], far, text
+
+    b.map()
+    assert "\nNote: reservations of giver: not read yet. " in handed(b)[2]
+    # Each machine has a name of its own.
+    host = socket.gethostname()
+    monkeypatch.setattr(socket, "gethostname", lambda: "b")
+    assert ask(a, a.repo, "x")["revision"] == "1158"
+    assert ask(b, b.repo, "y", slug="mine")["revision"] == "1159"
+    give(a, "lead", "1190 = y")
+    assert migration_giver.refresh(b.config, [b.repo]) == ""
+    before = pair.asked()
+    held, far, text = handed(b)
+    assert (held, far) == (["app:1159"], ["1158"]) and pair.asked() == before
+    assert '"1158"' in text and "Numbers given out: 1, see" in text
+    assert "reservations of giver" not in text
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    held, far, text = handed(a)
+    assert (held, far) == (["app:1158"], ["1159"]) and " on b" in text
+    # A thread that moves hears where its numbers are.
+    said = "the migration number {} stays reserved for it {}"
+    ours = [said.format(n, "on giver") for n in ("1159", "1190")]
+    stays = move._held  # pyright: ignore[reportPrivateUsage]
+    assert stays(b.config, "y", b.repo) == ours
+    assert stays(a.config, "x", a.repo) == [said.format("1158", "here")]
+    # What is said is as old as the copy, and says so.
+    copy = migration_giver.copied(b.config, b.repo)
+    migration_giver.keep(b.config, b.repo, copy | {"at": time.time() - 26 * 60})
+    assert "\nNote: reservations of giver: 26 min ago. " in handed(b)[2]
 
 
 def test_landing_and_finishing_never_wait_for_the_line(pair: Pair) -> None:

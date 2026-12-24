@@ -214,6 +214,10 @@ read, says how old they are, and names no next number. The reader in the backgro
 minutes, and only while somebody works here. Nothing is decided by this copy. Landing and `work done` don't ask either:
 a number that lands here is settled there once the line is fetched there.
 
+`harness work handoff` and `harness move` name the numbers from this copy too, and the hand-off says how old it is. A
+number that was asked for on this machine holds up a hand-off here, as before. One that was asked for on another machine
+is only named, also on the machine that has the list.
+
 What was reserved here before stays in the list here, and `release` finds it.
 
 ## Settings

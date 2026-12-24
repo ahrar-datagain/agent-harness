@@ -216,6 +216,30 @@ def refresh_if_old(config: paths.HarnessPaths, main: Path) -> None:
             refresh(config, [main])
 
 
+def reserved(
+    config: paths.HarnessPaths, ws: Path, strict: bool = False
+) -> tuple[list[Row], str]:
+    """Every open reservation of a workspace, for whoever takes over there: those of the list here, and those of the
+    machine that gives the numbers as they were last read, with how long ago that was. Nobody is asked.
+
+    `machine` is where a reservation is if not here, and `asked_here` whether somebody on this machine wanted it."""
+    rows = locks.list_migrations(config, ws, strict=strict)
+    found = [s | {"machine": "", "asked_here": not view.far(s)} for s in rows]
+    ws, ages = radar.canonical_workspace(ws), list[float]()
+    if name := giver(config):
+        for main in dict.fromkeys(radar.repo_owner(r) or r for r in parity.members(ws)):
+            copy, key = copied(config, main), radar.repo_key(main, ws)
+            if copy or view.nexts(config.state, main, parity.store(main)):
+                ages.append(copy.get("at", 0))
+            for slot in copy.get("slots", ()):
+                if slot["status"] == "reserved":
+                    here = view.far(slot) == f" on {socket.gethostname()}"
+                    slot |= {"repo": key, "machine": name, "asked_here": here}
+                    found.append(slot)
+    old = {"machine": name, "at": min(ages)} if ages else None
+    return found, view.copied(old, time.time()).removeprefix(" · ")
+
+
 def copied(config: paths.HarnessPaths, main: Path) -> Row:
     with suppress(sqlite3.Error, OSError, ValueError):
         with view.opened(view.store(config.state, parity.store(main))) as db:

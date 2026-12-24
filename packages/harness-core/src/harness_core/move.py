@@ -37,6 +37,7 @@ from harness_core import (
     host,
     locks,
     machines,
+    migration_giver,
     move_code,
     move_t3,
     move_there,
@@ -385,8 +386,9 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
             f"The thread holds the lock {', '.join(held)}, and others here wait for it. Release it first."
         )
     left = [
-        f"the migration number {one['revision']} stays reserved for it here"
-        for one in locks.list_migrations(config, folder)
+        f"the migration number {one['revision']} stays reserved for it {where}"
+        for one in migration_giver.reserved(config, folder)[0]
+        for where in [f"on {one['machine']}" if one["machine"] else "here"]
         if one.get("owner_thread") in mine
     ]
     for store in (config.state / "teams").glob("*/work.sqlite3"):
