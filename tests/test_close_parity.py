@@ -2740,11 +2740,39 @@ def test_what_an_item_was_started_on_stays_with_that_branch(
     assert below[:7] in said and "unfinished" in said
     assert f"commit {below}" in shown_by_the_only_git_command(said)
     assert "hand in a commit without them, or close unverified" in said
-    # Only somebody who knows whose they are leaves them out. That is the one step.
-    assert "put the item's branch on the published commit" in said
+    # Only somebody who knows whose they are leaves them out.
     git(area, "reset", "-q", "--hard", LINE)
     submit(config, area, wid)
     closed = close()
+    assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
+
+
+def test_a_parent_branch_that_was_landed_and_removed_takes_one_step(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """The usual day. The landing has another commit, and the line has the item's change alone."""
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "branch", "next", LINE)
+    git(root, "worktree", "add", "-qb", "parent", str(above), LINE)
+    below = change(above, "1\n2\n3\n4\nof the parent\n")
+    git(root, "worktree", "add", "-qb", "topic", str(area), "parent")
+    wid = start(config, area, "item")
+    change(area, "mine\n2\n3\n4\nof the parent\n")
+    submit(config, area, wid)
+    git(above, "switch", "-q", "next")
+    change(above, "somebody else's", "other")
+    git(above, "cherry-pick", below)
+    git(root, "worktree", "remove", "--", str(above))
+    git(root, "branch", "-D", "parent")
+    git(root, "update-ref", LINE, change(root, "mine\n2\n3\n4\n5\n"))
+    refused = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = refused["decision"]["parity"]["issues"]
+    assert not refused["ok"] and f"{below[:7]} " in issue["message"]
+    assert "leave them in: have the lead publish that landing too" in issue["message"]
+    git(root, "merge", "-q", "--no-edit", "next")
+    git(root, "update-ref", LINE, "main")
+    closed = work.done_work(config, root, WRITER, work_id=wid)
     assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
 
 

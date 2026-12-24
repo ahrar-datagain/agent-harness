@@ -220,12 +220,11 @@ The close goes through without somebody else's commits, and names the files in w
 lacks something of them. Wherever a refusal sends somebody to publish commits from before the
 start or from another branch, it names them, and prints a `git log` to look whose they are. The
 way on is to publish them too, or a hand-in without them, or the unverified close. In the usual
-case the parent branch was removed with its worktree after its landing, and the line got this
-item's change alone. That takes one step: put the item's branch on the published commit that has
-the item's own change, and hand that in. No command that takes commits out is printed: whose a
-commit is stays a guess where no log says it, and only somebody who knows takes work out of a
-branch. What the item's own branch made before the start is named apart, as work that has to be
-published too.
+case the parent branch was landed and then removed with its worktree, and the line got this
+item's change alone. That takes one step, and the commits stay in: once that landing is published
+too, the same close goes through. No command that takes commits out is printed: whose a commit is
+stays a guess where no log says it, and only somebody who knows takes work out of a branch. What
+the item's own branch made before the start is named apart, as work that has to be published too.
 
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count. A close needs

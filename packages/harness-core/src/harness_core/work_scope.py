@@ -1557,10 +1557,9 @@ def _member_issues(
                 " With it come commits from before the start or from another branch that"
                 f" {label} does not have: {titles(others)}. Look whose they are with"
                 f" `{log}`. What is the item's own among them has to be published too."
+                " If their branch was landed and removed since, leave them in: have the lead"
+                " publish that landing too, and close again."
                 f" If they are somebody else's, hand in a commit without them{without}."
-                " If their branch was landed and removed since, one step is enough: put the"
-                " item's branch on the published commit that has the item's own change, and"
-                " hand that in."
             )
         if own:
             said += (
