@@ -33,8 +33,10 @@ trusted already bring it along.
 - T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between a line of shell ends the
   hook after about 1 ms, before Python starts. A step that does ask costs about 0.1 s.
 - What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
-- One that was sent for a later turn on purpose says so. The result of a child is shown without a call, because T3 brings it
-  itself. Commands such as `/compact` are only counted.
+- One that was sent for a later turn on purpose says so.
+- **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.
+  Some only T3 can deliver: the result of a child, one that asks for a fresh session or for a result as data, and a task of its
+  own. They are shown without a call. A message such as `/compact` says that T3 carries out a command itself.
 - A helper inside the turn sees nothing.
 - If T3 cannot be read, the step goes on without this, and `harness radar` names it.
 
@@ -61,8 +63,8 @@ Where a machine already has one, `host.toml` says where it keeps what it has sho
 others = ["~/.local/state/FOLDER"]
 ```
 
-There it has one `THREAD.json` for each thread, with `last_read` in seconds and `shown` by the ID of the queued run. In the name of
-the file everything but letters, digits, `.`, `_` and `-` is a `_`. As long as that hook looks whenever this one does, this
+There it has one `THREAD.json` for each thread, with `last_read` in seconds, written at each look and also if nothing waits, and
+`shown` by the ID of the queued run. In the name of the file everything but letters, digits, `.`, `_` and `-` is a `_`. As long as that hook looks whenever this one does, this
 one stays silent for the thread. It does not matter for which projects or providers the other one is there. If it stops, this
 one speaks at the next look, and does not repeat what was shown.
 
