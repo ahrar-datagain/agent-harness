@@ -156,7 +156,11 @@ def _have(db: Any, now: float) -> Row:
 
 def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
     """If this list was lost here once, the others still know which numbers it has given, and would not believe a lower
-    one. So what this machine says goes on from there. A repository that it does not speak of any more has nobody."""
+    one. So what this machine says goes on from there. A repository that it does not speak of any more has nobody.
+
+    Until somebody has looked here again, it can say nothing of itself, and the others keep what they know."""
+    if not migration_view.kept(db, "mark"):
+        return
     given: dict[str, int] = theirs["machines"].get(here, {}).get("parts", {})
     empty = packed({}, now)
     db.executemany(
@@ -245,18 +249,16 @@ class _Line:
         with suppress(ProcessLookupError):
             os.killpg(self.proc.pid, signal.SIGKILL)
 
-    def close(self) -> int | None:
-        """Without anything more to read the other end is done. Returns how it ended, if it did so by itself."""
+    def close(self) -> None:
+        """Without anything more to read the other end is done. `why` says how it ended, if it did so by itself."""
         assert self.proc.stdin and self.proc.stdout
         with suppress(OSError):
             self.proc.stdin.close()
         with suppress(subprocess.TimeoutExpired):
             self.proc.wait(2)
-        code = self.proc.poll()
         self._stop()
         self.proc.wait()
         self.proc.stdout.close()
-        return code
 
     def meet(self, state: Path, name: str, token: str) -> tuple[Row, bool]:
         """Give this machine what it lacks and take what is lacking here. Returns who it is and how long it is to be left
@@ -322,8 +324,14 @@ def _only_once(db: Any, name: str, id_: str) -> None:
         raise _Gone(why, id_)
 
 
-def _others(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
-    """The machines that this one may ask. With wrong settings it asks none, and says so.
+def cannot(db: Any, name: str, why: str) -> None:
+    """Say why this machine meets nobody, where the machines stand that were not reached."""
+    line = name, time.time(), 0, "", why, ""
+    db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
+
+
+def _others(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]] | None:
+    """The machines that this one may ask. With wrong settings nobody knows them, and that is said.
 
     All machines can have the same settings, so one that knows its own name leaves it out."""
     from harness_core import machines
@@ -333,9 +341,8 @@ def _others(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         try:
             rows = machines.load(config)
         except HarnessError as exc:
-            line = "host.toml", time.time(), 0, "", exc.code, ""
-            db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
-            return {}
+            cannot(db, "host.toml", exc.code)
+            return None
     return {name: row for name, row in rows.items() if name != me}
 
 
@@ -388,12 +395,14 @@ class Teller:
         """Begin to meet those that are due now."""
         self.back.clear()
         self.under_way = {n: f for n, f in self.under_way.items() if not f.done()}
-        known = _others(self.config)
+        others = _others(self.config)
+        known = others or {}
         with neighbours.writing(self.state) as db:
             ask = "SELECT coalesce(max(at), 0) FROM kept WHERE name = 'news'"
             news, lines = str(db.execute(ask).fetchone()[0]), _lines(db)
-            gone = [(name,) for name in lines.keys() - known.keys() if known]
-            db.executemany("DELETE FROM lines WHERE name = ?", gone)
+            if others is not None:
+                gone = [(name,) for name in lines.keys() - known.keys()]
+                db.executemany("DELETE FROM lines WHERE name = ?", gone)
         now = time.time()
         waits = {
             name: _due(lines.get(name), news, now)
@@ -420,7 +429,6 @@ class Teller:
             if new:
                 self.new.set()
         except _Myself:
-            self.open.pop(name).close()
             with neighbours.writing(self.state) as db:
                 _called(db, name, True)
                 db.execute("DELETE FROM lines WHERE name = ?", (name,))
@@ -442,22 +450,23 @@ class Teller:
     def _talk(self, name: str, row: Mapping[str, Any]) -> tuple[Row, bool]:
         if line := self.open.pop(name, None):
             # It may have ended since. Then this is a new beginning, and no fault of anybody.
-            with suppress(_Gone, OSError):
-                found = line.meet(self.state, name, self.token)
-                self.open[name] = line
-                return found
-            line.close()
-        line = self.open[name] = _Line(row)
+            with suppress(_Silent, OSError):
+                return self._meet(name, line)
+        line = _Line(row)
         try:
-            return line.meet(self.state, name, self.token)
-        except _Myself:
-            raise
+            return self._meet(name, line)
         except _Silent, BrokenPipeError:
-            code = self.open.pop(name).close()
-            raise _Gone(_why(code) or "no answer") from None
+            raise _Gone(_why(line.proc.returncode) or "no answer") from None
+
+    def _meet(self, name: str, line: _Line) -> tuple[Row, bool]:
+        """A line stays open only if all went well."""
+        try:
+            found = line.meet(self.state, name, self.token)
         except BaseException:
-            self.open.pop(name).close()
+            line.close()
             raise
+        self.open[name] = line
+        return found
 
 
 def compare_here(state: Path) -> None:
@@ -538,7 +547,9 @@ def _look_again(config: paths.HarnessPaths) -> None:
         suppress(HarnessError),
         files.exclusive_lock(beside / "look.lock", timeout_s=0),
     ):
-        with neighbours.opened(config.state) as db:
+        last = None
+        # The look makes a broken one anew.
+        with suppress(sqlite3.DatabaseError), neighbours.opened(config.state) as db:
             ask = "SELECT max(at) FROM kept WHERE name = 'here'"
             last = db.execute(ask).fetchone()[0] if db else None
         if last is None or not 0 <= time.time() - last < STALE_S:

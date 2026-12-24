@@ -165,7 +165,9 @@ def about(things: list[Row], now: float) -> list[str]:
     """What is said about one other thread, in two lines."""
     peer, place = things[0], _where(things)
     if crowd := peer.get("crowd"):
-        path = peer["path"]
+        from shlex import quote  # Only here. Most hooks have nothing to say.
+
+        path = quote(peer["path"])
         return [
             f"{crowd} other threads change {place} as well. `harness radar who {path}` names them. A file that everybody"
             " touches belongs in `[neighbours] ignore` of the project's .harness.toml."
@@ -562,7 +564,7 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
         out.append(found["trouble"])
     if names:
         out.append(
-            f"Threads on {migration_view.listed(names)} may be missing here, {MORE}."
+            f"Threads on {migration_view.listed([*dict.fromkeys(names)])} may be missing here, {MORE}."
         )
     peers = [
         things

@@ -531,7 +531,7 @@ def test_all_machines_can_have_the_same_settings(
     one.meets(one, two)
     one.look()
     others = neighbours_meet._others(one.config)  # pyright: ignore[reportPrivateUsage]
-    assert set(others) == {"two"}, "it does not visit itself again"
+    assert set(others or ()) == {"two"}, "it does not visit itself again"
     # And here it has the name that is in the settings.
     assert [m["name"] for m in one.seen()["machines"]] == ["one", "two"]
 

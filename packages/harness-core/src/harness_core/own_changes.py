@@ -379,6 +379,23 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
     return [(repo, parity.store(repo).resolve()) for repo in parity.members(top)]
 
 
+def linked(folder: Path) -> list[str]:
+    """The repositories that a folder has only a link to, where they really lie."""
+    if not folder.is_dir():
+        return []
+    with os.scandir(folder) as inside:
+        links = [one.path for one in inside if one.is_symlink()]
+    return sorted(
+        {os.path.realpath(at) for at in links if os.path.lexists(f"{at}/.git")}
+    )
+
+
+def around(folder: Path) -> list[tuple[Path, Path]]:
+    """All repositories that somebody in this folder can change: `checkouts`, and those that it links to."""
+    links = [one for at in linked(folder) for one in checkouts(Path(at))]
+    return [*dict.fromkeys([*checkouts(folder), *links])]
+
+
 def published(
     repo: Path, wanted: Sequence[str], told: Collection[str]
 ) -> tuple[list[str], list[str]]:

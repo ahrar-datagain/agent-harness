@@ -44,6 +44,7 @@ from harness_core.neighbours_meet import (
     PAUSE,
     RARELY_S,
     Teller,
+    cannot,
     compare_here,
     cpu,
     my_name,
@@ -88,6 +89,20 @@ def _folders(seen: threads.Look) -> dict[str, _Folder]:
     for to, folder in seen.moved.values():
         if folder not in found:
             add(folder, True, to, False)
+    return found
+
+
+def _shared(
+    who: Mapping[str, _Folder], folders: Mapping[str, Row]
+) -> dict[str, _Folder]:
+    """The repositories that a worktree only links to. All who have such a link work in the same folder."""
+    found: dict[str, _Folder] = {}
+    for at, folder in who.items():
+        for link in folders[at].get("links", ()):
+            one = who.get(link) or found.setdefault(link, _Folder(link, False))
+            if not one.own:
+                one.people += folder.people
+                one.active |= folder.active
     return found
 
 
@@ -382,13 +397,28 @@ def look(
     try:
         return one.run()
     except sqlite3.DatabaseError as exc:
-        if isinstance(exc, sqlite3.OperationalError):
-            raise
-        # The list is broken. All of it can be read again, and what was told before is then only listed.
-        for end in ("", "-wal", "-shm"):
-            # harness: allow-private-unlink The list in our own private state, which nobody can read any more.
-            Path(f"{neighbours.store(config.state)}{end}").unlink(missing_ok=True)
+        _anew(config.state, exc)
         return one.run()
+
+
+def _anew(state: Path, exc: sqlite3.DatabaseError) -> None:
+    """Take a broken list away. All of it can be read again, and what was told before is then only listed."""
+    if isinstance(exc, sqlite3.OperationalError):
+        raise exc
+    for end in ("", "-wal", "-shm"):
+        # harness: allow-private-unlink The list in our own private state, which nobody can read any more.
+        Path(f"{neighbours.store(state)}{end}").unlink(missing_ok=True)
+
+
+def _whole(state: Path) -> None:
+    """See to it that the list can be read, before anybody relies on it for ten minutes."""
+    try:
+        with neighbours.writing(state) as db:
+            said = db.execute("PRAGMA quick_check(1)").fetchone()[0]
+            if said != "ok":
+                raise sqlite3.DatabaseError(said)
+    except sqlite3.DatabaseError as exc:
+        _anew(state, exc)
 
 
 @dataclass
@@ -420,9 +450,12 @@ class _Look:
             return self.troubled(seen)
         who = _folders(seen)
         languages = own_changes.attributes(files_beside(state))
-        settings = {at: kept.get(f"settings:{at}", (0.0, {}))[1] for at in who}
-        folders = {at: kept.get(f"folder:{at}", (0.0, {}))[1] for at in who}
+        settings: dict[str, Row] = {}
+        folders: dict[str, Row] = {}
         read = self.folders(who, kept, folders, settings, languages)
+        shared = _shared(who, folders)
+        read |= self.folders(shared, kept, folders, settings, languages)
+        who |= shared
         of_git: dict[str, set[str]] = defaultdict(set)
         lines: dict[str, dict[str, None]] = defaultdict(dict)
         for at, one in folders.items():
@@ -502,9 +535,9 @@ class _Look:
         }
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
-            _, last = own(db, seen.machine).get(THREADS, (0, empty))
-            said = {**last, "trouble": seen.trouble}
-            news = bool(say(db, seen.machine, {THREADS: said}, self.now))
+            number, last = own(db, seen.machine).get(THREADS, (0, empty))
+            said = {THREADS: {**last, "trouble": seen.trouble}}
+            news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
             if news:
                 keep(db, self.now, news=self.now)
@@ -523,6 +556,9 @@ class _Look:
         may have. What was read is kept a few at a time, so that a first look that is cut off goes on from there."""
         from harness_core import radar
 
+        for at in who:
+            settings[at] = kept.get(f"settings:{at}", (0.0, {}))[1]
+            folders[at] = kept.get(f"folder:{at}", (0.0, {}))[1]
         named = [Path(folder) for folder in self.asked]
         of: dict[Path, bool] = {}
         rules: dict[str, Row] = {}
@@ -553,14 +589,14 @@ class _Look:
 
                 def one_of_them(at: str, off: Collection[str] = off) -> Row:
                     if at in off:
-                        return {"checkouts": [], "loose": {}, "read": []}
+                        return {"checkouts": [], "links": [], "loose": {}, "read": []}
                     return _read(languages, at, named, folders[at])
 
                 fresh = pool.map(one_of_them, some)
                 for at, one in zip(some, fresh, strict=True):
                     read.update(one["read"])
                     self.loose |= folders[at].get("loose", {})
-                    folders[at] = {key: one[key] for key in ("checkouts", "loose")}
+                    folders[at] = {k: said for k, said in one.items() if k != "read"}
                     new[f"folder:{at}"] = folders[at]
                     inside = [checkout for checkout, _ in one["checkouts"]]
                     if at in old or {*inside} - settings[at]["of"].keys():
@@ -595,7 +631,9 @@ def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
     again. `read` has the ones that were."""
     inside = [one for one in named if one.is_relative_to(at)]
     checkouts: list[list[str]] = []
+    links: list[str] = []
     with suppress(*ERRORS):
+        links = own_changes.linked(Path(at))
         found = own_changes.checkouts(Path(at))
         checkouts = [[os.path.realpath(one), str(git)] for one, git in found]
     loose: Row = {}
@@ -616,7 +654,7 @@ def _read(languages: str, at: str, named: Sequence[Path], before: Row) -> Row:
                     path: own_changes.dated(when, places, last.get(path, {}))
                     for path, (when, places) in said.items()
                 }
-    return {"checkouts": checkouts, "loose": loose, "read": read}
+    return {"checkouts": checkouts, "links": links, "loose": loose, "read": read}
 
 
 def _this_machine(db: Any, here: str, now: float) -> None:
@@ -650,12 +688,17 @@ def _say_all(
 
     def about(t: threads.Thread) -> Row:
         at = t.folder or t.root
-        in_ = work.folders.get(at, {}).get("checkouts", ())
+        there = (at, *work.folders.get(at, {}).get("links", ()))
+        in_ = [
+            git
+            for folder in there
+            for _, git in work.folders.get(folder, {}).get("checkouts", ())
+        ]
         same = "title project branch parent ticket finished state last".split()
         return {
             **{key: getattr(t, key) for key in same},
             **{"folder": at, "own": bool(t.folder)},
-            "repos": sorted({ids[git] for _, git in in_ if git in ids}),
+            "repos": sorted({ids[git] for git in in_ if git in ids}),
         }
 
     rows = {t.id: about(t) for t in work.seen.threads}
@@ -690,12 +733,29 @@ def reader() -> None:
     minute. It never stays for long, or a new harness would not come to anything."""
     quietly(LIMIT_S)
     config = paths.resolve()
-    state, beside = config.state, files_beside(config.state)
-    # Somebody from another machine may just be looking. That is over soon.
-    with files.exclusive_lock(beside / "look.lock", timeout_s=ANSWER_S):
-        teller, memory = Teller(config), Memory()
-        # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
-        stays = files.open_sqlite(neighbours.store(state))
+    state, lock = config.state, files_beside(config.state) / "look.lock"
+    try:
+        # Somebody from another machine may just be looking. That is over soon.
+        with files.exclusive_lock(lock, timeout_s=ANSWER_S):
+            more = _reads(config)
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            with suppress(*neighbours.broken()), neighbours.writing(state) as db:
+                cannot(db, "this machine", exc.code)
+        return
+    if more and neighbours.starts(state, time.time()):
+        neighbours.begin()
+
+
+def _reads(config: paths.HarnessPaths) -> bool:
+    """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
+    nobody else knows."""
+    state = config.state
+    _whole(state)
+    teller, memory = Teller(config), Memory()
+    # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
+    stays = files.open_sqlite(neighbours.store(state))
+    try:
         stays.execute("SELECT count(*) FROM kept").fetchone()
         began = last = time.monotonic()
         ready = next_ = used = compared = 0.0
@@ -736,11 +796,13 @@ def reader() -> None:
                     break
                 teller.new.set()
             time.sleep(LOOKS_S)
+    except BaseException:
+        # Or nobody would begin again until the mark is old.
+        neighbours.leaves(state)
+        raise
+    finally:
         teller.ends()
-        if teller.new.is_set():
-            compare_here(state)
         stays.close()
-    # What nobody has looked at yet, or nobody knows, is for the next one.
-    more = neighbours.noted(state) or teller.due() < float("inf")
-    if more and neighbours.starts(state, time.time()):
-        neighbours.begin()
+    if teller.new.is_set():
+        compare_here(state)
+    return bool(neighbours.noted(state)) or teller.due() < float("inf")

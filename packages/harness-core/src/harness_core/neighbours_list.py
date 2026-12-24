@@ -12,7 +12,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
-from math import isfinite
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -34,6 +33,8 @@ LARGEST: Final = 1 << 25
 """How much a part or an answer may be when it is unpacked. A thousand threads need about a third of it."""
 # In two parts, because the check before a push takes the whole one for the address of a real thread.
 _LINK: Final = "t3-thread:" + "//v2/"
+LATEST: Final = 1e11
+"""No time is as late as this, in seconds."""
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
@@ -85,11 +86,16 @@ def _id(said: object) -> str:
     return said
 
 
+def _id_or_none(said: object) -> str:
+    return "" if said == "" else _id(said)
+
+
 def _time(said: object) -> float:
     if (
         isinstance(said, bool)
         or not isinstance(said, int | float)
-        or not isfinite(said)
+        # Two of them can be added up and shown as a day. That leaves out what is no number as well.
+        or not -LATEST < said < LATEST
     ):
         raise ValueError("no time")
     return said
@@ -151,7 +157,7 @@ def _thread(said: Row) -> Row:
         **{"project": short(said["project"]), "branch": long(said["branch"])},
         **{"folder": long(said["folder"]), "last": _time(said["last"])},
         **{key: bool(said[key]) for key in ("finished", "own")},
-        "parent": said["parent"] and _id(said["parent"]),
+        "parent": _id_or_none(said["parent"]),
         "repos": _ids(said["repos"]),
     }
 
@@ -193,7 +199,7 @@ def greeting(said: Row) -> Row:
 
     try:
         return {
-            "id": said["id"] and _id(said["id"]),
+            "id": _id_or_none(said["id"]),
             "name": _texts(60)(said["name"]),
             "machines": _table(said["machines"], _id, machine),
         }
@@ -249,8 +255,13 @@ def packed(said: Row, made: float) -> bytes:
     return zlib.compress(text({**said, "made": made}).encode())
 
 
-def say(db: Any, machine: str, said: Mapping[str, Row], now: float) -> set[str]:
-    """Keep parts of what this machine says, each with a new number if it is not what it said last. Those are returned."""
+def say(
+    db: Any, machine: str, said: Mapping[str, Row], now: float, first: int = 0
+) -> set[str]:
+    """Keep parts of what this machine says, each with a new number if it is not what it said last. Those are returned.
+
+    The `first` number of a part comes from the clock, so that it counts more than what was said before a list was lost.
+    Whoever knows less than was known then gives 1."""
     before = own(db, machine)
     rows: list[tuple[str, str, int, float, bytes]] = []
     for name, one in said.items():
@@ -260,7 +271,7 @@ def say(db: Any, machine: str, said: Mapping[str, Row], now: float) -> set[str]:
             continue
         # A new list begins above all that an older one here has given, unless the clock was set back. For that see
         # `_goes_on` in `neighbours_meet`.
-        number = number + 1 if number else int(now * 1000)
+        number = number + 1 if number else first or int(now * 1000)
         rows.append((machine, name, number, now, packed(one, now)))
     db.executemany(
         """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
@@ -311,8 +322,8 @@ class World:
     def add(
         self, id_: str, path: str, who: Address, places: Mapping[str, float]
     ) -> None:
-        at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
         for place, when in places.items():
+            at = self.changes.setdefault((id_, path), {}).setdefault(who, {})
             at[place] = max(at.get(place, 0.0), when)
 
 
@@ -554,7 +565,7 @@ def _about(all_: World, who: Address) -> Row:
 def listing(state: Path, ws: Path | None, now: float) -> Row:
     """Every open thread on every machine, with what it changes. With a workspace only those that work in its
     repositories. `trouble` says why there is none."""
-    inside = [str(git) for _, git in own_changes.checkouts(ws)] if ws else []
+    inside = [str(git) for _, git in own_changes.around(ws)] if ws else []
     try:
         with neighbours.opened(state) as db:
             if not db:
@@ -616,10 +627,11 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
 
 def holding(found: Row, ws: Path, path: str) -> list[Row]:
     """The threads of a `listing` that change a file, named from the workspace, and where in it."""
-    at = os.path.normpath(ws.resolve() / path)
+    folder, name = os.path.split(os.path.normpath(ws.resolve() / path))
+    at = os.path.join(os.path.realpath(folder), name)
     inside = [
         (checkout.name, threads.one_line(os.path.relpath(at, checkout), 400))
-        for checkout, _ in own_changes.checkouts(ws)
+        for checkout, _ in own_changes.around(ws)
     ]
     inside = [(name, inner) for name, inner in inside if not inner.startswith("..")]
     # Of a repository in another one the inner one has the file.
