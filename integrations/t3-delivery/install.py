@@ -152,9 +152,7 @@ def main() -> None:
     if reviewed != digest or not bundle:
         parser.error("Client bytes differ from the approved digest.")
     version = args.version
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not compatible_version(
-        probe(["t3", "--version"]), version
-    ):
+    if not compatible_version(probe(["t3", "--version"]), version):
         parser.error("Build for a compatible T3 release.")
     with TemporaryDirectory() as work:
         candidate = Path(work) / "deliver.mjs"

@@ -7,6 +7,15 @@ relay owns the durable queue, retry identity and receipt checks.
 
 ## Build for the installed T3 release
 
+`harness t3-sync --apply` does all of this section for bindings that exist: it builds the client from the tag of the
+installed version, also of a nightly, lets it speak to the running T3 without sending anything, and only then replaces the
+clients in use. It needs T3's source with that tag and its installed packages (`~/Documents/t3code`, or `--t3-repo`).
+
+**Run it after every switch of T3's version, while T3 runs.** The client opens T3's store itself and stops at one that a newer
+T3 has changed. Messages wait until then. `harness t3-sync --check` says `older_than_store` for such a client.
+
+By hand:
+
 The CLI's TypeScript client is an internal interface. Use the source and
 installed dependencies for the release reported by `t3 --version`. This
 integration was exercised with the exact T3 v0.1.16 release tag, Node 24 and esbuild 0.28.2.
@@ -15,7 +24,8 @@ commits with an incompatible client. If the server reports that it owns its
 database, leave the server and database intact and check the build revision.
 Run from this directory. Set `T3` to the prepared T3 source directory and
 `ESBUILD` to the absolute path of its esbuild executable. Keep the output
-in a private build directory outside the repository.
+in a private build directory outside the repository. From 0.1.18 on, T3's source also reads files beside itself while it
+loads (`rawAsset("….raw.cjs")`). `t3-sync` puts them into the client, and this build by hand does not.
 
 ```sh
 node --test route.test.mjs

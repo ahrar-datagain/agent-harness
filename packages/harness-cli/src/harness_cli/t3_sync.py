@@ -8,20 +8,23 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from typing import Any, Final, cast
 
-from harness_core import files, inbox, paths
+from harness_core import files, inbox, paths, t3_runs
 from harness_core.coordination.delivery import compatible_version
 from harness_core.errors import HarnessError
 
 from . import skills as authoring
 from .probes import Check
 
-_T3_VER_RE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)")
+# With what follows the three numbers: a nightly has a tag and a source of its own.
+_T3_VER_RE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)")
+_CHANGES: Final = "effect_sql_migrations"
 
 
 def installed_t3_version() -> tuple[str | None, str]:
@@ -54,6 +57,19 @@ def discover_bindings(config: paths.HarnessPaths) -> list[Path]:
     return found
 
 
+def _last_change() -> bytes:
+    """The name of the last change to T3's store. The client opens that store itself, and refuses one that has a change
+    it doesn't know. Empty if it can't be read."""
+    columns = {_CHANGES: {"migration_id": "INTEGER", "name": "VARCHAR(255)"}}
+    newest = f"SELECT name FROM {_CHANGES} ORDER BY migration_id DESC LIMIT 1"
+    try:
+        with t3_runs.table_reader(columns, {}, functions=()) as db:
+            row = db.execute(newest).fetchone()
+    except HarnessError, OSError, sqlite3.Error:
+        return b""
+    return str(row[0]).encode() if row else b""
+
+
 def inspect_bindings(
     config: paths.HarnessPaths,
     *,
@@ -68,6 +84,7 @@ def inspect_bindings(
         semver = match.group(1) if match else None
 
     rows: list[dict[str, Any]] = []
+    last = _last_change()
     for path in discover_bindings(config):
         raw = files.read_state(path)
         if not isinstance(raw, dict):
@@ -90,9 +107,11 @@ def inspect_bindings(
             status = "missing_bundle"
         else:
             try:
-                actual = hashlib.sha256(inbox.read_source(target)).hexdigest()
-                if actual != digest:
+                client = inbox.read_source(target)
+                if hashlib.sha256(client).hexdigest() != digest:
                     status = "corrupt_bundle"
+                elif last not in client:
+                    status = "older_than_store"
             except OSError, HarnessError:
                 status = "corrupt_bundle"
         if status == "ok" and banner and not compatible_version(banner, version):
@@ -164,9 +183,12 @@ def _find_esbuild(t3_repo: Path) -> Path:
     ):
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    found = shutil.which("esbuild")
-    if found:
+    if found := shutil.which("esbuild"):
         return Path(found)
+    # Only those packages of T3 that name it have it at hand. It is there for all of them.
+    own = "node_modules/.pnpm/esbuild@*/node_modules/esbuild/bin/esbuild"
+    if inside := sorted(t3_repo.glob(own)):
+        return inside[-1]
     raise HarnessError("esbuild_missing")
 
 
@@ -188,6 +210,58 @@ def _ensure_tag(t3_repo: Path, tag: str) -> None:
         if fetched.returncode == 0:
             return
     raise HarnessError("t3_tag_missing")
+
+
+_READS: Final = re.compile(rb'rawAsset\("([\w./-]+\.raw\.(?:html|js|mjs|cjs))"\)')
+
+
+def _with_files(client: bytes, source: Path) -> bytes:
+    """T3 reads files beside its source while it loads. Its own build puts them under this name, and so does this one."""
+    named = sorted({one.decode() for one in _READS.findall(client)})
+    if not named:
+        return client
+    # harness: allow-loop-io the few small files that this client names
+    held = {name: (source / name).read_text() for name in named}
+    return f"const __T3CODE_SERVER_ASSETS__ = {json.dumps(held)};\n".encode() + client
+
+
+def _reaches_t3(client: Path) -> bool:
+    """Whether the client loads, opens T3's store and is let in. It asks for nobody, and nothing is sent."""
+    nobody: dict[str, object] = {
+        "purpose": "roster",
+        "inspect": True,
+        "projectId": "-",
+        "actors": [],
+    }
+    try:
+        done = subprocess.run(
+            ["node", "--no-warnings", str(client)],
+            input=json.dumps(nobody).encode(),
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        return done.returncode == 0 and json.loads(done.stdout) == {"states": {}}
+    except OSError, subprocess.SubprocessError, ValueError:
+        return False
+
+
+def _lend_packages(t3_repo: Path, export: Path) -> None:
+    """Give the exported source the installed packages of the checkout. T3's own parts come from the export itself, and
+    each of them looks for packages in its own folder first."""
+    own = [one for one in (export / "packages").glob("*") if one.is_dir()]
+    for part in (export / "apps/server", *own):
+        have = t3_repo / part.relative_to(export) / "node_modules"
+        if not have.is_dir():
+            continue
+        lent = part / "node_modules"
+        lent.mkdir(parents=True, exist_ok=True)
+        for item in have.iterdir():
+            if item.name != "@t3tools":
+                (lent / item.name).symlink_to(item)
+        (lent / "@t3tools").mkdir(exist_ok=True)
+        for one in own:
+            (lent / "@t3tools" / one.name).symlink_to(one)
 
 
 def _build_bundle(
@@ -232,22 +306,7 @@ def _build_bundle(
         if unpack.returncode != 0:
             raise HarnessError("t3_archive_failed")
 
-        # Mirror node_modules while ensuring @t3tools/* resolves to the exported tag packages.
-        src_nm = t3_repo / "apps/server/node_modules"
-        dst_nm = export_dir / "apps/server/node_modules"
-        if src_nm.is_dir():
-            dst_nm.mkdir(parents=True, exist_ok=True)
-            for item in src_nm.iterdir():
-                if item.name == "@t3tools":
-                    continue
-                (dst_nm / item.name).symlink_to(item)
-            pkg_root = export_dir / "packages"
-            if pkg_root.is_dir():
-                scope_dir = dst_nm / "@t3tools"
-                scope_dir.mkdir(exist_ok=True)
-                for pkg in pkg_root.iterdir():
-                    if pkg.is_dir():
-                        (scope_dir / pkg.name).symlink_to(pkg)
+        _lend_packages(t3_repo, export_dir)
 
         out_file = work / "deliver.mjs"
         driver_bytes = (delivery_src / "driver.mjs").read_bytes()
@@ -275,9 +334,17 @@ def _build_bundle(
         )
         if build.returncode != 0 or not out_file.is_file():
             raise HarnessError("t3_bundle_failed")
+        try:
+            client = _with_files(out_file.read_bytes(), export_dir / "apps/server/src")
+        except OSError, ValueError:
+            raise HarnessError("t3_bundle_failed") from None
+        out_file.write_bytes(client)
+        # The clients that are in use stay as they are, unless this one works with the T3 that runs here.
+        if not _reaches_t3(out_file):
+            raise HarnessError("t3_client_unusable")
         license_path = export_dir / "LICENSE"
         license_bytes = license_path.read_bytes() if license_path.is_file() else b""
-        return out_file.read_bytes(), license_bytes
+        return client, license_bytes
 
 
 def _resolve_harness_repo(explicit: Path | None, config: paths.HarnessPaths) -> Path:

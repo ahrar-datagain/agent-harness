@@ -44,12 +44,10 @@ def compatible_version(installed: bytes | str, expected: str) -> bool:
     """Allow compatible T3 patch releases (same major.minor) without breaking delivery/routing."""
     raw = installed.encode() if isinstance(installed, str) else installed
     m_inst = _VERSION_RE.fullmatch(raw.strip())
-    m_exp = re.fullmatch(r"([0-9]+)\.([0-9]+)\.[0-9]+", expected.strip())
+    m_exp = _VERSION_RE.fullmatch(f"t3 v{expected.strip()}".encode())
     if not m_inst or not m_exp:
         return raw.strip() == f"t3 v{expected}".encode()
-    return m_inst.group(1).decode() == m_exp.group(1) and m_inst.group(
-        2
-    ).decode() == m_exp.group(2)
+    return m_inst.groups() == m_exp.groups()
 
 
 def invoke_client(
