@@ -51,6 +51,7 @@ __all__ = [
     "open_private_append",
     "read_bytes",
     "read_state",
+    "share_sqlite",
     "shared_lock",
     "sweep_stale_temps",
     "update_state",
@@ -787,6 +788,40 @@ def open_sqlite(
         db.deserialize(whole)
     db.execute("PRAGMA query_only=ON")
     return db
+
+
+def share_sqlite(db: sqlite3.Connection) -> str:
+    """Let others read this store while one writes (WAL), and say which mode it has now.
+
+    The first writer of a new store has to be alone for this one step. SQLite refuses it at once if it is not: the step
+    already reads when it wants to write, and there SQLite's own waiting never applies. So several sessions that open
+    a new store in the same moment wait here, together no longer than this connection waits for anything else."""
+    import sqlite3
+
+    begun, pause, allowed = time.monotonic(), 0.001, None
+    try:
+        while True:
+            try:
+                # harness: allow-loop-io one step of one connection, until it goes through
+                return str(db.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+            except sqlite3.OperationalError as error:
+                if getattr(error, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
+                    raise
+                if allowed is None:
+                    # harness: allow-loop-io one step of one connection, until it goes through
+                    allowed = int(db.execute("PRAGMA busy_timeout").fetchone()[0])
+                left = begun + allowed / 1000 - time.monotonic()
+                if left <= 0:
+                    raise
+            time.sleep(min(pause, left))
+            pause = min(2 * pause, 0.05)
+            # The next try can also wait inside SQLite, for whoever writes just then.
+            left = max(0.0, begun + allowed / 1000 - time.monotonic())
+            # harness: allow-loop-io one step of one connection, until it goes through
+            db.execute(f"PRAGMA busy_timeout={int(left * 1000)}")
+    finally:
+        if allowed is not None:
+            db.execute(f"PRAGMA busy_timeout={allowed}")
 
 
 def _settled_store(path: Path) -> bytes | None:

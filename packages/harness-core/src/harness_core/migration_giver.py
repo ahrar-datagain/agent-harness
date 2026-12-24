@@ -134,7 +134,7 @@ def _ask(
 def _here(config: paths.HarnessPaths, main: Path) -> dict[str, list[str]]:
     """The numbers of each folder that this machine has in its own list."""
     ledger = locks.db_path(config, main)
-    return view.numbers(ledger) if ledger.is_file() else {}
+    return view.numbers(ledger, wait=5) if ledger.is_file() else {}
 
 
 def _said(asked: Row, out: bytes) -> Row:

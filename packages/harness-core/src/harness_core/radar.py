@@ -744,7 +744,7 @@ def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) 
             conn.execute("PRAGMA synchronous=NORMAL")
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if ver < 1:
-                conn.execute("PRAGMA journal_mode=WAL")
+                files.share_sqlite(conn)
                 conn.executescript(_DDL)
                 conn.execute("PRAGMA user_version=1")
                 try:

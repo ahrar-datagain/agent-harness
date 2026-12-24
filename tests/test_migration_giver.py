@@ -194,7 +194,9 @@ def test_two_ask_at_the_same_moment(pair: Pair) -> None:
 
     def one(n: int) -> str:
         world = (a, b)[n % 2]
-        return ask(world, world.repo, f"w{n}")["revision"]
+        got = ask(world, world.repo, f"w{n}")
+        assert got["ok"], got["next"]
+        return got["revision"]
 
     with ThreadPoolExecutor(6) as pool:
         got = sorted(pool.map(one, range(6)))

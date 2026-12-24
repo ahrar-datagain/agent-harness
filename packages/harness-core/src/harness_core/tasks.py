@@ -79,7 +79,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
     try:
         conn.execute("PRAGMA busy_timeout=5000")
         if write:
-            conn.execute("PRAGMA journal_mode=WAL")
+            files.share_sqlite(conn)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
             try:
