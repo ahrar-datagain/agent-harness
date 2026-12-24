@@ -21,6 +21,7 @@ from harness_core import (
     locks,
     machines,
     migration_giver,
+    migration_map,
     paths,
     radar,
 )
@@ -287,6 +288,24 @@ def test_a_home_folder_behind_a_link_and_a_worktree_elsewhere(
     moved = tmp_path / "link/Documents/app_moved/unit"
     b.git("worktree", "add", "-q", "-b", "unit", str(moved), "origin/qa")
     assert ask(b, moved, "y")["revision"] == "1159"
+
+
+def test_a_workspace_with_only_a_worktree_knows_it_by_both_names(pair: Pair) -> None:
+    """Its main checkout lies elsewhere, so the folder here is called otherwise."""
+    b = pair.b
+    there = pair.base / "b/elsewhere"
+    b.git("worktree", "add", "-q", "-b", "unit", str(there / "only_here"), "origin/qa")
+    for name in ("", "only_here", "app"):
+        (m,) = migration_map.of_workspace(b.config, there, only=name)
+        assert m["repo"] == "app"
+        assert migration_giver.mains(b.config, there, name) == [b.repo]
+    assert not migration_map.of_workspace(b.config, there, only="other")
+    assert ask(b, there / "only_here", "y")["revision"] == "1158"
+    actor = radar.Actor("y", "codex", True, observed=frozenset({"y"}))
+    given = locks.close_migration_slot(
+        b.config, there, actor, "1158", repo_rel="only_here"
+    )
+    assert given["updated"] == 1 and not pair.slots()
 
 
 def test_where_ssh_ends_in_another_shell(pair: Pair) -> None:
