@@ -2960,7 +2960,10 @@ def land_branch(
                 verification_proof.get("message")
                 or "Verification settings do not establish proof."
             )
-        elif verification_proof.get("code") == proof_plan.UNBOUND:
+        elif verification_proof.get("code") in (
+            proof_plan.UNBOUND,
+            proof_plan.GIT_UNAVAILABLE,
+        ):
             binding: dict[str, Any] = cached_receipt.get("proof_plan") or {}
             inputs: list[str] = verification_proof["paths"]
             if (

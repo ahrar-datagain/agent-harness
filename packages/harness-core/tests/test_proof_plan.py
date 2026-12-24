@@ -2088,6 +2088,63 @@ def test_fresh_landing_cannot_use_an_ignored_test_input(
     assert retried["verification_proof"]["grade"] == "exact_tree"
 
 
+def test_a_landing_whose_tests_were_compared_with_nothing_is_blocked(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fixture that Git ignores took part in the run. Only the comparison would show it."""
+    from harness_core import git_version, land, parity
+
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    with (repo / ".git/info/exclude").open("a") as out:
+        out.write("conftest.py\n")
+    (task / "conftest.py").write_text("# local fixture\n")
+    read = parity.read
+
+    def older(
+        root: Path, *args: str, data: bytes = b"", missing: bool = False
+    ) -> bytes:
+        words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
+        return read(root, *words, data=data, missing=missing)
+
+    def preview(**asks: bool):
+        return land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            str(task),
+            into_ref="main",
+            **asks,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(parity, "read", older)
+        patch.setattr(git_version, "here", lambda: "2.50.1")
+        for asks in ({"run_tests": True}, {"require_proof": True}):
+            result = preview(**asks)
+            assert result["verdict"] == "BLOCKED", (asks, result["reasons"])
+            assert "has Git 2.50.1." in " ".join(result["reasons"])
+        # Who asks for no tests and no proof lands with the warning alone, as before.
+        assert preview()["verdict"] == "READY"
+    # What was recorded then is no proof later either, and the way on is named.
+    result = preview(run_tests=True)
+    assert result["verdict"] == "BLOCKED"
+    assert "harness verify --no-cache" in " ".join(result["reasons"])
+    verify.verify_changed(
+        paths.resolve(),
+        task,
+        radar.current_actor(),
+        ["service.py"],
+        run_tests=True,
+        use_cache=False,
+        whole_tree=True,
+    )
+    result = preview(run_tests=True)
+    assert result["verification_proof"]["code"] == "proof_inputs_unbound"
+    (task / "conftest.py").unlink()
+    assert preview(run_tests=True)["verdict"] == "READY"
+
+
 @pytest.mark.parametrize(
     ("cached", "filename"),
     [(False, "test_service.py"), (True, "test_service.py"), (True, "conftest.py")],
