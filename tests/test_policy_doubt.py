@@ -27,6 +27,7 @@ from harness_core import (
     paths,
     proof_plan,
     radar,
+    walks,
     watchdog,
     workspace_policy,
 )
@@ -658,6 +659,9 @@ def filled(call: Callable[..., Any], world: World, **known: object) -> object:
         "Sequence": [world.here],
         "list": [],
         "Collection": ["x"],
+        "Call": walks.Call(
+            *(paths.resolve(), world.here, world.here, "a-walk"), say=lambda _: None
+        ),
     }
     given: dict[str, object] = {}
     for name, wanted in signature(call).items():
@@ -742,6 +746,8 @@ def test_no_reader_gives_the_rules_of_the_wrong_file(
         and (POLICY, "only_shows") not in set(function.used())
         # A command. Those are run above.
         and not function.module.startswith("harness_cli.")
+        # The second half of `walks.publish`, which has asked for the same setting before it begins this one.
+        and key != ("walks", "_run")
     }
     assert {
         ("consult", "load_policy"),

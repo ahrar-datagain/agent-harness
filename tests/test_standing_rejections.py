@@ -1882,6 +1882,7 @@ def test_every_table_says_whether_its_rows_speak_against_certified_work(
         "review_trees",  # Each review by repository, read with it from `review_receipts`.
         "visual_receipts",  # Only its verdict speaks, and that is in `capture_verdicts`.
         "review_dispatches",  # That somebody was asked.
+        "walks",  # What was sent out to be looked at. What somebody says of it is elsewhere.
     }
     in_the_write = {
         "work_contracts",

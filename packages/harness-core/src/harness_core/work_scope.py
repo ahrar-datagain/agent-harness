@@ -1024,7 +1024,8 @@ class _Comparisons:
         }
         how = ("-r", "-m", "--raw", "--no-renames", "--no-ext-diff", "-z", "--stdin")
         raw = parity.read(
-            self.repo, "diff-tree", *how, data=lines(list(self.history.parents))
+            *(self.repo, "diff-tree", "--ignore-submodules=none", *how),
+            data=lines(list(self.history.parents)),
         )
         has, fields = 0, iter(raw.split(b"\0"))
         for field in fields:
@@ -1315,7 +1316,10 @@ def _submodule(inside: Path, named: str, part: Part) -> tuple[Open, list[str]]:
         found, ways = "behind", ("--name-only", "--no-renames", "--no-ext-diff", "-z")
         try:
             more = parity.read(inside, "rev-list", "-1", head, "^" + named, "--")
-            files = parity.read(inside, "diff", *ways, head, named, "--")
+            files = parity.read(
+                *(inside, "diff", "--ignore-submodules=none", *ways),
+                *(head, named, "--"),
+            )
             changed = {*os.fsdecode(files).split("\0")}
         except HarnessError:
             # What is named is not here yet. What a remote branch has is nobody's own.
