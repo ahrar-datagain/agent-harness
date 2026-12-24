@@ -10,7 +10,16 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, radar, receipts, verify, verify_policy, work
+from harness_core import (
+    git_version,
+    parity,
+    paths,
+    radar,
+    receipts,
+    verify,
+    verify_policy,
+    work,
+)
 from harness_core.leak.repository import git
 
 
@@ -184,6 +193,56 @@ def test_strict_check_requires_the_edited_test(
     assert _invoke(capsys, repo, *args, test.name, expected=0)["ok"]
     git(repo, "commit", "-qm", "Include the test", "--", test.name)
     assert _invoke(capsys, repo, *args, expected=0)["ok"]
+
+
+@pytest.mark.parametrize("before", ["nothing", "a run that could not be read either"])
+@pytest.mark.parametrize("how", ["check", "submit"])
+def test_a_strict_check_that_cannot_read_the_tree_does_not_pass(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+    before: str,
+) -> None:
+    """The test that ran is edited, and only the comparison with the tree would show it."""
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "service.py").write_text("value = 1\n")
+    test = repo / "test_service.py"
+    test.write_text("import service\n\n\ndef test_value():\n    assert service.value\n")
+    git(repo, "add", "--", "service.py", test.name, "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    committed = test.read_text()
+    test.write_text("# local edit\n" + committed)
+    _work_item(repo, ["service.py"])
+    read = parity.read
+
+    def older(
+        root: Path, *args: str, data: bytes = b"", missing: bool = False
+    ) -> bytes:
+        words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
+        return read(root, *words, data=data, missing=missing)
+
+    check = ["land-check", "--strict", "service.py"]
+    submit = ["work", "submit", "sample", "--strict"]
+    with monkeypatch.context() as patch:
+        patch.setattr(parity, "read", older)
+        patch.setattr(git_version, "here", lambda: "2.50.1")
+        if before != "nothing":
+            assert _invoke(capsys, repo, "verify", "service.py", expected=0)["ok"]
+        said = _invoke(
+            capsys, repo, *(submit if how == "submit" else check), expected=3
+        )
+    (failure,) = said.get("land_check", said)["actionable_failures"]
+    assert failure["rule"].endswith("git_unavailable")
+    assert "has Git 2.50.1." in failure["message"]
+    # A Git that can read it finds the edit, and nothing that was recorded stands in the way.
+    (failure,) = _invoke(capsys, repo, *check, expected=3)["actionable_failures"]
+    assert failure["path"] == test.name
+    test.write_text(committed)
+    assert _invoke(capsys, repo, *check, expected=0)["ok"]
 
 
 def test_a_passing_mapped_test_does_not_cover_another_source(

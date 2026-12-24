@@ -257,6 +257,9 @@ class StrictCheck:
         """Return False on an unusable cached step so the caller can refresh once."""
         if self.submit and proof_plan.settings_unproved(receipt):
             return False
+        recorded = cast(dict[str, Any], receipt.get("proof_plan") or {})
+        if gaps is None and recorded.get("reason") == proof_plan.GIT_UNAVAILABLE:
+            return False  # Git can be able to read the tree by now.
         valid = receipts.receipt_has_executed_tests(receipt)
         steps = [
             s
@@ -293,13 +296,18 @@ class StrictCheck:
 
     def check_inputs(self, plan: dict[str, Any]) -> bool:
         """Check the input binding after coverage and any missing requirement."""
-        if plan.get("scope") != "unbound":
+        unread = plan.get("reason") == proof_plan.GIT_UNAVAILABLE
+        if plan.get("scope") != "unbound" and not unread:
             return True
         self.satisfied = False
         self.note = ""
-        proof = proof_plan.describe(proof_plan.UNBOUND, {"proof_plan": plan})
+        reason = proof_plan.GIT_UNAVAILABLE if unread else proof_plan.UNBOUND
+        proof = proof_plan.describe(reason, {"proof_plan": plan})
         names = cast(list[str], proof["paths"])
-        if plan.get("batch_failed") or not names:
+        if unread:
+            message = proof["message"]
+            fix = "Nothing shows that the tests read what is being checked. Run harness doctor."
+        elif plan.get("batch_failed") or not names:
             message = proof["message"]
             fix = "Check file access and Git clean filters before trying again."
         else:
@@ -313,7 +321,9 @@ class StrictCheck:
         self.failures.append(
             dict(
                 category="verify",
-                rule=proof_plan.UNBOUND if self.submit else "strict.inputs_unbound",
+                rule=reason
+                if self.submit
+                else "strict." + reason.removeprefix("proof_"),
                 path=names[0] if names else ".",
                 line=1,
                 message=message,
