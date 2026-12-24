@@ -1,0 +1,69 @@
+# Messages that wait in T3's queue
+
+A message to a thread that is working can end in T3's queue. T3 gives the thread one of them for each turn, and a turn can
+last for hours. **Once one has waited for five minutes, T3 queues every automatic message to that thread.** So they pile up,
+and nobody notices. On 24 December 2026 two threads had 17 and 15 of them waiting, the oldest for hours.
+
+Nothing here changes T3's store. It is only read.
+
+## What the thread reads
+
+Between two steps, each message in full once, the oldest first:
+
+> Messages wait for you in T3's queue. T3 itself would bring only one of them, after this turn.
+>
+> From an agent, not your user: thread mcp:… "Its title", 3 h ago:
+> The text of the message.
+> -> Take it into this turn: `t3_queue(action="promote_to_steer", …)`. Drop it once you have done it: `t3_queue(action="cancel", …)`.
+>
+> If one of them comes again as a message of its own, it is the same one: don't do it twice.
+
+After that, one line every ten minutes for as long as they wait: how many, since when, and the calls. As soon as the old ones
+have left the queue, T3 lets automatic messages through again.
+
+| Provider | When it reads | Its own entry |
+| --- | --- | --- |
+| Claude | After each step, once for all calls that ran side by side | `PostToolBatch` |
+| Antigravity | Before each call of the model | none, `scale` brings it along |
+| Codex | At the beginning of a turn, and after each edit | none, `scale` brings it along |
+
+- T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between a line of shell ends the
+  hook after about 1 ms, before Python starts. A step that does ask costs about 0.1 s.
+- What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
+- One that was sent for a later turn on purpose says so. The result of a child is shown without a call, because T3 brings it
+  itself. Commands such as `/compact` are only counted.
+- A helper inside the turn sees nothing.
+- If T3 cannot be read, the step goes on without this, and `harness radar` names it.
+
+**Nobody can reach a thread inside one long command, or one that waits for an answer.** T3 itself cannot either.
+
+## What the sender reads
+
+If T3 answers `queued` to `t3_thread_send`, the sender hears at once why, as far as T3 lets anybody know, and gets the call that
+makes the message part of the turn. Whether the recipient reads it by itself at its next step is said only if a hook has done
+that for this thread before, here or on its machine. Otherwise it says that nobody can know it. Codex does not have this yet.
+
+## What everybody sees
+
+`harness radar` names each thread, on all machines, whose oldest message has waited for longer than 15 minutes. `harness brief` has
+the first three, in the main folder of a project. **Other machines get the number, the age and whether the thread was stopped,
+never a text and never a sender.**
+
+## Another hook that does the same
+
+Where a machine already has one, `host.toml` says where it keeps what it has shown:
+
+```toml
+[waiting]
+others = ["~/.local/state/FOLDER"]
+```
+
+There it has one `THREAD.json` for each thread, with `last_read` in seconds and `shown` by the ID of the queued run. In the name of
+the file everything but letters, digits, `.`, `_` and `-` is a `_`. As long as that hook looks whenever this one does, this
+one stays silent for the thread. It does not matter for which projects or providers the other one is there. If it stops, this
+one speaks at the next look, and does not repeat what was shown.
+
+## The hooks
+
+They come and go with those of the radar: `harness radar hooks add`, and `harness doctor --fix` brings them to a machine that
+already has the radar. `HARNESS_RADAR=0` switches them off as well.

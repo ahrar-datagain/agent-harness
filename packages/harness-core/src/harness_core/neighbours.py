@@ -568,7 +568,7 @@ def overview(state: Path, me: Collection[str], now: float) -> Row:
     try:
         return _overview(state, me, now)
     except broken() as exc:
-        nothing: Row = {"machines": [], "not_reached": [], "overlaps": []}
+        nothing: Row = {"machines": [], "not_reached": [], "overlaps": [], "queues": []}
         return {**nothing, "waiting_here": 0, "trouble": why(exc)}
 
 
@@ -576,7 +576,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
     with opened(state, 0.1) as db:
         if not db:
             return {}
-        kept = migration_view.kept(db, "counts", "here", "unread")
+        kept = migration_view.kept(db, "counts", "here", "unread", "waits")
         machines = db.execute(
             "SELECT id, name, heard FROM machines ORDER BY name"
         ).fetchall()
@@ -594,6 +594,12 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
         ).fetchone()[0]
     here, counts = kept.get("here", {}).get("id", ""), kept.get("counts", {})
     unread: dict[str, list[str]] = kept.get("unread", {})
+    heard_ = {id_: (name, now if id_ == here else at) for id_, name, at in machines}
+    waits: list[Row] = [
+        {**row, "machine": name, "heard": at}
+        for row in kept.get("waits", [])
+        for name, at in [heard_.get(row["environment"], (row["environment"], now))]
+    ]
     return {
         "trouble": "",
         "machines": [
@@ -613,6 +619,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
             for peer, thing, who, at, settled in mine
         ],
         "waiting_here": waiting,
+        "queues": waits,
     }
 
 
@@ -666,6 +673,9 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         out.append(
             f"Not reached: {line['name']} ({line['problem']}), tried {since(now - line['tried'])} ago"
         )
+    from harness_core import waiting
+
+    out += waiting.render(found["queues"], now)
     peers = _by_peer(found["overlaps"])
     if peers:
         out.append(f"Same place as you: {len(peers)} other thread(s)")
