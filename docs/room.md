@@ -210,6 +210,14 @@ Files that it writes there do not.
    where paths stay short enough for sockets. Only downloaded packages stay, up
    to 3 GB.
 
+**`--temp-in-memory`** puts that folder into `/dev/shm` instead. Tests that write
+many small databases wait for the disk more than half of their time, and there
+they do not. What lies in it counts in `--memory`, so a run that writes more than
+that ends as `out_of_memory`. All runs share `/dev/shm`, which often has half of the
+memory. If it is full before that, tests see "No space left on device". Nothing there
+waits for a disk, and it is another file system. So the report says
+`temp_in_memory`.
+
 **`--tests`** is for a pytest run that has to prove something. It is believed only
 if every test found has a name of its own and exactly one result, and the command
 left the content as it was. Otherwise the outcome is `incomplete`. A test that
@@ -527,9 +535,9 @@ done before you start it again.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.
-- With `--on`, a short temporary folder is made in `/tmp`, for programs that need a
-  short path. If the machine kills the trip between making it and noting its name,
-  that empty folder stays in `/tmp`.
+- With `--on`, a short temporary folder is made in `/tmp` or `/dev/shm`, for
+  programs that need a short path. If the machine kills the trip between making it
+  and noting its name, that empty folder stays there.
 - A command that reads its own limits from its group finds no `cpu.max` there, but
   two levels above. The limits hold all the same. A program that sizes itself by
   them may start more threads than it has cores.

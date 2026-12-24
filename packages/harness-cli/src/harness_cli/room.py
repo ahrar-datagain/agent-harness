@@ -220,6 +220,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="COMMAND",
         help="one command to run once before that, as 'npm ci'. Its time is taken off --limit. Can be repeated",
     )
+    there.add_argument(
+        "--temp-in-memory",
+        action="store_true",
+        help="keep the temporary files in memory. They count in --memory",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     return parser
 
@@ -253,9 +258,15 @@ def run(argv: Sequence[str]) -> int:
     if not command:
         parser.error("name a command after --")
     if args.on is None and (
-        args.commit is not None or args.tests or args.tool or args.prepare
+        args.commit is not None
+        or args.tests
+        or args.tool
+        or args.prepare
+        or args.temp_in_memory
     ):
-        parser.error("--commit, --tests, --tool and --prepare go with --on")
+        parser.error(
+            "--commit, --tests, --tool, --prepare and --temp-in-memory go with --on"
+        )
     if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
         parser.error("name each program with one version")
     if args.parts and not args.tests:
@@ -366,6 +377,7 @@ def _travel(
         seconds=seconds,
         needs=args.tool,
         prepare=args.prepare,
+        in_memory=args.temp_in_memory,
         stop=stop,
         tell=tell,
     )
@@ -409,6 +421,7 @@ def _travel(
         "tests": came.tests,
         "tools": came.tools,
         "prepare": came.prepare,
+        "temp_in_memory": args.temp_in_memory,
     }
 
 

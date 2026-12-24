@@ -391,6 +391,7 @@ WAYS = {
     "--on here --tests --parts 2": 70,
     "--on any --tests --parts 2": 70,
     "--on here --tool loom-7 --prepare x": 70,
+    "--on here --temp-in-memory": 70,
     # Without --on there is no way to these at all.
     "--commit HEAD": 2,
     "--tests": 2,
@@ -398,6 +399,7 @@ WAYS = {
     "--tests --parts 2": 2,
     "--tool loom-7": 2,
     "--prepare x": 2,
+    "--temp-in-memory": 2,
 }
 
 
@@ -469,9 +471,19 @@ def test_a_result_is_reported_whatever_becomes_of_the_times(
     monkeypatch.setattr(trip, "travel", travel)
     monkeypatch.setattr(durations, "known", full)
     monkeypatch.setattr(durations, "learn", full)
-    ask = ["run", "--on", "here", "--tests", "--parts", "1", *ASK[3:]]
+    ask = [
+        "run",
+        "--on",
+        "here",
+        "--tests",
+        "--parts",
+        "1",
+        "--temp-in-memory",
+        *ASK[3:],
+    ]
     assert harness_cli.main([*ask, "--report", str(report), "--", "x"]) == 0
-    assert read_report(report)["tests"]["passed"] == 1
+    row = read_report(report)
+    assert (row["tests"]["passed"], row["temp_in_memory"]) == (1, True)
     assert capfd.readouterr().err.count("(BlockingIOError)") == 2
 
 

@@ -80,6 +80,8 @@ _ANSWER: Final = {
 _CHANGED: Final = "machine_settings_changed"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 _TEMP: Final = Path("/tmp")
+# Many small databases are written several times as fast here. What lies in it counts in the memory of the run.
+_MEMORY: Final = Path("/dev/shm")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
 CODE: Final = (
     "__init__",
@@ -385,6 +387,7 @@ def travel(
     seconds: Mapping[str, float] = MappingProxyType({}),
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
+    in_memory: bool = False,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
 ) -> Arrival:
@@ -399,7 +402,8 @@ def travel(
     long each test took before, for the cut, under what `results.timed` makes of its name.
 
     `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
-    content is compared with the commit, and their time is taken off the limit of what comes next.
+    content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
+    temporary files lie there.
     """
     outside()
     job = {
@@ -415,6 +419,7 @@ def travel(
         "seconds": {**seconds} if count else {},
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
+        "in_memory": in_memory,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
@@ -658,7 +663,7 @@ def _run(
         "PATH": tools.first(had, f"{uv.parent}:/usr/local/bin:/usr/bin:/bin"),
         "LANG": "C.UTF-8",
         "HOME": str(own / "home"),
-        "TMPDIR": str(_short(own)),
+        "TMPDIR": str(_short(own, _MEMORY if job["in_memory"] else _TEMP)),
         "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
         "UV_CACHE_DIR": str(own.parent / "packages"),
         "UV_PROJECT_ENVIRONMENT": str(own / "env"),
@@ -813,12 +818,12 @@ def _trim(store: Path, uv: Path, most: int = 3 * GIB) -> None:
                 subprocess.run(clean, check=False, timeout=60)
 
 
-def _short(own: Path) -> Path:
+def _short(own: Path, where: Path) -> Path:
     """The folder for temporary files. The path of a socket has room for 107 characters, and ours may take half of them.
 
     It is the only thing a trip makes outside of its own folder. So which one it is stands in there.
     """
-    made = Path(tempfile.mkdtemp(prefix="harness-", dir=_TEMP))
+    made = Path(tempfile.mkdtemp(prefix="harness-", dir=where))
     info = made.stat()
     try:
         (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
@@ -857,8 +862,10 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
     temporary one cannot be removed, the trip stays too, for the next one to try again: only it says where that is.
     """
     short, made = _made(area.path / name)
-    if short and _TEMP.is_dir():
-        with fs.SafeDir.open(_TEMP, root=_TEMP) as temp:
+    for where in (_TEMP, _MEMORY):
+        if not short or not where.is_dir():
+            continue
+        with fs.SafeDir.open(where, root=where) as temp:
             found = None
             with suppress(HarnessError):  # It is a link by now, or something else.
                 found = temp.info(short, directory=True)
