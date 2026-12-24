@@ -640,7 +640,11 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
         # What lies ready stays there, whatever becomes of it: the other one may have been told.
-        if peer and (at == READY or at is None and (me, peer, thing) in real):
+        tells = at == READY or at is None and (me, peer, thing) in real
+        if tells and settled:
+            # The two are in touch already. Nobody has to do anything.
+            at = now
+        elif tells and peer:
             begins = _begins((here, me), address(peer), *last_[me, peer])
             who = {**_about(all_, address(peer)), "begins": begins, "peer": peer}
             ready[me].append({**who, **said})

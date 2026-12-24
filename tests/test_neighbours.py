@@ -470,6 +470,30 @@ def test_what_was_small_and_is_not_any_more_is_told_then_and_once(one: Machine) 
     assert "Not settled yet" in str(neighbours.short(one.seen("alpha"), time.time()))
 
 
+@pytest.mark.parametrize("first", ["talk", "look"])
+def test_two_that_are_in_touch_already_are_not_told(one: Machine, first: str) -> None:
+    """Both had agreed on it, and were then told to write to each other."""
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.look()
+    one.edits(a, "found += row", "found += 2 * row")
+    one.edits(b, "found += row", "found += 3 * row")
+    if first == "look":
+        # What lies ready and was not read is taken back.
+        one.look()
+        assert len(neighbours.lying(one.config.state)) == 2
+    one.wrote("alpha", one, "beta")
+    if first == "talk":
+        one.look()
+        assert "Settle it directly" in one.told("alpha"), "nobody has answered yet"
+    one.wrote("beta", one, "alpha")
+    one.look()
+    assert not one.told("alpha") and not one.told("beta")
+    assert "· settled ·" in str(neighbours.render(one.seen("beta"), time.time()))
+    # And not later either, when the talk is long over.
+    one.look(time.time() + 7200)
+    assert not one.told("alpha") and not one.told("beta")
+
+
 def test_a_talk_long_before_it_begins_has_settled_nothing(one: Machine) -> None:
     now = time.time()
     a, b = much_else(one)
