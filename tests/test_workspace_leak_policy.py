@@ -361,7 +361,9 @@ def test_queued_work_rechecks_policy(
         assert capsys.readouterr().err == SUMMARY + "1\n"
         assert harness_cli.main([*args, "sync"]) == 0
         assert capsys.readouterr().err == SUMMARY + "0\n"
-        send.assert_called_once()
+        # The ticket, once, and who works on it.
+        sent = [one.args[0][:2] for one in send.call_args_list]
+        assert sent == [["issue", "create"], ["issue", "edit"]]
 
 
 def _range_candidate(repo: Path, value: str = NAME) -> None:

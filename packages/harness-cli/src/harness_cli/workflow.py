@@ -1183,6 +1183,7 @@ def _close_after_apply(
             landed_repo=report["repo"],
             allow_cross_thread=True,
             still=lambda: land.left_since(report, waiting=True),
+            older=_older_comments,
             ruleset=ruleset,
             **asked,
         )
@@ -1588,6 +1589,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             expected_deployment_id=opts.expected_deployment_id,
             range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
             begun=moves.append,
+            older=_older_comments,
         )
         if elsewhere := _judged_elsewhere(args_list, opts, report):
             report["reasons"].extend(elsewhere)
@@ -2099,6 +2101,11 @@ def _run_work(
         help="With --work: change a work item that another thread owns, on purpose.",
     )
     start_p.add_argument(
+        "--take-over",
+        action="store_true",
+        help="With --ticket: go on, although the ticket is done, or another item or thread has it. That work is given up.",
+    )
+    start_p.add_argument(
         "--files", action="append", help="Target paths to claim in Radar."
     )
     start_p.add_argument(
@@ -2482,6 +2489,7 @@ def _run_work(
         in (
             "start",
             "submit",
+            "spec",
             "land",
             "done",
             "sync",
@@ -2550,6 +2558,9 @@ def _run_work(
                 print(f"  ! {_defaults_without_workspace(name, command)}")
         return 0
 
+    if action == "start" and opts.take_over and not opts.ticket:
+        cli.error("--take-over goes with --ticket KEY.")
+
     if action == "start" and opts.resume_work:
         not_taken = [
             name
@@ -2585,6 +2596,8 @@ def _run_work(
                 project_key=project_key,
                 ticket_key=opts.ticket,
                 new_ticket=opts.new_ticket,
+                take_over=opts.take_over,
+                older=_older_comments,
                 allow_cross_thread=opts.allow_cross_thread,
                 ruleset=ruleset,
             ),
@@ -2628,6 +2641,8 @@ def _run_work(
                 labels=_split_csv(opts.labels),
                 fields=colophon_tickets.parse_field_pairs(opts.field or ()),
                 offline=opts.offline,
+                take_over=opts.take_over,
+                older=_older_comments,
                 ruleset=ruleset,
             ),
         )
@@ -2827,6 +2842,7 @@ def _run_work(
                 source_ref=opts.source_ref,
                 replace=opts.replace,
                 allow_cross_thread=opts.allow_cross_thread,
+                ruleset=ruleset,
             )
         except HarnessError as exc:
             return _approver_refused(exc, as_json)
@@ -2838,6 +2854,11 @@ def _run_work(
             if saved["generation"] != res["generation"]:
                 raise HarnessError("work_contract_changed")
             print(work.format_contract_spec_text(saved))
+            if res.get("ticket_mark") == "waiting":
+                print(
+                    "  Its ticket does not know of this contract yet, so nobody on another machine does."
+                    " `harness work sync` tells it."
+                )
             _say_closed_item(res)
         return 0
 
@@ -3122,6 +3143,7 @@ def _run_work(
             "allow_cross_thread": opts.allow_cross_thread,
             # This command prints the decision to the person who ran it, below.
             "on_screen": True,
+            "older": _older_comments,
             "ruleset": ruleset,
         }
         if action == "land":
@@ -3234,6 +3256,8 @@ def _run_work(
                 print(
                     f"    * {it['id']} [{it['status']}]{sync_s}{rcpt_s} ({it['branch'] or it['checkout']}) — {it['title']}"
                 )
+                if it.get("goes_on_with"):
+                    print(f"      its ticket goes on with {it['goes_on_with']}")
             if any("kept_for" in it for it in local_items):
                 print(f"  {_kept_around(ws)}")
         else:
