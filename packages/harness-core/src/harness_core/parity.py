@@ -226,11 +226,20 @@ def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int, str]]:
     Only what Git still has in its log. The commit before the first line is all zeros while
     that line is the one that made the ref. Every checkout has a HEAD of its own.
     """
+    return moves_in(ref_log(repo, ref))
+
+
+def ref_log(repo: Path, ref: str) -> Path:
+    """The file in which Git logs the moves of a ref. It need not exist."""
     at = store(repo)
     if ref == "HEAD" and (link := repo / ".git").is_file():
         at = _pointer(link, prefix="gitdir: ")
+    return at / "logs" / ref
+
+
+def moves_in(log: Path) -> list[tuple[str, str, int, str]]:
     try:
-        text = (at / "logs" / ref).read_bytes()
+        text = log.read_bytes()
     except FileNotFoundError, NotADirectoryError:
         return []
     moves: list[tuple[str, str, int, str]] = []

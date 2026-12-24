@@ -1707,7 +1707,7 @@ def snapshot(
         else []
     )
     from harness_core import locks as locks_mod
-    from harness_core import migration_view
+    from harness_core import migration_view, neighbours
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
@@ -1788,6 +1788,9 @@ def snapshot(
         "migration_lines": []
         if advisory
         else migration_view.brief(config.state, ws, owner_ids(self_thread or "")),
+        "everywhere": neighbours.overview(
+            config.state, owner_ids(self_thread or ""), float(ts)
+        ),
         "alembic_warnings": alembic_warnings,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1866,6 +1869,9 @@ def format_radar_text(data: dict[str, Any]) -> str:
                 for h in col["holders"]
             )
             lines.append(f"  ! {col['path']} -> {who}")
+    from harness_core import neighbours
+
+    lines.extend(neighbours.render(data.get("everywhere", {}), time.time()))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
     if active_locks:
         bits = [
@@ -1981,8 +1987,18 @@ def build_brief(
     any_behind = any(r.get("upstream_behind") for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
 
-    from harness_core import handoff, handoff_interval, parity, watchdog
+    from harness_core import (
+        handoff,
+        handoff_interval,
+        neighbours,
+        parity,
+        watchdog,
+    )
     from harness_core.errors import render
+
+    everywhere = neighbours.short(
+        data["everywhere"], time.time(), always=not (quiet_if_clean or advisory)
+    )
 
     reminders: list[str] = []
     if work_summary:
@@ -2042,6 +2058,7 @@ def build_brief(
 
     if (
         quiet_if_clean
+        and not everywhere
         and not reminders
         and not news
         and not peers
@@ -2091,6 +2108,7 @@ def build_brief(
             for c in collisions[:3]
         )
         lines.append(f"File collision — coordinate via steer before editing: {sample}.")
+    lines.extend(everywhere)
     if alembic_warns:
         top_aw = alembic_warns[0]
         lines.append(f"Alembic alert [{top_aw['rule']}]: {top_aw['message']}")
@@ -3176,6 +3194,13 @@ def context(
     # Explicit edits already resolved their own workspace before the watchdog.
     # The shell fallback returns only paths relative to ws.
     claimed, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
+    if collisions:
+        from harness_core import neighbours
+
+        folder = str(target_ws.resolve())
+        held = [(c.thread_id, c.path, c.checkout == folder) for c in collisions]
+        news = neighbours.once(cfg.state, actor.thread_id, held, time.time())
+        collisions = [c for c in collisions if (c.thread_id, c.path) in news]
     collision_text = _format_collision_hint(collisions) if collisions else ""
 
     whisper_text = ""

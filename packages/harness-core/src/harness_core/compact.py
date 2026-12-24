@@ -471,10 +471,13 @@ def hook() -> None:
     data: object = None
     try:
         state, soft, step = Path(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
-        if (state / "disabled").exists():
+        off = (state / "disabled").exists()
+        if off and event != "PostToolUse":
             return
         data = json.load(sys.stdin.buffer)
-        reply = handle(event, _dict(data), state, soft, step, roots_from(sys.argv[6]))
+        roots = roots_from(sys.argv[6])
+        # Whoever has switched this off still wants to know who else changes the same thing.
+        reply = None if off else handle(event, _dict(data), state, soft, step, roots)
     except (
         OSError,
         ValueError,
@@ -486,5 +489,15 @@ def hook() -> None:
         OverflowError,
     ):
         reply = KEEP if event == "PreCompact" else None
+    if event == "PostToolUse" and _dict(data).get("tool_name") not in EDITS:
+        # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
+        from harness_core import neighbours
+
+        if said := neighbours.at_event(_dict(data), Path(sys.argv[3]).parent):
+            known = _dict(_dict(reply).get("hookSpecificOutput")).get(
+                "additionalContext"
+            )
+            text = "\n\n".join(filter(None, (known, said)))
+            reply = {**_dict(reply), **inbox.context(event, False, text)}
     if reply:
         inbox.emit("compact", data, reply)
