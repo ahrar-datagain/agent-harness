@@ -8,8 +8,9 @@ to every project here. One setting of Git prevents it for commits with a name:
 git config --global repack.packKeptObjects true
 ```
 
-`harness onboard` and `harness doctor --fix` set it, once and only if you haven't set it yourself. They say what they have
-written, and in which file. No hook and no other command writes it. `harness doctor` says when it's missing.
+`harness doctor` and `harness onboard` say whether it's set. They never set it: it belongs to your own Git settings, so you
+or your agent runs the command. If you don't want it, set it to `false`, and it's no longer a step that is left. To take it
+back: `git config --global --unset repack.packKeptObjects`.
 
 ## What happens without it
 
@@ -46,37 +47,36 @@ name to a commit that isn't there.
 
 ## A name whose commit is missing
 
-`harness radar`, `harness doctor --workspace PATH` and the brief at the start of a session name it, with the way out. They
-change nothing. A shallow or partial clone lacks commits on purpose, and nothing is said there.
+`harness radar`, `harness doctor --workspace PATH` and the brief at the start of a session name it. They change nothing.
 
-| What has lost its commit | What brings it back |
+**If any repository still has the commit**, such as the remote or a clone on another machine, fetch it from there with a
+name. This works for every name, also for a branch that is checked out:
+
+```sh
+git -C FOLDER fetch --refetch ADDRESS +COMMIT:refs/keep/NAME
+```
+
+Fetch all missing commits in one command, with one `+COMMIT:refs/keep/NAME` for each. As long as one is still missing, Git
+refuses the fetch, but it keeps what it has brought. `--refetch` brings the whole history, also what Git believes to be
+here. If only names such as `refs/remotes/origin/…` are broken, `git -C FOLDER fetch --refetch origin` brings back all that
+the remote still has.
+
+**If nobody has the commit any more**, its files are still in the folder where it was checked out. So put the name back to
+its last commit that is still there, and leave the files alone:
+
+| What has lost its commit | What to run |
 | --- | --- |
-| Names of one remote, such as `refs/remotes/origin/…` | `git fetch origin` |
-| Names of several remotes | Take the empty names away: `git update-ref -d NAME COMMIT`. The next `git fetch` of each remote brings them back |
-| Anything else, also a branch that is checked out, or the `HEAD` of a worktree | `git fetch ADDRESS +COMMIT:refs/keep/NAME`, from any repository that still has the commit |
+| What is checked out in a folder: a branch, or `HEAD` itself | `git -C FOLDER reset --mixed @{1}` |
+| A branch that is checked out nowhere, or whose folder is gone | `git -C FOLDER update-ref refs/heads/BRANCH refs/heads/BRANCH@{1}` |
+| The `HEAD` of a worktree whose folder is gone | `git -C FOLDER worktree prune` |
+| A tag, or a name that its remote has dropped | `git -C FOLDER update-ref -d REF` |
+| The stash (`refs/stash`). The older ones stay | `git -C FOLDER reflog delete --updateref --rewrite stash@{0}` |
+| The `HEAD` of a bare repository | `git -C FOLDER symbolic-ref HEAD refs/heads/BRANCH` |
 
-Git refuses a fetch as long as any other name is still broken. So bring back all names of one remote in one command, and
-take the others away first.
+After the first one, what the lost commit had brought is there as ordinary changes, together with everything that wasn't
+committed yet. Nothing is staged, and you can commit it again. Git may say `update_ref failed for ref 'ORIG_HEAD'`. That is
+harmless. `@{1}` is where the branch stood before. If that is missing too, take `@{2}` and so on, or a commit of the remote,
+such as `origin/main`.
 
-If nobody has the commit any more, only its empty name is left to take away. This loses nothing more:
-
-| What it is | What to run |
-| --- | --- |
-| A name that is checked out nowhere | `git update-ref -d NAME COMMIT` |
-| A branch that is checked out | First `git switch` to another branch in that folder, then the same command. The other way round, the next commit there would begin a new history without the old one |
-| The `HEAD` of a worktree | `git switch` to a branch in that folder. If the folder is gone, `git worktree prune` |
-
-## Set on purpose
-
-| What you have set | What the harness does |
-| --- | --- |
-| `repack.packKeptObjects` in your own Git settings, whatever the value | Leaves it. If it is `false`, `harness doctor` names the file |
-| `false` in one repository | Leaves it. `harness doctor --workspace PATH` names the repository |
-| `false` for some folders only, with `includeIf` in your settings | Writes nothing, as a line for all could override yours. Set it to true yourself, above that `includeIf` |
-| Your settings file or a folder on the way to it is a link, or it can't be written | Writes nothing, and says why. Run the command above, or add the line where you keep the file |
-| `maintenance.auto` or `gc.auto` | Never looks at it, never changes it |
-
-To take the setting back: `git config --global --unset repack.packKeptObjects`.
-
-`tests/test_git_packs.py` holds the exact moment with the real Git. When its half without the setting fails, Git has
-mended the defect, and this page can go.
+`tests/test_git_packs.py` holds the exact moment with the real Git, and runs every command on this page. When its half
+without the setting fails, Git has mended the defect, and this page can go.

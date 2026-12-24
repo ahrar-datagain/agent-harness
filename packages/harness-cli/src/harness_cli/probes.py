@@ -104,57 +104,20 @@ def git_version_check() -> Check:
     )
 
 
-def git_packs_check(changes: list[str] | None = None) -> Check | None:
-    """Git's setting against the loss of commits. Only a repair writes it, which has a list for what it changes, and only
-    where nobody has set it."""
-    if not git_version.here():
-        return None
-    name = git_packs.SETTING
-
-    def said(
-        state: Literal["ok", "fix", "you"], what: str, way: str = "", note: bool = False
-    ) -> Check:
-        return Check("checkout", "git.kept_packs", state, what, way, note)
-
-    now = git_packs.setting()
-    danger = "Git can lose a commit that several fetches bring at the same moment"
-    if now.trouble:
-        return said(
-            "you",
-            f"Git can't say whether {name} is set ({now.trouble}).",
-            "Correct your Git settings. Then run harness doctor.",
-        )
-    if now.value is False:
-        return said(
-            "you",
-            f"{danger}: {name} is false in {now.where}.",
-            "Somebody has set it there, so the harness leaves it.",
-            note=True,
-        )
-    if now.value is None:
-        if changes is None:
-            hindered = git_packs.hindrance()
-            way = (
-                f"The harness can't set it for you: {hindered.why} {hindered.way}"
-                if hindered
-                else f"Run harness doctor --fix, or yourself `{git_packs.SET}`."
-            )
-            state = "you" if hindered else "fix"
-            return said(state, f"{danger}: {name} is not set.", way)
-        if hindered := git_packs.write():
-            return said(
-                "you",
-                f"{danger}: {name} is not set, and nothing was written. {hindered.why}",
-                hindered.way,
-            )
-        now = git_packs.setting()
-        changes.append(
-            f"Set {name} = true in {now.where}, so that Git keeps commits with a name when several fetches bring them at once."
-            f" To take it back: `{git_packs.BACK}`."
-        )
-    return said(
-        "ok",
-        f"Git keeps commits with a name when several fetches bring them at once ({name} in {now.where}).",
+def git_packs_check() -> Check:
+    """Git's setting against the loss of commits. The harness reads it, and the person sets it."""
+    value = git_packs.setting()
+    if value:
+        said = f"{git_packs.SETTING} is set, so Git keeps commits with a name when several fetches bring them at once."
+        return Check("checkout", "git.kept_packs", "ok", said)
+    return Check(
+        "checkout",
+        "git.kept_packs",
+        "you",
+        f"Git can lose a commit that several fetches bring at the same moment: {git_packs.SETTING} is"
+        f" {'not set' if value is None else 'false'}.",
+        f"Run `{git_packs.SET}`.",
+        note=value is False,  # Somebody has decided it.
     )
 
 

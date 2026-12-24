@@ -368,8 +368,8 @@ For other systems see [Git's own page](https://git-scm.com/install/linux). After
 newer. If a command asks for a password, the agent shows it to you, and you run it.
 
 Git can lose a commit that several threads fetch at the same moment. One line in your Git settings prevents that for
-commits with a name: `git config --global repack.packKeptObjects true`. `harness onboard` writes it, unless you have set it
-yourself ([why, and how to take it back](docs/git-packs.md)).
+commits with a name: `git config --global repack.packKeptObjects true`. The harness doesn't set it for you. `harness doctor`
+says when it's missing ([why, and how to take it back](docs/git-packs.md)).
 
 ### Let your agent set it up
 

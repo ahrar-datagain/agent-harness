@@ -27,6 +27,7 @@ from harness_core import (
     colophon_tickets,
     gc,
     git_packs,
+    git_version,
     line_versions,
     parity,
     paths,
@@ -727,35 +728,12 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 )
             )
 
-    everywhere = git_packs.setting().value
     for repo in repos:
-        # harness: allow-loop-io a repository has settings and names of its own
-        here = git_packs.setting(repo)
-        # False for the whole machine is said there, once.
-        if here.value is False and everywhere is not False:
-            checks.append(
-                Check(
-                    "workspace",
-                    "workspace.kept_packs",
-                    "you",
-                    f"{repo.name}: {git_packs.SETTING} is false here ({here.where}), so Git can lose a commit that several"
-                    " fetches bring at the same moment.",
-                    "Somebody has set it there, so the harness leaves it.",
-                    note=True,
-                )
-            )
         with contextlib.suppress(HarnessError):  # Said below, with all else.
-            # harness: allow-loop-io a repository has settings and names of its own
+            # harness: allow-loop-io one question for each repository
             if gone := git_packs.lost(repo):
-                checks.append(
-                    Check(
-                        "workspace",
-                        "workspace.lost_commits",
-                        "you",
-                        str(gone),
-                        gone.way,
-                    )
-                )
+                code = "workspace.lost_commits"
+                checks.append(Check("workspace", code, "you", str(gone), gone.way))
 
     # 1. Nested .git trap. A submodule is a part of the root and no trap.
     unread = ""
@@ -1071,8 +1049,8 @@ def inspect(
 ) -> Inspection:
     result = Inspection()
     result.checks.append(git_version_check())
-    if packs := git_packs_check():
-        result.checks.append(packs)
+    if git_version.here():
+        result.checks.append(git_packs_check())
     verified = None
     root = None
     try:
@@ -1441,10 +1419,6 @@ def run(command: str, argv: Sequence[str]) -> int:
     effective_repair = command == "onboard" or fix_mode
     if effective_repair:
         result = onboard(result, changes, checkout_path=checkout_path)
-        result.checks = [
-            (git_packs_check(changes) or one) if one.code == "git.kept_packs" else one
-            for one in result.checks
-        ]
     if (pin_checkout or fix_mode) and result.root is not None:
         if pin_checkout or not (paths.resolve().state / "checkout.json").is_file():
             authoring.remember_checkout(result.root)
