@@ -48,6 +48,7 @@ TABLES = frozenset(
         "candidate",
         "migrations",
         "neighbours",
+        "copies",
         "pull_requests",
         "walks",
     }
@@ -691,6 +692,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import neighbours
 
             neighbours.validate(doc["neighbours"])
+        if "copies" in doc:
+            from harness_core import copies_allowed
+
+            copies_allowed.validate(doc["copies"])
         if "pull_requests" in doc:
             from harness_core import pulls
 

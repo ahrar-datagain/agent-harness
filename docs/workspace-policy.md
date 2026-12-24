@@ -154,6 +154,8 @@ nothing runs in `workspace_policy.only_shows()`.
   like. See [everybody's migrations](migrations.md#settings).
 - `[neighbours]` accepts `ignore`, the files that everybody touches. Who shares one of them is told nothing. See
   [who works where](neighbours.md#files-that-everybody-touches).
+- `[copies]` accepts `lines`, `old`, `paths`, `file_mb` and `piece_mb`: what counts as finished and how much goes into the
+  [copy of unfinished work](copies.md#settings).
 - `[pull_requests]` accepts `trouble_hours`, `quiet_days` and `review_days`: after how long without anything from us an
   open pull request of ours counts as [forgotten](pull-requests.md). From `old_days` on they stand in one line together.
 - `[walks]` accepts `recordings`: `"colophon"` (default) keeps the recordings

@@ -21,14 +21,25 @@ import functools
 import hashlib
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core.leak import Ruleset
 from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
 
-__all__ = ["NOTE", "SHAPES", "VERSION", "Found", "find", "note", "taught"]
+__all__ = [
+    "NOTE",
+    "SHAPES",
+    "VERSION",
+    "Found",
+    "find",
+    "in_code",
+    "joined",
+    "note",
+    "taught",
+    "without",
+]
 
 VERSION: Final = hashlib.sha256(
     Path(__file__).read_bytes() + str(BUILTIN_DIGEST).encode()
@@ -65,13 +76,18 @@ def _without_notes(text: str) -> str:
     return NOTE.sub(lambda m: "\v" + "\n" * (len(m[0]) - 1), text)
 
 
-def find(text: str) -> list[Found]:
-    """Every credential in ``text``, by place. Places can overlap."""
+def _prepared(text: str) -> tuple[str, str]:
+    """The text as the shapes read it, and the same in small letters."""
     text = _without_notes(text)
     low = text.lower()
     if len(low) != len(text):
         # One letter of Turkish becomes two characters. Places in both texts must agree.
         low = "".join(c.lower() if c.isascii() else c for c in text)
+    return text, low
+
+
+def _certain(text: str) -> list[Found]:
+    """What says by itself that it is a secret, in whatever text it stands, and what looks like a private key."""
     found = [
         Found(
             start,
@@ -81,10 +97,44 @@ def find(text: str) -> list[Found]:
         )
         for start, end, pid in _tokens().spans(text, denylist=False)
     ]
-    found += _keys(text)
+    return found + list(_keys(text))
+
+
+def find(text: str) -> list[Found]:
+    """Every credential in ``text``, by place. Places can overlap."""
+    text, low = _prepared(text)
+    found = _certain(text)
     for shape in SHAPES.values():
         found += shape(text, low)
     return sorted(found, key=lambda one: (one.start, -one.end))
+
+
+def in_code(text: str) -> list[Found]:
+    """What is sure in a program or its settings too: tokens, whole private keys, and the password in an address or a command.
+
+    The other shapes are made for sentences, and in code they take `password: str` for a password."""
+    text, low = _prepared(text)
+    found = [*_certain(text), *_addresses(text, low), *_flags(text, low)]
+    return joined(one for one in found if one.sure)
+
+
+def joined(found: Iterable[Found]) -> list[Found]:
+    """The same places, where those that overlap or touch are one. So whoever cuts them out leaves nothing of a key whose
+    first line alone was found as well."""
+    result: list[Found] = []
+    for one in sorted(found, key=lambda one: (one.start, -one.end)):
+        if result and one.start <= (last := result[-1]).end:
+            result[-1] = last._replace(end=max(last.end, one.end))
+        else:
+            result.append(one)
+    return result
+
+
+def without(text: str, places: Sequence[Found]) -> str:
+    """The text with a note in each of these places, which are `joined`."""
+    for one in reversed(places):
+        text = f"{text[: one.start]}{note(one.kind)}{text[one.end :]}"
+    return text
 
 
 def _places(low: str, *words: str) -> Iterator[int]:

@@ -37,6 +37,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness roster [versions | upgrade | use | back | pin | release | allow | noted]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
 - `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE|here|any|all --commit REV --tests --parts N] -- COMMAND` / `harness machines [--set-up]` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
 - `harness move [thread --to MACHINE | project FOLDER --to MACHINE | back | finish]` — Take a [T3 thread or a project to another machine](docs/move.md) with its conversation, code, open work and notes, and show what stands where
+- `harness copies [write [PROJECT…] | status]` — Keep [all unfinished work of this machine](docs/copies.md) as text that anyone can open, without secrets, and a list that says what is missing
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness memory [find|add|retire|status]` — What we know or have decided, as [dated notes](docs/memory.md): a few pointers for a question and its related words, a note recorded in one call, one that no longer holds replaced or retired where it is, with a way back
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
@@ -76,6 +77,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
 - `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go, `spread.py` shares one set between several
 - `packages/harness-core/src/harness_core/move.py` — A thread that moves: the record, the way there and back (`move_there.py`: the other end, sent along; `move_code.py`: its code on this side; `move_t3.py`: the one request to T3; `move_projects.py`: whole projects and the table)
+- `packages/harness-core/src/harness_core/copies.py` — The copy of unfinished work: one run, and what holds wherever it ends (`copies_pieces.py`: what counts as unfinished; `copies_allowed.py`: the one list of what may go in; `copies_text.py`: what people read)
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
@@ -105,6 +107,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Messages that wait in T3's queue, who reads them and when: [docs/waiting-messages.md](docs/waiting-messages.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
+- The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 

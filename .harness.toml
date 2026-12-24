@@ -153,7 +153,7 @@ effort = "xhigh"
   "tests/test_close_parity.py", "tests/test_close_walks.py",
 ]
 "packages/harness-core/src/harness_core/credential_text.py" = [
-  "tests/test_credential_text.py", "tests/test_history_rules.py", "tests/test_history.py",
+  "tests/test_credential_text.py", "tests/test_history_rules.py", "tests/test_history.py", "tests/test_copies_allowed.py",
   "packages/harness-core/tests/memory/test_notes_policy.py", "packages/harness-core/tests/memory/test_ask.py",
 ]
 "packages/harness-cli/src/harness_cli/history.py" = [
@@ -189,7 +189,12 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/history_text.py" = [
   "tests/test_history.py", "tests/test_history_sessions.py", "tests/test_history_whole.py",
 ]
-"packages/harness-core/src/harness_core/secret_files.py" = ["tests/test_secret_files.py", "tests/test_move.py"]
+"packages/harness-core/src/harness_core/secret_files.py" = ["tests/test_secret_files.py", "tests/test_move.py", "tests/test_copies_allowed.py"]
+"packages/harness-core/src/harness_core/copies.py" = ["tests/test_copies.py"]
+"packages/harness-core/src/harness_core/copies_allowed.py" = ["tests/test_copies_allowed.py", "tests/test_copies.py"]
+"packages/harness-core/src/harness_core/copies_pieces.py" = ["tests/test_copies_pieces.py", "tests/test_copies.py"]
+"packages/harness-core/src/harness_core/copies_text.py" = ["tests/test_copies.py"]
+"packages/harness-cli/src/harness_cli/copies.py" = ["tests/test_copies.py"]
 "packages/harness-core/src/harness_core/move.py" = ["tests/test_move.py"]
 "packages/harness-core/src/harness_core/move_code.py" = ["tests/test_move.py"]
 "packages/harness-core/src/harness_core/move_projects.py" = ["tests/test_move.py"]
