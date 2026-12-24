@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from harness_core import files, paths
 from harness_core.coordination.delivery import (
+    ask_t3,
     compatible_version,
     invoke_client,
     team_binding,
@@ -21,8 +22,11 @@ from harness_core.coordination.view import View
 from harness_core.errors import HarnessError
 
 
-def probe(command: list[str], payload: bytes = b"") -> bytes:
+def probe(command: list[str] | Path, payload: bytes = b"") -> bytes:
+    """Run a command, or ask T3 through a client."""
     try:
+        if isinstance(command, Path):
+            return ask_t3(command, payload)
         return invoke_client(command, payload)
     except OSError, ValueError, subprocess.SubprocessError, HarnessError:
         raise SystemExit(
@@ -41,9 +45,7 @@ def verify_bundle(
         (page, {"items": [{"threadId": thread, **ok}]}),
         ({**page, "stream": True}, {"index": 0, "item": {"threadId": thread, **ok}}),
     ):
-        raw = probe(
-            ["node", "--no-warnings", str(executable)], json.dumps(packet).encode()
-        )
+        raw = probe(executable, json.dumps(packet).encode())
         try:
             if json.loads(raw) == expected:
                 continue
@@ -53,14 +55,13 @@ def verify_bundle(
             "Cannot verify single and page delivery on the active target. No activation."
         )
     if project_threads:
-        command = ["node", "--no-warnings", str(executable)]
         actor = actor_for_thread(thread)
         lead: Doc = json.loads(
-            probe(command, json.dumps({**request, "purpose": "lead"}).encode())
+            probe(executable, json.dumps({**request, "purpose": "lead"}).encode())
         )
         roster: Doc = json.loads(
             probe(
-                command,
+                executable,
                 json.dumps(
                     {
                         "purpose": "roster",
@@ -152,9 +153,7 @@ def main() -> None:
     if reviewed != digest or not bundle:
         parser.error("Client bytes differ from the approved digest.")
     version = args.version
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not compatible_version(
-        probe(["t3", "--version"]), version
-    ):
+    if not compatible_version(probe(["t3", "--version"]), version):
         parser.error("Build for a compatible T3 release.")
     with TemporaryDirectory() as work:
         candidate = Path(work) / "deliver.mjs"

@@ -7,6 +7,25 @@ relay owns the durable queue, retry identity and receipt checks.
 
 ## Build for the installed T3 release
 
+`harness t3-sync --apply` does all of this section for bindings that exist: it builds the client from the tag of the
+installed version, also of a nightly, lets it speak to the running T3 without sending anything, and only then replaces the
+clients in use. It needs T3's source with that tag and its installed packages (`~/Documents/t3code`, or `--t3-repo`).
+
+**Run it after every switch of T3's version, while T3 runs.** The client opens T3's store itself, and T3 refuses one that is
+older or newer than the store. Messages wait until then.
+
+**While T3 is stopped, no client is started.** A client opens the store before it looks for T3, and brings a store that nobody
+holds to its own version. The client of a newer T3 would so take the store away from an older one, for example after a way
+back. Start a client only through `delivery.ask_t3`. It looks first whether T3's process lives, holds the lock on its store
+(`server-owner.sqlite`) and can be reached. It can't cover the moment in which T3 stops: before a store is copied or put back, let no session of the harness run on that machine.
+
+`harness t3-sync --check` asks T3 through each client that is in use, as a delivery does, for the threads of the binding's
+project. Nothing is sent. `no_answer` means that T3 gave nothing: it does not run, it has gone to another version, or the
+project is gone. `harness doctor` shows the same. A binding that can't be read is `invalid`: `--apply` leaves it as it is,
+switches all others, names it and ends with 3.
+
+By hand:
+
 The CLI's TypeScript client is an internal interface. Use the source and
 installed dependencies for the release reported by `t3 --version`. This
 integration was exercised with the exact T3 v0.1.16 release tag, Node 24 and esbuild 0.28.2.
@@ -15,7 +34,8 @@ commits with an incompatible client. If the server reports that it owns its
 database, leave the server and database intact and check the build revision.
 Run from this directory. Set `T3` to the prepared T3 source directory and
 `ESBUILD` to the absolute path of its esbuild executable. Keep the output
-in a private build directory outside the repository.
+in a private build directory outside the repository. From 0.1.18 on, T3's source also reads files beside itself while it
+loads (`rawAsset("….raw.cjs")`). `t3-sync` puts them into the client, and this build by hand does not.
 
 ```sh
 node --test route.test.mjs
