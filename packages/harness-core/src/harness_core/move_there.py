@@ -44,6 +44,8 @@ _ZERO: Final = "0" * 40
 _REPORTS: Final = "Subagents this thread started before it moved"
 # A session start takes about 10,000 characters from a hook.
 _QUOTED: Final = 4000
+_ASKED: Final = 500
+_UNANSWERED: Final = 4
 _NAMED: Final = 10
 # A session start gives its hooks five seconds, and Radar needs some of them.
 _HOOK_S: Final = 2.5
@@ -1070,9 +1072,15 @@ def _last_answer(told: Mapping[str, Any]) -> str:
             "start any of it again."
         )
     if asked:
+        # These came after the answer, wherever they stand, so they are no old work.
+        shown = "; ".join(
+            f"entry {place} of {at.astimezone():%d %b at %H:%M}: “{_cut(text, _ASKED)}”"
+            for at, place, _, text in asked[-_UNANSWERED:]
+        )
+        last_ones = f", the last {_UNANSWERED}" if len(asked) > _UNANSWERED else ""
         lines.append(
-            f"After it you were written to {len(asked)} time(s) without an answer, the last time: "
-            f"“{_cut(asked[-1][3], _QUOTED // 4)}”"
+            f"OPEN: after your last answer you were written to {len(asked)} time(s), and nobody has answered yet"
+            f"{last_ones}: {shown}."
         )
     return f"{' '.join(lines)} In it you said:\n“{_cut(text, _QUOTED)}”"
 

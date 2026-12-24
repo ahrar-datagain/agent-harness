@@ -2483,16 +2483,35 @@ def test_reports_of_an_earlier_move_are_no_answer(world: World) -> None:
 def test_what_nobody_answered_and_a_long_answer_are_said_in_short(world: World) -> None:
     world.thread(world.project("shop", "api"))
     world.say("t1", "a" * 5000 + "END", at="2026-12-24T11:08:00.000Z")
-    world.say("t1", "and now?", "user", "2026-12-24T11:09:00.000Z")
-    world.say("t1", "still there?", "user", "2026-12-24T11:10:00.000Z", loose=True)
+    for at in range(10, 15):
+        world.say("t1", f"ask {at}" + "b" * 500, "user", f"2026-12-24T11:{at}:00.000Z")
     record = world.go()
     world.use("b")
     told = _session(world, Path(record["arrived"]["folder"]))
-    assert (
-        "written to 2 time(s) without an answer, the last time: “still there?”" in told
-    )
+    assert "OPEN: after your last answer you were written to 5 time(s)" in told
+    assert "nobody has answered yet, the last 4: entry 3 of 24 Dec" in told
+    assert "ask 10" not in told and told.count("[…6 more characters") == 4
     assert "OLDER" not in told and "END" not in told
     assert "[…1003 more characters stand in the conversation]" in told
+
+
+def test_what_came_after_the_last_answer_is_open_and_never_called_old(
+    world: World,
+) -> None:
+    """Also between old entries, and with the reports of helpers behind it."""
+    world.thread(world.project("shop", "api"))
+    _long_ago(world)
+    world.say("t1", "Which one is it?", "user", "2026-12-24T11:09:00.000Z")
+    world.say("t1", "Please answer.", "user", "2026-12-24T11:10:00.000Z", loose=True)
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    # Of the 8 behind it, 4 are old and 2 are reports.
+    assert "entry 4 of 12 in your conversation. T3 put 6 entries behind it" in told
+    old, _, still = told.partition("OPEN: ")
+    assert "written to 2 time(s), and nobody has answered yet: entry 5 of" in still
+    assert "“Which one is it?”; entry 12 of" in still and "“Please answer.”" in still
+    assert "Which one" not in old and "STEER" not in told and LAST in still
 
 
 def test_a_thread_that_answers_while_it_is_being_sent_is_sent_again(

@@ -118,9 +118,10 @@ older entries stood behind the last answer. We can't change that order from here
 itself, and takes no text from us for a move without a click.
 
 Each message keeps its time. So the thread hears on arrival which answer was its last one by time, at which place of the
-conversation it stands, that what T3 put behind it is no new work, and the answer itself, up to 4,000 characters. If
-somebody wrote to it after that answer, it hears that too. An older harness over there doesn't say it. Then go by the
-times, not by the places. With a card, what the thread gives as `continuationPrompt` is always the last message.
+conversation it stands, that what T3 put behind it is no new work, and the answer itself, up to 4,000 characters. A
+message that came after that answer and that nobody has answered is named as open, wherever T3 put it. An older harness
+over there doesn't say it. Then go by the times, not by the places. With a card, what the thread gives as
+`continuationPrompt` is always the last message.
 
 ## What keeps a thread here
 
