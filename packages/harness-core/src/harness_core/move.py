@@ -718,7 +718,9 @@ def look(
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
-        own = (row["branch"], thread, thread.rsplit(":", 1)[-1], *keys)
+        # The last part of an address is its own number, or only which one it was of several that were started at once.
+        last = thread.rsplit(":", 1)[-1]
+        own = (row["branch"], thread, last if len(last) > 3 else "", *keys)
         return [*move_code.stays(row, own), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]

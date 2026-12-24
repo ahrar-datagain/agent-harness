@@ -1609,6 +1609,17 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     ]
 
 
+def test_a_place_in_a_row_is_no_name_of_a_thread(world: World) -> None:
+    """Threads that were started at once have the same address, and 0, 1, 2 at its end."""
+    folder = world.thread(world.project("shop", "api"), "thread:mcp:0a1b:2c3d:1")
+    kept = git(folder / "api", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "kept")
+    for name in "other-phase-1", "thread-mcp-0a1b-2c3d-1":
+        git(folder / "api", "update-ref", f"refs/keep/{name}", kept)
+    said = [one for one in world.go("thread:mcp:0a1b:2c3d:1")["left"] if "own" in one]
+    assert len(said) == 1
+    assert "1 name(s) of your own work, such as refs/keep/thread-mcp-" in said[0]
+
+
 def test_stashes_stay_and_the_thread_hears_of_them_before_and_after(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
