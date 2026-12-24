@@ -204,8 +204,8 @@ def holder(slot: Row) -> str:
 
 def far(slot: Row) -> str:
     """On which other machine it was asked for."""
-    machine = slot.get("checkout", "").partition(" on ")[2]
-    return f" on {machine}" if machine else ""
+    _, on, machine = slot.get("checkout", "").rpartition(" on ")
+    return on + machine if on else ""
 
 
 def whose(r: Row) -> str:

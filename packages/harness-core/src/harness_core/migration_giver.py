@@ -2,10 +2,15 @@
 
 A list that can be lost makes no number unique, so for each repository one machine has it: the one with `numbers = true`
 in `[machines.NAME]` of host.toml. It answers from its own list in one transaction and asks nobody itself. Whoever asks
-sends along what it knows, and keeps a copy of the reservations that is only ever shown."""
+sends along what it knows, and keeps a copy of the list. The copy is only ever shown, and brings the list back if it was
+lost there.
+
+Neither side believes the other: what comes in is taken apart by `_plain`, `_numbers` and `_copy`, and nothing else of it
+is used."""
 
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -27,13 +32,26 @@ LIMIT_S: float = 60
 LOOK_S: float = 20
 PAUSE_S: float = 2
 REFRESH_S: Final = 900
-_CALL: Final = 'exec "$HOME/.local/bin/harness" migration answer'
+# If it cannot be started, a shell that takes its commands from the input has to be gone too. The question would be next.
+_CALL: Final = 'exec "$HOME/.local/bin/harness" migration answer; exit 127'
 _ENDS: Final = {
+    0: "its answer is not understood",
     255: "no connection",
     127: "no harness there",
     126: "its harness cannot be started",
     2: "its harness is older and does not know the question",
 }
+
+
+# What there is to ask, and what an answer to it always has.
+_ANSWERS: Final[dict[str, Row]] = {
+    "next": {"revision": "", "parent_revision": "", "others": []},
+    "give": {"ok": True, "why": "", "given": {}, "done": {}, "left": {}, "next": ""},
+    "close": {"ok": True, "updated": 0},
+    "list": {},
+}
+_TEXTS: Final = "revision parent_revision owner_thread provider checkout slug base_ref status folder given_by asked"
+_SLOT: Final[Row] = dict.fromkeys(_TEXTS.split(), "") | dict(created_at=0, updated_at=0)
 
 
 class NoNumber(ValueError):
@@ -58,8 +76,8 @@ def _ask(
     limit: float = 0,
     **more: Any,
 ) -> Row:
-    """One question. All numbers that are known here go along, so what lies only here is taken there as well, and a list
-    that was lost there comes back. What the answer says of all reservations is kept, to be shown."""
+    """One question. All numbers that are known here go along, so what lies only here is taken there as well, and so does
+    the copy, for a list that was lost there. It is made anew from the answer."""
     name, home, main = giver(config), config.home.resolve(), main.resolve()
     there, limit = machines.reach(machines.load(config)[name]), limit or LIMIT_S
     try:
@@ -70,7 +88,12 @@ def _ask(
     inside = main.is_relative_to(home)
     place = f"~/{main.relative_to(home)}" if inside else str(main)
     asked: Row = {"do": do, "path": place, "first": first, **more}
-    asked |= {"machine": socket.gethostname(), "known": _known(config, main)}
+    try:
+        known = _here(config, main)
+    except (OSError, sqlite3.Error) as exc:
+        raise NoNumber(f"nobody can read the numbers here ({exc})") from None
+    asked |= {"machine": socket.gethostname(), "known": known}
+    asked["copy"] = copied(config, main)
     if actor:
         asked |= {"who": actor.thread_id, "provider": actor.provider}
         asked["ids"] = sorted(radar.actor_ids(actor))
@@ -92,28 +115,82 @@ def _ask(
                 raise Unreached(f"{name} did not answer in {limit:.0f} s") from None
             finally:
                 finish_group(process)
-        said: Row = {}
-        with suppress(ValueError, IndexError, TypeError):
-            said = dict(json.loads(out.splitlines()[-1]))
+        said = _said(do, out)
         if "no" in said:
             raise NoNumber(f"{name} says: {said['no']}")
-        if "row" in said:
+        if said:
             keep(config, main, {"at": time.time(), **said["copy"]})
             return said["row"]
         code = process.returncode
         time.sleep(pause)
-    last = err.decode(errors="replace").strip().rpartition("\n")[2][:120]
+    last = locks.plain(err.decode(errors="replace").strip().rpartition("\n")[2], 120)
     why = _ENDS.get(code, f"its harness ended with {code}: {last}")
     raise Unreached(f"{name} can't be reached ({why})")
 
 
-def _known(config: paths.HarnessPaths, main: Path) -> dict[str, list[str]]:
-    """The numbers of each folder, also those that were given there."""
-    found = view.numbers(locks.db_path(config, main))
-    for slot in copied(config, main).get("slots", ()):
-        number = migration_map.digits(slot["revision"])
-        found.setdefault(slot["folder"], []).append(number)
-    return found
+def _here(config: paths.HarnessPaths, main: Path) -> dict[str, list[str]]:
+    """The numbers of each folder that this machine has in its own list."""
+    ledger = locks.db_path(config, main)
+    return view.numbers(ledger) if ledger.is_file() else {}
+
+
+def _said(do: str, out: bytes) -> Row:
+    """The answer, if it has everything that belongs to it. Otherwise nothing: half an answer is none."""
+    with suppress(ValueError, LookupError, TypeError, AttributeError):
+        said = json.loads(out.splitlines()[-1])
+        if isinstance(said.get("no"), str):
+            return {"no": locks.plain(said["no"], 1000)}
+        row, whole = _plain(said["row"], 1000), isinstance(said["copy"], dict)
+        whole &= all(type(row.get(k)) is type(v) for k, v in _ANSWERS[do].items())
+        if whole and (do != "next" or _is_number(row["revision"])):
+            return {"row": row, "copy": _copy(said["copy"])}
+    return {}
+
+
+def _plain(said: Any, most: int = 200) -> Any:
+    """The same with every text in it as it may stand in what agents read."""
+    if isinstance(said, dict):
+        return {locks.plain(k, most): _plain(v, most) for k, v in _each(said).items()}
+    if isinstance(said, list):
+        return [_plain(one, most) for one in _list(said)]
+    return locks.plain(said, most) if isinstance(said, str) else said
+
+
+def _is_number(said: Any) -> bool:
+    return isinstance(said, str) and bool(said) and migration_map.digits(said) == said
+
+
+def _each(said: Any) -> Row:
+    """What came as an object, or nothing."""
+    return cast(Row, said) if isinstance(said, dict) else {}
+
+
+def _list(said: Any) -> list[Any]:
+    return cast(list[Any], said) if isinstance(said, list) else []
+
+
+def _numbers(said: Any) -> dict[str, list[str]]:
+    """The numbers of each folder, without what is no number or no folder in a repository."""
+    return {
+        name: [*filter(_is_number, _list(numbers))]
+        for name, numbers in _each(said).items()
+        if name == locks.plain(name) and not {"", ".", ".."} & {*name.split("/")}
+    }
+
+
+def _copy(said: Row) -> Row:
+    """A list as another machine tells it: the open reservations, all numbers, and the next one of each folder."""
+    slots: list[Row] = [
+        {k: s[k] if type(s.get(k)) is type(v) else v for k, v in _SLOT.items()}
+        for s in map(_each, _list(said.get("slots")))
+        if _is_number(s.get("revision"))
+    ]
+    following = _each(_plain(said.get("next")))
+    return {
+        "slots": [_plain(s) for s in slots if migration_map.is_open(s)],
+        "numbers": _numbers(said.get("numbers")),
+        "next": {k: v for k, v in following.items() if isinstance(v, str)},
+    }
 
 
 @contextmanager
@@ -154,7 +231,7 @@ def next_number(
             known = locks.remember_numbers(config, main, folder, ())
             used = [int(n) for n in known if view.is_placeholder(rules, n)]
             low = int(start.ljust(rules["placeholder_digits"][0], "0"))
-            free = str(max([*used, low - 1]) + 1)
+            free = str(max([*used, low - 1]) + 1).zfill(rules["placeholder_digits"][0])
             if view.is_placeholder(rules, free):
                 way = f"Go on with placeholder {free}, and ask again before you join it"
         raise NoNumber(f"{no}. {way}") from None
@@ -262,20 +339,28 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     if other := giver(config):
         raise NoNumber(f"it has no list itself and asks {other}")
     main, kind = host.place(config, asked["path"]).resolve(), b""
-    if (main / ".git").exists() and radar.canonical_workspace(main) == main:
-        with suppress(HarnessError):
-            kind = parity.read(main, "cat-file", "-t", asked["first"])
+    first = re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", asked["first"])
+    if main.is_relative_to(config.home.resolve()) and (main / ".git").exists():
+        if first and radar.canonical_workspace(main) == main:
+            with suppress(HarnessError):
+                kind = parity.read(main, "cat-file", "-t", first[0])
     if kind != b"commit\n":
         put = "`harness move project` puts it there"
-        raise NoNumber(f"it has no such repository at {asked['path']}. {put}")
-    asked, row = _plain(asked), dict[str, Any]()
+        at = locks.plain(asked["path"])
+        raise NoNumber(f"it has no such repository at {at}. {put}")
+    own, copy = _numbers(asked["known"]), _copy(asked["copy"])
+    asked = _plain({k: v for k, v in asked.items() if k not in ("known", "copy")})
     do, far, folder = asked["do"], asked["machine"], asked.get("folder", "")
+    if do not in _ANSWERS:
+        raise KeyError(do)
+    row: Row = {}
     ws = radar.resolve_workspace(main, config=config)
     key = radar.repo_key(main, ws)
-    for name, numbers in asked["known"].items():
-        known = {n for n in numbers if n and migration_map.digits(n) == n}
+    for name in own.keys() | copy["numbers"].keys():
+        numbers = {*own.get(name, ()), *copy["numbers"].get(name, ())}
         # harness: allow-loop-io a repository has one folder of migrations, or a few
-        locks.remember_numbers(config, main, name, known)
+        locks.remember_numbers(config, main, name, numbers)
+    locks.bring_back(config, ws, main, key, copy["slots"])
     if do != "list":
         ids = frozenset(asked["ids"])
         actor = radar.Actor(asked["who"], asked["provider"], True, observed=ids)
@@ -286,6 +371,7 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
                 raise NoNumber(m["next"])
             wish = asked["wish"]
             wish["checkout"] += f" on {far}"
+            wish["written"] = own.get(folder, ())
             row = locks.reserve_number(config, ws, main, m, actor, wish)
         elif do == "give":
             rows = [r | {"owner": f"{view.at(r)} on {far}"} for r in asked["open"]]
@@ -299,18 +385,12 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
                 config, ws, actor, asked["numbers"], repo_rel=key, **more
             )
     slots = locks.list_migrations(config, ws, repo_rel=key, include_closed=True)
-    now = view.nexts(config.state, main, parity.store(main))
-    copy = {"slots": [s for s in slots if migration_map.is_open(s)], "next": now}
+    copy = {
+        "slots": [s for s in slots if migration_map.is_open(s)],
+        "numbers": _here(config, main),
+        "next": view.nexts(config.state, main, parity.store(main)),
+    }
     return {"row": row, "copy": copy}
-
-
-def _plain(asked: Any) -> Any:
-    """Every text in a question, as it may stand in what agents read."""
-    if isinstance(asked, dict):
-        return {k: _plain(v) for k, v in cast(Row, asked).items()}
-    if isinstance(asked, list):
-        return [_plain(one) for one in cast(list[Any], asked)]
-    return locks.plain(asked) if isinstance(asked, str) else asked
 
 
 def serve() -> int:
