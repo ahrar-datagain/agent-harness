@@ -229,18 +229,34 @@ def test_the_second_edit_in_one_step_of_the_clock_is_seen(
     assert [*first["app.py"][1]] == ["total"] and [*second["app.py"][1]] == ["other"]
 
 
+@pytest.mark.parametrize("how", ["--soft", "--mixed"])
 def test_a_branch_that_jumps_back_opens_what_was_committed(
-    one: Machine, later: None
+    one: Machine, later: None, how: str
 ) -> None:
-    """Nobody touches the file for that."""
+    """Nobody touches the file for that, and with `--mixed` it is called the same as before."""
     at, known = one.thread("alpha"), diffs()
     one.edits(at, "found = 0", "found = 5")
     one.commits(at)
     one.edits(at, "found = 1", "found = 6")
     step()
     assert [*same(one, at, known)["app.py"][1]] == ["other"]
-    one.git("reset", "-q", "--soft", "HEAD~1", at=at)
+    one.git("reset", "-q", how, "HEAD~1", at=at)
     assert [*same(one, at, known)["app.py"][1]] == ["total", "other"]
+
+
+def test_a_file_that_leaves_the_index_is_deleted_for_git(
+    one: Machine, later: None
+) -> None:
+    """Nobody touches it, and as an ignored one `status` does not name it as a new one either."""
+    at, known = one.thread("alpha"), diffs()
+    writes(at / "app.py", CODE.replace("found = 0", "found = 5"))
+    (one.root / ".git/info/exclude").write_text("app.py\n")
+    step()
+    assert [*same(one, at, known)["app.py"][1]] == ["total"]
+    one.git("rm", "-q", "--cached", "app.py", at=at)
+    assert [*same(one, at, known)["app.py"][1]] != ["total"]
+    one.git("reset", "-q", at=at)
+    assert [*same(one, at, known)["app.py"][1]] == ["total"]
 
 
 def test_a_folder_that_went_and_came_again_is_another_one(

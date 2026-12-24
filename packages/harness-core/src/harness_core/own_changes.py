@@ -187,27 +187,28 @@ def _open(
     store: Path,
     known: Diffs,
     head: str,
-    paths: Collection[str],
+    rows: Mapping[str, str],
 ) -> Places:
-    """The places of the open files that Git knows. It is asked only for those that have changed since the last time: what
-    it says follows from the commit, the rules and the file."""
+    """The places of the open files that Git knows, each with what `status` calls it. Git is asked only for those that have
+    changed since the last time: what it says follows from the commit, the rules, the file, and whether it is in the
+    index."""
     now = time.time_ns()
     rules = checkout / ".gitattributes", store / "info/attributes", store / "config"
     about = [head, languages, *(sign(at, now) for at in rules)]
     last, said = known.pop(checkout, ([], {}))
     said = said if last == about and None not in about else {}
-    signs = {path: sign(checkout / path, now) for path in paths}
+    signs = {path: (kind, sign(checkout / path, now)) for path, kind in rows.items()}
     at = {
         path: said[path][1]
         for path, one in signs.items()
         if path in said and said[path][0] == one
     }
-    if lacks := [path for path in paths if path not in at]:
+    if lacks := [path for path in rows if path not in at]:
         diff = "-c", languages, "diff", "HEAD", *_PATCH, "--"
         named = lacks if len(lacks) <= FEW else []
         new = _hunks(ask(checkout, "--literal-pathspecs", *_LARGE, *diff, *named))
         at |= {path: new.get(path, {}) for path in lacks}
-    old = {path: (one, at[path]) for path, one in signs.items() if one is not None}
+    old = {path: (one, at[path]) for path, one in signs.items() if one[1] is not None}
     known[checkout] = about, old
     return at
 
@@ -233,18 +234,18 @@ def loose(
             head = row
         elif words := _BEFORE.get(row[:1]):
             *_, path = row.split(" ", words)
-            rows[path] = row[0]
+            rows[path] = row[:4]
     if not rows:
         return {}
     at: Places = {}
-    if tracked := [path for path, kind in rows.items() if kind != "?"]:
+    if tracked := {path: kind for path, kind in rows.items() if kind[0] != "?"}:
         if any(path.endswith(".gitattributes") for path in rows):
             # Rules can lie in any folder. Those that were committed go with the commit.
             known = {}
         # Before the first commit there is nothing to compare with.
         with suppress(HarnessError):
             at = _open(checkout, languages, store, known, head, tracked)
-    new = [path for path, kind in rows.items() if kind == "?"]
+    new = [path for path, kind in rows.items() if kind[0] == "?"]
     if len(new) > MANY:
         # Somebody has unpacked something. That is no work on so many files.
         for path in new:
