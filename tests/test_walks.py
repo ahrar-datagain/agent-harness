@@ -761,8 +761,9 @@ def test_an_answer_that_a_signal_cuts_short_is_never_judged(
         assert code == 0 and "May be deleted here: 6 of 6" in said, said
     assert len(here.colophon.sites["walk-garden"]["versions"]) == 1
     # Each kind of answer was among them: a list, a file read back, and what a stranger gets.
-    for kind in ("/files", "/files/walk.css", "GET /walk-garden/"):
-        assert any(one.endswith(kind) for one in struck), struck
+    # Which file it was differs, because they are read at the same time.
+    for kind in (r"/files$", r"/files/.", r"^GET /walk-garden/$"):
+        assert any(re.search(kind, one) for one in struck), struck
 
 
 @pytest.mark.parametrize("sign", SIGNS)
