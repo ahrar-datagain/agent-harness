@@ -340,12 +340,6 @@ def test_no_name_can_add_a_line_or_a_command(
     assert "a'b" in first and path not in str(listed(one)["beta"]["changes"])
 
 
-def test_a_command_with_the_name_of_a_file_does_only_what_it_says() -> None:
-    crowd = dict(peer="", crowd=30, repo="project", place="", path="app.py; x | sh")
-    (said,) = neighbours.about([crowd], time.time())
-    assert "`harness radar who 'app.py; x | sh'`" in said
-
-
 def test_a_copied_disk_is_no_second_machine_and_not_the_first_one(
     one: Machine, another: Callable[[str], Machine]
 ) -> None:
@@ -636,15 +630,12 @@ def test_a_note_that_cannot_be_written_loses_nothing(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = one.config.state
-    neighbours.lay(
-        state,
-        {
-            "mcp:alpha": [
-                {"repo": "r", "path": "p", "place": "f", "peer": "", "crowd": 30}
-            ]
-        },
-        set(),
-    )
+    # A crowd lies there from an older harness. It is told to nobody any more.
+    where = {"repo": "r", "path": "p", "place": "f"}
+    about = dict(title="b", state="running", last=0, finished=False, parent="")
+    who = {**about, "machine": "one", "heard": time.time(), "begins": True}
+    ready = [{**where, "peer": "", "crowd": 30}, {**where, **who, "peer": "m\tmcp:b"}]
+    neighbours.lay(state, {"mcp:alpha": ready}, set())
     monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:alpha")
     turn = {"cwd": str(one.root), "prompt": "go on"}
 
@@ -658,7 +649,8 @@ def test_a_note_that_cannot_be_written_loses_nothing(
     # A helper of Antigravity has the conversation of its parent as its root, and does not take its news.
     helper = {**turn, "conversationId": "b", "rootConversationId": "a"}
     assert neighbours.at_event(helper, state) == ""
-    assert "30 other threads" in neighbours.at_event(turn, state)
+    said = neighbours.at_event(turn, state)
+    assert "also changes f in p (r)" in said and "30" not in said
 
 
 def test_only_what_can_change_a_file_calls_for_a_look(

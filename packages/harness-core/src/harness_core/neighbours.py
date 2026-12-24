@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS told(
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS peers(peer TEXT PRIMARY KEY, said TEXT NOT NULL) STRICT, WITHOUT ROWID;
 """
-"""`told.at` is when it was said, -1 if it lies ready for the thread, and 0 is an overlap that was there before anybody could say it, so it is only listed.
+"""`told.at` is when it was said, -1 if it lies ready for the thread, and 0 is an overlap that was there before anybody could
+say it, so it is only listed. So is one without a time: it is too small to interrupt anybody.
 `told.settled` is 1 once both have heard from each other, and 2 once they no longer change the same place.
 `lines` has the machines by their names in host.toml. `lines.rest` is how long one is left alone after the last try."""
 CROWD: Final = 20
@@ -164,22 +165,8 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
 def about(things: list[Row], now: float) -> list[str]:
     """What is said about one other thread, in two lines."""
     peer, place = things[0], _where(things)
-    if crowd := peer.get("crowd"):
-        from shlex import quote  # Only here. Most hooks have nothing to say.
-
-        path = quote(peer["path"])
-        return [
-            f"{crowd} other threads change {place} as well. `harness radar who {path}` names them. A file that everybody"
-            " touches belongs in `[neighbours] ignore` of the project's .harness.toml."
-        ]
     first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}."
     to = address(peer["peer"])
-    if all(thing.get("small") for thing in things):
-        # Nobody has to answer. Most threads share something small with many others.
-        way = (
-            f" If your changes there get in each other's way, write to it: {send(*to)}"
-        )
-        return [first + ("" if peer["finished"] else way)]
     if not peer["finished"]:
         # Whoever rests is not woken by us. It reads its own line when it goes on, before it changes anything. Only one
         # of the two is to begin, or two messages cross each other every time.
@@ -272,8 +259,8 @@ def take(state: Path, thread: str) -> list[Row]:
 def news(state: Path, me: Iterable[str], now: float) -> str:
     """What this thread has not been told yet. It is told once, whichever hook asks first."""
     said = [one for thread in me for one in take(state, thread)]
-    # Those that have to settle something first.
-    peers = _by_peer(sorted(said, key=lambda one: bool(one.get("small"))))
+    # A crowd is no longer told, but may still lie there from before.
+    peers = _by_peer(one for one in said if one["peer"])
     out = [line for things in [*peers.values()][:_MOST] for line in about(things, now)]
     if len(peers) > _MOST:
         out.append(
@@ -526,8 +513,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
             (json.dumps(sorted(me)),),
         ).fetchall()
         waiting = db.execute(
-            """SELECT count(DISTINCT me || peer) FROM told WHERE at > 0 AND settled = 0 AND peer <> ''
-                AND coalesce(said ->> 'small', 0) = 0"""
+            "SELECT count(DISTINCT me || peer) FROM told WHERE at > 0 AND settled = 0 AND peer <> ''"
         ).fetchone()[0]
     here, counts = kept.get("here", {}).get("id", ""), kept.get("counts", {})
     unread: dict[str, list[str]] = kept.get("unread", {})
@@ -553,6 +539,11 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
     }
 
 
+def _waits(thing: Row) -> bool:
+    """It was told, and the two have not talked about it yet."""
+    return bool(thing["peer"] and thing["told"] and not thing["settled"])
+
+
 def short(found: Row, now: float, always: bool = True) -> list[str]:
     """The same in one or two lines, for a brief. Without `always` only what this thread should know."""
     if not found:
@@ -575,16 +566,7 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
         out.append(
             f"Threads on {migration_view.listed([*dict.fromkeys(names)])} may be missing here, {MORE}."
         )
-    peers = [
-        things
-        for things in _by_peer(found["overlaps"]).values()
-        if any(t["told"] != 0 for t in things) and not things[0].get("crowd")
-    ]
-    if waits := [
-        things
-        for things in peers
-        if not all(t["settled"] or t.get("small") for t in things)
-    ]:
+    if waits := [*_by_peer(filter(_waits, found["overlaps"])).values()]:
         first = "; ".join(
             f"{called(things[0])}: {_where(things)}" for things in waits[:2]
         )
@@ -609,18 +591,24 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
     peers = _by_peer(found["overlaps"])
     if peers:
         out.append(f"Same place as you: {len(peers)} other thread(s)")
-    for things in [*peers.values()][:most]:
+    # What is to be settled comes first. Most threads of a large project share something small with many others.
+    for things in sorted(peers.values(), key=lambda of: not any(map(_waits, of)))[
+        :most
+    ]:
         one = things[0]
         settled = all(thing["settled"] for thing in things)
         known = (
-            "there before you were told"
-            if all(thing["told"] == 0 for thing in things)
+            "not answered yet"
+            if any(thing["told"] for thing in things)
             else "a small part"
-            if all(thing.get("small") for thing in things)
-            else "not answered yet"
+            if any(thing["told"] is None for thing in things)
+            else "there before you were told"
         )
         if one.get("crowd"):
-            out.append(f"  * {one['crowd']} threads: {_where(things)}")
+            out.append(
+                f"  * {one['crowd']} threads: {_where(things)} · what everybody touches belongs in `[neighbours] ignore`"
+                " of the project's .harness.toml"
+            )
             continue
         way = (
             "finished, don't write there"

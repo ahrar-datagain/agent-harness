@@ -27,8 +27,12 @@ TALK_S: Final = 1800
 THREADS: Final = "threads"
 REPOSITORY: Final = "repo:"
 SMALL: Final = 1 / 10
-"""Who shares less than this of what the smaller of two threads changes is named, and nobody is asked to write. Of 297
-real pairs within two hours that was so for 276."""
+"""What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
+two hours that was so for 273."""
+CLOSE_S: Final = 3600
+FEW: Final = 3
+"""Two that change the same function within this time of each other are told all the same, if no more threads than these
+change it. What more of them change is a large screen or a helper of many tests, as real lists show."""
 READY: Final = -1.0
 """Stands for the time at which something was told that lies ready and was not read yet."""
 MOST: Final = 20
@@ -479,6 +483,7 @@ class Shared(NamedTuple):
 
     mine: float
     theirs: float
+    people: int
     said: Row
 
 
@@ -501,12 +506,12 @@ def overlaps(all_: World, here: str) -> Found:
             latest = max(people.values())
             for me in mine:
                 many = {**said, "crowd": len(people) - 1}
-                found[me[1], "", thing] = Shared(people[me], latest, many)
+                found[me[1], "", thing] = Shared(people[me], latest, len(people), many)
             return
         for me in mine:
             for peer in people:
                 if peer != me and (pair is None or pair(me, peer)):
-                    shared = Shared(people[me], people[peer], said)
+                    shared = Shared(people[me], people[peer], len(people), said)
                     found[me[1], join(peer), thing] = shared
 
     numbers: dict[tuple[str, str, str], dict[Address, tuple[str, float]]] = {}
@@ -551,25 +556,37 @@ def _begins(me: Address, peer: Address, mine: float, theirs: float) -> bool:
     return mine > theirs if abs(mine - theirs) > SAME_S else me < peer
 
 
-def _small(all_: World, found: Found, here: str) -> set[tuple[str, str]]:
-    """The pairs that share little of what either of them changes. One number for two migrations is never little. And
-    where the whole file is the place, all that the two do in it is shared."""
+def _real(all_: World, found: Found, here: str) -> set[tuple[str, str, str]]:
+    """What is told, because somebody has to do something with it. All else that two threads share is only listed.
+
+    It is all of it where it is much of what one of them changes, or one number for two migrations. Otherwise it is each
+    function that both are at right now. Where the whole file is the place, all that the two do in it is shared."""
     size: dict[Address, int] = defaultdict(int)
     for by in all_.changes.values():
         for who, places in by.items():
             size[who] += len(places)
     shared: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
-    for (me, peer, thing), (_, _, said) in found.items():
+    for (me, peer, thing), one in found.items():
         if peer:
-            by = all_.changes.get((thing.partition("\t")[0], said["path"]), {})
+            place, path = one.said["place"], one.said["path"]
+            by = all_.changes.get((thing.partition("\t")[0], path), {})
             for n, who in enumerate(((here, me), address(peer))):
-                whole = len(by.get(who, ())) if not said["place"] else 1
-                number = said["place"].startswith("migration ")
+                whole = 1 if place else len(by.get(who, ()))
+                number = place.startswith("migration ")
                 shared[me, peer][n] += LARGEST if number else whole
-    return {
+    much = {
         (me, peer)
         for (me, peer), (mine, theirs) in shared.items()
-        if mine < SMALL * size[here, me] and theirs < SMALL * size[address(peer)]
+        if mine >= SMALL * size[here, me] or theirs >= SMALL * size[address(peer)]
+    }
+    return {
+        (me, peer, thing)
+        for (me, peer, thing), one in found.items()
+        if (me, peer) in much
+        or peer
+        and one.said["place"]
+        and one.people <= FEW
+        and abs(one.mine - one.theirs) <= CLOSE_S
     }
 
 
@@ -579,46 +596,39 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
-    ask = """SELECT me, peer, thing, since, latest, at, settled, coalesce(said ->> 'small', 0) FROM told"""
+    ask = "SELECT me, peer, thing, since, latest, at, settled FROM told"
     # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
-    old: dict[
-        tuple[str, str, str], tuple[float, float, float | None, int, bool | None]
-    ] = {}
+    old: dict[tuple[str, str, str], tuple[float, float, float | None, int]] = {}
     renamed: list[tuple[str, str, str]] = []
-    for me, peer, thing, *before, little in db.execute(ask).fetchall():
-        began, latest, at, settled = before
-        if at == READY:
-            at = None if neighbours.slot(me) in lying else now
+    for me, peer, thing, began, latest, at, settled in db.execute(ask).fetchall():
+        if at == READY and neighbours.slot(me) not in lying:
+            at = now
         to = join(threads.follow(all_.moved, address(peer))) if peer else ""
-        old[me, to, thing] = began, latest, at, settled, bool(little)
+        old[me, to, thing] = began, latest, at, settled
         if to != peer:
             renamed.append((me, peer, thing))
     db.executemany("DELETE FROM told WHERE me = ? AND peer = ? AND thing = ?", renamed)
     last_: dict[tuple[str, str], tuple[float, float]] = {}
-    for (me, peer, _), (mine, theirs, _) in found.items():
+    for (me, peer, _), (mine, theirs, *_) in found.items():
         a, b = last_.get((me, peer), (0.0, 0.0))
         last_[me, peer] = max(a, mine), max(b, theirs)
-    small = _small(all_, found, here)
+    real = _real(all_, found, here)
     rows: list[tuple[Any, ...]] = []
     ready: dict[str, list[Row]] = defaultdict(list)
-    for (me, peer, thing), (mine, theirs, said) in found.items():
+    for (me, peer, thing), (mine, theirs, _, said) in found.items():
         # Nobody could have said it before both machines knew of each other.
         base = max(
             since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
         )
         latest = max(mine, theirs)
-        began, last, at, settled, little = old.get(
-            (me, peer, thing), (now, 0.0, 0.0, 0, None)
-        )
-        # What was not small once stays so, or it would be said again and again around the limit.
-        is_small = (me, peer) in small and little is not False
-        if little and not is_small and at:
-            # So far nobody was asked to write.
-            began, at = now, None
+        began, last, at, settled = old.get((me, peer, thing), (now, 0.0, 0.0, 0))
         again = latest > max(base, last + SAME_S)
         if at == 0 and again:
             at = None
+        if at is None:
+            # It begins when it is told. Until then it is only listed.
+            began, settled = now, 0
         # Once they have talked about it, it stays settled. T3's messages are read only for a day.
         settled = int(settled == 1)
         if peer and not settled:
@@ -627,19 +637,13 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
                 all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0)
             )
             settled = int(talked > began - TALK_S)
-        said = {**said, "small": is_small}
         # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
-        if at is None:
-            who = (
-                {
-                    **_about(all_, address(peer)),
-                    "begins": _begins((here, me), address(peer), *last_[me, peer]),
-                }
-                if peer
-                else {}
-            )
-            ready[me].append({**who, **said, "peer": peer})
+        # What lies ready stays there, whatever becomes of it: the other one may have been told.
+        if peer and (at == READY or at is None and (me, peer, thing) in real):
+            begins = _begins((here, me), address(peer), *last_[me, peer])
+            who = {**_about(all_, address(peer)), "begins": begins, "peer": peer}
+            ready[me].append({**who, **said})
             at = READY
         rows.append((me, peer, thing, began, latest, at, settled, text(said)))
     neighbours.lay(state, ready, lying)
@@ -647,7 +651,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> None:
     gone = [key for key in old if key not in found]
     # What was told is remembered for a while: it may only be gone for a moment.
     db.executemany(
-        "DELETE FROM told WHERE me = ? AND peer = ? AND thing = ? AND at < ?",
+        "DELETE FROM told WHERE me = ? AND peer = ? AND thing = ? AND coalesce(at, 0) < ?",
         [(*key, now - 7 * 86_400) for key in gone],
     )
     db.executemany(
