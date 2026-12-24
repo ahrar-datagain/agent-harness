@@ -57,7 +57,10 @@ def load(
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        wrong = values.keys() - {ANY, SHELL, CLICK, NUMBERS} ^ {*_TEXTS, "checkouts"}
+        # Both are of no use for a machine that only runs something. Whoever writes them there means something else.
+        more = {CLICK, NUMBERS} if table == "machines" else set[str]()
+        may = {ANY, SHELL, *more}
+        wrong = values.keys() - may ^ {*_TEXTS, "checkouts"}
         wrong |= {
             one
             for one in (ANY, CLICK, NUMBERS)

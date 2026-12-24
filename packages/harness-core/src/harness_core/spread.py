@@ -20,6 +20,8 @@ from harness_core.trip import Arrival, Machine
 # Why a machine has run nothing, though nothing went wrong there.
 NOT_NEEDED: Final = "not_needed"
 OTHER_TESTS: Final = "other_tests"
+# It has told all that it ran, but not yet that it has cleared up.
+NOT_CLEARED: Final = "clean_up_not_heard"
 # After its line broke, the other end ends its run by itself. So long until nobody can be at work there any more.
 _ALONE_S: Final = trip.SILENCE_S + 15.0
 # For the word that its folder was removed. The verdict stands by then.
@@ -38,11 +40,13 @@ class _Trip:
 
 @dataclass(frozen=True)
 class Spread:
-    """`arrival` is the whole set, `ends` how it went on each machine, and `ran` which parts it had."""
+    """`arrival` is the whole set, `ends` how it went on each machine, and `ran` which parts it had. `broke` are those that
+    may have been at work there when it was lost. If another machine has run one of them again, its result counts."""
 
     arrival: Arrival
     ends: Mapping[str, Outcome]
     ran: Mapping[str, list[int]]
+    broke: Mapping[str, list[int]]
 
 
 def travel(
@@ -72,9 +76,12 @@ def travel(
             )
         except (HarnessError, OSError) as error:
             ended = Arrival(never_made(error))
-        if not ended.outcome.ended and queue.open(name):
-            stop.wait(_ALONE_S)
-        queue.gone(name)
+        until = time.monotonic() + _ALONE_S * (not ended.outcome.ended)
+        while queue.open(name) and time.monotonic() < until and not stop.wait(0.1):
+            if all(other is one or other.ended for other in trips.values()):
+                break  # Nobody is left who could take them.
+        why = ended.outcome.reason
+        queue.gone(name, Outcome("cancelled") if stop.is_set() else Outcome("lost", reason=why))  # fmt: skip
         one.ended = ended
 
     threads = dict[str, threading.Thread]()
@@ -86,9 +93,10 @@ def travel(
     while not queue.all_in.is_set() and any(t.is_alive() for t in threads.values()):
         time.sleep(0.1)
     until = time.monotonic() + _LEAVE_S
-    for name, thread in threads.items():
-        if name in queue.given.values():
-            thread.join(max(0.0, until - time.monotonic()))
+    with queue.lock:
+        had = {*queue.given.values()}
+    for name in had:
+        threads[name].join(max(0.0, until - time.monotonic()))
     return _together(trips, queue, stop, elapsed(start))
 
 
@@ -99,39 +107,55 @@ def _together(
     with queue.lock:
         shown, given = queue.shown, dict(queue.given)
         ran = {name: sorted(n for n, to in given.items() if to == name) for name in trips}  # fmt: skip
+        broke = {name: sorted(n for n, at, _ in queue.broke if at == name) for name in trips}  # fmt: skip
         ends = {name: _end(name, one, queue, stop) for name, one in trips.items()}
-        first = next((one.ended for one in trips.values() if one.ended), None)
         if shown.found is None:
-            # Nobody has found any test. The first machine says why.
-            return Spread(first or Arrival(next(iter(ends.values()))), ends, ran)
+            return Spread(_nobody(trips, ends), ends, ran, broke)
+        lost = {number: end for number, _, end in queue.broke}
         for number in range(1, len(shown.parts) + 1):
             if number not in given:
-                shown.give_up(number, _untried(ends, stop))
+                shown.give_up(number, lost.get(number) or _untried(ends, stop))
         shown.rows[:0] = [["found", name] for name in sorted(queue.missed)]
-        helped = [one.ended for name, one in trips.items() if ran[name]]
-        known = [one for one in helped if one is not None]
+        # Whoever had a part, or at least looked for the tests if there was none.
+        had = [name for name in trips if ran[name] or broke[name]] or [*queue.plans]
+        known = [one.ended for name in had if (one := trips[name]).ended]
         changed = {row for one in known for row in one.changed} | shown.changed
         seen = shown.judge()
         for row in seen["parts"]:
             row["on"] = given.get(row["part"], "")
-        outcome = replace(
-            shown.end(),
-            ran_s=round(ran_s, 3),
-            removed=len(known) == len(helped) and all(one.outcome.removed for one in known),
-        )  # fmt: skip
+        removed = len(known) == len(had) and all(one.outcome.removed for one in known)
+        outcome = replace(shown.end(), ran_s=round(ran_s, 3), removed=removed)
+        whole = [one for one in known if one.outcome.outcome != "lost"]
         arrival = replace(
-            known[0] if known else Arrival(outcome),
+            whole[0] if whole else Arrival(outcome),
             outcome=trip.worth(outcome, changed, seen),
             changed=tuple(sorted(changed)),
             tests=seen,
         )
-        return Spread(arrival, ends, ran)
+        return Spread(arrival, ends, ran, broke)
+
+
+def _nobody(trips: Mapping[str, _Trip], ends: Mapping[str, Outcome]) -> Arrival:
+    """No machine came as far as to look for the tests. One that takes no part anyway says the least about why."""
+    ended = [one.ended for one in trips.values() if one.ended]
+    told = [one for one in ended if one.outcome.reason != trip.NOT_SHARED] or ended
+    first = told[0] if told else Arrival(next(iter(ends.values())))
+    if first.outcome.outcome == "finished":
+        # No tests were counted, so nothing has passed, whatever a command has returned.
+        wrong = replace(first.outcome, outcome="incomplete", reason="not_all_found")
+        return replace(first, outcome=wrong)
+    return first
 
 
 def _end(name: str, one: _Trip, queue: parts.Queue, stop: Stop) -> Outcome:
     """How it went there, for a person. One that was not needed has done nothing wrong."""
+    mine = queue.plans.get(name)
+    if mine and not mine.parts:
+        return mine.end()
     if name in queue.others:
         return Outcome("incomplete", reason=OTHER_TESTS)
+    if not one.ended and name in queue.given.values():
+        return Outcome("finished", 0, reason=NOT_CLEARED)
     ended = one.ended.outcome if one.ended else nothing("cancelled")
     if ended.outcome == "cancelled" and not stop.is_set():
         return nothing("cancelled", NOT_NEEDED)

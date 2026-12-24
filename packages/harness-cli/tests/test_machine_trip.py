@@ -322,6 +322,11 @@ def test_one_set_on_all_machines_that_take_it_unasked(
         assert {one["on"] for one in row["tests"]["parts"] if one["part"] in had} == {
             name
         }
+    # Whoever finds no test has passed none, whatever the command returns.
+    report = base / "none.json"
+    assert harness_cli.main([*ask, "--report", str(report), "--", "true"]) == 70
+    row = read_report(report)
+    assert (row["outcome"], row["reason"]) == ("incomplete", "not_all_found")
     # In a checkout that is not in the entry nobody hears of it.
     elsewhere = base / "elsewhere"
     git(repo, "clone", "-q", ".", str(elsewhere))
@@ -329,6 +334,11 @@ def test_one_set_on_all_machines_that_take_it_unasked(
         monkeypatch.chdir(folder)
         assert harness_cli.main(["machines"]) == 0
         assert ("--- big" in capfd.readouterr().out) == seen
+    # One that is wrong is said, and not left out.
+    monkeypatch.chdir(repo)
+    settings.write_text(settings.read_text() + "numbers = true\n")
+    assert harness_cli.main(["machines"]) != 0
+    assert "machine_settings_invalid" in capfd.readouterr().err
 
 
 def test_a_machine_that_was_not_needed_is_no_lost_trip(
@@ -342,9 +352,15 @@ def test_a_machine_that_was_not_needed_is_no_lost_trip(
     )
     for end, said, noted in (
         (nothing("cancelled", spread.NOT_NEEDED), "big: 0 parts\n", {}),
-        (nothing("no_room", "cores"), "big: 0 parts: ", {"no_room:cores": 1}),
+        (
+            Outcome("lost", reason="connection_closed"),
+            "Part 3, 4 may have been at work there\n",
+            {"lost:connection_closed": 1},
+        ),
     ):
-        done = spread.Spread(trip.Arrival(here), {"here": here, "big": end}, ran)
+        broke = {"here": [], "big": [3, 4] if noted else []}
+        ends = {"here": here, "big": end}
+        done = spread.Spread(trip.Arrival(here), ends, ran, broke)
 
         def travel(*_: Any, done: spread.Spread = done, **_more: Any) -> spread.Spread:
             return done

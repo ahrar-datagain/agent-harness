@@ -58,7 +58,8 @@ service cannot be told, as in some containers, nothing starts.
 
 **70 never means that a test failed.** The last line on standard error says in
 words which of them it was. A command can return any of these numbers too, so a
-gate reads `outcome` in `--report`. Nothing is repeated on its own.
+gate reads `outcome` in `--report`. Nothing is repeated on its own, except a part
+that [`--on all`](#on-all-machines-at-once) takes over from a machine that went away.
 
 **`proof` in the report says what a pass rests on.** `tests`: every single result
 was counted here. `exit_code`: only the command's own number, which is all there
@@ -382,16 +383,23 @@ There is one queue and one verdict.
 - **A place asks for its part only once it has room.** So a machine that is busy or
   slow gets fewer parts, and none is kept from the others by it. Cut the set into
   more parts than there are places. Only then can the faster one take more.
-- **A machine that goes away gives its parts back**, and the others run them. That
-  is about 45 seconds after its line broke, when nothing can be at work there any
-  more. What it had told before that counts.
+- **A machine that goes away gives its parts back**, and the others run them. What
+  it had told before that counts. The others begin about 45 seconds after its line
+  broke, because by then its end has noticed that and ended the run. Only a machine
+  that was suspended goes on for a moment when it wakes up. Nobody listens to it then.
+- **So a part can run twice, and that is said**: on the terminal, and in `broke_off`
+  in the row of the machine that went away. A part that ends its machine and passes
+  on the next one is worth a look. If nobody runs it again, it is `lost`.
 - Nobody waits for a machine that never got room, once all parts have ended.
 - **The first list of tests is the one that is shared out.** A machine that finds
-  other tests gets no part (`other_tests`). A test that only it has found has no
-  result, so the whole is `incomplete`.
+  other tests gets no part and is done (`other_tests`). A test that only it has found
+  has no result, so the whole is `incomplete`. If nobody finds any test, the whole
+  is `incomplete` too (`not_all_found`), whatever the command returns.
 
 The set passes by the same rule as on one machine. In the report `machine` is
 `all`, and `machines` says for each how it ended there and which `parts` it had.
+`removed` is true only if every machine that had a part has said that its folder is
+gone. `clean_up_not_heard` names one that had not after 10 seconds.
 Each row in `parts` of `tests` has the name of its machine in `on`.
 
 **A machine that should take no part** says so itself, in its own `[room]`:
@@ -451,7 +459,8 @@ any = true
 
 Only `harness run` and `harness machines` read that table, and only in one of these
 checkouts. Whoever works in another one doesn't see the name, and `--on spare` is
-`machine_unknown` there. A name stands in one of the two tables. **A harness from
+`machine_unknown` there. A name stands in one of the two tables, and what has
+nothing to do with runs, such as `numbers`, is refused here. **A harness from
 before 25 December 2026 knows neither this table nor `shared_sets`** and refuses the
 whole file, so write them only when every harness that reads it is newer.
 

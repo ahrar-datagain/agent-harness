@@ -401,7 +401,7 @@ class Gathered:
                 self.doubted.add(number)
 
     def give_up(self, number: int, end: Outcome) -> None:
-        """Nobody has tried this part, and nobody will."""
+        """Nobody will run this part any more. `end` says how far somebody came with it, if anybody did."""
         self.ends[number] = end
         if len(self.ends) == len(self.parts):
             self.rows.append(["over", ""])
@@ -475,10 +475,23 @@ class Queue:
     def __init__(self) -> None:
         self.lock, self.shown = threading.Lock(), Gathered()
         self.left, self.given = list[int](), dict[int, str]()
-        # Who has found other tests than the first, and which of them the first one lacks.
-        self.others, self.missed = set[str](), set[str]()
+        # What each machine has found, and which part was at work on one that went away, with how that ended.
+        self.plans, self.broke = dict[str, Gathered](), list[tuple[int, str, Outcome]]()
         self.all_in = Stop()
         self.more: list[Callable[[], None]] = []
+
+    @property
+    def others(self) -> set[str]:
+        """Who has found other tests than those that are shared out."""
+        first = self.shown.parts
+        return {name for name, plan in self.plans.items() if first and plan.parts != first}  # fmt: skip
+
+    @property
+    def missed(self) -> set[str]:
+        """The tests that somebody has found and that are in no part."""
+        plans = [self.shown, *self.plans.values()]
+        shared, *found = [{n for part in plan.parts for n in part} for plan in plans]
+        return set[str]().union(*found) - shared
 
     def back(self, *numbers: int) -> None:
         """These have not run, or nobody will ever hear how. Whoever has room next gets them. Asked with the lock held."""
@@ -495,10 +508,11 @@ class Queue:
         """The parts that this machine was given and has not told the end of."""
         return {n for n, to in [*self.given.items()] if to == name} - {*self.shown.ends}
 
-    def gone(self, name: str) -> None:
-        """This machine tells nothing more. What it has not told, it gives back."""
+    def gone(self, name: str, end: Outcome) -> None:
+        """This machine tells nothing more. What it has not told, it gives back. That may have run in part."""
         with self.lock:
             left = self.open(name)
+            self.broke += [(number, name, end) for number in sorted(left)]
             self.back(*left)
         if left:
             self.again()
@@ -508,7 +522,17 @@ class Share:
     """What one of these machines says and gets. What does not fit is a ValueError."""
 
     def __init__(self, queue: Queue, name: str) -> None:
-        self.queue, self.name, self.planned = queue, name, False
+        self.queue, self.name = queue, name
+
+    @property
+    def planned(self) -> bool:
+        return self.name in self.queue.plans
+
+    @property
+    def over(self) -> bool:
+        """There will never be a part for it, because it has found other tests."""
+        with self.queue.lock:
+            return self.name in self.queue.others
 
     def take(self, said: Any) -> None:
         """Its plan, or how one of its parts has ended."""
@@ -517,10 +541,12 @@ class Share:
             if exactly(said, _PLAN):
                 self._plan(said)
                 return
-            # Only whoever was given a part can say how it went.
-            if not exactly(said, _PART) or queue.given.get(said["part"]) != self.name:
+            # Only whoever was given a part can say how it went, and only once.
+            if not exactly(said, _PART) or said["part"] not in queue.open(self.name):
                 raise ValueError
             never = Outcome.read(said["outcome"]).never_began
+            if never and results.read(said["rows"]):
+                raise ValueError
             if never:
                 queue.back(said["part"])
             else:
@@ -536,15 +562,11 @@ class Share:
             raise ValueError
         queue, mine = self.queue, Gathered()
         mine.take(said)
-        self.planned = True
-        if queue.shown.found is None and mine.parts:
+        queue.plans[self.name] = mine
+        # The first plan is shared out. One without tests only counts if nobody finds any, and then it says why.
+        if queue.shown.found is None or (mine.parts and not queue.shown.parts):
             queue.shown = mine
             queue.left = [*range(1, len(mine.parts) + 1)]
-        elif mine.parts != queue.shown.parts:
-            # The first plan is the one that is shared out. But a test that anybody has found needs a result.
-            queue.others.add(self.name)
-            names = {name for part in queue.shown.parts for name in part}
-            queue.missed |= {name for part in mine.parts for name in part} - names
 
     def next(self) -> int:
         """The next part, which is this machine's from now on, or 0 if there is none for it now."""

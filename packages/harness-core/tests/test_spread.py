@@ -107,7 +107,49 @@ def test_1():
     assert seen is not None and (how.outcome, how.exit_code) == ("finished", 0)
     assert (seen["passed"], seen["wrong"], done.ran["far"]) == (4, [], [])
     assert done.ends["far"].outcome == "lost" and done.ran["here"] == [1, 2, 3, 4]
+    # The parts that were at work there are told, and nobody has heard that its folder is gone.
+    assert done.broke["far"] and not done.broke["here"] and not how.removed
     wait_for(lambda: not left(world))
+
+
+def test_a_machine_with_other_tests_ends_while_the_others_are_at_work(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There will never be a part for it. So it keeps no place, and asks for none again and again."""
+    asked, told = list[str](), list[str]()
+    ask, take, travel = parts.Share.next, parts.Share.take, trip.travel
+
+    def counted(share: parts.Share) -> int:
+        asked.append(share.name)
+        return ask(share)
+
+    def taken(share: parts.Share, said: Any) -> None:
+        if "part" in said:
+            told.append(share.name)
+        elif share.name == "here":
+            told.append("plan")
+        else:
+            wait_for(lambda: "plan" in told)
+        take(share, said)
+
+    def noted(machine: trip.Machine, **more: Any) -> trip.Arrival:
+        done = travel(machine, **more)
+        told.append(f"{more['shared'].name} is over")
+        return done
+
+    monkeypatch.setattr(parts.Share, "next", counted)
+    monkeypatch.setattr(parts.Share, "take", taken)
+    monkeypatch.setattr(trip, "travel", noted)
+    more = "import pathlib\nif 'far' in pathlib.Path.cwd().parts:\n    def test_3(): pass\n"
+    files = dict.fromkeys("abcde", "import time\ndef test_1(): time.sleep(2)\n")
+    put_tests(world, **files | {"a": files["a"] + more})
+    done = go(world, 5)
+    seen, how = done.arrival.tests, done.arrival.outcome
+    assert (how.outcome, how.reason) == ("incomplete", "tests") and seen is not None
+    assert seen["rest"] == ["test_a.py::test_3"] and seen["passed"] == 5
+    assert done.ends["far"].reason == spread.OTHER_TESTS and done.ran["far"] == []
+    assert asked.count("far") <= 1
+    assert told.index("far is over") < len(told) - 1 - told[::-1].index("here")
 
 
 def test_nobody_waits_for_a_machine_without_room(
@@ -157,6 +199,7 @@ def part(number: int, name: str, **end: Any) -> dict[str, Any]:
     return {"part": number, "outcome": END | end, "rows": rows, "changed": []}
 
 
+LOST = Outcome("lost", reason="connection_closed")
 NEVER = {"outcome": "not_started", "exit_code": None, "reason": "x", "looked": False}
 
 
@@ -172,10 +215,14 @@ def test_a_part_is_given_once_and_only_its_machine_says_how_it_went() -> None:
     for wrong in (part(1, "x"), part(3, "x"), {}):
         with pytest.raises(ValueError):
             b.take(wrong)
-    a.take(part(1, "x"))
     with pytest.raises(ValueError):
-        a.take(part(1, "x"))
-    assert not queue.all_in.is_set()
+        a.take(part(1, "x", **NEVER) | {"rows": lines(("passed", "x"))})
+    a.take(part(1, "x"))
+    # Once it has ended, it cannot be said to have never begun either. Somebody else would get it then.
+    for again in (part(1, "x"), part(1, "x", **NEVER)):
+        with pytest.raises(ValueError):
+            a.take(again)
+    assert not queue.all_in.is_set() and not queue.left
     b.take(part(2, "y"))
     assert queue.all_in.is_set() and queue.shown.judge()["wrong"] == []
 
@@ -189,7 +236,7 @@ def test_a_part_that_comes_back_goes_to_whoever_asks_next(how: str) -> None:
         one.take(plan("x", "y"))
     assert (a.next(), b.next(), b.next()) == (1, 2, 0) and not woken
     if how == "gone":
-        queue.gone("a")
+        queue.gone("a", LOST)
     else:
         a.take(part(1, "x", **NEVER))
     assert woken == ["b"] and b.next() == 1
@@ -197,7 +244,8 @@ def test_a_part_that_comes_back_goes_to_whoever_asks_next(how: str) -> None:
         a.take(part(1, "x"))
     for number, name in ((1, "x"), (2, "y")):
         b.take(part(number, name))
-    queue.gone("b")
+    queue.gone("b", LOST)
+    assert queue.broke == ([(1, "a", LOST)] if how == "gone" else [])
     seen = queue.shown.judge()
     assert (seen["passed"], seen["wrong"]) == (2, []) and woken == ["b"]
 
@@ -251,6 +299,103 @@ def test_a_machine_that_finds_nothing_decides_nothing() -> None:
     assert done.arrival.outcome.exit_code == 0 and done.ran == {"a": [], "b": [1]}
 
 
+def test_nobody_has_passed_without_a_test() -> None:
+    """A command can return 0 although it has looked for nothing."""
+    nobody = plan() | {"found": ""}
+    done = share_out({"a": nobody, "b": nobody}, "b")
+    how = done.arrival.outcome
+    assert (how.outcome, how.reason) == ("incomplete", "not_all_found")
+    assert done.arrival.tests and done.arrival.tests["tests"] == 0
+    assert {end.reason for end in done.ends.values()} == {"not_all_found"}
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [
+        ([trip.NOT_SHARED, "cores"], ("no_room", "cores")),
+        (["", "cores"], ("incomplete", "not_all_found")),
+        ([trip.NOT_SHARED], ("not_started", trip.NOT_SHARED)),
+    ],
+)
+def test_the_whole_says_why_nobody_came_to_the_tests(
+    said: list[str], why: tuple[str, str]
+) -> None:
+    """Never that it passed, and not first of all that a machine takes no part which never does."""
+    ends = [
+        Outcome("finished", 0, ended=True, looked=True, removed=True)
+        if not reason
+        else nothing("no_room" if reason == "cores" else "not_started", reason)
+        for reason in said
+    ]
+
+    def go(machine: trip.Machine, **_: Any) -> trip.Arrival:
+        return trip.Arrival(ends[int(machine.python)])
+
+    machines = {f"m{n}": trip.Machine((), str(n), "", "") for n in range(len(said))}
+
+    def tell(_name: str, _reason: str) -> None: ...
+
+    done = spread.travel(machines, go, may=machines.__getitem__, stop=Stop(), tell=tell)
+    assert (done.arrival.outcome.outcome, done.arrival.outcome.reason) == why
+
+
+@pytest.mark.parametrize("stops", [False, True])
+def test_a_part_that_broke_off_and_that_nobody_runs_again_is_not_untried(
+    stops: bool,
+) -> None:
+    """It may have run in part. And when nobody is left who could take it, nobody waits."""
+    stop, begun = Stop(), threading.Event()
+
+    def go(_machine: trip.Machine, *, shared: parts.Share, **_: Any) -> trip.Arrival:
+        shared.take(plan("x", "y"))
+        if shared.name == "b":
+            begun.wait(5)
+            return trip.Arrival(nothing("no_room", "cores"))
+        assert shared.next() == 1
+        begun.set()
+        if stops:
+            stop.set()
+        time.sleep(0.3)
+        return trip.Arrival(Outcome("lost", reason="connection_closed"))
+
+    machines = {name: trip.Machine((), "", "", "") for name in "ab"}
+
+    def tell(_name: str, _reason: str) -> None: ...
+
+    start = time.monotonic()
+    done = spread.travel(machines, go, may=machines.__getitem__, stop=stop, tell=tell)
+    assert time.monotonic() - start < 10
+    assert done.arrival.tests is not None and done.broke == {"a": [1], "b": []}
+    first, second = done.arrival.tests["parts"]
+    worst = "cancelled" if stops else "lost"
+    assert (first["outcome"], first["on"]) == (worst, "")
+    assert second["outcome"] in ("cancelled", "no_room", "not_started")
+    assert done.arrival.outcome.outcome == worst and not done.arrival.outcome.removed
+
+
+def test_a_machine_that_ran_its_parts_and_is_not_heard_any_more_was_needed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(spread, "_LEAVE_S", 0.2)
+    hang = threading.Event()
+    run = fake({"a": plan("x")})
+
+    def go(machine: trip.Machine, **more: Any) -> trip.Arrival:
+        done = run(machine, **more)
+        hang.wait(10)
+        return done
+
+    machines = {"a": trip.Machine((), "", "", "")}
+
+    def tell(_name: str, _reason: str) -> None: ...
+
+    done = spread.travel(machines, go, may=machines.__getitem__, stop=Stop(), tell=tell)
+    hang.set()
+    assert done.arrival.outcome.exit_code == 0 and not done.arrival.outcome.removed
+    end = done.ends["a"]
+    assert (end.outcome, end.reason, end.removed) == ("finished", spread.NOT_CLEARED, False)  # fmt: skip
+
+
 def test_a_place_gets_its_part_when_it_has_room_and_waits_no_longer_than_the_set(
     tmp_path: Path,
 ) -> None:
@@ -283,7 +428,7 @@ def test_a_place_gets_its_part_when_it_has_room_and_waits_no_longer_than_the_set
     done = parts.run([], 2, own=tmp_path, temp=tmp_path / "temp", place=place, say=told.append, turn=turn)  # fmt: skip
     assert done.outcome == "finished"
     assert got == [["x"], ["y"], []] and let_go == [True]
-    ends = [(row["part"], row["outcome"]["reason"]) for row in told[1:]]
+    ends = sorted((row["part"], row["outcome"]["reason"]) for row in told[1:])
     assert ends == [(1, parts.LATE), (2, "")]
 
 

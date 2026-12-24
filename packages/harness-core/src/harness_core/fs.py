@@ -179,6 +179,7 @@ class SafeDir:
             except PermissionError:
                 if not shut:
                     raise
+                _check(original.st_dev == expected.st_dev, path)
                 _let_in(parent, child, original)
                 fd = os.open(child, _directories.DIR, dir_fd=parent.fd)
             try:

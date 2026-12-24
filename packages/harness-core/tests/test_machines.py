@@ -164,9 +164,12 @@ def test_a_helper_exists_only_for_the_checkouts_that_its_entry_names(
     config.host_toml.write_text(GOOD + helper.replace("any = true\n", ""))
     assert [*machines.unasked(config, code)] == ["here"]
     assert machines.for_checkout(config, "extra", code)
-    config.host_toml.write_text(GOOD + helper.replace("extra", "big"))
-    with pytest.raises(HarnessError, match="machine_settings_invalid"):
-        machines.for_checkout(config, "big", code)
+    # And what only a machine in the other table can do is refused here, not passed over.
+    more = ("numbers = true\n", "move_without_click = true\n")
+    for wrong in (helper.replace("extra", "big"), *(helper + one for one in more)):
+        config.host_toml.write_text(GOOD + wrong)
+        with pytest.raises(HarnessError, match="machine_settings_invalid"):
+            machines.for_checkout(config, "big", code)
 
 
 @pytest.mark.parametrize(

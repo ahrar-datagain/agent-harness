@@ -7,6 +7,7 @@ import re
 import shlex
 import signal
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -77,6 +78,7 @@ _ENDED = {
     "tool_settings_invalid": "[tools] in its host.toml is no table",
     "prepare_failed": "a preparation did not succeed",
     "other_tests": "it found other tests than the machine before it, so it got no part",
+    "clean_up_not_heard": "It has not said yet that it has cleared up",
     "room_not_for_shared_sets": "its [room] says shared_sets = false",
     "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
 }
@@ -406,9 +408,12 @@ def _travel(
         spread_ = spread.travel(everyone, go, may=may, stop=stop, tell=_each(args.wait))
         came = spread_.arrival
         for name, end in spread_.ends.items():
-            ran = spread_.ran[name]
-            ends[name] = {"outcome": end.outcome, "reason": end.reason, "parts": ran}
-            _say(f"{name}: {_ran(end, ran)}")
+            ran, broke = spread_.ran[name], spread_.broke[name]
+            ends[name] = {
+                **{"outcome": end.outcome, "reason": end.reason},
+                **{"parts": ran, "broke_off": broke},
+            }
+            _say(f"{name}: {_ran(end, ran, broke)}")
             if name != machines_.HERE and end.reason != spread.NOT_NEEDED:
                 machines_.note(config, repo, end)
     else:
@@ -460,10 +465,12 @@ def _travel(
 
 def _each(wait: float) -> Callable[[str, str], None]:
     """Say once for each machine what it waits for."""
-    said: dict[str, str] = {}
+    said, turn = dict[str, str](), threading.Lock()
 
     def tell(name: str, reason: str) -> None:
-        if reason in _WHY and said.get(name) != reason:
+        with turn:
+            if reason not in _WHY or said.get(name) == reason:
+                return
             if not said:
                 _say(f"each machine waits up to {wait / 60:.3g} min for room (--wait)")
             said[name] = reason
@@ -472,12 +479,17 @@ def _each(wait: float) -> Callable[[str, str], None]:
     return tell
 
 
-def _ran(end: Outcome, ran: Sequence[int]) -> str:
+def _ran(end: Outcome, ran: Sequence[int], broke: Sequence[int]) -> str:
     """What one machine did for a set that several shared."""
     had = f"{len(ran)} parts" if len(ran) != 1 else "1 part"
+    if end.reason == spread.NOT_CLEARED:
+        return f"{had}. {_ENDED[end.reason]}"
     if end.outcome == "finished" or end.reason == spread.NOT_NEEDED:
         return had
     why = f"{_SAID[end.outcome]}{_because(end.reason)}"
+    if broke:
+        # A part that ends its machine and passes on the next one is worth a look.
+        why += f". Part {', '.join(map(str, broke))} may have been at work there"
     return f"{had}, then {why}" if ran else f"{had}: {why}"
 
 
@@ -540,8 +552,11 @@ def machines(argv: Sequence[str]) -> int:
     if args.set_up:
         room.set_up(config)
     others = dict(machines_.load(config))
+    repo = None
     with suppress(HarnessError):  # Outside of a checkout nobody has helpers.
-        others |= machines_.helpers(config, content.top(Path.cwd()))
+        repo = content.top(Path.cwd())
+    if repo:
+        others |= machines_.helpers(config, repo)
     with ThreadPoolExecutor(len(others) + 1) as pool:
         asked = {name: pool.submit(_look, row) for name, row in others.items()}
         views = {machines_.HERE: room.look(config)}

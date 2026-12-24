@@ -83,6 +83,7 @@ _ANSWER: Final = {
     "prepare": [results.PREPARED],
 }
 _CHANGED: Final = "machine_settings_changed"
+NOT_SHARED: Final = "room_not_for_shared_sets"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 # On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
 # another file system, though nobody has asked for either.
@@ -460,11 +461,13 @@ def travel(
                     # Nothing of a set can be there before the content is.
                     if message[0] == b"p" and count and sent:
                         (shared or shown).take(json.loads(message[1]))
+                        if shared and shared.over:
+                            line.send(b"o")
                         continue
                     if message[0] == b"n" and shared and shared.planned:
                         slot = json.loads(message[1])
                         line.send(b"n", json.dumps([slot, shared.next()]).encode())
-                        if shared.queue.left:
+                        if shared.queue.left and not shared.over:
                             # One came back while it was told that there is none.
                             line.send(b"m")
                         continue
@@ -773,7 +776,7 @@ def _run(
         line.send(b"s", b"content")
 
     if turn and not Room(paths.resolve()).limits.shared_sets:
-        raise HarnessError("room_not_for_shared_sets")
+        raise HarnessError(NOT_SHARED)
     argv, limit, label = job["argv"], job["limit"], job["label"]
     source = own / "src"
     prepare = (ours("prepare", counts=True),) if job["prepare"] else ()
