@@ -258,6 +258,7 @@ and never keep an agent from working.
 | --- | --- |
 | `harness radar` | Who works on what in this project, and what collides |
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
+| `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, who handed it in and which landing brought it. A refused close names the command |
 | `harness machines` | Which machine has room now, what runs there, who waits |
 | `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on any` takes a machine that has room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
 | `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |

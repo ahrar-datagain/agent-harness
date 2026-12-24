@@ -65,7 +65,64 @@ nobody waits for an answer.
 | `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
 | `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
+| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit): where it was made and lies, who handed it in, which landing brought it |
 | `harness brief` | The other machines in one line, and what is not settled yet |
+
+## Whose is this commit: `harness radar who --commit`
+
+```
+harness radar who --commit origin/main..05ad472a8fce --work=EX-2
+
+bd57aaf  24 Dec 15:03  Writer  Read the pins once
+    Made on 'b1'. On 'b3', 'b2'.
+    24 Dec 15:05     EX-1 handed it in, open, ticket last seen as 'In Review'.
+    24 Dec 15:11     EX-3 handed it in, open. It was already there when EX-3 started.
+    24 Dec 15:17     EX-2, which asks, handed it in, open. It was already there when EX-2 started.
+    time not stored  Landing fdd3dae of 'b1', made from bd57aaf. On 'main'.
+05ad472  24 Dec 15:15  Writer  Sort the slots by time
+    Made on 'b2'. On 'b2'.
+    24 Dec 15:17     EX-2, which asks, handed it in, open.
+    Nothing more is known of it here. Look at the branches and the author, and run this on the other machines.
+```
+
+A refused close prints this command for commits that are not the item's own. It takes commits and ranges as `git log`
+does in the folder where you are. `--work` names the item that asks, by its ticket or its ID, so nobody is sent back to
+themselves. Git goes by the dates of the commits: if a clock was behind, `git log A..B` can name some that `A` has. This
+list doesn't.
+
+**It lists facts and draws no conclusion.** Whoever reads them says who has to publish the commit. Every rule that tried
+to say it named the wrong item on some ordinary day.
+
+| What it says | Where that is from |
+| --- | --- |
+| Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase, a pick or a landing makes a commit of its own. If 'b1' is not among the branches after it, it was most likely amended, rebased or reset since |
+| On 'main', 'b3' | The branches that have it now, here and at the server as of the last fetch: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
+| EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
+| It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
+| Its last hand-in, from …, is not known to have it | That item has handed in again since. Usually it amended the commit |
+| Landing fdd3dae of 'b1' | What was landed, for which item, and one branch where the result is now, the published line before all others. It has a time only if it brought its item (`--work`) a new commit, and only once. The others come last. A landing that began on top of the commit is not shown |
+| may have brought it | Nobody knows if the commit was there before that landing. Where it began is not written down or not in Git here, or the history here was fetched in part |
+
+- **It never says that something did not happen.** Git throws commits away, the store forgets, and there are other
+  machines. If nothing more is known of a commit, the branches, the author and those machines are the way to whoever made
+  it.
+- **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
+  commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
+  write it down), a history that was fetched in part, a damaged store. Only what is older than the commit by more than a
+  day is left out. So much the clocks of two machines can differ.
+- **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is
+  another, for threads that have that one alone. So ask there as well, with `--workspace`. Of the landings in a
+  repository the store keeps the last 250 or so, and versions from before 24 December kept the last one alone.
+- A submodule counts as a part of the repository that names it. Its own commits are not listed.
+- Known, and left as it is: of a commit that was made on two branches in the same second, the list names one. Git's log
+  doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward". And a branch
+  whose file is damaged is left out, as by Git itself.
+- Commits of a range of which the same is known stand together. A long range begins with those of which the store says
+  something, and every part says how much it leaves out. `--json` has all of it.
+
+On 613 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
+into. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again
+after a change.
 
 ## Before a thread is opened: `harness work place`
 

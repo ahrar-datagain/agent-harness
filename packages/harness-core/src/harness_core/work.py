@@ -5090,6 +5090,10 @@ def submit_work(
                         "trees": {
                             k: v for k, v in subject.lands_with.items() if k in binding
                         },
+                        # For `who_has`. No close asks for it.
+                        "commits": {
+                            k: v for k, v in subject.commits.items() if k in binding
+                        },
                         "review_ref": review_ref.strip(),
                     }
                 ),

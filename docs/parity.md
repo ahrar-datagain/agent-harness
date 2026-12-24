@@ -220,7 +220,9 @@ refused too, though nothing of the item is missing:
 
 The close goes through without somebody else's commits, and names the files in which the line
 lacks something of them. Wherever a refusal sends somebody to publish commits from before the
-start or from another branch, it names them, and prints a `git log` to look whose they are. The
+start or from another branch, it names them, and prints the command that lists what is known of
+each of them: `harness radar who --commit`
+([what its lines say](neighbours.md#whose-is-this-commit-harness-radar-who---commit)). The
 way on is to publish them too, or a hand-in without them, or the unverified close. In the usual
 case the parent branch was landed and then removed with its worktree, and the line got this
 item's change alone. That takes one step, and the commits stay in: once that landing is published
