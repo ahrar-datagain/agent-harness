@@ -282,6 +282,20 @@ def test_the_room_asks_no_repository_that_has_just_failed(
     assert not unread
 
 
+def test_the_room_names_a_repository_that_has_lost_its_head(one: Machine) -> None:
+    """The others of the project count, whichever comes first."""
+    top = one.home / "several"
+    top.mkdir()
+    for name in ("a", "b", "c"):
+        one.git("clone", "-q", str(one.root), str(top / name))
+    (top / "a/.git/HEAD").unlink()
+    (top / "b/.git/HEAD").write_bytes(b"\xff")
+    said, ids, unread = neighbours_place.offer([("p", str(top))], [], {}, [])
+    assert [*ids] == [str(top / "c/.git")] and said["projects"][0]["repos"]
+    assert said["projects"][0]["base"] == "main"
+    assert unread == [str(top / name / ".git") for name in ("a", "b")]
+
+
 def test_a_line_that_does_not_say_whose_it_is_counts_everywhere(one: Machine) -> None:
     """Another harness may send fewer of them than lines."""
     one.thread("alpha", own=False)

@@ -1,5 +1,6 @@
 """What the process that stays remembers instead of asking Git again. None of it may ever be wrong."""
 
+import json
 import os
 import random
 import shutil
@@ -18,6 +19,7 @@ from harness_core import (
     neighbours,
     neighbours_list,
     own_changes,
+    threads,
 )
 from harness_core.neighbours_look import Memory
 
@@ -430,3 +432,187 @@ def test_what_is_over_costs_nothing_until_it_begins_again(
     one.look(now + 45)
     assert not one.told("alpha") and not one.told("beta")
     assert one.seen("alpha")["overlaps"][0]["told"]
+
+
+class Moves:
+    """Three machines, on this one `A`. The thread that it shares a place with moves from one of the others to the third."""
+
+    A, B, C = "here\tmcp:a", "other\tmcp:b", "third\tmcp:c"
+
+    def __init__(self, state: Path) -> None:
+        self.state, self.now = state, time.time()
+
+    def look(
+        self, at: float, open_: list[str], changed: list[str], **moved: str
+    ) -> None:
+        """A look, if these are open and have changed the same place just now."""
+        about = dict(title="B", project="p", branch="b", parent="", ticket="")
+        about |= dict(state="running", folder="/x")
+        more = {"last": self.now, "finished": False, "own": True, "repos": ["r"]}
+        when = self.now + at
+        with neighbours.writing(self.state) as db:
+            for machine in ("here", "other", "third"):
+                row = machine, machine, self.now, when
+                db.execute("INSERT OR REPLACE INTO machines VALUES(?, ?, ?, ?)", row)
+                mine = [one[len(machine) + 1 :] for one in open_ if machine in one]
+                left = {"other": "mcp:b", "third": "mcp:c"}
+                to = {left[machine]: moved[machine]} if machine in moved else {}
+                threads_ = dict.fromkeys(mine, {**about, **more})
+                said = dict(threads=threads_, moved=to, heard={})
+                did = {"keys": {}, "loose": {"app.py": {"f": when}}}
+                people = {one: did for one in changed if machine in one}
+                repo = dict(id="r", name="repo", people=people, published=[])
+                rest: dict[str, Any] = dict(lines={}, unread=[], trouble="")
+                parts = {"threads": {**said, **rest}, "repo:r": repo}
+                neighbours_list.say(db, machine, parts, when)
+            neighbours_list.keep(db, when, here={"id": "here"})
+            neighbours_list.compare(db, self.state, "here", when + 1)
+
+    def news(self, at: float) -> bool:
+        return "app.py" in neighbours.news(self.state, ["mcp:a"], self.now + at)
+
+    def knows(self, peer: str, at: float | None, settled: int, light: int) -> None:
+        """What was told of it under that address, that many seconds from now, or -1 if it lies ready."""
+        said = {"repo": "repo", "path": "app.py", "place": "f", "light": light}
+        when = self.now + at if at and at != neighbours.READY else at
+        first = self.now - 100
+        with neighbours.writing(self.state) as db:
+            db.execute(
+                "INSERT INTO told VALUES('mcp:a', ?, ?, ?, ?, ?, ?, ?)",
+                (peer, "r\tapp.py\tf", first, first, when, settled, json.dumps(said)),
+            )
+
+    def told(self) -> list[tuple[Any, ...]]:
+        ask = "SELECT peer, at > 0, settled, said ->> 'light' FROM told ORDER BY peer"
+        with neighbours.writing(self.state) as db:
+            return db.execute(ask).fetchall()
+
+
+@pytest.mark.parametrize(
+    "way", ["over", "at once", "twice", "both", "both back", "both unread"]
+)
+def test_whoever_was_told_of_a_thread_is_not_told_again_once_it_has_moved(
+    tmp_path: Path, way: str
+) -> None:
+    on = Moves(tmp_path / "state")
+    a, b, c = on.A, on.B, on.C
+    if way == "both back":
+        b, c = c, b
+    on.look(5, [a, b], [a, b])
+    if way != "both unread":
+        assert on.news(7)
+    if way in ("over", "twice"):
+        on.look(10, [a, b], [a])
+    now_at, moved = c, {b.partition("\t")[0]: c}
+    if way == "twice":
+        now_at = "third\tmcp:d"
+        moved["third"] = now_at
+    if way.startswith("both"):
+        # Somebody has heard of its new machine before anybody has said that it has moved.
+        on.knows(c, 0, 0, 0)
+    else:
+        on.look(15, [a, now_at], [a], **moved)
+    on.look(20, [a, now_at], [a, now_at], **moved)
+    assert on.news(22) == (way == "both unread"), "it knows that already"
+    on.look(25, [a, now_at], [a, now_at], **moved)
+    assert on.told() == [(now_at, 1, 0, 0)]
+
+
+FULL, LIGHT = (-50, 2, 0), (-50, 0, 1)
+
+
+@pytest.mark.parametrize("quiet", [False, True], ids=["goes on", "is over meanwhile"])
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("one_", "other", "again"),
+    [
+        (FULL, (0, 0, 0), False),
+        (FULL, (None, 0, 0), False),
+        (FULL, (-20, 0, 1), False),
+        (FULL, (neighbours.READY, 0, 0), False),
+        ((-50, 1, 0), (-20, 0, 1), False),
+        ((-50, 0, 0), (-20, 0, 1), False),
+        ((-50, 0, 0), (-20, 2, 1), False),
+        (LIGHT, (0, 0, 0), True),
+        (LIGHT, (-20, 2, 1), True),
+    ],
+)
+def test_all_that_was_told_under_either_address_counts(
+    tmp_path: Path,
+    one_: tuple[float, int, int],
+    other: tuple[float | None, int, int],
+    again: bool,
+    back: bool,
+    quiet: bool,
+) -> None:
+    """Whichever of the two addresses knows more, and also if it is over in the same look in which it is said to have
+    moved. Only what was mentioned is told once it is much."""
+    on = Moves(tmp_path / "state")
+    # As if two looks had been, so that each of the machines knows the others.
+    on.look(-60, [on.A], [])
+    on.knows(on.C if back else on.B, *one_)
+    on.knows(on.B if back else on.C, *other)
+    both = [on.A, on.C]
+    if quiet:
+        on.look(15, both, [on.A], other=on.C)
+        assert not on.news(17)
+        assert len({row[0] for row in on.told() if row[2] < 2}) == 0
+    on.look(20, both, both, other=on.C)
+    assert on.news(22) == again
+    on.look(25, both, both, other=on.C)
+    assert not on.news(27)
+    # Whoever has written about it need not be asked to do so again.
+    settled = int(1 in (one_[1], other[1]) and not quiet)
+    assert on.told() == [(on.C, 1, settled, 0)]
+
+
+def test_two_lines_of_one_thread_become_one_in_either_order() -> None:
+    told, lies = neighbours_list._Told, neighbours.READY  # pyright: ignore[reportPrivateUsage]
+    # Told in full, lies ready in full, only mentioned, is to be mentioned, new but small, there before.
+    kinds = [(9, 0), (5, 0), (lies, 0), (9, 1), (5, 1), (lies, 1), (None, 0), (0, 0)]
+    for i, (at, light) in enumerate(kinds):
+        for at_, light_ in kinds[i + 1 :]:
+            more = told(1, 30, at, 0, light, "", 0, "[]")
+            less = told(2, 40, at_, 2, light_, "apart", 1, "[1, 2, 3]")
+            is_ = told(1, 40, at, 0, light, "apart", 1, "[1, 2, 3]")
+            assert more.and_(less) == less.and_(more) == is_
+            for first, second in ((1, 0), (0, 1), (1, 2), (2, 1)):
+                both = more._replace(settled=first), less._replace(settled=second)
+                assert both[0].and_(both[1]).settled == 1
+            # Of two answers of Git the one that belongs to what was told.
+            more = more._replace(lines="clash", asked="[4, 5, 6]")
+            assert more.and_(less).lines == less.and_(more).lines == "clash"
+
+
+def test_while_two_threads_lead_to_each_other_nothing_is_lost(tmp_path: Path) -> None:
+    """T3 never says so, because a thread has a new ID after each move. But the lists come from other machines."""
+    on = Moves(tmp_path / "state")
+    on.look(-60, [on.A], [])
+    on.knows(on.B, -50, 0, 0)
+    on.knows(on.C, 0, 0, 0)
+    for at in (5, 10, 15):
+        on.look(at, [on.A], [on.A, on.B, on.C], other=on.C, third=on.B)
+        assert not on.news(at + 2)
+    assert on.told()[0] == (on.B, 1, 2, 0)
+    on.look(20, [on.A, on.B], [on.A, on.B], third=on.B)
+    assert not on.news(22)
+    assert on.told() == [(on.B, 1, 0, 0)]
+
+
+def test_a_thread_that_leads_in_a_circle_and_works_is_told_of(tmp_path: Path) -> None:
+    """Whatever a list says of where it went: where it is open and changes the same place, nobody may miss it."""
+    on = Moves(tmp_path / "state")
+    on.look(-60, [on.A], [])
+    every = [on.A, on.B, on.C]
+    on.look(5, every, every, other=on.C, third=on.B)
+    assert on.news(7)
+    on.look(10, every, every, other=on.C, third=on.B)
+    assert not on.news(12)
+    assert [row[:3] for row in on.told()] == [(on.B, 1, 0), (on.C, 1, 0)]
+
+
+def test_where_a_thread_is_now() -> None:
+    a, b, c, d = (("m", one) for one in "abcd")
+    assert threads.follow({a: b, b: c}, a) == c and threads.follow({}, a) == a
+    circle = {a: b, b: c, c: b, d: d}
+    assert [threads.follow(circle, one) for one in (a, b, c, d)] == [a, b, c, d]

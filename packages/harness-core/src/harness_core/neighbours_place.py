@@ -81,10 +81,10 @@ def offer(
         repos, bases = list[str](), Counter[tuple[str, bool]]()
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
-                bases[_base(git)] += 1
                 all_[str(git)] = None
                 # One that cannot be read says so in the look, and the others of the project count.
-                with suppress(HarnessError):
+                with suppress(HarnessError, OSError, ValueError):
+                    bases[_base(git)] += 1
                     if str(git) not in known and (
                         ids.get(str(git)) or str(git) not in failed
                     ):
