@@ -2075,6 +2075,23 @@ def test_machines_have_the_names_that_people_use(world: World, name: str) -> Non
     assert folder.exists()
 
 
+def test_a_card_reaches_a_thread_below_a_home_folder_that_is_a_link(
+    world: World,
+) -> None:
+    """T3 writes the folder as it was started, and Git as it really is."""
+    record, there = _clicked(world)
+    (world.base / "alias").symlink_to(world.base)
+    ((new,),) = world.ask(
+        "b", "SELECT thread_id FROM orchestration_v2_projection_threads"
+    )
+    named = world.base / "alias" / there.relative_to(world.base)
+    world.set("b", new, worktreePath=str(named))
+    told = _session(world, named)
+    assert told.startswith("You were moved from ") and f"threadId {new})" in told
+    assert (there / "api/n w.txt").exists()
+    assert command.run(["finish", record["move"]]) == 0
+
+
 def test_a_folder_that_is_completed_here_names_this_machine_too(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

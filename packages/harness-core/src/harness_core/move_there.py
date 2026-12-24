@@ -700,12 +700,9 @@ def _imported(which: str) -> list[tuple[str, Path]]:
 
 
 def _thread_in(folder: Path) -> str:
-    rows = _asked(
-        "SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND"
-        " CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END = ?",
-        str(folder),
-    )
-    return str(rows[0][0]) if rows else ""
+    """The thread that arrived in this folder. T3 may write its place by another name of the home folder."""
+    threads = _imported("thread:import:*")
+    return next((one for one, place in threads if same_place(place, folder)), "")
 
 
 def _over(move: str) -> dict[str, Any]:
@@ -994,7 +991,7 @@ def _is_for(note: Mapping[str, Any], folder: Path) -> bool:
         return False
     # Another folder can stand on the same branch or commit. Only T3's own mark of an arrived thread tells them apart.
     thread = _thread_in(folder)
-    if not thread.startswith("thread:import:") or thread in note.get("before", ()):
+    if not thread or thread in note.get("before", ()):
         return False
     branch = run_git(folder, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     return (bool(branch) and branch == row["branch"]) or row["commit"] == run_git(
