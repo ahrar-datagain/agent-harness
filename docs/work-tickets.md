@@ -335,6 +335,27 @@ next to one the item already holds is still the owner, and takes nothing over. A
 under IDs the store cannot link to its earlier ones is treated as another thread: its start is recorded,
 and ownership follows the IDs it arrived under.
 
+### One ticket on two machines
+
+Each machine has work items of its own, and none knows those of the others. So a start asks the ticket itself, and is
+refused before anything is saved:
+
+| Code | The ticket says |
+| --- | --- |
+| `work_contract_elsewhere` | Another item has its contract. [What a close is worth](work-close.md#a-ticket-whose-contract-another-item-has) has the rest |
+| `work_ticket_held` | Another thread works on it. The message names it, its machine and how to write to it |
+| `work_ticket_done` | It is done, and there is no item for it here |
+
+**If that work is given up or finished:** `harness work start --ticket KEY --take-over`. It answers all three, also when
+someone hands you a ticket that they started themselves. Within one repository of one machine nothing changes: there the
+start takes the item over, as above, and needs no option.
+
+**Who works on a ticket is a field of the ticket.** A start enters its thread and the number of its machine, and a close
+takes them out again, if they are still the item's own. Of two starts at the same moment one is faster, and the other one
+finds the ticket held. A thread that its own machine no longer lists as open holds nothing. If the field can't be
+written, the start goes on and says so. A start while Colophon can't be reached looks at nothing: the close
+[looks later](work-close.md#a-ticket-whose-contract-another-item-has), and only for a contract.
+
 ### A closed work item
 
 `harness work submit` and `harness work verify WORK_ID` are for open work. On a closed item they end with

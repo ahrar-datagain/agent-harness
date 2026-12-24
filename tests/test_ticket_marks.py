@@ -1,0 +1,730 @@
+"""The same ticket on two machines: only the item that has the ticket's contract closes it as proven.
+
+Two invented machines, each with a home and a clone of its own, ask one invented Colophon.
+"""
+
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_cli import workflow
+from harness_core import (
+    colophon_tickets,
+    land,
+    neighbours_list,
+    paths,
+    threads,
+    ticket_marks,
+    work,
+)
+from harness_core.actor import Actor, current_actor
+from harness_core.errors import HarnessError
+
+# An invented number, in the form of T3's own.
+DELEGATED = "thread:" + "delegated-task:command%3Amcp%3A1%3Adelegate-task%3Areader-1"
+COLOPHON = """#!{python} -I
+import json, sys
+from pathlib import Path
+state = Path({state!r})
+db = json.loads(state.read_text())
+args, issue = sys.argv[1:], db["issue"]
+name = " ".join(args[:2])
+said = sys.stdin.read().strip() if name == "issue comment" else ""
+db["calls"].append(name)
+
+def end(answer, code=0):
+    state.write_text(json.dumps(db))
+    print(json.dumps(answer) if code == 0 else "", end="")
+    if code:
+        sys.stderr.write("error: " + answer)
+    sys.exit(code)
+
+def option(flag):
+    return args[args.index(flag) + 1] if flag in args else ""
+
+def write(body):
+    # One key is one comment, whoever sends it.
+    if option("--idempotency-key") not in db["keys"]:
+        db["keys"].append(option("--idempotency-key"))
+        db["comments"].insert(0, {{"body": body, "created_at": "2026-12-24T10:00:00Z"}})
+        issue["version"] += 1
+
+if db["down"]:
+    end("could not reach the service", 1)
+if name in db["refuse"]:
+    end("refused", 1)
+if name == "whoami --json":
+    end({{"workspace": {{"id": "ws-1", "subdomain": "example"}}, "person": {{"id": "p-1"}}, "scopes": ["tickets"], "tickets": {{}}}})
+elif name == "project list":
+    state.write_text(json.dumps(db))
+    print("EX         editor    Example")
+elif name == "issue view":
+    shown = db["comments"][:db["page"]]
+    more = "older" if len(db["comments"]) > db["page"] else None
+    end({{**issue, "comments": {{"items": shown, "total": len(db["comments"]), "next": more}}}})
+elif name == "issue list":
+    end([issue])
+elif name == "issue history":
+    end([])
+elif name == "issue create":
+    end(issue)
+elif name == "issue comment":
+    write(said)
+    end({{"id": "c-1"}})
+elif name == "issue edit":
+    if option("--if-version") not in ("", str(issue["version"])):
+        end("EX-1 changed since you read it (version " + str(issue["version"]) + ")", 1)
+    held = option("--working-in")
+    issue["current_worker"] = None if held == "clear" else {{"conversation": json.loads(held)}}
+    issue["version"] += 1
+    end(issue)
+elif name == "issue move":
+    write(option("--comment"))
+    issue.update(status="done", status_category="done", transitions=[])
+    end(issue)
+end("unsupported", 2)
+"""
+
+
+def git(folder: Path, *args: str) -> str:
+    own = ("-c", "user.name=x", "-c", "user.email=x@example.invalid")
+    done = subprocess.run(
+        ["git", "-C", str(folder), *own, *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+class Two:
+    def __init__(self, base: Path, patch: pytest.MonkeyPatch) -> None:
+        self.base, self.patch = base, patch
+        self.state = base / "ticket.json"
+        issue = {
+            "key": "EX-1",
+            "project": "EX",
+            "summary": "Totals per year",
+            "status": "in_progress",
+            "status_category": "in_progress",
+            "version": 1,
+            "transitions": [
+                {"id": "done", "name": "Done", "to": "done", "to_category": "done"}
+            ],
+        }
+        self.state.write_text(
+            json.dumps(
+                {
+                    "issue": issue,
+                    "comments": [],
+                    "keys": [],
+                    "calls": [],
+                    "refuse": [],
+                    "down": False,
+                    "page": 50,
+                }
+            )
+        )
+        program = base / "colophon"
+        program.write_text(
+            COLOPHON.format(python=sys.executable, state=str(self.state))
+        )
+        program.chmod(0o700)
+        patch.setenv("HARNESS_COLOPHON_BIN", str(program))
+        patch.delenv("T3CODE_HOME", raising=False)
+        for name in "STATE", "CONFIG", "DATA", "CACHE":
+            patch.delenv(f"XDG_{name}_HOME", raising=False)
+        hub = base / "hub.git"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(hub)], check=True
+        )
+        for name in "ab":
+            t3 = base / name / ".t3/userdata"
+            t3.mkdir(parents=True)
+            (t3 / "environment-id").write_text(f"env-{name}")
+            git(base, "clone", "-q", str(hub), str(base / name / "shop"))
+            if name == "a":
+                shop = base / "a/shop"
+                (shop / "shop.py").write_text("def f():\n    return 1\n")
+                git(shop, "add", "shop.py")
+                git(shop, "commit", "-qm", "one")
+                git(shop, "push", "-q", "origin", "HEAD:main")
+        self.use("a")
+
+    def use(self, name: str) -> None:
+        self.name = name
+        self.patch.setenv("HOME", str(self.base / name))
+        self.patch.setenv("T3CODE_THREAD_ID", f"on-{name}")
+        self.config = paths.resolve()
+        self.shop = self.base / name / "shop"
+        self.who = Actor(f"on-{name}", "claude", True)
+
+    # --- the ticket
+
+    def db(self) -> dict[str, Any]:
+        return json.loads(self.state.read_text())
+
+    def set(self, **changes: Any) -> None:
+        self.state.write_text(json.dumps({**self.db(), **changes}))
+
+    def comments(self) -> list[str]:
+        return [one["body"] for one in self.db()["comments"]]
+
+    def marks(self) -> list[str]:
+        return [one for one in self.comments() if one.startswith("**Harness contract")]
+
+    def older(self, *_: object) -> Iterator[dict[str, Any]]:
+        db = self.db()
+        yield from db["comments"][db["page"] :]
+
+    # --- the commands
+
+    def start(self, **more: Any) -> dict[str, Any]:
+        return work.start_work(
+            self.config,
+            self.shop,
+            self.who,
+            ticket_key="EX-1",
+            raw_files=["shop.py"],
+            older=self.older,
+            **more,
+        )
+
+    def contract(self, text: str = "f gives 2") -> dict[str, Any]:
+        """Nothing here asks for proof: what counts is which item has the contract."""
+        return work.define_contract(
+            self.config,
+            self.shop,
+            self.who,
+            work_id="EX-1",
+            criteria=[{"text": text, "proof_class": "test", "required": False}],
+        )
+
+    def made(self, text: str) -> str:
+        (self.shop / "shop.py").write_text(f"def f():\n    return {text}\n")
+        git(self.shop, "commit", "-qam", text)
+        git(self.shop, "pull", "-q", "--rebase", "-X", "theirs", "origin", "main")
+        git(self.shop, "push", "-q", "origin", "HEAD:main")
+        return git(self.shop, "rev-parse", "HEAD")
+
+    def close(self, commit: str, **more: Any) -> dict[str, Any]:
+        more.setdefault("older", self.older)
+        return work.land_work(
+            self.config,
+            self.shop,
+            self.who,
+            work_id="EX-1",
+            landed_sha=commit,
+            transition="done",
+            **more,
+        )
+
+    def sync(self, **more: Any) -> dict[str, Any]:
+        more.setdefault("older", self.older)
+        return work.sync_work(self.config, self.shop, self.who, **more)
+
+    def holder(self) -> dict[str, str]:
+        return ticket_marks.holder(self.db()["issue"])
+
+    def heard(self, *open_threads: str) -> None:
+        """What B knows of A: that it was heard just now, and which of its threads are open."""
+        said: dict[str, Any] = {
+            "machines": [
+                {"id": "env-a", "name": "alpha", "heard": time.time(), "unread": []}
+            ],
+            "threads": [
+                {"environment": "env-a", "thread": one, "title": "Totals"}
+                for one in open_threads
+            ],
+            "trouble": "",
+        }
+
+        def listing(*_: object) -> dict[str, Any]:
+            return said
+
+        self.patch.setattr(neighbours_list, "listing", listing)
+
+    def item(self) -> dict[str, Any]:
+        with work.open_db(self.config, self.shop) as conn:
+            row = conn and conn.execute("SELECT * FROM work_items").fetchone()
+            return dict(row) if row else {}
+
+
+@pytest.fixture
+def two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_agent_environment: None
+) -> Two:
+    return Two(tmp_path, monkeypatch)
+
+
+def _both(two: Two) -> str:
+    """B has started without Colophon, before A wrote its contract. Then nothing can stop B before its close."""
+    two.use("b")
+    two.start(offline=True)
+    two.use("a")
+    two.start()
+    two.contract()
+    two.use("b")
+    return two.made("3")
+
+
+def test_a_contract_leaves_one_mark_with_two_numbers_and_nothing_else(two: Two) -> None:
+    two.start()
+    assert two.contract()["ticket_mark"] == "left"
+    number = two.item()["ticket_mark"]
+    said = f"**Harness contract**\nItem `{number}` on machine `env-a` has the contract for this ticket."
+    assert two.comments() == [said]
+    # A new version of it says nothing new, and the queue is empty.
+    assert two.contract("f gives 2, also for 1")["ticket_mark"] == ""
+    assert two.comments() == [said] and two.item()["pending_sync_json"] == "[]"
+    assert two.item()["synced"] == 1
+
+
+def test_a_start_beside_the_contract_is_refused_and_leaves_nothing(two: Two) -> None:
+    two.start()
+    two.contract()
+    number = two.item()["ticket_mark"]
+    two.use("b")
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_contract_elsewhere"
+    assert f"item {number} on machine env-a." in caught.value.said
+    assert "`harness work start --ticket EX-1 --take-over`" in caught.value.said
+    assert not two.item() and len(two.comments()) == 1
+    # Whoever has it goes on as ever.
+    two.use("a")
+    assert two.start()["item"]["ticket_mark"] == number
+
+
+@pytest.mark.parametrize("command", ["land", "done"])
+def test_a_close_without_the_contract_of_the_ticket_is_refused(
+    two: Two, command: str
+) -> None:
+    commit = _both(two)
+    if command == "land":
+        done = two.close(commit)
+    else:
+        done = work.done_work(
+            two.config,
+            two.shop,
+            two.who,
+            work_id="EX-1",
+            transition="done",
+            older=two.older,
+        )
+    (said,) = [one for one in done["reasons"] if one.startswith("contract_elsewhere")]
+    assert done["ok"] is False and "on machine env-a. Close the ticket there." in said
+    assert done["decision"]["certification"]["reasons"][-1] == "contract_elsewhere"
+    assert two.item()["status"] == "in_progress"
+    assert two.db()["issue"]["status"] == "in_progress" and len(two.comments()) == 1
+
+    # Who says that it is without proof may close. The ticket is not set to done by it.
+    done = two.close(commit, unverified_close=True, unverified_reason="given up")
+    assert done["ok"] and done["status"] == "closed_unverified"
+    assert two.db()["issue"]["status"] == "in_progress"
+
+
+def test_a_landing_for_the_item_is_refused_before_anything_moves(two: Two) -> None:
+    _both(two)
+    git(two.shop, "switch", "-qc", "topic")
+    (two.shop / "shop.py").write_text("def f():\n    return 4\n")
+    git(two.shop, "commit", "-qam", "four")
+    git(two.shop, "switch", "-q", "main")
+    before = git(two.shop, "rev-parse", "main")
+    report = land.land_branch(
+        two.config,
+        two.shop,
+        two.who,
+        "topic",
+        apply=True,
+        work_id="EX-1",
+        older=two.older,
+    )
+    assert not report["applied"] and report["completion_decision"]["ok"] is False
+    assert "contract_elsewhere" in json.dumps(report["completion_decision"])
+    assert git(two.shop, "rev-parse", "main") == before
+
+
+def test_the_item_with_the_contract_closes_and_ends_its_mark(two: Two) -> None:
+    # All of it in the same second. The ticket program takes two equal requests for one.
+    now = time.time()
+    two.patch.setattr(time, "time", lambda: now)
+    two.start()
+    two.contract()
+    number = two.item()["ticket_mark"]
+    done = two.close(two.made("2"))
+    assert done["ok"] and done["comment_posted"], done["reasons"]
+    assert f"\n- Contract: item `{number}`" in two.comments()[0]
+    assert two.db()["issue"]["status"] == "done"
+    # Somebody opens the ticket again. That is new work for any machine, and nobody has a contract for it.
+    db = two.db()
+    db["issue"].update(status="in_progress", status_category="in_progress")
+    two.set(issue=db["issue"])
+    two.use("b")
+    assert two.start()["ok"]
+    # Opened again, the first one still has its contract, and says so again under the same number.
+    two.use("a")
+    two.start(take_over=True)
+    assert ticket_marks.standing(two.comments()) == {number: "env-a"}
+
+
+def test_a_takeover_turns_it_round_and_can_be_turned_back(two: Two) -> None:
+    commit = _both(two)
+    old = next(iter(ticket_marks.standing(two.comments())))
+    two.start(take_over=True)
+    new = two.item()["ticket_mark"]
+    assert two.comments()[0] == (
+        f"**Harness contract taken over**\nItem `{new}` on machine `env-b` goes on instead of `{old}`."
+    )
+    # Now the first one is held, also with its contract.
+    two.use("a")
+    done = two.close(two.made("2"))
+    assert not done["ok"] and f"item {new} on machine env-b" in done["reasons"][-1]
+    two.start(take_over=True)
+    assert ticket_marks.standing(two.comments()) == {old: "env-a"}
+    two.use("b")
+    assert not two.close(commit)["ok"]
+
+
+def test_nothing_is_taken_over_unread(two: Two) -> None:
+    two.start()
+    two.contract()
+    two.use("b")
+    for changes, code in (
+        ({"down": True}, "work_take_over_unread"),
+        ({"refuse": ["issue view"]}, "work_take_over_unread"),
+        ({"page": 0}, "work_ticket_comments_unread"),
+    ):
+        two.set(**changes)
+        with pytest.raises(HarnessError) as caught:
+            work.start_work(
+                two.config, two.shop, two.who, ticket_key="EX-1", take_over=True
+            )
+        assert caught.value.code == code and not two.item()
+        two.set(down=False, refuse=[])
+
+
+# --- who works on it -----------------------------------------------------------------------------------------------------
+
+
+def test_a_start_enters_itself_and_its_close_leaves(two: Two) -> None:
+    two.start()
+    held = {"kind": "t3", "environment_id": "env-a", "thread_id": "on-a"}
+    assert two.holder() == held
+    calls = two.db()["calls"]
+    two.start()  # It stands there already.
+    assert two.db()["calls"][len(calls) :].count("issue edit") == 0
+    assert two.close(two.made("2"))["ok"]
+    assert two.holder() == {} and two.db()["issue"]["status"] == "done"
+
+
+@pytest.mark.parametrize("contract", [False, True])
+def test_a_start_beside_somebody_who_works_on_it_is_refused(
+    two: Two, contract: bool
+) -> None:
+    two.start()
+    if contract:
+        two.contract()
+    two.use("b")
+    two.heard("on-a")
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    code = "work_contract_elsewhere" if contract else "work_ticket_held"
+    assert caught.value.code == code and not two.item()
+    assert (
+        'The thread "Totals" on alpha, `t3_thread_send(threadId="on-a", environmentId="env-a")` works on EX-1.'
+        in caught.value.said
+    )
+    assert two.holder()["thread_id"] == "on-a"
+    two.start(take_over=True)
+    assert two.holder()["thread_id"] == "on-b"
+    # The other one finds that out by its next start, and its close does not clear what isn't its own.
+    two.use("a")
+    with pytest.raises(work.LocalRefusal):
+        two.start()
+    two.use("b")
+    commit = two.made("3")
+    two.use("a")
+    git(two.shop, "pull", "-q", "origin", "main")
+    done = two.close(commit)
+    assert done["ok"] is not contract
+    assert two.holder()["thread_id"] == "on-b"
+
+
+def test_a_thread_that_is_not_open_any_more_holds_nothing(two: Two) -> None:
+    two.start()
+    two.use("b")
+    two.heard("another one")
+    assert two.start()["ok"] and two.holder()["thread_id"] == "on-b"
+
+
+def test_a_ticket_that_is_done_is_not_started_by_mistake(two: Two) -> None:
+    two.start()
+    assert two.close(two.made("2"))["ok"]
+    two.use("b")
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_ticket_done" and "EX-1 is done." in str(
+        caught.value.said
+    )
+    assert two.start(take_over=True)["ok"]
+    # Whoever had it may open its own item again, as ever.
+    two.use("a")
+    two.heard()
+    assert two.start(take_over=True)["item"]["status"] == "in_progress"
+
+
+def test_of_two_starts_at_the_same_moment_one_is_refused(two: Two) -> None:
+    real = colophon_tickets.edit_issue
+
+    def faster(*args: Any, **more: Any) -> dict[str, Any]:
+        """The other machine enters itself between the look and the entry of this one."""
+        two.patch.setattr(colophon_tickets, "edit_issue", real)
+        two.use("a")
+        two.start()
+        two.use("b")
+        return real(*args, **more)
+
+    two.use("b")
+    two.patch.setattr(colophon_tickets, "edit_issue", faster)
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    assert caught.value.code == "work_ticket_held"
+    assert two.holder()["thread_id"] == "on-a" and not two.item()
+
+
+def test_a_takeover_in_the_same_workspace_needs_no_option(two: Two) -> None:
+    two.start()
+    two.contract()
+    two.who = Actor("another-one", "claude", True)
+    assert two.start()["item"]["thread_id"] == "another-one"
+    assert two.holder()["thread_id"] == "another-one"
+
+
+@pytest.mark.parametrize(
+    ("ids", "held"),
+    [
+        (
+            {"T3CODE_THREAD_ID": DELEGATED, "CODEX_THREAD_ID": "s-1"},
+            {
+                "kind": "native",
+                "provider": "codex",
+                "session_id": "s-1",
+                "device": "env-a",
+            },
+        ),
+        ({"T3CODE_THREAD_ID": DELEGATED}, {}),
+        ({}, {}),
+    ],
+)
+def test_who_has_no_number_that_colophon_takes_is_entered_as_a_session_or_not(
+    two: Two, ids: dict[str, str], held: dict[str, str]
+) -> None:
+    """The start goes on in each case."""
+    two.who = current_actor(ids)
+    assert two.start()["ok"] and two.holder() == held
+    calls = len(two.db()["calls"])
+    assert two.start()["ok"]
+    assert two.db()["calls"][calls:].count("issue edit") == 0
+
+
+def test_a_ticket_that_takes_no_holder_still_starts(two: Two) -> None:
+    two.set(refuse=["issue edit"])
+    started = two.start()
+    (said,) = started["ticket_warnings"]
+    assert started["ok"] and said["call"] == "issue_holder"
+    with pytest.raises(HarnessError, match="work_conversation_invalid"):
+        colophon_tickets.edit_issue("EX-1", working_in={"kind": "t3", "thread_id": "1"})
+
+
+# --- what can't be asked now ---------------------------------------------------------------------------------------------
+
+
+def test_a_contract_made_offline_is_told_with_the_queue(two: Two) -> None:
+    two.set(down=True)
+    two.start()
+    assert two.contract()["ticket_mark"] == "waiting" and not two.comments()
+    (op,) = json.loads(two.item()["pending_sync_json"])
+    assert op["op"] == "comment"  # Every older version can send it.
+    two.set(down=False)
+    assert two.sync()["ok"] and two.sync()["ok"]
+    assert len(two.marks()) == 1 and two.item()["pending_sync_json"] == "[]"
+
+
+def test_a_mark_whose_answer_was_lost_is_one_comment(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two.start()
+    real = colophon_tickets.comment_issue
+
+    def lost(*args: Any, **more: Any) -> dict[str, Any]:
+        real(*args, **more)
+        raise HarnessError("colophon_timeout")
+
+    monkeypatch.setattr(colophon_tickets, "comment_issue", lost)
+    assert two.contract()["ticket_mark"] == "waiting"
+    monkeypatch.setattr(colophon_tickets, "comment_issue", real)
+    assert two.sync()["ok"]
+    assert len(two.marks()) == 1 and two.item()["pending_sync_json"] == "[]"
+
+
+def test_an_item_that_still_makes_its_ticket_gets_the_mark_behind_it(two: Two) -> None:
+    two.set(down=True)
+    started = work.start_work(
+        two.config, two.shop, two.who, title="Totals", project_key="EX", offline=True
+    )
+    work.define_contract(
+        two.config,
+        two.shop,
+        two.who,
+        work_id=started["item"]["id"],
+        criteria=[{"text": "f gives 2", "proof_class": "test"}],
+    )
+    two.set(down=False)
+    assert two.sync()["ok"]
+    assert two.item()["colophon_key"] == "EX-1" and len(two.marks()) == 1
+
+
+def test_contracts_from_before_there_were_marks_are_told_once(two: Two) -> None:
+    two.start()
+    two.contract()
+    with closing(sqlite3.connect(work.db_path(two.config, two.shop))) as db, db:
+        db.execute("UPDATE work_items SET ticket_mark=''")
+        columns = [row[1] for row in db.execute("PRAGMA table_info(work_items)")]
+        names = ", ".join(one for one in columns if one != "id")
+        db.execute(
+            f"INSERT INTO work_items(id, {names}) WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<20) "
+            f"SELECT 'EX-'||i, {names.replace('colophon_key', chr(39) + 'EX-' + chr(39) + '||i')} FROM n, work_items w WHERE w.id='EX-1'"
+        )
+    two.set(comments=[], keys=[])
+    said: list[str] = []
+    with work.open_db(two.config, two.shop, write=True) as conn:
+        conn.set_trace_callback(said.append)
+        queued = work._queue_marks(conn, 1000, limit=50)  # pyright: ignore[reportPrivateUsage]
+        conn.set_trace_callback(None)
+    assert len(queued) == 20 and len(said) == 2
+    assert two.sync()["ok"] and two.sync()["ok"]
+    assert len(two.marks()) == 20 and len(set(two.marks())) == 20
+
+
+def test_a_close_that_reaches_no_colophon_is_not_certified_and_looks_later(
+    two: Two,
+) -> None:
+    commit = _both(two)
+    two.set(down=True)
+    done = two.close(commit)
+    (said,) = [
+        one
+        for one in done["decision"]["certification"]["reasons"]
+        if one.startswith("contracts_not_looked_for")
+    ]
+    assert done["ok"] and not done["certified"] and "EX-1 could not be reached" in said
+    two.set(down=False)
+
+    synced = two.sync()
+    assert synced["errors"] == ["EX-1: work_contract_elsewhere"]
+    assert two.db()["issue"]["status"] == "in_progress" and len(two.comments()) == 1
+    (waiting,) = work.status_work(two.config, two.shop, two.who)["waiting_tickets"]
+    assert "nothing sent, it has a contract that this item doesn't have" in waiting
+    assert "harness work start --ticket EX-1 --take-over" in waiting
+
+    # The other one closes. After that this message may go out.
+    two.use("a")
+    assert two.close(two.made("2"))["ok"]
+    two.use("b")
+    assert two.sync()["ok"] and len(two.comments()) == 3
+
+
+def test_a_ticket_that_is_reached_but_not_read_to_the_end_holds_the_close(
+    two: Two,
+) -> None:
+    commit = _both(two)
+    for number in range(3):
+        db = two.db()
+        db["comments"].insert(
+            0, {"body": f"{number}", "created_at": "2026-12-24T11:00:00Z"}
+        )
+        two.set(comments=db["comments"], page=2)
+
+    def breaks(*_: object) -> Iterator[dict[str, Any]]:
+        yield {"body": "one more"}
+        raise HarnessError("work_ticket_check_history")
+
+    for older in None, breaks:
+        done = two.close(commit, older=older)
+        assert not done["ok"] and any(
+            one.startswith("ticket_comments_unread") for one in done["reasons"]
+        )
+    # Read to the end, the mark on its last page counts.
+    done = two.close(commit)
+    assert any(one.startswith("contract_elsewhere") for one in done["reasons"])
+    # A close that waits is held in the same way, and tried again by the next sync.
+    two.set(down=True)
+    assert two.close(commit)["ok"]
+    two.set(down=False)
+    assert two.sync(older=breaks)["errors"] == ["EX-1: work_ticket_comments_unread"]
+    assert two.sync()["errors"] == ["EX-1: work_contract_elsewhere"]
+    assert two.db()["issue"]["status"] == "in_progress"
+
+
+# --- what counts as a mark -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("oldest_first", "held"),
+    [
+        (["A has"], {"a": "env-a"}),
+        (["A has", "B takes A"], {"b": "env-b"}),
+        (["A has", "B takes A", "A takes B"], {"a": "env-a"}),
+        (["A has", "B has"], {"a": "env-a", "b": "env-b"}),
+        (["A has", "B has", "A ends"], {"b": "env-b"}),
+        (["A has", "A ends", "A has"], {"a": "env-a"}),
+        (["A has", "other words", "A has, somebody says"], {"a": "env-a"}),
+        (["A has, somebody says"], {}),
+    ],
+)
+def test_what_stands_on_a_ticket_follows_from_its_order(
+    monkeypatch: pytest.MonkeyPatch, oldest_first: Sequence[str], held: dict[str, str]
+) -> None:
+    numbers = {"A": "a" * 12, "B": "b" * 12}
+
+    def said(words: str) -> str:
+        who, _, what = words.partition(" ")
+        monkeypatch.setattr(threads, "machine", lambda: f"env-{who.lower()}")
+        if what == "has":
+            return ticket_marks.has(numbers[who]).replace("\n", "\r\n") + "\n"
+        if what == "ends":
+            return f"**Harness land** (`EX-1`)\n- Landed commit: `1`\n{ticket_marks.ends(numbers[who])}\n\nRef 1"
+        if what.startswith("takes "):
+            return ticket_marks.takes_over(numbers[who], [numbers[what[-1]]])
+        if what.startswith("has"):
+            return f"I read: {ticket_marks.has(numbers[who])}"
+        return words
+
+    bodies = [said(one) for one in oldest_first]
+    assert ticket_marks.standing(reversed(bodies)) == {
+        number * 12: machine for number, machine in held.items()
+    }
+
+
+def test_the_command_says_what_to_do(
+    two: Two, capsys: pytest.CaptureFixture[str]
+) -> None:
+    commit = _both(two)
+    monkeypatch = two.patch
+    monkeypatch.chdir(two.shop)
+    capsys.readouterr()
+    assert workflow.run_work(["land", "EX-1", f"--sha={commit}"]) == 3
+    assert "contract_elsewhere: EX-1 has a contract" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        workflow.run_work(["start", "Totals", "--take-over"])
+    assert workflow.run_work(["start", "--ticket", "EX-1", "--take-over"]) == 0
+    assert workflow.run_work(["land", "EX-1", f"--sha={commit}"]) == 0

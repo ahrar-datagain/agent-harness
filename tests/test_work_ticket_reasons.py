@@ -134,6 +134,8 @@ elif name == "issue list":
     print(json.dumps([v for v in db["issues"].values() if not proj or v["project"] == proj]))
 elif name == "issue history":
     print(json.dumps(db.get("history", [])))
+elif name == "issue edit":
+    print(json.dumps(db["issues"][args[2]]))
 elif name == "issue view":
     issue = db["issues"].get(args[2])
     if not issue:
@@ -1364,6 +1366,7 @@ def test_ticket_answer_one_sql_batch_per_page(
         with monkeypatch.context() as m:
             m.setattr(sqlite3, "connect", trace)
             m.setattr(colophon_tickets, "comment_issue", Mock(return_value={}))
+            m.setattr(colophon_tickets, "view_issue", Mock(return_value={}))
             statements.clear()
             result = work.sync_work(cfg, ws, actor, refresh_remote=False)
         assert result["ok"] and result["synced_items"] == min(size, 50)

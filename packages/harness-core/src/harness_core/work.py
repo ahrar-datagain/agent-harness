@@ -50,6 +50,7 @@ from harness_core import (
     receipts,
     telemetry,
     threads,
+    ticket_marks,
     verify,
     verify_policy,
     work_scope,
@@ -268,6 +269,7 @@ CREATE TABLE IF NOT EXISTS work_items(
   scope_json TEXT NOT NULL DEFAULT '{}',
   landed_on_json TEXT NOT NULL DEFAULT '{}',
   judged_version INTEGER NOT NULL DEFAULT 0,
+  ticket_mark TEXT NOT NULL DEFAULT '',
   last_receipt_id TEXT NOT NULL DEFAULT '',
   last_tree_sha TEXT NOT NULL DEFAULT '',
   last_review_ref TEXT NOT NULL DEFAULT '',
@@ -478,6 +480,11 @@ def _open_store(
             if "judged_version" not in cols:
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN judged_version INTEGER NOT NULL DEFAULT 0"
+                )
+            # The number under which its ticket knows the item, once it was told of it (`ticket_marks`).
+            if "ticket_mark" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN ticket_mark TEXT NOT NULL DEFAULT ''"
                 )
             if "version" not in cols:
                 conn.execute(
@@ -859,6 +866,7 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "active_contract_gen": (
             int(row["active_contract_gen"]) if "active_contract_gen" in keys else 0
         ),
+        "ticket_mark": str(row["ticket_mark"]) if "ticket_mark" in keys else "",
         "certified_cached": bool(row["certified"]) if "certified" in keys else False,
         "certification_revalidated": False,
         "thread_id": str(row["thread_id"]),
@@ -1876,6 +1884,379 @@ def _ticket_exists_now(
     }
 
 
+# --- The ticket knows which item has its contract (`ticket_marks`) ---
+
+
+def _own_item(conn: sqlite3.Connection | None, ticket: str) -> dict[str, Any]:
+    """This store's item for a ticket, or nothing."""
+    if conn is None or not ticket:
+        return {}
+    row = conn.execute(
+        "SELECT * FROM work_items WHERE id=?1 OR colophon_key=?1 LIMIT 1", (ticket,)
+    ).fetchone()
+    return _row_to_item(row) if row is not None else {}
+
+
+def _worker_ref(actor: radar.Actor) -> dict[str, str] | None:
+    """The caller as the one who works on a ticket.
+
+    Colophon's client refuses the number of a delegated T3 thread. That one is the session of its program instead.
+    """
+    ref = _conversation_ref(actor)
+    if ref and ref["kind"] == "t3":
+        return ref
+    if actor.provider not in ("codex", "claude", "antigravity"):
+        return None
+    here = threads.machine()
+    sessions = sorted(_ids_of(actor) - {actor.thread_id}) or [actor.thread_id]
+    ref = {"kind": "native", "provider": actor.provider, "session_id": sessions[0]}
+    ref |= {"device": here} if here else {}
+    return ref if colophon_tickets.takes_conversation(ref) else None
+
+
+# harness: commands-about ticket
+def _may_start(
+    config: paths.HarnessPaths,
+    ticket: str,
+    own: Mapping[str, Any],
+    actor: radar.Actor,
+    issue: Mapping[str, Any],
+    status: colophon_tickets.ColophonStatus,
+    older: ticket_marks.MoreComments | None,
+    take_over: bool,
+    ts: int,
+) -> tuple[dict[str, str], str]:
+    """The items this one goes on instead of, and what to say. Refuses to start beside somebody else's work.
+
+    `own` is this store's item for the ticket. Who takes that one over does it here, as ever.
+    """
+    against: list[tuple[str, str]] = []
+    others: dict[str, str] = {}
+    warning = ""
+    try:
+        mark = str(own.get("ticket_mark", ""))
+        others = ticket_marks.elsewhere(issue, ticket, mark, status, older)
+    except HarnessError as exc:
+        warning = (
+            f"The comments of {ticket} could not be read to the end, so nobody can say whether another item has its"
+            " contract."
+        )
+        if take_over:
+            raise LocalRefusal(exc.code, f"{warning} Nothing was changed.") from None
+        warning += " The close looks again."
+    if others:
+        named = ticket_marks.named(config.state, others)
+        said = f"{ticket} already has a contract: {named}. A second item would close the ticket without it."
+        against.append(("work_contract_elsewhere", said))
+    held = ticket_marks.holder(issue)
+    if held and not ticket_marks.is_one_of(held, _ids_of(actor)):
+        here = own and ticket_marks.address(held)[0] == threads.machine()
+        if not here and (who := ticket_marks.who(config.state, held, ts)):
+            against.append(("work_ticket_held", f"{who} works on {ticket}."))
+    if not own and issue.get("status_category") == "done":
+        against.append(("work_ticket_done", f"{ticket} is done."))
+    if against and not take_over:
+        raise LocalRefusal(
+            against[0][0],
+            " ".join(said[0].upper() + said[1:] for _, said in against)
+            + " Go on there, or write to whoever has it. If that work is given up or finished, take the ticket over:"
+            f" `harness work start --ticket {ticket} --take-over`. Nothing was started.",
+        )
+    return others, warning
+
+
+def _say_holder(
+    ticket: str,
+    held: Mapping[str, str] | str,
+    version: object,
+    ruleset: leak.Ruleset | None,
+    colophon_bin: str | None,
+) -> dict[str, str] | None:
+    """Write who works on a ticket, or `clear` it, for the version that was read. The answer is the failure, if any."""
+    try:
+        colophon_tickets.edit_issue(
+            ticket,
+            working_in=held,
+            if_version=version if type(version) is int and version > 0 else None,
+            ruleset=ruleset,
+            binary=colophon_bin,
+        )
+    except HarnessError as exc:
+        failure = _ticket_failure("issue_holder", exc, ruleset, ticket=ticket)
+        changed = f"{ticket} changed since you read it (version "
+        faster = isinstance(exc, colophon_tickets.TicketCallError)
+        if faster and exc.reason.startswith(changed):
+            failure["code"] = _FASTER
+        return failure
+    return None
+
+
+_FASTER: Final = "work_ticket_changed"
+
+
+def _enter(
+    config: paths.HarnessPaths,
+    ticket: str,
+    own: Mapping[str, Any],
+    actor: radar.Actor,
+    issue: Mapping[str, Any],
+    status: colophon_tickets.ColophonStatus,
+    older: ticket_marks.MoreComments | None,
+    take_over: bool,
+    ruleset: leak.Ruleset | None,
+    colophon_bin: str | None,
+    ts: int,
+) -> tuple[dict[str, str], str, list[dict[str, str]]]:
+    """Look whether this start may go on, and say on the ticket who works on it now. All of it before anything is saved.
+
+    Of two starts at the same moment one is faster. The other one reads the ticket again, and finds it held.
+    """
+    ref = _worker_ref(actor)
+    failure: dict[str, str] | None = None
+    for last in (False, True):
+        replaces, warning = _may_start(
+            config, ticket, own, actor, issue, status, older, take_over, ts
+        )
+        if ref is None or ticket_marks.is_one_of(
+            ticket_marks.holder(issue), _ids_of(actor)
+        ):
+            return replaces, warning, []
+        failure = _say_holder(ticket, ref, issue.get("version"), ruleset, colophon_bin)
+        if failure is None or failure["code"] != _FASTER or last:
+            break
+        try:
+            read = colophon_tickets.view_issue(ticket, binary=colophon_bin)
+        except HarnessError:
+            break
+        issue = read if read is not None else issue
+    return replaces, warning, [failure] if failure else []
+
+
+def _leave(
+    ticket: str,
+    ids: Collection[str],
+    held: Mapping[str, str] | None,
+    ruleset: leak.Ruleset | None,
+    colophon_bin: str | None,
+) -> list[dict[str, str]]:
+    """After a close: nobody works on the ticket any more, if it was the item's own thread. The answer is a failure.
+
+    `held` is what the close has read of it, or None. It is read again before it is cleared, as the close changed it.
+    """
+    if held is not None and not ticket_marks.is_one_of(held, ids):
+        return []
+    try:
+        issue = colophon_tickets.view_issue(ticket, binary=colophon_bin) or {}
+    except HarnessError as exc:
+        return [_ticket_failure("issue_view", exc, ruleset, ticket=ticket)]
+    if not ticket_marks.is_one_of(ticket_marks.holder(issue), ids):
+        return []
+    failure = _say_holder(ticket, "clear", issue.get("version"), ruleset, colophon_bin)
+    return [failure] if failure else []
+
+
+def _queue_marks(
+    conn: sqlite3.Connection,
+    ts: int,
+    *,
+    work_id: str = "",
+    again: bool = False,
+    replaces: Iterable[str] = (),
+    limit: int = 1,
+) -> list[tuple[sqlite3.Row, dict[str, Any]]]:
+    """Queue a mark for each item whose ticket doesn't know of its contract, in two statements for any number of them.
+
+    It waits as an ordinary comment, which every version can send. An item that still makes its ticket gets the mark
+    behind that create. `again` is for one item that has said it before, or has no contract and takes one over.
+    """
+    rows = conn.execute(
+        """SELECT * FROM work_items WHERE CASE WHEN json_valid(pending_sync_json) THEN
+             (colophon_key!='' OR EXISTS (SELECT 1 FROM json_each(pending_sync_json) j
+                                          WHERE j.value->>'op' IN ('create','create_v2'))) END
+             AND CASE WHEN ?1!='' THEN id=?1 ELSE status NOT IN ('done','landed','closed_unverified') END
+             AND (?2 OR (ticket_mark='' AND active_contract_gen>0))
+           ORDER BY updated_at DESC, id LIMIT ?3""",
+        (work_id, int(again), limit),
+    ).fetchall()
+    others = sorted(replaces)
+    queued: list[tuple[sqlite3.Row, dict[str, Any]]] = []
+    for row in rows:
+        number = str(row["ticket_mark"]) or secrets.token_hex(6)
+        op = {
+            # An item can say it again in the same second, once its ticket was closed and opened again.
+            "op_id": _idempotency_key(
+                f"op-mark:{number}:{row['version']}:{ts}:{','.join(others)}"
+            ),
+            "op": "comment",
+            "colophon_workspace_id": str(row["colophon_workspace_id"]),
+            "body": ticket_marks.takes_over(number, others)
+            if others
+            else ticket_marks.has(number),
+            "ts": ts,
+            "mark": number,
+        }
+        queued.append((row, op))
+    if queued:
+        conn.execute(
+            """UPDATE work_items AS w SET ticket_mark=j.value->>'mark', synced=0, version=version+1,
+                 pending_sync_json=json_insert(w.pending_sync_json, '$[#]', json(j.value))
+               FROM json_each(?) j WHERE w.id=j.key""",
+            (json.dumps({row["id"]: op for row, op in queued}),),
+        )
+    return queued
+
+
+def _leave_mark(
+    config: paths.HarnessPaths,
+    ws: Path,
+    work_id: str,
+    ts: int,
+    *,
+    again: bool = False,
+    replaces: Iterable[str] = (),
+    ruleset: leak.Ruleset | None,
+    colophon_bin: str | None,
+) -> str:
+    """Say on its ticket that this item has the contract. The answer is `left`, `waiting`, or empty: nothing to say.
+
+    What can't be said now waits in the item's queue, and `harness work sync` says it.
+    """
+    with open_db(config, ws, write=True) as conn:
+        queued = _queue_marks(conn, ts, work_id=work_id, again=again, replaces=replaces)
+    if not queued:
+        return ""
+    ((row, op),) = queued
+    ticket, bound = str(row["colophon_key"]), str(row["colophon_workspace_id"])
+    if not ticket or _stored_ops(row):
+        return "waiting"
+    status = colophon_tickets.whoami(binary=colophon_bin)
+    if not (status.authenticated and status.tickets_enabled) or (
+        bound and bound != status.workspace_id
+    ):
+        return "waiting"
+    try:
+        # The key that `harness work sync` would use, so that it is one comment whoever sends it.
+        colophon_tickets.comment_issue(
+            ticket,
+            op["body"],
+            idempotency_key=_idempotency_key(f"sync-comment:{ticket}:{op['op_id']}"),
+            ruleset=ruleset,
+            binary=colophon_bin,
+        )
+    except HarnessError:
+        return "waiting"
+    with open_db(config, ws, write=True) as conn:
+        _drop_op(conn, work_id, op)
+    return "left"
+
+
+def look_at_ticket(
+    item: Mapping[str, Any],
+    older: ticket_marks.MoreComments | None,
+    colophon_bin: str | None = None,
+) -> ticket_marks.Look:
+    return ticket_marks.look(
+        item["colophon_key"],
+        item["ticket_mark"],
+        item["colophon_workspace_id"],
+        older=older,
+        binary=colophon_bin,
+    )
+
+
+def look_for(
+    config: paths.HarnessPaths,
+    ws: Path,
+    work_id: str,
+    older: ticket_marks.MoreComments | None,
+) -> tuple[dict[str, Any], ticket_marks.Look | None]:
+    """The item that a landing is about, and what its ticket says of contracts."""
+    with open_db(config, ws) as conn:
+        row = (
+            conn
+            and conn.execute(
+                "SELECT * FROM work_items WHERE id=?", (work_id,)
+            ).fetchone()
+        )
+    item = _row_to_item(row) if row else {"colophon_key": ""}
+    return item, look_at_ticket(item, older) if item["colophon_key"] else None
+
+
+# harness: commands-about ticket
+def hold_for_ticket(
+    config: paths.HarnessPaths,
+    decision: dict[str, Any],
+    item: Mapping[str, Any],
+    looked: ticket_marks.Look | None,
+) -> list[str]:
+    """Refuse a decision, in place, where another item has the contract of its ticket. The answer is the code for it.
+
+    Where the ticket can't be reached, a close goes on as ever and is not certified. Its message waits then, and
+    whoever sends it looks before (`_freeze`).
+    """
+    ticket = item["colophon_key"]
+    if looked is None:
+        return []
+    if looked.unreached:
+        without_certification(
+            decision,
+            [
+                f"contracts_not_looked_for: {ticket} could not be reached ({looked.unreached}), so nobody could look"
+                " whether another item has its contract. `harness work sync` looks before it sends this close."
+            ],
+        )
+        return []
+    if looked.unread:
+        code = "ticket_comments_unread"
+        said = (
+            f"the comments of {ticket} could not be read to the end, so nobody can say whether another item has its"
+            " contract. Run this again."
+        )
+    elif looked.others:
+        code = "contract_elsewhere"
+        said = (
+            f"{ticket} has a contract that this item doesn't have: {ticket_marks.named(config.state, looked.others)}."
+            " Close the ticket there. If that work is given up, take it over:"
+            f" `harness work start --ticket {ticket} --take-over`."
+        )
+    else:
+        return []
+    decision["ok"] = False
+    decision["reasons"].append(f"{code}: {said}")
+    without_certification(decision, [code])
+    return [code]
+
+
+def _nobody_elses(
+    op: dict[str, Any],
+    issue: Mapping[str, Any] | None,
+    ticket: str,
+    mine: ticket_marks.Unseen,
+    status: colophon_tickets.ColophonStatus,
+    older: ticket_marks.MoreComments | None,
+) -> None:
+    """Send no close for a ticket whose contract another item has."""
+    if issue is None:
+        raise HarnessError("work_ticket_unreadable")
+    mine.held = ticket_marks.holder(issue)
+    try:
+        others = ticket_marks.elsewhere(issue, ticket, mine.mark, status, older)
+    except HarnessError:
+        op["state"] = (
+            "closed here, nothing sent, its comments could not be read to the end and another item can have its contract"
+        )
+        raise
+    if others:
+        op.update(
+            needs_decision=True,
+            elsewhere=True,
+            state="closed here, nothing sent, it has a contract that this item doesn't have: "
+            + ticket_marks.named(mine.state, others),
+        )
+        raise HarnessError("work_contract_elsewhere")
+    op["looked"] = True
+
+
 # harness: commands-about ticket
 def start_work(
     config: paths.HarnessPaths,
@@ -1894,6 +2275,8 @@ def start_work(
     labels: Sequence[str] = (),
     fields: Sequence[tuple[str, str]] = (),
     offline: bool = False,
+    take_over: bool = False,
+    older: ticket_marks.MoreComments | None = None,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -1906,6 +2289,9 @@ def start_work(
     A start that finds its saved item writes only while that item's create still waits. When the ticket was
     made since, a start that was given something is refused (`work_no_pending_create`), and one that was given
     nothing changes nothing and says so in ``not_started``.
+
+    A ticket whose contract another item has, on this machine or on another one, is refused (`work_contract_elsewhere`):
+    this item would close it without that contract. ``take_over`` says that the other work is given up.
     """
     actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
@@ -1925,8 +2311,11 @@ def start_work(
     checkout = radar.checkout_label(ws)
 
     saved_item: dict[str, Any] | None = None
+    own: dict[str, Any] = {}
+    replaces: dict[str, str] = {}
     with open_db(config, ws, write=False) as ro_conn:
         meta = _read_meta(ro_conn)
+        own = _own_item(ro_conn, clean_ticket)
         if ro_conn is not None and not clean_ticket:
             # The same caller starting the same work again finds what its earlier start saved.
             saved_row = _saved_start(ro_conn, actor, clean_title)
@@ -1982,6 +2371,7 @@ def start_work(
     changes_create = False
     gives_something = False
 
+    viewed: dict[str, Any] | None = None
     if clean_ticket:
         if not resolved_proj and "-" in clean_ticket:
             resolved_proj = clean_ticket.split("-", 1)[0]
@@ -1989,7 +2379,6 @@ def start_work(
             try:
                 viewed = colophon_tickets.view_issue(clean_ticket, binary=colophon_bin)
             except colophon_tickets.TicketCallError as exc:
-                viewed = None
                 ticket_warnings.append(
                     _ticket_failure("issue_view", exc, ruleset, ticket=clean_ticket)
                 )
@@ -1998,6 +2387,23 @@ def start_work(
                 remote_status = str(viewed.get("status", "in_progress"))
                 resolved_proj = str(viewed.get("project", resolved_proj))
                 synced = True
+                bound = str(own.get("colophon_workspace_id") or "")
+                # An item of another ticket workspace is refused below, where it is written.
+                if not bound or bound == item_col_ws:
+                    replaces, warning, failed = _enter(
+                        config,
+                        clean_ticket,
+                        own,
+                        actor,
+                        viewed,
+                        status,
+                        older,
+                        take_over,
+                        ruleset,
+                        colophon_bin,
+                        ts,
+                    )
+                    ticket_warnings += failed
             else:
                 clean_title = clean_title or clean_ticket
                 warning = f"Could not fetch {clean_ticket} from Colophon; bound locally for later sync."
@@ -2144,6 +2550,15 @@ def start_work(
                 )
                 colophon_key = str(created["key"]).upper()
                 synced = True
+                if ref := _worker_ref(actor):
+                    failure = _say_holder(
+                        colophon_key,
+                        ref,
+                        created.get("version"),
+                        ruleset,
+                        colophon_bin,
+                    )
+                    ticket_warnings += [failure] if failure else []
             except HarnessError as exc:
                 if _create_never_sent(exc.code):
                     raise
@@ -2205,6 +2620,12 @@ def start_work(
             warning = f"Created local work item (pending Colophon sync: {reason})."
             pending_sync.append(op)
 
+    if take_over and viewed is None:
+        raise LocalRefusal(
+            "work_take_over_unread",
+            "To take a contract over, its ticket has to be read: name it with --ticket, while Colophon can be reached."
+            " Nothing was changed.",
+        )
     work_id = colophon_key or local_id
     model = _author_model()
     with open_db(config, ws, write=True) as conn:
@@ -2413,6 +2834,18 @@ def start_work(
         )
         raise interrupted
 
+    # An item that is opened again had ended its mark with its close.
+    if replaces or item["active_contract_gen"]:
+        _leave_mark(
+            config,
+            ws,
+            work_id,
+            ts,
+            again=bool(replaces) or again,
+            replaces=replaces,
+            ruleset=ruleset,
+            colophon_bin=colophon_bin,
+        )
     collisions: list[dict[str, Any]] = []
     if norm_files:
         _, cols = radar.claim_paths(
@@ -2479,6 +2912,8 @@ def complete_pending_create(
     project_key: str = "",
     ticket_key: str = "",
     new_ticket: bool = False,
+    take_over: bool = False,
+    older: ticket_marks.MoreComments | None = None,
     allow_cross_thread: bool = False,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
@@ -2542,6 +2977,7 @@ def complete_pending_create(
         raise HarnessError("work_nothing_to_change")
 
     warning = ""
+    replaces: dict[str, str] = {}
     bound_title = ""
     bound_ws = ""
     bound_project = clean_ticket.split("-", 1)[0]
@@ -2556,6 +2992,21 @@ def complete_pending_create(
             viewed = colophon_tickets.view_issue(clean_ticket, binary=colophon_bin)
             if viewed is None:
                 raise HarnessError("work_ticket_unreadable")
+            replaces, warning, failed = _enter(
+                config,
+                clean_ticket,
+                {"ticket_mark": found["ticket_mark"]} if found["ticket_mark"] else {},
+                actor,
+                viewed,
+                status,
+                older,
+                take_over,
+                ruleset,
+                colophon_bin,
+                ts,
+            )
+            if failed:
+                warning = f"{warning} {clean_ticket} does not say that this thread works on it ({failed[0]['code']}).".strip()
             bound_title = str(viewed.get("summary", ""))
             bound_ws = status.workspace_id.strip()
             bound_project = str(viewed.get("project") or bound_project).upper()
@@ -2659,6 +3110,17 @@ def complete_pending_create(
         ).fetchone()
         assert saved is not None
         result_item = _row_to_item(saved)
+    if replaces:
+        _leave_mark(
+            config,
+            ws,
+            clean_id,
+            ts,
+            again=True,
+            replaces=replaces,
+            ruleset=ruleset,
+            colophon_bin=colophon_bin,
+        )
 
     return {
         "ok": True,
@@ -3154,6 +3616,8 @@ def _format_receipt_comment(
         )
     if review_ref.strip():
         lines.append(f"- Review packet/ref: {review_ref.strip()}")
+    if action != "submit" and item.get("ticket_mark"):
+        lines.append(ticket_marks.ends(item["ticket_mark"]))
     if note.strip():
         lines.append(f"- Note: {note.strip()}")
     return "\n".join(lines)
@@ -4488,6 +4952,11 @@ def submit_work(
         },
         now=ts,
     )
+    if item["active_contract_gen"] and not item["ticket_mark"]:
+        # Its contract is from before there were marks.
+        _leave_mark(
+            config, ws, item["id"], ts, ruleset=ruleset, colophon_bin=colophon_bin
+        )
     return {
         "ok": True,
         "hand_in_recorded": noted,
@@ -4837,7 +5306,9 @@ def _waiting(op: Mapping[str, Any], ticket: str = "", owner: str = "") -> str:
     state = op.get("state") or "closed here, waiting for the ticket service"
     ref = op.get("ref") or (op.get("op_id") if op.get("op") == "land" else ticket)
     next_step = (
-        "Move the ticket by hand and settle, or settle then close again."
+        f"Close it there and settle here, or take it over: `harness work start --ticket {name} --take-over`."
+        if op.get("elsewhere")
+        else "Move the ticket by hand and settle, or settle then close again."
         if op.get("needs_decision")
         else "Run harness work sync."
     )
@@ -4863,11 +5334,6 @@ def waiting_tickets(db: sqlite3.Connection, limit: int = 1) -> list[str]:
     ]
 
 
-MoreComments = Callable[
-    [colophon_tickets.ColophonStatus, str, str], Iterable[dict[str, Any]]
-]
-
-
 def _mark_close(op: dict[str, Any]) -> None:
     body = (
         op["body"].removesuffix("\n\nRef " + op["ref"]) if op.get("ref") else op["body"]
@@ -4887,11 +5353,16 @@ def _freeze(
     status: colophon_tickets.ColophonStatus,
     ts: int,
     current: bool | None = None,
-    older: MoreComments | None = None,
+    older: ticket_marks.MoreComments | None = None,
+    mine: ticket_marks.Unseen | None = None,
 ) -> str:
-    """Decide before reserving. Only a genuinely new request changes its key."""
+    """Decide before reserving. Only a genuinely new request changes its key.
+
+    `mine` is given for a close that nobody has compared with its ticket yet.
+    """
     op.pop("needs_decision", None)
     op.pop("state", None)
+    op.pop("elsewhere", None)
     old = op["op"] == "land"
     first = op.get("attempted_at", op.get("ts", ts) if old else None)
     if current is False and (first is None or op.get("stale")):
@@ -4909,6 +5380,10 @@ def _freeze(
         and not op.get("stale")
         and 0 <= ts - first < 43200
     ):
+        # The same request once more. An older version sent it without a look.
+        if mine and not op.get("looked"):
+            seen = colophon_tickets.view_issue(ticket, binary=binary or None)
+            _nobody_elses(op, seen, ticket, mine, status, older)
         op["last_at"] = ts
         return "send"
     # A request fixed as a comment never becomes a move.
@@ -4917,7 +5392,7 @@ def _freeze(
         target = op.get("target") or target
     issue = (
         colophon_tickets.view_issue(ticket, binary=binary or None)
-        if target or first is not None
+        if target or first is not None or mine
         else {}
     )
     if issue is None or issue.get("key", ticket) != ticket:
@@ -4951,6 +5426,8 @@ def _freeze(
             raise HarnessError("work_ticket_check_history") from None
         if ts - op.get("last_at", first) < 900:
             raise HarnessError("work_ticket_check_history")
+    if mine and current is not False:
+        _nobody_elses(op, issue, ticket, mine, status, older)
     move, version, destination = _match_transition(issue, target)
     # A resolved destination is more specific than a category such as "done".
     # Once there, only the missing comment remains, even after a lost reply.
@@ -5124,6 +5601,7 @@ def land_work(
     target_status: str = "landed",
     on_screen: bool = False,
     still: Callable[[], str] | None = None,
+    older: ticket_marks.MoreComments | None = None,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -5270,6 +5748,14 @@ def land_work(
             without_certification(
                 decision, _not_shown_to_be_in(only_now, as_closed, call)
             )
+    # Last, so that a close which is refused anyway asks nobody. Also for `unverified_close`: with nothing against it,
+    # that one closes like any other.
+    looked = (
+        look_at_ticket(item, older, colophon_bin)
+        if decision["ok"] and item["colophon_key"]
+        else None
+    )
+    parity_codes += hold_for_ticket(config, decision, item, looked)
     kept = _keep_certification(decision, item, last)
     if not decision["ok"]:
         if not unverified_close or mandatory:
@@ -5396,6 +5882,13 @@ def land_work(
         close_version=item["version"] + 1,
     )
     _mark_close(op)
+    unseen = (
+        ticket_marks.Unseen(config.state, item["ticket_mark"])
+        if looked and looked.unreached and final_status != "closed_unverified"
+        else None
+    )
+    if looked and not looked.unreached:
+        op["looked"] = True
     if item["colophon_key"] and not item["pending_sync"]:
         status = colophon_tickets.whoami(binary=colophon_bin)
         if status.authenticated and status.tickets_enabled:
@@ -5403,7 +5896,14 @@ def land_work(
                 expected_col_ws, status.workspace_id, work_id=str(item["id"])
             )
             try:
-                _freeze(op, item["colophon_key"], status, ts)
+                _freeze(
+                    op,
+                    item["colophon_key"],
+                    status,
+                    ts,
+                    older=older,
+                    mine=unseen,
+                )
             except HarnessError as exc:
                 ticket_warnings.append(
                     _ticket_failure(
@@ -5543,6 +6043,11 @@ def land_work(
                 _drop_op(conn, str(item["id"]), op)
             transitioned_to = op["transition"]
             comment_posted = True
+            ids = {id_ for owner in owners for id_ in radar.owner_ids(owner)}
+            held = unseen.held if unseen else looked.held if looked else None
+            ticket_warnings += _leave(
+                item["colophon_key"], ids, held, ruleset, colophon_bin
+            )
         except colophon_tickets.TicketCallError as exc:
             if _take_back_close(config, ws, item, op, exc, event=event, now=ts):
                 raise
@@ -5641,6 +6146,7 @@ def done_work(
     unverified_reason: str = "",
     allow_cross_thread: bool = False,
     on_screen: bool = False,
+    older: ticket_marks.MoreComments | None = None,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -5667,6 +6173,7 @@ def done_work(
         allow_cross_thread=allow_cross_thread,
         target_status="done",
         on_screen=on_screen,
+        older=older,
         ruleset=ruleset,
         colophon_bin=colophon_bin,
         now=now,
@@ -5693,7 +6200,7 @@ def sync_work(
     settle: str | None = None,
     allow_cross_thread: bool = False,
     note: str | None = None,
-    older: MoreComments | None = None,
+    older: ticket_marks.MoreComments | None = None,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -5760,6 +6267,10 @@ def sync_work(
         projects = colophon_tickets.list_projects(binary=colophon_bin)
     except colophon_tickets.TicketCallError as exc:
         ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
+    if db_path(config, ws).is_file():
+        # Contracts from before there were marks.
+        with open_db(config, ws, write=True) as conn:
+            _queue_marks(conn, ts, limit=page_limit)
     with open_db(config, ws, write=False) as ro_conn:
         if ro_conn is None:
             return dict(
@@ -5822,7 +6333,7 @@ def sync_work(
 
     # Keep one acknowledgement set per item across the FIFO pass and the reserved sends.
     delivered: dict[str, tuple[str, str, set[str]]] = {}
-    closes: dict[str, tuple[dict[str, Any], str]] = {}
+    closes: dict[str, tuple[dict[str, Any], str, dict[str, str] | None]] = {}
     reservations: dict[str, list[Any]] = {}
     failures: dict[str, dict[str, Any]] = {}
     superseded: dict[str, str] = {}
@@ -5887,6 +6398,17 @@ def sync_work(
                     )
                     ckey = str(created["key"]).upper()
                     pkey = target_proj
+                    # The owner, not whoever sends the queue. Only its T3 number is known here.
+                    ref = {
+                        "kind": "t3",
+                        "environment_id": threads.machine(),
+                        "thread_id": item["thread_id"],
+                    }
+                    if colophon_tickets.takes_conversation(ref):
+                        failure = _say_holder(
+                            ckey, ref, created.get("version"), ruleset, colophon_bin
+                        )
+                        ticket_warnings += [failure] if failure else []
                     item_col_ws = item_col_ws or live_col_ws
                     acked_ids.add(op_id)
                 elif kind == "comment" and ckey:
@@ -5909,14 +6431,21 @@ def sync_work(
                         q.get("op") in ("land", "land_v2") for q in pending[index + 1 :]
                     ):
                         current = False
-                    action = _freeze(op, ckey, status, ts, current, older)
+                    unseen = (
+                        ticket_marks.Unseen(config.state, item["ticket_mark"])
+                        if item["status"] != "closed_unverified"
+                        else None
+                    )
+                    action = _freeze(op, ckey, status, ts, current, older, unseen)
                     if action != "send":
                         if action == "superseded":
                             superseded[wid] = op_id
                         acked_ids.add(op_id)
                         break
                     op["close_version"] = item["judged_version"]
-                    closes[wid] = op, item["thread_id"]
+                    # A request that is only sent again has not read who holds the ticket, and leaves it.
+                    held = unseen.held or {} if unseen else None
+                    closes[wid] = op, item["thread_id"], held
                     reservations[wid] = [
                         item["version"],
                         _ops_json(pending[index:]),
@@ -5958,6 +6487,7 @@ def sync_work(
                         failures[op_id] = dict(
                             state=op.get("state", ""),
                             needs_decision=bool(op.get("needs_decision")),
+                            elsewhere=bool(op.get("elsewhere")),
                         )
                     hints = [_waiting(op, ckey, item["thread_id"])]
                     kind = "land"
@@ -5982,7 +6512,7 @@ def sync_work(
                     (json.dumps(reservations),),
                 )
             }
-        for wid, (op, owner) in closes.items():
+        for wid, (op, owner, held) in closes.items():
             if wid not in reserved:
                 fail(
                     wid,
@@ -6009,6 +6539,13 @@ def sync_work(
                 )
             else:
                 delivered[wid][2].add(op["op_id"])
+                ticket_warnings += _leave(
+                    op["ticket"],
+                    radar.owner_ids(owner),
+                    held,
+                    ruleset,
+                    colophon_bin,
+                )
 
     def advance(conn: sqlite3.Connection, prefix: str, last: dict[str, Any]) -> None:
         conn.executemany(
@@ -6474,6 +7011,8 @@ def define_contract(
     source_ref: str = "",
     replace: bool = False,
     allow_cross_thread: bool = False,
+    ruleset: leak.Ruleset | None = None,
+    colophon_bin: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
     """Create a new immutable contract generation (`active_contract_gen + 1`) using set-based SQL.
@@ -6918,6 +7457,9 @@ def define_contract(
     return {
         "ok": True,
         "work_id": wid,
+        "ticket_mark": _leave_mark(
+            config, ws, wid, ts, ruleset=ruleset, colophon_bin=colophon_bin
+        ),
         "generation": next_gen,
         "scope_digest": scope_digest,
         "criteria_count": len(final_criteria),

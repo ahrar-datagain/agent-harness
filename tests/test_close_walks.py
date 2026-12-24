@@ -604,6 +604,9 @@ class Day:
     def certified(self, said: str) -> bool:
         """Whether nothing took the certificate, except what this test does not supply."""
         given = "no_machine_proof|evaluation_missing|evaluation_family_unknown|judged_as_handed_in"
+        given += (
+            "|contracts_not_looked_for"  # There is no ticket program on these days.
+        )
         return not re.search(rf"(?m)^  - (?!{given})", said)
 
     def _where(self, command: str) -> Path:

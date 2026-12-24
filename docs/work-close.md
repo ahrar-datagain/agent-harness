@@ -146,6 +146,32 @@ release of claims come after the write. The call waits in the item's queue until
 `harness work sync` sends it when the command is cut off. When Colophon refuses it, the item is put
 back as it was.
 
+## A ticket whose contract another item has
+
+A contract and its proof lie on one machine. An item that somebody starts for the same ticket on another machine has
+neither, and nothing in it would keep it from closing the ticket. So the ticket itself says which item has its contract.
+
+**The first contract of an item leaves a comment on its ticket:** the number of the item and the number that T3 gave the
+machine. It holds no text of the contract and no name of the machine. Without Colophon it waits in the item's queue.
+Open items with a contract from before get theirs with the next `harness work sync`.
+
+| Then | What happens |
+| --- | --- |
+| `harness work start --ticket KEY` for another item, on any machine | Refused, `work_contract_elsewhere`, with the machine that has the contract. Nothing is started |
+| `harness work done`, `harness work land` and `harness land --work` for another item | Refused, `contract_elsewhere`. `--unverified-close` closes the item and leaves the ticket where it is |
+| The other work is given up | `harness work start --ticket KEY --take-over` says so on the ticket. From then on the other item is the one that is refused |
+| The item with the contract closes, whatever the close is worth | Its comment ends the mark. What is started for the ticket after that is new work |
+
+**When nobody can look, there are two cases:**
+- **The ticket is reached, and its comments can't be read to the end:** the close is refused, `ticket_comments_unread`.
+- **Colophon can't be reached:** the close goes on as ever and is not certified, `contracts_not_looked_for`. Its message
+  waits, and `harness work sync` looks before it sends it. If another item has the contract by then, nothing is sent, the
+  ticket stays as it is, and the waiting line names the machine.
+
+What this can't see: a contract that was made without Colophon and whose comment still waits on its machine, and items of
+an older version, which leaves no mark and doesn't look for one. A comment that somebody writes in the same form counts
+as a mark. It can hold a close, and never lets one through.
+
 ## A required walkthrough and a deployment
 
 A required walkthrough and a required deployment are two requirements. A close that requires a

@@ -50,6 +50,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/receipts.py` — Deterministic Tree-SHA verification & blind-review receipts + flake tracking
 - `packages/harness-core/src/harness_core/colophon_tickets.py` — Direct Colophon CLI ticket client with leak gating & project discovery
 - `packages/harness-core/src/harness_core/work.py` — Unified work-item lifecycle, versioned acceptance contracts, proof attempts/waivers, shared completion gate, and bounded Colophon outbox sync
+- `packages/harness-core/src/harness_core/ticket_marks.py` — Which work item has the contract of a ticket, said on the ticket for all machines
 - `packages/harness-core/src/harness_core/context_pack.py` — Single-pass structural Context Pack (`harness work context`) with blob-SHA symbol cache and leak-screened `handoff`
 - `packages/harness-core/src/harness_core/line_versions.py` — What is known of each version of a model line, what people said, and the one answer to which is used, worked out each time (`version_evidence.py`: which runs count for a version; `version_trials.py`: one look, which finds what passed and what failed, and what a person can do; `version_news.py`: what a look found, said at each session start until a person answers)
 - `packages/harness-core/src/harness_core/watchdog.py` — Lightweight (<20ms) retry-loop, edit-churn & workspace-bloat watchdog
