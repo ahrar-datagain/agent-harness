@@ -169,8 +169,9 @@ Open items with a contract from before get theirs with the next `harness work sy
   ticket stays as it is, and the waiting line names the machine.
 
 What this can't see: a contract that was made without Colophon and whose comment still waits on its machine, and items of
-an older version, which leaves no mark and doesn't look for one. A comment that somebody writes in the same form counts
-as a mark. It can hold a close, and never lets one through.
+an older version, which leaves no mark and doesn't look for one. The ticket is believed: a comment that somebody writes in
+exactly the form of a mark counts as one, and one in the form of a close ends the mark of the item it names. What a note
+quotes counts as neither.
 
 ## A required walkthrough and a deployment
 

@@ -29,10 +29,10 @@ _HAS: Final = re.compile(
 _TAKES: Final = re.compile(
     rf"\*\*Harness contract taken over\*\*\n{_ON} goes on instead of ({_ITEM}(?:, {_ITEM})*)\."
 )
-# A line in the comment of a close, whatever the close was worth: its item is done with the ticket.
+# The second line in the comment of a close, whatever the close was worth: its item is done with the ticket. Nothing that
+# somebody wrote stands before it, so a note that quotes such a line ends nothing.
 _ENDS: Final = re.compile(
-    rf"\*\*Harness (?:land|close-unverified)\*\* .*^- Contract: item {_ITEM}$",
-    re.DOTALL | re.MULTILINE,
+    rf"\*\*Harness (?:land|close-unverified)\*\* \(`[^`\n]+`\)\n- Contract: item {_ITEM}(?:\n|$)"
 )
 _ONE: Final = re.compile(_ITEM)
 

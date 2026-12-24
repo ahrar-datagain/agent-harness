@@ -1888,13 +1888,25 @@ def _ticket_exists_now(
 
 
 def _own_item(conn: sqlite3.Connection | None, ticket: str) -> dict[str, Any]:
-    """This store's item for a ticket, or nothing."""
+    """This store's item for a ticket, with everybody who has ever owned it here (`parties`), or nothing."""
     if conn is None or not ticket:
         return {}
     row = conn.execute(
         "SELECT * FROM work_items WHERE id=?1 OR colophon_key=?1 LIMIT 1", (ticket,)
     ).fetchone()
-    return _row_to_item(row) if row is not None else {}
+    if row is None:
+        return {}
+    # A store that only an older version has written has no such table.
+    noted = conn.execute("PRAGMA table_info(work_producers)").fetchall()
+    rows = (
+        conn.execute(
+            "SELECT thread_id FROM work_producers WHERE work_id=?", (row["id"],)
+        )
+        if noted
+        else ()
+    )
+    parties = {str(row["thread_id"]), *(str(one[0]) for one in rows)}
+    return _row_to_item(row) | {"parties": parties}
 
 
 def _worker_ref(actor: radar.Actor) -> dict[str, str] | None:
@@ -1950,10 +1962,12 @@ def _may_start(
         against.append(("work_contract_elsewhere", said))
     held = ticket_marks.holder(issue)
     if held and not ticket_marks.is_one_of(held, _ids_of(actor)):
-        here = own and ticket_marks.address(held)[0] == threads.machine()
+        # Whoever has owned this store's item gives it up here, as ever. The number of a machine doesn't say that, and a
+        # machine without T3 has none.
+        here = ticket_marks.address(held)[1] in own.get("parties", ())
         if not here and (who := ticket_marks.who(config.state, held, ts)):
             against.append(("work_ticket_held", f"{who} works on {ticket}."))
-    if not own and issue.get("status_category") == "done":
+    if not own.get("colophon_key") and issue.get("status_category") == "done":
         against.append(("work_ticket_done", f"{ticket} is done."))
     if against and not take_over:
         raise LocalRefusal(
@@ -1963,6 +1977,14 @@ def _may_start(
             f" `harness work start --ticket {ticket} --take-over`. Nothing was started.",
         )
     return others, warning
+
+
+def _take_over_unread() -> LocalRefusal:
+    return LocalRefusal(
+        "work_take_over_unread",
+        "To take a contract over, its ticket has to be read: name it with --ticket, while Colophon can be reached."
+        " Nothing was changed.",
+    )
 
 
 def _say_holder(
@@ -2063,29 +2085,41 @@ def _queue_marks(
     again: bool = False,
     replaces: Iterable[str] = (),
     limit: int = 1,
-) -> list[tuple[sqlite3.Row, dict[str, Any]]]:
+) -> None:
     """Queue a mark for each item whose ticket doesn't know of its contract, in two statements for any number of them.
 
-    It waits as an ordinary comment, which every version can send. An item that still makes its ticket gets the mark
-    behind that create. `again` is for one item that has said it before, or has no contract and takes one over.
+    It waits as an ordinary comment, which every version can send, before everything else that waits: nothing in the
+    queue has to come first, and a close behind it needs it. Only the create of its ticket goes before. `again` is for
+    one item that has said it before, or has no contract and takes one over.
     """
-    rows = conn.execute(
-        """SELECT * FROM work_items WHERE CASE WHEN json_valid(pending_sync_json) THEN
-             (colophon_key!='' OR EXISTS (SELECT 1 FROM json_each(pending_sync_json) j
-                                          WHERE j.value->>'op' IN ('create','create_v2'))) END
-             AND CASE WHEN ?1!='' THEN id=?1 ELSE status NOT IN ('done','landed','closed_unverified') END
-             AND (?2 OR (ticket_mark='' AND active_contract_gen>0))
-           ORDER BY updated_at DESC, id LIMIT ?3""",
-        (work_id, int(again), limit),
-    ).fetchall()
-    others = sorted(replaces)
-    queued: list[tuple[sqlite3.Row, dict[str, Any]]] = []
+    waits = """ AND json_valid(pending_sync_json) AND (colophon_key!='' OR EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(pending_sync_json) THEN pending_sync_json ELSE '[]' END) j
+         WHERE j.value->>'op' IN ('create','create_v2')))"""
+    new = "ticket_mark='' AND active_contract_gen>0"
+    if work_id:
+        asked = f"SELECT * FROM work_items WHERE id=? AND (? OR ({new})){waits}"
+        rows = conn.execute(asked, (work_id, int(again))).fetchall()
+    else:
+        # As `work_active_summary` has them, so that closed items are never read.
+        asked = (
+            "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified')"
+            f" AND {new}{waits} ORDER BY updated_at DESC, id DESC LIMIT ?"
+        )
+        rows = conn.execute(asked, (limit,)).fetchall()
+    queued: dict[str, tuple[str, str]] = {}
     for row in rows:
         number = str(row["ticket_mark"]) or secrets.token_hex(6)
-        op = {
+        waiting = _stored_ops(row)
+        # One that was never sent says less than the new one. What it took over is still to be said.
+        others = {*replaces}
+        for op in waiting:
+            others |= set(op.get("replaces", ())) if op.get("mark") else set()
+        rest = [op for op in waiting if not op.get("mark")]
+        behind = [at for at, op in enumerate(rest, 1) if op.get("op") in _CREATE_OPS]
+        mark = {
             # An item can say it again in the same second, once its ticket was closed and opened again.
             "op_id": _idempotency_key(
-                f"op-mark:{number}:{row['version']}:{ts}:{','.join(others)}"
+                f"op-mark:{number}:{row['version']}:{ts}:{','.join(sorted(others))}"
             ),
             "op": "comment",
             "colophon_workspace_id": str(row["colophon_workspace_id"]),
@@ -2094,16 +2128,17 @@ def _queue_marks(
             else ticket_marks.has(number),
             "ts": ts,
             "mark": number,
+            "replaces": sorted(others),
         }
-        queued.append((row, op))
+        rest.insert(max(behind, default=0), mark)
+        queued[row["id"]] = number, _ops_json(rest)
     if queued:
         conn.execute(
-            """UPDATE work_items AS w SET ticket_mark=j.value->>'mark', synced=0, version=version+1,
-                 pending_sync_json=json_insert(w.pending_sync_json, '$[#]', json(j.value))
+            """UPDATE work_items AS w SET ticket_mark=j.value->>0, pending_sync_json=j.value->>1, synced=0,
+                 version=version+1
                FROM json_each(?) j WHERE w.id=j.key""",
-            (json.dumps({row["id"]: op for row, op in queued}),),
+            (json.dumps(queued),),
         )
-    return queued
 
 
 def _leave_mark(
@@ -2119,15 +2154,19 @@ def _leave_mark(
 ) -> str:
     """Say on its ticket that this item has the contract. The answer is `left`, `waiting`, or empty: nothing to say.
 
-    What can't be said now waits in the item's queue, and `harness work sync` says it.
+    What can't be said now waits in the item's queue, and `harness work sync` says it. One that waited goes out here too,
+    whatever else still waits.
     """
     with open_db(config, ws, write=True) as conn:
-        queued = _queue_marks(conn, ts, work_id=work_id, again=again, replaces=replaces)
-    if not queued:
+        _queue_marks(conn, ts, work_id=work_id, again=again, replaces=replaces)
+        row = conn.execute("SELECT * FROM work_items WHERE id=?", (work_id,)).fetchone()
+    op = next(
+        (one for one in (_stored_ops(row) if row else []) if one.get("mark")), None
+    )
+    if op is None:
         return ""
-    ((row, op),) = queued
     ticket, bound = str(row["colophon_key"]), str(row["colophon_workspace_id"])
-    if not ticket or _stored_ops(row):
+    if not ticket:
         return "waiting"
     status = colophon_tickets.whoami(binary=colophon_bin)
     if not (status.authenticated and status.tickets_enabled) or (
@@ -2148,6 +2187,16 @@ def _leave_mark(
     with open_db(config, ws, write=True) as conn:
         _drop_op(conn, work_id, op)
     return "left"
+
+
+# harness: commands-about ticket
+def _not_said_yet(ticket: str, take_over: bool) -> str:
+    what = (
+        "that this item goes on instead of the other one, so a close is still refused"
+        if take_over
+        else "that this item has its contract"
+    )
+    return f"{ticket} does not say yet {what}. `harness work sync` says it."
 
 
 def look_at_ticket(
@@ -2254,7 +2303,6 @@ def _nobody_elses(
             + ticket_marks.named(mine.state, others),
         )
         raise HarnessError("work_contract_elsewhere")
-    op["looked"] = True
 
 
 # harness: commands-about ticket
@@ -2621,11 +2669,7 @@ def start_work(
             pending_sync.append(op)
 
     if take_over and viewed is None:
-        raise LocalRefusal(
-            "work_take_over_unread",
-            "To take a contract over, its ticket has to be read: name it with --ticket, while Colophon can be reached."
-            " Nothing was changed.",
-        )
+        raise _take_over_unread()
     work_id = colophon_key or local_id
     model = _author_model()
     with open_db(config, ws, write=True) as conn:
@@ -2835,8 +2879,8 @@ def start_work(
         raise interrupted
 
     # An item that is opened again had ended its mark with its close.
-    if replaces or item["active_contract_gen"]:
-        _leave_mark(
+    if replaces or item["active_contract_gen"] or item["ticket_mark"]:
+        left = _leave_mark(
             config,
             ws,
             work_id,
@@ -2846,6 +2890,8 @@ def start_work(
             ruleset=ruleset,
             colophon_bin=colophon_bin,
         )
+        if left == "waiting" and colophon_key:
+            warning = f"{warning} {_not_said_yet(colophon_key, bool(replaces))}".strip()
     collisions: list[dict[str, Any]] = []
     if norm_files:
         _, cols = radar.claim_paths(
@@ -3010,6 +3056,8 @@ def complete_pending_create(
             bound_title = str(viewed.get("summary", ""))
             bound_ws = status.workspace_id.strip()
             bound_project = str(viewed.get("project") or bound_project).upper()
+        elif take_over:
+            raise _take_over_unread()
         else:
             warning = f"Colophon unavailable ({status.reason}); bound {clean_ticket} without reading it."
 
@@ -3110,17 +3158,29 @@ def complete_pending_create(
         ).fetchone()
         assert saved is not None
         result_item = _row_to_item(saved)
-    if replaces:
-        _leave_mark(
+    if clean_ticket and (
+        replaces or result_item["active_contract_gen"] or result_item["ticket_mark"]
+    ):
+        # A contract from before the item had a ticket is told now that it has one.
+        left = _leave_mark(
             config,
             ws,
             clean_id,
             ts,
-            again=True,
+            again=bool(replaces),
             replaces=replaces,
             ruleset=ruleset,
             colophon_bin=colophon_bin,
         )
+        if left == "waiting":
+            warning = f"{warning} {_not_said_yet(clean_ticket, bool(replaces))}".strip()
+        with open_db(config, ws, write=False) as conn:
+            assert conn is not None
+            result_item = _row_to_item(
+                conn.execute(
+                    "SELECT * FROM work_items WHERE id = ?", (clean_id,)
+                ).fetchone()
+            )
 
     return {
         "ok": True,
@@ -3578,6 +3638,9 @@ def _format_receipt_comment(
     note: str = "",
 ) -> str:
     lines: list[str] = [f"**Harness {action}** (`{item['id']}`)"]
+    if action != "submit" and item.get("ticket_mark"):
+        # Before anything that somebody wrote, see `ticket_marks`.
+        lines.append(ticket_marks.ends(item["ticket_mark"]))
     if landed_sha:
         lines.append(f"- Landed commit: `{landed_sha}`")
     if item.get("branch"):
@@ -3616,8 +3679,6 @@ def _format_receipt_comment(
         )
     if review_ref.strip():
         lines.append(f"- Review packet/ref: {review_ref.strip()}")
-    if action != "submit" and item.get("ticket_mark"):
-        lines.append(ticket_marks.ends(item["ticket_mark"]))
     if note.strip():
         lines.append(f"- Note: {note.strip()}")
     return "\n".join(lines)
@@ -4580,21 +4641,33 @@ def _last_close(conn: sqlite3.Connection, work_id: str) -> dict[str, Any]:
 
 
 def _owners(conn: sqlite3.Connection, work_id: str) -> list[str]:
-    """Each ID under which the owner of an item can have claimed something for it.
+    return _owners_of(conn, [work_id])[work_id]
+
+
+def _owners_of(
+    conn: sqlite3.Connection, work_ids: Iterable[str]
+) -> dict[str, list[str]]:
+    """Each ID under which the owner of an item can have claimed something for it, in one question for all items.
 
     Whoever gave the item away is none of them. A store that no version has written since
     before that was marked knows the stored thread only.
     """
     noted = conn.execute("PRAGMA table_info(work_producers)").fetchall()
     recorded = (
-        " UNION SELECT thread_id FROM work_producers"
-        " WHERE work_id=?1 AND role='owner' AND displaced_at=0"
+        " UNION SELECT p.work_id, p.thread_id FROM json_each(?1) j JOIN work_producers p ON p.work_id=j.value"
+        " WHERE p.role='owner' AND p.displaced_at=0"
         if "displaced_at" in {str(row["name"]) for row in noted}
         else ""
     )
-    asked = "SELECT thread_id FROM work_items WHERE id=?1" + recorded
-    rows = conn.execute(asked, (work_id,)).fetchall()
-    return [owner for row in rows if (owner := str(row[0]).strip())]
+    asked = (
+        "SELECT w.id, w.thread_id FROM json_each(?1) j JOIN work_items w ON w.id=j.value"
+        + recorded
+    )
+    found: dict[str, list[str]] = {one: [] for one in work_ids}
+    for work_id, owner in conn.execute(asked, (json.dumps(list(found)),)):
+        if owner := str(owner).strip():
+            found[work_id].append(owner)
+    return found
 
 
 # harness: commands-about reviewer
@@ -5373,17 +5446,14 @@ def _freeze(
         and op.get("scope") == status.replay_scope
         and op.get("ticket") == ticket
     )
-    if (
+    again = (
         current
         and same
         and first is not None
         and not op.get("stale")
         and 0 <= ts - first < 43200
-    ):
-        # The same request once more. An older version sent it without a look.
-        if mine and not op.get("looked"):
-            seen = colophon_tickets.view_issue(ticket, binary=binary or None)
-            _nobody_elses(op, seen, ticket, mine, status, older)
+    )
+    if again and not mine:
         op["last_at"] = ts
         return "send"
     # A request fixed as a comment never becomes a move.
@@ -5397,10 +5467,21 @@ def _freeze(
     )
     if issue is None or issue.get("key", ticket) != ticket:
         raise HarnessError("work_ticket_unreadable")
+    held: HarnessError | None = None
+    if again and mine:
+        # The same request once more. It may never have arrived, so it needs the look like a new one.
+        try:
+            _nobody_elses(op, issue, ticket, mine, status, older)
+        except HarnessError as exc:
+            held = exc  # Unless it has arrived already.
+        else:
+            op["last_at"] = ts
+            return "send"
     if first is not None and not op.get("stale"):
-        op["state"] = (
-            f"waiting for the ticket service, ticket now {issue.get('status', 'unknown')}"
-        )
+        if not held:
+            op["state"] = (
+                f"waiting for the ticket service, ticket now {issue.get('status', 'unknown')}"
+            )
         page: dict[str, Any] = issue.get("comments") or {}
 
         def comments() -> Iterable[dict[str, Any]]:
@@ -5423,9 +5504,11 @@ def _freeze(
                 ):
                     break
         except TypeError, KeyError, ValueError, OverflowError, OSError:
-            raise HarnessError("work_ticket_check_history") from None
-        if ts - op.get("last_at", first) < 900:
+            raise held or HarnessError("work_ticket_check_history") from None
+        if not held and ts - op.get("last_at", first) < 900:
             raise HarnessError("work_ticket_check_history")
+    if held:
+        raise held
     if mine and current is not False:
         _nobody_elses(op, issue, ticket, mine, status, older)
     move, version, destination = _match_transition(issue, target)
@@ -5626,6 +5709,18 @@ def land_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
 
+        if any(op.get("mark") for op in item["pending_sync"]) and item["colophon_key"]:
+            told = str(item["id"])
+        else:
+            told = ""
+    if told:
+        # What this item still has to say on its ticket goes first, or its own close could be refused for it.
+        _leave_mark(config, ws, told, ts, ruleset=ruleset, colophon_bin=colophon_bin)
+    with open_db(config, ws, write=False) as conn:
+        assert conn is not None
+        item = _resolve_active_item(
+            conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
         start_heads = _start_heads(conn, item["id"])
         said = _said(config, ws, conn, item)
         last = _last_close(conn, item["id"])
@@ -5887,8 +5982,6 @@ def land_work(
         if looked and looked.unreached and final_status != "closed_unverified"
         else None
     )
-    if looked and not looked.unreached:
-        op["looked"] = True
     if item["colophon_key"] and not item["pending_sync"]:
         status = colophon_tickets.whoami(binary=colophon_bin)
         if status.authenticated and status.tickets_enabled:
@@ -6398,13 +6491,9 @@ def sync_work(
                     )
                     ckey = str(created["key"]).upper()
                     pkey = target_proj
-                    # The owner, not whoever sends the queue. Only its T3 number is known here.
-                    ref = {
-                        "kind": "t3",
-                        "environment_id": threads.machine(),
-                        "thread_id": item["thread_id"],
-                    }
-                    if colophon_tickets.takes_conversation(ref):
+                    # The owner, not whoever sends the queue. Of somebody else this can't say what they are.
+                    ref = None if another_threads(item) else _worker_ref(actor)
+                    if ref:
                         failure = _say_holder(
                             ckey, ref, created.get("version"), ruleset, colophon_bin
                         )
@@ -6500,6 +6589,7 @@ def sync_work(
         # Freeze the page and acknowledge its earlier creates/comments together.
         # A reopened or newly closed item cannot send an earlier owner's move.
         with open_db(config, ws, write=True) as db:
+            owners = _owners_of(db, closes)
             reserved = {
                 r[0]
                 for r in db.execute(
@@ -6541,7 +6631,7 @@ def sync_work(
                 delivered[wid][2].add(op["op_id"])
                 ticket_warnings += _leave(
                     op["ticket"],
-                    radar.owner_ids(owner),
+                    {id_ for one in owners[wid] for id_ in radar.owner_ids(one)},
                     held,
                     ruleset,
                     colophon_bin,

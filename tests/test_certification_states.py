@@ -8687,27 +8687,23 @@ def _follow_what_is_said_about_a_waiting_ticket(me: _Person) -> None:
         "list_projects": [],
         "list_issues": [],
         "view_issue": issue,
-        "comment_issue": {},
         "edit_issue": {},
     }
     with me.patch.context() as patch:
         for name, answer in answers.items():
             patch.setattr(colophon_tickets, name, Mock(return_value=answer))
+
+        def comment(_: str, body: str, **__: object) -> dict[str, Any]:
+            issue["comments"]["items"].insert(0, {"body": body})
+            return {}
+
+        patch.setattr(colophon_tickets, "comment_issue", comment)
         said = me.types(3, "work", "sync")
         me.follow(_one(said, "a contract that this item doesn't have", wid), wid)
         item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
         assert not work.is_closed(item)
-        # It is the item for this ticket now, so its close goes out.
-        issue["comments"] = {
-            "items": [
-                {
-                    "body": ticket_marks.takes_over(
-                        item["ticket_mark"], ["0123456789ab"]
-                    )
-                },
-                mark,
-            ]
-        }
+        # It is the item for this ticket now, because it has said so, and its close goes out.
+        assert len(issue["comments"]["items"]) == 2
         issue["transitions"] = [{"id": "1", "name": "Done", "to": {"category": "done"}}]
         me.types(0, "work", "done", wid, "--keep-resources")
 
