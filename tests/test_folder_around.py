@@ -5,6 +5,7 @@ of them until it merely held them.
 """
 
 import os
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -121,10 +122,11 @@ def test_whoever_took_it_in_both_gives_both_back(everything: Path) -> None:
     locks.acquire_lock(config, everything, ONE, "deploy")
     assert locks.release_lock(config, tool, ONE, "deploy")["released"]
     assert names(tool) == names(everything) == []
-    # The one here is mine, whoever has taken the same name for the folder around since.
+    # Somebody has taken the same name for the folder around since. Whoever renews the one here hears of it.
     locks.acquire_lock(config, tool, ONE, "deploy")
     locks.acquire_lock(config, everything, TWO, "deploy")
-    assert locks.acquire_lock(config, tool, ONE, "deploy")["renewed"]
+    refused = locks.acquire_lock(config, tool, ONE, "deploy")
+    assert (refused["ok"], refused["holder"]["owner_thread"]) == (False, "two")
     assert locks.release_lock(config, tool, ONE, "deploy")["released"]
     assert names(tool) == [("deploy", "two")]
     # What is mine goes, also if the one here is somebody else's.
@@ -241,6 +243,13 @@ def test_open_work_of_the_folder_around_is_seen_in_the_project(
     units = unit_board.observe(config, tool)
     assert units["work_count"] == 2
     assert not [i for i in units["unknowns"] if i["reason"] == "scope_unresolved"]
+    # An item can be about the whole project, and another one can have a name that begins like it.
+    (everything / "toolbox").mkdir()
+    for files_, seen_in in (('["tool"]', 2), ('["toolbox"]', 1)):
+        with work.open_db(config, everything, write=True) as db:
+            asked = "UPDATE work_items SET files_json=? WHERE id=?"
+            db.execute(asked, (files_, open_to_all))
+        assert len(work.items_around(config, tool)[1]) == seen_in
     assert not work.items_around(config, everything / "shop")[1]
 
 
@@ -260,6 +269,70 @@ def test_own_work_and_that_of_the_folder_around_are_counted_together(
     # The other way round nothing changes: what is of the project stays there.
     around = work.read_summary(config, everything)
     assert around and (around["active_count"], around["kept_for"]) == (1, "")
+
+
+@pytest.fixture(params=["damaged", "closed"])
+def broken(request: pytest.FixtureRequest, everything: Path) -> Path:
+    """A project with a claim, a lock and work of its own. All that is kept for the folder around it cannot be read."""
+    config, tool = paths.resolve(), everything / "tool"
+    kept = f"{inbox.identity(everything)}.sqlite3"
+    for where in (everything, tool):
+        below = "tool/" if where == everything else ""
+        radar.claim_paths(config, where, TWO, [f"{below}{where.name}.py"])
+        radar.claim_paths(config, where, ONE, [below + "a.py"])
+        locks.acquire_lock(config, where, ONE, f"of-{where.name}")
+        start(where, ONE, f"Of {where.name}", below + "a.py")
+    for kind in ("radar", "locks", "work"):
+        store = config.state / kind / kept
+        assert store.is_file()
+        if request.param == "damaged":
+            store.write_bytes(b"this is no database " * 90)
+        else:
+            store.chmod(0)
+    return tool
+
+
+def test_a_broken_store_of_the_folder_around_takes_nothing_from_a_hook(
+    broken: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config, state = paths.resolve(), paths.resolve().state / "radar"
+
+    def hook(event: str, **more: Any) -> str:
+        data = {"hook_event_name": event, "session_id": "one", "cwd": str(broken)}
+        return radar.context(event, data | more, state)
+
+    said = hook("SessionStart")
+    for own in ("of-tool=one", "Of tool", "two (tool.py)"):
+        assert own in said
+    (line,) = [line for line in said.splitlines() if "Not readable" in line]
+    for kind, what in (("radar", "claims"), ("locks", "locks"), ("work", "open work")):
+        around = config.state / kind / f"{inbox.identity(broken.parent)}.sqlite3"
+        assert f"{what} ({around})" in line
+    edited = {"file_path": str(broken / "tool.py")}
+    collision = hook("PostToolUse", tool_name="Edit", tool_input=edited)
+    assert "two" in collision and "tool.py" in collision
+    assert "warning radar around" in capsys.readouterr().err
+    # The end of the session gives back what is its own here, and says that it could not everywhere.
+    assert hook("SessionEnd") == ""
+    assert "warning radar release" in capsys.readouterr().err
+    with radar.open_db(config, broken) as db:
+        left = db.execute("SELECT path, thread_id FROM claims").fetchall()
+    assert [tuple(row) for row in left] == [("tool.py", "two")]
+
+
+def test_a_command_says_that_it_cannot_read_the_folder_around(broken: Path) -> None:
+    config = paths.resolve()
+    with pytest.raises((sqlite3.Error, OSError)):
+        radar.active_claims(config, broken)
+    with pytest.raises((sqlite3.Error, OSError)):
+        locks.acquire_lock(config, broken, TWO, "deploy")
+    state = handoff.collect_state(config, broken, ONE, full=False)
+    assert {"claims", "locks", "work"} <= {*state["unavailable"]}
+    board = unit_board.observe(config, broken)
+    unknown = {i["reason"] for i in board["unknowns"]}
+    assert {"claims_around_unavailable", "work_around_unavailable"} <= unknown
+    # What is claimed here is still there. That of the first thread stands with its work.
+    assert [u["kind"] for u in board["units"]].count("claim") == 1
 
 
 def test_a_damaged_store_of_the_folder_around_hides_no_own_work(

@@ -1071,7 +1071,7 @@ def claim_paths(
     mine = actor_ids(actor)
     peers += [
         c
-        for c in claims_from_around(config, ws, now=ts)
+        for c in _around_for_a_hook(config, ws, ts)
         if c.path in normalized and c.thread_id not in mine
     ]
     holders, me = reported_claims(peers, viewer=actor.thread_id, viewer_host=contact)
@@ -1108,6 +1108,22 @@ def _release_claims(
         query += " AND path IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(normalized))
     released = 0
+    if _db_path(config, ws).is_file():
+        with open_db(config, ws, write=True) as conn:
+            assert conn is not None
+            released = conn.execute(query, args).rowcount
+            conn.execute(
+                """DELETE FROM threads WHERE thread_id IN (SELECT value FROM json_each(?))
+                   AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)""",
+                (owners,),
+            )
+            conn.execute(
+                """DELETE FROM meta WHERE key IN (
+                    SELECT 'contact:' || value FROM json_each(?) j
+                    WHERE NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value))""",
+                (owners,),
+            )
+    # After one's own: a store of the folder around that cannot be read must not keep those.
     there = around(ws)
     if there and (
         mine := [
@@ -1116,24 +1132,8 @@ def _release_claims(
             if c.thread_id in ids and (not normalized or c.path in normalized)
         ]
     ):
-        released = _release_claims(config, there.folder, ids, mine)
-    if not _db_path(config, ws).is_file():
-        return released
-    with open_db(config, ws, write=True) as conn:
-        assert conn is not None
-        cur = conn.execute(query, args)
-        conn.execute(
-            """DELETE FROM threads WHERE thread_id IN (SELECT value FROM json_each(?))
-               AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)""",
-            (owners,),
-        )
-        conn.execute(
-            """DELETE FROM meta WHERE key IN (
-                SELECT 'contact:' || value FROM json_each(?) j
-                WHERE NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value))""",
-            (owners,),
-        )
-        return released + cur.rowcount
+        released += _release_claims(config, there.folder, ids, mine)
+    return released
 
 
 def prune_claim_rows(
@@ -1194,10 +1194,12 @@ def _read_claims(
     now: int | None,
     include_expired: bool = False,
     viewer: str = "",
+    hook: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any], str]:
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
-    around = claims_from_around(config, ws, now=ts)
+    ask = _around_for_a_hook if hook else claims_from_around
+    around = ask(config, ws, now=ts)
     with open_db(config, ws, write=False) as conn:
         cfg = effective_settings(conn)
         if conn is None:
@@ -1248,6 +1250,42 @@ def claims_from_around(
         )
         for c in claims
     ]
+
+
+_UNREAD: Final = (sqlite3.Error, OSError, HarnessError)
+
+
+def _around_for_a_hook(
+    config: paths.HarnessPaths, workspace: Path, now: int
+) -> list[ClaimRecord]:
+    """The same, but a store of the folder around that cannot be read takes nothing from what is known here."""
+    try:
+        return claims_from_around(config, workspace, now=now)
+    except _UNREAD as exc:
+        from harness_core.errors import render
+
+        print("warning radar around " + render(exc), file=sys.stderr)
+        return []
+
+
+def _missing_around(config: paths.HarnessPaths, workspace: Path) -> str:
+    """The one line that says what is kept for the folder around and cannot be read now."""
+    if (there := around(workspace)) is None:
+        return ""
+    missing: list[str] = []
+    for kind, what in (("radar", "claims"), ("locks", "locks"), ("work", "open work")):
+        if (path := there.store(config, kind)).is_file():
+            try:
+                with closing(files.open_sqlite(path, timeout=1.0)) as db:
+                    # harness: allow-loop-io three stores, whatever is in them
+                    db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            except _UNREAD:
+                missing.append(f"{what} ({path})")
+    return (
+        f"Not readable, so missing here: what is kept for {there.folder}: {', '.join(missing)}."
+        if missing
+        else ""
+    )
 
 
 def _claim_records(
@@ -1640,7 +1678,7 @@ def snapshot(
     from harness_core import parity
 
     records, cfg, contact = _read_claims(
-        config, ws, now=ts, include_expired=True, viewer=self_thread or ""
+        config, ws, now=ts, include_expired=True, viewer=self_thread or "", hook=True
     )
     claims = [c for c in records if c.updated_at >= ts - int(cfg["lease_minutes"]) * 60]
     inventory = parity.leftovers_snapshot(
@@ -1809,6 +1847,7 @@ def snapshot(
         "leftovers": inventory,
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
+        "around_missing": _missing_around(config, ws),
         "unclaimed_dirty_count": len(unclaimed_dirty),
         "other_checkouts": {
             "count": len({d["checkout"] for d in elsewhere}),
@@ -2030,6 +2069,8 @@ def build_brief(
         reminders.extend(work_summary.get("waiting_tickets", []))
     if data.get("team_error"):
         reminders.append("Team board open count unavailable.")
+    if data["around_missing"]:
+        reminders.append(data["around_missing"])
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:
@@ -3024,7 +3065,7 @@ def _recent_shell_dirty_paths(
     """Find newly created/modified dirty files after a mutating shell command without stealing peer claims."""
     ts = time.time() if now is None else now
     ws = workspace.resolve()
-    claims, _ = active_claims(config, ws, now=int(ts))
+    claims, _, _ = _read_claims(config, ws, now=int(ts), hook=True)
     own_ids = actor_ids(actor)
     peer_claimed = {c.path for c in claims if c.thread_id not in own_ids}
     recent: list[tuple[float, str]] = []

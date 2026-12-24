@@ -571,7 +571,7 @@ def items_around(
         rows = conn.execute(
             """SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified')
                AND (files_json = '[]' OR EXISTS (
-                     SELECT 1 FROM json_each(files_json) WHERE substr(value, 1, length(?1)) = ?1))
+                     SELECT 1 FROM json_each(files_json) WHERE substr(value || '/', 1, length(?1)) = ?1))
                ORDER BY updated_at DESC, id DESC LIMIT ?2""",
             (there.below, limit),
         )
@@ -6134,7 +6134,7 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
     """Fast read-only peek for `harness brief` (0ms when work DB does not exist)."""
     try:
         folder, kept = items_around(config, workspace, 5)
-    except sqlite3.Error:
+    except sqlite3.Error, OSError, HarnessError:
         folder, kept = workspace, []
     rows, waiting = _open_and_waiting(config, workspace)
     rows += kept

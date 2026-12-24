@@ -234,12 +234,13 @@ def acquire_lock(
                 "lock": _lock_row(row, ts),
             }
 
-    stores = _stores(config, workspace)
-    # One that is held for the folder around is refused or renewed there. A new one is for this workspace.
-    for path in filter(Path.is_file, stores):
+    own, *around = _stores(config, workspace)
+    # One that is held for the folder around is refused or renewed there, also if this workspace has one of that name:
+    # then two have it, and whoever asks here has to hear of the other. A new one is for this workspace.
+    for path in around:
         if answer := take(path, new=False):
             return answer
-    return take(stores[0], new=True)
+    return take(own, new=True)
 
 
 def release_lock(
@@ -295,13 +296,13 @@ def list_locks(
     rows: list[sqlite3.Row] = []
     query = "SELECT * FROM resource_locks WHERE expires_at > ?"
     for path in _stores(config, workspace):
-        with _open_store(config, path) as conn:
-            try:
+        try:
+            with _open_store(config, path) as conn:
                 # harness: allow-loop-io at most two stores, whatever is in them
                 rows += conn.execute(query, (ts,)) if conn else ()
-            except sqlite3.Error:
-                if strict:
-                    raise
+        except sqlite3.Error, OSError, HarnessError:
+            if strict:
+                raise
     return [
         _lock_row(row, ts) for row in sorted(rows, key=lambda row: row["acquired_at"])
     ]

@@ -67,7 +67,11 @@ and proof are named from there. Go on with it there:
 was always a workspace of its own, so it sees only the claims.
 
 The other way round nothing is shown: a session in the folder around does not see
-what is held in a repository.
+what is held in a repository. So both can have a lock of the same name. Whoever
+renews it in the repository is refused and hears who has the other one.
+
+If a store of the folder around cannot be read, hooks go on with what the
+repository holds, and the brief names the file. Commands that decide by it stop.
 
 ## When nobody can say which file holds
 

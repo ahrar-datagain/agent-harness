@@ -653,10 +653,12 @@ def _landed(board: _Board, landed: dict[str, landings.Records]) -> None:
 
 
 def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
-    held: dict[tuple[str, str], tuple[Any, ...]] = {
-        (c.thread_id, c.path): (c.thread_id, c.path, c.checkout, c.updated_at)
-        for c in radar.claims_from_around(config, ws, now=board.now)
-    }
+    held: dict[tuple[str, str], tuple[Any, ...]] = {}
+    try:
+        for c in radar.claims_from_around(config, ws, now=board.now):
+            held[c.thread_id, c.path] = c.thread_id, c.path, c.checkout, c.updated_at
+    except _READ_ERRORS:
+        board.issue("claims", "claims_around_unavailable")
     with radar.open_db(config, ws) as db:
         if db is None:
             _claimed(board, ws, held.values())
