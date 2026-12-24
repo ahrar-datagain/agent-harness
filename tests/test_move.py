@@ -81,10 +81,20 @@ home, args = pathlib.Path(os.environ["HOME"]), sys.argv[1:]
 with (home / "t3.log").open("a") as log: log.write(" ".join(args[:3]) + "\\n")
 if args[:2] == ["environment", "list"]: print((home / "links.json").read_text())
 elif args[:3] == ["auth", "session", "issue"]: print(json.dumps({{"sessionId": "one", "token": "secret-token"}}))
-elif args[:2] == ["thread", "send"]: (home / "told").write_text(sys.stdin.read())
+elif args[:2] == ["thread", "send"]:
+    if (home / "deaf").exists(): sys.exit(1)
+    (home / "told").write_text(text := sys.stdin.read())
+    with (home / "sent").open("a") as log: log.write(json.dumps([args[2], text]) + "\\n")
 elif args[:2] == ["project", "add"]:
     db = sqlite3.connect(home / ".t3/userdata/statev2.sqlite"); root = args[2]
     db.execute("INSERT INTO projection_projects(project_id, workspace_root, title) VALUES(?, ?, ?)", (f"p:{{root}}", root, args[3].removeprefix("--title="))); db.commit()
+"""
+
+# The harness that is installed on a machine: this one, or one that knows nothing of moves.
+HARNESS = """#!{python} -SI
+import os, pathlib, sys
+if (pathlib.Path(os.environ["HOME"]) / "old").exists(): sys.exit(2)
+os.execv({python!r}, [{python!r}, "-m", "harness_cli", *sys.argv[1:]])
 """
 
 GOOD = "2026-12-24T03:00:00.000Z"
@@ -114,7 +124,7 @@ class World:
         self.loose, self.reports = set[str](), list[str]()
         tools = base / "tools"
         tools.mkdir()
-        for name, text in (("ssh", SSH), ("t3", T3)):
+        for name, text in (("ssh", SSH), ("t3", T3), ("harness", HARNESS)):
             (tools / name).write_text(
                 text.format(python=sys.executable, base=str(base))
             )
@@ -1358,7 +1368,8 @@ def test_it_waits_for_a_turn_and_for_a_command_but_not_for_ever(world: World) ->
 
 
 def _child(world: World) -> None:
-    world.set("a", "t1", lineage={"relationshipToParent": "subagent"})
+    lineage = {"relationshipToParent": "subagent", "parentThreadId": "t9"}
+    world.set("a", "t1", lineage=lineage, creationSource="provider")
 
 
 def _helper(world: World) -> None:
@@ -1509,7 +1520,7 @@ def _large(world: World) -> None:
 @pytest.mark.parametrize(
     ("spoil", "said"),
     [
-        (_child, "another thread's helper"),
+        (_child, "runs inside its lead's own session"),
         (_helper, "still count as open in T3: reads the docs"),
         (_rootless, "`t3_worktree_handoff` first"),
         (_fenced, "over a limited link"),
@@ -2413,6 +2424,268 @@ def test_many_files_that_were_held_back_do_not_fill_the_greeting(world: World) -
     said = move_there.hello(told | {"kept": kept, "move": "m1"})
     assert "/n/9.pem" in said and "/n/10.pem" not in said
     assert f"and 290 more, all in {move_there.state()}/arrived/m1.json" in said
+
+
+# --- helpers
+
+
+def _led(world: World, *helpers: str, by: str = "lead") -> None:
+    """These threads get a lead, with a folder of its own."""
+    world.use("a")
+    own = world.base / f"folder-of-{by}"
+    own.mkdir()
+    world._enter("a", by, "p", own)  # pyright: ignore[reportPrivateUsage]
+    lineage = {"relationshipToParent": "subagent", "parentThreadId": by}
+    for one in helpers or ("t1",):
+        world.set("a", one, lineage=lineage, creationSource="mcp")
+
+
+def _sent(world: World, name: str = "a") -> list[tuple[str, str]]:
+    log = world.home(name) / "sent"
+    rows = log.read_text().splitlines() if log.exists() else []
+    return [(one[0], one[1]) for one in map(json.loads, rows)]
+
+
+def test_a_helper_moves_as_it_is_and_both_sides_know_where_the_other_one_is(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    _led(world)
+    world.say("t1", "I have found it.")
+    world.say("lead", "my own work")
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    out = capsys.readouterr().out
+    record = move.records(world.config)[-1]
+    # It is the thread itself that went, with its own conversation, and nothing was made or put away for that.
+    assert world.row("a", "t1")["handoff"]["state"] == "departed"
+    names = "SELECT thread_id FROM orchestration_v2_projection_threads"
+    assert sorted(world.ask("a", names)) == [("lead",), ("t1",)]
+    ((to, news),) = _sent(world)
+    assert to == "lead"
+    assert "- “title of t1” (here it was t1) is on b: https://app.t3.codes/" in news
+    assert f"environmentId env-b, threadId {record['there']}" in news
+    assert "`task_status` and `task_cancel` do not reach" in news
+    assert "It knows its lead's address, and writes when it is finished" in news
+    assert "It was a helper. `task_status`" in out and "NOT told" not in out
+    world.use("b")
+    there = Path(record["arrived"]["folder"])
+    told = _session(world, there)
+    assert (
+        "Until now you were a helper. Your lead is “title of lead” (environmentId env-a, threadId lead)."
+        in told
+    )
+    assert "So write to it yourself with `t3_thread_send`" in told
+    assert "In your last answer you said:\n“I have found it.”" in told
+    assert (there / "api/n w.txt").read_text() == "new\n"
+    assert folder.is_dir()
+
+
+def test_a_lead_that_moves_its_helper_reads_it_there_and_gets_no_message(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    world.patch.setenv("T3CODE_THREAD_ID", "lead")
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    assert "It was a helper. `task_status`" in capsys.readouterr().out
+    assert _sent(world) == []
+
+
+def test_a_helper_that_moves_itself_tells_its_lead_once_it_is_there(
+    world: World,
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    record = move.begin(world.config, "b", "t1", [])
+    move.save(world.config, record, "asked")
+    move.go(world.config, record["move"], 20, world.asked.append)
+    assert [to for to, _ in _sent(world)] == ["lead"]
+
+
+@pytest.mark.parametrize("how", ["here", "over there"])
+def test_a_lead_that_has_moved_is_told_where_it_is_now(world: World, how: str) -> None:
+    """T3 gives the lead's new address. A lead that was always on another machine is named by its thread there."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    if how == "here":
+        going = {"state": "departed", "environmentId": "env-b", "label": "b"}
+        world.set("a", "lead", handoff=going | {"threadId": "lead-there"})
+    else:
+        lead = {"environmentId": "env-b", "threadId": "lead-there", "title": "Far"}
+        world.set("a", "t1", lineage={}, delegatedFrom=lead)
+    record = world.go()
+    move.tell_leads(world.config, [record])
+    assert _sent(world) == []
+    ((to, news),) = _sent(world, "b")
+    assert to == "lead-there" and "title of t1" in news
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "(environmentId env-b, threadId lead-there)" in told
+
+
+def test_a_lead_that_cannot_be_told_keeps_nobody_here_and_is_told_later(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    (world.home() / "deaf").touch()
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    out = capsys.readouterr().out
+    assert "The thread is on b: https://" in out
+    assert (
+        "- its lead “title of lead” was NOT told where it is now: `t3 thread send"
+        in out
+    )
+    (world.home() / "deaf").unlink()
+    move.bring_to_an_end(world.config)
+    move.bring_to_an_end(world.config)
+    assert [to for to, _ in _sent(world)] == ["lead"]
+
+
+@pytest.mark.parametrize(
+    ("how", "why"),
+    [("archived_at", "it is archived"), ("deleted_at", "it was deleted")],
+)
+def test_a_helper_hears_that_its_lead_is_gone(world: World, how: str, why: str) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    world.ask(
+        "a",
+        f"UPDATE orchestration_v2_projection_threads SET {how} = 'x' WHERE thread_id = 'lead'",
+    )
+    record = world.go()
+    move.tell_leads(world.config, [record])
+    assert record["untold"] == why and _sent(world) == []
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert f"Nobody can write to it: {why}." in told
+
+
+def test_a_lead_hears_if_nobody_tells_its_helper_who_it_is(world: World) -> None:
+    """The greeting over there comes from the harness that is installed there."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    (world.home("b") / "old").touch()
+    move.tell_leads(world.config, [world.go()])
+    ((_, news),) = _sent(world)
+    assert "The harness on b is older than this one" in news
+    assert "Write to it first, with your own address" in news
+    assert "It knows its lead's address" not in news
+
+
+def test_a_move_is_done_whatever_happens_while_a_lead_is_told(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    record = world.go()
+
+    def broken(*_: object) -> None:
+        raise sqlite3.OperationalError
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(move, "lead_of", broken)
+        move.tell_leads(world.config, [record])
+    assert record["untold"] and _sent(world) == []
+    move.bring_to_an_end(world.config)
+    assert [to for to, _ in _sent(world)] == ["lead"]
+
+
+def test_a_helper_without_a_line_back_hears_that_it_cannot_write(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    (world.home("b") / "links.json").write_text("[]")
+    record = world.go()
+    world.use("b")
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert "You can't write to it either, as T3 here is not linked" in told
+
+
+def test_a_helper_that_has_to_stay_is_as_before_and_nobody_is_told(
+    world: World,
+) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    _led(world)
+    before = world.picture("a")
+    world.mode = "refuse"
+    with pytest.raises(No, match="Not today"):
+        world.go()
+    after = world.picture("a")
+    assert before == after and folder.is_dir()
+    assert not move.records(world.config)[-1].get("untold")
+    move.bring_to_an_end(world.config)
+    assert _sent(world) == []
+    world.mode = "good"
+    world.go()
+
+
+def test_a_helper_in_the_folder_of_its_lead_hears_how_to_get_its_own(
+    world: World,
+) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    _led(world)
+    world.set("a", "lead", worktreePath=str(folder))
+    with pytest.raises(No, match="needs a folder of its own first"):
+        world.go()
+
+
+def test_several_helpers_go_one_after_the_other_and_the_lead_hears_once(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = world.project("shop", "api")
+    for one in ("t1", "t2", "t3", "t4"):
+        world.thread(root, one, f"fix/{one}")
+    _led(world, "t1", "t2", "t3")
+    _led(world, "t4", by="other")
+    # T3 shows this one as a thread, and it runs inside its lead.
+    world.set("a", "t2", creationSource="provider")
+    world.turn("t1")
+    ends = threading.Timer(1, lambda: world.turn("t1", "completed"))
+    ends.start()
+    named = [
+        part
+        for one in ("t1", "t2", "t3", "t4", "t9", "t3")
+        for part in ("--thread", one)
+    ]
+    assert command.run(["thread", *named, "--to", "b"]) == 1
+    ends.join()
+    said = capsys.readouterr()
+    # Whoever still works goes last.
+    order = [said.err.index(f"{one}:\n") for one in ("t3", "t4", "t1")]
+    assert order == sorted(order)
+    assert "3 of 5 are on b now." in said.out
+    assert said.out.count("https://app.t3.codes/threads/env-b/") == 3
+    assert (
+        "NOT moved: t2\n    This helper runs inside its lead's own session" in said.out
+    )
+    assert "NOT moved: t9\n    T3 on this machine knows no such thread" in said.out
+    news = dict(_sent(world))
+    assert len(_sent(world)) == 2
+    assert "2 of your helpers have moved" in news["lead"]
+    assert "(here it was t1)" in news["lead"] and "(here it was t3)" in news["lead"]
+    assert "Your helper has moved" in news["other"] and "t4" in news["other"]
+
+
+def test_ones_own_thread_does_not_go_with_others(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = world.project("shop", "api")
+    world.thread(root)
+    world.thread(root, "t2", "fix/t2")
+    world.patch.setenv("T3CODE_THREAD_ID", "t1")
+    assert command.run(["thread", "--thread", "t1", "--thread", "t2", "--to", "b"]) == 1
+    assert "Move the others first" in capsys.readouterr().err
+    assert move.records(world.config) == []
+
+
+def test_a_fork_is_told_what_stays_here(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    world.set(
+        "a", "t1", lineage={"relationshipToParent": "fork", "parentThreadId": "x"}
+    )
+    record = world.go()
+    assert any(
+        "before this thread was forked stays here" in one for one in record["left"]
+    )
+    assert record["lead"] == {} and not record.get("untold")
 
 
 # --- the conversation that arrives, which T3 doesn't order by time

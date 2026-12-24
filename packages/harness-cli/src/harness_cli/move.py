@@ -11,6 +11,7 @@ from typing import Any, Final, cast
 from urllib.parse import unquote
 
 from harness_core import machines, move, move_projects, move_there, paths
+from harness_core.errors import HarnessError
 from harness_core.move_there import No
 
 _CELL: Final = {
@@ -50,7 +51,10 @@ def run(argv: Sequence[str]) -> int:
     )
     one.add_argument("--to", required=True, metavar="MACHINE")
     one.add_argument(
-        "--thread", default="", help="its address in T3, if it is not this one"
+        "--thread",
+        action="append",
+        default=[],
+        help="its address in T3, if it is not this one, also a helper's. Repeat for more, they go one after the other",
     )
     one.add_argument(
         "--notes",
@@ -136,9 +140,76 @@ def _address(text: str) -> str:
 
 def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
     own = os.environ.get("T3CODE_THREAD_ID", "")
-    thread = _address(args.thread) or own
-    if not thread:
+    threads = list(dict.fromkeys(map(_address, args.thread))) or [own]
+    if not all(threads):
         raise No("Which thread? Name it with --thread.")
+    if len(threads) > 1:
+        if own in threads:
+            raise No(
+                "Move the others first, and your own thread by itself after that. It goes once your turn is over."
+            )
+        return _several(config, args, threads)
+    record = _one(config, args, threads[0], own)
+    if record.get("untold"):
+        move.tell_leads(config, [record])
+    if args.json:
+        print(json.dumps(record))
+    elif record["stage"] in ("done", "leaving"):
+        _told(record)
+    else:
+        _show_waiting(record, own=threads[0] == own)
+    return 0
+
+
+def _several(
+    config: paths.HarnessPaths, args: argparse.Namespace, threads: Sequence[str]
+) -> int:
+    """One after the other. Whoever rests goes first, and one that has to stay keeps no other one here."""
+    gone: list[move.Record] = []
+    stayed: dict[str, str] = {}
+    waits: dict[str, bool] = {}
+    for one in threads:
+        try:
+            # harness: allow-loop-io one look at each thread that somebody has named
+            waits[one] = move.works(one)
+        except No as no:
+            stayed[one] = str(no)
+    for one in sorted(waits, key=lambda one: waits[one]):
+        _say(f"{one}:")
+        try:
+            gone.append(_one(config, args, one, ""))
+        except (No, HarnessError) as no:
+            stayed[one] = move.reason(no)
+            _say(f"  {stayed[one]}")
+        else:
+            _say(f"  {gone[-1]['title']}: {gone[-1]['stage']}")
+    if untold := [one for one in gone if one.get("untold")]:
+        move.tell_leads(config, untold)
+    if args.json:
+        print(json.dumps({"moves": gone, "stayed": stayed}))
+        return 1 if stayed else 0
+    done = [one for one in gone if one["stage"] == "done"]
+    print(f"{len(done)} of {len(threads)} are on {args.to} now.")
+    for record in done:
+        print(
+            f"\n“{record['title']}”, until now {record['thread']}\n    {move.address(record)}"
+        )
+        for remark in _remarks(record):
+            print(f"  - {remark}")
+    if helpers := [one for one in done if one.get("lead")]:
+        print(f"\n{move.for_a_lead(helpers)}")
+    for record in gone:
+        if record not in done:
+            print(f"\n“{record['title']}” waits:")
+            _show_waiting(record, own=False)
+    for one, why in stayed.items():
+        print(f"\nNOT moved: {one}\n    {why}")
+    return 1 if stayed else 0
+
+
+def _one(
+    config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
+) -> move.Record:
     _, free = move.target(config, args.to)
     record = move.begin(config, args.to, thread, args.notes)
     try:
@@ -164,13 +235,7 @@ def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
             else "Everything is as before."
         )
         raise No(f"{no}\n{rest}") from None
-    if args.json:
-        print(json.dumps(record))
-    elif record["stage"] in ("done", "leaving"):
-        _told(record)
-    else:
-        _show_waiting(record, own=thread == own)
-    return 0
+    return record
 
 
 def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
@@ -216,6 +281,11 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
     ]
     for key in ("items", "left", "stashes", "used", "newer"):
         said += record.get(key, [])
+    if record.get("untold"):
+        said.append(
+            f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}. The next `harness "
+            "move` tries again"
+        )
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
             said.append(f"the notes {one['from']} lie at {one['to']} there")
@@ -248,6 +318,8 @@ def _show(record: Mapping[str, Any]) -> None:
     why = move_there.old_paths(arrived.get("paths", []))
     for one in [*_remarks(record), *why]:
         print(f"- {one}")
+    if record.get("lead"):
+        print(f"It was a helper. {move.for_a_lead([record])}")
     print(
         "Nobody can write to the old address any more. Its folder here is as it was, and can go."
     )
@@ -255,7 +327,10 @@ def _show(record: Mapping[str, Any]) -> None:
 
 def _finish(config: paths.HarnessPaths, name: str) -> None:
     if (config.state / "moves" / f"{name}.json").exists():
-        _told(move.settle(config, move.record_of(config, name)))
+        record = move.settle(config, move.record_of(config, name))
+        if record.get("untold"):
+            move.tell_leads(config, [record])
+        _told(record)
         return
     told = move_there.arrive({"move": move.named(name)}, cast(Any, None))
     print(f"Complete: {told['folder']}\n{move_there.hello(told)}")

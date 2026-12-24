@@ -13,7 +13,7 @@ and everything still open in them along, and changes nothing if it can't.
 Stay, and say why in one sentence, only if you are in the middle of a release step or your next step needs something that
 exists only here. Then move right after that step.
 
-1. **Come to a safe point.** Finish the step you are in. Stop what you started. Your helpers must have ended.
+1. **Come to a safe point.** Finish the step you are in. Stop what you started. Your helpers must have ended, or have gone before you.
 2. **Ask:**
 
    ```sh
@@ -41,6 +41,10 @@ for one elsewhere:
 harness move thread --to MACHINE --thread ADDRESS --notes PATH
 ```
 
+**Your helpers can go the same way.** Repeat `--thread` for several. Each keeps its conversation and stands by itself over
+there: from then on you reach it only with its new address, and it writes to you itself when it is finished. The old task
+number no longer reaches it.
+
 It waits until the thread rests and wakes nobody here. **Its last answer decides what it does over there.** If that says
 "next I will ...", it does so. Give its lead the new address as the command prints it, link and both numbers: nobody can
 write to the old one.
@@ -49,7 +53,8 @@ write to the old one.
 
 The first thing you hear is where you are, what has arrived and what your last answer was. Go on from that answer, and not
 from the end of the conversation: T3 can put old messages there. Begin your answer with your new address, link and both
-numbers. If it says that your folder isn't complete, run the command it names before anything else. Then make one check
+numbers. If you were a helper, it names your lead: T3 no longer reports for you, so write to your lead yourself when you are
+finished. If it says that your folder isn't complete, run the command it names before anything else. Then make one check
 of your project run, and tell your lead that you are here.
 
 ## A project that isn't there yet
