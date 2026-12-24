@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -226,7 +227,7 @@ def test_both_machines_are_shown_and_how_trips_ended(
 
 
 def test_a_set_in_parts_on_this_machine(
-    base: Path, capfd: pytest.CaptureFixture[str]
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a clean copy: what is not committed plays no part, and nothing is asked of another machine."""
     repo, settings = Path.cwd(), base / "home/.config/agent-harness/host.toml"
@@ -248,7 +249,26 @@ def test_a_set_in_parts_on_this_machine(
     assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
     assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
     assert not (base / "asked").exists()
-    assert not [*(base / "home/.local/state/agent-harness/trips").glob("trip-*")]
+    state = base / "home/.local/state/agent-harness"
+    assert not [*(state / "trips").glob("trip-*")]
+    # The next one is cut by what this one took. Without that it runs all the same, and says so.
+    passed = {"test_a.py::test_1", "test_b.py::test_1", "test_b.py::test_2"}
+    sent: list[object] = []
+    travel = trip.travel
+
+    def watched(*args: Any, **more: Any) -> trip.Arrival:
+        sent.append(more["seconds"])
+        return travel(*args, **more)
+
+    monkeypatch.setattr(trip, "travel", watched)
+    (times,) = (state / "durations").glob("*.json")
+    for text, named in ((times.read_text(), passed), ("{", set[str]())):
+        times.write_text(text)
+        assert harness_cli.main([*ask, "--", *pytest_run]) == 1
+        said = capfd.readouterr().err
+        assert {*sent.pop()} == named and "3 passed, 0 skipped, 1 failed" in said  # pyright: ignore
+        assert ("so every test counts the same (state_file_invalid)" in said) == (not named)  # fmt: skip
+        assert ("is not kept (state_file_invalid)" in said) == (not named)
     ask.remove("--tests")
     assert harness_cli.main([*ask, "--", "x"]) == 2
 
@@ -427,7 +447,7 @@ def test_only_the_part_that_stopped_the_others_is_named(
     rows = [how | {"part": 1, "outcome": "no_room", "reason": "cores_taken"}]
     rows += [how | {"part": n, "reason": "not_tried"} for n in range(2, 49)]
     seen = {"of": 48, "tests": 48, "passed": 0, "skipped": 0, "failed": 0}
-    seen |= {"not_passed": [], "wrong": [], "parts": rows}
+    seen |= {"not_passed": [], "wrong": [], "parts": rows, "seconds": {}}
 
     def travel(*_args: object, **_more: object) -> trip.Arrival:
         return trip.Arrival(Outcome("no_room", reason="cores_taken"), tests=seen)

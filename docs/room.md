@@ -289,8 +289,20 @@ harness run --on here --parts 14 --limit 5m --tests -- uv run --no-sync pytest -
 The tests are found once and cut into at most `N` parts, 200 at the most. Each
 part is a run of its own, with its own place, home and temporary folder. So
 `--cores`, `--memory`, `--limit` and `--wait` hold for one part, and as many run
-side by side as the machine has room for. A file stays in one part unless it has
-more tests than a part's share.
+side by side as the machine has room for.
+
+**The parts are cut by time.** The harness remembers how long each test took in the
+runs that you asked for on this machine, and gives every part about the same
+seconds, the longest part first. A file stays in one part unless it takes longer
+than a part's share. Then it is cut into pieces, so few parts load it. A new test
+counts like the middle one, and without any times all count the same. A time
+decides the cut and never the verdict. So about as many parts as the machine has
+cores for you are enough. Only the first run of a repository needs more.
+
+The times are in `durations/` in the state folder, one file for all worktrees of a
+repository. Each goes half the way to the new one, and one that is 30 days old is
+forgotten. Only tests that passed are measured. If the file cannot be read, the run
+says so and goes on without it. Delete it then.
 
 **`--on here`** does the same on this machine: on a clean copy of the commit and
 not in your folder. It is a trip like any other, so it needs a `[machines]` in

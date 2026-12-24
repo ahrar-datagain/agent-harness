@@ -8,13 +8,14 @@ So a set that breaks off says which tests still have no result.
 import json
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from heapq import heapreplace
 from pathlib import Path
+from statistics import median
+from types import MappingProxyType
 from typing import Any, Final, Protocol
 
 from harness_core import fs, results
@@ -30,6 +31,8 @@ from harness_core.run_service import (
 )
 
 MOST: Final = 200
+# No test is free, also if its time says so.
+_LEAST_S: Final = 0.001
 FIND: Final = "find"
 # The reason of a part for which no start was ever sent off.
 NOT_TRIED: Final = "not_tried"
@@ -67,24 +70,45 @@ class Place(Protocol):
     ) -> Outcome: ...
 
 
-def cut(names: Sequence[str], count: int) -> list[list[str]]:
-    """A file stays together unless it has more tests than a part's share.
+def cut(
+    names: Sequence[str],
+    count: int,
+    seconds: Mapping[str, float] = MappingProxyType({}),
+) -> list[list[str]]:
+    """Parts that take about as long as each other, the longest first.
 
-    Its loading and its set-up are paid once then, and not in every part. Within a part the tests keep their order.
+    `seconds` says how long a test took before. One without a time counts like the middle one, and without any time all
+    count the same. A wrong time makes a part longer and loses no test.
+
+    A file stays together unless it takes longer than a part's share. Then it is cut into pieces of that length, so its
+    loading and its set-up are paid once for each piece. Within a part the tests keep their order.
     """
-    size = Counter(name.partition("::")[0] for name in names)
-    whole = {file for file, tests in size.items() if tests * count <= len(names)}
+    known = [seconds[name] for name in names if name in seconds]
+    usual = median(known) if known else 1.0
+    cost = {name: max(seconds.get(name, usual), _LEAST_S) for name in names}
+    share = sum(cost.values()) / count
+    files: dict[str, list[str]] = {}
+    for name in names:
+        files.setdefault(name.partition("::")[0], []).append(name)
+    pieces: list[tuple[float, list[str]]] = []
+    for tests in files.values():
+        took, piece = 0.0, list[str]()
+        for name in tests:
+            if piece and took + cost[name] > share:
+                pieces.append((took, piece))
+                took, piece = 0.0, []
+            took += cost[name]
+            piece.append(name)
+        pieces.append((took, piece))
+    pieces.sort(key=lambda one: -one[0])
+    parts = [list[str]() for _ in range(min(count, len(pieces)))]
+    shortest = [(0.0, number) for number in range(len(parts))]
+    for took, piece in pieces:
+        before, number = shortest[0]
+        parts[number] += piece
+        heapreplace(shortest, (before + took, number))
     at = {name: number for number, name in enumerate(names)}
-    groups: dict[str, list[str]] = {}
-    for name in sorted(names):
-        file = name.partition("::")[0]
-        groups.setdefault(file if file in whole else name, []).append(name)
-    parts = [list[str]() for _ in range(min(count, len(groups)))]
-    smallest = [(0, number) for number in range(len(parts))]
-    for group in groups.values():
-        number = smallest[0][1]
-        parts[number] += group
-        heapreplace(smallest, (len(parts[number]), number))
+    parts.sort(key=lambda part: -sum(cost[name] for name in part))
     return [sorted(part, key=at.__getitem__) for part in parts]
 
 
@@ -108,6 +132,7 @@ def run(
     temp: Path,
     place: Place,
     say: Callable[[Mapping[str, Any]], None],
+    seconds: Mapping[str, float] = MappingProxyType({}),
 ) -> Outcome:
     """Find the tests, cut them, and run the parts. Only one part at a time waits in line.
 
@@ -160,7 +185,7 @@ def run(
     found, text, _ = one(FIND, "finding the tests", (), lambda: None)
     if found.outcome in STOPS:
         return found  # There is no plan, and this says why.
-    chosen = cut(all_found(found, text), count)
+    chosen = cut(all_found(found, text), count, seconds)
     say({"parts": chosen, "found": text, "outcome": found.to_dict()})
 
     def part(number: int, begun: Callable[[], None]) -> Outcome:

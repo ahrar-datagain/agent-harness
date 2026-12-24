@@ -1,4 +1,4 @@
-"""Standalone pytest hooks: with which programs, what was found, and one line per test as it ends. Runs in the project's interpreter.
+"""Standalone pytest hooks: with which programs, what was found, and how each test ended and how long it took. Runs in the project's interpreter.
 
 The same command also serves to find the tests and not run them, and to run only those of a list. The list comes in a
 file, so it may be long.
@@ -23,6 +23,7 @@ for _name in ("PYTEST_ADDOPTS", "PYTHONPATH"):
     os.environ.pop(_name, None)
 _ranks = ("passed", "skipped", "failed")
 _worst: dict[str, int] = {}
+_took: dict[str, float] = {}
 
 
 def _write(said: str, *names: str) -> None:
@@ -78,9 +79,12 @@ def pytest_collection_finish(session: Any) -> None:
 def pytest_runtest_logreport(report: Any) -> None:
     rank = max(_worst.get(report.nodeid, 0), _ranks.index(report.outcome))
     _worst[report.nodeid] = rank
+    _took[report.nodeid] = _took.get(report.nodeid, 0.0) + report.duration
     if report.when == "teardown":
         del _worst[report.nodeid]
         _write(_ranks[rank], report.nodeid)
+        # Its set-up and what it cleans away count too. Nobody's verdict depends on it.
+        _write("took", f"{_took.pop(report.nodeid):.3f} {report.nodeid}")
 
 
 def pytest_sessionfinish() -> None:

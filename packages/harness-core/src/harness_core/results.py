@@ -6,6 +6,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, cast
@@ -16,7 +17,7 @@ from harness_core.run_service import OUTCOME, Outcome, exactly
 
 ENDS = ("passed", "skipped", "failed")
 PREPARED: Final = {"argv": [""], "exit_code": (0, None), "ran_s": 0.0}
-_KNOWN = ("with", "found", "not collected", *ENDS, "over")
+_KNOWN = ("with", "found", "not collected", *ENDS, "took", "over")
 
 
 def read(text: str) -> list[list[str]]:
@@ -77,8 +78,29 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         "not_passed": [name for end, name in results if end == "failed"],
         "skipped_names": [name for end, name in results if end == "skipped"],
         "runtimes": runtimes,
+        "seconds": _seconds(rows),
         "wrong": sorted(wrong),
     }
+
+
+def took(value: object) -> float:
+    """Seconds, or a ValueError."""
+    if type(value) is int or type(value) is float or type(value) is str:
+        if 0 <= (seconds := float(value)) < math.inf:
+            return seconds
+    raise ValueError
+
+
+def _seconds(rows: Sequence[Sequence[str]]) -> dict[str, float]:
+    """How long each test that passed took. A skipped one says nothing about the next time, and a failed one may have hung."""
+    passed = {name for said, name in rows if said == "passed"}
+    found: dict[str, float] = {}
+    for said, text in rows:
+        seconds, _, name = text.partition(" ")
+        if said == "took" and name in passed:
+            with suppress(ValueError):
+                found[name] = took(seconds)
+    return found
 
 
 def _told(runtimes: dict[str, list[str]]) -> bool:

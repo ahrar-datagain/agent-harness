@@ -35,6 +35,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from harness_core import content, fs, parts, paths, results, tools
@@ -381,6 +382,7 @@ def travel(
     label: str = "",
     tests: bool = False,
     count: int = 0,
+    seconds: Mapping[str, float] = MappingProxyType({}),
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
     stop: Stop,
@@ -393,7 +395,8 @@ def travel(
 
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
     passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
-    size, the limit and the wait given. Then only what a part printed that did not pass comes out here.
+    size, the limit and the wait given. Then only what a part printed that did not pass comes out here. `seconds` is how
+    long each test took before, for the cut.
 
     `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
     content is compared with the commit, and their time is taken off the limit of what comes next.
@@ -409,6 +412,7 @@ def travel(
         "label": label,
         "tests": tests,
         "count": count,
+        "seconds": {**seconds} if count else {},
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
         "uv": machine.uv,
@@ -732,7 +736,14 @@ def _run(
 
     always = env | observed
     temp = Path(env["TMPDIR"])
-    return parts.run(argv, job["count"], own=own, temp=temp, place=part, say=say)
+    return parts.run(
+        *(argv, job["count"]),
+        own=own,
+        temp=temp,
+        place=part,
+        say=say,
+        seconds=job["seconds"],
+    )
 
 
 def step(folder: str, name: str, into: str) -> int:

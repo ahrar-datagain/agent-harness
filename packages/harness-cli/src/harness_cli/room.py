@@ -15,7 +15,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import content, files, parts, paths, room, tools, trip
+from harness_core import content, durations, files, parts, paths, room, tools, trip
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
@@ -339,6 +339,14 @@ def _travel(
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):
         _say("what is not committed does not travel")
+    seconds: dict[str, float] = {}
+    if args.parts:
+        try:
+            seconds = durations.known(config, repo)
+        except HarnessError as error:
+            _say(
+                f"no times of earlier runs, so every test counts the same ({error.code})"
+            )
     came = trip.travel(
         machine,
         repo,
@@ -352,6 +360,7 @@ def _travel(
         label=args.label,
         tests=args.tests,
         count=args.parts,
+        seconds=seconds,
         needs=args.tool,
         prepare=args.prepare,
         stop=stop,
@@ -361,6 +370,12 @@ def _travel(
         machines_.note(config, repo, came.outcome)
     seen = came.tests or {}
     if seen:
+        try:
+            durations.learn(config, repo, seen["seconds"])
+        except HarnessError as error:
+            _say(
+                f"how long the tests took is not kept ({error.code}). The result holds"
+            )
         counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
         in_parts = f" in {seen['of']} parts" if "of" in seen else ""
         _say(f"{seen['tests']} tests found{in_parts}: {counts}")
