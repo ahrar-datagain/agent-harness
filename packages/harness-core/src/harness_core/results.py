@@ -86,8 +86,9 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
 def took(value: object) -> float:
     """Seconds, or a ValueError."""
     if type(value) is int or type(value) is float or type(value) is str:
-        if 0 <= (seconds := float(value)) < math.inf:
-            return seconds
+        with suppress(OverflowError):
+            if 0 <= (seconds := float(value)) < math.inf:
+                return seconds
     raise ValueError
 
 

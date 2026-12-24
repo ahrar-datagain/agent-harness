@@ -346,9 +346,9 @@ def _travel(
     if args.parts:
         try:
             seconds = durations.known(config, repo)
-        except HarnessError as error:
+        except (HarnessError, OSError) as error:
             _say(
-                f"no times of earlier runs, so every test counts the same ({error.code})"
+                f"no times of earlier runs, so every test counts the same ({_unread(error)})"
             )
     came = trip.travel(
         machine,
@@ -375,9 +375,10 @@ def _travel(
     if seen:
         try:
             durations.learn(config, repo, seen["seconds"])
-        except HarnessError as error:
+        except (HarnessError, OSError) as error:
+            # Nothing that is only of use may stand between the end of a run and its report.
             _say(
-                f"how long the tests took is not kept ({error.code}). The result holds"
+                f"how long the tests took is not kept ({_unread(error)}). The result holds"
             )
         counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
         in_parts = f" in {seen['of']} parts" if "of" in seen else ""
@@ -409,6 +410,11 @@ def _travel(
         "tools": came.tools,
         "prepare": came.prepare,
     }
+
+
+def _unread(error: HarnessError | OSError) -> str:
+    """Why, and which file it is. `docs/room.md` says that it can be deleted."""
+    return render(error) if isinstance(error, HarnessError) else type(error).__name__
 
 
 def _bad(row: Mapping[str, Any]) -> bool:

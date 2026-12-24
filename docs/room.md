@@ -303,8 +303,12 @@ The times are in `durations/` in the state folder, one file for all worktrees of
 repository. It has a digest instead of each test's name, because the name can hold
 values and all of these times go along with the content. Each goes half the way to
 the new one, and one that is 30 days old is forgotten. Only tests that passed are
-measured. If the file cannot be read, the run says so and goes on without it. Delete
+measured. If the file cannot be read, the run names it and goes on without it. Delete
 it then.
+
+**To repeat a part that did not pass**, take `given` in its row of the report: its
+tests, in their order. Written into a file, one on each line, they run again with
+`pytest @FILE`. A new run of the set is cut in another way.
 
 **`--on here`** does the same on this machine: on a clean copy of the commit and
 not in your folder. It is a trip like any other, so it needs a `[machines]` in

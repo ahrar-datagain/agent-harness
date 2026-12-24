@@ -247,6 +247,8 @@ class Gathered:
     wrong: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     ends: dict[int, Outcome] = field(default_factory=dict[int, Outcome])
     changed: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
+    # The parts that something in `wrong` is said of.
+    doubted: set[int] = field(default_factory=set[int])
 
     def take(self, said: Any) -> None:
         """What does not fit leaves nothing here. So what fitted before can still be told."""
@@ -282,8 +284,10 @@ class Gathered:
             for what, name in results.judge(rows)["wrong"]:
                 if what != "no result":
                     self.wrong.append((what, f"{name} in {here}" if name else here))
+                    self.doubted.add(number)
             if found and found != {*self.parts[number - 1]}:
                 self.wrong.append(("found other tests than it was given", here))
+                self.doubted.add(number)
 
     def end(self) -> Outcome:
         """How the search and its parts have ended together, from what was shown and from nothing else."""
@@ -318,6 +322,18 @@ class Gathered:
         seen = results.judge(self.rows)
         failed = {*seen["not_passed"]}
         told = ("outcome", "exit_code", "reason", "waited_s", "ran_s")
+
+        good = {
+            name for what, name in self.rows if what in ("passed", "skipped")
+        } - failed
+
+        def again(number: int, end: Outcome) -> dict[str, list[str]]:
+            """The next run is cut in another way. So whoever wants a part once more has to know what was in it."""
+            given = self.parts[number - 1]
+            ended = end.outcome == "finished" and end.exit_code == 0 and end.looked
+            passed = ended and number not in self.doubted and good.issuperset(given)
+            return {} if passed else {"given": given}
+
         return {
             **seen,
             "wrong": sorted([*seen["wrong"], *self.wrong]),
@@ -329,6 +345,7 @@ class Gathered:
                     "tests": len(self.parts[number - 1]),
                     "failed": len(failed.intersection(self.parts[number - 1])),
                     **{key: getattr(end, key) for key in told},
+                    **again(number, end),
                 }
                 for number, end in sorted(self.ends.items())
             ],

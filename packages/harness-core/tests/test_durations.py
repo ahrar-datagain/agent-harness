@@ -88,6 +88,7 @@ def test_runs_that_end_at_the_same_moment_all_count_and_no_name_is_kept(
         '{"day": {}}',
         '{"2026-12-24": 1}',
         '{"2026-12-24": {"a": -1}}',
+        f'{{"2026-12-24": {{"a": 1{"0" * 400}}}}}',
     ],  # fmt: skip
 )
 def test_what_cannot_be_read_is_said_and_never_replaced(

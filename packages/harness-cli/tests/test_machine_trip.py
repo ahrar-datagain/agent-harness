@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import content, machines, results, room, trip
+from harness_core import content, durations, machines, results, room, trip
 from harness_core.errors import HarnessError
 from harness_core.results import read_report
 from harness_core.run_service import Outcome, UserServices
@@ -249,6 +249,11 @@ def test_a_set_in_parts_on_this_machine(
     row = read_report(report)
     assert (row["outcome"], row["exit_code"], row["machine"]) == ("finished", 1, "here")
     assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
+    # Enough to run the part once more that did not pass.
+    assert [part.get("given") for part in row["tests"]["parts"]] == [
+        ["test_a.py::test_1", "test_a.py::test_2"],
+        None,
+    ]
     assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
     assert not (base / "asked").exists()
     # Not in the state folder any more, and what a killed one had left there is gone.
@@ -272,8 +277,9 @@ def test_a_set_in_parts_on_this_machine(
         assert harness_cli.main([*ask, "--", *pytest_run]) == 1
         said = capfd.readouterr().err
         assert {*sent.pop()} == named and "3 passed, 0 skipped, 1 failed" in said  # pyright: ignore
-        assert ("so every test counts the same (state_file_invalid)" in said) == (not named)  # fmt: skip
-        assert ("is not kept (state_file_invalid)" in said) == (not named)
+        for told in ("every test counts the same (", "the tests took is not kept ("):
+            why = f"{told}error code=state_file_invalid path="
+            assert (why in said and times.name in said) == (not named), said
     ask.remove("--tests")
     assert harness_cli.main([*ask, "--", "x"]) == 2
 
@@ -438,6 +444,35 @@ def test_nothing_is_started_a_second_time(
     monkeypatch.setattr(trip, "look", look)
     assert harness_cli.main(["run", "--on", on, *ASK[3:], "--", "true"]) == 70
     assert len(gone) == 1 and "not started (content_failed)" in capfd.readouterr().err
+
+
+def test_a_result_is_reported_whatever_becomes_of_the_times(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a full machine no program can be started any more, and Git has to say whose times they are."""
+    settings, report = (
+        base / "home/.config/agent-harness/host.toml",
+        base / "report.json",
+    )
+    settings.write_text(f"{ROOM}[machines]\n")
+    rows = [["with", f"python {platform.python_version()}"], ["found", "a"]]
+    rows += [["passed", "a"], ["took", "1.5 a"], ["over", ""]]
+
+    def travel(*_args: object, **more: object) -> trip.Arrival:
+        assert more["seconds"] == {}
+        end = Outcome("finished", exit_code=0, ended=True, looked=True, removed=True)
+        return trip.Arrival(end, tests=results.judge(rows) | {"of": 1, "parts": []})
+
+    def full(*_args: object) -> None:
+        raise BlockingIOError
+
+    monkeypatch.setattr(trip, "travel", travel)
+    monkeypatch.setattr(durations, "known", full)
+    monkeypatch.setattr(durations, "learn", full)
+    ask = ["run", "--on", "here", "--tests", "--parts", "1", *ASK[3:]]
+    assert harness_cli.main([*ask, "--report", str(report), "--", "x"]) == 0
+    assert read_report(report)["tests"]["passed"] == 1
+    assert capfd.readouterr().err.count("(BlockingIOError)") == 2
 
 
 def test_only_the_part_that_stopped_the_others_is_named(

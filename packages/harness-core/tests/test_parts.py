@@ -174,6 +174,9 @@ def test_a_part_that_breaks_off_says_which_tests_are_open(stage: Stage) -> None:
     assert (done.outcome, done.exit_code) == ("finished", 0)
     assert seen["rest"] == ["test_b.py::test_2", "test_b.py::test_3"]
     assert ("broke off", "part 2") in seen["wrong"] and seen["passed"] == 4
+    # All that is needed to run that part again.
+    b = [f"test_b.py::test_{n}" for n in (1, 2, 3)]
+    assert [row.get("given") for row in seen["parts"]] == [None, b]
 
 
 @pytest.mark.parametrize(
@@ -281,7 +284,7 @@ def test_a_part_that_finds_other_tests_is_named() -> None:
     """Each test has one result all the same, so only what the part itself has found tells it."""
     shown = parts.Gathered()
     names = [["found", name] for name in "abc"]
-    end = Outcome("finished", 0, ended=True).to_dict()
+    end = Outcome("finished", 0, ended=True, looked=True).to_dict()
     text = lines(*names, ["over", ""])
     shown.take({"parts": [["a", "b"], ["c"]], "found": text, "outcome": end})
     for number, found in ((1, ["a", "b", "c"]), (2, ["c"])):
@@ -292,6 +295,7 @@ def test_a_part_that_finds_other_tests_is_named() -> None:
     seen = shown.judge()
     assert (seen["passed"], seen["rest"]) == (3, [])
     assert seen["wrong"] == [("found other tests than it was given", "part 1")]
+    assert [row.get("given") for row in seen["parts"]] == [["a", "b"], None]
 
 
 @pytest.mark.parametrize("number", [1, 2])
