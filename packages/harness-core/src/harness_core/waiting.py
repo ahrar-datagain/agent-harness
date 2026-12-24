@@ -59,7 +59,7 @@ _INDEXES: Final = {
     _RUNS + "_recovery_idx": ("status", "thread_id"),
 }
 _FUNCTIONS: Final = (
-    *("json_extract", "json_valid", "json_array", "json_array_length", "ltrim"),
+    *("json_extract", "json_valid", "json_array", "json_array_length", "json_type"),
     *("length", "substr"),
     *("count", "min", "max", "coalesce"),
 )
@@ -77,7 +77,8 @@ _QUEUE: Final = f"""
            coalesce(json_valid(m.payload_json), 0) = 0,
            coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NOT NULL,
            {_json("r", "freshContext")}, {_json("r", "outputSchema")} IS NOT NULL, {_json("r", "delegatedTaskId")} IS NOT NULL,
-           json_array_length(coalesce({_json("m", "attachments")}, '[]')), substr(ltrim({_json("m", "text")}), 1, 80))
+           CASE WHEN {_json("m", "attachments")} IS NULL THEN 0 WHEN json_type(m.payload_json, '$.attachments') = 'array'
+             THEN json_array_length(m.payload_json, '$.attachments') ELSE 1 END, substr({_json("m", "text")}, 1, 200))
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.thread_id = ? AND r.status = 'queued' ORDER BY r.requested_at, r.ordinal
@@ -101,12 +102,13 @@ _ALL: Final = f"""
 
 
 # T3 takes none of these into a turn that runs, and whoever sent it would wait in vain if it was dropped.
+_FRESH: Final = "it asks for a fresh session"
+_DATA: Final = "whoever has sent it waits for a result as data"
+_TASK: Final = "it is a task of its own, and whoever gave it waits for the result"
 _ALONE: Final = (
     "nobody can read here what it is",
     "it is the result of something that this thread has started",
-    "it asks for a fresh session",
-    "whoever has sent it waits for a result as data",
-    "it is a task of its own, and whoever gave it waits for the result",
+    *(_FRESH, _DATA, _TASK),
 )
 _COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
 
@@ -130,8 +132,21 @@ class One(NamedTuple):
     first: str
 
 
-def _reader() -> Any:
-    return t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS)
+class Closed(HarnessError):
+    """T3's store is not there, is busy or has another form. The radar names that, and nothing else is one of these."""
+
+
+@contextmanager
+def _reader() -> Generator[Any]:
+    try:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+            yield db
+    except sqlite3.Error:
+        raise Closed("t3_run_source_missing") from None
+    except HarnessError as exc:
+        if exc.code not in ("t3_run_source_missing", "t3_run_schema"):
+            raise
+        raise Closed(exc.code) from None
 
 
 def _seconds(text: object) -> float:
@@ -151,7 +166,7 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
                 *(bool(ready), str(by or ""), str(sender or ""), str(machine or "")),
                 str(there or ""),
                 next((why for why, so in zip(_ALONE, alone, strict=True) if so), ""),
-                *(int(with_ or 0), str(first or "")),
+                *(int(with_ or 0), str(first or "").lstrip()),
             )
         )
     active = db.execute(_ACTIVE, (thread,)).fetchone()
@@ -239,8 +254,8 @@ def _tidy(state: Path, now: float) -> None:
     with os.scandir(folder(state)) as inside:
         for one in inside:
             with suppress(FileNotFoundError):
-                name = one.name.rpartition(".")[0]
-                of.setdefault(name, []).append((one.stat().st_mtime, one.path))
+                its_ = one.stat().st_mtime, one.path
+                of.setdefault(one.name.rpartition(".")[0], []).append(its_)
     for path in (at for its in of.values() if now - max(its)[0] > KEPT_S for _, at in its):  # fmt: skip
         # harness: allow-private-unlink Our own notes on a thread that nobody has seen for a month.
         Path(path).unlink(missing_ok=True)
@@ -364,7 +379,7 @@ def _again(
     many = "1 message" if len(still) == 1 else f"{len(still)} messages"
     return [
         f"{many} that you have read still wait{'s' if len(still) == 1 else ''} in T3's queue, the oldest for "
-        f"{since(now - still[0].at)}. {_ways(still[0], active)} All of them: {_call('list')}."
+        f'{since(now - still[0].at)}: "{threads.one_line(still[0].first, 60)}". {_ways(still[0], active)} All of them: {_call("list")}.'
     ]
 
 
@@ -386,7 +401,8 @@ def _look(
         # First, so that whatever goes wrong below is not tried again at each step.
         _next(state, me, now + EVERY_S, always)
         said: list[str] = kept.pop("notes", [])
-        with _reader() as db:
+        out: list[str] = []
+        with suppress(Closed), _reader() as db:
             queue, active = _queue(db, me)
             # One that is to go into the turn as soon as T3 can do it needs nobody.
             queue = [one for one in queue if not one.ready]
@@ -396,7 +412,6 @@ def _look(
             }
             alive, theirs = _others(me, before) if queue else (False, set[str]())
             shown |= {run: [now, now] for run in theirs & waits - shown.keys()}
-            out: list[str] = []
             if queue and not alive:
 
                 def names() -> Mapping[str, str]:
@@ -416,13 +431,14 @@ def _look(
                         f"{left} more come{'s' if left == 1 else ''} at your next step."
                     )
                 out = [HEAD, *out, TAIL] if out else _again(queue, active, shown, now)
-        if queue and now - queue[0].at > OLD_S / 2:
-            # Then all machines are to know it soon, also if nobody here edits anything.
-            if neighbours.wants(state, str(Path.home()), now):
-                neighbours.begin()
-        # Last of all. If the time is over before, nothing counts as shown that nobody has read.
-        if shown or "shown" in kept:
-            kept["shown"] = shown
+            if queue and now - queue[0].at > OLD_S / 2:
+                # Then all machines are to know it soon, also if nobody here edits anything. It is no reason to say nothing.
+                with suppress(OSError, HarnessError):
+                    if neighbours.wants(state, str(Path.home()), now):
+                        neighbours.begin()
+            # Last of all. If the time is over before, nothing counts as shown that nobody has read.
+            if shown or "shown" in kept:
+                kept["shown"] = shown
     return "\n\n".join([*said, *out])
 
 
@@ -433,7 +449,7 @@ def _in_time(ask: Callable[[], str]) -> str:
     def quiet() -> str:
         try:
             return ask()
-        except sqlite3.Error, HarnessError:
+        except Closed:
             return ""
 
     return migration_view.in_time(quiet, "Waiting messages")
@@ -518,6 +534,18 @@ SEES: Final = "The recipient sees it at its next step, you need do nothing. If i
 MAY: Final = "Whether the recipient sees it before its turn ends cannot be known here. This call makes it part of the turn now:"
 
 
+OWN: Final = "It gets a turn of its own after the present one, and cannot be made part of that. You need do nothing."
+
+
+def _apart(args: Row, got: Row) -> str:
+    """Why this message is to have a turn of its own, by what was asked for and what T3 has made of it."""
+    if args.get("freshContext"):
+        return _FRESH
+    if args.get("outputSchema") is not None:
+        return _DATA
+    return _TASK if got.get("taskId") else ""
+
+
 def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     name, args = _asked(payload)
     if not name.endswith(SENDS):
@@ -527,7 +555,10 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
         return ""
     to, run, here = str(got["threadId"]), str(got["runId"]), threads.machine()
     machine = str(args.get("environmentId") or here)
+    alone = _apart(args, got)
     if machine != here:
+        if alone:
+            return f"T3 has queued your message to thread {to}, because {alone}. {OWN}"
         reads = _elsewhere(state, machine, to)
         way = _call(
             "promote_to_steer",
@@ -548,9 +579,14 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
         # It has left the queue meanwhile.
         return ""
     title = threads.one_line(titles.get(to, ""), 90)
-    said = f'T3 has queued your message to "{title}": {_why(before, me, args.get("mode"), now)}.'
+    [its] = [one.alone for one in queue if one.run == run]
+    alone = alone or (its if its in (_FRESH, _DATA, _TASK) else "")
+    why = f"because {alone}" if alone else _why(before, me, args.get("mode"), now)
+    said = f'T3 has queued your message to "{title}": {why}.'
     if not active:
         return f"{said} No turn runs there, so nobody reads it now."
+    if alone:
+        return f"{said} {OWN}"
     way = _call("promote_to_steer", threadId=to, queuedRunId=run, targetRunId=active)
     return f"{said} {SEES if _looked(state, to)[1] else MAY} {way}."
 
@@ -578,13 +614,17 @@ def everywhere(state: Path) -> Row:
     late_, now = list[str](), time.time()
     with suppress(FileNotFoundError), os.scandir(folder(state)) as inside:
         for one in inside:
-            if one.name.endswith(".next"):
+            if not one.name.endswith(".next"):
+                continue
+            # One can go meanwhile, and all others count.
+            with suppress(FileNotFoundError):
                 info = one.stat()
                 late_ += [one.path] if info.st_mtime > now + 2 * EVERY_S else []
                 reads += [one.name.removesuffix(".next")] if info.st_size else []
     for path in late_:
         # The clock was set back. Those threads would not be looked after until it is as late again.
-        os.utime(path, (now, now))
+        with suppress(FileNotFoundError):
+            os.utime(path, (now, now))
     return {
         "of": {id_: [n, _seconds(at), int(held)] for id_, n, at, held in rows},
         "reads": sorted(reads),

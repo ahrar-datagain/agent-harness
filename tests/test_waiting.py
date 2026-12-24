@@ -23,6 +23,7 @@ from tests.test_neighbours import one as one
 import harness_cli
 from harness_cli import review_hooks
 from harness_core import (
+    files,
     migration_view,
     neighbours,
     neighbours_list,
@@ -30,6 +31,7 @@ from harness_core import (
     t3_runs,
     waiting,
 )
+from harness_core.errors import HarnessError
 from harness_core.guard import codex, settings
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -115,8 +117,8 @@ def test_each_message_is_shown_in_full_once_and_then_only_counted(
     real = time.time
     monkeypatch.setattr(time, "time", lambda: real() + 11 * MIN)
     said = step(one)
-    assert said.startswith("3 messages that you have read still wait in T3's queue, the oldest for 3 h.")  # fmt: skip
-    assert f'queuedRunId="{first}"' in said and "Stop the walk" not in said
+    assert said.startswith("3 messages that you have read still wait in T3's queue, the oldest for 3 h: \"Stop the walk. It has the wrong data.\".")  # fmt: skip
+    assert f'queuedRunId="{first}"' in said and "The number" not in said
     assert step(one) == ""
     for run in (first, second, third):
         queue.leaves(run)
@@ -195,11 +197,15 @@ def test_a_message_that_begins_with_a_path_is_no_command(
     queue.put("/srv/app/x.py is wrong")
     assert "If this is a command" not in (said := step(one))
     assert "/srv/app/x.py is wrong" in said
-    queue.put(" /compact now")
+    queue.put("\n\t /compact now")
     said = step(one)
     assert "/compact now" in said and "If this is a command, leave it" in said
     queue.put("/goal x", attachments=[{}])
-    assert "If this is a command" not in step(one), "T3 takes it for none"
+    # In another form nobody knows how many there are, but there is something.
+    odd = queue.put("Odd", attachments="x")
+    said = step(one)
+    assert "If this is a command" not in said, "T3 takes it for none"
+    assert f'"cancel", queuedRunId="{odd}"' not in said and "Odd" in said
 
 
 def test_what_nobody_could_read_is_shown_again(
@@ -220,6 +226,31 @@ def raising(exc: BaseException) -> Callable[..., Any]:
         raise exc
 
     return fails
+
+
+def test_whatever_is_no_matter_of_t3_is_not_hidden(
+    one: Machine,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Our own folder cannot be used, and the radar would not know it."""
+    queue.put("Old", ago=200 * MIN)
+    with monkeypatch.context() as patch:
+        # To tell the other machines is no reason to say nothing here.
+        patch.setattr(neighbours, "wants", raising(HarnessError("file_unsafe")))
+        assert "Old" in step(one)
+    queue.put("New")
+    monkeypatch.setattr(files, "atomic_write", raising(HarnessError("file_no_space")))
+    assert step(one) == "" and "Waiting messages not shown" in capsys.readouterr().err
+
+
+def test_what_became_of_a_message_does_not_wait_for_t3(
+    one: Machine, queue: Queue
+) -> None:
+    waiting._later(one.config.state, ME, "What became of yours")  # pyright: ignore[reportPrivateUsage]
+    one.db.rename(one.db.with_suffix(".away"))
+    assert step(one, "PreInvocation", wait=0.01) == "What became of yours"
 
 
 def test_a_helper_sees_nothing_and_uses_up_nothing(one: Machine, queue: Queue) -> None:
@@ -372,11 +403,16 @@ def looks(machine: Machine, thread: str) -> None:
 
 
 def sends(
-    machine: Machine, run: str, to: str = "beta", form: str = "text", **args: Any
+    machine: Machine,
+    run: str,
+    to: str = "beta",
+    form: str = "text",
+    more: dict[str, Any] | None = None,
+    **args: Any,
 ) -> str:
     """The answer in every form that a provider hands on, and through T3's own tool for tools that are not loaded."""
     answer = {"threadId": f"mcp:{to}", "runId": run, "status": "queued", "delivery": "queued"}  # fmt: skip
-    text = json.dumps(answer)
+    text = json.dumps({**answer, **(more or {})})
     said: dict[str, Any] = {
         "text": {"tool_response": text},
         "list": {"tool_response": [{"type": "text", "text": text}]},
@@ -432,6 +468,27 @@ def test_each_reason_has_its_own_words(one: Machine, queue: Queue) -> None:
         assert not waiting._sent(said, one.config.state, ME, 0)  # pyright: ignore[reportPrivateUsage]
 
 
+@pytest.mark.parametrize("far", [False, True])
+@pytest.mark.parametrize(
+    ("args", "answer", "run", "why"),
+    [
+        ({"freshContext": True}, {}, {"freshContext": True}, "a fresh session"),
+        ({"outputSchema": {}}, {}, {"outputSchema": {}}, "waits for a result as data"),
+        ({}, {"taskId": "n1"}, {"delegatedTaskId": "n1"}, "a task of its own"),
+    ],
+)
+def test_what_gets_a_turn_of_its_own_is_not_to_be_pulled_into_another(
+    one: Machine, queue: Queue, far: bool, args: Any, answer: Any, run: Any, why: str
+) -> None:
+    mine = queue.put("Mine", to="beta", ago=0, run=run)
+    where = {"environmentId": "elsewhere"} if far else {}
+    said = sends(one, mine, more=answer, **args, **where)
+    assert why in said and waiting.OWN in said and "promote" not in said
+    if not far:
+        # T3 knows it also where the answer does not say it.
+        assert waiting.OWN in sends(one, mine)
+
+
 def test_a_thread_on_another_machine_is_named_with_the_way_to_it(
     one: Machine, queue: Queue, another: Callable[[str], Machine]
 ) -> None:
@@ -474,6 +531,8 @@ def test_only_threads_that_nobody_has_seen_for_a_month_are_forgotten(
     old = now - 40 * 86_400
     for name in (f"{ME}.lock", "mcp:long-gone.next"):
         os.utime(folder / name, (old, old))
+    (folder / "mcp:gone.next").symlink_to("nowhere")
+    assert "mcp:long-gone" in waiting.everywhere(one.config.state)["reads"]
     waiting._tidy(one.config.state, now)  # pyright: ignore[reportPrivateUsage]
     left = {at.name for at in folder.iterdir()}
     assert {f"{ME}.lock", f"{ME}.next"} <= left and "mcp:long-gone.next" not in left
