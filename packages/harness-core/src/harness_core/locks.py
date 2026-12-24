@@ -561,6 +561,11 @@ def allocate_migration(
     }
 
 
+def plain(text: str) -> str:
+    """Words from outside, as they may stand in the text that every agent reads."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:200]
+
+
 def give_migrations(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -595,11 +600,13 @@ def give_migrations(
             said = re.fullmatch(_GIVEN, line, re.ASCII)
             if not said or (last := int(said[2] or said[1])) < (first := int(said[1])):
                 like = "`1242 = WHOM` or `1240-1242 = WHOM`"
-                raise ValueError(f"{line[:60]!r} is not like {like}")
+                raise ValueError(f"{plain(line)[:60]!r} is not like {like}")
             if last > min(2 * high + 999, first + 9_999):  # It would stay for good.
                 raise ValueError(f"{line[:60]!r} goes too far beyond {high}")
             for n in range(first, last + 1):
-                number, whom = str(n).zfill(m["rules"]["width"]), said[3][:200]
+                number, whom = str(n).zfill(m["rules"]["width"]), plain(said[3])
+                if view.is_placeholder(m["rules"], number):
+                    raise ValueError(f"{number} is a placeholder")
                 if (other := wanted.setdefault(number, whom)) != whom:
                     raise ValueError(f"{number} is there for {other} and for {whom}")
         with open_db(config, main, write=True) as conn:
@@ -621,7 +628,9 @@ def give_migrations(
                     given[number] = whom
             if left and not rest:
                 raise ValueError("others have some of them, --rest gives the rest")
-            new = json.dumps({n: whom for n, whom in wanted.items() if n not in left})
+            line = {n for n in done if not rows[n]["places"]}
+            keep = {n: w for n, w in wanted.items() if n not in line | left.keys()}
+            new = json.dumps(keep)
             ask = "INSERT OR IGNORE INTO numbers SELECT ?, key FROM json_each(?)"
             conn.execute(ask, (folder, new))
             about = (actor.provider, radar.checkout_label(workspace), int(time.time()))
@@ -629,8 +638,10 @@ def give_migrations(
                 """INSERT INTO migration_slots(repo, revision, parent_revision, owner_thread, provider, checkout,
                                                status, created_at, updated_at, folder, given_by)
                    SELECT ?1, key, '', value, ?2, ?3, 'reserved', ?4, ?4, ?5, ?6 FROM json_each(?7) WHERE 1
-                   ON CONFLICT(repo, revision) DO UPDATE SET status = 'reserved' WHERE status = 'released'""",
-                (main.name, *about, folder, by.strip()[:200] or actor.thread_id, new),
+                   ON CONFLICT(repo, revision) DO UPDATE SET status = excluded.status, given_by = excluded.given_by,
+                     folder = excluded.folder, created_at = excluded.created_at, updated_at = excluded.updated_at
+                   WHERE status = 'released'""",
+                (main.name, *about, folder, plain(by) or actor.thread_id, new),
             )
         free = view.free(m, seen | wanted.keys())
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -722,7 +733,7 @@ def close_migration_slots(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Close reservations, or none of them if one belongs to somebody else."""
-    if status not in ("released", "landed"):
+    if status not in ("released", "landed", "unseen"):
         raise HarnessError("invalid_migration_status", detail={"status": status})
     if not revisions:
         return {"ok": True, "updated": 0}

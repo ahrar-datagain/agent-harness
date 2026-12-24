@@ -87,8 +87,9 @@ is connected by a commit. It holds within one answer only.
 | Two follow each other. | None of them can run. Give one of them another parent. |
 
 Only said, not red: two change the same table, two do the same and are not proven to be one, a migration has both its
-number and its placeholder, two open ones have one name, or a branch no longer has a migration that it had at the last
-look.
+number and its placeholder, two open ones have one name, a branch no longer has a migration that it had at the last
+look, or the file of a [given](#numbers-that-a-person-gives-out) number is on a line and nobody saw it on a branch
+before. Then nobody can tell whose file it is. Whoever gave the number, and whoever it was for, reads that once.
 
 ## Take a number
 
@@ -165,8 +166,8 @@ tickets like `SMARTPAY-438` and thread IDs can be told apart like that. With oth
 list says.
 
 Nothing is written either if a line is no number with somebody it is for, if one line has several numbers, if a number
-is there for two, or if it is far above the last one on the line: a number is never free again, so one digit too many
-would stay.
+is there for two or is a placeholder, or if it is far above the last one on the line: a number is never free again, so
+one digit too many would stay.
 
 A page can go in before there are [settings](#settings). `next` waits for them where placeholders are in use.
 
