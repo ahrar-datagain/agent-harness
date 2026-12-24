@@ -2769,6 +2769,7 @@ FIRST = {
     "an open item": True,
     "a closed item": True,
     "an item that was closed before": False,
+    "an item that was closed in the same second": False,
     "no item": False,
 }
 
@@ -2776,7 +2777,11 @@ FIRST = {
 @pytest.mark.parametrize("by", ["done", "commit"])
 @pytest.mark.parametrize("first", FIRST)
 def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
-    config: paths.HarnessPaths, tmp_path: Path, first: str, by: str
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    first: str,
+    by: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Also where an integration branch has the commit. The line has the second change alone."""
     root, area = remote(tmp_path), tmp_path / "area"
@@ -2800,11 +2805,14 @@ def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
         )
         assert closed["ok"]
 
-    if "before" in first:
+    if "was closed" in first:
         give_up(ago + 50)
-    older = change(area, "1\n2\n3\n4\nfirst\n")
+    with monkeypatch.context() as clock:
+        if "second" in first:
+            clock.setenv("GIT_COMMITTER_DATE", f"@{ago + 50} +0000")
+        older = change(area, "1\n2\n3\n4\nfirst\n")
     if first == "a closed item":
-        give_up(int(time.time()))
+        give_up(int(time.time()) + 1)
     git(root, "branch", "integration", older)
     wid = start(config, area, "item")
     change(area, "second\n2\n3\n4\nfirst\n")
@@ -2966,7 +2974,11 @@ def finished_before(root: Path, area: Path, made: str) -> str:
     first = area if "branch" in made else area.with_name("made")
     how = ["-b", "topic"] if first == area else ["--detach"]
     git(root, "worktree", "add", "-q", *how, str(first), LINE)
-    own = change(first, "1\n2\nown\n4\n5\n")
+    # Not in the second in which an item is started. That one would count as open already.
+    with patch.dict(
+        "os.environ", GIT_COMMITTER_DATE=f"@{int(time.time()) - 100} +0000"
+    ):
+        own = change(first, "1\n2\nown\n4\n5\n")
     if first != area:
         git(first, "switch", "-qc", "topic")
         git(root, "worktree", "remove", "--", str(first))
@@ -3052,6 +3064,76 @@ def test_two_items_that_handed_in_the_same_commit_are_no_proof_for_each_other(
     git(root, "merge", "-q", "--no-edit", own)
     git(root, "update-ref", LINE, "main")
     assert work.done_work(config, root, WRITER, work_id=wids[closes])["ok"]
+
+
+# What another item in the same folder hands in. Its hand-in has the first item's older commit.
+SECOND = (
+    "its own commit",
+    "the older commit",
+    "the older commit, from the same branch",
+)
+
+
+@pytest.mark.parametrize("hands_in", SECOND)
+def test_no_other_item_outranks_the_log_by_its_hand_in(
+    config: paths.HarnessPaths, tmp_path: Path, hands_in: str
+) -> None:
+    """Git's log says that the first item's branch made that commit. Nobody has published it."""
+
+    def edit(folder: Path, old: str, new: str) -> str:
+        return change(folder, (folder / "item").read_text().replace(old, new))
+
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    older, same = finished_before(root, area, "in the branch"), "same" in hands_in
+
+    def second() -> None:
+        begun = work.start_work(
+            config, area, WRITER, title="second", raw_files=["item"], offline=True
+        )
+        if "own" in hands_in:
+            edit(area, "5", "of the second")
+        submit(config, area, begun["item"]["id"])
+
+    if same:
+        second()
+    wid = start(config, area, "item")
+    edit(area, "1", "mine")
+    submit(config, area, wid)
+    if not same:
+        git(area, "switch", "-qc", "side", older)
+        second()
+        git(area, "switch", "-q", "topic")
+    line = edit(root, "1", "mine")
+    if "own" in hands_in:
+        line = edit(root, "5", "of the second")
+    git(root, "update-ref", LINE, line)
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    said = issue["message"].partition("made these before the start")[2]
+    assert not closed["ok"] and f"{older[:7]} " in said
+
+
+def test_two_items_with_the_same_hand_in_say_nothing_of_what_lies_below(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    """No log shows who made the first commit. The line has the second one alone, which both handed in."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    lost = finished_before(root, area, "in a folder that is gone")
+    change(area, "of both\n2\nown\n4\n5\n")
+    wids = list[str]()
+    for title in ("one", "two"):
+        begun = work.start_work(
+            config, area, WRITER, title=title, raw_files=["item"], offline=True
+        )
+        wids.append(begun["item"]["id"])
+        submit(config, area, wids[-1])
+    git(root, "update-ref", LINE, change(root, "of both\n2\n3\n4\n5\n"))
+    for wid in wids:
+        closed = work.done_work(config, root, WRITER, work_id=wid)
+        [issue] = closed["decision"]["parity"]["issues"]
+        assert not closed["ok"] and f"{lost[:7]} " in issue["message"]
 
 
 def test_an_item_does_not_take_over_what_it_was_only_started_on(

@@ -64,13 +64,11 @@ class WorkElsewhere(NamedTuple):
 class Others(NamedTuple):
     """What other items have in one repository.
 
-    `handed_in` has the commits that they handed in, and `from_here` those from a folder or a
-    branch that this item has too. `open` says from when to when an item with such a place was
-    open.
+    `handed_in` has the commits that they handed in. `open` says from when to when one of
+    them was open that has a folder or a branch in common with this item.
     """
 
     handed_in: Sequence[str] = ()
-    from_here: Sequence[str] = ()
     open: Sequence[tuple[float, float]] = ()
 
 
@@ -921,8 +919,8 @@ class _Comparisons:
         self._leave_out_what_was_there()
 
     @cached_property
-    def elsewhere(self) -> tuple[set[str], set[str]]:
-        """What other items handed in from a place of this one, and what anybody else has.
+    def elsewhere(self) -> set[str]:
+        """What another item handed in, or another branch or folder has, here or on a remote.
 
         Whoever has work that the item made or handed in since its start got from there what
         lies below it, if no log of a branch says that the branch was at it before. The same
@@ -930,8 +928,8 @@ class _Comparisons:
         """
         apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
         remotes = parity.read(self.repo, "rev-parse", *apart, "--remotes").decode()
-        items = self.around.items
-        others = [*items.handed_in, *self.around.tips, *remotes.split()]
+        handed = self.around.items.handed_in
+        others = [*handed, *self.around.tips, *remotes.split()]
         done = self.made | {*self.around.given}
         own = done - self.history.below(*self.starts).keys() | self.claimed
         # Git reads only the branches that have any of what is not published here.
@@ -942,7 +940,7 @@ class _Comparisons:
         there = {c: up for c, up in found.items() if c not in own}
         refs = ["refs/heads/" + name for name in self.around.names]
         were = [move[1] for ref in refs for move in parity.ref_moves(self.repo, ref)]
-        return {*_below(there, *items.from_here)}, {*_below(there, *others, *were)}
+        return {*_below(there, *others, *were)}
 
     @property
     def claimed(self) -> set[str]:
@@ -959,18 +957,19 @@ class _Comparisons:
     def _theirs(self) -> set[str]:
         """What was there before the start, is not published, and is somebody else's.
 
-        Never what this item handed in, if its own branch made it. First what other items of
-        the same folder or branch say: one handed it in from there, or was open when it was
-        made. Then whether the item's own branch made it, and who else has it.
+        Never what this item handed in, if its own branch made it. First whether another item
+        was open in the same folder or branch when it was made. Then whether the item's own
+        branch made it, and who else has it.
         """
         if not self.older:
             return set()
-        (from_here, there), spans = self.elsewhere, self.around.items.open
-        there = from_here | there - self.made
+        there, spans = self.elsewhere - self.made, self.around.items.open
         older, theirs, claimed = {*self.older}, set[str](), self.claimed
         for commit in reversed(self.older):
             when, below = self.history.times[commit], self.history.parents[commit]
-            open_here = any(a <= when <= b for a, b in spans) and commit not in claimed
+            # Git and the harness count whole seconds. What was made in the one in which an
+            # item closed counts as made after that.
+            open_here = any(a <= when < b for a, b in spans) and commit not in claimed
             # On top of the item's own work it cannot be left out alone.
             if (commit in there or open_here) and older.intersection(below) <= theirs:
                 theirs.add(commit)
@@ -1002,7 +1001,7 @@ class _Comparisons:
 
         That is what was there before the start, and what came from another branch since.
         """
-        found = {*self.older} | self.elsewhere[1] - self.made
+        found = {*self.older} | self.elsewhere - self.made
         return [c for c in self.history.parents if c in self.unpublished & found]
 
     def _leave_out_what_was_there(self) -> None:

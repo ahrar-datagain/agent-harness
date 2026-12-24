@@ -4029,7 +4029,7 @@ def _others(
     conn: sqlite3.Connection, wid: str, scope: work_scope.Scope
 ) -> dict[str, work_scope.Others]:
     """What the other items have in the repositories of this one, in two reads for any number."""
-    handed: dict[str, list[tuple[str, bool]]] = {name: [] for name in scope}
+    handed: dict[str, list[str]] = {name: [] for name in scope}
     here: dict[str, set[str]] = {name: set() for name in scope}
     for other, raw in conn.execute(
         "SELECT id, scope_json FROM work_items WHERE id != ? AND json_valid(scope_json)",
@@ -4037,15 +4037,14 @@ def _others(
     ):
         for name, sources in json.loads(raw).items():
             for source in sources if name in scope else ():
-                common = any(
+                if source["commit"]:
+                    handed[name].append(source["commit"])
+                if any(
                     source["checkout"] == mine["checkout"]
                     or source["branch"] == mine["branch"] != ""
                     for mine in scope[name]
-                )
-                if common:
+                ):
                     here[name].add(other)
-                if source["commit"]:
-                    handed[name].append((source["commit"], common))
     spans: dict[str, list[tuple[float, float]]] = {}
     for other, kind, when in conn.execute(
         """SELECT work_id, kind, created_at FROM work_events
@@ -4061,9 +4060,7 @@ def _others(
             times[-1] = (times[-1][0], when)
     return {
         name: work_scope.Others(
-            [commit for commit, _ in handed[name]],
-            [commit for commit, common in handed[name] if common],
-            [s for other in here[name] for s in spans.get(other, ())],
+            handed[name], [s for other in here[name] for s in spans.get(other, ())]
         )
         for name in scope
     }
