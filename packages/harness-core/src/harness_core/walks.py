@@ -161,6 +161,11 @@ class Service:
     def pause(self, seconds: float) -> None:
         self.stopping.wait_for(partial(self._over.wait, seconds))
 
+    def _go_on(self) -> None:
+        """End here once nobody waits for this any more. A part of an answer says nothing about the whole."""
+        if self._over.is_set() or self.stopping.asked:
+            raise KeyboardInterrupt
+
     def get[T](
         self, url: str, use: Callable[[http.client.HTTPResponse], T], key: str = ""
     ) -> T:
@@ -200,14 +205,14 @@ class Service:
             finally:
                 line.close()
 
-        while not self._over.is_set():
+        while True:
+            self._go_on()
             got = self.stopping.wait_for(once)
             if isinstance(got, tuple):
                 return got[0]
             if not got:
-                break
+                raise Stop("Colophon does not answer.")
             self.pause(got.pop(0))
-        raise Stop("Colophon does not answer.")
 
     def json(self, path: str) -> dict[str, Any]:
         """The answer, or nothing when there is no such thing."""
@@ -264,9 +269,8 @@ class Service:
             return False
         is_page = media.suffix(name) == "html"
         digest, size, page = hashlib.sha256(), 0, bytearray()
-        while not (self._over.is_set() or self.stopping.asked):
-            if not (piece := answer.read(MIB)):
-                break
+        while piece := answer.read(MIB):
+            self._go_on()
             digest.update(piece)
             size += len(piece)
             page += piece if is_page else b""
@@ -417,6 +421,7 @@ def publish(call: Call) -> dict[str, Any]:
         lines.append(line)
         call.say(line)
 
+    area = call.config.state / "walks" / subject
     said: tuple[str, ...] = ()
     last: dict[str, Any] | None = None
     service: Service | None = None
@@ -424,10 +429,9 @@ def publish(call: Call) -> dict[str, Any]:
         last = receipts.latest_walk(call.config, call.workspace, subject)
         if wrong := _wrong_words(call):
             raise Stop(wrong)
-        base = call.config.ensure_state_dir(call.config.state / "walks")
+        base = call.config.ensure_state_dir(area.parent)
         lock = files.exclusive_lock(base / f"{subject}.lock", timeout_s=0)
         with lock:
-            area = base / subject
             fs.owned_tree(area, root=base)  # Left by a run that was killed.
             try:
                 call.config.ensure_state_dir(area)
@@ -456,7 +460,7 @@ def publish(call: Call) -> dict[str, Any]:
             say("Older versions were not looked at. Later: harness ui publish --due")
     if said and result["state"] == "proven":
         say(
-            f"The private copy of this walk stays here: {said[0]}. harness gc names it."
+            f"The private copy of this walk stays in {area}. {said[0]}. harness gc names it."
         )
     elif said:
         sent = result["state"] == "not_finished"

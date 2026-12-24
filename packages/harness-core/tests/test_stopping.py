@@ -79,6 +79,19 @@ def test_nobody_waits_any_longer_for_what_hangs() -> None:
     assert not done
 
 
+def test_work_that_ended_because_of_the_note_has_no_result() -> None:
+    with listening() as stopping:
+
+        def work() -> str:
+            os.kill(os.getpid(), signal.SIGTERM)
+            while not stopping.asked:
+                time.sleep(0.001)
+            return "a part"
+
+        with pytest.raises(KeyboardInterrupt):
+            stopping.wait_for(work)
+
+
 def test_a_program_is_read_to_its_end_however_long_it_talks() -> None:
     slow = "import sys, time\nfor _ in range(4): print('x' * 90_000, flush=True); time.sleep(0.15)"
     done = Stopping().run(

@@ -11,6 +11,7 @@ import base64
 import errno
 import hashlib
 import http.server
+import itertools
 import json
 import linecache
 import os
@@ -162,6 +163,7 @@ class Colophon(http.server.ThreadingHTTPServer):
         self.unnamed = "unlisted"
         self.door: dict[str, Any] = {}
         self.busy = 0
+        self.ending = "length"  # Or "chunked" or "closed": how whoever reads an answer learns that it is whole.
         self.replies: dict[str, tuple[int, bytes]] = {}
         self.bucket: dict[str, dict[str, Any]] = {}
         self.connections = [
@@ -230,7 +232,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         for name, value in headers.items():
             self.send_header(name.replace("_", "-"), value)
-        self.send_header("Content-Length", str(len(body)))
+        ending = self.server.ending if self.command == "GET" else "length"
+        if ending == "length":
+            self.send_header("Content-Length", str(len(body)))
+        elif ending == "chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            some = b"%x\r\n%b\r\n" % (len(body), body) if body else b""
+            body = some + b"0\r\n\r\n"
         self.end_headers()
         self.wfile.write(body)
 
@@ -673,6 +681,7 @@ def test_a_run_killed_anywhere_is_finished_by_the_same_command(
 
 
 SIGNS = [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT]
+BUCKET = '[walks]\nrecordings = "bucket"\n'
 
 
 @pytest.mark.parametrize("moment", MOMENTS)
@@ -710,6 +719,50 @@ def test_a_signal_that_wakes_nobody_ends_the_run_all_the_same(
     assert time.monotonic() - struck[0] < 5, said
     over.set()
     assert code == 3 and "It was stopped." in said and _copies() == [], said
+
+
+@pytest.mark.parametrize(
+    ("ending", "bucket"),
+    [("length", ""), ("chunked", ""), ("closed", ""), ("closed", BUCKET)],
+)
+def test_an_answer_that_a_signal_cuts_short_is_never_judged(
+    here: Here, ending: str, bucket: str
+) -> None:
+    """A signal with each request of an open walk, one run after the other, and the answer right behind it."""
+    (here.workspace / ".harness.toml").write_text(bucket)
+    here.colophon.ending = ending
+    hit, numbers = 0, itertools.count(1)
+    struck: list[str] = []
+
+    def strike(now: str) -> None:
+        if now.startswith("GET ") and next(numbers) == hit:
+            struck.append(now)
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.02)
+
+    here.colophon.at = strike
+    # The first time from nothing. Then with everything there, so each run makes the same requests up to the last.
+    for _ in range(2):
+        hit = 0
+        while True:
+            hit, numbers, before = hit + 1, itertools.count(1), len(struck)
+            code, said = here.run(*OPEN)
+            if len(struck) == before:
+                break
+            if code == 0:
+                assert "Older versions were not looked at." in said, said
+                continue
+            assert code == 3 and _copies() == [], said
+            why = [line for line in said.splitlines() if line.startswith("NOT ")]
+            assert len(why) == 1 and why[0].endswith(". It was stopped."), (
+                f"{struck[-1]}: {said}"
+            )
+            assert " changed, " not in said or " 0 changed, 0 removed" in said, said
+        assert code == 0 and "May be deleted here: 6 of 6" in said, said
+    assert len(here.colophon.sites["walk-garden"]["versions"]) == 1
+    # Each kind of answer was among them: a list, a file read back, and what a stranger gets.
+    for kind in ("/files", "/files/walk.css", "GET /walk-garden/"):
+        assert any(one.endswith(kind) for one in struck), struck
 
 
 @pytest.mark.parametrize("sign", SIGNS)
@@ -831,7 +884,9 @@ def test_a_private_copy_that_stays_is_named_and_the_walk_is_finished_all_the_sam
     monkeypatch.setattr(fs, "owned_tree", owned_tree)
     code, said = here.run()
     assert code == 0 and "May be deleted here: 6 of 6" in said and "NOT " not in said
-    assert "The private copy of this walk stays here" in said and "errno=EIO" in said
+    kept = paths.resolve().state / "walks" / "walk-garden"
+    assert f"The private copy of this walk stays in {kept}. " in said
+    assert "errno=EIO" in said
     monkeypatch.undo()
 
 
@@ -983,7 +1038,6 @@ def _many_files(folder: Path) -> None:
         (folder / f"{one}.css").touch()
 
 
-BUCKET = '[walks]\nrecordings = "bucket"\n'
 SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
 _LEFTOVER = _both(
     _write("old.png", PNG),
