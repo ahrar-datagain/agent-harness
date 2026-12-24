@@ -536,6 +536,9 @@ class _Look:
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
+            if "threads" not in last:
+                # What was known here cannot be read either. The others still know it.
+                return False
             said = {THREADS: {**last, "trouble": seen.trouble}}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})

@@ -15,6 +15,14 @@ Same place, another thread: "Export by batch" on agents-2 (running) also changes
 Settle it directly with that thread, and copy the lead only on a decision. Write to it now: `t3_thread_send(…)`
 ```
 
+- **A line comes only if there is something to do.** That is one of three things:
+  - What the two share is a tenth or more of what one of them changes. Whoever takes away or rewrites a whole file shares
+    every place in it. Then all that they share is named.
+  - Both have a migration with the same number.
+  - Both changed the same function within an hour of each other, and no more than three threads change it. What more of
+    them change is mostly a large screen or a helper of many tests.
+- **Everything else is a small part and only listed**, in `harness radar` and `harness radar who`. Most threads of a large
+  project share something small with many others. A small part that grows is told then.
 - **Both are told**, each by its own machine, and once for each pair and place. More edits there are no new reason.
 - **Only one of the two is asked to write**, the one whose change made them meet. The other one reads "It has been told
   to write to you, so answer there", and the call for the case that nothing comes by its next turn.
@@ -22,7 +30,7 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
 - A child thread that is done is named as finished, with the thread it worked for. A message to it would start a new task.
 - What was there before the list first knew both machines is only listed. As soon as one of the two changes that place
   again, both are told.
-- More than 20 threads at one place are one line with their number.
+- More than 20 threads at one place are told nothing. `harness radar` shows them as one line with their number.
 
 **It is settled once both have heard from each other**, counted from half an hour before it began. T3 records who writes
 to whom, so nobody reports it. Until then `harness radar` shows it as not answered.

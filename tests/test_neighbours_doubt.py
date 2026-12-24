@@ -218,6 +218,65 @@ def test_a_part_that_nobody_can_use_stops_nothing_else(
     assert len(tried) <= 2
 
 
+def test_a_part_that_did_not_fit_is_tried_again_after_a_while(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.thread("alpha")
+    one.look()
+    now, real = time.time(), neighbours_list.overlaps
+    rows = [
+        (
+            "bad",
+            f"repo:{n}",
+            1,
+            now,
+            neighbours_list.packed({**REPO, "name": "odd"}, now),
+        )
+        for n in range(25)
+    ]
+    with neighbours.writing(one.config.state) as db:
+        db.execute("INSERT INTO machines VALUES('bad', 'bad', ?, ?)", (now, now))
+        db.executemany("INSERT INTO parts VALUES(?, ?, ?, ?, ?)", rows)
+    tried = list[int]()
+
+    def overlaps(all_: neighbours_list.World, here: str) -> neighbours_list.Found:
+        tried.append(1)
+        if "odd" in all_.names.values():
+            raise TypeError("unhashable")
+        return real(all_, here)
+
+    def compares(later: float = 0) -> tuple[int, int]:
+        tried.clear()
+        with monkeypatch.context() as patch, neighbours.writing(one.config.state) as db:
+            patch.setattr(neighbours_list, "overlaps", overlaps)
+            patch.setattr(time, "time", lambda: now + later)
+            neighbours_list.compare(db, one.config.state, one.id, now + later)
+            (said,) = db.execute("SELECT said FROM kept WHERE name = 'odd'").fetchone()
+        return len(tried), len(json.loads(said)["of"])
+
+    # However many there are, they are looked for once, and again after an hour, without being kept twice.
+    first = compares()
+    assert first[0] > 25 and first[1] == 25 and compares() == (1, 25)
+    assert compares(4000) == first
+
+
+def test_a_list_and_a_t3_that_cannot_be_read_say_nothing(
+    one: Machine, another: Callable[[str], Machine]
+) -> None:
+    two = another("two")
+    pair(one, two)
+    with neighbours.writing(one.config.state) as db:
+        ask = "UPDATE parts SET said = x'00' WHERE machine = ? AND name = 'threads'"
+        db.execute(ask, (one.id,))
+    one.sql("ALTER TABLE orchestration_v2_projection_threads RENAME TO newer")
+    assert not one.look()
+    one.meets(two)
+    assert "alpha" in listed(two), "the others still know it"
+    one.sql("ALTER TABLE newer RENAME TO orchestration_v2_projection_threads")
+    one.look()
+    assert "alpha" in listed(one)
+
+
 def kept_parts(machine: Machine) -> list[dict[str, Any]]:
     with neighbours.opened(machine.config.state) as db:
         assert db
@@ -279,12 +338,6 @@ def test_no_name_can_add_a_line_or_a_command(
     shown = "\n".join(neighbours.render(one.seen("alpha"), time.time()))
     assert all(c.isprintable() or c == "\n" for c in said + shown)
     assert "a'b" in first and path not in str(listed(one)["beta"]["changes"])
-
-
-def test_a_command_with_the_name_of_a_file_does_only_what_it_says() -> None:
-    crowd = dict(peer="", crowd=30, repo="project", place="", path="app.py; x | sh")
-    (said,) = neighbours.about([crowd], time.time())
-    assert "`harness radar who 'app.py; x | sh'`" in said
 
 
 def test_a_copied_disk_is_no_second_machine_and_not_the_first_one(
@@ -577,15 +630,12 @@ def test_a_note_that_cannot_be_written_loses_nothing(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = one.config.state
-    neighbours.lay(
-        state,
-        {
-            "mcp:alpha": [
-                {"repo": "r", "path": "p", "place": "f", "peer": "", "crowd": 30}
-            ]
-        },
-        set(),
-    )
+    # A crowd lies there from an older harness. It is told to nobody any more.
+    where = {"repo": "r", "path": "p", "place": "f"}
+    about = dict(title="b", state="running", last=0, finished=False, parent="")
+    who = {**about, "machine": "one", "heard": time.time(), "begins": True}
+    ready = [{**where, "peer": "", "crowd": 30}, {**where, **who, "peer": "m\tmcp:b"}]
+    neighbours.lay(state, {"mcp:alpha": ready}, set())
     monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:alpha")
     turn = {"cwd": str(one.root), "prompt": "go on"}
 
@@ -599,7 +649,8 @@ def test_a_note_that_cannot_be_written_loses_nothing(
     # A helper of Antigravity has the conversation of its parent as its root, and does not take its news.
     helper = {**turn, "conversationId": "b", "rootConversationId": "a"}
     assert neighbours.at_event(helper, state) == ""
-    assert "30 other threads" in neighbours.at_event(turn, state)
+    said = neighbours.at_event(turn, state)
+    assert "also changes f in p (r)" in said and "30" not in said
 
 
 def test_only_what_can_change_a_file_calls_for_a_look(
