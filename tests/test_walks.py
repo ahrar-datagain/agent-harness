@@ -980,7 +980,7 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
         )
     ),
     # A link that only this machine or its network can open.
-    (_body("<a href='http://nucleus:3000/a'>x</a>"), "links to nucleus. A"),
+    (_body("<a href='http://buildbox:3000/a'>x</a>"), "links to buildbox. A"),
     (_body("<a href='http://192.0.2.7:3000/'>x</a>"), "links to 192.0.2.7"),
     (_body("<a href='http://[::1]:3000/'>x</a>"), "links to ::1"),
     (_body("<a href='https://qa.internal/x'>x</a>"), "links to qa.internal"),

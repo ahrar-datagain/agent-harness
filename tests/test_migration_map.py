@@ -1583,7 +1583,7 @@ def test_a_given_number_is_taken_from_then_on(world: World, begun: list[Path]) -
     assert "next free 1158" in turn(world, one)[0]
     page = (
         "",
-        "1187-1189 = SMARTPAY-775",
+        "1187-1189 = SHOP-775",
         "  1242 = 438's author columns ",
         "1244: checked price, 990/1015",
     )
@@ -1609,21 +1609,21 @@ def test_a_given_number_is_taken_from_then_on(world: World, begun: list[Path]) -
 
 def test_all_or_nothing_and_it_says_who_has_the_others(world: World) -> None:
     one, gone = world.branch("one"), world.branch("gone")
-    works_on(world, "SMARTPAY-1", "mcp:launch:one", one)
+    works_on(world, "SHOP-1", "mcp:launch:one", one)
     world.add(one, "1158_bills", "UPDATE a SET b = 1")
     assert ask(world, world.repo, "me")["revision"] == "1159"
-    assert give(world, "lead", "1160 = SMARTPAY-7", by="the owner")["ok"]
+    assert give(world, "lead", "1160 = SHOP-7", by="the owner")["ok"]
     world.add(gone, "1161_x", "UPDATE x SET b = 1")
     world.map()
     world.git("worktree", "remove", "--force", str(gone))
     world.git("branch", "-D", "gone")
-    page = "1157-1163 = SMARTPAY-9"
+    page = "1157-1163 = SHOP-9"
     before = locks.list_migrations(world.config, world.repo)
     refused = give(world, "lead", page)
     whose = [
-        "1158 bills is on one, of SMARTPAY-1",
+        "1158 bills is on one, of SHOP-1",
         "1159 belongs to me",
-        "1160 belongs to SMARTPAY-7, given by the owner",
+        "1160 belongs to SHOP-7, given by the owner",
         "1161 was here before or is on another machine",
     ]
     assert not refused["ok"] and refused["why"].startswith("others have some")
@@ -1641,14 +1641,14 @@ def test_all_or_nothing_and_it_says_who_has_the_others(world: World) -> None:
 def test_a_number_that_has_its_file_already_is_simply_done(world: World) -> None:
     """On the first day most numbers of a page have one, and its words can be anything."""
     one, two = world.branch("one"), world.branch("two")
-    works_on(world, "SMARTPAY-776", "mcp:launch:one", one)
+    works_on(world, "SHOP-776", "mcp:launch:one", one)
     world.add(one, "1158_bills", "UPDATE a SET b = 1")
     world.add(two, "1159_rows", "UPDATE b SET b = 1")
-    page = "1158 = SMARTPAY-776 part 2", "1159 = its index", "1160 = later"
+    page = "1158 = SHOP-776 part 2", "1159 = its index", "1160 = later"
     given = give(world, "lead", *page)
-    done = ["1158 bills is on one, of SMARTPAY-776", "1159 rows is on two"]
+    done = ["1158 bills is on one, of SHOP-776", "1159 rows is on two"]
     assert given["ok"] and [*given["done"].values()] == done and not given["left"]
-    said = "1158 · is 1158 (one) · SMARTPAY-776 part 2, given by lead"
+    said = "1158 · is 1158 (one) · SHOP-776 part 2, given by lead"
     assert listed(world)[0] == said and not world.said()
 
 
@@ -1670,22 +1670,22 @@ def test_it_is_settled_once_the_file_is_there(world: World) -> None:
     assert ask(world, one, "me")["revision"] == "1161"
 
 
-@pytest.mark.parametrize("whom", ["SMARTPAY-438", "mcp:launch:two"])
+@pytest.mark.parametrize("whom", ["SHOP-438", "mcp:launch:two"])
 def test_a_file_of_somebody_else_under_a_given_number_is_red(
     world: World, whom: str
 ) -> None:
     """That is the clash which this is for. Three hear it: whoever gave it, whoever it is for, and whoever took it."""
     one, two = world.branch("one"), world.branch("two")
-    works_on(world, "SMARTPAY-776", "mcp:launch:one", one)
-    works_on(world, "SMARTPAY-438", "mcp:launch:two", two)
+    works_on(world, "SHOP-776", "mcp:launch:one", one)
+    works_on(world, "SHOP-438", "mcp:launch:two", two)
     give(world, "lead", f"1158 = {whom}")
     world.add(one, "1158_rows", "UPDATE a SET b = 1")
     but = f", but 1158 belongs to {whom}, given by lead"
     for _ in range(2):
         for place, who, at in (
             ("one", "mcp:launch:one", "your branch"),
-            ("two", "mcp:launch:two", "one, of SMARTPAY-776"),
-            ("main", "lead", "one, of SMARTPAY-776"),
+            ("two", "mcp:launch:two", "one, of SHOP-776"),
+            ("main", "lead", "one, of SHOP-776"),
         ):
             assert world.four(place, [who])["red"] == [f"1158 rows is on {at}{but}"]
         assert not world.four("main", ["nobody"])["red"]
@@ -1696,7 +1696,7 @@ def test_a_file_of_somebody_else_under_a_given_number_is_red(
         give(world, "lead", f"1158 = {whom}")
     # Neither a closed ticket nor landing makes it good.
     with work.open_db(world.config, world.repo, write=True) as db:
-        db.execute("UPDATE work_items SET status = 'done' WHERE id = 'SMARTPAY-776'")
+        db.execute("UPDATE work_items SET status = 'done' WHERE id = 'SHOP-776'")
     at = f"1158 rows is on one{but}"
     assert world.four("main", ["lead"])["red"] == [at]
     world.publish("qa", "one")
@@ -1714,7 +1714,7 @@ def test_whoever_has_given_numbers_hears_what_next_gave(
 ) -> None:
     one = world.branch("one")
     ask(world, one, "early", now=int(time.time()) - 60)
-    give(world, "lead", "1190 = SMARTPAY-7")
+    give(world, "lead", "1190 = SHOP-7")
     world.map()
     assert len(turn(world, world.repo, "lead")) == 1
     assert ask(world, one, "me", slug="late")["revision"] == "1191"
@@ -1733,8 +1733,8 @@ def test_the_branch_of_a_ticket_reads_its_number(
     world: World, begun: list[Path]
 ) -> None:
     one = world.branch("one")
-    works_on(world, "SMARTPAY-438", "somebody", one)
-    give(world, "lead", "1190 = SMARTPAY-438")
+    works_on(world, "SHOP-438", "somebody", one)
+    give(world, "lead", "1190 = SHOP-438")
     world.map()
     said = "Migrations: reserved for you 1190 (given by lead) · next free 1191"
     assert turn(world, one, "another") == [said]
@@ -1856,11 +1856,11 @@ def test_a_number_whose_file_nobody_saw_on_a_branch(
 ) -> None:
     """The branch lies on another machine. Its file is seen only when it has landed."""
     a = world
-    give(a, "lead", "1158-1159 = SMARTPAY-438")
+    give(a, "lead", "1158-1159 = SHOP-438")
     a.map()
     a.add(a.repo, "1158_rows", "UPDATE a SET b = 1")
     a.publish("qa")
-    said = "1158 rows is on QA, nobody saw whose it is, and 1158 was for SMARTPAY-438, given by lead"
+    said = "1158 rows is on QA, nobody saw whose it is, and 1158 was for SHOP-438, given by lead"
     a.map()
     assert a.four("main", ["lead"])["plain"] == [said] and not a.said(red=True)
     a.map()
@@ -1876,7 +1876,7 @@ def test_a_number_whose_file_nobody_saw_on_a_branch(
 
 def test_a_file_that_was_seen_on_a_branch_lands_without_a_word(world: World) -> None:
     a = world
-    give(a, "lead", "1158 = SMARTPAY-438")
+    give(a, "lead", "1158 = SHOP-438")
     one = a.branch("one")
     a.add(one, "1158_rows", "UPDATE a SET b = 1")
     a.map()
@@ -2004,7 +2004,7 @@ def test_a_list_from_before_gets_the_new_column(world: World) -> None:
 
 def test_given_numbers_hold_up_no_hand_off(world: World) -> None:
     """They are written down for whoever comes next, and the text says how many there are."""
-    give(world, "lead", "1190-1192 = SMARTPAY-7")
+    give(world, "lead", "1190-1192 = SHOP-7")
     ask(world, world.repo, "me")
     actor = radar.Actor("another", "codex", True, observed=frozenset({"another"}))
     state = handoff.collect_state(world.config, world.repo, actor, full=True)
@@ -2028,23 +2028,21 @@ def test_the_command_takes_a_page_and_says_what_became_of_it(
 
     monkeypatch.chdir(world.repo)
     world.add(world.branch("one"), "1158_bills", "UPDATE a SET b = 1")
-    page = "1157 = old\n1158 = its bills\n1159-1161 = SMARTPAY-7\n"
+    page = "1157 = old\n1158 = its bills\n1159-1161 = SHOP-7\n"
     assert run("--by", "the owner", page=page) == (
         0,
         "3 numbers given out in app: next free 1162.\n"
         "On a branch or line, so done (2):\n  1157 third is on QA\n  1158 bills is on one\n",
     )
-    new = ("1161", "1162", "--for", "SMARTPAY-8")
+    new = ("1161", "1162", "--for", "SHOP-8")
     assert run(*new) == (
         3,
         "0 numbers given out in app: others have some of them, --rest gives the rest.\n"
-        "Left out (1):\n  1161 belongs to SMARTPAY-7, given by the owner\n",
+        "Left out (1):\n  1161 belongs to SHOP-7, given by the owner\n",
     )
     code, said = run(*new, "--rest", "--json")
     data = json.loads(said)
-    assert (code, data["given"]) == (0, {"1162": "SMARTPAY-8"}) and len(
-        data["left"]
-    ) == 1
+    assert (code, data["given"]) == (0, {"1162": "SHOP-8"}) and len(data["left"]) == 1
     code, said = run("12420", "--for", "me")
     assert code == 3 and "goes too far" in said and "--rest" not in said
     assert run(page="") == (0, "0 numbers given out in app: next free 1163.\n")

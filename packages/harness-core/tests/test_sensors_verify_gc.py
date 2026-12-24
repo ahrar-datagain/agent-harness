@@ -264,7 +264,7 @@ def test_apply_lean_shared_rules_preserves_custom_sections_and_headings(
         "## Personal Setup (keep verbatim)\n\n"
         "- Custom line one\n"
         "- Custom line two\n\n"
-        "## One checkout per repository (owner, 2026-12-02; SmartPay since 24 Nov)\n\n"
+        "## One checkout per repository (owner, 2026-12-02; Shop since 24 Nov)\n\n"
         + ("- Verbose old rule paragraph.\n" * 60)
         + "\n## Private Claude Only\n\n"
         "- Must survive untouched!\n\n"
@@ -329,7 +329,7 @@ def test_apply_lean_shared_rules_preserves_custom_sections_and_headings(
     assert "## Private Claude Only\n\n- Must survive untouched!" in updated
     assert "## Tail Section\n\n- Final custom line." in updated
     assert (
-        "## One checkout per repository (owner, 2026-12-02; SmartPay since 24 Nov)"
+        "## One checkout per repository (owner, 2026-12-02; Shop since 24 Nov)"
         in updated
     )
     assert "## No new test databases (owner, 2026-11-21)" in updated

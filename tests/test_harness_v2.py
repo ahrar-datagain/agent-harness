@@ -50,7 +50,7 @@ def _cfg(tmp_path: Path) -> paths.HarnessPaths:
 def test_cross_worktree_canonical_identity_and_shared_radar(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     # Multi-repo plain container (no .git at container root!) with Backend + Frontend
-    ws = tmp_path / "Smartpay"
+    ws = tmp_path / "Shop"
     be = ws / "Backend"
     fe = ws / "Frontend"
     _init_repo(be, "qa")
@@ -69,7 +69,7 @@ def test_cross_worktree_canonical_identity_and_shared_radar(tmp_path: Path) -> N
     _git(fe, "worktree", "add", "-b", "feat/bill", str(wt_root / "Frontend"))
 
     # resolve_workspace inside Backend worktree unifies to wt_root,
-    # and canonical_workspace maps wt_root back to Smartpay!
+    # and canonical_workspace maps wt_root back to Shop!
     assert radar.resolve_workspace(wt_root / "Backend", config=cfg) == wt_root.resolve()
     assert radar.canonical_workspace(wt_root) == ws.resolve()
     assert radar.workspace_id(wt_root) == radar.workspace_id(ws)

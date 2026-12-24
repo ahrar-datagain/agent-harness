@@ -343,14 +343,14 @@ def test_a_page_goes_there_whole(pair: Pair) -> None:
     a, b = pair.a, pair.b
     assert ask(a, a.repo, "x")["revision"] == "1158"
     b.add(b.branch("one"), "1159_bills", "UPDATE a SET b = 1")
-    refused = give(b, "lead", "1158-1160 = SMARTPAY-7")
+    refused = give(b, "lead", "1158-1160 = SHOP-7")
     assert not refused["ok"] and refused["left"] == {"1158": "1158 belongs to x"}
     assert pair.slots() == [("1158", "x")]
-    given = give(b, "lead", "1158-1160 = SMARTPAY-7", rest=True, by="the owner")
+    given = give(b, "lead", "1158-1160 = SHOP-7", rest=True, by="the owner")
     assert [*given["given"]] == ["1160"] and given["next"] == "1161"
     assert given["done"]["1159"].startswith("1159 bills is on one on ")
     slot = locks.list_migrations(a.config, a.repo)[-1]
-    assert (slot["owner_thread"], slot["given_by"]) == ("SMARTPAY-7", "the owner")
+    assert (slot["owner_thread"], slot["given_by"]) == ("SHOP-7", "the owner")
     pair.cut("255", "255")
     refused = give(b, "lead", "1170 = me")
     assert "can't be reached" in refused["why"] and not refused["given"]
@@ -584,7 +584,7 @@ def test_a_lost_list_comes_back_whole(pair: Pair) -> None:
     a, b = pair.a, pair.b
     assert [ask(b, b.repo, "y", slug=n)["revision"] for n in "ab"] == ["1158", "1159"]
     assert give_back(b, "y", "1159")["updated"] == 1
-    give(b, "lead", "1162 = SMARTPAY-7", by="the owner")
+    give(b, "lead", "1162 = SHOP-7", by="the owner")
     with locks.open_db(a.config, a.repo, write=True) as db:
         old = "INSERT INTO migration_slots(repo, revision, parent_revision, owner_thread, provider, created_at, updated_at)"
         db.execute(old + " VALUES('app', '1170', '1157', 'old', 'x', 1, 1)")
@@ -674,7 +674,7 @@ def test_a_list_that_was_lost_a_while_ago_is_completed(
     assert ask(b, b.repo, "y")["revision"] == "1158"
     with locks.open_db(a.config, a.repo) as db:
         db.execute("VACUUM INTO ?", (str(tmp_path / "backup"),))
-    give(b, "lead", "1162 = SMARTPAY-7")
+    give(b, "lead", "1162 = SHOP-7")
     pair.lose()
     if backup:
         ledger = locks.db_path(a.config, a.repo)
@@ -682,7 +682,7 @@ def test_a_list_that_was_lost_a_while_ago_is_completed(
     else:
         give(a, "x", "1161 = x")
     assert migration_giver.refresh(b.config, [b.repo]) == ""
-    got = {("1158", "y"), ("1162", "SMARTPAY-7")}
+    got = {("1158", "y"), ("1162", "SHOP-7")}
     assert {*pair.slots()} == got | (set() if backup else {("1161", "x")})
     assert ask(a, a.repo, "z")["revision"] == "1163"
 
