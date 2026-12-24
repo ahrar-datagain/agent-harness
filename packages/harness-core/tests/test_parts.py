@@ -15,7 +15,7 @@ from typing import Any, get_args
 
 import pytest
 
-from harness_core import parts
+from harness_core import parts, results
 from harness_core.errors import HarnessError
 from harness_core.run_service import ENDINGS, Ending, Outcome, nothing
 
@@ -108,7 +108,7 @@ class Stage:
             temp=self.temp,
             place=self.place,
             say=say,
-            seconds=self.seconds,
+            seconds={results.timed(name): s for name, s in self.seconds.items()},
         )
         done = back if self.shown.found is None else self.shown.end()
         return replace(done, ran_s=back.ran_s), self.shown.judge()

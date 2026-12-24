@@ -300,9 +300,11 @@ decides the cut and never the verdict. So about as many parts as the machine has
 cores for you are enough. Only the first run of a repository needs more.
 
 The times are in `durations/` in the state folder, one file for all worktrees of a
-repository. Each goes half the way to the new one, and one that is 30 days old is
-forgotten. Only tests that passed are measured. If the file cannot be read, the run
-says so and goes on without it. Delete it then.
+repository. It has a digest instead of each test's name, because the name can hold
+values and all of these times go along with the content. Each goes half the way to
+the new one, and one that is 30 days old is forgotten. Only tests that passed are
+measured. If the file cannot be read, the run says so and goes on without it. Delete
+it then.
 
 **`--on here`** does the same on this machine: on a clean copy of the commit and
 not in your folder. It is a trip like any other, so it needs a `[machines]` in

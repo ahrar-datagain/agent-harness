@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import venv
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -307,6 +308,27 @@ def test_a_whole_trip(world: World, capfd: pytest.CaptureFixture[str]) -> None:
     # A test that opens a socket below it needs the room that is left of 107 characters.
     short = next(row for row in out.splitlines() if row.startswith("TMPDIR="))[7:]
     assert len(short) < 25 and not Path(short).exists()
+
+
+def test_another_version_that_is_installed_there_has_no_say(
+    world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """For some hours our machines have two. Both ends of a trip are the code of whoever asked."""
+    there = world.base / "installed"
+    venv.create(there, symlinks=True)
+    (site,) = there.glob("lib/*/site-packages")
+    for name in trip.CODE:
+        file = site / "harness_core" / f"{name}.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("raise ImportError('another version')\n")
+    asked = [there / "bin/python", "-I", "-c", "import harness_core"]
+    assert b"another version" in subprocess.run(asked, capture_output=True, check=False).stderr  # fmt: skip
+    monkeypatch.setattr(sys, "executable", str(there / "bin/python"))
+    done = world.go('echo "$PYTHONPATH"; exit 3', tests=True)
+    assert done.outcome.exit_code == 3 and done.outcome.ended
+    # The plugin that writes the results and the times came along too.
+    assert capfd.readouterr().out.startswith(f"{world.there}/trip-")
+    assert world.nothing_left()
 
 
 # --- one case for each moment at which a side can go. The moments are in docs/room.md ---------------------------------

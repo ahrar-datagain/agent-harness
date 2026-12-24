@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import content, machines, room, trip
+from harness_core import content, machines, results, room, trip
 from harness_core.errors import HarnessError
 from harness_core.results import read_report
 from harness_core.run_service import Outcome, UserServices
@@ -265,7 +265,9 @@ def test_a_set_in_parts_on_this_machine(
 
     monkeypatch.setattr(trip, "travel", watched)
     (times,) = (state / "durations").glob("*.json")
-    for text, named in ((times.read_text(), passed), ("{", set[str]())):
+    # What travels has the times of tests of other commits too, so it names none.
+    timed = {results.timed(name) for name in passed}
+    for text, named in ((times.read_text(), timed), ("{", set[str]())):
         times.write_text(text)
         assert harness_cli.main([*ask, "--", *pytest_run]) == 1
         said = capfd.readouterr().err

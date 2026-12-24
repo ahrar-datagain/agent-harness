@@ -91,6 +91,11 @@ def took(value: object) -> float:
     raise ValueError
 
 
+def timed(name: str) -> str:
+    """How a test is called where only its time counts. Its name can hold values, and those stay where it ran."""
+    return hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
 def _seconds(rows: Sequence[Sequence[str]]) -> dict[str, float]:
     """How long each test that passed took. A skipped one says nothing about the next time, and a failed one may have hung."""
     passed = {name for said, name in rows if said == "passed"}

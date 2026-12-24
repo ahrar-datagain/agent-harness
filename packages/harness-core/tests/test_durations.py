@@ -2,13 +2,16 @@
 
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
 from harness_core import durations, paths
 from harness_core.errors import HarnessError
+from harness_core.results import timed
 
 DAY = date(2026, 12, 24)
 
@@ -26,6 +29,10 @@ def repository(at: Path) -> Path:
     return at
 
 
+def under(**seconds: float) -> dict[str, float]:
+    return {timed(name): s for name, s in seconds.items()}
+
+
 def test_a_time_goes_half_the_way_and_all_worktrees_share_it(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
@@ -37,7 +44,7 @@ def test_a_time_goes_half_the_way_and_all_worktrees_share_it(
     assert not (config.state / "durations").exists()
     durations.learn(config, repo, {"a": 4.0, "b": 1.0})
     durations.learn(config, beside, {"a": 8.0, "c": 2.0})
-    assert durations.known(config, repo) == {"a": 6.0, "b": 1.0, "c": 2.0}
+    assert durations.known(config, repo) == under(a=6.0, b=1.0, c=2.0)
     assert durations.known(config, other) == {}
 
 
@@ -48,12 +55,28 @@ def test_a_test_that_nobody_runs_any_more_is_forgotten(
     durations.learn(config, repo, {"old": 1.0, "still": 1.0}, DAY)
     durations.learn(config, repo, {"still": 1.0}, DAY + timedelta(days=20))
     durations.learn(config, repo, {"new": 1.0}, DAY + timedelta(days=29))
-    assert {*durations.known(config, repo)} == {"old", "still", "new"}
+    assert durations.known(config, repo) == under(old=1.0, still=1.0, new=1.0)
     durations.learn(config, repo, {"new": 1.0}, DAY + timedelta(days=30))
-    assert {*durations.known(config, repo)} == {"still", "new"}
+    assert durations.known(config, repo) == under(still=1.0, new=1.0)
     (file,) = (config.state / "durations").glob("*.json")
-    names = [name for day in json.loads(file.read_text()).values() for name in day]
-    assert sorted(names) == ["new", "still"]
+    tests = [test for day in json.loads(file.read_text()).values() for test in day]
+    assert sorted(tests) == sorted(under(still=1.0, new=1.0))
+
+
+def test_runs_that_end_at_the_same_moment_all_count_and_no_name_is_kept(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo, start = repository(tmp_path / "a"), Barrier(8)
+
+    def end(run: int) -> None:
+        start.wait()
+        durations.learn(config, repo, {f"test_a.py::test[value-{run}]": 1.0 + run})
+
+    with ThreadPoolExecutor(8) as pool:
+        assert [*pool.map(end, range(8))] == [None] * 8
+    assert sorted(durations.known(config, repo).values()) == [1.0 + n for n in range(8)]
+    for file in (config.state / "durations").iterdir():
+        assert "value" not in file.read_text() and file.stat().st_mode & 0o77 == 0
 
 
 @pytest.mark.parametrize(

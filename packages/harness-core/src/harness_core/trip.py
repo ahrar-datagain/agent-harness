@@ -396,7 +396,7 @@ def travel(
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
     passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
     size, the limit and the wait given. Then only what a part printed that did not pass comes out here. `seconds` is how
-    long each test took before, for the cut.
+    long each test took before, for the cut, under what `results.timed` makes of its name.
 
     `needs` are tools that the other end has to have, by name. The commands in `prepare` run there once, before the
     content is compared with the commit, and their time is taken off the limit of what comes next.

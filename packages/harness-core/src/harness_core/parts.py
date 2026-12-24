@@ -137,6 +137,8 @@ def run(
     """Find the tests, cut them, and run the parts. Only one part at a time waits in line.
 
     The next one joins when that one has started. Otherwise whoever comes a minute later waits for the whole set.
+    `seconds` has the time of a test under what `results.timed` makes of its name.
+
     What comes back is only how the search ended, and the time of all. How the set ended is for the caller to say. So
     he hears of every part, also of one that was never tried. Of one that he does not hear of, nobody knows anything.
     """
@@ -185,7 +187,9 @@ def run(
     found, text, _ = one(FIND, "finding the tests", (), lambda: None)
     if found.outcome in STOPS:
         return found  # There is no plan, and this says why.
-    chosen = cut(all_found(found, text), count, seconds)
+    names = all_found(found, text)
+    both = ((name, seconds.get(results.timed(name))) for name in names)
+    chosen = cut(names, count, {name: s for name, s in both if s is not None})
     say({"parts": chosen, "found": text, "outcome": found.to_dict()})
 
     def part(number: int, begun: Callable[[], None]) -> Outcome:
