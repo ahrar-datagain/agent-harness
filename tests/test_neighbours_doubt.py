@@ -1238,13 +1238,20 @@ def test_what_fails_is_tried_less_and_less_and_holds_up_nobody(
         return real(memory, asked, *more)
 
     monkeypatch.setattr(neighbours_look, "_repository", fails)
+    keeps, written = neighbours_look._Look.keep, list[int]()  # pyright: ignore[reportPrivateUsage]
+
+    def counted(self: Any, said: Any) -> None:
+        written.extend([at_] * (said.keys() == {"failed"}))
+        keeps(self, said)
+
+    monkeypatch.setattr(neighbours_look._Look, "keep", counted)  # pyright: ignore[reportPrivateUsage]
     for at_ in (0, 2, 4, 6, 8, *range(30, 1080, 30)):
         order.clear()
         one.ask(box / "good")
         one.look(now + at_)
         assert not at_ or order in (["good"], ["good", "bad"])
     # After half a minute, one, two, four, and from then on every five.
-    assert tried == [0, 30, 90, 210, 450, 750, 1050]
+    assert tried == written == [0, 30, 90, 210, 450, 750, 1050]
 
 
 def test_a_repository_in_which_git_hangs_costs_one_step_and_not_the_look(
@@ -1306,7 +1313,7 @@ def test_whatever_had_no_time_is_next_and_keeps_its_distance(one: Machine) -> No
 def test_what_failed_and_is_gone_is_forgotten(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A folder, a thread that was settled, and a project that was switched off."""
+    """A folder that was taken away, and a thread that was settled."""
     real = own_changes.loose
 
     def fails(checkout: Path, languages: str) -> Any:
@@ -1338,6 +1345,75 @@ def test_what_failed_and_is_gone_is_forgotten(
         assert db.execute("SELECT said FROM kept WHERE name = 'failed'").fetchall() == [
             ("{}",)
         ]
+
+
+def test_a_project_that_is_switched_off_fails_no_more(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its folder could not be read, so nobody knew of which repository it is, and it counted in every project."""
+    one.thread("alpha")
+    box = in_a_box(one)
+    real = own_changes.checkouts
+
+    def fails(folder: Path) -> Any:
+        if folder == Path(os.path.realpath(box)):
+            raise PermissionError
+        return real(folder)
+
+    monkeypatch.setattr(own_changes, "checkouts", fails)
+    now = time.time()
+    one.ask(box)
+    one.look(now)
+    said = one.seen("alpha")["machines"][0]["unread"]
+    assert said == [f"could not read {box.name} (PermissionError)"]
+    radar.configure(one.config, box, enabled=False)
+    for later in (700, 1400):
+        one.ask(box)
+        one.look(now + later)
+        assert not one.seen("alpha")["machines"][0]["unread"], later
+
+
+def test_what_rests_in_a_folder_costs_nothing_when_somebody_works_beside_it(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = one.home / "Documents/box"
+    for name in ("bad", "good"):
+        at = box / name
+        at.mkdir(parents=True)
+        (at / "app.py").write_text(CODE)
+        one.git("init", "-q", "-b", "main", at=at)
+        one.git("add", "-A", at=at)
+        one.git("commit", "-qm", name, at=at)
+    one.thread("alpha", folder=box)
+    real, whole = own_changes.loose, neighbours_look._repository  # pyright: ignore[reportPrivateUsage]
+    read, tried = list[str](), list[str]()
+
+    def fails(checkout: Path, languages: str) -> Any:
+        if checkout.name == "bad":
+            tried.append("bad")
+            raise HarnessError("leak_git_failed")
+        return real(checkout, languages)
+
+    def counted(memory: Any, asked: Any, *more: Any) -> Any:
+        read.append(asked.git.parent.name)
+        return whole(memory, asked, *more)
+
+    monkeypatch.setattr(own_changes, "loose", fails)
+    monkeypatch.setattr(neighbours_look, "_repository", counted)
+    now = time.time()
+    one.look(now)
+    assert sorted(read) == ["bad", "good"]
+    for later in (5, 10, 15):
+        read.clear()
+        one.ask(box / "good")
+        one.look(now + later)
+        assert read == ["good"]
+    # Nor when somebody works in it, until its time has come.
+    for later in (20, 25, 30):
+        assert len(tried) == 1
+        one.ask(box / "bad")
+        one.look(now + later)
+    assert len(tried) == 2
 
 
 def test_a_look_that_is_cut_off_does_not_begin_again_with_what_failed(

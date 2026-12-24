@@ -540,7 +540,8 @@ class _Look:
             if git in of_git
         }
         again = {git for git in of_git if self.again(git)}
-        touched = (self.due | again | of_git.keys() - short.keys()) & of_git.keys()
+        never = of_git.keys() - short.keys() - self.failed.keys()
+        touched = (self.due | again | never) & of_git.keys()
         told: dict[str, set[str]] = defaultdict(set)
         open_: dict[str, set[str]] = defaultdict(set)
         with neighbours.writing(state) as db:
@@ -725,6 +726,8 @@ class _Look:
 
                 def one_of_them(at: str, off: Collection[str] = off) -> Row:
                     if at in off:
+                        # Nothing in it is read any more, so nothing in it can fail.
+                        self.failed.pop(f"{at}/", None)
                         return {"checkouts": [], "links": [], "loose": {}, "read": []}
                     return self.read(languages, at, named, folders[at])
 
@@ -812,7 +815,7 @@ class _Look:
             )
             said: Row = before.get("loose", {}).get(checkout, {})
             known = before and [checkout, git] in before["checkouts"]
-            if not known or not inside or meant or checkout in self.failed:
+            if not known or not inside or meant or self.again(checkout):
                 read.append(git)
                 ask = partial(_loose, Path(checkout), languages, said)
                 said = self.tries(checkout, ask, said)
