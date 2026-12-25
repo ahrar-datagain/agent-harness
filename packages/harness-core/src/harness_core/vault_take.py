@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -104,6 +105,8 @@ _MAYBE: Final = (
     " command."
 )
 _STANDS: Final = "Tell the person once that it still stands in that message, and can be changed when it suits them."
+KNOWS_WHOSE: Final = "agent-harness: the entry of a hook says whose it is"
+"""The doctor looks for this line in the version that a hook starts. One without it takes no file away from Codex."""
 _running: Final[list[subprocess.Popen[bytes]]] = []
 """They go on without us. Python would complain about one that nobody holds any more."""
 
@@ -126,8 +129,14 @@ def _begin(folder: str, *, answers: bool) -> subprocess.Popen[bytes]:
 # ---- A card ----------------------------------------------------------------------------------------------------------
 
 
-def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
-    """After a card of T3: what the agent that opened it hears. Empty if there is nothing to keep, or nobody wants it."""
+def card(
+    args: Mapping[str, Any], got: Mapping[str, Any], folder: str, agent: str = ""
+) -> str:
+    """After a card of T3: what the agent that opened it hears. Empty if there is nothing to keep, or nobody wants it.
+    ``agent`` is whose hook this is, as the entry of the hook says. Nothing else knows it: Codex tells its hooks nothing.
+
+    One in `never` gets no value out of a card, whatever the card says of it and whatever comes of it. So T3's files are read
+    and gone before anything is asked or started that can fail or take long."""
     files: object = got.get("files") or {"value": got.get("file")}
     found = cast(Row, files) if isinstance(files, dict) else {}
     if not any(found.values()) and not got.get("secretRef"):
@@ -139,17 +148,21 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
         **{key: str(args.get(key) or "") for key in ("label", "reason", "url")},
         "fields": cast(list[Any], fields) if isinstance(fields, list) else [],
         "files": found,
+        "agent": agent,
+        "gone": "",
         # Not from a person: the agent has passed on what one had written in the conversation.
         "chat": bool(args.get("value")),
     }
     try:
         rules = vault_rules.lists(paths.resolve())
-        said["take"] = "card" in rules["take"]
+        take, never = "card" in rules["take"], agent in rules["never"]
         if not any(found.values()):
             passes = _PASSES.search(f"{said['label']} {said['reason']}")
-            return _REF if said["take"] and not passes else ""
-        if not said["take"] and not rules["never"]:
-            return ""
+            return _REF if take and not never and not passes else ""
+        if never:
+            _take_away(said)
+        if not take:
+            return said["gone"]
         child = _begin(folder, answers=True)
         try:
             out, _ = child.communicate(json.dumps(said).encode(), WAIT_S)
@@ -157,25 +170,62 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
             # Nobody listens there any more, so the name comes to the thread at a later step (`main`).
             assert child.stdout
             child.stdout.close()
-            return "What was typed into this card is on its way into the vault. You hear its name at a later step, and `harness vault` shows it."
+            hears = "You hear its name at a later step, and `harness vault` shows it."
+            if not os.environ.get("T3CODE_THREAD_ID"):
+                hears = "`harness vault` shows its name then."
+            return f"What was typed into this card is on its way into the vault. {hears} {said['gone']}".strip()
     except OSError, HarnessError:
-        return ""
-    return out.decode(errors="replace").strip()
+        return said["gone"]
+    return out.decode(errors="replace").strip() or said["gone"]
 
 
-def _values(said: Row) -> tuple[dict[str, str], list[str], list[Path]]:
-    """What stands in T3's files, by field, which of it may be read, and the files. Nothing from any other folder."""
+def _take_away(said: Row) -> None:
+    """Read T3's files into ``said`` and remove them. In ``gone`` stands what the agent hears if nothing else comes of it."""
+    from harness_core import creds
+
+    said["typed"] = typed = dict[str, str]()
+    agent, files = said["agent"], cast(dict[str, Any], said["files"])
+    there = {name: file for name, one in files.items() if (file := _t3_file(one))}
+    for name, file in there.items():
+        with suppress(OSError):
+            typed[name] = file.read_text(errors="surrogateescape")
+        with suppress(OSError, HarnessError):
+            creds.shred(file, root=_t3_files())
+        with suppress(OSError):
+            # What can't be written over can go all the same.
+            file.unlink(missing_ok=True)
+    if any(one and os.path.lexists(str(one)) for one in files.values()):
+        said["gone"] = (
+            f"A file of this card could NOT be removed. {agent} is to get no value here, so don't open it, and tell the person"
+            " at once that they have to remove it."
+        )
+    elif there:
+        said["gone"] = (
+            f"The file of this card is gone, because {agent} is to get no value here. Ask your lead to have this step done by"
+            " an agent that may."
+        )
+
+
+def _text(said: Row, name: str) -> str | None:
+    """What a person has typed into this field. Nothing from any folder but T3's."""
+    if "typed" in said:
+        return said["typed"].get(name)
+    file = _t3_file(said["files"][name])
+    return file.read_text() if file else None
+
+
+def _values(said: Row) -> tuple[dict[str, str], list[str]]:
+    """What a person has typed, by field, and which of it may be read."""
     asked = [cast(Row, one) for one in said["fields"] if isinstance(one, dict)]
     open_ = {str(one.get("name")) for one in asked if one.get("secret") is False}
     values: dict[str, str] = {}
     shown: list[str] = []
-    at: list[Path] = []
-    for name, path in cast(dict[str, Any], said["files"]).items():
-        if (file := _t3_file(path)) is None:
+    for at, name in enumerate(cast(dict[str, Any], said["files"]), 1):
+        if (text := _text(said, name)) is None:
             continue
-        value = as_typed(file.read_text())
+        value = as_typed(text)
         plain = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-_")[:28]
-        field = plain if FIELD.fullmatch(plain) else f"field-{len(at) + 1}"
+        field = plain if FIELD.fullmatch(plain) else f"field-{at}"
         # Two names of a card can come out as one here, and each has a value of its own.
         tries = (f"{field}-{n}" for n in itertools.count(2))
         field = next(
@@ -183,11 +233,10 @@ def _values(said: Row) -> tuple[dict[str, str], list[str], list[Path]]:
             for one in (field, *itertools.islice(tries, len(values) + 1))
             if one not in values
         )
-        at.append(file)
         if value.strip():
             values[field] = value
             shown += [field] * (name in open_)
-    return values, shown, at
+    return values, shown
 
 
 def _t3_files() -> Path:
@@ -208,66 +257,37 @@ def _short(text: str, hide: list[str]) -> str:
     return words if len(words) <= 200 else words[:197].rsplit(" ", 1)[0] + "..."
 
 
-def _of_a_card(said: Row, done: list[Row]) -> str:
-    """What the agent hears. One in `never` gets no value out of a card, whatever the card says of it and whatever comes of
-    it: T3's file goes in any case, and not only if the vault has taken what was in it."""
-    from harness_core import creds, vault
-
-    conf = paths.resolve()
-    me = vault.who(conf)
-    if me.agent not in vault_rules.lists(conf)["never"]:
-        return _from_card(said, done) if said["take"] else ""
-    files = [file for one in said["files"].values() if (file := _t3_file(one))]
-    text = ""
-    try:
-        text = _from_card(said, done) if said["take"] else ""
-    except HarnessError as exc:
-        text = _failed(exc.code)
-    finally:
-        for file in files:
-            creds.shred(file, root=_t3_files())
-    if files and not done:
-        text += (
-            f" The file of this card is gone, because {me.agent} is to get no value here. Ask your lead to have this step done"
-            " by an agent that may."
-        )
-    return text.strip()
-
-
 def _from_card(said: Row, done: list[Row]) -> str:
     """What the agent hears. In ``done`` comes what the vault has said to it."""
-    from harness_core import creds, vault
+    from harness_core import vault
+    from harness_core.memory import stores
 
     conf = paths.resolve()
-    me, rules = vault.who(conf), vault.settings(conf)
+    agent = said["agent"] = said["agent"] or stores.caller()
+    rules = vault.settings(conf)
     told = f"{said['label']} {said['reason']}"
     if _PASSES.search(told):
         return (
             "This was not put into the vault, because the card speaks of a code that passes or of a value that nobody keeps."
             " If it is needed again, ask with a card that says that it goes into the vault."
         )
-    values, shown, files = _values(said)
+    values, shown = _values(said)
     if not values:
         return ""
     hide = [value for one, value in values.items() if one not in shown]
     what = _short(said["reason"] or said["label"], hide) or "from a card"
     label = _short(said["label"], hide)
-
-    def gone() -> None:
-        """Whoever is not to have it holds only T3's copy of it, and it is safe with us now."""
-        for file in files:
-            creds.shred(file, root=_t3_files())
-
-    here = gone if me.agent in rules.never else lambda: None
     more: Row = {"shown": shown, "page": said["url"], "chat": said["chat"]}
-    got = vault.take(conf, label, what=what, fields=values, safe=here, **more)
+    got = vault.take(conf, label, what=what, fields=values, agent=agent, **more)
     done.append(got)
-    text = _told(got, me.agent, rules.keeper)
+    text = _told(got, agent, rules.keeper)
     if said["chat"] and got["state"] in ("new", "renewed", "later"):
         text += f" {_STANDS}"
     if got["never"]:
-        gone()
-        text += f" The file of this card is gone, because {me.agent} is to get no value here."
+        if "typed" not in said:
+            # Only the machine that keeps the vault says so.
+            _take_away(said)
+        text += f" {said['gone']}"
     return text
 
 
@@ -485,7 +505,7 @@ def main() -> None:
     """The program that `_begin` starts. What a card brings is said on its output, or to its thread if nobody listens there
     any more. Whatever goes wrong is said too, without a word of what was typed. Last of all the machines with a copy of an
     older value hear of it. That can take longer than anybody waits for a card, so it is a program of its own again."""
-    text = thread = ""
+    text = thread = gone = ""
     card = False
     done: list[Row] = []
     try:
@@ -493,13 +513,15 @@ def main() -> None:
         if said["do"] == "tell":
             _tell(said["done"])
             return
-        card = said["do"] == "card"
+        card, gone = said["do"] == "card", said.get("gone", "")
         thread = str(said.get("thread") or os.environ.get("T3CODE_THREAD_ID", ""))
-        text = _of_a_card(said, done) if card else _from_message(said, done)
+        text = _from_card(said, done) if card else _from_message(said, done)
     except HarnessError as exc:
         text = _failed(exc.code)
     except Exception as exc:
         text = _failed(type(exc).__name__)
+    if gone and not done:
+        text = f"{text} {gone}".strip()
     if card:
         try:
             os.write(1, text.encode())

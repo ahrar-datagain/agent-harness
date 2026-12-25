@@ -71,6 +71,10 @@ def entry(
     ]
     if acp:
         argv.append("acp")
+    if feature == "waiting" and event == "PostToolUse":
+        # Whose hook it is. It takes the file of a card away from whoever is to get no value, and nothing else tells it who
+        # that is: Codex gives its hooks no sign of itself.
+        argv.append("antigravity" if acp else "codex" if is_codex else "claude")
     if not all(s.isprintable() for s in argv):
         raise ValueError
     # Whatever runs after every step ends in the shell nearly always, before Python starts.

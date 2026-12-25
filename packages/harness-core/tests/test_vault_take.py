@@ -52,9 +52,9 @@ def file(name: str, value: str) -> str:
     return str(at)
 
 
-def ask(answer: dict[str, Any], **asked: Any) -> str:
+def ask(answer: dict[str, Any], agent: str = "claude", **asked: Any) -> str:
     asked = {"label": "Key of the mail service", "reason": "To send mail"} | asked
-    return vault_take.card(asked, answer, os.getcwd())
+    return vault_take.card(asked, answer, os.getcwd(), agent)
 
 
 def one(value: str = VALUE, **asked: Any) -> str:
@@ -252,15 +252,13 @@ def test_whoever_gets_no_value_loses_the_file_of_its_card_and_others_do_not(
     conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at = paths.t3_home() / "userdata/secrets/files/a1"
-    monkeypatch.delenv("CLAUDECODE")
-    monkeypatch.setenv("CODEX_THREAD_ID", "x")
-    said = one()
-    assert "codex may not use it" in said and at.exists()
-    settings(conf, "never = ['codex']")
-    said = one("Second-Invented-2")
-    assert "is to get no value" in said and not at.exists()
-    monkeypatch.delenv("CODEX_THREAD_ID")
-    monkeypatch.setenv("CLAUDECODE", "1")
+    with monkeypatch.context() as patch:
+        be_codex(patch)
+        said = one(agent="codex")
+        assert "codex may not use it" in said and at.exists()
+        settings(conf, "never = ['codex']")
+        said = one("Second-Invented-2", agent="codex")
+        assert "is to get no value" in said and not at.exists()
     assert len(vault.entries(conf)) == 2
 
 
@@ -288,14 +286,15 @@ def test_whoever_gets_no_value_gets_none_from_a_card_that_nobody_keeps(
     one(value, **asked)
     assert at.exists()
     be_codex(monkeypatch)
-    said = one(value, **asked)
+    said = one(value, agent="codex", **asked)
     assert not at.exists() and value not in said
     assert "codex is to get no value here. Ask your lead" in said
 
 
 def be_codex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Around a hook of Codex nothing says that it is one, and not in which thread it runs either."""
     monkeypatch.delenv("CLAUDECODE")
-    monkeypatch.setenv("CODEX_THREAD_ID", "x")
+    monkeypatch.delenv("T3CODE_THREAD_ID")
 
 
 def test_what_the_keeper_allows_counts_and_not_only_what_stands_here(
@@ -308,10 +307,8 @@ def test_what_the_keeper_allows_counts_and_not_only_what_stands_here(
     at = paths.t3_home() / "userdata/secrets/files/a1"
     with monkeypatch.context() as patch:
         be_codex(patch)
-        assert "is to get no value" in one() and not at.exists()
-    monkeypatch.delenv("CLAUDECODE")
-    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "x")
-    said = one("Second-Invented-2", label="Key of the map")
+        assert "is to get no value" in one(agent="codex") and not at.exists()
+    said = one("Second-Invented-2", agent="antigravity", label="Key of the map")
     assert "Use it from there" in said and at.exists()
 
 
@@ -322,16 +319,18 @@ def test_the_file_goes_also_while_the_keeper_is_silent_or_slow(
     at = paths.t3_home() / "userdata/secrets/files/a1"
     be_codex(monkeypatch)
     (there / "off").touch()
-    said = one()
+    said = one(agent="codex")
     assert "sealed on this machine" in said and "is to get no value" in said
     assert not at.exists()
     (there / "off").unlink()
     (there / "slow").touch()
     monkeypatch.setattr(vault_take, "WAIT_S", 0.1)
-    assert "on its way" in one("Second-Invented-2", label="Key of the map")
-    # The hook has not waited for the name, so the thread hears it at a later step.
-    said = told(conf)
-    assert '"key-of-the-map"' in said and VALUE not in said and not at.exists()
+    said = one("Second-Invented-2", agent="codex", label="Key of the map")
+    assert "on its way" in said and "at a later step" not in said and not at.exists()
+    # The hook has not waited for the name, so a thread that can be told hears it at a later step.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
+    assert "at a later step" in one("Third-Invented-3", label="Key of the sea")
+    assert '"key-of-the-sea"' in told(conf)
 
 
 def test_who_does_not_want_it_gets_nothing_by_itself(
@@ -694,7 +693,7 @@ def test_after_a_card_no_copy_of_the_older_password_is_left(
     def signs(value: str) -> str:
         files = {"user": file("a", "admin"), "password": file("b", value)}
         shape = [{"name": "user", "secret": False}, {"name": "password"}]
-        more = {"fields": shape, "url": "https://shop.example/login"}
+        more: dict[str, Any] = {"fields": shape, "url": "https://shop.example/login"}  # fmt: skip
         return ask({"status": "saved", "files": files}, **more)
 
     signs(VALUE)

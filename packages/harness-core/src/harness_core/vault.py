@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -586,14 +586,14 @@ def take(
     page: str = "",
     at: str = "",
     thread: str = "",
+    agent: str = "",
     chat: bool = False,
-    safe: Callable[[], None] = lambda: None,
 ) -> Row:
     """Take in what a person has given without a name for it, whoever has asked for it. Says under which ``name`` it is
     and its ``state``: ``new``, ``known`` or ``broken`` if the same is there already, ``renewed``, or ``later`` if the
     keeper has not taken it yet and it waits here. ``may`` says whether whoever asks may use it, and ``never`` that they
     are to get no value at all. ``at`` is the time of the message it was typed into and ``thread`` whose message, and
-    ``chat`` says that it was a message if nobody knows which. ``safe`` is called as soon as it cannot get lost any more.
+    ``chat`` says that it was a message if nobody knows which. ``agent`` is who asks, where the environment doesn't say it.
     Whoever calls hands the answer to `tell` afterwards, because that can take a while."""
     said, _ = vault_list.loose(
         {
@@ -602,18 +602,16 @@ def take(
         }
     )
     me, rules = who(conf), settings(conf)
-    me = me._replace(thread=thread or me.thread)
+    me = me._replace(agent=agent or me.agent, thread=thread or me.thread)
     never = me.agent in rules.never
     if not rules.keeper:
         got = vault_list.DO["take"](conf, me, said)
         if at:
             _typed(conf, me.thread, at, got["name"])
-        safe()
     else:
         id_ = vault_store.new_id()
         vault_store.keep(conf, "copies", id_, said)
         _put_by(conf, [("take", (id_, me, at))])
-        safe()
         later: Row = {"name": "", "state": "later", "may": may(conf, me.agent)}
         got = _taken(conf, me, rules.keeper, id_, said) or later | {"never": never}
     return got | {"never": never or got["never"], "may": got["may"] and not never}

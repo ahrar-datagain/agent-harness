@@ -769,7 +769,9 @@ def brief(rows: Collection[Row], now: float, most: int = 3) -> list[str]:
 def hook() -> None:
     """After a step of Claude or Codex, and after a message was sent. It can only say something, and never stops anything."""
     event, state = sys.argv[2], Path(sys.argv[3]).parent
-    acp = sys.argv[4:] == ["acp"]
+    # Behind it stands whose hook it is, where that counts (`review_hooks.entry`).
+    acp = sys.argv[4:5] == ["acp"]
+    agent = "".join(sys.argv[5 if acp else 4 :][:1])
     payload: Row = {}
     with suppress(ValueError, RecursionError):
         said: object = json.load(sys.stdin.buffer)
@@ -780,7 +782,7 @@ def hook() -> None:
         text = at_event(event, payload, state)
     elif (asked := _asked(payload))[0].endswith(CARD):
         got = [payload.get("tool_response"), payload.get("result")]
-        text = _card(asked[1], _answer(got, has=frozenset({"status"})), payload)
+        text = _card(asked[1], _answer(got, has=frozenset({"status"})), payload, agent)
         if acp and text:
             tell(state, me, text)
     elif me and neighbours.switched_on():
@@ -796,12 +798,12 @@ def hook() -> None:
         inbox.emit("waiting", payload, inbox.context(name, False, text))
 
 
-def _card(args: Row, got: Row, payload: Mapping[str, Any]) -> str:
+def _card(args: Row, got: Row, payload: Mapping[str, Any], agent: str) -> str:
     from harness_core import vault_take
 
     # Antigravity names the folders of its window, and the hook runs in none of them.
     folders = cast(list[object], payload.get("workspacePaths") or [""])
-    return vault_take.card(args, got, str(payload.get("cwd") or folders[0]))
+    return vault_take.card(args, got, str(payload.get("cwd") or folders[0]), agent)
 
 
 def tell(state: Path, me: str, text: str) -> bool:
