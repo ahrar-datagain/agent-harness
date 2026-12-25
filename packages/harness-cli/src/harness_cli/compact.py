@@ -173,7 +173,7 @@ def for_home(
         print("Missing, changed or interrupted. Inspect harness compact show.")
         return False
     print(
-        f"Four entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
+        f"Three entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
     )
     configured = windows(path)
     for name, window in configured:

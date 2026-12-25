@@ -1,18 +1,28 @@
-"""What a session waits for at its start: as little work as possible, and never without an answer."""
+"""What an agent waits for, at the start of a session and after each step: as little work as possible, and never without an answer."""
 
+import http.client
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from harness_core import migration_map, migration_view, parity, paths, radar, sensors
+from harness_core import (
+    listener,
+    migration_map,
+    migration_view,
+    parity,
+    paths,
+    radar,
+    sensors,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 
@@ -242,3 +252,110 @@ def test_git_has_its_time_only_in_there(shop: Path) -> None:
         with pytest.raises(HarnessError):
             repository.git(shop, "status")
     assert repository.git(shop, "rev-parse", "HEAD")
+
+
+# ---- The one program that answers all hooks (`listener`) ----------------------------------------------------------------
+
+SLOW = """
+import os, sys, time
+sys.path[:] = {path!r}
+from harness_core import listener, listener_work
+def says(ask):
+    said = ask.payload["say"]
+    time.sleep(ask.payload.get("after", 0))
+    return said and f"{{said}} {{os.environ.get('T3CODE_THREAD_ID', '')}}".strip()
+listener_work.PARTS = {{"PostToolBatch": (("quick", says),)}}
+listener.LIMITS = {{"PostToolBatch": listener.Limit(hard=1.5)}}
+listener.stay()
+"""
+
+
+@pytest.fixture
+def ask(tmp_path: Path) -> Iterator[Callable[..., tuple[int, str, float]]]:
+    """A listener with one part that says what it is told, after as long as it is told."""
+    home = tmp_path / "home"
+    prefix = home / "runtime"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "lib/python3.15/site-packages").mkdir(parents=True)
+    (prefix / "release.json").write_text("{}")
+    python = prefix / "bin/python"
+    # What a new release starts is this same program, so that the test sees who answers.
+    start = tmp_path / "start.py"
+    start.write_text(SLOW.format(path=[*sys.path]))
+    python.write_text(f'#!/bin/sh\ncase "$4" in *"import load"*) exit 0;; esac\nexec {sys.executable} {start}\n')  # fmt: skip
+    python.chmod(0o755)
+    (prefix / "bin/harness").write_text("")
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/harness").symlink_to(prefix / "bin/harness")
+    runs = subprocess.Popen([str(python)], env={**os.environ, "HOME": str(home)})
+    until = time.monotonic() + 20
+
+    def asks(say: str, key: str = "", who: str = "one", **more: Any) -> tuple[int, str, float]:  # fmt: skip
+        at = listener.address(paths.resolve().state)
+        assert at
+        line = http.client.HTTPConnection("127.0.0.1", at.port, timeout=10)
+        body = json.dumps({"session_id": who, "say": say, **more})
+        began = time.monotonic()
+        heads = {listener.KEY: key or at.key, listener.header("T3CODE_THREAD_ID"): who}
+        line.request("POST", f"/{listener.MARK}/PostToolBatch", body, heads)
+        got = line.getresponse()
+        said = got.read()
+        line.close()
+        text = json.loads(said)["hookSpecificOutput"]["additionalContext"] if said else ""  # fmt: skip
+        return got.status, text, time.monotonic() - began
+
+    try:
+        while not ((at := listener.address(paths.resolve().state)) and (its := listener.answers(at)) and its["idle"] == listener.WORKERS):  # fmt: skip
+            assert time.monotonic() < until and runs.poll() is None
+            time.sleep(0.05)
+        yield asks
+    finally:
+        runs.terminate()
+        runs.wait(10)
+
+
+def test_a_slow_check_holds_up_nobody_and_is_not_lost(
+    ask: Callable[..., tuple[int, str, float]],
+) -> None:
+    assert ask("", who="first")[:2] == (200, "")
+    assert ask("hello")[:2] == (200, "hello one")
+    assert ask("hello", key="0" * 48)[0] == 404
+    # As many slow ones as there are workers, and one that never ends in time. Somebody else is answered at once.
+    late = [threading.Thread(target=ask, args=("later",), kwargs={"who": f"slow-{n}", "after": 0.6}) for n in range(4)]  # fmt: skip
+    late.append(threading.Thread(target=ask, args=("never",), kwargs={"who": "stuck", "after": 60}))  # fmt: skip
+    for one in late:
+        one.start()
+    time.sleep(0.05)
+    status, text, _ = ask("quick", who="other")
+    assert (status, text) == (200, "quick other")
+    for one in late:
+        one.join()
+    # Whoever was late is heard at the next step, and nobody else hears it.
+    time.sleep(1.8)
+    assert ask("", who="other")[1] == ""
+    assert [ask("now", who=f"slow-{n}")[1] for n in range(4)] == [f"later slow-{n}\n\nnow slow-{n}" for n in range(4)]  # fmt: skip
+    assert ask("", who="slow-1")[1] == ""
+    assert ask("again", who="stuck")[1] == "again stuck"
+
+
+def test_a_new_release_takes_over_and_nobody_is_turned_away(
+    ask: Callable[..., tuple[int, str, float]], tmp_path: Path
+) -> None:
+    state = paths.resolve().state
+    at = listener.address(state)
+    assert at and (before := listener.answers(at))
+    ask("kept", who="late", after=0.3)
+    record = tmp_path / "home/runtime/release.json"
+    record.write_text("{ }")
+    asked, until = 0, time.monotonic() + 15
+    while (now := listener.answers(at, 5)) and now["since"] == before["since"]:
+        assert time.monotonic() < until
+        status, text, _ = ask("here", who="busy")
+        # At the moment of the change it can come one step later, but the connection is never refused.
+        assert status == 200 and set(text.split("\n\n")) <= {"here busy", ""}
+        asked += 1
+        time.sleep(0.02)
+    assert now and now["pid"] == before["pid"] and asked
+    # What was still to be said has come along, and the settings still name the right place.
+    assert ask("", who="late")[1] == "kept late"
+    assert listener.address(state) == at

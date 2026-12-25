@@ -1,0 +1,57 @@
+# One listener for all hooks
+
+Agents run a command every few seconds, and at each one our checks used to start programs: up to ten, for about a second of
+processor. Now one program per machine is always on and has everything loaded. A hook asks it over a local connection and starts
+nothing. A step of an agent costs about 1.5 ms of processor and 1.5 ms of waiting for all of it.
+
+`harness listener` shows whether it answers, what a step costs, and what each part of it costs. The same number stands in
+`harness machines` and in `harness doctor`.
+
+## What is asked when
+
+| Provider | Event | What is said |
+| --- | --- | --- |
+| Claude | `PostToolBatch`: once after a step, with all calls in it, also those that failed | what the owner and others have said (`waiting`), what is new about threads that change the same (`others`), a good moment to sum up (`compact`), where a new ticket belongs (`tickets`) |
+
+**Before a command nothing is asked.** If nobody answered there, the person would see a warning at each command. `SessionStart`
+takes no address, and the text of `PreCompact` has to be plain, so both still start a program. The others follow.
+
+## A new check
+
+Write a function that takes what the hook was given and returns a text, and put it into `PARTS` in `listener_work.py`. That is all:
+no entry in any settings, no approval, and the next release has it on every machine. The most important part stands first.
+
+- It runs with the environment of the agent that asks (`PASSES` in `listener.py`) and may use everything that a hook could.
+- It must not remember anything in the program from one call to the next. What it knows lies in a file or a store.
+- After 0.15 s the agent goes on. What a part says later is not lost: it comes with the next step of the same agent.
+- After 10 s its worker is ended. The others go on, each in a worker of its own.
+- An event other than a step needs a line in `LIMITS` and one in `EVENTS` (`harness_cli/listener.py`). What it takes the place of goes
+  into `GONE`, and disappears with the same installation. **Never return a text at the end of a turn:** the turn would go on.
+
+## What it costs can't grow unseen
+
+Each part's processor time is measured, together with the programs that it starts, and added up by the hour
+(`listener/costs.json` in the state folder, two days). If a step costs more than 20 ms for a whole hour, whoever leads the harness
+finds one line on their desk, at most once a day, with the most expensive part. It goes away when it is cheap again.
+
+## When something is wrong
+
+- **It isn't there:** the connection is refused at once, and the agent goes on without a word. The service begins it anew after a second.
+- **It hangs:** Claude waits half a second and goes on. The front does no work itself, and if it stands still for 20 s it ends and is
+  begun anew.
+- **Its port is taken** by another program: it takes a new one and writes that into the settings. Running sessions follow by themselves.
+- **A new release:** the listener sees it within two seconds, tries whether it loads, and goes on as the new one. Its port stays open
+  meanwhile, so whoever asks at that moment waits for a fifth of a second and is answered. A release that can't be loaded never
+  takes its place. The entry in the settings has no version in it and never changes.
+
+The service is `harness-listener.service` for systemd, and `agent-harness.listener` for launchd on a Mac. Every installation puts it
+there and starts it (`harness_cli/always.py`), and removes the old hooks once it answers. Only the installed harness does that,
+never a checkout. It listens on this machine alone, and only to who knows the key in this user's settings.
+
+## Why like this
+
+- T3 has a stream of all events, but one for each thread, with every letter an agent writes. It would load T3's server and couldn't
+  say anything into a step.
+- Programs like `eslint_d` or Gradle's daemon had their trouble with versions and old state. So the listener compares itself with
+  what is installed, and its workers forget everything after each question.
+- The settings name an address and not a program. So a release changes no entry.

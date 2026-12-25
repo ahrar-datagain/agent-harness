@@ -631,8 +631,9 @@ def machines(argv: Sequence[str]) -> int:
         else:
             _show(view)
         # An older harness on another machine does not say it.
-        if view.get("disk"):
-            print(view["disk"])
+        for part in ("disk", "checks"):
+            if view.get(part):
+                print(view[part])
     if ends:
         told = ", ".join(f"{count} {how}" for how, count in ends.items())
         print(f"Trips of the last 30 days: {told}")

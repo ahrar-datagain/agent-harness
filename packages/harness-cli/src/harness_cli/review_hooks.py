@@ -9,15 +9,16 @@ import shlex
 import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
 from harness_core import handed, paths, radar, scale, vault_rules, vault_take, waiting
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, render
 from harness_core.guard import codex, settings
+from harness_core.installation import runs_from_installed
 
 from . import hooks
 from .discovery import agent_home, locations
@@ -36,6 +37,20 @@ _MODULES: dict[Feature, str] = {
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
 writes there. Only a command does that somebody has typed for it."""
+
+
+def why(exc: BaseException) -> str:
+    """Without the path of a file or a name, because it goes to the desk of a lead on another machine."""
+    if isinstance(exc, settings.Edited):
+        return "somebody has changed an entry of ours there, or put it there twice"
+    return str(exc) if isinstance(exc, settings.Unsafe) else render(exc)
+
+
+def shut_off(file: Path) -> bool:
+    """Whether a person has switched off all hooks in these settings. That stays, and nothing is missing then."""
+    with suppress(OSError, ValueError, AttributeError):
+        return json.loads(file.read_text("utf-8-sig")).get("disableAllHooks") is True
+    return False
 
 
 def marker_name(feature: Feature) -> str:
@@ -863,6 +878,11 @@ def inspect_runtime_hooks(
                 changes.append(
                     f"Re-registered {target.name} {family} hooks with the installed runtime."
                 )
+        ours = "agent-harness-" in text and runs_from_installed(config, Path(__file__))
+        if target.provider == "claude" and ours:
+            from . import listener
+
+            checks.append(listener.check(config, target, repair))
     try:
         never = vault_rules.lists(config)["never"]
     except HarnessError:

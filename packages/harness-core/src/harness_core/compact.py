@@ -11,7 +11,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -21,7 +21,8 @@ from harness_core.errors import HarnessError
 from harness_core.guard import shell
 from harness_core.guard.decision import git
 
-EVENTS = ("PostToolUse", "PreCompact", "PostCompact", "SessionStart")
+EVENTS = ("PreCompact", "PostCompact", "SessionStart")
+"""What is done after a step is asked of the listener (`after_step`)."""
 TOOLS = (
     "Bash",
     "TodoWrite",
@@ -485,7 +486,22 @@ def handle(
     if not kind:
         return None
 
-    line = _observe(data, state, "commit") if sha else ""
+    return _advise(event, data, state, advice, kind, bool(sha), soft, step, roots)
+
+
+def _advise(
+    event: str,
+    data: dict[str, Any],
+    state: Path,
+    advice: Path,
+    kind: str,
+    committed: bool,
+    soft: int,
+    step: int,
+    roots: list[Path],
+) -> dict[str, Any] | None:
+    """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens."""
+    line = _observe(data, state, "commit") if committed else ""
     reminder = (
         {"hookSpecificOutput": {"hookEventName": event, "additionalContext": line}}
         if line
@@ -555,6 +571,41 @@ def roots_from(installed: str) -> list[Path]:
     return found
 
 
+SOFT, STRIDE = 250_000, 75_000
+"""From how many tokens on it is said, and after how many more again, where nobody has set it."""
+
+
+def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] | None:
+    """What a whole step has finished, for the listener. Only a commit and a finished task count: how many edits there were, and
+    how the list of tasks stands, is what `git status` and the list itself say better after a summary."""
+    now, sha, kind = datetime.now(UTC).timestamp(), None, None
+    data: dict[str, Any] = {}
+    for call in calls:
+        asked = _dict(call.get("tool_input"))
+        if call.get("tool_name") == "Bash" and "commit" in str(asked.get("command")):
+            made = commit(asked.get("command"), call.get("tool_response")) or logged(call, now)  # fmt: skip
+            sha, kind, data = (made, "commit", call) if made else (sha, kind, data)
+        elif call.get("tool_name") == "TaskUpdate" and asked.get("status") == "completed":  # fmt: skip
+            good = not str(call.get("tool_response")).startswith("<tool_use_error>")
+            kind, data = (kind or "task", data or call) if good else (kind, data)
+    if not kind or (state / "disabled").exists() or not (slot := slots(data, state)):
+        return None
+    checkpoint, advice = slot
+    before = _dict(files.read_state(checkpoint, default={}))
+    known = str(before.get("commit") or "-")
+    if sha and (known.startswith(sha) or sha.startswith(known)):
+        # A retry that had nothing to commit finds the commit before it.
+        return None
+    point = {**before, "kind": kind, "at": now, **({"commit": sha} if sha else {})}
+    _update(checkpoint, lambda _: point)
+    conf = _dict(files.read_state(state / "config.json", default={}))
+    soft, step = (_count(conf.get(k)) or v for k, v in (("soft", SOFT), ("step", STRIDE)))  # fmt: skip
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    return _advise(
+        "PostToolBatch", data, state, advice, kind, bool(sha), soft, step, roots_from(f"{home}/projects")
+    )  # fmt: skip
+
+
 def _opens(command: object) -> bool:
     """Whether a command really runs `colophon issue create`, and asks Colophon for nothing else that could name a ticket."""
     if not isinstance(command, str) or not all(word in command for word in ("colophon", "issue", "create")):  # fmt: skip
@@ -598,7 +649,7 @@ def opened(data: dict[str, Any], now: float) -> str:
 def hook() -> None:
     """argv: marker, event, state root, soft, step, installed projects root. Exit 0 always."""
     event = sys.argv[2]
-    if event not in EVENTS:
+    if event not in (*EVENTS, "PostToolUse"):
         return
     data: object = None
     try:

@@ -452,7 +452,8 @@ def plan(
             or not isinstance(entries[0], dict)
         ):
             raise Edited
-        change.existing = str(entries[0]["command"])
+        # An entry that asks the listener has an address instead.
+        change.existing = str(entries[0].get("command") or entries[0]["url"])
         change.status = "current" if value == existing else "outdated"
         current = containers[-1][1][index]
         if not remove:

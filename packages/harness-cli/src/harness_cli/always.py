@@ -5,7 +5,6 @@ entry that Codex has asked a person about, and every file that is not ours. What
 and the next installation tries it again."""
 
 import io
-import json
 import os
 import sqlite3
 import sys
@@ -41,15 +40,16 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
 
-from . import compact, hooks, review_hooks, roster_versions, vault
+from . import compact, hooks, listener, review_hooks, roster_versions, vault
 from .guard import PROBLEMS
 
-_SILENT: Final = "systemd for this user gave no answer, or said no"
+_SILENT: Final = "systemd or launchd for this user gave no answer, or said no"
 _WORDS: Final = {
     **{code: said for code, said in vault.SAYS.items() if "{" not in said},
     "vault_not_opened": "something in it can't be opened. `harness vault come-over` names it",
     "machine_unnamed": f"{shared.NO_NAME}. This is tried again each night",
     "no_scheduler": _SILENT,
+    "listener_silent": "it was started and does not answer. See: harness listener",
     "history_zone_unset": "nobody knows in which time zone a day ends here, because history.toml has no time_zone",
     "git_settings_closed": f"your Git settings are a link or can't be written, so please run `{git_packs.SET}` yourself",
 }
@@ -69,20 +69,6 @@ def _quiet(do: Callable[[], object]) -> tuple[object, str]:
     return done, next(reversed(said.getvalue().splitlines()), "")
 
 
-def _why(exc: BaseException) -> str:
-    """Without the path of a file or a name, because it goes to the desk of a lead on another machine."""
-    if isinstance(exc, settings.Edited):
-        return "somebody has changed an entry of ours there, or put it there twice"
-    return str(exc) if isinstance(exc, settings.Unsafe) else render(exc)
-
-
-def _shut_off(file: Path) -> bool:
-    """Whether a person has switched off all hooks in these settings. That stays, and nothing is missing then."""
-    with suppress(OSError, ValueError, AttributeError):
-        return json.loads(file.read_text("utf-8-sig")).get("disableAllHooks") is True
-    return False
-
-
 def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
     """The entries of each agent that is set up here, also of each account that T3 has for Antigravity."""
     for home in hooks.destinations(config):
@@ -94,23 +80,32 @@ def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
                 build = partial(review_hooks.entry, feature)
                 # Another word in an entry of Codex, and a person would have to approve it again. The doctor says what differs,
                 # and what is not approved yet.
-                if _shut_off(home.path):
+                if review_hooks.shut_off(home.path):
                     break
                 good, why = _quiet(partial(review_hooks.for_home, feature, build, config, home.path, "add", False, acp=acp, approved_stay=True))  # fmt: skip
             except PROBLEMS as exc:
-                good, why = False, _why(exc)
+                good, why = False, review_hooks.why(exc)
             if not good:
                 yield f"hooks of {home.name}, {feature}: {why}"
         if home.provider == "claude":
             code, why = 0, ""
-            if not _shut_off(home.path):
+            if not review_hooks.shut_off(home.path):
                 code, why = _quiet(partial(compact.run, ["add", "--agent", "claude"]))
             if code:
                 yield f"hooks of {home.name}, compact: {why}"
             try:
                 settings.fill_in(home.path, config.ensure_state_dir(config.state / "always"), "autoCompactWindow", compact.WINDOW)  # fmt: skip
             except PROBLEMS as exc:
-                yield f"when {home.name} sums up: {_why(exc)}"
+                yield f"when {home.name} sums up: {review_hooks.why(exc)}"
+
+
+def _listener(config: paths.HarnessPaths) -> Iterator[str]:
+    """The one program that answers the hooks. What it takes the place of goes only once it answers."""
+    try:
+        yield from listener.put(config)
+    except Exception as exc:
+        why = _WORDS.get(exc.code, "") if isinstance(exc, HarnessError) else ""
+        yield f"the listener for all hooks: {why or render(exc)}"
 
 
 def _zone() -> str:
@@ -230,6 +225,7 @@ def put(config: paths.HarnessPaths, wait_s: float = 120) -> Ended | None:
 
 
 def _put(config: paths.HarnessPaths) -> Ended:
+    asks = [*_listener(config)]
     parts: dict[str, Callable[[], None]] = {
         "Git keeps what is fetched": git_packs.keep,
         "what was given before there was one vault": partial(_given, config),
@@ -239,7 +235,14 @@ def _put(config: paths.HarnessPaths) -> Ended:
     # Asked only now, because each new entry can have moved another one, and Codex knows them by their place.
     rows = [one for one in review_hooks.inspect_runtime_hooks(config)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
-    missing = [*hooks_, *said.get(False, []), *_each(parts), *_runs(config), *models()]
+    missing = [
+        *hooks_,
+        *asks,
+        *said.get(False, []),
+        *_each(parts),
+        *_runs(config),
+        *models(),
+    ]
     mark = installation.finished(config)
     files.atomic_write(mark, "\n".join(missing).encode())
     with suppress(HarnessError, OSError, sqlite3.Error):
@@ -256,7 +259,7 @@ def show(config: paths.HarnessPaths) -> bool:
     if ended is None:
         return False
     for home in hooks.destinations(config):
-        if _shut_off(home.path):
+        if review_hooks.shut_off(home.path):
             print(f"Left off: the hooks of {home.name}, because a person has switched off all of them.")  # fmt: skip
     for one in ended.waits:
         print(f"Waits for a person: {one}")

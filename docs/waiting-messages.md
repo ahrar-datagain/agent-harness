@@ -28,15 +28,15 @@ have left the queue, T3 lets automatic messages through again.
 
 | Provider | When it reads | Its own entry |
 | --- | --- | --- |
-| Claude | After each step, once for all calls that ran side by side | `PostToolBatch` |
+| Claude | After each step, once for all calls that ran side by side | none, [the listener](listener.md) brings it |
 | Antigravity | Before each call of the model | none, `scale` brings it along |
 | Codex | After each tool. Hosted ones such as web search start no hook | `PostToolUse` for every tool. **Its user has to trust it once under `/hooks`** |
 
 Until somebody has trusted that entry, Codex reads at the beginning of a turn and after each edit: entries of `scale` that are
 trusted already bring it along.
 
-- T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between a line of shell ends the
-  hook after about 1 ms, before Python starts. A step that does ask costs about 0.1 s.
+- T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between
+  Codex ends the hook with a line of shell after about 1 ms, before Python starts, and Claude starts nothing at all.
 - What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
 - One that was sent for a later turn on purpose says so.
 - **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.

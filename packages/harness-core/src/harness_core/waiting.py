@@ -23,8 +23,8 @@ from harness_core import files, migration_view, neighbours, t3_runs, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
-EVENTS: Final = ("PostToolBatch", "PostToolUse")
-"""Claude: once after all calls that ran side by side, and after a message was sent."""
+EVENTS: Final = ("PostToolUse",)
+"""Claude: after a message was sent. What waits for a thread is brought by the listener, after each step."""
 ACP_EVENTS: Final = ("PostToolUse",)
 """Antigravity takes no text after a tool. It is kept for the next call of the model, which `scale` brings along."""
 STEP: Final = "AfterStep"
