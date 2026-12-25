@@ -333,7 +333,7 @@ def repository_review(
 
 
 def push_selection(repo: Repository, raw: bytes, address: str) -> Selection:
-    """Use only the supplied ref input, and what the remote at this address has. Without an address all history counts."""
+    """Use only the supplied ref input, and what the remote at this address says that it has."""
     refs: list[str] = []
     positive: list[str] = []
     negative: list[str] = []
@@ -350,8 +350,7 @@ def push_selection(repo: Repository, raw: bytes, address: str) -> Selection:
             continue
         positive.append(tip)
         refs.extend([local, dest])
-        if address:
-            negative.append(previous)
+        negative.append(previous)
     return repo.revisions(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),

@@ -16,7 +16,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak import registration as hooks
 from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.model import Match
-from harness_core.leak.repository import Repository
+from harness_core.leak.repository import ASK_S, Repository
 from harness_core.leak.review import (
     PRODUCT_NOTES,
     Group,
@@ -190,11 +190,12 @@ def _protect(repo: Repository, preview: bool) -> int:
             if latest.key != state.key:
                 raise leak.LeakError("leak_state_invalid", rule="G.2")
             state.approvals = latest.approvals
-            state.remotes = latest.remotes
-        state.remember(hooks.addresses(repo, state))
         hooks.register(repo, state)
     print(
         f"Commits and pushes are checked in this repository. Run {_command(check.rules)} status to verify."
+    )
+    print(
+        f"What a remote has already is not looked through again. To look through all of it once, run {_command(check.rules)} scan --range HEAD"
     )
     return 0
 
@@ -280,11 +281,9 @@ def _decision(repo: Repository, identifiers: Sequence[str], *, approve: bool) ->
     return 0
 
 
-def _remember(
-    check: Review, findings: list[Match], address: tuple[str, str] | None
-) -> dict[str, str]:
+def _remember(check: Review, findings: list[Match]) -> dict[str, str]:
     """The check is authoritative even when optional local records cannot be written."""
-    if not findings and not address:
+    if not findings:
         return {}
     repo = check.repo
     try:
@@ -294,8 +293,6 @@ def _remember(
             state = hooks.load(repo)
             if not state or state.key != check.state.key:
                 return {}
-            if address and not findings:
-                state.remember([address])
             ids = {
                 item.signature: i
                 for i, item in state.approvals.items()
@@ -352,7 +349,6 @@ def _show(
     findings: list[Match],
     *,
     hook: str = "",
-    address: tuple[str, str] | None = None,
     show_all: bool = False,
     target: str = "--staged",
 ) -> int:
@@ -360,7 +356,7 @@ def _show(
     groups = group_findings(findings, strict, hook)
     visible = groups if show_all else groups[:_REPORT_LIMIT]
     blocking = [g.first for g in visible if not g.note]
-    ids = _remember(check, blocking, address)
+    ids = _remember(check, blocking)
     head = ""
     if any(m.commit and m.hit.is_denylist for m in blocking):
         head = (
@@ -482,6 +478,13 @@ def _check(
     )
 
 
+_NO_ANSWER = {
+    "slow": f"the remote did not say within {ASK_S} seconds what it has. If you have not fetched for a while, run git fetch and push again.",
+    "unreadable": "Git could not read what the remote has. If it wants a password or a key each time, save the sign-in.",
+    "elsewhere": "a rule in your Git settings (insteadOf) sends every fetch from this address somewhere else.",
+}
+
+
 def _hook(repo: Repository, argv: Sequence[str]) -> int:
     state = hooks.load(repo)
     if not state:
@@ -502,26 +505,17 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
         raw = sys.stdin.buffer.read()
         if not raw:
             return 0
-        address = state.remote(argv[1], argv[2])
-        known = address[1] in state.remotes.get(address[0], ())
-        if not known:
-            print(
-                "Checking full history because this remote address is new.", flush=True
-            )
-        selected = push_selection(repo, raw, argv[2] if known else "")
+        selected = push_selection(repo, raw, argv[2])
         if selected.unanswered:
-            print(
-                "Checking full history because the remote did not say what it has. If you have not fetched for a while, run git fetch and push again.",
-                flush=True,
-            )
-        elif known and len(selected.commits) >= 1000:
+            why = _NO_ANSWER[selected.unanswered]
+            print(f"Checking full history because {why}", flush=True)
+        elif len(selected.commits) >= 1000:
             print("Checking the outgoing history. This may take a moment.", flush=True)
         return _show(
             check,
             check.inspect(selected),
             hook="pre-push",
             target=f"--range {selected.range_hint}" if selected.range_hint else "",
-            address=None if known else address,
         )
     return 1
 

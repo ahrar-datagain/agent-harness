@@ -219,14 +219,20 @@ Of a branch that is there already, the remote has just said how far it goes.
 For a new one the check asks the remote itself what it has, once for each push.
 That takes one or two seconds, changes nothing in your repository and never
 asks for a password. What your last fetch saw is not used, because somebody can
-have deleted or replaced a branch there since. If the remote gives no answer
-within 20 seconds, all of the history is looked through, and the check says so.
-If there was only much to get, run `git fetch` and push again.
+have deleted or replaced a branch there since. It plays no part either whether
+you have pushed to this address before. With several push addresses, each is
+asked for itself.
 
-An address that is new here also has all of its history looked through. Each push
-address is remembered separately. An HTTPS and SSH address can name the same
-place. A shallow repository only has its local history. Protect submodules
-separately.
+If there is no answer, all of the history is looked through. The check says why:
+
+- The remote took longer than 20 seconds. If there was only much to get, run
+  `git fetch` and push again.
+- Git could not read from it. If it wants a password or a key each time, save
+  the sign-in.
+- A rule in your Git settings (`insteadOf`) sends every fetch from this address
+  somewhere else, for example to a mirror.
+
+A shallow repository only has its local history. Protect submodules separately.
 
 These are local checks against accidents. `--no-verify` can skip them.
 Other hooks can still run after a veto. Remote Git LFS contents, other
@@ -262,8 +268,8 @@ If the local record is damaged, stop other checks and run `git rev-parse
 to you and have mode 0700. Restore `harness-leak/state.json` from a
 trusted backup for this repository. Without a backup, disconnect the
 checks as described below, move the damaged folder aside, and repeat the
-initial setup before committing or pushing. Starting over forgets approvals
-and known addresses. Review the preview again.
+initial setup before committing or pushing. Starting over forgets approvals.
+Review the preview again.
 
 To disconnect the checks, run `harness leak unprotect` in the project.
 This keeps approvals and configuration for reuse under `harness-leak/`

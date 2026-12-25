@@ -411,8 +411,7 @@ class Repository:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
         above = None
         if address and any(row.endswith(" missing") for row in past):
-            above = self._beyond(address, roots + exclude)
-            selection.unanswered = above is None
+            above, selection.unanswered = self._beyond(address, roots + exclude)
         if above is None:
             above = self._parents(roots + exclude)
         selection.commits = [*above]
@@ -432,8 +431,10 @@ class Repository:
         rows = git(self.root, *how, data=lines(asked), env=env).decode().splitlines()
         return {commit: parents for commit, *parents in map(str.split, rows)}
 
-    def _beyond(self, address: str, asked: list[str]) -> dict[str, list[str]] | None:
-        """The same without what the remote has now, by its own word. None if it does not say.
+    def _beyond(
+        self, address: str, asked: list[str]
+    ) -> tuple[dict[str, list[str]] | None, str]:
+        """The same without what the remote has now, by its own word. Or nothing, and why it did not say.
 
         Our last fetch is no proof: somebody can have deleted or replaced a branch there since. What the remote has and
         we lack goes into a folder that is gone afterwards, and nothing in the repository changes. Nobody is asked for
@@ -452,14 +453,16 @@ class Repository:
                 # A rule for fetching can lead away from where the push goes, for example to a mirror.
                 goes = self.run("ls-remote", "--get-url", "--", address)
                 if os.fsdecode(goes) != address + "\n":
-                    return None
+                    return None, "elsewhere"
                 with within(ASK_S):
                     rows = git(self.root, *words, env=env).splitlines()
                 # A name there can have any bytes. Before it stands where it is now.
                 there = [row.rsplit(b" ", 2)[1].decode("ascii") for row in rows]
-                return self._parents([*asked, *("^" + commit for commit in there)], env)
-            except LeakError:
-                return None
+                asked = [*asked, *("^" + commit for commit in there)]
+                return self._parents(asked, env), ""
+            except LeakError as why:
+                slow = why.detail.get("reason") == "timeout"
+                return None, "slow" if slow else "unreadable"
 
     def _changes(self, asked: Sequence[str]) -> bytes:
         how = ("diff-tree", "--stdin", "--always", "--root", "-r", "-c", *_RAW)
@@ -549,8 +552,8 @@ class Selection:
     refs: list[str] = field(default_factory=list[str])
     direct: list[BlobRef] = field(default_factory=list[BlobRef])
     gitlinks: list[str] = field(default_factory=list[str])
-    # The remote was asked what it has, and did not say.
-    unanswered: bool = False
+    # Why the remote did not say what it has, if it was asked: it was "slow", is "unreadable", or lies "elsewhere".
+    unanswered: str = ""
 
     def parse(self, raw: bytes, names: Sequence[str] = ()) -> None:
         """N parent modes, result mode, N old IDs, result ID, status and raw path.

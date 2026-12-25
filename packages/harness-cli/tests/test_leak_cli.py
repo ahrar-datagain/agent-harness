@@ -1,6 +1,7 @@
 """Black-box checks in disposable Git repositories. No network or global config."""
 
 import errno
+import json
 import os
 import select
 import shutil
@@ -353,8 +354,7 @@ def test_push_coverage(repo: Repo) -> None:
     other = repo.root.parent / "other"
     repo.git("init", "--bare", "-q", str(other))
     repo.git("remote", "set-url", "example", str(other))
-    out = push(ok=1)
-    assert "full history" in out and "one:1:" in out
+    assert "one:1:" in push(ok=1)
     assert repo.git("--git-dir=" + str(other), "for-each-ref") == ""
 
 
@@ -753,46 +753,6 @@ def test_gitlink_shallow_history_and_ordinary_work(repo: Repo) -> None:
     assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
 
 
-def test_latest_address_cannot_hide_older_tracking_tip(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.add("one", key())
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    other = repo.root.parent / "other"
-    repo.git("init", "--bare", "-q", str(other))
-    repo.git("remote", "add", "example", "local")
-    repo.cli("protect")
-    repo.git("remote", "set-url", "example", str(other))
-    repo.git("switch", "--orphan", "empty")
-    repo.add("safe", "safe")
-    repo.commit()
-    assert "Checking full history" in repo.git("push", "--dry-run", "example", "empty")
-    assert repo.git("rev-parse", "refs/remotes/example/main") == repo.git(
-        "rev-parse", "main"
-    )
-    out = repo.git("push", "--dry-run", "example", "main", ok=1)
-    assert "token." in out
-
-
-def test_repeated_protection_after_change_keeps_old_tips_untrusted(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.add("one", key())
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    repo.git("remote", "add", "example", "local")
-    repo.cli("protect")
-    repo.git("remote", "set-url", "example", "other")
-    repo.cli("protect")
-    tip = repo.git("rev-parse", "HEAD")
-    raw = f"HEAD {tip} refs/heads/main {'0' * len(tip)}\n".encode()
-    out = repo.cli("_hook", "pre-push", "example", "other", data=raw, ok=3)
-    assert "token." in out
-
-
 @pytest.mark.parametrize("broken", ["", "#!/bin/sh\nexec /missing/example\n"])
 def test_failed_launcher_warns_on_commit_and_refuses_push(
     repo: Repo, broken: str
@@ -901,9 +861,34 @@ def test_the_remote_is_asked_once_and_only_for_what_it_did_not_name(
         out, questions = asked(there, *rows)
         assert (out.commits, questions) == ([tip] * ((new, tip) not in rows[:1]), times)
         assert not out.unanswered
-    # An address that is new here is not trusted, and not asked.
-    out, questions = asked("", (tip, base))
-    assert (out.commits, questions) == ([tip, base], 0)
+
+
+def test_a_remote_that_is_new_here_is_asked_like_any_other(repo: Repo) -> None:
+    """A fork, or a second machine. An old key that it has already stops nothing, and an empty one gets everything."""
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.add("one", key())
+    repo.commit()
+    out = repo.cli("protect")
+    assert "scan --range HEAD" in out.splitlines()[-1]
+    fork, empty = (repo.root.parent / name for name in ("fork", "empty"))
+    repo.publish(fork, "HEAD:refs/heads/main")
+    repo.git("init", "--bare", "-q", str(empty))
+    repo.git("remote", "add", "fork", str(fork))
+    repo.add("two", "mine")
+    repo.commit()
+    # By its name and by its address, a branch that is there and a new one.
+    for where in ("fork", str(fork)):
+        for name in ("main", "next"):
+            assert "token." not in repo.git("push", "--dry-run", where, f"main:{name}")
+    # It leads somewhere else now, or to two places at once.
+    for words in (["fork", str(empty)], ["--add", "--push", "fork", str(fork)]):
+        repo.git("remote", "set-url", *words)
+        if "--add" in words:
+            repo.git("remote", "set-url", *words[:-1], str(empty))
+            assert repo.git("remote", "get-url", "--all", "--push", "fork").count("\n")
+        assert "one:1:" in repo.git("push", "--dry-run", "fork", "main:next", ok=1)
 
 
 @pytest.mark.parametrize("since", ["deleted", "rewritten", "made anew", "in a mirror"])
@@ -940,7 +925,9 @@ def test_what_the_last_fetch_saw_there_is_no_proof(repo: Repo, since: str) -> No
         shutil.rmtree(there)
         repo.git("init", "--bare", "-q", str(there))
     assert repo.git("rev-parse", "example/topic") == repo.git("rev-parse", "HEAD~1")
-    assert "two:1:" in repo.git(*push, ok=1)
+    out = repo.git(*push, ok=1)
+    assert "two:1:" in out
+    assert ("sends every fetch from this address" in out) == (since == "in a mirror")
 
 
 @pytest.mark.parametrize(
@@ -1000,7 +987,7 @@ def test_without_an_answer_only_what_the_remote_named_is_left_out(repo: Repo) ->
     tip = repo.git("rev-parse", "HEAD")
     new = f"HEAD {tip} refs/heads/next {'0' * 40}\n"
     known = f"HEAD {tip} refs/heads/main {base}\n"
-    why = "because the remote did not say what it has"
+    why = "because Git could not read what the remote has"
     hook = ("_hook", "pre-push", "example", "gone")
     out = repo.cli(*hook, data=new.encode(), ok=3)
     assert why in out and "one:1:" in out
@@ -1055,7 +1042,8 @@ def test_a_push_waits_for_nobody_while_it_asks(
         began = time.monotonic()
         out, questions = asked(address, (tip, "0" * 40))
         server.shutdown()
-    assert (out.unanswered, out.commits, questions) == (True, [tip], 1)
+    why = "slow" if remote == "is deaf" else "unreadable"
+    assert (out.unanswered, out.commits, questions) == (why, [tip], 1)
     assert time.monotonic() - began < 20
     # The program for ssh runs, and is told to ask nobody.
     said = set(mark.read_text().split()) if mark.exists() else set[str]()
@@ -1073,65 +1061,27 @@ def test_single_revision_checks_the_root(repo: Repo) -> None:
     assert first[:12] in out and "one:1:" in out and key() not in out
 
 
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_split_destination_new_fetch_cannot_bound_push(repo: Repo, when: str) -> None:
+def test_what_a_private_place_has_may_not_go_to_a_public_one(repo: Repo) -> None:
+    """Git fetches from the one and pushes to the other."""
     if not repo.native():
         repo.cli("protect", ok=3)
         return
     repo.names()
-    private = repo.root.parent / "private.git"
-    public = repo.root.parent / "public.git"
-    for path in (private, public):
-        repo.git("init", "--bare", "-q", str(path))
-    repo.git("remote", "add", "example", str(private))
-    if when == "before":
-        repo.git("remote", "set-url", "--push", "example", str(public))
     repo.add("one", "baseline")
     repo.commit()
     repo.cli("protect")
-    if when == "after":
-        repo.git("remote", "set-url", "--push", "example", str(public))
-        repo.git("push", "--dry-run", "example", "main:refs/heads/first")
     repo.add("one", TERM)
     repo.git("commit", "--no-verify", "-qm", "intermediate")
     repo.add("one", "clean")
     repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    repo.add("extra", "topic")
-    repo.commit()
+    private, public = (repo.root.parent / name for name in ("private", "public"))
+    repo.publish(private, "HEAD:refs/heads/main")
+    repo.git("init", "--bare", "-q", str(public))
+    repo.git("remote", "add", "example", str(private))
+    repo.git("remote", "set-url", "--push", "example", str(public))
+    repo.git("fetch", "-q", "example")
     out = repo.git("push", "--dry-run", "example", "main:refs/heads/topic", ok=1)
     assert "denylist:L1" in out and TERM not in out
-    assert repo.git("--git-dir=" + str(public), "for-each-ref") == ""
-
-
-@pytest.mark.parametrize(
-    ("push", "same"),
-    [
-        ("git@example.com:acme/example.git", True),
-        ("ssh://git@EXAMPLE.com:22/acme/example.git/", True),
-        ("http://example.com:80/acme/example", True),
-        ("ssh://git@example.com:9999/acme/example", False),
-        ("git@example.com:acme/other.git", False),
-        ("git@other.example.com:acme/example.git", False),
-        ("example::acme/example", False),
-    ],
-)
-def test_one_place_can_have_several_addresses(
-    repo: Repo, push: str, same: bool
-) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    # Git may use files only in here, so none of these is ever contacted.
-    repo.git("remote", "add", "example", "https://example.com:443/acme/example/")
-    repo.add("one", "clean")
-    repo.commit()
-    repo.cli("protect")
-    tip = repo.git("rev-parse", "HEAD")
-    raw = f"HEAD {tip} refs/heads/example {'0' * len(tip)}\n".encode()
-    report = repo.cli("_hook", "pre-push", "example", push, data=raw)
-    assert ("because this remote address is new" in report) == (not same)
-    assert ("because the remote did not say" in report) == same
 
 
 def test_split_receiver_rechecks_after_approval_revoked(repo: Repo) -> None:
@@ -1247,7 +1197,6 @@ def _approval_ids(report: str) -> list[str]:
 
 
 def _pending(repo: Repo) -> int:
-    import json
 
     state = repo.root / ".git/harness-leak/state.json"
     return len(json.loads(state.read_bytes())["approvals"])
@@ -1556,74 +1505,22 @@ def test_old_object_genuinely_missing(repo: Repo) -> None:
     repo.commit()
 
 
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_two_push_urls_remember_both_receivers(repo: Repo, when: str) -> None:
-    # Each bare destination advertises the same old commit. It contains a
-    # finding, so an accidental full walk on a known URL would block here.
-    receivers = [repo.home / "one.git", repo.home / "two.git"]
-    repo.add("previous", key() if when == "before" else "safe")
-    repo.commit()
-    repo.git("remote", "add", "origin", str(receivers[0]))
-    if when == "after":
-        repo.cli("protect")
-    for dest in receivers:
-        repo.git("init", "--bare", "-q", str(dest))
-        repo.git("-C", str(dest), "fetch", "-q", str(repo.root), "main:refs/heads/main")
-        repo.git("remote", "set-url", "--add", "--push", "origin", str(dest))
-    if when == "before":
-        repo.cli("protect")
-    for n in range(2):
-        repo.add("safe", str(n))
-        repo.commit()
-        result = repo.git("push", "--dry-run", "origin", "main")
-        assert result.count("full history") == int(when == "after" and n == 0)
-    # A third receiver still has to see the full history, even if the
-    # fetch side's tracking ref covers a deleted private value.
-    repo.add("previous", key(2))
-    repo.git("commit", "-qm", "local", "--no-verify")
-    repo.add("previous", "clean")
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
-    third = repo.home / "three.git"
-    repo.git("init", "--bare", "-q", str(third))
-    repo.git("remote", "set-url", "--add", "--push", "origin", str(third))
-    for dest in receivers:
-        repo.git("-C", str(dest), "fetch", "-q", str(repo.root), "main:refs/heads/main")
-    out = repo.git("push", "--dry-run", "origin", "main", ok=1)
-    assert "full history" in out and "token.github" in out
-
-
-def test_changed_fetch_cannot_reuse_another_known_receivers_tip(repo: Repo) -> None:
-    repo.add("one", key())
-    repo.commit()
-    repo.add("one", "clean")
-    repo.commit()
-    repo.git("remote", "add", "origin", "one")
-    for address in ("one", "two"):
-        repo.git("remote", "set-url", "--add", "--push", "origin", address)
-    repo.cli("protect")
-    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
-    repo.git("remote", "set-url", "origin", "two")
-    tip = repo.git("rev-parse", "HEAD")
-    raw = f"HEAD {tip} refs/heads/topic {'0' * len(tip)}\n".encode()
-    report = repo.cli("_hook", "pre-push", "origin", "two", data=raw, ok=3)
-    assert "token.github" in report
-
-
-def test_existing_single_address_record_survives_upgrade(repo: Repo) -> None:
-    import json
-
-    repo.git("remote", "add", "origin", "old")
+def test_what_an_older_version_needs_stays_in_the_record(repo: Repo) -> None:
+    """It can be installed again. It calls a record damaged that has no list of remotes, and knows them by it."""
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
     repo.cli("protect")
     path = repo.root / ".git/harness-leak/state.json"
-    state = json.loads(path.read_text())
-    [(name, [address])] = state["remotes"].items()
-    state["remotes"] = {name: address}
-    path.write_text(json.dumps(state))
-    repo.cli("status")
-    repo.git("remote", "set-url", "--add", "--push", "origin", "new")
+    record = json.loads(path.read_text())
+    assert record["remotes"] == {}
+    older = {"remotes": {"a" * 64: ["b" * 64]}, "stale": ["c" * 64]}
+    path.write_text(json.dumps(record | older))
     repo.cli("protect")
-    assert len(json.loads(path.read_text())["remotes"][name]) == 2
+    repo.add("one", key())
+    assert "harness leak approve" in repo.cli("scan", "--staged", ok=3)
+    record = json.loads(path.read_text())
+    assert record["approvals"] and record.items() >= older.items()
 
 
 @pytest.mark.parametrize("missing", ["folder", "hooks.config", "state.json", "run"])
