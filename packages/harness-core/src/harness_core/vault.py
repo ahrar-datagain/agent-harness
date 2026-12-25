@@ -96,6 +96,8 @@ PROTOCOL: Final = 1
 ANSWER_S: Final = 30.0
 MOVE_S: Final = 120.0
 FORGET_S: Final = 15.0
+BUSY_S: Final = 3.0
+"""How long a change waits for a sign-in with the same name that runs just now. What that one keeps goes at the next use."""
 LATER: Final = 2000
 """How many of the lines that wait here go over at once."""
 RETRY_S: Final = 3600
@@ -140,17 +142,13 @@ def _here(
 # ---- Here, or on the machine that keeps it --------------------------------------------------------------------------
 
 
-_OVER: Final = (
-    "vault_unknown",
-    "vault_broken",
-    "vault_not_ready",
-    "vault_machine_shut",
-)
+_OVER: Final = ("vault_unknown", "vault_broken", "vault_not_ready")
 """After one of these nobody may go on with a copy of it."""
 
 
-def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
+def _ask(conf: paths.HarnessPaths, do: str, agent: str = "", **said: Any) -> Row:
     me, rules, name = who(conf), settings(conf), str(said.get("name", ""))
+    me = me._replace(agent=agent or me.agent)
     creds.sweep(conf)
     if not (keeper := rules.keeper):
         allow(conf, me, do)
@@ -159,12 +157,13 @@ def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
         # What this machine says itself counts too. The rest is the keeper's to say.
         raise no("not_for_you", agent=me.agent)
     _copies_over(conf)
+    looks = do in ("list", "uses") or (do == "site" and not said["changes"])
     if do not in ("open", "read"):
         try:
             _hand_over(conf, me, keeper)
             return far(conf, me, keeper, do, said)
         finally:
-            if do not in ("list", "uses"):
+            if not looks:
                 # It is another one now, or none, also if the answer got lost.
                 _forget(conf, name)
                 _forget(conf, str(said.get("to", "")))
@@ -197,8 +196,9 @@ def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
 
 def _copied(conf: paths.HarnessPaths, me: Who, do: str, name: str, got: Row) -> None:
     now, key = int(time.time()), (do, name)
-    # The same value can be written anew, with other fields beside it.
-    page, id_ = json.dumps([got.get("page", ""), got["of"]]), vault_store.new_id()
+    # What stands beside the value can change without a new one, and the same value can be written anew.
+    beside = [got.get("page", ""), got.get("more", []), got.get("trusts", False), got["of"]]  # fmt: skip
+    page, id_ = json.dumps(beside), vault_store.new_id()
     with _here(conf) as db:
         old = db.execute("SELECT * FROM copies WHERE (do, name) = (?, ?)", key).fetchone()  # fmt: skip
     new = old is None or (old["n"], old["page"]) != (got["n"], page)
@@ -307,6 +307,9 @@ def _hand_over(
         with _here(conf, change=True) as db:
             over = "DELETE FROM later WHERE id <= ? AND what != 'take'"
             db.execute(over, (rows[-1]["id"],))
+        # Until now the keeper did not know that a session is here. So nobody could say that it has to go.
+        signed_in = {str(use[1]): str(use[1]) for use in said["used"] if use[-1].startswith(vault_list.SIGN_IN)}  # fmt: skip
+        _sessions(conf, signed_in, wait_s=0.1)
     # Rarely more than one: what a person has typed while the keeper was silent.
     for take in takes:
         if len(take) == 3 or take[4] <= time.time():
@@ -376,51 +379,8 @@ def far(
     said: Mapping[str, Any],
     limit: float = 0,
 ) -> Row:
-    asked: Row = {"v": PROTOCOL, "do": do, "who": me, "said": said}
-    shows = do in vault_list.DO and do != "hello"
-    # Once more, if the keeper has only now left on this machine by what it knows it.
-    for _ in range(2):
-        data = asked | ({"from": _shows(conf)} if shows else {})
-        try:
-            return _line(conf, keeper, json.dumps(data).encode(), limit)
-        except HarnessError as exc:
-            if exc.code == "vault_unseen":
-                break
-            if exc.code != "vault_seen_now":
-                raise
-    raise no("keeper_silent", machine=keeper)
-
-
-def _shows(conf: paths.HarnessPaths) -> Row:
-    """By what the keeper knows this machine, or nothing as long as this one doesn't know what the others call it."""
-    from harness_core import shared
-
-    try:
-        return shared.me(conf)
-    except shared.Away:
-        return {}
-
-
-def _seen(conf: paths.HarnessPaths, shown: object) -> None:
-    """Only a machine in `[machines]` here gets anything, and none with `no_vault`. So a new one is shut until somebody writes
-    it down here, whatever its own settings say or don't say. It shows what this one has left there over a line of its own, so
-    it can't just say another name. That is no wall against somebody who can sign in here: they don't need to ask."""
-    from harness_core import shared
-
-    try:
-        name = shared.caller(conf, {"who": shown})
-    except shared.Again:
-        raise no("seen_now") from None
-    except shared.Later:
-        raise no("unseen") from None
-    except shared.No:
-        name = ""
-    if not name or machines.load(conf)[name].get(machines.NO_VAULT):
-        raise no("machine_shut")
-
-
-def _line(conf: paths.HarnessPaths, keeper: str, data: bytes, limit: float) -> Row:
     there = machines.reach(machines.load(conf)[keeper])
+    data = json.dumps({"v": PROTOCOL, "do": do, "who": me, "said": said}).encode()
     with subprocess.Popen(
         [*there.reach, there.shell or _CALL],
         stdin=subprocess.PIPE,
@@ -440,8 +400,10 @@ def _line(conf: paths.HarnessPaths, keeper: str, data: bytes, limit: float) -> R
         raise no("keeper_silent", machine=keeper)
     with suppress(ValueError, IndexError, TypeError, AttributeError):
         got = json.loads(out.splitlines()[-1])
-        if "no" in got:
-            raise HarnessError(str(got["no"]), detail=got.get("detail") or {})
+        if (why := str(got.get("no", ""))) in ("vault_keeper_old", "vault_keeper_new"):
+            raise HarnessError(why, detail={"machine": keeper})
+        if why:
+            raise HarnessError(why, detail=got.get("detail") or {})
         return cast(Row, got["yes"])
     old = process.returncode == 2
     raise no("keeper_old" if old else "keeper_silent", machine=keeper)
@@ -469,11 +431,13 @@ def answer() -> int:
     try:
         asked = json.load(sys.stdin.buffer)
         do = str(asked["do"])
-        if asked["v"] != PROTOCOL or do not in (*vault_list.DO, "keeper", "forget"):
+        if asked["v"] < PROTOCOL:
+            raise no("keeper_new")
+        if asked["v"] > PROTOCOL or do not in (*vault_list.DO, "keeper", "forget"):
             raise no("keeper_old")
         conf, me = paths.resolve(), Who(*(str(one) for one in asked["who"]))
         allow(conf, me, do)
-        said: Row = {"yes": _answered(conf, me, do, asked["said"], asked.get("from"))}
+        said: Row = {"yes": _answered(conf, me, do, asked["said"])}
     except HarnessError as exc:
         said = {"no": exc.code, "detail": dict(exc.detail)}
     except OSError, sqlite3.Error, ValueError, KeyError, TypeError, StopIteration:
@@ -482,9 +446,7 @@ def answer() -> int:
     return 0
 
 
-def _answered(
-    conf: paths.HarnessPaths, me: Who, do: str, said: Row, shown: object
-) -> Row:
+def _answered(conf: paths.HarnessPaths, me: Who, do: str, said: Row) -> Row:
     if do == "keeper":
         from harness_core import vault_keeper
 
@@ -496,11 +458,9 @@ def _answered(
         return {"called": sorted(called_here(conf)), "told": sorted(told)}
     if do == "hello" and said.get("name"):
         return hello(conf) | {"leads_to": _leads_to(conf, me, str(said["name"]))}
-    if do != "hello":
-        if keeper := settings(conf).keeper:
-            # What lies here is not the vault any more, and nobody would hear of it.
-            raise no("moved", machine=keeper)
-        _seen(conf, shown)
+    if do != "hello" and (keeper := settings(conf).keeper):
+        # What lies here is not the vault any more, and nobody would hear of it.
+        raise no("moved", machine=keeper)
     return vault_list.DO[do](conf, me, said | {"far": True})
 
 
@@ -532,6 +492,7 @@ def hand_in(conf: paths.HarnessPaths, me: Who, keeper: str) -> Row:
     """All that lies here. Says how many entries, which have ``other`` names there, and which ``stay`` and why."""
     names: dict[str, str] = {}
     stay: dict[str, str] = {}
+    others: dict[str, str] = {}
     if not (conf.state / "vault" / "vault.sqlite3").exists():
         return {"entries": 0, "other": {}, "stay": {}}
 
@@ -551,7 +512,10 @@ def hand_in(conf: paths.HarnessPaths, me: Who, keeper: str) -> Row:
         if there:
             vault_list.gone_over(conf, there, note)
         names |= {name: to["name"] for name, to in there.items()}
+        others |= {name: "" for name, to in there.items() if name != to["name"]}
     vault_list.gone_over(conf, {}, note)
+    # Under this name the keeper has another account, and nobody may get this session for it.
+    _sessions(conf, others)
     while _hand_over(conf, me, keeper):
         pass
     other = {name: to for name, to in names.items() if name != to}
@@ -569,16 +533,28 @@ class Entry:
     """Something from the vault for one use. ``fields`` are values: never print one."""
 
     name: str
-    page: str
-    """Where to sign in. A password is typed only on a page of exactly this origin."""
+    pages: tuple[str, ...]
+    """Where to sign in. A password is typed only on a page of exactly one of these origins. The first is the whole address,
+    and each other one, which a person has added, only scheme, host and port."""
+    trusts: bool
+    """Whether a person has said that the site may remember this browser, and then ask for a code less often. Whoever gets at
+    the machine could then sign in without one."""
     fields: dict[str, str] = field(repr=False)
     hidden: tuple[str, ...]
     version: int
     """Which of the values under this name it is. The number never comes back, also when the name is taken out and given
     anew. So whatever was made with another one, such as a kept session, is old."""
+    id: str
+    """Which value it is, wherever it lies. It goes along into the vault of another machine, and there the same name and number
+    can be another account. Whoever only says what it is, with another name, page or kind, leaves it as it is, and with
+    another user it is another one. Nothing if the harness on the keeper is older and does not say it."""
     use: str
     """The line in the log of uses."""
     _conf: paths.HarnessPaths = field(repr=False)
+
+    @property
+    def page(self) -> str:
+        return self.pages[0] if self.pages else ""
 
     def worked(self, ok: bool) -> None:
         """Say whether the site or service took it. After a no nobody gets it again until somebody gives another one, so
@@ -604,7 +580,10 @@ def using(conf: paths.HarnessPaths, name: str, *, what: str) -> Generator[Entry]
     errors. Whoever leaves without a word on whether it worked has said nothing about the value."""
     got = _ask(conf, "open", name=name, what=what)
     hidden = tuple(got["hidden"])
-    yield Entry(name, got["page"], got["fields"], hidden, got["n"], got["use"], conf)
+    pages = (got["page"], *got.get("more", ())) if got["page"] else ()
+    site = (pages, bool(got.get("trusts")))
+    which = (got["n"], vault_store.own(got.get("of", "")))
+    yield Entry(name, *site, got["fields"], hidden, *which, got["use"], conf)
 
 
 def give(
@@ -623,7 +602,7 @@ def give(
     kind, what it is for, the page, the projects, and the fields that agents may read. ``shown`` names those, ``chat``
     says that it was typed into a conversation, where it still stands. Says whether it is ``new``, and ``silent`` are the
     machines that may still go on with a copy of before (`take_out`). ``closes``: it is another kind now, or for others."""
-    more = {"fields": dict(fields), "shown": [*shown], "projects": [*projects]}
+    more: Row = {"fields": dict(fields), "shown": [*shown], "projects": [*projects]}
     got = _ask(conf, "give", name=name, kind=kind, what=what, page=page, chat=chat, **more)  # fmt: skip
     return {"name": name, "new": got["new"], "closes": got["closes"], "silent": tell(conf, got)}  # fmt: skip
 
@@ -636,6 +615,7 @@ def take(
     fields: Mapping[str, str],
     shown: Collection[str] = (),
     page: str = "",
+    trusts: bool = False,
     at: str = "",
     thread: str = "",
     agent: str = "",
@@ -644,18 +624,23 @@ def take(
     """Take in what a person has given without a name for it, whoever has asked for it. Says under which ``name`` it is
     and its ``state``: ``new``, ``known`` or ``broken`` if the same is there already, ``renewed``, or ``later`` if the
     keeper has not taken it yet and it waits here. ``may`` says whether whoever asks may use it, and ``never`` that they
-    are to get no value at all. ``at`` is the time of the message it was typed into and ``thread`` whose message, and
-    ``chat`` says that it was a message if nobody knows which. ``agent`` is who asks, where the environment doesn't say it.
-    Whoever calls hands the answer to `tell` afterwards, because that can take a while."""
+    are to get no value at all. ``trusts`` is what a person has said on the same card (`Entry.trusts`), and in the answer
+    whether that counts now. ``at`` is the time of
+    the message it was typed into, where it has no label of its own, and ``thread`` whose message, and ``chat`` says that it
+    was a message if nobody knows which. ``agent`` is who asks, where the environment doesn't say it. Whoever calls hands the
+    answer to `tell` afterwards, because that can take a while."""
     said, _ = vault_list.loose(
         {
             **{"label": label, "what": what, "chat": chat or bool(at), "page": page},
-            **{"fields": dict(fields), "shown": [*shown]},
+            **{"fields": dict(fields), "shown": [*shown], "trusts": trusts},
+            "named": not at,
         }
     )
     me, rules = who(conf), settings(conf)
     me = me._replace(agent=agent or me.agent, thread=thread or me.thread)
     never = me.agent in rules.never
+    # The keeper doesn't know who may what on this machine.
+    said["trusts"] = trusts and may(conf, me.agent)
     if not rules.keeper:
         got = vault_list.DO["take"](conf, me, said)
         if at:
@@ -721,9 +706,38 @@ def sort(
     """Say of something what it is, and put it under the name it belongs to. Under a name that is there it is the new
     value. ``field`` renames its one hidden field, and ``texts`` are more fields that agents may read. Says which machines
     may still go on with a copy of before (`take_out`)."""
-    more = {"projects": [*projects], "fields": dict(texts or {}), "field": field}
+    more: Row = {"projects": [*projects], "fields": dict(texts or {}), "field": field}
     got = _ask(conf, "sort", name=name, to=to, kind=kind, what=what, page=page, **more)
     return tell(conf, got)
+
+
+class Site(NamedTuple):
+    pages: tuple[str, ...]
+    trusts: bool
+    silent: list[str]
+    """Machines that may still go on with a copy of before (`take_out`)."""
+    id: str = ""
+    """As in `Entry`."""
+
+
+def site(
+    conf: paths.HarnessPaths,
+    name: str,
+    *,
+    add: str = "",
+    remove: str = "",
+    trusts: bool | None = None,
+    person: bool = False,
+    agent: str = "",
+) -> Site:
+    """Where its password may be typed, and whether the site may remember the browser (`Entry`), after this change or as it
+    stands. A new password keeps both. Only a person opens it to more: at a terminal, or on a card, and ``person`` says that
+    whoever calls has seen their yes there. ``agent`` is as with `take`."""
+    more = {"add": add, "remove": remove, "trusts": trusts, "person": person}
+    changes = bool(add or remove or trusts is not None)
+    got = _ask(conf, "site", agent, name=name, changes=changes, **more)
+    id_ = vault_store.own(got.get("of", ""))
+    return Site(tuple(got["pages"]), got["trusts"], tell(conf, got), id_)
 
 
 def read(conf: paths.HarnessPaths, name: str) -> dict[str, str]:
@@ -801,26 +815,27 @@ def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> None:
 
 
 def take_out(conf: paths.HarnessPaths, name: str) -> list[str]:
-    """Out of the vault, and the copies of it on every machine that has used it lately. Says which of those did not answer:
-    there it can still be used while the keeper is silent."""
+    """Out of the vault, and its copies and sessions on every machine that can have one. Says which of those did not answer:
+    there a copy can still be used while the keeper is silent, and a session stays until the next sign-in."""
     return tell(conf, _ask(conf, "take-out", name=name))
 
 
 def tell(conf: paths.HarnessPaths, got: Row) -> list[str]:
-    """After a change: this machine, those with a copy and the one where it was typed hear which ``names`` it has no more, and
-    which one it has now. Says which of those with a copy did not answer."""
+    """After a change: this machine, those with a copy or a session and the one where it was typed hear which ``names`` it has
+    no more, and which one it has now. Says which of those with a copy or a session did not answer."""
     said, me = {"names": got.get("names", {})}, who(conf)
     if not said["names"]:
         return []
     _renamed(conf, said)
-    waits = {*got["copies"], got.get("typed", "")} - {"", *called_here(conf)}
+    there = {*got["copies"], *got.get("sessions", ())}
+    waits = {*there, got.get("typed", "")} - {"", *called_here(conf)}
     waits -= _told(conf, me, said, waits)
     if waits and (keeper := settings(conf).keeper):
         with suppress(HarnessError):
             to = said | {"to": sorted(waits)}
             got_ = far(conf, me, keeper, "forget", to, 3 * FORGET_S)
             waits -= {*got_.get("told", ())}
-    return sorted(waits & {*got["copies"]})
+    return sorted(waits & there)
 
 
 def _told(conf: paths.HarnessPaths, me: Who, said: Row, waits: set[str]) -> set[str]:
@@ -844,23 +859,42 @@ def _told(conf: paths.HarnessPaths, me: Who, said: Row, waits: set[str]) -> set[
 
 
 def _renamed(conf: paths.HarnessPaths, said: Row) -> Row:
-    """No copy of it stays here, and `typed_names` gives the name that it has now, or none."""
+    """No copy of it stays here and no session that was signed in with it, and `typed_names` gives the name that it has
+    now, or none."""
     names = cast(dict[str, str], said["names"])
-    if not names or not (conf.state / "vault/here.sqlite3").exists():
-        return {}
-    for name in names:
-        _forget(conf, name)
-    new = [(to, name) for name, to in names.items() if to not in ("", name)]
-    over = [(name,) for name, to in names.items() if to != name]
-    with _here(conf, change=True) as db:
-        db.executemany("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", new)
-        db.executemany("DELETE FROM typed WHERE name = ?", over)
+    over = [name for name, to in names.items() if to != name]
+    if names and (conf.state / "vault/here.sqlite3").exists():
+        for name in names:
+            _forget(conf, name)
+        new = [(names[name], name) for name in over if names[name]]
+        with _here(conf, change=True) as db:
+            db.executemany("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", new)
+            db.executemany("DELETE FROM typed WHERE name = ?", ((name,) for name in over))  # fmt: skip
+    _sessions(conf, names)
     return {}
 
 
-def back(conf: paths.HarnessPaths, name: str) -> list[str]:
-    """Make the older value the present one again. Says which machines may still go on with the other (`take_out`)."""
-    return tell(conf, _ask(conf, "back", name=name))
+def _sessions(
+    conf: paths.HarnessPaths, names: Mapping[str, str], wait_s: float = BUSY_S
+) -> None:
+    """No session stays here under a name that means nothing or something else now. Under the same name an address or the
+    yes can have been taken back. One that is just being signed in looks by itself at its end."""
+    if not names or not (conf.state / "sign-in").exists():
+        return
+    from harness_core import sign_in
+
+    for name, to in names.items():
+        ends = sign_in.forget if to != name else sign_in.look_again
+        with suppress(HarnessError):
+            ends(conf, name, wait_s=wait_s)
+
+
+def back(conf: paths.HarnessPaths, name: str) -> Row:
+    """Make the older value the present one again. Says in ``silent`` which machines may still go on with the other
+    (`take_out`), and in ``closes`` whether that is something that nobody may have now, because it is for another site."""
+    got = _ask(conf, "back", name=name)
+    # A keeper of an older harness does not say it.
+    return {"closes": got.get("closes", False), "silent": tell(conf, got)}
 
 
 class Place(NamedTuple):

@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from harness_core import files, machines, paths, vault_rules
 from harness_core.errors import HarnessError
@@ -31,6 +31,7 @@ AGAIN_S: Final = 600
 MOST: Final = 200
 _URL: Final = re.compile(r"([a-z][a-z0-9+.-]*)://([^/]*)(/.*)?", re.IGNORECASE)
 _SCP: Final = re.compile(r"(?:[^@/:\s]+@)?(\[[^\]]+\]|[^/:\s]+):(.+)")
+_USUAL: Final = {"http": "80", "https": "443", "git": "9418"}
 _FIRST: Final = ("rev-list", "--first-parent", "--max-parents=0", "HEAD")
 _ASK: Final = (
     "git ls-remote --get-url origin; git rev-parse --path-format=absolute --git-common-dir;"
@@ -56,7 +57,8 @@ def _run(call: Sequence[str], seconds: float, text: str | None = None) -> str:
     more: dict[str, Any] = {"stdin": subprocess.DEVNULL} if text is None else {"input": text}  # fmt: skip
     try:
         done = subprocess.run(call, capture_output=True, text=True, env=env, timeout=seconds, **more)  # fmt: skip
-    except OSError, subprocess.SubprocessError, UnicodeDecodeError:
+    except OSError, subprocess.SubprocessError, ValueError:
+        # Also what cannot be read as text, and an address with a sign that no command takes.
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""
 
@@ -70,7 +72,7 @@ def of(conf: paths.HarnessPaths, repo: Path) -> tuple[str, str]:
     """What people call it, which is the last part of the address or its folder, and where it comes from, or nothing if that
     cannot be said now."""
     url = _origin(repo)
-    name = re.split(r"[/:]", url.rstrip("/").removesuffix(".git"))[-1] or repo.name
+    name = re.split(r"[/:]", _bare(url))[-1] or repo.name
     for _ in range(HOPS):
         found = _leads(conf, url, repo) if url else _elsewhere(conf, repo)
         if found is None:
@@ -83,6 +85,11 @@ def of(conf: paths.HarnessPaths, repo: Path) -> tuple[str, str]:
         repo = Path(found.path)
         url = _origin(repo)
     return name, ""
+
+
+def _bare(url: str) -> str:
+    """Without the ending that everybody may leave out."""
+    return re.sub(r"\.git\Z", "", url.rstrip("/"), flags=re.IGNORECASE).rstrip("/")
 
 
 def _origin(repo: Path) -> str:
@@ -98,8 +105,9 @@ def _said(url: str) -> str:
 def _elsewhere(conf: paths.HarnessPaths, repo: Path) -> Leads | None:
     """Without an origin: another one of our machines that it has as a remote. A stranger's says nothing, it can be the one
     that this was forked from."""
-    urls = git(repo, "config", "--get-regexp", r"^remote\..*\.url$").splitlines()
-    all_ = (_leads(conf, one.partition(" ")[2], repo) for one in sorted(urls))
+    # Git says them as it goes to them (`insteadOf`).
+    urls = re.findall(r"^\S+\t(.+) \(fetch\)", git(repo, "remote", "-v"), re.MULTILINE)
+    all_ = (_leads(conf, one, repo) for one in urls)
     return next((one for one in all_ if one.machine), None)
 
 
@@ -113,10 +121,16 @@ def _root(machine: str, folder: str, first_: str) -> str:
 
 
 def _leads(conf: paths.HarnessPaths, url: str, repo: Path) -> Leads:
-    """Where an address leads. The same one is written in several ways: over ssh and https, with a user, a port, or an ending."""
+    """Where an address leads. The same one is written in several ways: over ssh and https, with a user, the usual port, or an
+    ending. With another port it can be another server."""
+    scheme = port = ""
     if found := _URL.fullmatch(url):
         scheme, host, path = found[1].lower(), found[2], found[3] or ""
-        host = re.sub(r":\d*\Z", "", host.rpartition("@")[2])
+        host = host.rpartition("@")[2]
+        if at := re.search(r":(\d*)\Z", host):
+            host, port = host[: at.start()], at[1]
+        # As Git and the site read it. A slash that is written as a number parts no folders.
+        path = unquote(re.sub("%2f", "%252F", path, flags=re.IGNORECASE), errors="surrogateescape")  # fmt: skip
         if scheme == "file":
             return Leads("", path)
         path = path[1:] if path.startswith("/~") else path
@@ -128,13 +142,35 @@ def _leads(conf: paths.HarnessPaths, url: str, repo: Path) -> Leads:
     host = host.lower()
     if ssh and (machine := _ours(conf, host)):
         return Leads(machine, path)
-    if ssh and "." not in host:
-        # A name out of the settings of ssh, as people have it who use two accounts on one site.
-        real = re.search(r"^hostname (\S+)", _run(["ssh", "-G", "--", host], 5), re.MULTILINE)  # fmt: skip
-        host = real[1].lower() if real else host
-    plain = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    if ssh:
+        host = _behind(host, port)
+    elif port and port != _USUAL.get(scheme):
+        host += f":{port}"
+    plain = quote(_bare(path.strip("/")).lower(), safe="/:@+", errors="surrogateescape")
     # Without the signs that part one project from the next.
-    return Leads("", quote(plain, safe="/:@+").replace("~", "%7E"), quote(host, safe=":[]"))  # fmt: skip
+    return Leads("", plain.replace("~", "%7E"), quote(host, safe=":[]"))
+
+
+def _behind(host: str, port: str) -> str:
+    """The host that a name out of the settings of ssh stands for, as people have it who use two accounts on one site. Two
+    names can lead through one gate to two servers, and then the port parts them. And one name can mean another server in
+    each net, so the way into it counts too: rather two projects too many than the key of one for the other."""
+    said = _run(["ssh", "-G", *["-p", port] * bool(port), "--", host], 5)
+    ask = r"^(hostname|port|proxyjump|proxycommand) (.+)"
+    all_ = dict(re.findall(ask, said, re.MULTILINE))
+    real = str(all_.get("hostname", host)).lower()
+    if real == host or ("." in host and real.endswith(f".{host}")):
+        # A site itself, which can have another address for ssh.
+        real = host
+    else:
+        port = all_.get("port", port)
+    parts = [real] + [port] * (port not in ("", "22"))
+    # Whoever signs in there says nothing of where it is.
+    ways = [re.sub(r"[^\s,@/]+@", "", all_.get(one, "none")) for one in ("proxyjump", "proxycommand")]  # fmt: skip
+    if {*ways} != {"none"}:
+        way = hashlib.sha256("\n".join(ways).encode()).hexdigest()
+        parts.append(f"way-{way[:12]}")
+    return ":".join(parts)
 
 
 def _ours(conf: paths.HarnessPaths, host: str) -> str:

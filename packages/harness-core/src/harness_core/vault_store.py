@@ -42,19 +42,22 @@ does not know that way."""
 def table(
     conf: paths.HarnessPaths, name: str, tables: str, *, change: bool = False
 ) -> Generator[sqlite3.Connection]:
-    """One look, or one change that is whole or not at all. A look waits for nobody and stops nobody."""
+    """One look, or one change that is whole or not at all. A look waits for nobody and stops nobody. ``tables`` only ever gets
+    more statements, each with IF NOT EXISTS: a file of an older harness gets those that it lacks, and an older one still
+    reads the file."""
     path = conf.ensure_state_dir(conf.state / "vault") / f"{name}.sqlite3"
     db = files.open_sqlite(path, write=True, timeout=BUSY_S, isolation_level=None)
     try:
         db.row_factory = sqlite3.Row
-        if not db.execute("PRAGMA user_version").fetchone()[0]:
+        statements = tables.split(";")
+        if db.execute("PRAGMA user_version").fetchone()[0] < len(statements):
             os.chmod(path, files.FILE_MODE)
             files.share_sqlite(db)
             db.execute("BEGIN IMMEDIATE")
-            for one in tables.split(";"):
+            for one in statements:
                 # harness: allow-loop-io the few statements that make a new file
                 db.execute(one)
-            db.execute("PRAGMA user_version=1")
+            db.execute(f"PRAGMA user_version={len(statements)}")
             db.execute("COMMIT")
         db.execute("PRAGMA secure_delete=ON")
         db.execute("BEGIN IMMEDIATE" if change else "BEGIN")
@@ -69,9 +72,21 @@ def table(
 # ---- Keep, read, let go, list ----------------------------------------------------------------------------------------
 
 
-def new_id() -> str:
-    """The time is in it, so whoever finds a value that no list names knows whether somebody is only about to."""
-    return f"{int(time.time()):010x}{secrets.token_hex(12)}"
+def new_id(like: str = "") -> str:
+    """The time is in it, so whoever finds a value that no list names knows whether somebody is only about to. With ``like``
+    the rest is as in that one (`own`)."""
+    return f"{int(time.time()):010x}{like or secrets.token_hex(12)}"
+
+
+def own(id_: str) -> str:
+    """What a value takes along when it goes into the vault of another machine. No other value has it."""
+    return id_[10:]
+
+
+def anew(id_: str) -> str:
+    """For the same value, written once more. It is never the id of before: what lies under that has to stay until the list
+    names the new one."""
+    return f"{max(int(time.time()), born(id_) + 1):010x}{own(id_)}"
 
 
 def born(id_: str) -> int:

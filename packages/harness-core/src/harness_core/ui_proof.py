@@ -1343,6 +1343,12 @@ def probe_browser_runtime(
             home / ".local/lib/node_modules/playwright",
             Path("/usr/local/lib/node_modules/playwright-core"),
             Path("/usr/lib/node_modules/playwright-core"),
+            # Where Homebrew puts what `npm install -g` installs.
+            Path("/opt/homebrew/lib/node_modules/playwright-core"),
+            Path("/opt/homebrew/lib/node_modules/playwright"),
+            Path(
+                "/opt/homebrew/lib/node_modules/agent-browser/node_modules/playwright-core"
+            ),
         ]
     )
     for cand in trusted_candidates:
@@ -1380,6 +1386,9 @@ def probe_browser_runtime(
             "/usr/bin/google-chrome-stable",
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            str(home / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
             "google-chrome",
             "google-chrome-stable",
             "chromium",

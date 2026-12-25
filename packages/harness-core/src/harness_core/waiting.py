@@ -784,18 +784,16 @@ def hook() -> None:
         said: object = json.load(sys.stdin.buffer)
         payload = cast(Row, said) if isinstance(said, dict) else {}
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    text = ""
+    later = text = ""
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
     elif (asked := _asked(payload))[0].endswith(CARD):
         got = [payload.get("tool_response"), payload.get("result")]
-        text = _card(asked[1], _answer(got, has=frozenset({"status"})), payload, agent)
-        if acp and text:
-            tell(state, me, text)
+        later = text = _card(asked[1], got, payload, agent)
     elif me and neighbours.switched_on():
-        text = _in_time(lambda: _sent(payload, state, me, time.time()))
-        if acp and text and not _helper(payload):
-            _in_time(lambda: "" if tell(state, me, text) else "")
+        later = text = _in_time(lambda: _sent(payload, state, me, time.time()))
+    if acp and later and not _helper(payload) and neighbours.switched_on():
+        _in_time(lambda: "" if tell(state, me, later) else "")
     from harness_core import inbox
 
     if acp:
@@ -805,12 +803,18 @@ def hook() -> None:
         inbox.emit("waiting", payload, inbox.context(name, False, text))
 
 
-def _card(args: Row, got: Row, payload: Mapping[str, Any], agent: str) -> str:
+def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:
     from harness_core import vault_take
 
     # Antigravity names the folders of its window, and the hook runs in none of them.
     folders = cast(list[object], payload.get("workspacePaths") or [""])
-    return vault_take.card(args, got, str(payload.get("cwd") or folders[0]), agent)
+    for one in ("files", "file", "secretRef"):
+        # A provider can have a status of its own around it, so that alone is not the answer of the card.
+        if got := _answer(said, has=frozenset({"status", one})):
+            return vault_take.card(
+                args, got, str(payload.get("cwd") or folders[0]), agent
+            )
+    return ""
 
 
 def tell(state: Path, me: str, text: str) -> bool:

@@ -8,6 +8,7 @@ go. So whatever is cut off, no name is without its value, and a value without a 
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import sqlite3
@@ -42,12 +43,15 @@ _TABLES: Final = """
         id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, name TEXT NOT NULL, n INTEGER NOT NULL,
         at INTEGER NOT NULL, agent TEXT NOT NULL, thread TEXT NOT NULL, machine TEXT NOT NULL, project TEXT NOT NULL,
         what TEXT NOT NULL, worked INTEGER, copied INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE TABLE IF NOT EXISTS sites(name TEXT PRIMARY KEY, more TEXT NOT NULL, trusts INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS uses_name ON uses(name, id);
     CREATE INDEX IF NOT EXISTS uses_at ON uses(at);
     CREATE INDEX IF NOT EXISTS given_until ON given(until) WHERE until > 0;
     CREATE INDEX IF NOT EXISTS given_mark ON given(mark);
     CREATE INDEX IF NOT EXISTS given_page ON given(page) WHERE page != '';
 """
+"""An entry has one value after the other (``given``), each with the page it was given for. What a person has allowed beside
+that belongs to the entry (``sites``), so a new password changes nothing about it."""
 
 
 # ---- The store behind ------------------------------------------------------------------------------------------------
@@ -108,8 +112,9 @@ def _ids(db: sqlite3.Connection) -> set[str]:
 
 
 _ONE: Final = """
-    SELECT e.*, g.id, g.page, g.fields, g.at, g.agent, g.thread, g.machine, g.chat, g.broken_at
-      FROM entries e JOIN given g ON g.name = e.name AND g.n = e.n
+    SELECT e.*, g.id, g.page, g.fields, g.at, g.agent, g.thread, g.machine, g.chat, g.broken_at,
+           coalesce(s.more, '[]') AS more, coalesce(s.trusts, 0) AS trusts
+      FROM entries e JOIN given g ON g.name = e.name AND g.n = e.n LEFT JOIN sites s ON s.name = e.name
 """
 
 
@@ -180,10 +185,10 @@ def _noted(db: sqlite3.Connection, name: str, n: int, me: Who, what: str, copy_s
     return row[0]
 
 
-def _spread(db: sqlite3.Connection, name: str, to: str) -> Row:
-    """For whoever changes what this entry is: on which machines a ``copies`` of it can still lie, and under which
-    ``names``, each with the one that it has from now on. A machine that did not hear of an earlier change can still have
-    it under a name from before that."""
+def _spread(conf: paths.HarnessPaths, db: sqlite3.Connection, name: str, to: str) -> Row:  # fmt: skip
+    """For whoever changes what this entry is: on which machines a copy of it can still lie (``copies``) or a session that
+    was signed in with it (``sessions``), and under which ``names``, each with the one that it has from now on. A machine
+    that did not hear of an earlier change can still have it under a name from before that."""
     was = """WITH RECURSIVE was(name) AS (
         VALUES(?1) UNION SELECT u.name FROM uses u JOIN was w ON u.what = ?2 || w.name) """
     before = f"{was} SELECT w.name, e.name AS other FROM was w LEFT JOIN entries e ON e.name = w.name"
@@ -192,10 +197,19 @@ def _spread(db: sqlite3.Connection, name: str, to: str) -> Row:
         row["name"]: row["name"] if row["other"] and row["name"] != name else to
         for row in db.execute(before, (name, _NOW)).fetchall()
     }
-    there = f"{was} SELECT DISTINCT machine FROM uses WHERE name IN was AND copied > ?3 ORDER BY machine"
-    rows = db.execute(there, (name, _NOW, int(time.time())))
-    copies = [str(row["machine"]) for row in rows]
-    return {"names": names, "copies": copies}
+    there = f"""{was} SELECT machine, max(copied > ?3) AS copy, max(what GLOB ?4) AS session
+                  FROM uses WHERE name IN was GROUP BY machine"""
+    rows = db.execute(there, (name, _NOW, int(time.time()), f"{SIGN_IN}*")).fetchall()
+    said: Row = {"names": names}
+    called = vault_rules.as_called_now(conf)
+    for key, has in (("copies", "copy"), ("sessions", "session")):
+        said[key] = sorted({called(row["machine"]) for row in rows if row[has]})  # fmt: skip
+    return said
+
+
+SIGN_IN: Final = "sign-in"
+"""So begins a use that can leave a session on its machine. It stays there longer than any copy, also of a kind of which no
+copy may lie anywhere, and on the machine that keeps the vault."""
 
 
 # ---- What may be kept ------------------------------------------------------------------------------------------------
@@ -214,26 +228,58 @@ class Whole(NamedTuple):
         return json.dumps({one: one not in self.shown for one in sorted(self.values)})
 
     @property
-    def says(self) -> set[str]:
+    def says(self) -> dict[str, str]:
         """What may be read beside something hidden, such as the user."""
         some = len(self.shown) < len(self.values)
-        return {self.values[one] for one in self.shown if some}
+        return {one: self.values[one] for one in self.shown if some}
 
 
-def _checked_page(page: str) -> str:
-    """An address where a password may be typed: encrypted, or on this machine."""
+def checked_page(page: str) -> str:
+    """An address where a password may be typed: encrypted, or on this machine. Its host comes out as a browser names it,
+    so that a person who reads it sees which one it is: foreign letters can look like others."""
     if not page:
         return ""
     try:
         at = urlsplit(page)
-        near = at.hostname in ("localhost", "127.0.0.1", "::1")
-        good = at.scheme == "https" or (at.scheme == "http" and near)
-        good = good and bool(at.hostname) and at.username is None and at.port != 0
+        host, port = _host(at.hostname or ""), at.port
     except ValueError:
-        good = False
+        raise no("page") from None
+    near = host in ("localhost", "127.0.0.1", "[::1]")
+    good = at.scheme == "https" or (at.scheme == "http" and near)
+    good = good and at.username is None and port != 0
     if not good or not page.isprintable() or " " in page:
         raise no("page")
-    return page
+    usual = port in (None, 443 if at.scheme == "https" else 80)
+    rest = page.split("//", 1)[1][len(at.netloc) :]
+    return f"{at.scheme}://{host}" + (f":{port}" if not usual else "") + rest
+
+
+def _host(name: str) -> str:
+    if ":" in name and "%" not in name:
+        return f"[{ipaddress.IPv6Address(name)}]"
+    labels = unicodedata.normalize("NFKC", name.lower()).split(".")
+    plain = [
+        one if one.isascii() else "xn--" + one.encode("punycode").decode()
+        for one in labels
+    ]
+    if not all(_LABEL.fullmatch(one) for one in plain):
+        raise ValueError
+    return ".".join(plain)
+
+
+_LABEL: Final = re.compile(r"[a-z0-9-]{1,63}")
+
+
+def origin(page: str) -> str:
+    """Scheme, host and port of an address that was checked. A password may be typed at all of it, or at nothing of it."""
+    at = urlsplit(page)
+    return f"{at.scheme}://{at.netloc}"
+
+
+def _pages(row: sqlite3.Row) -> list[str]:
+    """Where the password of an entry may be typed: the page it was given for, and what a person has added."""
+    first, more = str(row["page"]), cast(list[str], json.loads(row["more"]))
+    return [first, *(one for one in more if one != origin(first))] if first else []
 
 
 def _hidden(values: Mapping[str, str], shown: Collection[str]) -> list[str]:
@@ -261,7 +307,7 @@ def _whole(said: Mapping[str, Any]) -> Whole:
     if any(len(value.strip()) < SHORT for value in _hidden(values, shown)):
         raise no("short", least=SHORT)
     what = " ".join(str(said["what"]).split())
-    page = _checked_page(str(said["page"] or ""))
+    page = checked_page(str(said["page"] or ""))
     if not what or not what.isprintable() or len(what) > 200:
         raise no("what")
     if any(value in what or value in page for value in _hidden(values, shown)):
@@ -284,21 +330,36 @@ def _given(
     me: Who,
     said: Row,
     before: sqlite3.Row | None = None,
+    *,
+    other: bool = False,
 ) -> Row:
     """The new value under this name. What was there goes on lying there for a week. ``before`` is the entry that it was
     until now: whoever sorts it has given nothing new. So it stays the same value, also one that a site has refused, and
-    under the same name it stays where it is. Says where a copy of before can lie (`_spread`), and in ``closes`` whether it
-    is something else than it was, or for others."""
+    under the same name it stays where it is. With ``other`` it is for another account than it was, so it is a new one, and no
+    session of before counts for it. Says where a copy or a session of before can lie (`_spread`), and in ``closes`` whether it
+    is something else than it was, for others, for another account or for another site."""
     name, one, now = str(said["name"]), _whole(said), int(time.time())
     projects = sorted({*said["projects"]} or {me.project})
-    spread: Row = {"names": {}, "copies": [], "closes": False}
+    spread: Row = {"names": {}, "copies": [], "sessions": [], "closes": False}
     old, broken = _find(db, name), before["broken_at"] if before else 0
-    same = before is not None and before["name"] == name
+    same = before is not None and before["name"] == name and not other
     n = before["n"] if before and same else _next(db, name)
     if old:
-        spread |= _spread(db, name, name)
-        spread["closes"] = (old["kind"], _projects(old)) != (said["kind"], projects)
-    id_, mark = vault_store.new_id(), _mark(conf, one.values, one.shown)
+        spread |= _spread(conf, db, name, name)
+        site = _elsewhere(old["page"], one.page)
+        others = (old["kind"], _projects(old)) != (said["kind"], projects)
+        spread["closes"] = site or others or other
+        if not (site or other):
+            # Which sessions a new password ends is for the site to say.
+            spread["sessions"] = []
+    else:
+        # An older harness that took out this name knew nothing of what was allowed for it.
+        db.execute("DELETE FROM sites WHERE name = ?", (name,))
+    if before is None or other:
+        id_ = vault_store.new_id()
+    else:
+        id_ = vault_store.anew(before["id"])
+    mark = _mark(conf, one.values, one.shown)
     _kept(conf, id_, one.values)
     if same:
         db.execute("DELETE FROM given WHERE (name, n) = (?, ?)", (name, n))
@@ -313,6 +374,11 @@ def _given(
     entry = (name, said["kind"], one.what, json.dumps(projects), n)
     db.execute("INSERT OR REPLACE INTO entries VALUES(?, ?, ?, ?, ?)", entry)
     return spread | {"name": name, "new": old is None}
+
+
+def _elsewhere(before: str, now: str) -> bool:
+    """Whether a session that was signed in at the page of before is one that nobody would allow now."""
+    return bool(before) and origin(before) != origin(now)
 
 
 def _mark(
@@ -365,7 +431,8 @@ def _unsaid(old: sqlite3.Row, me: Who, said: Row) -> Row:
     said, projects = dict(said), vault_rules.grown(_projects(old), me.project)
     for one, value in (("kind", old["kind"]), ("what", old["what"])):
         said[one] = said[one] or value
-    said["page"] = old["page"] if said["page"] is None else said["page"]
+    page = old["page"] if said["page"] is None else checked_page(str(said["page"]))
+    said["page"] = page
     # A person writes only the name of a project. That means the one that is there, and not every other of this name.
     here = [*projects, me.project]
     said["projects"] = [
@@ -376,6 +443,8 @@ def _unsaid(old: sqlite3.Row, me: Who, said: Row) -> Row:
         other = said["kind"] != old["kind"] and old["kind"] != "unsorted"
         if other or (KINDS[old["kind"]].bound and wider):
             raise no("loosened")
+        if old["page"] and origin(page) != origin(old["page"]):
+            raise no("only_a_person")
     return said
 
 
@@ -394,21 +463,30 @@ def _free(db: sqlite3.Connection, name: str) -> str:
     found = db.execute(like, (name, name[:50] + "*")).fetchall()
     taken, free, count = {row["name"] for row in found}, name, 2
     while free in taken:
-        tail, count = f"-{count}", count + 1
-        free = name[: 60 - len(tail)].rstrip("-.") + tail
+        free, count = _with(name, f"-{count}"), count + 1
     return free
 
 
-def _says(conf: paths.HarnessPaths, row: sqlite3.Row) -> set[str]:
+def _with(name: str, tail: str) -> str:
+    return name[: 60 - len(tail)].rstrip("-.") + tail
+
+
+def _nth(found: str, name: str) -> bool:
+    """Whether one is called this, or is the second or a later one under this name (`_free`)."""
+    tail = re.search(r"-\d+\Z", found)
+    return found == name or (tail is not None and found == _with(name, tail[0]))
+
+
+def _says(conf: paths.HarnessPaths, row: sqlite3.Row) -> dict[str, str]:
     """What may be read of an entry, such as the user. Nothing if its value is lost."""
     open_ = [one for one, hidden in json.loads(row["fields"]).items() if not hidden]
     if not open_:
-        return set()
+        return {}
     try:
         values = _read(conf, row["id"])
     except HarnessError:
-        return set()
-    return {values[one] for one in open_}
+        return {}
+    return {one: values[one] for one in open_}
 
 
 def _alike(conf: paths.HarnessPaths, row: sqlite3.Row, name: str, one: Whole) -> bool:
@@ -417,13 +495,15 @@ def _alike(conf: paths.HarnessPaths, row: sqlite3.Row, name: str, one: Whole) ->
     makes up twice."""
     if row["page"] and one.page and row["page"] != one.page:
         return False
-    if one.says and not one.says <= _says(conf, row):
-        return False
+    if one.says:
+        there = _says(conf, row)
+        # What is the user here can be the mail address there. But what has the same name in both has to say the same.
+        named = one.says.items() <= (one.says | there).items()
+        if not named or not {*one.says.values()} <= {*there.values()}:
+            return False
     if row["page"] and one.page:
         return True
-    rest = str(row["name"]).removeprefix(name)
-    if rest != row["name"] and (not rest or re.fullmatch(r"-\d+", rest)):
-        # The second one under this label (`_free`).
+    if _nth(row["name"], name):
         return True
     hidden = _hidden(one.values, one.shown) or one.values.values()
     return not one.says and all(_KEY.fullmatch(value) for value in hidden)
@@ -460,7 +540,7 @@ def loose(said: Row) -> tuple[Row, Whole]:
     values, shown = cast(dict[str, str], said["fields"]), {*said["shown"]}
     said = said | {"kind": "unsorted" if _hidden(values, shown) else "fact"}
     try:
-        said["page"] = _checked_page(str(said["page"]))
+        said["page"] = checked_page(str(said["page"]))
     except HarnessError:
         # Whoever opened the card wrote something else there. The value is worth more than that.
         said["page"] = ""
@@ -468,7 +548,8 @@ def loose(said: Row) -> tuple[Row, Whole]:
 
 
 def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
-    """What a person gave without a name for it. The same thing twice is one entry."""
+    """What a person gave without a name for it. The same thing twice is one entry. ``trusts``: on the same card they said
+    that the site may remember the browser."""
     said, one = loose(said)
     base, mark = _slug(str(said["label"])), _mark(conf, one.values, one.shown)
     rules = vault_rules.settings(conf)
@@ -476,7 +557,15 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         "may": vault_rules.may(conf, me.agent),
         "never": me.agent in rules.never,
     }
+    trust = "INSERT INTO sites VALUES(?, '[]', 1) ON CONFLICT(name) DO UPDATE SET trusts = 1"
     with _change(conf) as db:
+
+        def done(name: str, state: str) -> Row:
+            # A yes on the card of somebody who may not use the vault opens nothing, as with a card that asks only for that.
+            if trusts := bool(said.get("trusts")) and allowed["may"]:
+                db.execute(trust, (name,))
+            return {"name": name, "state": state, "trusts": trusts, **allowed}
+
         for row in db.execute(_ONE + " WHERE g.mark = ?", (mark,)).fetchall():
             if _mine(row, me) and _alike(conf, row, base, one):
                 page = (
@@ -484,16 +573,17 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
                 )
                 # harness: allow-loop-io once, and then it returns
                 db.execute(page, (one.page, row["name"], row["n"]))
-                state = "broken" if row["broken_at"] else "known"
-                return {"name": row["name"], "state": state, **allowed}
-        if old := _same_account(conf, db, me, base, one):
+                return done(row["name"], "broken" if row["broken_at"] else "known")
+        # What stands in a message has no label of its own. So the one before that did not work can be of another service.
+        named = base if said.get("named", True) else ""
+        if old := _same_account(conf, db, me, named, one):
             kept: Row = {"kind": "", "what": "", "projects": []}
             kept |= {"page": one.page or None, "name": old["name"]}
-            done = _given(conf, db, me, _renewed(conf, old, me, said | kept))
-            return done | {"state": "renewed", **allowed}
+            spread = _given(conf, db, me, _renewed(conf, old, me, said | kept))
+            return spread | done(old["name"], "renewed")
         name = _free(db, base)
         _given(conf, db, me, said | {"name": name, "projects": []})
-    return {"name": name, "state": "new", **allowed}
+        return done(name, "new")
 
 
 def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
@@ -517,6 +607,7 @@ def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             called if called and fields[one] else one: value
             for one, value in _read(conf, row["id"]).items()
         }
+        other = any(values.get(one, text) != text for one, text in texts.items())
         new = {
             **{"name": to, "kind": said["kind"], "what": said["what"]},
             **{"fields": values | texts, "shown": [*open_ | texts.keys()]},
@@ -525,17 +616,102 @@ def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         if old and to != name:
             if me.agent != PERSON and not _mine(old, me):
                 raise no("name_taken")
+            if said["page"] is None:
+                new["page"] = old["page"] or row["page"]
             new = _renewed(conf, old, me, new)
+            _same_site(me, row, old, new["page"])
         else:
             new = _unsaid(row, me, new)
-        done = _given(conf, db, me, new, row)
+        done = _given(conf, db, me, new, row, other=other)
         if to != name:
-            spread = _spread(db, name, to)
+            spread = _spread(conf, db, name, to)
             done["names"] |= spread["names"]
-            done["copies"] = [*{*done["copies"], *spread["copies"]}]
+            for where in ("copies", "sessions"):
+                done[where] = [*{*done[where], *spread[where]}]
             done["closes"] = True
+            if not old:
+                db.execute("UPDATE sites SET name = ? WHERE name = ?", (to, name))
             _dropped(db, me, name, _NOW + to)
     return done | {"typed": row["machine"] if row["chat"] else ""}
+
+
+# ---- Where it may be typed -------------------------------------------------------------------------------------------
+
+
+def _same_site(me: Who, row: sqlite3.Row, old: sqlite3.Row, page: str) -> None:
+    """The value of ``row`` goes under the name of ``old``, for ``page``. Else an agent could lead a password to a site for
+    which nobody gave it, by putting it under another name for which a person has allowed more. Only what has just come from
+    a card and has no kind yet can go where more is allowed, because it is mostly the new password of that very name."""
+    if me.agent == PERSON:
+        return
+    to = {origin(one) for one in _pages(old)} or {origin(page)} - {origin("")}
+    here = {origin(one) for one in _pages(row)}
+    if row["kind"] == "unsorted":
+        wider = bool(here) and origin(row["page"]) not in to
+    else:
+        wider = (bool(here) and not to <= here) or old["trusts"] > row["trusts"]
+    if wider:
+        raise no("only_a_person")
+
+
+def _site(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """One more address where its password may be typed, or one less, and whether the site may remember the browser. Only a
+    person opens it to more: at a terminal, or on a card, which is ``person``. Without a change it says how it stands."""
+    add, remove = (checked_page(str(said[one])) for one in ("add", "remove"))
+    trusts: object = said["trusts"]
+    person = me.agent == PERSON or bool(said["person"])
+    with _change(conf, values=False) as db:
+        row = _may_change(db, me, str(said["name"]))
+        name, pages, trusted = str(row["name"]), _pages(row), bool(row["trusts"])
+        before, notes = ([*pages], trusted), list[str]()
+        if add and origin(add) not in map(origin, pages):
+            if pages and not person:
+                raise no("only_a_person")
+            values = _read(conf, row["id"])
+            hidden = [one for one, is_ in json.loads(row["fields"]).items() if is_]
+            if any(values[one] in add for one in hidden):
+                raise no("value_in_words")
+            pages.append(origin(add) if pages else add)
+            notes.append(f"also typed at {origin(add)}")
+        if remove:
+            gone = [one for one in pages if origin(one) == origin(remove)]
+            if not gone:
+                raise no("page_not_there")
+            if len(pages) == 1:
+                # Without any, the next agent could name whichever it likes.
+                raise no("only_page")
+            pages.remove(gone[0])
+            notes.append(f"no longer typed at {origin(remove)}")
+        if trusts is not None and bool(trusts) != trusted:
+            if trusts and not person:
+                raise no("only_a_person")
+            trusted = bool(trusts)
+            notes.append(
+                f"the site may {'' if trusted else 'not '}remember the browser"
+            )
+        spread: Row = {"names": {}, "copies": [], "sessions": []}
+        if before != (pages, trusted):
+            if remove or before[1] > trusted:
+                spread = _spread(conf, db, name, name)
+            of = db.execute(
+                "SELECT n, page FROM given WHERE name = ?", (name,)
+            ).fetchall()
+            over = [
+                (pages[0], name, one["n"])
+                for one in of
+                if one["n"] == row["n"]
+                or (remove and one["page"] and origin(one["page"]) == origin(remove))
+            ]
+            db.executemany("UPDATE given SET page = ? WHERE (name, n) = (?, ?)", over)
+            keep = "INSERT OR REPLACE INTO sites VALUES(?, ?, ?)"
+            db.execute(keep, (name, json.dumps(pages[1:]), int(trusted)))
+            how = " on a card" * (me.agent != PERSON and bool(said["person"]))
+            _noted(db, name, row["n"], me, f"{SAID}{', '.join(notes)}{how}")
+    return spread | {"pages": pages, "trusts": trusted, "of": row["id"]}
+
+
+SAID: Final = "said: "
+"""So begins a line of the uses that is about the entry. It is no use of it."""
 
 
 # ---- Used ------------------------------------------------------------------------------------------------------------
@@ -552,7 +728,8 @@ def _open(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         use = _noted(db, row["name"], row["n"], me, str(said["what"]), copy_s)
     values = _read(conf, row["id"])
     hidden = [one for one, is_hidden in json.loads(row["fields"]).items() if is_hidden]
-    more = {"page": row["page"], "use": use, **_copy_for(row, me)}
+    more: Row = {"page": row["page"], "use": use, **_copy_for(row, me)}
+    more |= {"more": _pages(row)[1:], "trusts": bool(row["trusts"])}
     return {"fields": values, "hidden": hidden, **more}
 
 
@@ -607,15 +784,16 @@ def _later(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
 def _dropped(db: sqlite3.Connection, me: Who, name: str, why: str) -> None:
     n = db.execute("SELECT max(n) FROM given WHERE name = ?", (name,)).fetchone()[0]
     _noted(db, name, n, me, why)
-    db.execute("DELETE FROM given WHERE name = ?", (name,))
-    db.execute("DELETE FROM entries WHERE name = ?", (name,))
+    for table in ("given", "entries", "sites"):
+        # harness: allow-loop-io three tables
+        db.execute(f"DELETE FROM {table} WHERE name = ?", (name,))
 
 
 def _take_out(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
-    """And where a copy of it can still lie (`_spread`)."""
+    """And where a copy or a session of it can still lie (`_spread`)."""
     with _change(conf) as db:
         row = _may_change(db, me, str(said["name"]))
-        spread = _spread(db, row["name"], "")
+        spread = _spread(conf, db, row["name"], "")
         _dropped(db, me, row["name"], "taken out")
     return spread | {"typed": row["machine"] if row["chat"] else ""}
 
@@ -625,7 +803,7 @@ def _back(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
     with _change(conf) as db:
         row = _may_change(db, me, str(said["name"]))
         name, n = row["name"], row["n"]
-        older = "SELECT n FROM given WHERE name = ? AND n != ? ORDER BY until DESC, n DESC LIMIT 1"
+        older = "SELECT n, page FROM given WHERE name = ? AND n != ? ORDER BY until DESC, n DESC LIMIT 1"
         before = db.execute(older, (name, n)).fetchone()
         if before is None:
             raise no("no_older")
@@ -634,17 +812,20 @@ def _back(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         db.execute(change, (0, name, before["n"]))
         db.execute("UPDATE entries SET n = ? WHERE name = ?", (before["n"], name))
         _noted(db, name, before["n"], me, "the older value again")
-        return _spread(db, name, name) | {"name": name}
+        spread, site = _spread(conf, db, name, name), _elsewhere(row["page"], before["page"])  # fmt: skip
+        if not site:
+            spread["sessions"] = []
+        return spread | {"name": name, "closes": site}
 
 
 # ---- Looked at -------------------------------------------------------------------------------------------------------
 
 _LIST: Final = f"""
     SELECT o.*, u.at AS used_at, u.agent AS used_by, u.machine AS used_on, u.what AS used_for, u.worked,
-           (SELECT count(*) FROM uses c WHERE c.name = o.name AND c.what != '{READ}') AS uses,
+           (SELECT count(*) FROM uses c WHERE c.name = o.name AND c.what != '{READ}' AND c.what NOT GLOB '{SAID}*') AS uses,
            (SELECT max(w.at) FROM uses w WHERE w.name = o.name AND w.n = o.n AND w.worked = 1) AS worked_at
       FROM ({_ONE}) o LEFT JOIN uses u ON u.id =
-           (SELECT max(x.id) FROM uses x WHERE x.name = o.name AND x.what != '{READ}')
+           (SELECT max(x.id) FROM uses x WHERE x.name = o.name AND x.what != '{READ}' AND x.what NOT GLOB '{SAID}*')
      ORDER BY o.name
 """
 
@@ -658,7 +839,8 @@ def _list(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         if me.agent != PERSON and not _mine(one, me):
             continue
         row = dict(one)
-        del row["id"]
+        del row["id"], row["more"]
+        row |= {"pages": _pages(one), "trusts": bool(one["trusts"])}
         fields = cast(dict[str, bool], json.loads(row["fields"]))
         row |= {"fields": fields, "projects": [*map(vault_rules.called, _projects(one))]}  # fmt: skip
         rows.append(row)
@@ -715,15 +897,18 @@ def some(conf: paths.HarnessPaths, after: str) -> list[Row]:
     with _look(conf) as db:
         next_ = "SELECT name FROM entries WHERE name > ? ORDER BY name LIMIT ?"
         rows = db.execute(
-            f"""SELECT e.kind, e.what, e.projects, g.* FROM entries e JOIN given g ON g.name = e.name
+            f"""SELECT e.kind, e.what, e.projects, s.more, s.trusts, g.*
+                  FROM entries e JOIN given g ON g.name = e.name LEFT JOIN sites s ON s.name = e.name
                  WHERE e.name IN ({next_}) AND (g.until = 0 OR g.until > ?) ORDER BY g.name, g.n""",
             (after, PAGE, int(time.time())),
         ).fetchall()
     found: dict[str, Row] = {}
     lost: set[str] = set()
+    called = vault_rules.as_called_now(conf)
     for row in rows:
         new = {"name": row["name"], "kind": row["kind"], "what": row["what"]}
         more: Row = {"projects": _projects(row), "values": []}
+        more |= {"more": json.loads(row["more"] or "[]"), "trusts": bool(row["trusts"])}
         one = found.setdefault(row["name"], new | more)
         try:
             fields = _read(conf, row["id"])
@@ -732,7 +917,8 @@ def some(conf: paths.HarnessPaths, after: str) -> list[Row]:
             continue
         hidden = cast(dict[str, bool], json.loads(row["fields"]))
         told = {one: row[one] for one in ("n", "page", "at", "chat", "broken_at", "until")}  # fmt: skip
-        by = [row["agent"], row["thread"], row["machine"]]
+        told["own"] = vault_store.own(row["id"])
+        by = [row["agent"], row["thread"], called(row["machine"])]
         shown = [one for one, is_hidden in hidden.items() if not is_hidden]
         one["values"].append(told | {"by": by, "fields": fields, "shown": shown})
     for name in lost:
@@ -752,6 +938,9 @@ def _move(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
     return {"names": done}
 
 
+_OWN: Final = re.compile(r"[0-9a-f]{24}")
+
+
 def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
     values = cast(list[Row], one["values"])
     if not NAME.fullmatch(one["name"]):
@@ -759,6 +948,7 @@ def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
     all_ = [(value, _whole(one | value)) for value in values]
     now, whole = next(pair for pair in all_ if not pair[0]["until"])
     bound, projects = KINDS[one["kind"]].bound, {*one["projects"]}
+    more = [origin(checked_page(str(page))) for page in one.get("more", ())]
     # Also an older value of an entry: then the machine that hands it over is behind.
     known = """SELECT g.*, e.kind, e.projects FROM given g JOIN entries e ON e.name = g.name WHERE g.mark = ?
                 ORDER BY g.until > 0, g.name"""
@@ -766,10 +956,16 @@ def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
     with _change(conf) as db:
         for row in db.execute(known, (mark,)).fetchall():
             # The very same in all that says what it is and who may have it. Else one of the two would be open to more.
-            same = row["kind"] == one["kind"] and row["page"] == whole.page
+            same = (row["kind"], row["page"], row["fields"]) == (one["kind"], whole.page, whole.fields)  # fmt: skip
             if not same or (bound and {*_projects(row)} != projects):
                 continue
-            if whole.says == _says(conf, row):
+            # Many accounts have one user and one password. So the page has to say it too, or the name, or that this came
+            # before under a name that was taken, and nobody heard it (`_free`).
+            by = [row[key] for key in ("at", "agent", "thread", "machine")]
+            before = _nth(row["name"], one["name"]) and by == [now["at"], *now["by"]]
+            if not (row["page"] or row["name"] == one["name"] or before):
+                continue
+            if {it: whole.values[it] for it in whole.shown} == _says(conf, row):
                 if now["broken_at"]:
                     broken = "UPDATE given SET broken_at = ? WHERE name = ? AND n = ? AND broken_at = 0"
                     # harness: allow-loop-io once, and then it returns
@@ -777,8 +973,13 @@ def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
                 return {"name": row["name"], "n": {str(now["n"]): row["n"]}}
         name, numbers = _free(db, one["name"]), dict[str, int]()
         rows: list[tuple[Any, ...]] = []
+        taken = {vault_store.own(id_) for id_ in _ids(db)}
         for n, (value, it) in enumerate(all_, _next(db, name)):
-            id_, mark = vault_store.new_id(), _mark(conf, it.values, it.shown)
+            # Whoever hands it over says it, so it is looked at first. An older harness says none.
+            own = str(value.get("own", ""))
+            own = own if _OWN.fullmatch(own) and own not in taken else ""
+            id_, mark = vault_store.new_id(own), _mark(conf, it.values, it.shown)
+            taken.add(vault_store.own(id_))
             _kept(conf, id_, it.values)
             told = (it.page, it.fields, mark, value["at"], *value["by"], value["chat"])
             rows.append((name, n, id_, *told, value["broken_at"], value["until"]))
@@ -787,6 +988,8 @@ def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
         entry = (name, one["kind"], whole.what, json.dumps(sorted(projects)))
         present = numbers[str(now["n"])]
         db.execute("INSERT INTO entries VALUES(?, ?, ?, ?, ?)", (*entry, present))
+        site = "INSERT OR REPLACE INTO sites VALUES(?, ?, ?)"
+        db.execute(site, (name, json.dumps(more), int(bool(one.get("trusts")))))
     return {"name": name, "n": numbers}
 
 
@@ -801,24 +1004,25 @@ def gone_over(
         if there:
             gone = json.dumps([*there])
             uses = "SELECT * FROM uses WHERE name IN (SELECT value FROM json_each(?)) ORDER BY id"
-            note(_lines(db.execute(uses, (gone,)), there))
-            for table in ("uses", "given", "entries"):
-                # harness: allow-loop-io three tables
+            note(_lines(conf, db.execute(uses, (gone,)), there))
+            for table in ("uses", "given", "entries", "sites"):
+                # harness: allow-loop-io four tables
                 db.execute(f"DELETE FROM {table} WHERE name IN (SELECT value FROM json_each(?))", (gone,))  # fmt: skip
         else:
             old = "FROM uses WHERE name NOT IN (SELECT name FROM entries)"
-            note(_lines(db.execute(f"SELECT * {old} ORDER BY id"), {}))
+            note(_lines(conf, db.execute(f"SELECT * {old} ORDER BY id"), {}))
             db.execute(f"DELETE {old}")
 
 
 def _lines(
-    rows: Iterable[sqlite3.Row], there: Mapping[str, Row]
+    conf: paths.HarnessPaths, rows: Iterable[sqlite3.Row], there: Mapping[str, Row]
 ) -> Iterable[tuple[str, str]]:
     """Of a value that the keeper does not have, the number is 0."""
+    called = vault_rules.as_called_now(conf)
     for row in rows:
         to = there.get(row["name"], {"name": row["name"], "n": {}})
         n = to["n"].get(str(row["n"]), 0)
-        who_ = [row["agent"], row["thread"], row["machine"], row["project"]]
+        who_ = [row["agent"], row["thread"], called(row["machine"]), row["project"]]
         yield "used", json.dumps([row["ref"], to["name"], n, row["at"], *who_, row["what"]])  # fmt: skip
         if row["worked"] is not None:
             yield "worked", json.dumps([row["ref"], row["worked"]])
@@ -832,6 +1036,7 @@ DO: Final[dict[str, Callable[[paths.HarnessPaths, Who, Row], Row]]] = {
     "give": _give,
     "take": _take,
     "sort": _sort,
+    "site": _site,
     "open": _open,
     "read": _facts,
     "later": _later,

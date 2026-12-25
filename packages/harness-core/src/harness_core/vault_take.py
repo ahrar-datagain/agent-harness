@@ -56,8 +56,13 @@ _RUN: Final = re.compile(r"\S{1,2000}")
 _AROUND: Final = re.compile(
     r"[\\*_(\[{<" + "".join(_QUOTES) + "".join(_QUOTES.values()) + r"]*\Z"
 )
-_CLOSED: Final = re.compile(r"[\s,;.:!?|)\]}]|\Z")
-"""What may follow a quote that ends a value. With anything else the quote was none."""
+_CLOSED: Final = re.compile(
+    r"[,;.:!?|)\]}]*(?:\s|\Z)|[)\]}]*[,;|][\"'`]?[\w.$-]{1,60}[\"'`]?[ \t]*[:=|]"
+)
+"""What may follow a quote that ends a value: the end of a word, or the next name with its sign. With anything else the
+quote was none, or it belongs to the value."""
+_BEGINS: Final = " \t([{<,;:=|"
+"""What stands before a quote that begins something."""
 _SIGN: Final = re.compile(r"(?:(?<![:=>→|-])(?::=|=>|->|[:=→|])|(?<!\S))\Z")
 _SIGN_TWICE: Final = re.compile(r"(?:[:=>→]|\b(?:is|was|are|hai|ist|es|est|to))[ \t]+[:=>→-]+\Z", re.IGNORECASE)  # fmt: skip
 """In "password: =x" the second sign can belong to the password."""
@@ -70,9 +75,11 @@ _UNSURE: Final = re.compile(
     r"[\\"
     + "".join(_QUOTES)
     + "".join(_QUOTES.values())
-    + r"]|</?[A-Za-z][^>]*>|&#?\w+;|[,&;][\w.-]+="
+    + r"]|</?[A-Za-z][^>]*>|&#?\w+;|[,;][\w.-]+="
 )
 """A way to write a sign, a tag, or the next name: then a value without quotes does not simply go up to the next blank."""
+_NEXT: Final = re.compile(r"&[\w.-]+=")
+"""And so does this, but for an address, which can have several of them itself."""
 _FIRST: Final = "!@#$%^&+~-./?"
 _LAST: Final = "@#$%^&+=~-/"
 """Which signs surely belong to a value without quotes, at its beginning and at its end. Others can belong to the sentence."""
@@ -105,6 +112,19 @@ _MAYBE: Final = (
     " command."
 )
 _STANDS: Final = "Tell the person once that it still stands in that message, and can be changed when it suits them."
+TRUST: Final = (
+    "The site may remember this browser and then asks for a code less often. Whoever gets at this machine could then sign in"
+    " without a code."
+)
+_ASKS_PAGE: Final = re.compile(
+    r'The password of "([a-z0-9.-]{1,60})" may also be typed at (\S+)'
+)
+_ASKS_TRUST: Final = re.compile(rf'For "([a-z0-9.-]{{1,60}})": {re.escape(TRUST)}')
+YES: Final = "Type yes to allow it"
+REMEMBER: Final = "May the site remember this browser? Type yes"
+"""What only a person may allow, they allow on a card. T3's cards have no box to tick, so it is a field with one of these two
+labels, and what it is about stands in a line of the reason in exactly our words. A phone shows of a label only how it begins,
+and of the reason all. So no agent can ask for one thing and take the yes for another."""
 KNOWS_WHOSE: Final = "agent-harness: the entry of a hook says whose it is"
 """The doctor looks for this line in the version that a hook starts. One without it takes no file away from Codex."""
 _running: Final[list[subprocess.Popen[bytes]]] = []
@@ -126,6 +146,71 @@ def _begin(folder: str, *, answers: bool) -> subprocess.Popen[bytes]:
     return child
 
 
+# ---- What a person may allow on a card -------------------------------------------------------------------------------
+
+
+def question(name: str, address: str = "") -> str:
+    """What a person says yes to: one more address, or without one that the site may remember the browser."""
+    if address:
+        return f'The password of "{name}" may also be typed at {address}'
+    return f'For "{name}": {TRUST}'
+
+
+def asks(name: str, address: str = "") -> Row:
+    """The card for it, as an agent hands it to T3."""
+    field = {"name": "yes", "label": YES, "secret": False}
+    reason = f"{question(name, address)}\nWHY IT IS NEEDED"
+    return {"label": f"Sign-in of {name}", "reason": reason, "delivery": "file", "fields": [field]}  # fmt: skip
+
+
+def _label(field: object) -> str:
+    return str(cast(Row, field).get("label")) if isinstance(field, dict) else ""
+
+
+def _yes(said: Row, label: str) -> bool | None:
+    """Whether a person has typed yes under this label of ours, or None if the card does not have it. The field and its file
+    are out of ``said`` then."""
+    fields = cast(list[Row], said["fields"])
+    if not (mine := [one for one in fields if _label(one) == label]):
+        return None
+    said["fields"] = [one for one in fields if _label(one) != label]
+    names = [str(one.get("name")) for one in mine]
+    typed_ = [_text(said, name) for name in names]
+    for name in names:
+        said["files"].pop(name, None)
+    # Whoever passes on a text has asked nobody.
+    if said["chat"] or len(typed_) != 1 or typed_[0] is None:
+        return False
+    return typed_[0].strip().casefold() == "yes"
+
+
+def _allowed(line: str, yes: bool, agent: str) -> str:
+    """What came of a question. The person has read the address in the very letters that are kept, or it does not count."""
+    from harness_core import vault, vault_list
+
+    words = "the first line of its reason is not what `harness vault page` or `harness vault trust` prints. Take that card as it is."
+    page, trust = _ASKS_PAGE.fullmatch(line), _ASKS_TRUST.fullmatch(line)
+    if (found := page or trust) is None:
+        return f"Nothing has changed after this card, because {words}"
+    name, address = found[1], page[2] if page else ""
+    if not yes:
+        return f'The person did not say yes, so nothing has changed for "{name}". Don\'t ask them again.'
+    try:
+        if address and vault_list.origin(vault_list.checked_page(address)) != address:
+            return f"Nothing has changed after this card, because {words}"
+        more: Row = {"add": address} if address else {"trusts": True}
+        now = vault.site(paths.resolve(), name, person=True, agent=agent, **more)
+    except HarnessError as exc:
+        return (
+            f'Nothing has changed for "{name}" ({exc.code}). The same command says why.'
+        )
+    if address:
+        return (
+            f'The password of "{name}" may be typed at {" and ".join(now.pages)} now.'
+        )
+    return f'The site of "{name}" may remember the browser now.'
+
+
 # ---- A card ----------------------------------------------------------------------------------------------------------
 
 
@@ -133,7 +218,8 @@ def card(
     args: Mapping[str, Any], got: Mapping[str, Any], folder: str, agent: str = ""
 ) -> str:
     """After a card of T3: what the agent that opened it hears. Empty if there is nothing to keep, or nobody wants it.
-    ``agent`` is whose hook this is, as the entry of the hook says. Nothing else knows it: Codex tells its hooks nothing.
+    ``agent`` is whose hook this is, as the entry of the hook says. Nothing else knows it: Codex tells its hooks nothing. An
+    entry from before says nothing either, and then the environment is asked.
 
     One in `never` gets no value out of a card, whatever the card says of it and whatever comes of it. So T3's files are read
     and gone before anything is asked or started that can fail or take long."""
@@ -155,13 +241,18 @@ def card(
     }
     try:
         rules = vault_rules.lists(paths.resolve())
-        take, never = "card" in rules["take"], agent in rules["never"]
+        if not agent:
+            from harness_core.memory import stores
+
+            agent = said["agent"] = stores.caller()
+        said["take"], never = "card" in rules["take"], agent in rules["never"]
+        wanted = said["take"] or any(_label(one) in (YES, REMEMBER) for one in said["fields"])  # fmt: skip
         if not any(found.values()):
             passes = _PASSES.search(f"{said['label']} {said['reason']}")
-            return _REF if take and not never and not passes else ""
+            return _REF if wanted and not never and not passes else ""
         if never:
             _take_away(said)
-        if not take:
+        if not wanted:
             return said["gone"]
         child = _begin(folder, answers=True)
         try:
@@ -195,6 +286,7 @@ def _take_away(said: Row) -> None:
             # What can't be written over can go all the same.
             file.unlink(missing_ok=True)
     if any(one and os.path.lexists(str(one)) for one in files.values()):
+        said["stays"] = True
         said["gone"] = (
             f"A file of this card could NOT be removed. {agent} is to get no value here, so don't open it, and tell the person"
             " at once that they have to remove it."
@@ -210,7 +302,7 @@ def _text(said: Row, name: str) -> str | None:
     """What a person has typed into this field. Nothing from any folder but T3's."""
     if "typed" in said:
         return said["typed"].get(name)
-    file = _t3_file(said["files"][name])
+    file = _t3_file(said["files"].get(name))
     return file.read_text() if file else None
 
 
@@ -259,6 +351,34 @@ def _short(text: str, hide: list[str]) -> str:
 
 def _from_card(said: Row, done: list[Row]) -> str:
     """What the agent hears. In ``done`` comes what the vault has said to it."""
+    yes, remember = _yes(said, YES), _yes(said, REMEMBER)
+    if not any(said["files"].values()) and not said.get("stays"):
+        # All that was typed is an answer to us, and what came of that is said here. But a file that is still there has to be named.
+        said["gone"] = ""
+    words, out = str(said["reason"]).splitlines(), list[str]()
+    trusts = remember if remember is None else remember and TRUST in words
+    said["reason"] = "\n".join(one for one in words if one != TRUST)
+    if said["take"] and any(said["files"].values()):
+        # First, because the rest may wait for a slow keeper, and what was typed is not to get lost.
+        try:
+            out.append(_kept(said, trusts, done))
+            # A keeper that is silent just now says nothing of it yet.
+            if trusts and done and done[-1].get("trusts", done[-1]["may"]):
+                out.append("Its site may remember the browser.")
+            elif trusts and done:
+                out.append(f"That its site may remember the browser does not count, because {said['agent']} may not use the vault.")  # fmt: skip
+        except HarnessError as exc:
+            out.append(_failed(exc.code))
+        if remember and not trusts:
+            out.append("Its site may not remember the browser, because the reason on the card lacks the line for it (docs/vault.md).")  # fmt: skip
+    if yes is not None:
+        out.append(_allowed(words[0] if words else "", yes, said["agent"]))
+    return " ".join(one for one in out if one)
+
+
+def _kept(said: Row, trusts: bool | None, done: list[Row]) -> str:
+    """``trusts`` is whether its site may remember the browser, and None if nobody was asked. Whoever asks that speaks of codes,
+    and means a password that stays."""
     from harness_core import vault
     from harness_core.memory import stores
 
@@ -266,7 +386,7 @@ def _from_card(said: Row, done: list[Row]) -> str:
     agent = said["agent"] = said["agent"] or stores.caller()
     rules = vault.settings(conf)
     told = f"{said['label']} {said['reason']}"
-    if _PASSES.search(told):
+    if trusts is None and _PASSES.search(told):
         return (
             "This was not put into the vault, because the card speaks of a code that passes or of a value that nobody keeps."
             " If it is needed again, ask with a card that says that it goes into the vault."
@@ -278,6 +398,7 @@ def _from_card(said: Row, done: list[Row]) -> str:
     what = _short(said["reason"] or said["label"], hide) or "from a card"
     label = _short(said["label"], hide)
     more: Row = {"shown": shown, "page": said["url"], "chat": said["chat"]}
+    more["trusts"] = bool(trusts)
     got = vault.take(conf, label, what=what, fields=values, agent=agent, **more)
     done.append(got)
     text = _told(got, agent, rules.keeper)
@@ -369,7 +490,8 @@ def _whole(text: str, start: int, *, dsn: bool) -> str | None:
         end = text.find(_QUOTES[quote], start, start + 2000)
         value = text[start : max(end, start)]
         good = value.strip() == value and value.isprintable() and "\\" not in value
-        return value if value and good and _CLOSED.match(text, end + 1) else None
+        good = good and _CLOSED.match(text, end + 1) and not _again(text, end + 1, _QUOTES[quote])  # fmt: skip
+        return value if value and good else None
     run = _RUN.match(text, start)
     if run is None or len(value := run[0]) == 2000 or not value.isprintable():
         return None
@@ -379,12 +501,23 @@ def _whole(text: str, start: int, *, dsn: bool) -> str | None:
         return None
     if _SIGN_TWICE.search(front) or _IN_A_CALL.search(front) or (dsn and front[-1:] == ":"):  # fmt: skip
         return None
-    if _UNSURE.search(value) and not dsn:
+    if _UNSURE.search(value) or (not dsn and _NEXT.search(value)):
         return None
     if _IN_A_SHELL.search(front) and _OF_A_SHELL.search(value):
         return None
     after = text[run.end() : run.end() + 200].split("\n", 1)[0].strip()
     return value if not after or dsn or _GOES_ON.match(after) else None
+
+
+def _again(text: str, at: int, quote: str) -> bool:
+    """Whether the next quotation sign of the line ends something, and does not begin it. Then the one before ``at`` can
+    stand inside of the value. The sign in "it's" is none."""
+    begins = next(one for one, end in _QUOTES.items() if end == quote)
+    line = text[at : at + 2000].split("\n", 1)[0]
+    for sign in re.finditer(rf"(?<!\w)[{begins}{quote}]|[{begins}{quote}](?!\w)", line):
+        before = line[: sign.start()][-1:]
+        return sign[0] == quote and (begins != quote or before not in _BEGINS)
+    return False
 
 
 def _sentence(text: str, at: int) -> str:
@@ -505,22 +638,23 @@ def main() -> None:
     """The program that `_begin` starts. What a card brings is said on its output, or to its thread if nobody listens there
     any more. Whatever goes wrong is said too, without a word of what was typed. Last of all the machines with a copy of an
     older value hear of it. That can take longer than anybody waits for a card, so it is a program of its own again."""
-    text = thread = gone = ""
+    text = thread = ""
     card = False
+    said: Row = {}
     done: list[Row] = []
     try:
         said = cast(Row, json.load(sys.stdin.buffer))
         if said["do"] == "tell":
             _tell(said["done"])
             return
-        card, gone = said["do"] == "card", said.get("gone", "")
+        card = said["do"] == "card"
         thread = str(said.get("thread") or os.environ.get("T3CODE_THREAD_ID", ""))
         text = _from_card(said, done) if card else _from_message(said, done)
     except HarnessError as exc:
         text = _failed(exc.code)
     except Exception as exc:
         text = _failed(type(exc).__name__)
-    if gone and not done:
+    if (gone := said.get("gone")) and not done:
         text = f"{text} {gone}".strip()
     if card:
         try:
@@ -532,10 +666,11 @@ def main() -> None:
         from harness_core import waiting
 
         waiting.tell(paths.resolve().state, thread, text)
-    old = [
-        {key: one[key] for key in ("names", "copies")}
+    # A keeper of an older harness says nothing of sessions.
+    old: list[Row] = [
+        {key: one.get(key, []) for key in ("names", "copies", "sessions")}
         for one in done
-        if one.get("copies")
+        if one.get("copies") or one.get("sessions")
     ]
     if old and card:
         child = _begin("", answers=False)

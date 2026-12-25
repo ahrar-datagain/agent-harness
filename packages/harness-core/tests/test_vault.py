@@ -59,14 +59,16 @@ def typed(password: str) -> dict[str, str]:
     return {"user": "cloud@example.org", "password": password}
 
 
-def give(conf: paths.HarnessPaths, name: str = "shop-admin", **more: Any) -> None:
+def give(
+    conf: paths.HarnessPaths, name: str = "shop-admin", **more: Any
+) -> dict[str, Any]:
     said: dict[str, Any] = {
         "kind": "test-account",
         "what": "the shop's test site",
         "fields": typed(VALUE),
         "shown": ["user"],
     }
-    vault.give(conf, name, **said | more)
+    return vault.give(conf, name, **said | more)
 
 
 def lies(conf: paths.HarnessPaths) -> int:
@@ -181,6 +183,8 @@ def _in_pages(value: str) -> list[str]:
         else re.sub("%..", lambda m: m[0].lower(), percent),  # fmt: skip
         json.dumps(value).replace("/", "\\/"),
         json.dumps(json.dumps(value)),
+        # A script with single quotes, which writes only those as a number.
+        _by_number(value.replace("\\", "\\\\"), "'", "\\x{:02x}"),
         json.dumps(value)
         .replace("&", "\\u0026")
         .replace("<", "\\u003c")
@@ -215,6 +219,18 @@ def _in_pages(value: str) -> list[str]:
         shlex.quote(value),
         value.replace("'", "'\\''"),
         value.replace("'", "''"),
+        *(
+            _by_number(value, "&<>\"'", shape)
+            for shape in ("&#X{:X};", "&#x{:04x};", "&#x{:04X};")
+        ),
+        html.escape(html.escape(value)),
+        html.escape(html.escape(value).replace("&#x27;", "&#39;")),
+        *(
+            _by_number(value, signs, shape)
+            for signs in ("'", "/", "'\"/")
+            for shape in ("\\x{:02x}", "\\x{:02X}", "\\u{:04x}")
+            if '"' not in value and "\\" not in value and value.isascii()
+        ),
     ]
 
 
@@ -233,6 +249,13 @@ def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
         assert "+" in wide and "/" in wide
         for text in (wide, wide.replace("+", "-").replace("/", "_"), quote(wide, safe=""), quote(wide, safe="").replace("%2B", "%2b").replace("%2F", "%2f")):  # fmt: skip
             assert len(masked.clean(text, [value]).replace("[vault value removed]", "")) <= 12, text  # fmt: skip
+    # Twice, as a store does it with what is one already, and as Windows writes a command.
+    for value in ("Invented+Pass/77 é!", "p@5s"):
+        for inner in (base64.b64encode(value.encode()), value.encode("utf-16-le")):
+            for before in (b"", b"x", b"xy"):
+                text = base64.b64encode(before + inner).decode()
+                left = masked.clean(text, [value])
+                assert len(left.replace("[vault value removed]", "")) <= 8, text
     basic = base64.b64encode(b"u:p@5s").decode()
     assert basic[3:7] not in masked.clean(f"Basic {basic}", ["p@5s"])
     token = "".join(f"Tok{n:02}en-" for n in range(12))
@@ -255,6 +278,25 @@ def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
     # The ordinary text around it keeps its lines.
     text = f"one\n  two\n{token[:50]}\n{token[50:]}\nthree\n"
     assert masked.clean(text, [token]) == "one\n  two\n[vault value removed]\nthree\n"
+
+
+def test_a_value_whose_lines_come_with_pauses_is_masked(
+    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
+) -> None:
+    token = "".join(f"Tok{n:02}en-" for n in range(24))
+    give(conf, "long", kind="service-key", fields={"key": token}, shown=[])
+    code = SHOW + (
+        "import base64, time\n"
+        "print('begin', flush=True)\n"
+        "for line in base64.encodebytes(v.encode()).decode().splitlines():\n"
+        "    print(line, flush=True); time.sleep(0.5)\n"
+        "print('end')"
+    )
+    vault.run(conf, "long", [sys.executable, "-c", code], [vault.Place("X")], limit=20)
+    said = capfd.readouterr().out
+    wide = base64.b64encode(token.encode()).decode()
+    assert not any(wide[n : n + 12] in said for n in range(len(wide) - 12))
+    assert said.startswith("begin\n[vault value removed]\n") and said.endswith("\nend\n")  # fmt: skip
 
 
 def test_a_long_output_is_read_as_fast_as_it_comes() -> None:
@@ -481,8 +523,9 @@ def test_a_new_password_leaves_the_rest_as_it_was(
 
 
 def test_an_older_password_comes_back_with_its_own_page(
-    conf: paths.HarnessPaths,
+    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    be(monkeypatch, agent="shell")
     give(conf, page="https://old.example/login")
     give(conf, page="https://new.example/login", fields=typed("Second-Invented-2"))
     vault.back(conf, "shop-admin")
@@ -605,6 +648,50 @@ def test_many_at_once_lose_nothing(conf: paths.HarnessPaths) -> None:
     assert vault.entries(conf)[0]["n"] == 6 and len(vault.uses(conf)) == 6
 
 
+@pytest.mark.parametrize(("many", "first"), [(12, False), (20, True)])
+def test_many_programs_at_once_get_what_they_ask_for(
+    conf: paths.HarnessPaths, tmp_path: Path, many: int, first: bool
+) -> None:
+    """On two cores, and also where all of them are the first ones that ever use it."""
+    if not first:
+        give(conf)
+    code = (
+        "import os, sys, time, pathlib\n"
+        "if hasattr(os, 'sched_setaffinity'): os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])\n"
+        "from harness_core import paths, vault\n"
+        "at, go = int(sys.argv[1]), pathlib.Path(sys.argv[2])\n"
+        "conf = paths.resolve()\n"
+        "vault.who = lambda conf: vault.Who('claude', 't', 'one', 'shop')\n"
+        "print('ready', flush=True)\n"
+        "while not go.exists(): time.sleep(0.01)\n"
+        "for n in range(3):\n"
+        "    vault.give(conf, f'of-{at}', kind='service-key', what='x', fields={'key': f'Invented-{at}-{n}'})\n"
+        "    vault.entries(conf)\n"
+        "    with vault.using(conf, f'of-{at}', what='look') as entry:\n"
+        "        assert entry.fields == {'key': f'Invented-{at}-{n}'}\n"
+        "        entry.worked(True)\n"
+    )
+    env = os.environ | {"PYTHONPATH": ":".join(p for p in sys.path if p)}
+    all_ = [
+        subprocess.Popen(
+            [sys.executable, "-B", "-c", code, str(n), str(tmp_path / "go")],
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for n in range(many)
+    ]
+    for one in all_:
+        assert one.stdout and one.stdout.readline() == "ready\n"
+    before = time.monotonic()
+    (tmp_path / "go").touch()
+    assert [one.communicate(timeout=60)[1] for one in all_] == [""] * many
+    assert time.monotonic() - before < 30
+    known = 0 if first else 1
+    assert len(vault.entries(conf)) == many + known and lies(conf) == 3 * many + known
+
+
 def test_a_look_waits_for_nobody_who_writes(
     conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -665,46 +752,31 @@ def test_a_wrong_setting_opens_nothing(conf: paths.HarnessPaths, text: str) -> N
         vault.entries(conf)
 
 
-ROW = "[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
-
-
 def _keeper(conf: paths.HarnessPaths, tmp_path: Path, script: str) -> None:
     """Another machine, as far as this one can see: a program in place of ssh runs what it is told in another home, where
-    `harness` does what `script` says. With a file `off` there, that machine does not answer. It reaches this one as `one`."""
+    `harness` does what `script` says. With a file `off` there, that machine does not answer."""
     far = tmp_path / "there"
     for at, text in (
-        (tmp_path / "bin/ssh", f"for one; do to=$last last=$one; done\necho 'Welcome!'\n[ $to = one ] && HOME={tmp_path}/here exec /bin/sh -c \"$last\"\n[ -e {far}/off ] && exit 255\nHOME={far} exec /bin/sh -c \"$last\""),
+        (tmp_path / "bin/ssh", f"[ -e {far}/off ] && exit 255\nfor last; do :; done\necho 'Welcome!'\nHOME={far} exec /bin/sh -c \"$last\""),
         (far / ".local/bin/harness", script),
     ):  # fmt: skip
         at.parent.mkdir(parents=True)
         at.write_text(f"#!/bin/sh\n{text}\n")
         at.chmod(0o700)
+    row = "[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
     settings(conf, "keeper = 'keeper'\n")
-    conf.host_toml.write_text(ROW)
+    conf.host_toml.write_text(row)
 
 
 @pytest.fixture
 def there(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    """The other machine's folder. It knows this one."""
-    there, here = tmp_path / "there", tmp_path / "here/.local/bin/harness"
+    """The other machine's folder."""
+    there = tmp_path / "there"
+    code = "from harness_core import vault; vault.answer()"
     src = ":".join(p for p in sys.path if p)
-    run = f"PYTHONPATH={src} exec {sys.executable} -B -c 'from harness_core import paths, shared, vault; "
-    _keeper(conf, tmp_path, f"cd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state {run}vault.answer()'")  # fmt: skip
-    here.parent.mkdir(parents=True)
-    here.write_text(
-        f"#!/bin/sh\nXDG_STATE_HOME={tmp_path}/state {run}shared.hold(paths.resolve())'\n"
-    )
-    here.chmod(0o700)
-    host = there / "config/agent-harness/host.toml"
-    host.parent.mkdir(parents=True, mode=0o700)
-    host.write_text(ROW.replace("keeper", "one").replace("'k'", "'one'"))
-
-    def one(state: Path) -> str:
-        return "one"
-
-    monkeypatch.setattr("harness_core.neighbours.name_here", one)
+    _keeper(conf, tmp_path, f"cd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state PYTHONPATH={src} exec {sys.executable} -B -c '{code}'")  # fmt: skip
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
     return there
 
@@ -730,6 +802,102 @@ def test_another_machine_keeps_it(
     assert lies(conf) == 0
 
 
+def test_a_test_account_goes_on_while_the_keeper_is_silent_and_a_key_does_not(
+    conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give(conf)
+    give(conf, "mail-key", kind="service-key", fields={"key": VALUE}, shown=[])
+    fact = {"kind": "fact", "fields": {"number": "4711"}, "shown": ["number"]}
+    give(conf, "customer", **fact)
+    for name in ("shop-admin", "mail-key"):
+        with vault.using(conf, name, what="before"):
+            pass
+    vault.read(conf, "customer")
+    for file in (one for one in conf.state.rglob("*") if one.is_file()):
+        assert VALUE.encode() not in file.read_bytes(), file
+    (there / "off").touch()
+    with refused("vault_keeper_silent"), vault.using(conf, "mail-key", what="while"):
+        pass
+    assert vault.read(conf, "customer") == {"number": "4711"}
+    with vault.using(conf, "shop-admin", what="while") as entry:
+        assert entry.fields["password"] == VALUE and entry.version == 1
+        entry.worked(True)
+    # Whoever did not get it from the keeper does not get it here either.
+    for other in ({"agent": "antigravity"}, {"agent": "codex"}):
+        be(monkeypatch, **other)
+        with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
+            pass
+    be(monkeypatch, project="other")
+    with refused("vault_keeper_silent"):
+        vault.read(conf, "customer")
+    be(monkeypatch)
+    now = time.time()
+    with monkeypatch.context() as patch:
+        patch.setattr("harness_core.vault.time.time", lambda: now + 86_401)
+        with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
+            pass
+    # And after their time nothing of the copies is left.
+    assert lies(conf) == 0
+    (there / "off").unlink()
+    said = vault.uses(conf, "shop-admin")
+    assert [(one["what"], one["worked"]) for one in said] == [("while", 1), ("before", None)]  # fmt: skip
+
+
+def test_what_failed_while_the_keeper_was_silent_is_known_before_the_next_use(
+    conf: paths.HarnessPaths, there: Path
+) -> None:
+    give(conf)
+    with vault.using(conf, "shop-admin", what="first") as entry:
+        (there / "off").touch()
+        entry.worked(False)
+    with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
+        pass
+    (there / "off").unlink()
+    with refused("vault_broken"), vault.using(conf, "shop-admin", what="x"):
+        pass
+    assert [one["worked"] for one in vault.uses(conf)] == [0]
+    give(conf)
+    # Nothing is told twice, so the new value is not marked for what the older one did.
+    with vault.using(conf, "shop-admin", what="second") as entry:
+        assert entry.version == 2
+
+
+def test_whoever_reads_or_says_no_while_the_keeper_is_silent_spoils_nothing(
+    conf: paths.HarnessPaths, there: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    give(conf)
+    give(conf, "seldom", fields=typed("Second-Invented-2"))
+    assert len(vault.entries(conf)) == 2
+    use = ["vault", "run", "shop-admin", "--env", "X=password", "--", sys.executable, "-c", SHOW + "print(len(v))"]  # fmt: skip
+    assert main(use) == 0
+    capfd.readouterr()
+    (there / "off").touch()
+    # What it may use here it may also read, as far as that is open, although it has never asked for that alone.
+    assert vault.read(conf, "shop-admin") == {"user": "cloud@example.org"}
+    assert vault.at_hand(conf) == ["shop-admin"]
+    assert main(use) == 0
+    assert capfd.readouterr().out == f"{len(VALUE)}\n"
+    # The list is there as it was, and says so. Whoever has none hears what will still do.
+    with sqlite3.connect(conf.state / "vault/here.sqlite3") as db:
+        seen = db.execute("DELETE FROM seen RETURNING *").fetchall()
+    assert main(["vault"]) == 3
+    assert "did not answer. This machine can still use: shop-admin." in capfd.readouterr().err  # fmt: skip
+    with db:
+        db.executemany("INSERT INTO seen VALUES(?, ?, ?, ?)", seen)
+    db.close()
+    assert main(["vault"]) == 0
+    said = capfd.readouterr().out
+    assert said.startswith("keeper, which keeps the vault, does not answer. This was its list")  # fmt: skip
+    assert "shop-admin: " in said and "seldom: " in said
+    # The word goes to the keeper, and until then nobody gets it here either.
+    assert main(["vault", "worked", "shop-admin", "no"]) == 0
+    assert main(use) == 3
+    (there / "off").unlink()
+    with refused("vault_broken"), vault.using(conf, "shop-admin", what="x"):
+        pass
+    assert [one["worked"] for one in vault.uses(conf)] == [0, None, None]
+
+
 def test_another_project_that_asks_takes_no_copy_away(
     conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -744,45 +912,12 @@ def test_another_project_that_asks_takes_no_copy_away(
     assert vault.read(conf, "customer") == {"number": "4711"}
 
 
-def test_a_machine_that_the_keeper_has_not_written_down_gets_nothing(
-    conf: paths.HarnessPaths, there: Path, tmp_path: Path
-) -> None:
-    """Whatever its own files say, and under whichever name it comes."""
-    key: dict[str, Any] = {"kind": "service-key", "fields": {"key": VALUE}, "shown": []}
-
-    def use() -> None:
-        with vault.using(conf, "map", what="look"):
-            pass
-
-    give(conf, "map", **key)
-    use()
-    host = there / "config/agent-harness/host.toml"
-    row, helper = host.read_text(), host.read_text().replace("[machines", "[helpers")
-    for text in ("", row.replace(".one]", ".two]"), f"{row}no_vault = true\n", helper, row + helper):  # fmt: skip
-        host.write_text(text)
-        for ask in (use, lambda: give(conf, "new", **key), lambda: vault.entries(conf)):
-            with refused("vault_machine_shut"):
-                ask()
-    host.write_text(row)
-    use()
-    # Another one that only takes the name gets nothing either: what shows who it is goes to the one that has the name.
-    real = tmp_path / "here/.local/bin/harness"
-    real.write_text(real.read_text().replace(f"{tmp_path}/state", f"{tmp_path}/real"))
-    (conf.state / "shared/secret.json").unlink()
-    (there / "state/agent-harness/shared/secrets.json").unlink()
-    with refused("vault_keeper_silent"):
-        use()
-    assert (tmp_path / "real/agent-harness/shared/secret.json").exists()
-    assert not (conf.state / "shared/secret.json").exists()
-
-
-@pytest.mark.parametrize("shell", ["sh"])
-@pytest.mark.parametrize("on_path", [False])
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+@pytest.mark.parametrize("on_path", [False, True])
 def test_every_shell_and_every_place_of_the_harness_will_do(
     conf: paths.HarnessPaths, there: Path, tmp_path: Path, shell: str, on_path: bool
 ) -> None:
     """A shell that takes its commands from the same line as the question, and may read ahead of its command."""
-    assert vault.entries(conf) == []
     ssh = tmp_path / "bin/ssh"
     ssh.write_text(f"#!/bin/sh\nHOME={there} exec /bin/{shell}\n")
     conf.host_toml.write_text(conf.host_toml.read_text() + f"shell = '{shell}'\n")
@@ -791,6 +926,27 @@ def test_every_shell_and_every_place_of_the_harness_will_do(
     give(conf)
     with vault.using(conf, "shop-admin", what="look") as entry:
         assert entry.fields["password"] == VALUE
+
+
+def test_what_was_shut_out_meanwhile_leaves_no_copy(
+    conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give(conf)
+    with vault.using(conf, "shop-admin", what="first"):
+        pass
+    # Taken out on the keeper itself, which cannot reach the copies.
+    state, config = str(there / "state"), str(there / "config")
+    with monkeypatch.context() as patch:
+        patch.setenv("XDG_STATE_HOME", state)
+        patch.setenv("XDG_CONFIG_HOME", config)
+        vault.take_out(paths.resolve(), "shop-admin")
+    assert lies(conf) == 1
+    with refused("vault_unknown"), vault.using(conf, "shop-admin", what="x"):
+        pass
+    assert lies(conf) == 0
+    give(conf)
+    with vault.using(conf, "shop-admin", what="x") as entry:
+        assert entry.version == 2
 
 
 @pytest.mark.parametrize(
@@ -906,3 +1062,302 @@ def test_creds_exec_takes_its_options_before_and_behind_the_name(
     ):
         assert main(["creds", "exec", *typed]) == 0
         assert capfd.readouterr().out == f"{len(VALUE)} {seen}\n"
+
+
+# ---- Where a password may be typed ------------------------------------------------------------------------------------
+
+SHOP, COMPANY = "https://shop.example/login", "https://login.company.example"
+
+
+def stands(conf: paths.HarnessPaths, name: str = "shop-admin") -> tuple[tuple[str, ...], bool, int]:  # fmt: skip
+    with vault.using(conf, name, what="look") as entry:
+        assert entry.page == (entry.pages[0] if entry.pages else "")
+        return entry.pages, entry.trusts, entry.version
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [
+        ("https://Shop.Example:443/Login?a=B#c", "https://shop.example/Login?a=B#c"),
+        ("https://shop.example:8443", "https://shop.example:8443"),
+        ("http://localhost:3000/in", "http://localhost:3000/in"),
+        ("http://[::1]:80/in", "http://[::1]/in"),
+        ("https://b\u00fccher.example/in", "https://xn--bcher-kva.example/in"),
+        # A letter of another alphabet that looks like an o, and one that small letters keep apart from ss.
+        ("https://sh\u043ep.example", "https://xn--shp-ted.example"),
+        ("https://stra\u00dfe.example", "https://xn--strae-oqa.example"),
+    ],
+)
+def test_a_page_is_kept_as_a_browser_names_it(said: str, kept: str) -> None:
+    assert vault_list.checked_page(said) == kept
+    assert vault_list.checked_page(kept) == kept
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "https://$(id).evil.example",
+        "https://$(id)\u00e9.evil.example",
+        "https://evil.example\\.shop.example/",
+        "https://shop.example\\@evil.example/",
+        "https://shop.example@evil.example/",
+        "https://*.example",
+        "https://a..example",
+        "https://.example",
+        "https://",
+        "https:shop.example",
+        "https://[::1%25eth0]/",
+        "https://[::zz]/",
+        "https://shop.example:0/",
+        "https://shop.example:99999/",
+        "https://shop.example/\u2028x",
+        "http://shop.example/",
+        "ftp://shop.example/",
+        "//shop.example/login",
+    ],
+)
+def test_an_address_that_is_none_is_refused(
+    conf: paths.HarnessPaths, page: str
+) -> None:
+    with refused("vault_page"):
+        give(conf, page=page)
+    give(conf)
+    with refused("vault_page"):
+        vault.site(conf, "shop-admin", add=page, person=True)
+    assert stands(conf)[0] == ()
+
+
+def test_only_a_person_adds_an_address_or_lets_a_site_remember(
+    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give(conf, page=SHOP)
+    wider: list[dict[str, Any]] = [{"add": COMPANY}, {"trusts": True}]
+    for more in wider:
+        with refused("vault_only_a_person"):
+            vault.site(conf, "shop-admin", **more)
+    assert stands(conf) == ((SHOP,), False, 1)
+    # On a card, and then at a terminal.
+    vault.site(conf, "shop-admin", add=COMPANY + "/a/path?x=1", person=True)
+    be(monkeypatch, agent="shell")
+    now = vault.site(conf, "shop-admin", trusts=True)
+    be(monkeypatch)
+    assert now[:3] == ((SHOP, COMPANY), True, [])
+    assert vault.site(conf, "shop-admin") == now
+    assert vault.site(conf, "shop-admin", add=COMPANY, trusts=True) == now
+    # A new password keeps both, and neither makes another version of it.
+    give(conf, fields=typed("Second-Invented-2"))
+    assert stands(conf) == ((SHOP, COMPANY), True, 2)
+    vault.back(conf, "shop-admin")
+    assert stands(conf) == ((SHOP, COMPANY), True, 1)
+    [row] = vault.entries(conf)
+    assert (row["pages"], row["trusts"]) == ([SHOP, COMPANY], True)
+    # Whoever may use it can narrow it, and what was the second address is the first then.
+    vault.site(conf, "shop-admin", remove=SHOP, trusts=False)
+    assert stands(conf) == ((COMPANY,), False, 1)
+    with refused("vault_only_page"):
+        vault.site(conf, "shop-admin", remove=COMPANY)
+    with refused("vault_page_not_there"):
+        vault.site(conf, "shop-admin", remove=SHOP)
+
+
+def test_an_address_that_was_taken_away_does_not_come_back_with_an_older_password(
+    conf: paths.HarnessPaths,
+) -> None:
+    give(conf, page=SHOP)
+    give(conf, fields=typed("Second-Invented-2"))
+    vault.site(conf, "shop-admin", add=COMPANY, person=True)
+    vault.site(conf, "shop-admin", remove=SHOP)
+    vault.back(conf, "shop-admin")
+    assert stands(conf) == ((COMPANY,), False, 1)
+
+
+@pytest.mark.parametrize(
+    ("says", "same"),
+    [
+        ({"what": "other words"}, True),
+        ({"page": SHOP + "/other"}, True),
+        ({"to": "post"}, True),
+        ({"texts": {"user": "cloud@example.org", "tenant": "north"}}, True),
+        # The same password, and the account of somebody else.
+        ({"texts": {"user": "clerk"}}, False),
+        ({"to": "post", "texts": {"user": "clerk"}}, False),
+    ],
+)
+def test_whoever_says_what_it_is_has_given_nothing_new(
+    conf: paths.HarnessPaths, says: dict[str, Any], same: bool
+) -> None:
+    give(conf, page=SHOP)
+    before, was = vault.site(conf, "shop-admin").id, vault_store.ids(conf, "values")
+    more: dict[str, Any] = {"to": "shop-admin"} | says
+    # At once, so that both are written in the same second. What lies there is not written over.
+    vault.sort(conf, "shop-admin", **more)
+    name = more["to"]
+    # Under its name the other account of before stays for a week, as after any new value.
+    stays = was if not same and name == "shop-admin" else set[str]()
+    assert was & vault_store.ids(conf, "values") == stays
+    now = vault.site(conf, name).id
+    assert (now == before) == same and len(now) == len(before) == 24
+    with vault.using(conf, name, what="look") as entry:
+        assert entry.fields["password"] == VALUE and entry.id == now
+    assert len(vault_store.ids(conf, "values")) == 1 + len(stays)
+    # And a new password is always another one.
+    vault.give(conf, name, fields={"password": f"{VALUE}2"})
+    assert vault.site(conf, name).id != now
+
+
+def test_an_agent_cannot_lead_a_password_to_another_site(
+    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evil = "https://evil.example"
+    give(conf, page=SHOP)
+    for page in (evil, "", SHOP.replace("https://", "https://x."), SHOP.replace(".example", ".example:444")):  # fmt: skip
+        with refused("vault_only_a_person"):
+            vault.sort(conf, "shop-admin", "shop-admin", page=page)
+        with refused("vault_only_a_person"):
+            vault.sort(conf, "shop-admin", "other", page=page)
+        with refused("vault_only_a_person"):
+            give(conf, page=page)
+    # Not by a detour either: under a name of its own, with an address or without.
+    give(conf, "mine", page=evil, fields=typed("Third-Invented-3"))
+    give(conf, "bare", fields=typed("Fourth-Invented-4"))
+    with refused("vault_only_a_person"):
+        vault.sort(conf, "shop-admin", "mine")
+    with refused("vault_only_a_person"):
+        vault.sort(conf, "shop-admin", "bare", page=evil)
+    assert stands(conf) == ((SHOP,), False, 1)
+    # Nor under one for which a person has allowed more than for this one.
+    for more in ({"add": evil}, {"trusts": True}):
+        give(conf, "trap", page=SHOP, fields=typed("Fifth-Invented-5"))
+        vault.site(conf, "trap", person=True, **more)  # pyright: ignore[reportArgumentType]
+        with refused("vault_only_a_person"):
+            vault.sort(conf, "shop-admin", "trap")
+        vault.take_out(conf, "trap")
+    # Another path of the same site is no other address, and what has none yet gets its first one.
+    vault.sort(conf, "shop-admin", "shop-admin", page="https://shop.example/sign-in")
+    vault.sort(conf, "shop-admin", "bare")
+    assert stands(conf, "bare")[0] == ("https://shop.example/sign-in",)
+    be(monkeypatch, agent="shell")
+    vault.sort(conf, "bare", "bare", page=evil)
+    assert stands(conf, "bare")[0] == (evil,)
+
+
+def test_what_a_person_allowed_goes_with_the_name_and_ends_with_it(
+    conf: paths.HarnessPaths,
+) -> None:
+    give(conf, page=SHOP)
+    vault.site(conf, "shop-admin", add=COMPANY, trusts=True, person=True)
+    vault.sort(conf, "shop-admin", "shop-boss")
+    assert stands(conf, "shop-boss")[:2] == ((SHOP, COMPANY), True)
+    # A card with the second address, sorted under the name: what was said of the name counts, and not of the card.
+    card = {"label": "from card", "what": "x", "shown": ["user"]}
+    vault.take(conf, **card, page=COMPANY + "/in", fields=typed("Second-Invented-2"))  # pyright: ignore[reportArgumentType]
+    vault.sort(conf, "from-card", "shop-boss")
+    assert stands(conf, "shop-boss")[:2] == ((SHOP, COMPANY), True)
+    vault.take_out(conf, "shop-boss")
+    give(conf, "shop-boss", page=SHOP)
+    give(conf, page=SHOP)
+    assert stands(conf, "shop-boss")[:2] == stands(conf)[:2] == ((SHOP,), False)
+
+
+def test_a_name_for_another_site_is_nothing_that_may_go_on(
+    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So whoever gave it hears that a machine that did not answer matters (`vault.give`)."""
+    first = give(conf, page=SHOP)
+    path = give(conf, page="https://shop.example/sign-in", fields=typed("Second-Invented-2"))  # fmt: skip
+    be(monkeypatch, agent="shell")
+    other = give(conf, page=COMPANY, fields=typed("Third-Invented-3"))
+    assert [one["closes"] for one in (first, path, other)] == [False, False, True]
+
+
+def test_a_card_for_a_name_that_is_there_can_let_its_site_remember(
+    conf: paths.HarnessPaths,
+) -> None:
+    give(conf, page=SHOP)
+    vault.site(conf, "shop-admin", add=COMPANY, person=True)
+    card: dict[str, Any] = {"label": "from card", "what": "x", "shown": ["user"]}
+    card |= {"page": SHOP, "trusts": True, "fields": typed("Second-Invented-2")}
+    got = vault.take(conf, **card)
+    # The machines with a copy hear of it too, and what a person had allowed before stays.
+    assert (got["name"], got["state"], got["names"]) == ("shop-admin", "renewed", {"shop-admin": "shop-admin"})  # fmt: skip
+    assert stands(conf) == ((SHOP, COMPANY), True, 2)
+
+
+def test_to_allow_something_is_no_use_of_it(conf: paths.HarnessPaths) -> None:
+    give(conf, page=SHOP)
+    vault.site(conf, "shop-admin", add=COMPANY, person=True)
+    [row] = vault.entries(conf)
+    assert (row["uses"], row["used_at"]) == (0, None)
+    [line] = vault.uses(conf, "shop-admin")
+    assert line["what"] == f"said: also typed at {COMPANY} on a card"
+    vault.site(conf, "shop-admin")
+    assert len(vault.uses(conf, "shop-admin")) == 1
+
+
+def test_the_commands_for_a_site(
+    conf: paths.HarnessPaths,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    give(conf, page=SHOP)
+    page = ["vault", "page", "shop-admin", "https://l\u00f6gin.example/x"]
+    trust = ["vault", "trust", "shop-admin", "yes"]
+    kept = "https://xn--lgin-5qa.example"
+    # An agent gets the card, with the address as it is kept.
+    for command, words in ((page, kept), (trust, "without a code")):
+        assert main(command) == 3
+        card = json.loads(capfd.readouterr().out.splitlines()[-1])
+        assert words in card["reason"].splitlines()[0] and card["delivery"] == "file"
+    assert stands(conf)[:2] == ((SHOP,), False)
+    be(monkeypatch, agent="shell")
+    # Without a terminal nobody has read it.
+    assert main(page) == 3
+    assert "Only a person" in capfd.readouterr().err
+    asked: list[str] = []
+
+    def says(word: str) -> None:
+        def typed_(text: str) -> str:
+            asked.append(text)
+            return word
+
+        monkeypatch.setattr("builtins.input", typed_)
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    says("no")
+    assert main(page) == main(trust) == 3
+    assert stands(conf)[:2] == ((SHOP,), False)
+    says("Yes ")
+    assert main(page) == main(trust) == 0
+    assert kept in asked[0] and "shop-admin" in asked[0]
+    assert stands(conf)[:2] == ((SHOP, kept), True)
+    capfd.readouterr()
+    be(monkeypatch)
+    # What is so already is said and asks nobody, and to narrow it needs nobody either.
+    assert main(page) == main(trust) == 0 and len(asked) == 4
+    assert main(["vault"]) == 0
+    assert f"typed only at {SHOP} and {kept}. The site may remember" in capfd.readouterr().out  # fmt: skip
+    assert main([*page, "--remove"]) == main([*trust[:-1], "no"]) == 0
+    assert stands(conf)[:2] == ((SHOP,), False)
+    assert main([*page, "--remove"]) == 3
+    assert "no such address" in capfd.readouterr().err
+
+
+def test_a_vault_of_an_older_harness_opens_and_the_older_one_still_reads_it(
+    conf: paths.HarnessPaths,
+) -> None:
+    give(conf, page=SHOP)
+    file = conf.state / "vault/vault.sqlite3"
+    with sqlite3.connect(file) as db:
+        db.execute("DROP TABLE sites")
+        db.execute("PRAGMA user_version=1")
+    db.close()
+    assert vault.site(conf, "shop-admin", trusts=True, person=True).trusts
+    before = "SELECT e.name, g.page FROM entries e JOIN given g ON g.name = e.name AND g.n = e.n"  # fmt: skip
+    with sqlite3.connect(file) as db:
+        assert db.execute(before).fetchall() == [("shop-admin", SHOP)]
+        # The older one takes the name out. Whoever gets it next has been allowed nothing.
+        db.execute("DELETE FROM entries")
+        db.execute("DELETE FROM given")
+    db.close()
+    give(conf, page=SHOP)
+    assert stands(conf)[:2] == ((SHOP,), False)

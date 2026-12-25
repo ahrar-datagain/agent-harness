@@ -713,9 +713,12 @@ def _codex_elsewhere(config: paths.HarnessPaths, looked: Path) -> list[str]:
         said = cast(dict[str, dict[str, Any]], json.loads(file.read_text("utf-8")))
         # How T3 wrote it before it knew more than one account.
         rows = {name: {"driver": name, "config": row} for name, row in said.get("providers", {}).items()}  # fmt: skip
+        # A project can switch on an account that is off for all others.
+        again = {name for one in said.get("projectSettingsOverrides", {}).values() for name, row in one.get("providerInstances", {}).items() if row.get("enabled")}  # fmt: skip
         for name, row in [*rows.items(), *said.get("providerInstances", {}).items()]:
             conf = cast(dict[str, Any], row.get("config") or {})
-            if row.get("driver") != "codex" or False in (row.get("enabled"), conf.get("enabled")):  # fmt: skip
+            off = False in (row.get("enabled"), conf.get("enabled")) and name not in again  # fmt: skip
+            if row.get("driver") != "codex" or off:
                 continue
             apart = conf.get("shadowHomePath") or "CODEX_HOME" in json.dumps(row.get("environment"))  # fmt: skip
             apart = apart or (conf.get("setupMode") == "managed" and name != "codex")
@@ -796,7 +799,7 @@ def _cards(
 def _nowhere(config: paths.HarnessPaths, provider: str) -> Check:
     """The same for one that has no folder where the doctor looks. Nothing holds it back once it runs here."""
     binary = {"antigravity": "agy"}.get(provider, provider)
-    others = _codex_elsewhere(config, config.home / ".codex") if provider == "codex" else []  # fmt: skip
+    others = _codex_elsewhere(config, agent_home(config.home, "CODEX_HOME")) if provider == "codex" else []  # fmt: skip
     text = f"Nobody knows whether {provider} can read what a person types into a card that it opens (never in vault.toml): it has no folder where the doctor looks."  # fmt: skip
     if others:
         text += f" There is {' and '.join(others)}."

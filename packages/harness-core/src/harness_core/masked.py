@@ -61,6 +61,13 @@ def _base64(value: bytes) -> Iterable[bytes]:
             yield inner.replace(b"+", b"%2b").replace(b"/", b"%2f")
 
 
+def _in_base64(one: str) -> Iterable[bytes]:
+    """Also twice, as a store does it with what is one already, and as Windows writes a command."""
+    yield from _base64(one.encode())
+    yield from _base64(base64.b64encode(one.encode()))
+    yield from _base64(one.encode("utf-16-le"))
+
+
 _SAFE: Final = (
     "",
     "/",
@@ -77,11 +84,22 @@ _IN_HTML: Final = tuple(
         ("'", "&#39;", "&#039;", "&#x27;", "&apos;"), ('"', "&#34;", "&#x22;", "&quot;")
     )
 )
-_NUMBERS: Final = ("&#{};", "&#x{:x};", "&#x{:X};")
+_NUMBERS: Final = ("&#{};", "&#x{:x};", "&#x{:X};", "&#X{:X};", "&#x{:04x};", "&#x{:04X};")  # fmt: skip
 _IN_HTML_TOO: Final = ("/", "/`=", "+", "+=@`")
 """Signs that some programs write as numbers besides, and others leave as they are."""
-_IN_SCRIPT: Final = ("&<>", "&<>'", "&<>'\"", "&<>'\"+`", "&<>'\"=;`-\\")
-"""What programs write as numbers in a script inside of a page: Go, Ruby and Python, PHP, .NET and Django."""
+_IN_SCRIPT: Final = (
+    "&<>",
+    "&<>'",
+    "&<>'\"",
+    "&<>'\"+`",
+    "&<>'\"=;`-\\",
+    "'",
+    "/",
+    "'\"/",
+)
+"""What programs write as numbers in a script inside of a page: Go, Ruby and Python, PHP, .NET and Django, and some that
+do it with a single sign."""
+_IN_SCRIPT_TOO: Final = ("\\u{:04x}", "\\u{:04X}", "\\x{:02x}", "\\x{:02X}")
 
 
 def _numbers(text: str, signs: str, shape: str) -> str:
@@ -95,18 +113,23 @@ def _in_html(one: str) -> Iterable[str]:
         yield text
         for signs, shape in product(_IN_HTML_TOO, _NUMBERS):
             yield _numbers(text, signs, shape)
+        # Twice, where a page shows the source of a page.
+        yield html.escape(text, quote=False)
     for signs, shape in product(("", *_IN_HTML_TOO), _NUMBERS):
         yield _numbers(one, "&<>\"'" + signs, shape)
 
 
 def _in_script(one: str) -> Iterable[str]:
-    for signs, shape, plain in product(_IN_SCRIPT, ("\\u{:04x}", "\\u{:04X}"), (True, False)):  # fmt: skip
-        yield "".join(
+    for signs, shape, plain in product(_IN_SCRIPT, _IN_SCRIPT_TOO, (True, False)):
+        text = [
             shape.format(ord(sign))
             if sign in signs
             else json.dumps(sign, ensure_ascii=plain)[1:-1]
             for sign in one
-        )
+        ]
+        yield "".join(text)
+        # Between single quotes the double one needs no sign before it.
+        yield "".join('"' if it == '\\"' else it for it in text)
 
 
 def _written(one: str) -> Iterable[str]:
@@ -137,7 +160,7 @@ def spellings(value: str) -> set[bytes]:
     for one in {value, value.strip(), *(line.strip() for line in lines)}:
         if not one.strip():
             continue
-        found |= {text.encode() for text in _written(one)} | {*_base64(one.encode())}
+        found |= {text.encode() for text in _written(one)} | {*_in_base64(one)}
         found |= {one.encode().hex().encode(), one.encode().hex().upper().encode()}
     return found
 

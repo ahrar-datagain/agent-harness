@@ -6,7 +6,7 @@ import hmac
 import os
 import re
 import tomllib
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -91,6 +91,13 @@ def _named_itself(conf: paths.HarnessPaths) -> str:
 def called_here(conf: paths.HarnessPaths) -> set[str]:
     """Every name under which the keeper can have written down this machine: also the one from before the others met it."""
     return {here(conf), _named_itself(conf)}
+
+
+def as_called_now(conf: paths.HarnessPaths) -> Callable[[str], str]:
+    """For the machines that are written down in the vault that lies here. Before this one knew any others it was only what
+    it calls itself, and another one can call itself the same. So that name goes no further than this machine."""
+    own, now = {*called_here(conf), os.uname().nodename}, here(conf)
+    return lambda machine: now if machine in own else machine
 
 
 def project(conf: paths.HarnessPaths) -> str:

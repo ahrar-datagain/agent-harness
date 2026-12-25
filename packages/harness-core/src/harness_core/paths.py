@@ -159,6 +159,11 @@ class HarnessPaths:
         return self.config / "host.toml"
 
     @property
+    def sign_in_toml(self) -> Path:
+        """The screen on which a person can see a sign-in, and from where."""
+        return self.config / "sign-in.toml"
+
+    @property
     def history_toml(self) -> Path:
         """Where the daily text of what was said is kept, and the time zone that ends a day."""
         return self.config / "history.toml"

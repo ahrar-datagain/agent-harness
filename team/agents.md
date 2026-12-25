@@ -1,4 +1,4 @@
-<!-- Team rules, version 8 -->
+<!-- Team rules, version 9 -->
 - **Configurability before customization.** Build a shared capability once.
   Before planning, coding or reviewing business behavior, ask what can vary by
   customer, industry, organization, role, jurisdiction or time. Reuse the
@@ -74,7 +74,8 @@
   Leave that out only for a tool of T3 that takes a `secretRef`.
   A password or key in a message belongs there too. If no hook names it for
   you, pass it on the same way, as the card's `value`. Use it by name:
-  `harness vault run NAME --env VARIABLE -- COMMAND`. Then say whether it
+  `harness vault run NAME --env VARIABLE -- COMMAND`, and for a site
+  `harness vault sign-in NAME`, which gives you a session. Then say whether it
   worked: `harness vault worked NAME yes`, or `no`. After a `no` ask once for
   a new one. Never send a person to sign in where the vault has the sign-in.
   Never write a value into a command, a file, a ticket, a commit, a page or a

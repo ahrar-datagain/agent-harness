@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import paths, vault, vault_keeper
+from harness_core import paths, vault, vault_keeper, vault_list, vault_rules, vault_take
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import one_line
@@ -42,7 +42,12 @@ SAYS: Final[dict[str, str]] = {
     "vault_too_large": "That is more than 64 KB.",
     "vault_hidden": "Everything in it may be read, so it is a fact: --kind fact.",
     "vault_fact_hidden": "A fact has nothing to hide. Name its fields with --text, or choose another kind.",
-    "vault_page": "The page has to be a whole https:// address, or http:// on this machine, without a user name in it.",
+    "vault_page": "The page has to be a whole https:// address, or http:// on this machine, without a user name in it. Its host has"
+    " letters, digits, dots and hyphens.",
+    "vault_only_a_person": "Its password belongs to the address that it was given for. Only a person may allow another one, or that a"
+    " site remembers the browser: `harness vault page` and `harness vault trust`.",
+    "vault_page_not_there": "It has no such address. `harness vault` shows those that it has.",
+    "vault_only_page": "It is the only one. Add the right one first.",
     "vault_what": "Say in up to 200 characters what it is for, with --for.",
     "vault_value_in_words": "What it is for, or the page, has the hidden value in it. Say it without.",
     "vault_no_older": "There is no older value. It is kept for one week.",
@@ -53,13 +58,9 @@ SAYS: Final[dict[str, str]] = {
     "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
     "vault_settings": "vault.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines] of host.toml; `users`"
     " and `never`, lists of claude, codex, antigravity, and for users also shell or any; and `take`, a list of card and chat.",
-    "vault_keeper_silent": "{machine}, which keeps the vault, did not answer, or it could not sign in to this machine to see which one"
-    " it is.",
-    "vault_machine_shut": "The machine that keeps the vault gives nothing to this one: [machines] of its host.toml doesn't name it, or"
-    " says `no_vault` for it, or this machine doesn't know yet what the others call it (`harness radar` there says it).",
-    "vault_unseen": "The machine that keeps the vault could not sign in to this one to see which one it is.",
-    "vault_seen_now": "The machine that keeps the vault has only now seen which one this is. Do the same again.",
+    "vault_keeper_silent": "{machine}, which keeps the vault, did not answer.",
     "vault_keeper_old": "The harness on {machine}, which keeps the vault, is older and doesn't know the question.",
+    "vault_keeper_new": "The harness here is older than the one on {machine}, which keeps the vault. Renew it here.",
     "vault_keeper_unknown": 'host.toml has no [machines.{machine}] there. docs/room.md shows the lines, under "Allow a machine".',
     "vault_keeper_has_one": "{machine} asks another machine itself: {keeper}. Name that one, or take `keeper` out of its vault.toml.",
     "vault_keeper_other": "It asks {machine} already. To move a vault from one keeper to another is not built yet.",
@@ -75,11 +76,16 @@ SAYS: Final[dict[str, str]] = {
     "command_not_found": "There is no such command.",
     "command_not_allowed": "This command cannot be started.",
     "command_took_too_long": "The command was ended after {seconds} seconds.",
+    "invalid_http_url": "--start takes a whole http:// or https:// address, without a user name in it.",
 }
 
 
 def words(exc: HarnessError) -> str:
     text = SAYS.get(exc.code)
+    if exc.code.startswith("sign_in_"):
+        from harness_core import sign_in
+
+        text = sign_in.ERRORS.get(exc.code)
     if text is None:
         return exc.code
     detail: dict[str, Any] = {"why": "", "machine": "The other machine", **exc.detail}
@@ -140,6 +146,19 @@ def parser() -> argparse.ArgumentParser:
     use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]")  # fmt: skip
     use.add_argument("--file", type=_place(True), action="append", default=[], metavar="VARIABLE[=FIELD]", help="The variable gets the path of a file.")  # fmt: skip
     use.add_argument("--limit", type=float, default=600, help="Seconds.")
+    enter = add("sign-in", "Sign in to its page, and get a file with the signed-in session. The password is typed only on the address that the vault has for it.")  # fmt: skip
+    enter.add_argument("--start", default="", metavar="URL", help="Where to begin, if the site sends you from there to its sign-in page.")  # fmt: skip
+    enter.add_argument("--proof", default="", metavar="TEXT", help="A text that only somebody sees who is signed in.")  # fmt: skip
+    enter.add_argument("--code-file", type=Path, metavar="FILE", help="The code that the site has asked for, from the person's card.")  # fmt: skip
+    enter.add_argument("--window", action="store_true", help="Open a window, for a person who sits at this machine.")  # fmt: skip
+    after = enter.add_mutually_exclusive_group()
+    after.add_argument("--refused", action="store_true", help="Of the last sign-in whose end was not clear: the site said that the password is wrong.")  # fmt: skip
+    after.add_argument("--not-judged", action="store_true", help="Of the same: the site never looked at the password.")  # fmt: skip
+    page = add("page", "Let its password be typed at one more address too, such as the company's own sign-in behind the page. Only a person can: at a terminal, or on the card that this names.")  # fmt: skip
+    page.add_argument("address")
+    page.add_argument("--remove", action="store_true", help="No longer at this one.")
+    trust = add("trust", "Let its site remember the browser, so that it asks for a code less often. Only a person can say yes: at a terminal, or on the card that this names.")  # fmt: skip
+    trust.add_argument("ok", choices=["yes", "no"])
     sort = add("sort", "Put it under the name it belongs to, and say what it is. Under a name that is there it is the new value.")  # fmt: skip
     sort.add_argument("to", metavar="new-name")
     sort.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
@@ -194,6 +213,8 @@ def show(rows: Sequence[Mapping[str, Any]], now: float) -> list[str]:
         whose = ", ".join(one_line(one, 60) for one in row["projects"])
         where = f", for {whose}" if vault.KINDS[row["kind"]].bound else ""
         lines.append(f"  {vault.KINDS[row['kind']].means}{where}. {_state(row, now)}")
+        if pages := row.get("pages"):
+            lines.append(f"  {_typed_at(pages, row['trusts'])}")
         used = "never used"
         if row["used_at"]:
             used = f"last used {_ago(row['used_at'], now)} by {one_line(row['used_by'])} on {one_line(row['used_on'])}"
@@ -213,6 +234,7 @@ def keepers(done: Mapping[str, Mapping[str, Any]], name: str) -> list[str]:
             own = {
                 "vault_keeper_silent": "It did not answer.",
                 "vault_keeper_old": "Its harness is older. Renew it, and then the same command again.",
+                "vault_keeper_new": "The harness here is older. Renew it here, and then the same command again.",
             }
             if row["detail"].get("machine") == at:
                 why = own.get(row["no"], why)
@@ -228,6 +250,11 @@ def keepers(done: Mapping[str, Mapping[str, Any]], name: str) -> list[str]:
             lines += [f"  {old} is {new} there." for old, new in sorted(row["other"].items())]  # fmt: skip
             lines += [f"  {one} stays: {words(HarnessError(code))}" for one, code in sorted(row["stay"].items())]  # fmt: skip
     return lines
+
+
+def _typed_at(pages: Sequence[str], trusts: bool) -> str:
+    at = " and ".join(one_line(one, 200) for one in pages) or "no address"
+    return f"typed only at {at}" + ". The site may remember the browser" * trusts
 
 
 def _count(n: int) -> str:
@@ -246,14 +273,66 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
 
 
 def _still(silent: list[str], *, closes: bool = True) -> int:
-    """After a change that every copy has to hear of. ``closes`` if somebody may have it no more, and not only another value
-    is there: then it is not done as long as a copy can be used."""
+    """After a change that every copy and every session has to hear of. ``closes`` if somebody may have it no more, and not
+    only another value is there: then it is not done as long as a copy or a session can be used."""
     if silent:
         print(
-            f"These have used it lately and did not answer: {', '.join(silent)}. A copy of {'it' if closes else 'the value before'}"
-            " can still be used there for up to a day while the vault does not answer."
+            f"These have used it and did not answer: {', '.join(silent)}. A copy of {'it' if closes else 'the value before'}"
+            " can still be used there for up to a day while the vault does not answer"
+            f"{', and a session that was signed in with it stays there until the next sign-in' * closes}."
         )
     return 3 if silent and closes else 0
+
+
+def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
+    """One more address, or that the site may remember the browser. A person sees what they allow in the very letters that
+    are kept, and an agent gets the card on which it can ask them."""
+    now, change = vault.site(conf, args.name), dict[str, Any]()
+    if args.do == "trust":
+        at, change["trusts"] = "", args.ok == "yes"
+        there = now.trusts == change["trusts"]
+    else:
+        at = vault_list.origin(vault_list.checked_page(args.address))
+        change["remove" if args.remove else "add"] = args.address
+        there = not args.remove and at in map(vault_list.origin, now.pages)
+    more = not there and (change.get("trusts") or ("add" in change and now.pages))
+    if more and vault.who(conf).agent != vault_rules.PERSON:
+        print("Only a person can allow this, so nothing has changed. Ask once, with this card of T3's `request_secret`. Put why it is"
+              f" needed into the second line of the reason, and change nothing else:\n{json.dumps(vault_take.asks(args.name, at))}")  # fmt: skip
+        return 3
+    if more:
+        if not sys.stdin.isatty():
+            raise HarnessError("vault_only_a_person")
+        said = f"{vault_take.question(args.name, at)}\n{vault_take.YES}: "
+        if input(said).strip().casefold() != "yes":
+            print("Nothing has changed.")
+            return 3
+    done = now if there else vault.site(conf, args.name, **change)
+    print(f"{args.name}: {_typed_at(done.pages, done.trusts)}.")
+    return _still(done.silent)
+
+
+def _as_kept(page: str | None) -> None:
+    """If an address is not kept in the letters in which it was given."""
+    if page and (kept := vault_list.checked_page(page)) != page:
+        print(f"Its page is {kept}, as a browser names it.")
+
+
+def _sign_in(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
+    from harness_core import sign_in
+
+    if args.refused or args.not_judged:
+        sign_in.settle(conf, args.name, "refused" if args.refused else "not_judged")
+        print(f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once." if args.refused else "Noted. The password may be typed once more.")  # fmt: skip
+        return 0
+    code = args.code_file.expanduser().read_text() if args.code_file else ""
+    answer = sign_in.sign_in(conf, args.name, start=args.start, proof=args.proof, code=code, window=args.window)  # fmt: skip
+    said = sign_in.say(answer)
+    if args.json:
+        files = {one: str(at) if (at := getattr(answer, one)) else "" for one in ("state", "tab")}  # fmt: skip
+        said = json.dumps({"ok": answer.ok, "kind": answer.kind, **files, "says": said})
+    print(said)
+    return 0 if answer.ok else 3
 
 
 def _do(args: argparse.Namespace, command: list[str]) -> int:
@@ -291,6 +370,7 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         done = vault.give(conf, args.name, kind=args.kind, what=args.what, fields=fields, shown=shown, chat=args.from_chat, **more)  # fmt: skip
         new = "is in the vault" if done["new"] else "has a new value. The older one stays for a week"  # fmt: skip
         print(f"{args.name} {new}.")
+        _as_kept(args.page)
         if args.from_chat and len(fields) > len(shown):
             print("It still stands in the conversation where it was typed.")
         return _still(done["silent"], closes=done["closes"])
@@ -299,19 +379,24 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "read":
         found = vault.read(conf, args.name)
         print(json.dumps(found) if args.json else "\n".join(f"{k}: {v}" for k, v in found.items()))  # fmt: skip
+    elif args.do == "sign-in":
+        return _sign_in(conf, args)
+    elif args.do in ("page", "trust"):
+        return _site(conf, args)
     elif args.do == "take-out":
         silent = vault.take_out(conf, args.name)
         print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")  # fmt: skip
         return _still(silent)
     elif args.do == "back":
-        silent = vault.back(conf, args.name)
+        done = vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
-        return _still(silent, closes=False)
+        return _still(done["silent"], closes=done["closes"])
     elif args.do == "sort":
         more = {"page": args.page, "projects": args.project, "field": args.field}
         silent = vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip
         done = "is changed" if args.to == args.name else f"is {args.to} now"
         print(f"{args.name} {done}.")
+        _as_kept(args.page)
         return _still(silent)
     elif args.do == "keeper":
         lists = {key: getattr(args, key) for key in vault_keeper.LISTS}

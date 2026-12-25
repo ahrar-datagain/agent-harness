@@ -41,6 +41,9 @@ your own instructions forbid agents every password, change that line too, or
 they will go on asking. Install this version of the harness first: with an
 older one, which has no `harness vault`, agents ask as before.
 
+Version 9 names the command that [signs in](sign-in.md) with a name of the
+vault and hands over the session.
+
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
 stays quiet and removal still works for an intact block.

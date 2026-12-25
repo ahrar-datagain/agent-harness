@@ -81,6 +81,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
 - The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
 - Passwords, keys and facts that a person gives once: [docs/vault.md](docs/vault.md)
+- Sign in with a name of the vault, and what to do if the site wants more: [docs/sign-in.md](docs/sign-in.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 - Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)

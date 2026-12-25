@@ -10,6 +10,7 @@ harness vault                                                     # what is in i
 harness vault run mail-key --env MAIL_KEY -- ./send-test-mail     # one command gets it, in a variable
 harness vault run git-host --file KEY_FILE=key -- ./fetch         # or in a file that the variable names
 harness vault read shop-admin                                     # the fields that may be read, such as the user
+harness vault sign-in shop-admin                                  # a file with a session that is signed in to its page
 ```
 
 **Look here before you ask a person for anything.** What a person gives, also in a message, goes in here at once, and is
@@ -18,6 +19,7 @@ used by its name from then on.
 - What the command prints is read first, and the value is taken out: as it is, in the ways that JSON, HTML, addresses,
   shells and Python write it, in base64 and hex, and also where a long one is broken into lines, even if they come slowly.
   A command can still write it into a file, turn it round or print a part of it, so look at what you start.
+- **For a site**, let [`sign-in`](sign-in.md) type the password. It does that only on the address that the vault has for it.
 - **A file is gone when its command ends**, also when the harness itself is stopped or killed. After a power cut the next
   use of the vault removes it.
 - **Never put a value into a command line.** Every program of the machine can read it there.
@@ -33,15 +35,31 @@ harness vault give shop-admin --kind test-account --for "the shop's test site" -
     --text user=NAME --file password=FILE       # or --stdin password
 harness vault take-out shop-admin               # out of the vault, and its copies on the other machines
 harness vault back shop-admin                   # the value before this one, within a week. Once more goes forward again
+harness vault page shop-admin ADDRESS           # its password may be typed there too. --remove: no longer
+harness vault trust shop-admin yes              # its site may remember the browser, or no
 harness vault uses shop-admin                   # who used it, on which machine and what for
 harness vault uses --machine NAME               # all that a machine has used: to be changed if it is stolen
 ```
 
 **For a new password, name only that:** `harness vault give shop-admin --file password=FILE`. The page, the user, the
-projects and what it is for stay as they were.
+projects, what it is for and what you have allowed stay as they were.
 
 An agent can give and take out too, but nothing that belongs only to other projects. Only a person at a terminal can do
 that, open something to other projects than its own, or turn it into another kind.
+
+**A password belongs to the address that it was given for.** [`sign-in`](sign-in.md) types it there, on exactly that
+host and port, and nowhere else. An agent may name the first address of an entry that has none, or another path of the same
+site. All else needs a person:
+
+- **One more address**, for example because the page leads on to the company's own sign-in: `harness vault page`.
+- **That the site may remember the browser**, so that it asks for a code less often: `harness vault trust`. Whoever gets at
+  the machine could then sign in without a code.
+
+You say it at a terminal, and see the address first as the browser names it, with foreign letters as `xn--…`, because some
+look like others. **Or on a card in T3:** if an agent types one of these two commands, it gets the card to open. The first
+line of its reason names the entry and the address, and you type `yes` below. Only that very line counts, and it stands
+there because a phone shows the title and the labels cut short. T3's cards have no box to tick. Both stay with a new password, and
+go with the name when it is taken out. Whoever may use the entry can take either of them back.
 
 **To take something out does not close it.** The password still opens the site until it is changed there. The command
 also removes the copies on every machine that has used it lately, also on one that only the keeper reaches. If one of
@@ -49,7 +67,8 @@ those does not answer, it names it: there the copy can still be used for up to a
 same goes for a new password, the one before it, another name, another kind and other projects.
 
 **To say what something is does not make it work.** `harness vault sort` with the same name changes the page, the kind or
-the words. A value that a site has refused stays refused until somebody gives one.
+the words. A value that a site has refused stays refused until somebody gives one. With another user (`--text user=NAME`) it is
+another account: no session of the one before counts for it, and `harness vault back NAME` brings that one back for a week.
 
 **A hidden value has at least 4 signs.** A shorter one is a part of ordinary words and could not be taken out of what a
 command prints.
@@ -63,13 +82,22 @@ In a thread of T3, with the harness's hooks:
   The agent hears the name at once. A field that the card shows openly may be read, and the card's address becomes the
   page. If the vault has the same value already for the same page or under the same label, it stays one entry. The same
   password for two services stays two. If it is clearly a new value for an account that is there, it becomes that one's.
-- **A password or key in a message** goes in as well, if there is no doubt that it is one, and none about where it begins
-  and ends: `password: VALUE` at the end of a line or before a blank, a value between quotes, or a key whose shape is
-  known. The agent hears the name at its next step, and tells the person once that the value still stands in that message.
+- **A password or key in a message: not yet.** The part that reads messages is there, and nothing calls it so far. Until
+  then an agent passes it on as below. Later it goes in as well, if there is no doubt that it is one, and none about where
+  it begins and ends: `password: VALUE` at the end of a line or before a blank, a value between quotes, or a key whose
+  shape is known. The agent hears the name at its next step, and tells the person once that the value still stands in that message.
   A wrong password is worse than none, so a comma, a bracket or a full stop directly behind it is enough to leave it to
   the agent. It hears that there may be one, reads the message and passes it on as below.
 - **What no hook has named** an agent passes on itself: T3's `request_secret` with the text as its `value` and
   `delivery: "file"`. No card opens, and it goes the same way as what is typed into one.
+- **On the card for a password** you can ask at once whether its site may remember the browser, if it asks for codes often.
+  Add a field with `secret: false`, `optional: true` and the label `May the site remember this browser? Type yes`, and give
+  the reason this line, exactly:
+
+  ```text
+  The site may remember this browser and then asks for a code less often. Whoever gets at this machine could then sign in without a code.
+  ```
+
 - **Not kept:** a code that passes, such as one for a sign-in in two steps, and whatever a card says that nobody keeps.
 
 Such an entry has the kind `unsorted` until an agent says what it is:
@@ -99,12 +127,15 @@ What each kind allows stands in one place, `KINDS` in `vault_rules.py`.
 | `live-sign-in`, `release-key` | A sign-in that customers' sites take, a key that only a release may use | | **Refused so far** |
 
 **A project** is a repository, known by where it comes from: the host and the path of its `origin`. So it is the same in all
-its folders, worktrees and clones on every machine, whatever the folder is called, over ssh or https, also if a clone was cut
-short. Two forks of one template are two projects. `harness vault` shows an agent what its own project may have, and how
-many more there are.
+its folders, worktrees and clones on every machine, whatever the folder is called, over ssh or https, by a name out of the
+settings of ssh, also if a clone was cut short. Two forks of one template are two projects. `harness vault` shows an agent what
+its own project may have, and how many more there are.
 
 - **A clone of one of our own machines** is what the repository there is. Its harness asks that machine once a day. If that
   one does not answer, the clone stays what it was, and one that was never asked for counts only as itself.
+- **A port of its own, a jump host or a proxy in the settings of ssh** counts as a part of the address, because the same name
+  can be another server behind it. So a clone over such a way is another project than one over https. If they are the same,
+  a person says it once in the folder of the other clone: `harness vault sort NAME NAME --project REPOSITORY --project .`
 - **A repository without an origin** is only itself, in its folder on this machine, and so is every clone of it that names
   it as its origin. If it gets an address later, it stays the same project in its folder, and from its next use on every
   clone has what was given there. Another repository in the same folder is another project.
@@ -141,14 +172,10 @@ work. For each machine it says what it has done, or why not. Then repair that an
 was cut off, and nothing leaves a machine before the keeper has it.
 
 - **A name that the keeper has already** for something else gets a number behind it, and the command says so. Nothing that
-  the keeper has is replaced.
+  the keeper has is replaced. If it has the very same under another name, with the same page, the two become one. Without
+  a page both stay, because many accounts have one user and one password.
 - **Each machine has to know the keeper by the same name** in its own `host.toml`. The command compares whether the name
   leads to the same vault everywhere. On the keeper itself type the name that the others have for it: it asks them.
-- **The keeper gives nothing to a machine that it doesn't know**, and takes nothing from it, whatever the files on that machine
-  say. It has to stand in `[machines]` on the keeper, and the keeper has to be able to sign in to it: that is how it
-  [proves who it is](commits.md#who-may-bring-and-take). A machine in `[helpers]` gets nothing. To shut out one that
-  has to stand in `[machines]`, write `no_vault = true` in its table there. All this is against mistakes: whoever can sign in
-  to the keeper as the same user doesn't need to ask.
 - **A machine with an older harness is passed over.** Until it is renewed and the command is typed again, it has no vault.
 - **To move the vault from one keeper to another** is not built yet. The command refuses that.
 - **In the list of uses** a machine has the name that the others gave it. Until they have
@@ -188,6 +215,9 @@ when it is. If it has never seen one, it names what can still be used here.
 
 It keeps values out of conversations, logs, commits and copies. All values are sealed, with a key that lies in a file of the
 same user. Names, users, pages and what something is for are not.
+
+**What a person has written in a conversation stays there.** Where the harness shows such text again, it takes out what looks
+like a password or a key. An ordinary word that is one it can't know, also after an agent has passed it on with `value`.
 
 **It does not stop an agent that wants a value.** All agents of a machine run as the same user, so one that looks for the
 key finds it, and the name of the agent that asks is what it says itself. That is why the vault refuses the two kinds at

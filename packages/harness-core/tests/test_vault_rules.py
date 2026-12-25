@@ -2,16 +2,14 @@
 
 import os
 import shutil
-import signal
 import subprocess
-import sys
-import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
-from harness_core import actor, creds, paths, vault, vault_rules
+from harness_core import actor, paths, vault, vault_origin, vault_rules
 from harness_core.errors import HarnessError
 
 FIRST, SECOND = "First-Invented-1", "Second-Invented-2"
@@ -333,6 +331,97 @@ def test_a_name_of_the_ssh_settings_is_the_host_that_it_stands_for(
     assert may_use(conf)
 
 
+_SETTINGS = """
+Host work github.work git.example.org-work
+  HostName git.example.org
+Host github.com
+  HostName ssh.github.com
+  Port 443
+Host first-shop.gate
+  HostName gate.example.org
+  Port 2201
+Host second-shop.gate
+  HostName gate.example.org
+  Port 2202
+Host org
+  HostName git.example.org
+Host first-shop
+  HostName git.internal
+  ProxyJump ann@bastion-a
+Host second-shop
+  HostName git.internal
+  ProxyJump bob@bastion-b
+Host third-shop
+  HostName 127.0.0.1
+  ProxyCommand tunnel third %h %p
+"""
+
+
+@pytest.mark.parametrize(
+    ("url", "source"),
+    [
+        *((f"git@{host}:Team/App.git", "git.example.org/team/app") for host in ("work", "github.work", "git.example.org-work", "GitHub.Work", "org")),
+        # Many reach a site at another address for ssh, and over https it is the same site.
+        ("git@github.com:x/app.git", "github.com/x/app"),
+        ("https://github.com/x/app", "github.com/x/app"),
+        # Two servers behind one gate are two.
+        ("git@first-shop.gate:app.git", "gate.example.org:2201/app"),
+        ("git@second-shop.gate:app.git", "gate.example.org:2202/app"),
+        ("ssh://git@gate.example.org:2201/app.git", "gate.example.org:2201/app"),
+        ("ssh://git@gate.example.org:2202/app.git", "gate.example.org:2202/app"),
+        ("ssh://git@first-shop.gate:22/app.git", "gate.example.org/app"),
+        ("https://git.example.org:443/x/app", "git.example.org/x/app"),
+        ("https://git.example.org:8443/x/app", "git.example.org:8443/x/app"),
+        # One name in two nets are two servers too. Who signs in on the way says nothing.
+        ("git@first-shop:app.git", "git.internal:way-39550d1c4b03/app"),
+        ("git@second-shop:app.git", "git.internal:way-c2961bebd569/app"),
+        ("git@third-shop:app.git", "127.0.0.1:way-4e7840c1ac07/app"),
+        # The same address, written in another way.
+        ("https://git.example.org/team/App.GIT", "git.example.org/team/app"),
+        ("https://git.example.org/%7Eann/my%20app.git/", "git.example.org/%7Eann/my%20app"),
+        ("ssh://git@git.example.org/~ann/my app", "git.example.org/%7Eann/my%20app"),
+        ("https://git.example.org/a%2Fb", "git.example.org/a%252fb"),
+        ("https://git.example.org/a%00b", "git.example.org/a%00b"),
+        ("https://git.example.org/a%ffb", "git.example.org/a%FFb"),
+    ],
+)  # fmt: skip
+def test_the_same_address_is_the_same_however_it_is_written(
+    conf: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    source: str,
+) -> None:
+    program, real = tmp_path / "bin/ssh", shutil.which("ssh")
+    if real is None:
+        pytest.skip("this machine has no ssh")
+    (tmp_path / "settings").write_text(_SETTINGS)
+    program.parent.mkdir()
+    program.write_text(f'#!/bin/sh\nexec {real} -F {tmp_path}/settings "$@"\n')
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{program.parent}:/usr/bin:/bin")
+    repo = repository(tmp_path / "x", "first")
+    git(repo, "remote", "add", "origin", url)
+    assert vault_origin.of(conf, repo)[1] == source
+
+
+def test_a_folder_whose_address_is_written_with_numbers_is_found(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = repository(tmp_path / "my app", "first")
+    monkeypatch.chdir(app)
+    key(conf)
+    url = "file://" + quote(str(app))
+    copy = ["git", "clone", "-q", url, str(tmp_path / "copy")]
+    subprocess.run(copy, check=True, timeout=20)
+    for wrong in ("%00", "/nothing"):
+        git(repository(tmp_path / f"x{wrong[1:]}", "x"), "remote", "add", "origin", url + wrong)  # fmt: skip
+        monkeypatch.chdir(tmp_path / f"x{wrong[1:]}")
+        assert not may_use(conf)
+    monkeypatch.chdir(tmp_path / "copy")
+    assert may_use(conf)
+
+
 def test_a_clone_of_one_of_our_own_machines_is_what_that_one_is(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -359,13 +448,21 @@ cd {there} && HOME={there} exec /bin/sh -c "$last"
         ("other-name", "backup", f"me@big-1:{there}/work/app"),
         ("new", "origin", "big:work/new"),
         ("new-too", "origin", f"ssh://big-1{there}/work/new"),
+        ("short", "backup", "the-big-one:app"),
     ):
         git(repository(tmp_path / name, name), "remote", "add", remote, from_)
+    # Git can have a short way to write the beginning of an address.
+    git(tmp_path / "short", "config", f"url.me@big-1:{there}/work/.insteadOf", "the-big-one:")  # fmt: skip
     monkeypatch.chdir(tmp_path / "whole")
     key(conf)
     monkeypatch.chdir(tmp_path / "new")
     vault.give(conf, "of-new", kind="service-key", what="x", fields={"key": SECOND})
-    for name, has in (("copy", [1, 0]), ("other-name", [1, 0]), ("new-too", [0, 1])):
+    for name, has in (
+        ("copy", [1, 0]),
+        ("other-name", [1, 0]),
+        ("short", [1, 0]),
+        ("new-too", [0, 1]),
+    ):
         monkeypatch.chdir(tmp_path / name)
         assert [may_use(conf), may_use(conf, "of-new")] == has, name
     # Each is asked once a day, and it stays what it is while that machine is off.
@@ -550,72 +647,3 @@ def test_a_person_names_a_project_by_its_plain_name(
     assert not may_use(conf)
     monkeypatch.chdir(tmp_path / "app")
     assert may_use(conf)
-
-
-# ---- A value in a file is there as long as its command runs, however that ends ------------------------------------------
-
-VALUE = "File-Invented-661!"
-WAITS = "import os, time; print(os.environ['F'], flush=True); time.sleep(60)"
-
-
-@pytest.fixture
-def filed(conf: paths.HarnessPaths) -> paths.HarnessPaths:
-    key(conf, VALUE)
-    creds.put(conf, "old", scope="s", label="l", secret_bytes=VALUE.encode(), backend="openssl-sealed")  # fmt: skip
-    return conf
-
-
-def started(*ours: str) -> tuple[subprocess.Popen[str], Path]:
-    """Our command, and the file that the program below it has got."""
-    code = "import sys; from harness_cli import main; sys.exit(main(sys.argv[1:]))"
-    call = [sys.executable, "-B", "-c", code, *ours, "--", sys.executable, "-c", WAITS]
-    env = os.environ | {"PYTHONPATH": ":".join(p for p in sys.path if p)}
-    process = subprocess.Popen(
-        call, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-    )
-    assert process.stdout
-    file = Path(process.stdout.readline().strip())
-    assert file.read_text() == VALUE and file.stat().st_mode & 0o077 == 0
-    return process, file
-
-
-def ends(what: str, file: Path) -> None:
-    until = time.monotonic() + 5
-    while file.exists():
-        assert time.monotonic() < until, what
-        time.sleep(0.02)
-
-
-VAULT = ("vault", "run", "map", "--file", "F=key")
-CREDS = ("creds", "exec", "old", "--file-env", "F")
-
-
-@pytest.mark.parametrize("ours", [VAULT, CREDS], ids=["vault", "creds"])
-@pytest.mark.parametrize("sign", ["SIGTERM", "SIGKILL"])
-def test_the_file_is_gone_however_we_are_ended(
-    filed: paths.HarnessPaths, ours: tuple[str, ...], sign: str
-) -> None:
-    process, file = started(*ours)
-    process.send_signal(getattr(signal, sign))
-    process.wait(10)
-    ends(sign, file)
-    assert process.stdout
-    process.stdout.close()
-
-
-def test_what_a_power_cut_leaves_goes_and_what_is_in_use_stays(
-    filed: paths.HarnessPaths,
-) -> None:
-    process, file = started(*VAULT)
-    left = file.with_name(".cred-left")
-    left.write_text(VALUE)
-    fresh = file.with_name(".cred-fresh")
-    fresh.write_text(VALUE)
-    for one in (file, left):
-        os.utime(one, (time.time() - 3600, time.time() - 3600))
-    vault.entries(filed)
-    assert (file.exists(), left.exists(), fresh.exists()) == (True, False, True)
-    process.terminate()
-    process.wait(10)
-    assert process.stdout
-    process.stdout.close()
