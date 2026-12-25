@@ -1066,8 +1066,9 @@ def test_settings_that_cannot_be_read_give_no_number(pair: Pair) -> None:
     said = ask(b, b.repo, "y")
     assert not said["ok"] and "machine_settings_invalid" in said["next"]
     assert b.map()["next"].startswith("not clear, nobody can read what is reserved")
-    with pytest.raises(HarnessError, match="machine_settings_invalid"):
-        give(b, "lead", "1158 = me")
+    refused = give(b, "lead", "1158 = me")
+    assert not refused["ok"] and refused["why"] == said["next"]
+    assert not pair.slots()
 
 
 @pytest.mark.parametrize("read", [False, True], ids=["", "read just now"])

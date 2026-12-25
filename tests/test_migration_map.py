@@ -1020,10 +1020,11 @@ def test_a_checkout_that_git_cannot_place_can_have_any_number(
     DAMAGE[how](head)
     refused = ask(world, world.repo, "me")
     assert not refused["ok"], refused
-    # Of one that nobody may open Git does not say which checkout it is.
-    said = "Git cannot read every branch here, and nobody knows which ones are missing"
-    if how != "closed":
-        said = f"Git cannot read what {at} stands on: {head} is damaged"
+    said = f"Git cannot read what {at} stands on: {head} is damaged"
+    if how == "closed":
+        said = f"Git cannot read what {at} stands on, because nobody may read its file"
+        assert f"`chmod u+r {head}` brings it back" in refused["next"]
+    else:
         assert stood in refused["next"]
     assert refused["next"].startswith(f"not clear, {said}"), refused["next"]
     assert not locks.list_migrations(world.config, world.repo)
