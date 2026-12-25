@@ -1,0 +1,478 @@
+"""Who hears of a thread now, and how. Each test is one row of the table, and has its number.
+
+A `desk.World` is put together by hand here, so nothing asks T3 or the disk."""
+
+from typing import Any
+
+import pytest
+from harness_core.who_hears import LATER, OWNER, STEP, UNKNOWN, WAKE, Hears
+
+from harness_core import desk, who_hears
+from harness_core.desk import NOBODY, Ask, Line, Mark, World
+from harness_core.threads import Address
+
+NOW, HOUR = 10_000.0, 3600
+X, L, N, P, K, B = (("m1", name) for name in "XLNPKB")
+FAR = "m2", "L"
+"""A lead on another machine."""
+
+
+def world(**more: Any) -> World:
+    """What all machines have said. Nothing but what a test names, and both machines were heard just now."""
+    about: dict[str, Any] = {"here": "m1", "at": NOW, "machines": {"m1": "", "m2": ""}}
+    return World(**about | more)
+
+
+def line(sender: Address, lead: Address, at: float = 100, unit: str = "ORDERS") -> Line:  # fmt: skip
+    return Line(sender, unit, lead, False, "Half done", "", "", "", "", at, at)
+
+
+def ask(sender: Address, lead: Address, at: float = 100, id_: str = "a1b2c3") -> Ask:
+    return Ask(id_, sender, "ORDERS", lead, desk.WORD, "Blue?", "", at, 0, at)
+
+
+def heard(found: Hears) -> tuple[Address | None, str]:
+    return found.whom, found.how
+
+
+# ---- A: who has given it its work ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("last", ["line", "question"])
+def test_a1_whom_the_newest_line_or_question_names_whatever_t3_says(last: str) -> None:
+    lines, asks = [line(X, P, 100), line(X, N, 200)], [ask(X, L, 300)]
+    if last == "line":
+        lines, asks = [line(X, P, 100), line(X, L, 300, "STOCK")], [ask(X, N, 200)]
+    found = world(led={X: K}, lines=lines, asks=asks)
+    assert who_hears.leads(found, X) == L
+
+
+def test_a2_who_gave_it_its_work_as_t3_says() -> None:
+    assert who_hears.leads(world(led={X: L}), X) == L
+
+
+def test_a3_if_a_person_began_it_nobody_leads_it_but_the_owner() -> None:
+    found = world(led={X: NOBODY}, states={X: "running"})
+    assert who_hears.leads(found, X) is None
+    assert who_hears.of(found, X).how == OWNER
+
+
+def test_a4_not_known_is_not_the_same_as_nobody() -> None:
+    # Somebody leads where it works. That one hears it only if nobody knows who gave it its work.
+    more: dict[str, Any] = {
+        **{"repos": {X: ["r1"], L: ["r1"]}, "heirs": [(50.0, P, L)]},
+        "states": {X: "running", L: "running"},
+    }
+    unknown, nobody = world(**more), world(led={X: NOBODY}, **more)
+    assert who_hears.leads(unknown, X) is who_hears.leads(nobody, X) is None
+    assert heard(who_hears.of(unknown, X)) == (L, STEP)
+    assert heard(who_hears.of(nobody, X)) == (None, OWNER)
+
+
+# ---- B: where that one is now, and who leads in its place ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("last", [("m2", "L3"), ("m1", "L3")])
+def test_b1_after_one_or_more_moves_also_back_to_the_first_machine(last: Address) -> None:  # fmt: skip
+    once = world(led={X: L}, moves={L: FAR})
+    assert who_hears.leads(once, X) == who_hears.whose(once, L) == FAR
+    often = world(led={X: L}, moves={L: FAR, FAR: last})
+    assert who_hears.leads(often, X) == who_hears.whose(often, FAR) == last
+
+
+def test_b2_whoever_has_taken_over() -> None:
+    found = world(led={X: L}, heirs=[(100.0, L, N)])
+    assert who_hears.leads(found, X) == who_hears.whose(found, L) == N
+
+
+@pytest.mark.parametrize("named", [L, FAR])
+def test_b3_first_moved_and_then_handed_over_by_the_old_or_the_new_address(named: Address) -> None:  # fmt: skip
+    found = world(led={X: L}, moves={L: FAR}, heirs=[(100.0, named, N)])
+    assert who_hears.leads(found, X) == N
+    assert who_hears.whose(found, L) == who_hears.whose(found, FAR) == N
+
+
+@pytest.mark.parametrize(
+    ("moves", "now"), [({L: FAR}, N), ({N: ("m2", "N")}, ("m2", "N"))]
+)
+def test_b4_first_handed_over_and_then_one_of_the_two_moves(
+    moves: dict[Address, Address], now: Address
+) -> None:
+    found = world(led={X: L}, moves=moves, heirs=[(100.0, L, N)])
+    assert who_hears.leads(found, X) == who_hears.whose(found, L) == now
+    # Whoever asks with the new address of the one that has moved is told the same.
+    assert who_hears.whose(found, moves.get(L, L)) == now
+
+
+def test_b5_handed_over_twice() -> None:
+    found = world(led={X: L}, heirs=[(200.0, N, P), (100.0, L, N)])
+    assert who_hears.leads(found, X) == who_hears.whose(found, N) == P
+
+
+@pytest.mark.parametrize("first", [L, N])
+def test_b6_taken_back_with_what_the_other_one_had_led_itself(first: Address) -> None:
+    found = world(led={X: first}, heirs=[(100.0, L, N), (200.0, N, L)])
+    assert who_hears.leads(found, X) == who_hears.whose(found, first) == L
+
+
+def test_b7_what_was_out_before_the_hand_over_goes_along() -> None:
+    found = world(led={X: L}, heirs=[(100.0, L, N)], states={L: "running", N: "running"})  # fmt: skip
+    assert who_hears.whose(found, L, 50) == who_hears.leads(found, X, 50) == N
+    assert who_hears.hears(found, L, 50).whom == who_hears.of(found, X, 50).whom == N
+
+
+def test_b8_what_begins_after_the_hand_over_stays_with_whoever_began_it() -> None:
+    found = world(led={X: L}, heirs=[(100.0, L, N)], states={L: "running", N: "running"})  # fmt: skip
+    assert who_hears.whose(found, L, 150) == who_hears.leads(found, X, 150) == L
+    assert who_hears.hears(found, L, 150).whom == who_hears.of(found, X, 150).whom == L
+    # Handed over once more. What each of them began in between goes only as far as it should.
+    twice = world(heirs=[(100.0, L, N), (200.0, N, P)])
+    assert [who_hears.whose(twice, one, 150) for one in (L, N)] == [L, P]
+
+
+def test_b9_without_a_time_it_always_goes_to_whoever_leads_now() -> None:
+    found = world(heirs=[(NOW - 1, L, N)])
+    assert who_hears.whose(found, L) == who_hears.whose(found, L, None) == N
+
+
+def test_b10_lists_that_lead_in_a_circle_come_to_an_end() -> None:
+    found = world(moves={L: N, N: L})
+    assert (who_hears.whose(found, L), who_hears.whose(found, N)) == (L, N)
+    assert who_hears.whose(world(moves={N: L}, heirs=[(100.0, L, N)]), L) == L
+
+
+@pytest.mark.parametrize("known", ["T3", "a line", "a question"])
+def test_b11_if_it_has_moved_itself_its_lead_is_known_by_the_old_address(known: str) -> None:  # fmt: skip
+    new = "m2", "X"
+    found = world(
+        led={X: L} if known == "T3" else {},
+        lines=[line(X, L)] if known == "a line" else [],
+        asks=[ask(X, L)] if known == "a question" else [],
+        moves={X: new},
+    )
+    assert who_hears.leads(found, new) == who_hears.leads(found, X) == L
+
+
+def test_b12_one_thread_at_two_addresses_is_the_same_and_an_heir_is_not() -> None:
+    found = world(moves={L: FAR}, heirs=[(100.0, FAR, N)])
+    assert who_hears.same(found, L, FAR) and who_hears.same(found, FAR, L)
+    assert who_hears.same(found, N, N)
+    assert not who_hears.same(found, L, N) and not who_hears.same(found, N, FAR)
+
+
+def test_b13_in_whose_place_somebody_leads_with_all_old_addresses() -> None:
+    found = world(moves={L: FAR}, heirs=[(100.0, FAR, N), (200.0, N, P)])
+    assert {*who_hears.before(found, P)} == {L, FAR, N}
+    assert not who_hears.before(found, K)
+    back = world(heirs=[(100.0, L, N), (200.0, N, L)])
+    assert not who_hears.before(back, N)
+    assert {*who_hears.before(back, L)} == {N}
+
+
+# ---- C: how that one hears it -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lead", [L, FAR])
+@pytest.mark.parametrize("state", ["preparing", "starting", "running"])
+def test_c1_whoever_works_reads_it_at_the_next_step(lead: Address, state: str) -> None:
+    found = who_hears.of(world(led={X: lead}, states={lead: state}), X)
+    assert heard(found) == (lead, STEP) and not found.passed
+
+
+@pytest.mark.parametrize("lead", [L, FAR])
+def test_c2_whoever_waits_for_a_person_gets_no_message_that_would_be_the_answer(lead: Address) -> None:  # fmt: skip
+    found = world(led={X: lead}, states={lead: "waiting"})
+    assert heard(who_hears.of(found, X)) == (lead, STEP)
+
+
+@pytest.mark.parametrize("lead", [L, FAR])
+@pytest.mark.parametrize("state", ["completed", "interrupted"])
+def test_c3_whoever_rests_is_woken(lead: Address, state: str) -> None:
+    found = world(led={X: lead}, states={lead: state})
+    assert heard(who_hears.of(found, X)) == (lead, WAKE)
+
+
+def test_c4_whoever_has_just_arrived_and_had_no_turn_yet_is_woken() -> None:
+    found = world(led={X: L}, moves={L: FAR}, states={FAR: "new"})
+    assert heard(who_hears.of(found, X)) == (FAR, WAKE)
+
+
+def test_c5_whoever_has_failed_reads_it_later() -> None:
+    found = world(led={X: L, L: B}, states={L: "failed", B: "running"})
+    assert heard(who_hears.of(found, X)) == (L, LATER)
+
+
+def test_c6_whoever_is_settled_is_passed() -> None:
+    found = who_hears.of(world(led={X: L, L: B}, states={B: "running"}), X)
+    assert heard(found) == (B, STEP) and [*found.passed] == [(L, "settled")]
+
+
+def test_c7_a_child_that_has_done_its_task_is_passed() -> None:
+    """A message would begin a new task, and its parent would get one more result."""
+    states = {L: "completed", B: "completed"}
+    found = who_hears.of(world(led={X: L, L: B}, states=states, done={L}), X)
+    assert heard(found) == (B, WAKE) and [*found.passed] == [(L, "done")]
+
+
+def test_c8_whoever_was_stopped_by_hand_is_passed() -> None:
+    states = {L: "cancelled", B: "running"}
+    found = who_hears.of(world(led={X: L, L: B}, states=states), X)
+    assert heard(found) == (B, STEP) and [*found.passed] == [(L, "cancelled")]
+
+
+def test_c9_the_owner_has_an_hour_for_what_they_have_stopped_themselves() -> None:
+    found = who_hears.of(world(led={X: L, L: NOBODY}, states={L: "cancelled"}), X)
+    assert heard(found) == (None, OWNER) and found.after == HOUR
+    assert [*found.passed] == [(L, "cancelled")]
+
+
+def test_c10_nobody_is_told_of_themselves() -> None:
+    """It has taken over from its own lead."""
+    states = {X: "completed", L: "completed", B: "running"}
+    found = world(led={X: L, L: B}, heirs=[(100.0, L, X)], states=states)
+    assert heard(who_hears.of(found, X)) == (B, STEP)
+    assert [*who_hears.of(found, X).passed] == [(X, "itself")]
+
+
+def test_c11_all_who_can_not_hear_it_are_passed_in_order() -> None:
+    led = {X: L, L: K, K: P, P: B}
+    states = {K: "cancelled", P: "completed", B: "interrupted"}
+    found = who_hears.of(world(led=led, states=states, done={P}), X)
+    assert heard(found) == (B, WAKE)
+    assert [*found.passed] == [(L, "settled"), (K, "cancelled"), (P, "done")]
+
+
+@pytest.mark.parametrize(
+    ("states", "after"), [({}, 0), ({L: "cancelled"}, HOUR), ({K: "cancelled"}, HOUR)]
+)
+def test_c11_the_owner_has_the_hour_whichever_of_them_they_have_stopped(
+    states: dict[Address, str], after: float
+) -> None:
+    found = who_hears.of(world(led={X: L, L: K, K: NOBODY}, states=states), X)
+    assert heard(found) == (None, OWNER)
+    assert found.after == after and [who for who, _ in found.passed] == [L, K]
+
+
+def test_c12_if_nobody_leads_it_the_owner_hears_it_at_once() -> None:
+    found = who_hears.of(world(led={X: NOBODY}, states={X: "failed"}), X)
+    assert heard(found) == (None, OWNER) and found.after == 0 and not found.passed
+
+
+@pytest.mark.parametrize(("state", "how"), [("running", STEP), ("completed", WAKE)])
+def test_c13_if_nobody_knows_its_lead_whoever_leads_where_it_works_hears_it(state: str, how: str) -> None:  # fmt: skip
+    more = {"repos": {X: ["r1"], N: ["r1"]}, "heirs": [(50.0, P, N)]}
+    found = who_hears.of(world(states={X: "failed", N: state}, **more), X)
+    assert heard(found) == (N, how)
+    assert found.why.startswith("Nobody knows who gave this thread its work")
+
+
+def test_c14_if_nobody_leads_there_either_the_owner_hears_that_it_is_not_known() -> None:  # fmt: skip
+    found = who_hears.of(world(states={X: "failed"}, repos={X: ["r1"]}), X)
+    assert heard(found) == (None, OWNER) and "know" in found.why
+    assert found.why != who_hears.of(world(led={X: NOBODY}), X).why
+
+
+@pytest.mark.parametrize("machines", [{"m1": "", "m2": "not heard for 40 min"}, {"m1": ""}])  # fmt: skip
+@pytest.mark.parametrize("states", [{FAR: "completed"}, {FAR: "running"}, {}])
+def test_c15_of_a_machine_that_is_silent_or_was_never_heard_nothing_is_known(
+    machines: dict[str, str], states: dict[Address, str]
+) -> None:
+    """Whoever is not in its list may have come after that, so nobody takes them for settled."""
+    found = world(led={X: FAR, FAR: B}, machines=machines, states=states | {B: "running"})  # fmt: skip
+    assert heard(who_hears.of(found, X)) == (FAR, UNKNOWN)
+    assert who_hears.of(found, X).why and not who_hears.of(found, X).passed
+
+
+def test_c16_where_t3_can_not_be_read_nothing_is_known_also_not_here() -> None:
+    found = world(led={X: L, L: B}, machines={"m1": "T3 can't be read"}, states={L: "completed"})  # fmt: skip
+    assert heard(who_hears.of(found, X)) == (L, UNKNOWN)
+
+
+def test_c17_a_state_that_this_harness_does_not_know_is_not_known() -> None:
+    found = world(led={X: L, L: B}, states={L: "dreaming", B: "running"})
+    assert heard(who_hears.of(found, X)) == (L, UNKNOWN)
+
+
+def test_c18_a_way_up_that_is_a_circle_ends_at_the_owner() -> None:
+    found = who_hears.of(world(led={X: L, L: K, K: L}), X)
+    assert heard(found) == (None, OWNER)
+    assert [who for who, _ in found.passed] == [L, K]
+
+
+# ---- D: who leads where it works ----------------------------------------------------------------------------------------
+
+
+def where(**more: Any) -> World:
+    """Nobody knows who gave X its work. N and L work in the same repository, L on another machine."""
+    about: dict[str, Any] = {
+        "repos": {X: ["r1", "r2"], N: ["r1"], FAR: ["r2"], K: ["r3"]},
+        "states": dict.fromkeys((X, N, FAR, K), "running"),
+    }
+    return world(**about | more)
+
+
+def test_d1_whoever_took_over_a_desk_there_last() -> None:
+    heirs = [(200.0, ("m2", "old"), FAR), (100.0, P, N), (300.0, B, K)]
+    assert who_hears.of(where(heirs=heirs), X).whom == FAR
+
+
+def test_d2_otherwise_whoever_has_the_most_open_units_there() -> None:
+    senders = [("m1", f"S{n}") for n in range(6)]
+    repos = {X: ["r1"], N: ["r1"], FAR: ["r1"], **{one: ["r1"] for one in senders}}
+    lines = [line(one, FAR, 100 + n, f"U{n}") for n, one in enumerate(senders[:2])]
+    lines += [line(senders[2], N, 200, "U2")]
+    assert who_hears.of(where(repos=repos, lines=lines), X).whom == FAR
+    # What was taken is no open unit any more.
+    taken = [line(one, N, 300 + n, f"T{n}") for n, one in enumerate(senders[3:])]
+    marks = {one.key: Mark(one.at, one.at, "", 0) for one in taken}
+    found = where(repos=repos, lines=lines + taken, marks=marks)
+    assert who_hears.of(found, X).whom == FAR
+    # As many as the other one, and the last line went to N.
+    lines += [line(senders[3], N, 400, "U3")]
+    assert who_hears.of(where(repos=repos, lines=lines), X).whom == N
+
+
+@pytest.mark.parametrize("why", ["settled", "stopped by hand", "itself"])
+def test_d3_whoever_can_not_hear_it_does_not_count_there(why: str) -> None:
+    states = {X: "failed", FAR: "running"}
+    if why == "stopped by hand":
+        states[N] = "cancelled"
+    last = X if why == "itself" else N
+    heirs = [(100.0, ("m2", "old"), FAR), (200.0, P, last)]
+    assert heard(who_hears.of(where(heirs=heirs, states=states), X)) == (FAR, STEP)
+
+
+def test_d_if_it_works_in_no_repository_its_project_counts() -> None:
+    heirs = [(100.0, ("m2", "old"), FAR), (200.0, P, N)]
+    projects = {X: "Shop", FAR: "Shop", N: "Other"}
+    found = where(repos={}, projects=projects, heirs=heirs)
+    assert who_hears.of(found, X).whom == FAR
+
+
+# ---- E: how it hears something itself -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("state", "how"),
+    [
+        *(("running", STEP), ("waiting", STEP), ("completed", WAKE)),
+        *(("interrupted", WAKE), ("new", WAKE), ("failed", LATER)),
+        ("dreaming", UNKNOWN),
+    ],
+)
+def test_e_a_thread_hears_it_itself_as_a_lead_would(state: str, how: str) -> None:
+    found = world(states={FAR: state}, moves={X: FAR})
+    assert heard(who_hears.reach(found, FAR)) == (FAR, how)
+    assert heard(who_hears.reach(found, X)) == (FAR, how), "by its old address"
+    silent = world(states={FAR: state}, machines={"m1": "", "m2": "not heard"})
+    assert heard(who_hears.reach(silent, FAR)) == (FAR, UNKNOWN)
+
+
+def test_e1_whoever_is_not_open_may_only_have_done_its_task() -> None:
+    assert heard(who_hears.reach(world(), X)) == (X, UNKNOWN)
+
+
+def test_e2_stopped_by_hand_and_done_are_named() -> None:
+    by_hand = who_hears.reach(world(states={X: "cancelled"}), X)
+    done = who_hears.reach(world(states={X: "completed"}, done={X}), X)
+    assert heard(by_hand) == heard(done) == (X, UNKNOWN)
+    assert by_hand.why and done.why and by_hand.why != done.why
+
+
+# ---- F: when the owner's phone rings ------------------------------------------------------------------------------------
+
+
+def rings(how: str, kind: str, waited: float, *, here: str = "m1", lead: Address | None = L, after: float = 0) -> bool:  # fmt: skip
+    """X is always on m1."""
+    to = Hears(whom=lead, how=how, why="", passed=(), after=after)
+    return who_hears.rings(world(here=here), to, kind, X, waited)
+
+
+@pytest.mark.parametrize("after", [0, HOUR])
+def test_f1_that_somebody_has_stopped_rings_once_the_owner_has_had_their_time(after: float) -> None:  # fmt: skip
+    assert rings(OWNER, desk.STOPPED, after, lead=None, after=after)
+    assert not rings(OWNER, desk.STOPPED, after - 1, lead=None, after=after)
+
+
+@pytest.mark.parametrize("kind", ["word", "stuck", "dont"])
+def test_f2_so_does_what_can_not_wait(kind: str) -> None:
+    assert rings(OWNER, kind, HOUR, lead=None, after=HOUR)
+    assert not rings(OWNER, kind, HOUR - 1, lead=None, after=HOUR)
+
+
+CAN_NOT_WAIT = ["stopped", "word", "stuck", "dont"]
+
+
+@pytest.mark.parametrize("kind", CAN_NOT_WAIT)
+def test_f3_a_lead_that_could_not_be_woken_for_an_hour_rings_from_its_machine(kind: str) -> None:  # fmt: skip
+    assert rings(WAKE, kind, HOUR + 1) and not rings(WAKE, kind, HOUR - 1)
+    assert rings(WAKE, kind, HOUR + 1, here="m2", lead=FAR)
+
+
+@pytest.mark.parametrize("kind", CAN_NOT_WAIT)
+def test_f4_what_nobody_knows_for_an_hour_rings_from_the_machine_of_the_thread(kind: str) -> None:  # fmt: skip
+    assert rings(UNKNOWN, kind, HOUR + 1, lead=FAR)
+    assert not rings(UNKNOWN, kind, HOUR - 1, lead=FAR)
+
+
+@pytest.mark.parametrize("kind", CAN_NOT_WAIT)
+@pytest.mark.parametrize("how", [STEP, LATER])
+def test_f5_whoever_reads_it_by_themselves_rings_nobody(how: str, kind: str) -> None:
+    assert not rings(how, kind, 10**6)
+
+
+@pytest.mark.parametrize("how", [OWNER, WAKE, UNKNOWN])
+@pytest.mark.parametrize("kind", ["limit", "rests", "ready", "handed", ""])
+def test_f6_f7_nothing_else_ever_rings(how: str, kind: str) -> None:
+    assert not rings(how, kind, 10**6, lead=None if how == OWNER else L)
+
+
+@pytest.mark.parametrize("kind", CAN_NOT_WAIT)
+def test_f8_it_rings_from_one_machine_only(kind: str) -> None:
+    """Every machine knows of it, and the owner has one phone."""
+    ways = [(OWNER, None, "m1"), (WAKE, FAR, "m2"), (UNKNOWN, FAR, "m1")]
+    for how, lead, its in ways:
+        from_ = [here for here in ("m1", "m2", "m3") if rings(how, kind, 10**6, here=here, lead=lead)]  # fmt: skip
+        assert from_ == [its], how
+
+
+# ---- G: what has been read ----------------------------------------------------------------------------------------------
+
+NEWS = pytest.mark.parametrize("news", [line(X, L), ask(X, L)], ids=["line", "question"])  # fmt: skip
+
+
+def read(news: Line | Ask, whom: Address) -> dict[str, Mark]:
+    return {desk.read_by(news, whom): Mark(news.at, 0, "", news.at)}
+
+
+@NEWS
+def test_g1_what_one_has_read_nobody_else_has(news: Line | Ask) -> None:
+    over = world(led={X: L, L: N}, marks=read(news, L), heirs=[(500.0, L, N)])
+    above = world(led={X: L, L: N}, marks=read(news, L))
+    for found in (over, above):
+        assert who_hears.has_read(found, news, L)
+        assert not who_hears.has_read(found, news, N)
+    assert not who_hears.has_read(world(), news, L)
+
+
+@NEWS
+def test_g2_whoever_moves_has_read_it_all_the_same(news: Line | Ask) -> None:
+    found = world(marks=read(news, L), moves={L: FAR})
+    assert who_hears.has_read(found, news, FAR)
+    assert not who_hears.has_read(found, news, N)
+
+
+@NEWS
+def test_g3_something_newer_in_the_same_place_is_not_read(news: Line | Ask) -> None:
+    found = world(marks=read(news, L))
+    assert not who_hears.has_read(found, news._replace(at=news.at + 1), L)
+
+
+@pytest.mark.parametrize("how", ["answered", "taken back"])
+def test_g4_what_is_dealt_with_is_over_for_everybody(how: str) -> None:
+    one = ask(X, L)
+    assert world().open(one)
+    if how == "answered":
+        assert not world(marks={one.id: Mark(0, one.at, "Blue", 0)}).open(one)
+    else:
+        assert not world().open(one._replace(over=200.0))
