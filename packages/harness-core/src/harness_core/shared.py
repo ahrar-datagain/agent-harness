@@ -246,21 +246,29 @@ def place(config: paths.HarnessPaths) -> Place | None:
     return _at(config, known, name) if (name := machines.keeper(known)) else None
 
 
-def goal(config: paths.HarnessPaths) -> Place | None:
-    """Where the commits go that are made on this machine: to the place, or from the place itself to the machine with `copy`.
-
-    If that is not exactly one other machine, nobody knows which is meant. Then nothing goes, and it is said."""
+def ways(config: paths.HarnessPaths) -> list[str]:
+    """Where what is made on this machine is to go by the settings: to the place for all, if that is another one. `copy` counts
+    only at the place itself, and where none is named. So one file can be the same on all machines."""
     if "machines" not in host.settings(config):
+        return []
+    known = machines.load(config)
+    keeper = machines.keeper(known)
+    if keeper and keeper != neighbours.name_here(config.state):
+        return [keeper]
+    return [name for name, row in known.items() if row.get(machines.COPY)]
+
+
+def goal(config: paths.HarnessPaths) -> Place | None:
+    """The machine that gets what is made here. None if there is none, or as long as this one doesn't know its own name: then
+    it can be the place itself.
+
+    If `copy` names not exactly one other machine, nobody knows which is meant. Then nothing goes, and it is said."""
+    names, me = ways(config), neighbours.name_here(config.state)
+    if not names or not me:
         return None
-    known, me = machines.load(config), neighbours.name_here(config.state)
-    ways = [
-        name
-        for name, row in known.items()
-        if row.get(machines.COPY) or row.get(machines.COMMITS) and name != me
-    ]
-    if ways[1:] or ways == [me]:
-        raise HarnessError(TWO_WAYS, detail={"one": ways[0], "other": ways[-1]})
-    return _at(config, known, ways[0]) if ways else None
+    if names[1:] or names == [me]:
+        raise HarnessError(TWO_WAYS, detail={"one": names[0], "other": names[-1]})
+    return _at(config, machines.load(config), names[0])
 
 
 def _at(

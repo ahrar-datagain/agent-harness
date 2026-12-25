@@ -894,6 +894,7 @@ def test_the_place_sends_its_own_commits_elsewhere_and_nothing_else_changes(
     failed = {"tried": 1.0, "why": shared_tidy.UNSURE}
     shared.keep(b.config, shared_tidy.KEPT, {"repos": {str(b.repo): failed}})
     said = says(b)
+    assert commits.run([]) == 1
     assert "from a: 1 branch\n" in said and "a name there can't be read" in said
     assert "the place for all is a." in said and "this machine go to a." in said
 
@@ -917,11 +918,22 @@ def test_the_place_sends_its_own_commits_elsewhere_and_nothing_else_changes(
     shared_send.reader()
     assert ours(b.names())["refs/shared/a/heads/of-a"] == mine
     said = says(a)
-    assert "Nothing goes from here: host.toml names b and c" in said
+    assert (
+        "Nothing goes from here: `copy = true` stands in host.toml with b and c" in said
+    )
     assert "from c: " in said and commits.run(["send"]) == 1
     theirs = c.commit("of c, later")
     world.send(c)
     assert theirs in a.names().values()
+    # The same file on all machines: `copy` says nothing to those that are not the place.
+    shared_file = a.config.host_toml.read_text()
+    b.config.host_toml.write_text(shared_file + TABLE.format(table="machines", name="x"))  # fmt: skip
+    goal = shared.goal(b.config)
+    assert goal and goal.name == "a"
+    # Who doesn't know its own name can be the place itself. It asks nobody for anything.
+    with neighbours.writing(b.config.state) as db:
+        neighbours_keep(db, "")
+    assert shared.goal(b.config) is None and shared.NO_NAME in says(b)
 
 
 # --- what a person sees -------------------------------------------------------------------------------------------------

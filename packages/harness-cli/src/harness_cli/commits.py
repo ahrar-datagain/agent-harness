@@ -32,8 +32,8 @@ _NOT_SET = (
 )
 
 _TWO_WAYS = (
-    "Nothing goes from here: host.toml names {} for the commits that are made on this machine. It has to be exactly one other "
-    "machine, with `commits = true` or `copy = true` in its table. What other machines send still arrives."
+    "Nothing goes from here: `copy = true` stands in host.toml with {}. It has to be exactly one other machine. What the others "
+    "send still arrives."
 )
 
 
@@ -239,9 +239,9 @@ def run(argv: Sequence[str]) -> int:
             raise
         both = dict.fromkeys(map(str, exc.detail.values()))
         why = _TWO_WAYS.format(" and ".join(both))
-    if goal and not neighbours.name_here(config.state):
-        # It can be the place itself, so nothing is said of where its commits go.
-        print(f"The commits of all machines go to {goal.name}. Now {shared.NO_NAME}.")
+    if (ways := shared.ways(config)) and not neighbours.name_here(config.state):
+        # It can be the place itself, so nothing goes, and nothing is said of where its commits go.
+        print(f"The commits of all machines go to {ways[0]}. Now {shared.NO_NAME}.")
         return 1
     if goal and args.do == "send":
         lies, rows = {}, shared_send.now(config, goal)
@@ -267,6 +267,9 @@ def run(argv: Sequence[str]) -> int:
             _here(config, lies, tidied)
         if goal or why:
             print(_show(config, goal, rows) if goal else why)
-    bad = bool(why) or any(map(_bad, rows.values()))
+    live = {str(main) for main in shared.repositories(config).values()} if here else ()
+    nights = tidied.get("repos", {}).items()
+    bad = any(at in live and row.get("why") for at, row in nights)
+    bad = bad or bool(why) or any(map(_bad, rows.values()))
     bad = bad or bool(goal and shared_send.trouble(config.state))
     return 1 if bad else 0
