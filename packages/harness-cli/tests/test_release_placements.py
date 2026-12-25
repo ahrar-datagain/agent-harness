@@ -326,6 +326,37 @@ def test_after_an_installation_one_command_brings_the_skills_and_touches_nothing
     assert [(file.read_bytes(), file.stat().st_ino) for file in others] == before
 
 
+def test_links_that_a_script_has_bent_follow_again_once_a_person_has_said_so(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A script led the links of each release to the next one by itself. No record fits them, so nothing follows any more."""
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    run(capsys, "skills", "install")
+    pin = release(tmp_path, REV_B, "Text of the next release.")
+    folder = folders(home)["claude"]
+    for name in ("example", "second"):
+        (folder / name).unlink()
+        (folder / name).symlink_to(store_root(pin) / "skills" / name)
+    newest = release(tmp_path, "c" * 40, "Text of the newest release.")
+    code, out, _ = run(capsys, "skills", "install")
+    assert code == 3 and "0 placed now, 0 were there already, 2 left" in out
+    assert "next release" in (folder / "second/SKILL.md").read_text()
+
+    for name in ("example", "second"):
+        only = ("--home", f"claude={folder}", "--skill", name)
+        assert run(capsys, "skills", "move", "--take", *only, "--dry-run")[0] == 0
+        code, out, _ = run(capsys, "skills", "move", "--take", *only)
+        assert code == 0 and "Kept, not deleted" in out
+        assert os.readlink(folder / name) == str(store_root(newest) / "skills" / name)
+    code, out, _ = run(capsys, "skills", "install")
+    assert code == 0 and "0 placed now, 2 were there already, 0 left" in out
+    last = release(tmp_path, "d" * 40, "Text of the last release.")
+    code, out, _ = run(capsys, "skills", "install")
+    assert code == 0 and "2 placed now, 0 were there already, 0 left" in out
+    assert os.readlink(folder / "second") == str(store_root(last) / "skills/second")
+
+
 @pytest.mark.parametrize(
     ("state", "code_name", "sentence"),
     [
