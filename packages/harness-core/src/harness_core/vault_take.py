@@ -47,7 +47,10 @@ _QUOTES: Final = {'"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "«"
 _LABEL: Final = re.compile(r"""[\w. -]{0,60}["'`]?\s*(?:=>|:=|[:=])\s*""")
 _OTHER: Final = re.compile(r"(user|login|e-?mail|name|host|url|port|db|account)\w*\s*[:=]", re.IGNORECASE)  # fmt: skip
 _SCHEME: Final = re.compile(r"(?:bearer|basic)\s+", re.IGNORECASE)
-_EDGES: Final = re.compile(r"-----BEGIN [^\n]*?-----.*-----END [^\n]*?-----", re.DOTALL)
+_PEM: Final = re.compile(
+    r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n(?:(?:[A-Za-z0-9-]+: [^\n]*|[A-Za-z0-9+/=]*)\r?\n)+-----END \1-----"
+)
+"""A key as its file has it. With an indentation, a quotation or line ends that are written out it is none any more."""
 _RUN: Final = re.compile(r"\S{1,2000}")
 _AROUND: Final = re.compile(
     r"[\\*_(\[{<" + "".join(_QUOTES) + "".join(_QUOTES.values()) + r"]*\Z"
@@ -270,19 +273,22 @@ def _value(text: str, one: credential_text.Found) -> str | None:
     or ends. A wrong password is worse than none: the agent hears that there may be one, and can read it."""
     value, start, dsn = text[one.start : one.end], one.start, one.kind == "dsn secret"
     if one.kind == "private key":
-        return value if _EDGES.fullmatch(value) else None
-    if one.kind == "possible password" and not _IN_A_CELL.search(text[:start][-40:]):
+        return value if _PEM.fullmatch(value) else None
+    if one.kind == "possible password" and not _IN_A_CELL.search(
+        text[max(0, start - 40) : start]
+    ):
         # Only the words around it speak for this one.
         return "" if _OTHER.match(value) else None
     if one.kind.endswith(" secret") and not (dsn or one.kind in (_GENERIC, _NAMED)):
         # The shape of such a key says where it ends.
-        beside = text[one.start - 1 : one.start] + text[one.end : one.end + 1]
-        return None if re.search(r"[\w+/=-]", beside) else value
+        before, after = text[one.start - 1 : one.start], text[one.end : one.end + 1]
+        goes_on = re.match(r"[\w+/-]", before) or re.match(r"[\w+/=-]", after)
+        return None if goes_on else value
     if one.kind == _GENERIC and (label := _LABEL.match(value)):
         start += label.end()
     if scheme := _SCHEME.match(text, start):
         start = scheme.end()
-    start += text[start] in _QUOTES
+    start += text[start : start + 1] in _QUOTES
     whole = _whole(text, start, dsn=dsn)
     if whole is None or one.end > start + len(whole) + 1:
         return None
@@ -345,7 +351,7 @@ def _sure(text: str) -> tuple[dict[str, str], bool]:
                 kind = "secret" if kind == _GENERIC else kind
                 sure.setdefault(value, kind.removeprefix("possible "))
             elif value is None:
-                unread.append(text[first:end])
+                unread.append(text[first : max(one.end for one in place)])
         elif word := _WORD.match(text, first):
             # A guess is nearly always an ordinary word, as in "the token is expired". A key does not look like one.
             maybe = maybe or bool(_KEY.fullmatch(word[0]))

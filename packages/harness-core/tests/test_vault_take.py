@@ -368,6 +368,8 @@ def test_a_message_belongs_to_its_thread_whoever_hands_it_over(
 
 KEY = "A1b2C3d4E5f6" + "G7h8I9j0K1l2M3n4"
 OF_GIT = "ghp" + "_a1B2c3D4e5F6" + "g7H8i9J0k1L2m3N4o5P6q7R8"
+_LINES = f"{'MIIEvQ' + 'Ab1/' * 14}\n" * 3 + "QqZz12==\n"
+PEM = "-----{} PRIVATE KEY-----\n{}-----{} PRIVATE KEY-----".format("BEGIN", _LINES, "END")  # fmt: skip
 AT_HOST = f"postgres://app:{VALUE}" + "@db.example.org/x"
 
 
@@ -401,6 +403,7 @@ AT_HOST = f"postgres://app:{VALUE}" + "@db.example.org/x"
         (f"Authorization: Bearer {KEY}", [KEY]),
         (f"GITHUB_TOKEN={OF_GIT}", [OF_GIT]),
         (f"({OF_GIT}).", [OF_GIT]),
+        (f"here it is\n{PEM}\nand thanks", [PEM]),
         (f"token: {OF_GIT} and password: {VALUE}", [OF_GIT, VALUE]),
         (f"DATABASE_URL={AT_HOST}", [AT_HOST]),
         (f"the database is `{AT_HOST}`, thanks", [AT_HOST]),
@@ -434,7 +437,7 @@ def test_only_the_value_itself_is_kept_and_not_what_stands_around_it(
         f"({AT_HOST})", f"[the database]({AT_HOST})", f"it is {AT_HOST}.", f"jdbc:{AT_HOST}",
         # Something that is only said of one, or beside a word like it.
         "the password is weird", "the password is out-of-date", "login fails on iphone15pro",
-        f"{OF_GIT}Zz_9", "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIEvQ" + "Ab1/" * 30,
+        PEM.replace("\n", "\n  "), PEM.replace("\n", "\n> "), PEM.replace("\n", "\\n"), f"{OF_GIT}Zz_9", "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIEvQ" + "Ab1/" * 30,
     ],
 )  # fmt: skip
 def test_a_value_that_can_be_read_in_two_ways_is_not_kept_and_the_agent_hears_of_it(
@@ -445,6 +448,15 @@ def test_a_value_that_can_be_read_in_two_ways_is_not_kept_and_the_agent_hears_of
     assert "Kite" not in said and not vault_take._running  # pyright: ignore[reportPrivateUsage]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The 2FA verification code is 482913",
+        "My 2FA login code is 482910",
+        "one-time password: Kite-7731-x",
+        "otp: 482913",
+    ],
+)
 def test_what_passes_is_not_kept_from_a_message_either(
     conf: paths.HarnessPaths, text: str
 ) -> None:
@@ -653,3 +665,21 @@ def test_after_a_card_no_copy_of_the_older_password_is_left(
     while vault_store.ids(conf, "copies") and time.time() < late:
         time.sleep(0.05)
     assert not vault_store.ids(conf, "copies")
+
+
+def test_one_that_is_kept_says_nothing_of_another_that_is_not(
+    conf: paths.HarnessPaths,
+) -> None:
+    text = f"the password of the shop is Kite-77x. password of the mail: {VALUE}"
+    said = vault_take.typed(conf, "alpha", AT, text)
+    assert "goes into the vault now" in said and "may hold another password" in said
+    # The same one twice is one.
+    text = f"the password is {VALUE}. Once more, password: {VALUE}"
+    assert "may hold" not in vault_take.typed(conf, "alpha", AT, text)
+
+
+def test_a_long_message_holds_nobody_up() -> None:
+    for text in ("password: Kite77x, " * 20_000, "password: '" * 20_000, "a1B" * 200_000):  # fmt: skip
+        before = time.monotonic()
+        assert vault_take._sure(text)[0] == {}  # pyright: ignore[reportPrivateUsage]
+        assert time.monotonic() - before < 5, text[:20]
