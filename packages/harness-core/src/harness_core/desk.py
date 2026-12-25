@@ -322,25 +322,36 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             world.marks[what] = Mark(seen, over, text, first + shift)
 
 
+def _part(found: World, machine: str, at: float, said: Row) -> None:
+    for old, to in said["moved"].items():
+        found.moved[machine, old] = neighbours.address(to)
+    for id_, row in said["threads"].items():
+        found.states[machine, id_] = row["state"]
+    if machine != found.here:
+        _add(found, machine, said.get("desk", {}), at - said["made"])
+        return
+    for pair, when in said["heard"].items():
+        to, _, sender = pair.partition("\t")
+        found.heard[to, neighbours.address(sender)] = when
+
+
 def _others(found: World, db: sqlite3.Connection | None) -> None:
     ask = "SELECT machine, at, said FROM parts WHERE name = 'threads'"
     # harness: allow-loop-io the one part of each machine, of which a person has a handful
     for machine, at, packed in db.execute(ask).fetchall() if db else ():
-        said: Row = json.loads(zlib.decompress(packed))
-        for old, to in said["moved"].items():
-            found.moved[machine, old] = neighbours.address(to)
-        for id_, row in said["threads"].items():
-            found.states[machine, id_] = row["state"]
-        if machine != found.here:
-            _add(found, machine, said.get("desk", {}), at - said["made"])
-            continue
-        for pair, when in said["heard"].items():
-            to, _, sender = pair.partition("\t")
-            found.heard[to, neighbours.address(sender)] = when
+        # One that is damaged takes nothing from the others.
+        try:
+            _part(found, machine, at, json.loads(zlib.decompress(packed)))
+        except _broken() as exc:
+            found.trouble = _TROUBLE.format(type(exc).__name__)
+
+
+_TROUBLE: Final = "What agents on other machines have said can't be read here right now ({})."  # fmt: skip
 
 
 def _broken() -> tuple[type[Exception], ...]:
-    return *neighbours.broken(), zlib.error, LookupError, TypeError
+    odd = ArithmeticError, AttributeError, LookupError, TypeError
+    return *neighbours.broken(), zlib.error, *odd
 
 
 def world(state: Path, here: str) -> World:
@@ -350,7 +361,7 @@ def world(state: Path, here: str) -> World:
         with neighbours.opened(state, 0.2) as db:
             _others(found, db)
     except _broken() as exc:
-        found.trouble = f"What agents on other machines have said can't be read here right now ({type(exc).__name__})."
+        found.trouble = _TROUBLE.format(type(exc).__name__)
     _add(found, here, _own(state, time.time()), 0)
     return found
 

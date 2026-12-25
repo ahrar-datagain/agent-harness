@@ -5,6 +5,7 @@ import re
 import shlex
 import sys
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -528,6 +529,33 @@ def test_the_calls_can_be_pasted_and_hold_quotes(lead: Desk, writer: Desk) -> No
     said = writer.say("--word", 'Is "blue" `right`?', "--until-then", "I wait")
     call = re.search(r"message=(\".*\")\)`", said)
     assert call and "Is 'blue' 'right'?" in json.loads(call[1])
+
+
+@pytest.mark.parametrize("bad", [b"no part", 7, {"moved": 7}, {"moved": {}, "threads": 7}], ids=str)  # fmt: skip
+def test_a_damaged_part_takes_nothing_from_the_other_machines(
+    lead: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    bad: Any,  # fmt: skip
+) -> None:
+    two = another("two")
+    launched(two, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
+    Desk(two, "gamma", capsys).say("Counts fit", "--ready")
+    said = bad if isinstance(bad, bytes) else zlib.compress(json.dumps(bad).encode())
+
+    def damaged(name: str) -> None:
+        with neighbours.writing(lead.on.config.state) as db:
+            db.execute("INSERT INTO parts VALUES(?, 'threads', 1, 1, ?)", (name, said))
+
+    # One stands before the good one, and one behind it.
+    damaged("a")
+    lead.on.look()
+    two.look()
+    lead.on.meets(two)
+    damaged("zz")
+    assert "Counts fit" in step(lead.on)
+    assert "ready · STOCK" in (told := lead.run())
+    assert "can't be read here right now" in told, "and it is said"
 
 
 def test_an_older_or_broken_part_of_another_machine_stops_nothing(
