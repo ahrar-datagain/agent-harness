@@ -1,13 +1,15 @@
-"""The hourly run that keeps the free space of this machine, and looks at the whole disk once a night."""
+"""The hourly run that keeps the free space of this machine. Once a night it clears the temporary folder, where somebody
+wants that, and looks at the whole disk."""
 
 import shlex
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from harness_core import disk, disk_look, paths
+from harness_core import disk, disk_clean, disk_look, paths
 from harness_core.disk_said import HOURLY, looked
 from harness_core.errors import HarnessError
 from harness_core.installation import runs_from_installed
@@ -33,10 +35,16 @@ def hourly(
     config: paths.HarnessPaths, now: Callable[[], float] = time.time
 ) -> dict[str, Any] | None:
     """What the timer starts. It returns the look, if it was time for one."""
-    said = disk.note(config, now())
+    said = disk.read(config)
+    # On a disk that is quite full nothing can be kept. The clean-up has to come all the same.
+    with suppress(OSError, HarnessError):
+        said = disk.note(config, now())
     first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
     if not (first or due(looked(said, now()), now())) or disk.paused(config):
         return None
+    # First, so that the look sees the disk as it is afterwards.
+    if disk_look.settings(config).clean:
+        disk_clean.clean(config, now)
     try:
         return disk_look.look(config, now=now)
     except HarnessError as exc:
@@ -49,7 +57,7 @@ def hourly(
 def units() -> dict[str, str]:
     """The timer and its service. They call the installed program, so an update needs no new files."""
     harness = paths.resolve().home / ".local/bin/harness"
-    limit = disk_look.LIMIT_S // 60 + 10
+    limit = (disk_look.LIMIT_S + disk_clean.LIMIT_S) // 60 + 10
     service = (
         f"{HOURLY.mark}\n[Unit]\nDescription=Harness: how full the disk is\n\n"
         f"[Service]\nType=oneshot\nExecStart={quoted(str(harness))} disk hourly --now\n"

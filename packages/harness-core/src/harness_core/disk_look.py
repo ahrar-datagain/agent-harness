@@ -31,8 +31,8 @@ __all__ = [
     "last",
     "look",
     "mounts",
-    "owners",
     "rules",
+    "settings",
 ]
 
 NOBODY: Final = "Nobody claims this"
@@ -125,21 +125,31 @@ class _Node(NamedTuple):
     git: bool
 
 
-def owners(config: paths.HarnessPaths) -> dict[str, str]:
-    """What `[owners]` in disk.toml says of this machine: whose a folder is. It is a file of its own, because an older
-    harness beside this one refuses host.toml with a part that it does not know."""
+class Settings(NamedTuple):
+    # Whose a folder is.
+    owners: dict[str, str]
+    # Whether the timer also clears the temporary folder every night (`disk_clean`).
+    clean: bool
+
+
+def settings(config: paths.HarnessPaths) -> Settings:
+    """What disk.toml says of this machine. It is a file of its own, because an older harness beside this one refuses
+    host.toml with a part that it does not know."""
     raw = host.read(config.disk_toml)
     try:
         said: Any = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
         named: Any = said.pop("owners", {})
-        if said or not all(
+        clean: Any = said.pop("clean", False)
+        if said or not isinstance(clean, bool):
+            raise ValueError
+        if not all(
             isinstance(name, str) and name.strip() and at.startswith(("/", "~/"))
             for at, name in named.items()
         ):
             raise ValueError
     except ValueError, AttributeError:
         raise HarnessError("disk_settings_invalid", paths=[config.disk_toml]) from None
-    return cast(dict[str, str], named)
+    return Settings(cast(dict[str, str], named), clean)
 
 
 def rules(config: paths.HarnessPaths) -> list[Rule]:
@@ -152,7 +162,7 @@ def rules(config: paths.HarnessPaths) -> list[Rule]:
         # The home folder as a project would claim all that nobody claims.
         if Path(at) not in (config.home, Path("/")):
             found.append(_project(at, config.home))
-    for at, name in owners(config).items():
+    for at, name in settings(config).owners.items():
         found.append(Rule(name, "partly", (at,)))
     return found
 
@@ -357,7 +367,7 @@ def _look(
     said["closed_folders"] = sorted(walk.closed, key=lambda p: (p.count("/"), p))[:200]
     files.update_state(disk.folder(config) / "look.json", lambda _: said)
     sizes = {row["owner"]: row["size"] for row in rows} | {CLOSED: closed}
-    by = repr((RULES, sorted(owners(config).items())))
+    by = repr((RULES, sorted(settings(config).owners.items())))
     sums: dict[str, Any] = {"at": round(began), "used": used}
     sums |= {"cut": walk.cut, "owners": sizes}
     sums["rules"] = hashlib.sha256(by.encode()).hexdigest()[:12]

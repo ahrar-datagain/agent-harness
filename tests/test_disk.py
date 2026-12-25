@@ -418,7 +418,7 @@ def test_a_person_says_whose_a_folder_is(whole: Whole) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ['owner = 1\n', 'owners = 5\n', '[owners]\n"old" = "x"\n', '[owners]\n"~/old" = 5\n', '[owners\n']
+    "text", ['owner = 1\n', 'clean = 1\n', 'owners = 5\n', '[owners]\n"old" = "x"\n', '[owners]\n"~/old" = 5\n', '[owners\n']
 )  # fmt: skip
 def test_a_wrong_setting_is_said_at_once(
     whole: Whole, text: str, capsys: pytest.CaptureFixture[str]
@@ -701,7 +701,7 @@ def test_the_timer_calls_the_installed_harness(config: paths.HarnessPaths) -> No
     assert sorted(units) == ["harness-disk.service", "harness-disk.timer"]
     service = units["harness-disk.service"]
     assert '/.local/bin/harness" disk hourly --now\n' in service
-    assert "IOSchedulingClass=idle" in service and "TimeoutStartSec=30min" in service
+    assert "IOSchedulingClass=idle" in service and "TimeoutStartSec=40min" in service
     with pytest.raises(HarnessError, match="disk_not_installed"):
         disk_night.apply()
 

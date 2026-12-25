@@ -9,12 +9,21 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
 
-from harness_core import disk, disk_cleaners, disk_look, disk_night, paths
+from harness_core import (
+    disk,
+    disk_clean,
+    disk_cleaners,
+    disk_look,
+    disk_night,
+    paths,
+)
 from harness_core.errors import HarnessError, render
 
 _HINTS = {
-    "disk_settings_invalid": 'In disk.toml, [owners] says whose a folder is, for example "~/archive" = "Old papers". '
-    "Nothing else belongs into this file. See docs/disk.md.",
+    "disk_settings_invalid": "In disk.toml, clean = true lets the timer clear the temporary folder every night, and [owners] "
+    'says whose a folder is, for example "~/archive" = "Old papers". Nothing else belongs into this file. See docs/disk.md.',
+    "disk_clean_unknown_use": "Nothing goes, because this machine can't say which folders are in use. That needs Linux.",
+    "disk_docker_silent": "Nothing goes, because Docker doesn't answer, and its containers may have some of the folders.",
     "disk_look_at_work": "Somebody looks at this disk already. `harness disk` shows it when it is done.",
     "disk_not_installed": "The timer calls the installed harness, so set it up with it: ~/.local/bin/harness disk hourly --apply",
     "disk_unit_foreign": "A file with the name of our timer or its service was not written by this command. Look at it first.",
@@ -43,7 +52,9 @@ def _parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="the largest folders of every owner whose name has this in it",
     )
-    of = parser.add_subparsers(dest="command", metavar="look | hourly | cleaned")
+    of = parser.add_subparsers(
+        dest="command", metavar="look | clean | hourly | cleaned"
+    )
     look = of.add_parser(
         "look",
         help="look at the whole disk now. It takes minutes on a full machine, and hardly anything else notices it",
@@ -55,6 +66,14 @@ def _parser() -> argparse.ArgumentParser:
         default=disk_look.LIMIT_S / 60,
         help="end after this time and say what is missing (default: %(default)g)",
     )
+    clean = of.add_parser(
+        "clean",
+        help="show which leftovers of tests, builds and agents in the temporary folder nobody needs any more",
+        description="It looks only at folders that pytest, Go and Claude name in their own way. One stays if anybody has "
+        "touched it lately, or if a program, a container, an open conversation or the keep file has it.",
+        allow_abbrev=False,
+    )
+    clean.add_argument("--apply", action="store_true", help="remove them")
     hourly = of.add_parser(
         "hourly",
         help="show the timer that keeps the free space every hour and looks once a night",
@@ -116,10 +135,12 @@ def _run(args: argparse.Namespace) -> int:
     config = paths.resolve()
     if args.command == "hourly":
         return _hourly(args, config)
+    if args.command == "clean":
+        return _clean(args, config)
     if args.command == "cleaned":
         return _cleaned(args, config)
     # A wrong setting is said now, and not by a look in the middle of the night.
-    disk_look.owners(config)
+    disk_look.settings(config)
     if args.command == "look":
         disk_look.look(config, limit_s=max(0.0, args.minutes * 60))
     now = time.time()
@@ -214,7 +235,8 @@ def _show(
             "`harness disk look --minutes 60` reads on longer."
         )
     print(
-        '\nagain? says whether it can be made or fetched again. The folders of one owner: harness disk --owner "NAME"'
+        '\nagain? says whether it can be made or fetched again. The folders of one owner: harness disk --owner "NAME". '
+        "What may go from the temporary folder: harness disk clean"
     )
 
 
@@ -270,6 +292,48 @@ def _cleaned(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         removed=disk_cleaners.amount(args.removed),
         could=disk_cleaners.amount(args.could),
         refused=args.refused,
+    )
+    return 0
+
+
+def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
+    wanted = disk_look.settings(config).clean
+    if args.apply:
+        gone = disk_clean.clean(config)
+        row = disk_cleaners.read(config)[disk_clean.NAME]
+        if row["refused"]:
+            print(f"Nothing more was removed: {row['refused']}.", file=sys.stderr)
+            return 1
+        left = (
+            f" {disk.gb(row['could'])} GB could not be removed." if row["could"] else ""
+        )
+        print(f"Removed: {disk.gb(gone)} GB.{left}")
+        return 0
+    may: dict[str, tuple[int, int]] = {}
+    stay: list[disk_clean.Folder] = []
+    for one in disk_clean.found(config):
+        if not one.why:
+            count, size = may.get(one.kind, (0, 0))
+            may[one.kind] = count + 1, size + one.size
+        elif one.why != disk_clean.LATELY:
+            stay.append(one)
+    if args.json:
+        rows = {kind: {"folders": n, "size": size} for kind, (n, size) in may.items()}
+        kept = [one._asdict() for one in stay]
+        print(json.dumps({"schema": 1, "may_go": rows, "stay": kept}))
+        return 0
+    print(f"May go: {disk.gb(sum(size for _, size in may.values()))} GB")
+    for kind, (count, size) in may.items():
+        print(f"{disk.gb(size):>6}  {disk_clean.KINDS[kind]}, {count:,}")
+    if stay:
+        print("Old enough, and stays all the same")
+    for one in sorted(stay, key=lambda one: -one.size)[:10]:
+        print(f"{disk.gb(one.size):>6}  {one.path}: {one.why}")
+    print(
+        "The timer removes this every night."
+        if wanted
+        else "Remove it with `harness disk clean --apply`, or every night with `clean = true` in "
+        f"{_short(str(config.disk_toml), str(config.home))}."
     )
     return 0
 
