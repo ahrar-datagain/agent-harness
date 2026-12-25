@@ -719,6 +719,92 @@ def test_what_nobody_can_look_into_is_named_once_beside_all_that_is_there(
     assert (maybe in said) is (what == "where a landing began")
 
 
+@pytest.mark.parametrize("made", ["on it", "elsewhere"])
+def test_a_branch_that_git_leaves_out_is_named_and_its_log_still_counts(
+    day: Day, capsys: pytest.CaptureFixture[str], made: str
+) -> None:
+    """Whoever made the commit there is still found, and nobody is told that no branch has it."""
+    _, commit = first(day)
+    if made == "elsewhere":
+        day.git(day.root, "branch", "b2", commit)
+    damaged = "b1" if made == "on it" else "b2"
+    file = day.root / ".git/refs/heads" / damaged
+    file.write_text("")
+    capsys.readouterr()
+    assert run(day, "--commit", commit) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("    Made on 'b1'.") for line in out)
+    assert out[-1].startswith(
+        "Nobody can look into this, so something can be missing above: a name in repo"
+        f" (Git cannot read the branch {damaged}: `mv {file} "
+    )
+    assert out[-1].count("Git cannot read") == 1
+    # By the command that it names the list is whole again.
+    subprocess.run(out[-1].split("`")[1], shell=True, check=True, capture_output=True)
+    assert run(day, "--commit", commit) == 0
+    assert f"'{damaged}'" in capsys.readouterr().out.split("On ", 1)[1]
+
+
+def test_whoever_asks_by_a_name_that_git_cannot_read_is_told_that(
+    day: Day, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first(day)
+    day.git(day.root, "tag", "main")
+    capsys.readouterr()
+    assert run(day, "--commit", "main") == 0
+    (day.root / ".git/refs/heads/b1").write_text("")
+    capsys.readouterr()
+    for word in ("b1", "main..b1"):
+        assert run(day, "--commit", word) == 1
+        said = capsys.readouterr().out
+        assert (
+            said.startswith("Nobody can look into this") and "branch b1: `mv " in said
+        )
+        assert f"Git knows no commit {word!r} here" in said
+
+
+def test_a_tag_that_git_cannot_read_is_named_where_no_branch_has_the_commit(
+    day: Day, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = day.head(day.root)
+    commit, *_ = without_its_branch(day)
+    day.git(day.root, "tag", "kept", commit)
+    (day.root / ".git/refs/tags/kept").write_text("")
+    capsys.readouterr()
+    assert run(day, "--commit", base) == 0
+    assert run(day, "--commit", commit) == 1
+    assert "Git cannot read refs/tags/kept" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("head", ["", "0" * 40 + "\n"])
+def test_a_folder_whose_own_head_is_damaged_hides_no_other_name(
+    day: Day, capsys: pytest.CaptureFixture[str], head: str
+) -> None:
+    commit, *_ = without_its_branch(day)
+    says = kept(day, "refs/lead/x", commit)
+    there = day.folder("b7")
+    slot = Path((there / ".git").read_text().removeprefix("gitdir: ").strip())
+    (slot / "HEAD").write_text(head)
+    capsys.readouterr()
+    assert run(day, "--commit", commit) == 1
+    said = capsys.readouterr().out
+    assert f"under {says!r}" in said and "a part of the history" not in said
+    assert f"Git cannot read what {there} stands on" in said
+
+
+def test_no_secret_in_a_damaged_name_is_shown(
+    day: Day, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret = "ghp_" + "a1B2" * 9
+    there = day.folder(secret)
+    commit = day.commit(there, "item", "wanted")
+    (day.root / ".git/refs/heads" / secret).write_text("")
+    capsys.readouterr()
+    assert run(day, "--commit", commit) == 1
+    said = capsys.readouterr().out
+    assert secret not in said and "can hold a secret" in said
+
+
 @pytest.mark.parametrize("entry", STARTED)
 def test_of_a_start_that_nobody_can_read_the_list_says_nothing(
     day: Day, entry: str

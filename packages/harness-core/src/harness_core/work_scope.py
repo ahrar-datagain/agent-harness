@@ -320,11 +320,12 @@ def _unshared(
     def own_line(part: Part, stores: Sequence[Path], commit: str) -> str:
         setting = parity.line_override(parity.policy(ws), part.repo.name)
         for store in stores:
+            broken: dict[str, parity.Way] = {}
             try:
-                refs, _ = parity.ref_inventory(store)
+                refs, _ = parity.ref_inventory(store, broken=broken)
             except HarnessError:
                 continue
-            line, _ = parity.resolve_line(refs, {}, "", setting)
+            line, _ = parity.resolve_line(refs, {}, "", setting, broken)
             if line in refs and has(stores, refs[line], commit):
                 return line
         return ""

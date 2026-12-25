@@ -1018,6 +1018,12 @@ def test_each_sentence_about_a_submodule_leads_on(
     behind = said(later, "comp")
     assert f"{LINE} names {new} for it, which does not have that." in behind
     assert f"It is on {LINE} there, so only root is behind." in behind
+    # Another branch of the server is not the line because Git cannot read the line.
+    git(comp, "update-ref", "refs/remotes/origin/master", later)
+    (line := parity.store(comp) / LINE).write_text("")
+    unknown = said(later, "comp")
+    assert "names" in unknown and "only root is behind" not in unknown
+    line.write_text(later + "\n")
     git(root, "commit", "-qm", "next", "comp")
     git(root, "update-ref", LINE, "HEAD")
     assert f"--sha <commit> --workspace={root} --repo=root`" in behind

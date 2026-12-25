@@ -625,7 +625,7 @@ def test_the_line_is_unknown_as_soon_as_it_depends_on_a_name_that_is_missing(
     found, how = parity.resolve_line(refs, ups, root, setting, DOUBT)
     assert found == line and (how == "unreadable") is (not line)
     # Without a doubt it is as it always was.
-    assert "unreadable" not in parity.resolve_line(refs, ups, root, setting)
+    assert "unreadable" not in parity.resolve_line(refs, ups, root, setting, ())
 
 
 def test_a_landing_of_which_nobody_knows_whether_it_arrived_is_not_forgotten(

@@ -923,7 +923,7 @@ def resolve_line(
     upstreams: dict[str, str],
     root_ref: str,
     setting: str,
-    broken: Collection[str] = (),
+    broken: Collection[str],
 ) -> tuple[str | None, str]:
     """Resolve the cached line from a pinned root and the original policy override.
 
@@ -1116,7 +1116,8 @@ def _recheck(
             names.add(result["line"])
         if inventory != current:
             refs, upstreams = ref_inventory(repo, current)
-            line, _ = resolve_line(refs, upstreams, branch, override)
+            # A name that can no longer be read is a change in any case.
+            line, _ = resolve_line(refs, upstreams, branch, override, ())
             if line:
                 names.add(line)
         result["ref_scope"] = {"refs": sorted(names), "worktrees": sorted(paths)}

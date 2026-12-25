@@ -111,7 +111,10 @@ to say it named the wrong item on some ordinary day.
 - **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
   commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
   write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
-  store. Only what is older than the commit by more than a day is left out. So much the clocks of two machines can
+  store, and a branch, a tag or a folder that Git itself cannot read, with the command that
+  [brings it back](parity.md). Of such a branch the list still says what was made there, because its log is another
+  file. Where Git says nothing of the damage, as with a folder of branches that nobody may open, this list says nothing
+  either: `git refs verify` finds that. Only what is older than the commit by more than a day is left out. So much the clocks of two machines can
   differ.
 - If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
   repository. Then the list says so, and which command names what is lost.
@@ -120,8 +123,7 @@ to say it named the wrong item on some ordinary day.
   repository the store keeps the last 250 or so, and versions from before 24 December kept the last one alone.
 - A submodule counts as a part of the repository that names it. Its own commits are not listed.
 - Known, and left as it is: of a commit that was made on two branches in the same second, the list names one. Git's log
-  doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward". And a branch
-  whose file is damaged is left out, as by Git itself.
+  doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward".
 - Commits of a range of which the same is known stand together. A long range begins with those of which the store says
   something, and every part says how much it leaves out. `--json` has all of it.
 

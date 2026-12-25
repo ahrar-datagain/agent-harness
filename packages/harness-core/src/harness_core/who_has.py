@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
+    damaged_names,
     landings,
     own_changes,
     parity,
@@ -130,11 +131,16 @@ class _Range(NamedTuple):
     high: str
 
 
-def _commits(repo: Path, names: Sequence[str]) -> list[str]:
-    """The commit that each of these names in this checkout, in one question. For a tag it is the one behind it."""
+def _commits(
+    repo: Path, names: Sequence[str], warned: list[str] | None = None
+) -> list[str]:
+    """The commit that each of these names in this checkout, in one question. For a tag it is the one behind it.
+
+    `warned` gets what Git says of a name that it cannot read."""
     asked = "".join(f"{name}^{{commit}}\n" for name in names)
     how = ("cat-file", "--batch-check=%(objecttype) %(objectname)")
-    said = os.fsdecode(parity.read(repo, *how, data=os.fsencode(asked))).split("\n")
+    raw = parity.read(repo, *how, data=os.fsencode(asked), warned=warned)
+    said = os.fsdecode(raw).split("\n")
     # Of a name that it does not know, or that can be several, Git says something else.
     return [
         one[7:] if one[:7] == "commit " and OID.fullmatch(one[7:]) else ""
@@ -142,7 +148,7 @@ def _commits(repo: Path, names: Sequence[str]) -> list[str]:
     ]
 
 
-def _asked(repo: Path, words: Sequence[str]) -> list[_Range]:
+def _asked(repo: Path, words: Sequence[str], warned: list[str]) -> list[_Range]:
     """The words that name something in this checkout, in one question."""
     cut = [word.rpartition("..") for word in words]
     # As for Git, an end that is left out is what is checked out.
@@ -151,7 +157,7 @@ def _asked(repo: Path, words: Sequence[str]) -> list[_Range]:
         for low, dots, high in cut
         for end in ((low or "HEAD", high or "HEAD") if dots else (high, high))
     ]
-    ids = _commits(repo, ends)
+    ids = _commits(repo, ends, warned)
     return [
         _Range(word, ids[2 * n] if cut[n][1] else "", ids[2 * n + 1])
         for n, word in enumerate(words)
@@ -186,7 +192,8 @@ class _Git:
 
     def __init__(self, repo: Path, setting: str, others: Collection[str]) -> None:
         self.repo, self.cut = repo, parity.history_cut(repo)
-        refs, upstreams = parity.ref_inventory(repo)
+        self.broken: dict[str, parity.Way] = {}
+        refs, upstreams = parity.ref_inventory(repo, broken=self.broken)
         self.branches = {
             ref: tip
             for ref, tip in refs.items()
@@ -194,7 +201,12 @@ class _Git:
         }
         self.folders = parity.worktrees(repo)
         self.root = self.folders[0].get("branch", "")
-        self.line = parity.resolve_line(refs, upstreams, self.root, setting)[0] or ""
+        self.line = (
+            parity.resolve_line(refs, upstreams, self.root, setting, self.broken)[0]
+            or ""
+        )
+        # A folder whose own HEAD is damaged stands on nothing that anybody can read.
+        self.broken |= damaged_names.headless(self.folders)
         tips = own_changes.here(repo, {*self.branches.values(), *others})
         self.bit = {tip: 1 << n for n, tip in enumerate(tips)}
         self.parents, self.times = parity.history(repo, tips)
@@ -228,6 +240,11 @@ class _Git:
         return ref if taken else short
 
 
+def _left_out(repo: Path, broken: Mapping[str, parity.Way]) -> dict[str, None]:
+    """What Git leaves out of its lists. It can have any commit."""
+    return {f"a name in {repo.name} ({way})": None for way in broken.values()}
+
+
 def _names(
     git: _Git, commits: Sequence[str], unread: dict[str, None]
 ) -> dict[str, str]:
@@ -241,17 +258,21 @@ def _names(
     """
     if not commits:
         return {}
-    form = "--format=%(objectname) %(refname)"
-    listed = os.fsdecode(parity.read(git.repo, "for-each-ref", form)).splitlines()
+    form, warned = "--format=%(objectname) %(refname)", list[str]()
+    raw = parity.read(git.repo, "for-each-ref", form, warned=warned)
+    rows = (row.partition(" ") for row in os.fsdecode(raw).split("\n")[:-1])
+    listed = damaged_names.standing({ref: tip for tip, _, ref in rows}, warned)
+    broken = damaged_names.ways(git.repo, warned, listed)
+    unread |= _left_out(git.repo, broken)
     rows = [
         (1 + ref.startswith("refs/t3/"), ref, tip)
-        for tip, _, ref in (row.partition(" ") for row in listed)
+        for ref, tip in listed.items()
         if not ref.startswith((_HEADS, parity.REMOTE))
     ]
     rows += [
         (0, f"HEAD in {one['worktree']}", one["HEAD"])
         for one in git.folders
-        if "detached" in one
+        if "detached" in one and one["worktree"] not in git.broken
     ]
     rows.sort()
     behind = tips = [tip for *_, tip in rows]
@@ -289,7 +310,8 @@ def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
     A rebase, a pick or a landing makes a commit of its own, however much it looks like another one.
     """
     made: dict[str, str] = {}
-    for ref in git.branches:
+    # The log of a branch that Git cannot read is still there.
+    for ref in (*git.branches, *filter(damaged_names.shown, git.broken)):
         if not ref.startswith(_HEADS):
             continue
         try:
@@ -483,7 +505,13 @@ def listing(
     found, known = list[Row](), set[str]()
     for name, repo in repos.items():
         try:
-            if not (asked := _asked(typed.get(name, repo), words)):
+            warned = list[str]()
+            asked = _asked(typed.get(name, repo), words, warned)
+            broken = damaged_names.ways(repo, warned, ())
+            # Beside that it says here for example that a word can be two names.
+            broken.pop(damaged_names.REST, None)
+            unread |= _left_out(repo, broken)
+            if not asked:
                 continue
             known |= {one.word for one in asked}
             records = history.get(name, landings.Records())
@@ -495,6 +523,7 @@ def listing(
             git = _Git(repo, setting, ends | store.tips())
             if git.cut:
                 unread[f"the older history of {name} (a shallow clone)"] = None
+            unread |= _left_out(repo, git.broken)
             unread |= {
                 f"the commit of {git.name(ref)!r} in {name}": None
                 for ref, tip in git.branches.items()
