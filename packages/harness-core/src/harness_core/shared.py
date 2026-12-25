@@ -228,6 +228,9 @@ def _helps(config: paths.HarnessPaths, name: str, row: Mapping[str, Any]) -> boo
     return name in helping or any(_goal(x["ssh"]) == goal for x in helping.values())
 
 
+TWO_WAYS: Final = "commits_two_ways"
+
+
 class Place(NamedTuple):
     name: str
     there: Machine
@@ -235,14 +238,34 @@ class Place(NamedTuple):
     here: bool
 
 
-def place(config: paths.HarnessPaths, word: str = machines.COMMITS) -> Place | None:
+def place(config: paths.HarnessPaths) -> Place | None:
     """Where the commits of all machines lie, and how to get there. None if nobody has set it on this machine."""
     if "machines" not in host.settings(config):
         return None
     known = machines.load(config)
-    name = machines.keeper(known, word)
-    if not name:
+    return _at(config, known, name) if (name := machines.keeper(known)) else None
+
+
+def goal(config: paths.HarnessPaths) -> Place | None:
+    """Where the commits go that are made on this machine: to the place, or from the place itself to the machine with `copy`.
+
+    If that is not exactly one other machine, nobody knows which is meant. Then nothing goes, and it is said."""
+    if "machines" not in host.settings(config):
         return None
+    known, me = machines.load(config), neighbours.name_here(config.state)
+    ways = [
+        name
+        for name, row in known.items()
+        if row.get(machines.COPY) or row.get(machines.COMMITS) and name != me
+    ]
+    if ways[1:] or ways == [me]:
+        raise HarnessError(TWO_WAYS, detail={"one": ways[0], "other": ways[-1]})
+    return _at(config, known, ways[0]) if ways else None
+
+
+def _at(
+    config: paths.HarnessPaths, known: Mapping[str, Mapping[str, Any]], name: str
+) -> Place:
     if _helps(config, name, known[name]):
         raise HarnessError(
             "machine_settings_invalid", detail={"machine": name, "key": "name"}

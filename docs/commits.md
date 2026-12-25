@@ -58,7 +58,9 @@ copy = true
 ```
 
 Then each commit lies on two machines. Nothing else changes: the place stays the place, also for the notes, and what the others
-have sent goes no further. That is why it is not `commits = true` there. States from before and names that are no branch don't go.
+have sent goes no further. States from before and names that are no branch don't go. The place may name itself with `commits =
+true`, but it has to be exactly one other machine that gets what is made there. Otherwise nothing goes, and `harness commits` says
+so. What the others send arrives all the same. The machine that gets the copy shows it with `harness commits` too.
 
 ## Who may bring and take
 

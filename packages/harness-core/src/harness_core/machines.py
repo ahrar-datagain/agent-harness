@@ -50,9 +50,9 @@ _SSH: Final = (
 )
 
 
-def keeper(known: Mapping[str, Mapping[str, Any]], word: str = COMMITS) -> str:
+def keeper(known: Mapping[str, Mapping[str, Any]]) -> str:
     """The one of these machines that is set to keep the commits of all, and the notes. Empty if none is."""
-    return next((name for name, row in known.items() if row.get(word)), "")
+    return next((name for name, row in known.items() if row.get(COMMITS)), "")
 
 
 def load(
@@ -107,9 +107,10 @@ def load(
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": min(wrong)}
             )
-    for keys in ((NUMBERS,), (COMMITS, COPY)):
-        if sum(row.get(key, False) for row in machines.values() for key in keys) > 1:
-            raise HarnessError("machine_settings_invalid", detail={"key": keys[-1]})
+    # `copy` is looked at only by what goes from here (`shared.goal`). Whatever is wrong with it, the others still arrive.
+    for key in (NUMBERS, COMMITS):
+        if sum(row.get(key, False) for row in machines.values()) > 1:
+            raise HarnessError("machine_settings_invalid", detail={"key": key})
     return machines
 
 

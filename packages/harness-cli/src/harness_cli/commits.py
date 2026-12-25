@@ -13,7 +13,6 @@ from contextlib import suppress
 from typing import Any
 
 from harness_core import (
-    machines,
     neighbours,
     paths,
     screen,
@@ -30,6 +29,11 @@ from harness_core.errors import HarnessError
 _NOT_SET = (
     "No machine is the place for the commits of all. Set `commits = true` in its [machines.NAME] of host.toml, on every "
     "machine whose commits are to go there."
+)
+
+_TWO_WAYS = (
+    "Nothing goes from here: host.toml names {} for the commits that are made on this machine. It has to be exactly one other "
+    "machine, with `commits = true` or `copy = true` in its table. What other machines send still arrives."
 )
 
 
@@ -83,14 +87,8 @@ def _show(config: paths.HarnessPaths, place: shared.Place, rows: dict[str, Any])
     return "\n".join(out)
 
 
-def _place(config: paths.HarnessPaths, as_json: bool) -> int:
-    """On the place itself, whether or not its own settings say that it is the one."""
-    found = shared_take.lies(config)
-    tidied = shared.kept(config, shared_tidy.KEPT)
-    if as_json:
-        print(json.dumps({"here": found, "tidied": tidied}))
-        return 0
-    print("The commits of all machines come here.")
+def _here(config: paths.HarnessPaths, found: dict[str, Any], tidied: Any) -> None:
+    """What the others have sent to this machine: to the place for all, or a copy of what the place has made."""
     now, before = time.time(), 0
     for at, of in sorted(found.items()):
         print(f"  {at}")
@@ -112,7 +110,7 @@ def _place(config: paths.HarnessPaths, as_json: bool) -> int:
             )
     if not found:
         print("Nothing has come yet.")
-        return 0
+        return
     if before:
         print(
             "A state from before is what a branch had until somebody rewrote or deleted it. It stays, so that no commit is "
@@ -121,7 +119,6 @@ def _place(config: paths.HarnessPaths, as_json: bool) -> int:
     live = {str(main) for main in shared.repositories(config).values()}
     rows = tidied.get("repos", {}).items()
     print(_tidied({at: row for at, row in rows if at in live}, now))
-    return 0
 
 
 def _states(count: int) -> str:
@@ -234,29 +231,42 @@ def run(argv: Sequence[str]) -> int:
         parser.error("--apply and --remove belong to `harness commits service`")
     if args.do == "service":
         return _service(args)
-    place, copy = shared.place(config), shared.place(config, machines.COPY)
-    if args.do == "status" or not copy:
-        if place and place.here or not place and shared_take.lies(config):
-            code = _place(config, args.json)
-            if copy and not args.json:
-                print(_show(config, copy, shared.kept(config, "sent.json")))
-            return code
-    place = place or copy
-    if not place:
+    place, goal, why = shared.place(config), None, ""
+    try:
+        goal = shared.goal(config)
+    except HarnessError as exc:
+        if exc.code != shared.TWO_WAYS:
+            raise
+        both = dict.fromkeys(map(str, exc.detail.values()))
+        why = _TWO_WAYS.format(" and ".join(both))
+    if goal and not neighbours.name_here(config.state):
+        # It can be the place itself, so nothing is said of where its commits go.
+        print(f"The commits of all machines go to {goal.name}. Now {shared.NO_NAME}.")
+        return 1
+    if goal and args.do == "send":
+        lies, rows = {}, shared_send.now(config, goal)
+    else:
+        lies = shared_take.lies(config)
+        rows = shared.kept(config, "sent.json") if goal else {}
+    here = bool(lies or place and place.here)
+    if not here and not goal and not why:
         print(_NOT_SET)
         return 1
-    if not neighbours.name_here(config.state):
-        # It can be the place itself, so nothing is said of where its commits go.
-        print(f"The commits of all machines go to {place.name}. Now {shared.NO_NAME}.")
-        return 1
-    if args.do == "send":
-        rows = shared_send.now(config, place)
-    else:
-        rows = shared.kept(config, "sent.json")
+    tidied = shared.kept(config, shared_tidy.KEPT)
     if args.json:
-        print(json.dumps({"place": place.name, "repositories": rows}))
+        said = {"here": lies, "tidied": tidied} if here else {}
+        said |= {"place": goal.name, "repositories": rows} if goal else {}
+        print(json.dumps(said | ({"why": why} if why else {})))
     else:
-        print(_show(config, place, rows))
-    bad = any(map(_bad, rows.values()))
-    bad = bad or bool(shared_send.trouble(config.state))
+        if here:
+            print(
+                f"Commits of other machines lie here, although the place for all is {place.name}."
+                if place and not place.here
+                else "The commits of all machines come here."
+            )
+            _here(config, lies, tidied)
+        if goal or why:
+            print(_show(config, goal, rows) if goal else why)
+    bad = bool(why) or any(map(_bad, rows.values()))
+    bad = bad or bool(goal and shared_send.trouble(config.state))
     return 1 if bad else 0

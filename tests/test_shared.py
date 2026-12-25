@@ -880,18 +880,48 @@ def test_the_place_sends_its_own_commits_elsewhere_and_nothing_else_changes(
     assert theirs in a.names().values()
     # `b` is asked for no notes, and is not the place for anybody.
     assert not (a.config.state / "memory").exists() and not shared.place(a.config)
-    capsys.readouterr()
-    assert commits.run([]) == 0
-    said = capsys.readouterr().out
+
+    def says(who: Machine, *args: str) -> str:
+        world.patch.setenv("HOME", str(who.home))
+        capsys.readouterr()
+        commits.run([*args])
+        return capsys.readouterr().out
+
+    said = says(a)
     assert "from c: " in said and "The commits of this machine go to b." in said
-    # With a place for all as well nobody would know which of the two gets them.
-    a.config.host_toml.write_text(
-        a.config.host_toml.read_text().replace(
-            "[machines.c]", "[machines.c]\ncommits = true"
-        )
-    )
-    with pytest.raises(HarnessError, match="machine_settings_invalid"):
-        machines.load(a.config)
+    assert {"here", "place", "repositories"} <= json.loads(says(a, "--json")).keys()
+    # `b` says as well what has come to it, and how its own night went.
+    failed = {"tried": 1.0, "why": shared_tidy.UNSURE}
+    shared.keep(b.config, shared_tidy.KEPT, {"repos": {str(b.repo): failed}})
+    said = says(b)
+    assert "from a: 1 branch\n" in said and "a name there can't be read" in said
+    assert "the place for all is a." in said and "this machine go to a." in said
+
+    def set_(machine: str, word: str) -> None:
+        text = a.config.host_toml.read_text()
+        if f"[machines.{machine}]" not in text:
+            text += TABLE.format(table="machines", name=machine)
+        head = f"[machines.{machine}]\n"
+        a.config.host_toml.write_text(text.replace(head, f"{head}{word} = true\n"))
+
+    # The place may name itself, as in a file that is the same on all machines.
+    set_("a", "commits")
+    mine = a.commit("of a, later")
+    world.patch.setenv("HOME", str(a.home))
+    shared_send.reader()
+    assert ours(b.names())["refs/shared/a/heads/of-a"] == mine
+    assert not (a.config.state / "memory").exists()
+    # With two others nobody knows which one is meant. Then nothing goes, that is said, and all that is sent arrives.
+    set_("c", "copy")
+    a.commit("of a, last")
+    shared_send.reader()
+    assert ours(b.names())["refs/shared/a/heads/of-a"] == mine
+    said = says(a)
+    assert "Nothing goes from here: host.toml names b and c" in said
+    assert "from c: " in said and commits.run(["send"]) == 1
+    theirs = c.commit("of c, later")
+    world.send(c)
+    assert theirs in a.names().values()
 
 
 # --- what a person sees -------------------------------------------------------------------------------------------------
