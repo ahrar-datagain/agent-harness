@@ -69,7 +69,7 @@ _WHY_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     }
 }
 _WHY_INDEXES: Final = {_ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}
-_FUNCTIONS: Final = ("coalesce", "json_extract", "json_valid")
+_FUNCTIONS: Final = ("coalesce", "json_array", "json_extract", "json_valid")
 
 
 def _json(row: str, *names: str) -> str:
@@ -77,8 +77,17 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
+# Every message to a thread that stands still begins a turn that fails as well. The first one since it last worked counts.
+_FIRST: Final = f"""
+    SELECT json_array(f.run_id, f.completed_at) FROM {_RUNS} f INDEXED BY {_RUNS}_thread_ordinal_idx
+     WHERE f.thread_id = r.thread_id AND f.status = 'failed' AND f.ordinal > coalesce((
+           SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+            WHERE x.thread_id = r.thread_id AND x.status <> 'failed' AND x.ordinal < r.ordinal AND {threads.began("x")}
+            ORDER BY x.ordinal DESC LIMIT 1), -1)
+     ORDER BY f.ordinal LIMIT 1
+"""
 _LAST: Final = f"""
-    SELECT r.thread_id, r.run_id, r.completed_at, {_json("r", "providerInstanceId")}
+    SELECT r.thread_id, r.run_id, ({_FIRST}), {_json("r", "providerInstanceId")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value
      WHERE r.status = 'failed' AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -146,12 +155,13 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
     ):
         why = dict(db.execute(_WHY, (json.dumps([row[1] for row in ended]),)).fetchall())  # fmt: skip
     rows: list[Row] = []
-    for thread, run, at, by in ended:
+    for thread, run, begun, by in ended:
         kind, text, resets = _reason(why.get(run), by)
+        first, at = json.loads(begun)
         rows.append(
             {
-                # It goes by the turn. A thread changes also when somebody only gives it another name.
-                "id": desk.key(thread, run)[:6],
+                # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
+                "id": desk.key(f"{thread}\n{first}", f"{text}\n{resets // 3600}")[:6],
                 "thread": thread,
                 "unit": desk.unit_of(open_[thread].title),
                 **{"kind": kind, "text": text, "resets": resets},
