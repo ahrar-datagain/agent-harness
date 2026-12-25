@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, neighbours, own_changes, threads
-from harness_core.neighbours import APART, CLASH, CROWD, HEARS_S, READY, Row, address
+from harness_core.neighbours import APART, CLASH, CROWD, READY, Row, address
 from harness_core.threads import Address
 
 SAME_S: Final = 60
@@ -1176,9 +1176,8 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         }
         for who, (n, at, held) in all_.waits.items()
     ]
-    # Whoever works on that machine hears of its disk there. Nobody else would, so then it is said here.
-    busy = {who[0] for who, row in all_.people.items() if now - row["last"] < HEARS_S}
-    full = {id_: why for id_, why in all_.full.items() if why and id_ not in busy}
+    # Each machine knows itself whether somebody there has heard it, and else says nothing (`disk_said.alarm`).
+    full = {id_: why for id_, why in all_.full.items() if why}
     keep(db, now, counts=counts, unread=all_.unread, waits=waits, full=full)
     return Asked(here, now, asks)
 

@@ -61,8 +61,7 @@ ALIVE_S: Final = 20
 SILENT_S: Final = 1800
 """After so long without a word from a machine, a line about a thread there says so."""
 HEARS_S: Final = 86_400
-"""Where nobody has worked for so long, nobody hears what only a session there is told. And what a machine said so long ago
-says nothing about it any more."""
+"""What a machine said of itself so long ago says nothing about it any more."""
 MORE: Final = "see `harness radar`"
 _MOST: Final = 3
 
@@ -673,10 +672,10 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
 
 
 def full(found: Row, now: float) -> list[str]:
-    """The disks of other machines that are too full, where nobody works who would hear it. What was heard long ago says
-    nothing any more: such a machine is named as not reached."""
+    """The disks of other machines that are too full, where nobody was told. What was heard long ago says nothing any more:
+    such a machine is named as not reached."""
     return [
-        f"Disk of {m['name']}, where nobody works who would hear it: {m['full']} Tell your user."
+        f"Disk of {m['name']}, where nobody has heard it: {m['full']} Tell your user."
         for m in found.get("machines", [])
         if m["full"] and not m["here"] and 0 <= now - m["heard"] < HEARS_S
     ]

@@ -797,8 +797,8 @@ class _Look:
             if "threads" not in last:
                 # What was known here cannot be read either. The others still know it.
                 return False
-            # A full disk is one reason why T3 cannot be read.
-            full = disk_said.alarm(self.config, self.now)
+            # A full disk is one reason why T3 cannot be read. Then no session begins there that would hear of it.
+            full = disk_said.alarm(self.config, self.now, alone=True)
             said = {THREADS: {**last, "trouble": seen.trouble, "full": full}}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})

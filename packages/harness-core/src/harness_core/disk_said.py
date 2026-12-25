@@ -6,15 +6,18 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Final
 
-from harness_core import disk, disk_cleaners, paths
+from harness_core import disk, disk_cleaners, files, paths
 from harness_core.errors import HarnessError, render
 from harness_core.user_timer import Timer, folder
 
 __all__ = ["HOURLY", "alarm", "looked", "told"]
 
 _ERRORS: Final = (OSError, HarnessError, ValueError, KeyError, TypeError)
+TOLD_S: Final = disk.DAY
+"""So long it is enough that a session of this machine was told."""
 HOURLY: Final = Timer(
     "disk", "# Written by `harness disk hourly`. A change here is overwritten."
 )
@@ -30,8 +33,12 @@ def looked(said: Mapping[str, Any], now: float) -> float:
     return max(((folder() / name).stat().st_mtime for name in present), default=kept)
 
 
-def alarm(config: paths.HarnessPaths, now: float) -> str:
-    """Why the disk is too full now, for the other machines, or nothing. It never fails, and leaves nothing behind."""
+def alarm(config: paths.HarnessPaths, now: float, *, alone: bool = False) -> str:
+    """Why the disk is too full now, for the other machines, if no session here has been told so for a day. If this machine
+    is `alone`, because T3 no longer runs, whoever was told may be gone with it. Then it always says so. It never fails, and
+    leaves nothing behind."""
+    if not alone and _was_told(config, now):
+        return ""
     said: dict[str, Any] = {"free": [], "looks": []}
     with suppress(*_ERRORS):
         said = disk.read(config)
@@ -40,11 +47,23 @@ def alarm(config: paths.HarnessPaths, now: float) -> str:
     return ""
 
 
+def _told_file(config: paths.HarnessPaths) -> Path:
+    return disk.folder(config) / "told.json"
+
+
+def _was_told(config: paths.HarnessPaths, now: float) -> bool:
+    """If nobody can say, nobody was: to hear it twice does no harm."""
+    with suppress(*_ERRORS):
+        said: Any = files.read_state(_told_file(config))
+        return 0 <= now - said["at"] < TOLD_S
+    return False
+
+
 def told(
     config: paths.HarnessPaths, now: float | None = None, *, keep: bool = True
 ) -> str:
     """What somebody has to know, or nothing if all is well. It never fails: whoever asks has come for something else.
-    Without `keep` it leaves nothing behind."""
+    Without `keep` it leaves nothing behind. With it the other machines know that somebody here has heard it."""
     now = time.time() if now is None else now
     wrong: list[str] = []
 
@@ -59,6 +78,11 @@ def told(
     nothing: dict[str, Any] = {"free": [], "looks": []}
     said = ask(lambda: disk.read(config), nothing)
     found = [ask(lambda: disk.line(config, said, now, keep=keep), "")]
+    if keep and found[0].endswith(disk.ASKS):
+        # On a disk without any room it can't be written down. Then the others say it as well, which is right on such a day.
+        with suppress(*_ERRORS):
+            files.ensure_private_dir(disk.folder(config))
+            files.update_state(_told_file(config), lambda _: {"at": now})
     if idle := ask(lambda: disk_cleaners.trouble(config, now), []):
         more = f" and {len(idle) - 1} more like it" if len(idle) > 1 else ""
         found.append(f"A clean-up needs somebody: {idle[0]}{more}.")

@@ -802,18 +802,19 @@ def _too_full(machine: Machine, gb: int = 1_000_000) -> None:
     toml.write_text(f"[room]\nkeep_free_disk_gb = {gb}\n")
 
 
-def test_another_machine_says_it_where_nobody_works(
+def test_another_machine_says_it_where_nobody_was_told(
     one: Machine, another: Callable[[str], Machine]
 ) -> None:
     two = another("two")
     one.thread("alpha")
-    two.thread("beta", state="completed", ago=3 * DAY)
+    # It works there now. But a thread that goes on, or that a message wakes, hears nothing of the disk.
+    two.thread("beta")
     _too_full(two)
     one.look()
     two.look()
     one.meets(two)
     (said,) = neighbours.full(one.seen(), time.time())
-    assert said.startswith("Disk of two, where nobody works who would hear it: ")
+    assert said.startswith("Disk of two, where nobody has heard it: ")
     assert " GB are free, and 1000000 GB should stay free. Tell your user." in said
     assert said in neighbours.render(one.seen(), time.time())
     # A machine that nobody can reach any more has said it too long ago.
@@ -828,11 +829,69 @@ def test_another_machine_says_it_where_nobody_works(
         brief, _ = radar.build_brief(one.config, at, quiet_if_clean=True)
         assert (said in brief.splitlines()[:4]) is told
 
-    # Somebody works there again, and hears it there.
-    two.runs("beta", "running")
-    two.look(time.time() + 120)
+    # `harness machines` asks there too, and tells nobody of that machine.
+    assert disk_said.told(two.config, keep=False)
+    two.look()
+    one.meets(two)
+    assert neighbours.full(one.seen(), time.time())
+    # A session begins there and is asked to tell its user. That is enough for a day.
+    two.here()
+    brief, _ = radar.build_brief(two.config, two.root, quiet_if_clean=True)
+    assert "GB should stay free." in brief
+    two.look()
     one.meets(two)
     assert not neighbours.full(one.seen(), time.time())
+    assert disk_said.alarm(two.config, time.time() + 0.9 * DAY) == ""
+    assert disk_said.alarm(two.config, time.time() + 1.1 * DAY)
+
+
+def test_where_t3_no_longer_runs_the_others_hear_it_at_once(
+    one: Machine, another: Callable[[str], Machine]
+) -> None:
+    """The disk fills up while agents work, and T3 goes down with it. That is the day for which there is an alarm."""
+    two = another("two")
+    one.thread("alpha")
+    two.thread("beta", ago=300)
+    _too_full(two)
+    one.look()
+    two.look()
+    two.here()
+    radar.build_brief(two.config, two.root, quiet_if_clean=True)
+    two.look()
+    one.meets(two)
+    assert not neighbours.full(one.seen(), time.time())
+    # Whoever was told five minutes ago can no longer do anything there.
+    two.db.write_bytes(b"x" * 5000)
+    two.look()
+    one.meets(two)
+    (said,) = neighbours.full(one.seen(), time.time())
+    assert "GB should stay free." in said
+
+
+def test_what_can_not_be_written_down_was_told_to_nobody(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 300)
+    # A line that asks nobody to act tells nobody that the disk is full.
+    disk_cleaners.report(config, "broom", NOW - 3 * DAY, every=900, refused="busy")
+    assert "broom" in disk_said.told(config, NOW)
+    _free(monkeypatch, 1)
+    assert "1.0 of 581 GB" in disk_said.alarm(config, NOW)
+
+    def full(*_: object, **__: object) -> None:
+        raise HarnessError("file_no_space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "update_state", full)
+        assert "Tell your user." in disk_said.told(config, NOW)
+    assert disk_said.alarm(config, NOW)
+    assert "Tell your user." in disk_said.told(config, NOW)
+    assert disk_said.alarm(config, NOW + 60) == ""
+    # A clock that was ahead has told nobody.
+    assert disk_said.alarm(config, NOW - DAY)
+    for wrong in ("{", "{}", '{"at": "now"}', "[]"):
+        (disk.folder(config) / "told.json").write_text(wrong)
+        assert disk_said.alarm(config, NOW + 60)
 
 
 def test_many_full_disks_take_one_line(
@@ -853,7 +912,7 @@ def test_how_much_is_left_is_no_reason_to_tell_the_others(
     one.thread("alpha")
     said = iter(("", "", "3 of 90 GB", "2 of 90 GB", ""))
 
-    def alarm(*_: object) -> str:
+    def alarm(*_: object, **__: object) -> str:
         return next(said)
 
     monkeypatch.setattr(disk_said, "alarm", alarm)

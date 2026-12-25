@@ -21,6 +21,7 @@ from harness_core import files, host, paths
 from harness_core.errors import HarnessError
 
 __all__ = [
+    "ASKS",
     "GB",
     "Date",
     "alarm",
@@ -38,6 +39,8 @@ __all__ = [
 GB: Final = 1 << 30
 DAY: Final = 86_400
 HOUR: Final = 3600
+ASKS: Final = "Tell your user."
+"""How a line ends if somebody has to act now."""
 KEEP_S: Final = 30 * DAY
 """How long the readings are kept. The date needs three days, and a person wants to see where it began."""
 EVERY_S: Final = 50 * 60
@@ -277,7 +280,7 @@ def line(
     date, size, free = _today(config, said, now)
     text = " ".join(others(config))
     if not date.level:
-        return f"{text} Tell your user." if text else ""
+        return f"{text} {ASKS}" if text else ""
     text = f"{words(date, size, free, needs(config))} {text}".rstrip()
     days, of = grown(said["looks"])
     most = sorted(((n, name) for name, n in of.items() if n >= GB), reverse=True)[:3]
@@ -289,4 +292,4 @@ def line(
         text += " Who has taken it was not looked at lately: `harness disk look`."
     else:
         text += " Who has taken it: `harness disk`."
-    return f"{text} Tell your user." if date.level == "now" else text
+    return f"{text} {ASKS}" if date.level == "now" else text
