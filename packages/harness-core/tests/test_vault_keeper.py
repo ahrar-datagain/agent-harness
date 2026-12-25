@@ -70,8 +70,10 @@ def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
     shop = tmp_path / "here/shop"
     shop.mkdir()
+    # Git's own clean-up would go on in the background, while the folder is copied.
+    still = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]
     for do in ("init -q", "-c user.name=x -c user.email=x@example.org commit -q --allow-empty -m first", "remote add origin https://git.example.org/x/shop.git"):  # fmt: skip
-        subprocess.run(["git", "-C", str(shop), *do.split()], check=True, timeout=20)
+        subprocess.run(["git", *still, "-C", str(shop), *do.split()], check=True, timeout=20)  # fmt: skip
     for name, knows in (("keeper", ""), ("one", "keeper"), ("here", "keeper one")):
         if name != "here":
             shutil.copytree(shop, tmp_path / name / "shop")

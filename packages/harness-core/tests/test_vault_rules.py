@@ -25,7 +25,9 @@ def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
 
 
 def git(at: Path, *args: str) -> None:
-    me = ["-c", "user.name=x", "-c", "user.email=x@example.org"]
+    # Git's own clean-up would go on in the background, while a test clones the folder.
+    still = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    me = ["-c", "user.name=x", "-c", "user.email=x@example.org", *still]
     subprocess.run(["git", *me, "-C", str(at), *args], check=True, timeout=20)
 
 
