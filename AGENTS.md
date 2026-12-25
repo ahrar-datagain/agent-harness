@@ -40,6 +40,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE|here|any|all --commit REV --tests --parts N] -- COMMAND` / `harness machines [--set-up]` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
 - `harness move [thread --to MACHINE | project FOLDER --to MACHINE | back | finish]` — Take a [T3 thread or a project to another machine](docs/move.md) with its conversation, code, open work and notes, and show what stands where
 - `harness copies [write [PROJECT…] | status]` — Keep [all unfinished work of this machine](docs/copies.md) as text that anyone can open, without secrets, and a list that says what is missing
+- `harness reach [BASE..TIP] [--top N]` — The places most like those that a piece of work has changed, and what is new there and not here. [Look at them before you hand in](docs/reach.md)
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness memory [find|add|retire|status]` — What we know or have decided, as [dated notes](docs/memory.md): a few pointers for a question and its related words, a note recorded in one call, one that no longer holds replaced or retired where it is, with a way back
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
@@ -87,6 +88,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/copies.py` — The copy of unfinished work: one run, and what holds wherever it ends (`copies_pieces.py`: what counts as unfinished; `copies_allowed.py`: the one rule for what may go along, and `open_file.py` the one way to read an open file; `copies_compare.py`: which lines changed; `copies_text.py`: what people read)
 - `packages/harness-core/src/harness_core/shared.py` — The one place for the commits of all machines: which it is, who may talk to it, and what a commit is called there (`shared_git.py`: the one way in which commits are handed out and taken in; `shared_send.py`: what goes and when; `shared_take.py`: how the place takes it; `shared_wake.py`: what a hook does; `shared_service.py`: the service for commits from a shell)
 - `packages/harness-core/src/harness_core/shared_get.py` — A commit from another machine, by its number: ask the shared place, bring it here, prove that it is whole (`shared_give.py`: the other end, which decides who gets what)
+- `packages/harness-core/src/harness_core/reach.py` — Relatives of the changed places, found by the rare names in the code. Its figures are measured, and whoever changes the order measures again
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
@@ -102,6 +104,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 
 - Readiness, cleanup and local landing: [docs/parity.md](docs/parity.md)
 - Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
+- Places that a change may have forgotten, how good the list is and what it can't see: [docs/reach.md](docs/reach.md)
 - T3 delivery bridge: [integrations/t3-delivery/README.md](integrations/t3-delivery/README.md)
 - Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
