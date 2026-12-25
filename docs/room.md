@@ -58,8 +58,9 @@ service cannot be told, as in some containers, nothing starts.
 
 **70 never means that a test failed.** The last line on standard error says in
 words which of them it was. A command can return any of these numbers too, so a
-gate reads `outcome` in `--report`. Nothing is repeated on its own, except a part
-that [`--on all`](#on-all-machines-at-once) takes over from a machine that went away.
+gate reads `outcome` in `--report`. Nothing is repeated on its own, except when a
+machine goes away: then [`--on auto`](#wherever-there-is-room) starts a check again on another one, and
+[`--on all`](#on-all-machines-at-once) gives its parts to the others.
 
 **`proof` in the report says what a pass rests on.** `tests`: every single result
 was counted here. `exit_code`: only the command's own number, which is all there
@@ -254,7 +255,7 @@ A run spread over several processes by `pytest-xdist` always ends as
 Add `-n 0` at the end of the command, which also undoes an `-n` in the project's
 settings. For more speed, use `--parts`.
 
-**When the connection drops, the run ends.** Nothing is repeated on its own.
+**When the connection drops, the run ends.** On a machine that you have named, nothing is repeated on its own.
 `harness machines` shows how the trips of the last 30 days ended.
 
 ### Programs and preparations that a run needs
@@ -274,7 +275,7 @@ node-22 = "~/tools/node-22/bin/node"    # the program itself, absolute or below 
 - Nothing is searched, fetched or chosen. **If the line is missing, leads to no
   program called `node`, or that one says that it has another version, the run is
   `not_started`** before it waits for room. One line says what is missing and on
-  which machine. `--on any` passes over such a machine.
+  which machine. `--on auto` passes over such a machine.
 - Its folder comes first on the path of everything that runs: the preparations,
   the search for the tests and each part. So `npm` beside `node` is found too.
 - `tools` in the report has the whole version: `{"node-22": "22.24.0"}`. With
@@ -348,24 +349,27 @@ not in your folder. It is a trip like any other, so it needs a `[machines]` in
 ### Wherever there is room
 
 ```sh
-harness run --on any --limit 5m --tests -- uv run --no-sync pytest -q tests/test_a.py
+harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
 ```
 
-`--on any` asks this machine first. If it has no room for a run of this size right
-now, it asks the others, all at once, and takes the first in the order of
-`host.toml` that has. One line says where it goes and why not to the others. **If
-none has room, it waits here**, as with `--on here`.
+**`--on auto` finds the machine by itself.** Nobody has to know which one is empty, and nobody names one.
 
-- **Another machine is asked only if its entry says `any = true`.** Without that
-  line, work goes there only when somebody names the machine. `checkouts` holds as
-  well. To let only some checkouts go there unasked, write two entries for the
-  same machine.
-- Whoever gives no sign of life for 10 seconds is passed over and named.
-- As with every trip, only the content of the commit goes there: no environment
-  variables, no sign-in, nothing uncommitted.
-- It is decided once. If somebody else takes the room in the seconds after that,
-  the run waits there, for at most `--wait`. A run that could never fit here is
-  refused when no other machine has room at that moment.
+1. All machines that take this checkout unasked are asked at once, and this one too. After two seconds the
+   emptiest one of those that have answered gets the run. One line says which it is.
+2. **If none has room, the run stands in line at all of them at the same time**, and the first one that really
+   has room gets it. The others are let go before anything has reached them. So it runs once, and it never waits
+   at a full machine while another one becomes free.
+3. **If that machine goes away in the middle, a check starts again on another one**, at most twice. That is said,
+   and the report has it in `went_away`. For `--for release` it is `lost`, as everywhere: whoever releases decides.
+
+- **Another machine is asked only if its entry says `any = true`.** Without that line, work goes there only when
+  somebody names the machine. `checkouts` holds as well. To let only some checkouts go there unasked, write two
+  entries for the same machine.
+- Whoever gives no sign of life for 10 seconds is passed over, and so is one that could never take this run.
+- As with every trip, only the content of the commit goes there: no environment variables, no sign-in, nothing
+  uncommitted.
+- `--wait` holds for all of it together, also for a second start.
+- `--on any` is the old name of the same thing.
 
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and
@@ -398,7 +402,7 @@ harness run --on all --parts 60 --limit 5m --tests -- uv run --no-sync pytest -q
 ```
 
 `--on all` shares one set between this machine and every other one that takes this
-checkout unasked, so all that `--on any` could choose from. It needs `--parts`.
+checkout unasked, so all that `--on auto` could choose from. It needs `--parts`.
 There is one queue and one verdict.
 
 - Each machine gets the content, finds the tests and cuts them itself. All cut them
@@ -446,7 +450,7 @@ the proof there, before anything runs.
 ### Allow a machine
 
 **`[machines]` in `host.toml` is the switch for everything with `--on`**, also for
-`here`, `any`, `all` and `--parts`. Without it nothing goes anywhere, and neither if it is
+`here`, `auto`, `all` and `--parts`. Without it nothing goes anywhere, and neither if it is
 no table or one of its entries is wrong. One table for each machine, on this
 machine:
 
@@ -456,8 +460,8 @@ ssh = "big"                       # a name from ~/.ssh/config that needs no pass
 folder = "harness-trips"          # ours there, in the home folder or absolute
 python = "/usr/bin/python3.15"    # the version this harness needs
 uv = ".local/bin/uv"
-checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees
-any = true                        # they may go there with `--on any` too. Without this line: only by name
+checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees. A folder with several of them is one line
+any = true                        # `--on auto` and `--on all` may choose it. Without this line: only by name
 ```
 
 **A Linux inside Windows** needs one line more, because SSH ends in Windows there:
@@ -499,7 +503,7 @@ against a machine that lies.
 
 **An entry has to hold when something leaves.** It is read before the connection,
 and once more right before the content goes, because hours of waiting may lie
-between. If the machine, its folder or programs, this checkout or, with `--on any` or
+between. If the machine, its folder or programs, this checkout or, with `--on auto` or
 `all`, `any = true` is no longer the same, the content stays here and the run is
 `not_started` with `machine_settings_changed`. By then something holds the place
 there. It is ended, and `ended` is true only if that was heard. Other changes in
@@ -595,8 +599,8 @@ can take a pass away. It never makes one.**
 | The result is there | it stays | it stays | it stays, `removed` is false | it stays |
 
 **"It never began" is only said once the content is there.** If that word is wrong,
-whoever starts the job again runs it twice. The harness never does that by itself,
-also not with `--on any`. For a job that must not run twice, look at what it has
+whoever starts the job again runs it twice. The harness does that by itself only
+with `--on auto` and without `--for release`. For a job that must not run twice, look at what it has
 done before you start it again.
 
 | In the report | What it is |

@@ -109,7 +109,7 @@ More: [who works where](docs/neighbours.md) · [migrations](docs/migrations.md)
 
 - **`harness machines`** shows which machine has room.
 - **`harness run --cores 4 --memory 6 --limit 20m -- COMMAND`** waits until there is room, starts the command and
-  ends all of it at the limit. With `--on any --commit REV` that commit goes to a machine that has room. Releases
+  ends all of it at the limit. With `--on auto --commit REV` that commit goes to the machine with the most room. Releases
   go first. (Linux)
 - **`harness move thread --to big`** takes a conversation to another machine, with its branches, its
   unsaved changes and its notes. If anything goes wrong before it leaves, both machines are as before.
@@ -257,7 +257,7 @@ and never keep an agent from working.
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
 | `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, who handed it in and which landing brought it. A refused close names the command |
 | `harness machines` | Which machine has room now, what runs there, who waits |
-| `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on any` takes a machine that has room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
+| `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on auto` takes the machine with the most room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
 | `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |
 | `harness move project` | Sets a whole project up on another machine, also one of several repositories |
 
