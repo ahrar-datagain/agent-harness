@@ -329,6 +329,45 @@ def _desk(said: Any) -> Row:
     return {}
 
 
+def _readings(said: Any) -> Row:
+    """Which commits readers have, whom the leads have named, and what is stopped. See `readings`."""
+
+    def one(row: Row) -> Row:
+        from harness_core.readings import FOUND, STATES
+
+        if row["state"] not in STATES:
+            raise ValueError("no such state")
+        return {
+            **{key: _id(row[key]) for key in ("id", "thread", "tip")},
+            **{"base": _id_or_none(row["base"]), "repo": _id_or_none(row["repo"])},
+            **{"lead": _addresses(row["lead"]), "state": str(row["state"])},
+            "reader": _addresses(row["reader"]) if row["reader"] else "",
+            **{key: _texts(160)(row[key]) for key in ("unit", "model")},
+            **{"why": _texts(400)(row["why"]), "round": _number(row["round"])},
+            "found": _list(row["found"], _texts(220))[:FOUND],
+            **{key: _time(row[key]) for key in ("at", "began")},
+        }
+
+    def plan(row: Row) -> Row:
+        from harness_core.readings import target_from
+
+        its = {key: _texts(160)(row[key]) for key in ("unit", "joined")}
+        target = target_from(row["target"])
+        return {**its, "lead": _id(row["lead"]), "target": target, "at": _time(row["at"])}  # fmt: skip
+
+    def stop(row: Row) -> Row:
+        its = {"who": _id_or_none(row["who"]), "unit": _texts(160)(row["unit"])}
+        return {**its, "stops": int(bool(row["stops"])), "at": _time(row["at"])}
+
+    with suppress(*ODD):
+        return {
+            "readings": _those(said["readings"], one),
+            "plans": _those(said["plans"], plan),
+            "stops": _those(said["stops"], stop),
+        }
+    return {}
+
+
 def _linked(said: Any) -> Row:
     """Which threads belong to a pull request, by its address, and since when it is over."""
 
@@ -386,6 +425,7 @@ def plain(name: str, said: Row) -> Row:
                 "left": _left(said.get("left", {})),
                 "waits": _waits(said.get("waits", {})),
                 "desk": _desk(said.get("desk", {})),
+                "readings": _readings(said.get("readings", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None

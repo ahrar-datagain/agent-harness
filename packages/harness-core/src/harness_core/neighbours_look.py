@@ -31,6 +31,7 @@ from harness_core import (
     paths,
     pulls,
     pulls_ask,
+    readings,
     threads,
     waiting,
 )
@@ -674,6 +675,11 @@ class _Look:
             more["desk"] = desk.everywhere(state, now)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what lies on the desks of the leads")
+        try:
+            readings.look_all(state, now)
+            more["readings"] = readings.everywhere(state, now)
+        except ValueError, OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read which commits readers have")
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:

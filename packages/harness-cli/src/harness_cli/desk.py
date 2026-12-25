@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -9,7 +10,9 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from harness_cli import readings
 from harness_core import desk, parity, paths, threads
+from harness_core import readings as core
 from harness_core.errors import HarnessError
 from harness_core.threads import Address
 
@@ -29,14 +32,23 @@ As a lead:
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
+  harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
+  harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
 """
 
 
 type Said = tuple[dict[str, Any], list[str]]
 type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
-MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = ()
+MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
+    readings.add,
+)  # fmt: skip
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
 thread and the time, they return the answer for `--json` and its lines."""
+type Next = Callable[[Path, Address, str, Mapping[str, str], float], Said]
+READY: tuple[Next, ...] = (readings.answer,)
+"""What follows from a line that is ready, said by other files. Each gets the state, the thread, the unit, the line and the
+time, and returns something for `--json` and its lines. With a `call` in it somebody else has the piece first, so the lead
+is not woken for it yet."""
 
 
 def _branch() -> tuple[str, str]:
@@ -117,6 +129,13 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out = _lies(desk.message(world, to, line), how, opts.ready, to[0] == mine[0])
     rests = how not in desk.WORKS
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
+    about = {"text": text, "unchecked": unchecked, "file": file, "branch": branch, "tip": tip}  # fmt: skip
+    for tell in READY if opts.ready else ():
+        more, lines = tell(state, mine, unit, {**about, "from": opts.since}, now)
+        answer |= more
+        if any("call" in one for one in more.values()) and not asks:
+            out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
+        out += lines
     return answer, out
 
 
@@ -161,17 +180,22 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
 
 
 def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    with suppress(*core.broken()):
+        core.look(state, mine, now)
     world = desk.world(state, mine[0])
     lines, asks = world.of(mine)
+    my_lines, my_asks = world.said_by(mine)
+    notes = core.on_desk(state, world, [*lines, *my_lines], now)
     out = [desk.asked(ask, now) for ask in asks]
-    out += [desk.shown(line, now) for line in lines]
+    out += [desk.shown(line, now, notes.get(line.key, "")) for line in lines]
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
+        if hint := core.unplanned(state, world, mine, lines, now):
+            out.append(hint)
     new = [line for line in lines if world.mark(line.key).seen < line.at]
     desk.seen(state, mine, new, [x for x in asks if world.mark(x.id).seen < x.at], now)
     if (heir := world.now(mine)) != mine:
         out.append(desk.heir_of(mine, heir))
-    my_lines, my_asks = world.said_by(mine)
     my_asks = [ask for ask in my_asks if world.open(ask)]
     if my_asks or my_lines:
         out += ["What your lead has from you:"]
@@ -182,13 +206,16 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         mark = world.mark(line.key)
         read = "read" if mark.seen >= line.at else "not read yet"
         read = "dealt with" if mark.over >= line.at else read
-        out.append(f"{desk.shown(line, now)} · {read}")
+        out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
     if world.trouble:
         out.append(world.trouble)
     found = {
         "ok": True,
         "asks": [ask._asdict() for ask in asks],
-        "lines": [{**line._asdict(), "key": line.key} for line in lines],
+        "lines": [
+            {**line._asdict(), "key": line.key, "read": notes.get(line.key, "")}
+            for line in lines
+        ],  # fmt: skip
         "mine": {
             "asks": [ask._asdict() for ask in my_asks],
             "lines": [line._asdict() for line in my_lines],
@@ -211,6 +238,13 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     return {"ok": True, "id": ask.id, "to": list(to)}, [out]
 
 
+def _anybody() -> Address:
+    """A thread, or a person at a shell of this machine."""
+    if os.environ.get("T3CODE_THREAD_ID") or not (here := threads.machine()):
+        return desk.me()
+    return here, ""
+
+
 def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness desk",
@@ -227,6 +261,7 @@ def run(argv: Sequence[str]) -> int:
     say.add_argument("--unit", default="", help="if not the name of this thread")
     say.add_argument("--unchecked", default="", metavar="WHAT")
     say.add_argument("--file", default="", metavar="PATH", help="where more stands")
+    say.add_argument("--from", dest="since", default="", metavar="COMMIT", help="with --ready: read what is new since this one, if the harness takes too much")  # fmt: skip
     say.add_argument("--word", default="", metavar="QUESTION")
     say.add_argument("--until-then", default="", metavar="WHAT_I_DO")
     say.add_argument("--stuck", default="", metavar="WHY")
@@ -255,7 +290,8 @@ def run(argv: Sequence[str]) -> int:
     state, now = paths.resolve().state, time.time()
     result: dict[str, Any]
     try:
-        result, out = does[opts.action](opts, state, desk.me(), now)
+        mine = _anybody() if opts.action in readings.ANYBODY else desk.me()
+        result, out = does[opts.action](opts, state, mine, now)
     except desk.No as exc:
         result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]
     except (OSError, sqlite3.Error, HarnessError) as exc:

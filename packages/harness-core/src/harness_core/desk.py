@@ -230,6 +230,10 @@ class World:
     heard: dict[tuple[str, Address], float] = field(
         default_factory=dict[tuple[str, Address], float]
     )
+    # What each machine says of its readings, and by how much its clock differs. `readings` knows what it means.
+    readings: dict[str, tuple[float, Row]] = field(
+        default_factory=dict[str, tuple[float, Row]]
+    )
 
     def now(self, address: Address) -> Address:
         """Where a thread is now, or who leads in its place."""
@@ -364,6 +368,7 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     for old, to in said["moved"].items():
         found.moved[machine, old] = neighbours.address(to)
     shift = at - said["made"]
+    found.readings[machine] = shift, said.get("readings", {})
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
         found.repos[machine, id_] = row["repos"]
@@ -554,6 +559,13 @@ def say(
     return ids
 
 
+def renew(state: Path, thread: str, unit: str, tip: str, now: float) -> None:
+    """Something is new about this line, so whoever has read it reads it once more. A line about another commit is not meant."""
+    with writing(state) as db:
+        ask = "UPDATE desk_lines SET at = ? WHERE thread = ? AND unit = ? AND tip = ?"
+        db.execute(ask, (now, thread, unit, tip))
+
+
 def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> None:
     """Whoever has said it takes it back: it is answered, or it no longer holds."""
     _, asks = world_.said_by(mine)
@@ -646,12 +658,14 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
 # ---- What is shown ------------------------------------------------------------------------------------------------------
 
 
-def shown(line: Line, now: float) -> str:
+def shown(line: Line, now: float, note: str = "") -> str:
+    """`note` is what became of the commit since."""
     where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
     left = f" · not checked: {line.unchecked}" if line.unchecked else ""
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"
-    return f"{word} · {line.unit}{where} · {since(now - line.when)} ago · {line.text}{left}{file}"
+    read = f" · {note}" if note else ""
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{left}{file}"
 
 
 def asked(ask: Ask, now: float, *, answers: bool = True) -> str:
@@ -774,6 +788,15 @@ def _came(thread: str, wanted: Mapping[str, float]) -> set[str]:
     }
 
 
+def _notes(state: Path, found: World, lines: Collection[Line], now: float) -> dict[str, str]:  # fmt: skip
+    """Whether a reader has had what is ready. Most desks have nothing to ask, and a hook reads this file."""
+    if not any(line.ready and line.tip for line in lines):
+        return {}
+    from harness_core import readings
+
+    return readings.on_desk(state, found, lines, now)
+
+
 def _for_lead(
     state: Path, found: World, lead: Address, now: float, begins: bool, room: int
 ) -> list[str]:
@@ -798,7 +821,8 @@ def _for_lead(
     # Those that are ready first. Of the others the newest say the most.
     fresh.sort(key=lambda line: (not line.ready, -line.when))
     texts = [(ask.id, asked(ask, now)) for ask in late[:SHOWN]]
-    texts += [(line.key, shown(line, now)) for line in fresh[:SHOWN]]
+    notes = _notes(state, found, fresh[:SHOWN], now)
+    texts += [(x.key, shown(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
     out, names = _fits(texts, room - len(HEAD) - 80)
     if not out:
         return []
@@ -846,6 +870,11 @@ def _for_sender(
     for line in lines:
         lead, waits = world_.now(line.lead), now - line.when
         unread = waits > UNREAD_S and world_.mark(line.key).seen < line.at
+        if unread and line.ready and line.tip:
+            from harness_core import readings
+
+            # The lead hears of it with the verdict.
+            unread = not readings.runs(state, world_, line.tip, now)
         if unread and (how := state_of(world_, lead)) not in WORKS:
             rests = "your lead rests" if how else "it isn't known here whether your lead rests"  # fmt: skip
             call = message(world_, lead, brings(line.unit, line.ready, line.text, line.short))  # fmt: skip
