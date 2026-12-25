@@ -299,7 +299,7 @@ def test_git_ends_and_its_helper_keeps_the_line(
     two: Two, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever waits for the end of what the helper could still say waits until the limit."""
-    monkeypatch.delitem(shared_git._CALM, "core.commitGraph")  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.delitem(shared_git._TRANSFER, "core.commitGraph")  # pyright: ignore[reportPrivateUsage]
     loses(two)
     newer, began = commit(two.one, "newer"), time.monotonic()
     with pytest.raises(Later, match="Git could not fetch it"):
@@ -317,7 +317,7 @@ def test_all_of_it_comes_anew_where_something_is_missing(two: Two) -> None:
 
 
 def test_many_objects_make_a_pack(two: Two, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(shared_git._CALM, "fetch.unpackLimit", "2")  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setitem(shared_git._TRANSFER, "fetch.unpackLimit", "2")  # pyright: ignore[reportPrivateUsage]
     two.goes([two.next], {NAME: two.next})
     assert two.has(two.next)
     assert not [*(two.two / ".git/objects/pack").glob("*.keep")]

@@ -21,7 +21,7 @@ from secrets import token_hex
 from tempfile import TemporaryFile
 from typing import Final
 
-from harness_core import files, paths
+from harness_core import calm_git, files, paths
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git
 from harness_core.processes import finish_group
@@ -32,14 +32,10 @@ FEW: Final = 2000
 that bring the same pack while Git tidies up can lose it, see docs/git-packs.md, and single ones can't be lost that way."""
 LEFT_S: Final = 86_400
 """After so long a folder that was served belongs to a process that was ended."""
-_CALM: Final = {
-    "core.hooksPath": os.devnull,
-    "core.fsmonitor": "false",
+_TRANSFER: Final = {
     "core.logAllRefUpdates": "false",
     # A commit that is lost here can still stand in the graph. Then Git refuses to bring it back.
     "core.commitGraph": "false",
-    "maintenance.auto": "false",
-    "gc.auto": "0",
     "fetch.writeCommitGraph": "false",
     # With it Git would take away the very names that it was to bring, because no server has them.
     "fetch.prune": "false",
@@ -54,16 +50,18 @@ _CALM: Final = {
     "core.fsync": "committed",
     "core.fsyncMethod": "batch",
 }
+"""What only a transfer needs. That nothing of the project is started is said in `calm_git`."""
+_OFFLINE: Final = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    # Its reasons are looked for by their first word.
+    "LC_ALL": "C",
+}
 _FETCH: Final = (
     *("--quiet", "--no-tags", "--no-prune", "--no-write-fetch-head", "--stdin"),
     *("--no-auto-maintenance", "--no-recurse-submodules", "--no-show-forced-updates"),
 )
-
-
-def _clean() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    more = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"}
-    return env | more | {"GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 # --- handing out ------------------------------------------------------------------------------------------------------
@@ -79,7 +77,9 @@ def offer(
 ) -> Generator[subprocess.Popen[bytes]]:
     """Git serves exactly these commits on the line, with all that lies before them. It ends by itself once the other end
     has what it wants. Whoever waits for it says for how long."""
-    env = _clean() | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    own = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = own | _OFFLINE
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     with _only(config, store, commits, env) as served:
         process = subprocess.Popen(
             ["git", "upload-pack", "--strict", str(served)],
@@ -137,32 +137,15 @@ def _only(
 # --- taking in --------------------------------------------------------------------------------------------------------
 
 
-def calm(repo: Path) -> dict[str, str]:
-    """The environment in which Git changes something in a repository where somebody works, and runs nothing of theirs.
-
-    A hook can stand in the settings as well, under any name. Then the folder of the hooks doesn't count, so each of them
-    is switched off by its name."""
-    env = _clean()
-    raw = git(
-        repo,
-        *("config", "-z", "--name-only", "--get-regexp", r"^hook\."),
-        missing=True,
-        env=env,
-    )
-    keys = os.fsdecode(raw).split("\0")[:-1]
-    hooks = {key.partition(".")[2].rpartition(".")[0] for key in keys} - {""}
-    said = {**_CALM, **{f"hook.{name}.enabled": "false" for name in sorted(hooks)}}
-    # Not with `-c`: that takes a name with a `=` in it apart in the wrong place.
-    env["GIT_CONFIG_COUNT"] = str(len(said))
-    for n, (key, value) in enumerate(said.items()):
-        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
-    return env
+def _here(repo: Path) -> dict[str, str]:
+    """For a Git that takes something in where somebody works. It looks at no file there, so no filter is asked for."""
+    return calm_git.environment(repo, _TRANSFER, files=False) | _OFFLINE
 
 
 def update(repo: Path, orders: Iterable[str]) -> None:
     """Names that change together, or not at all. Each order is a line for `git update-ref --stdin`."""
     if said := "".join(f"{one}\n" for one in orders):
-        git(repo, "update-ref", "--stdin", data=os.fsencode(said), env=calm(repo))
+        git(repo, "update-ref", "--stdin", data=os.fsencode(said), env=_here(repo))
 
 
 def fetch(
@@ -194,7 +177,7 @@ def fetch(
                     f"fd::{source},{sink}",
                 ],
                 cwd=repo,
-                env=calm(repo),
+                env=_here(repo),
                 pass_fds=(source, sink),
                 stdin=given,
                 stdout=subprocess.DEVNULL,
