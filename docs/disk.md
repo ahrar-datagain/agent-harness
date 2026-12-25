@@ -75,6 +75,8 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
   read there any more, the others always say it, because then no session begins there. `harness radar` shows it. It travels
   with [the list of who works where](neighbours.md), so it needs T3 on that machine and a line in `[machines]`.
 - **Again on the same day** if another disk of that machine fills up, or the same one after it had room in between.
+- **Also when not one byte is left there.** Then that machine can't take part in the exchange any more. Whoever asks it gets the
+  full disk as the answer.
 - **Any other disk of the machine** with less than 5 % free is named too, and a disk that can hardly take any more files.
 - **If the look every night doesn't come any more,** that is said after three days. A timer that has stopped looks just like a
   disk on which nothing happens. `harness doctor` says how the timer stands.

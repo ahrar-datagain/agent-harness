@@ -4,6 +4,8 @@ import errno
 import fcntl
 import json
 import os
+import shlex
+import sys
 import tempfile
 import threading
 import time
@@ -29,6 +31,7 @@ from harness_core import (
     files,
     neighbours,
     neighbours_list,
+    neighbours_meet,
     paths,
     radar,
     room,
@@ -1011,6 +1014,67 @@ def test_a_full_disk_takes_the_place_of_nothing_in_a_brief(
     brief = radar.build_brief(one.config, one.root)[0].splitlines()
     assert brief[1].startswith("Disk: ") and brief[2] == "Disk of two: full."
     assert [brief[0], *brief[3:]] == calm
+
+
+def test_a_machine_that_can_write_nothing_still_says_why(
+    one: Machine, another: Callable[[str], Machine]
+) -> None:
+    """Not one byte is left there. What it has to say goes over the line that the other one has opened."""
+    two = another("two")
+    one.thread("alpha")
+    two.thread("beta")
+    one.look()
+    two.look()
+    one.meets(two)
+    assert not one.problems
+    launcher = two.home / ".local/bin/harness"
+    whole = launcher.read_text()
+    # So every write of this one process fails, whatever file it is for.
+    launcher.write_text(whole.replace("\nexec ", "\nulimit -f 0\nexec "))
+    one.meets(two)
+    # A store that breaks for another reason is no full disk, unless this very machine has one.
+    if not disk.others(two.config):
+        assert one.problems == {"two": "its harness broke off (1)"}
+    _too_full(two)
+    one.meets(two)
+    assert one.problems["two"].startswith(neighbours.FULL)
+    (said,) = neighbours.full(one.seen(), time.time())
+    assert said.startswith("Disk of two, where nobody has heard it: ")
+    assert " GB are free, and 1000000 GB should stay free. Tell your user." in said
+    assert not neighbours.full(one.seen(), time.time() + 2 * DAY)
+
+    def fails(what: str, why: str) -> None:
+        launcher.write_text(
+            f"""#!/bin/sh
+exec {shlex.quote(sys.executable)} -c '
+import sqlite3
+from harness_core import neighbours_meet
+def fails(*_): raise sqlite3.OperationalError("{why}")
+neighbours_meet.{what} = fails
+neighbours_meet.serve()'
+"""
+        )
+        one.meets(two)
+
+    # A store that is only busy says nothing of the disk.
+    fails("_have", "database is locked")
+    assert one.problems == {"two": "its harness broke off (1)"}
+    # The last byte goes in the middle of a meeting: it has said what it knows, and can't keep what it is given.
+    fails("_take", "database or disk is full")
+    assert one.problems["two"].startswith(neighbours.FULL)
+    # Nobody waits at that line any more.
+    with neighbours.writing(one.config.state) as db:
+        db.execute("DELETE FROM lines")
+    teller = neighbours_meet.Teller(one.config)
+    teller.go()
+    teller.ends()
+    assert not teller.open
+    # As soon as there is room again, nothing of it is left.
+    launcher.write_text(whole)
+    two.config.host_toml.unlink()
+    one.meets(two)
+    assert not one.problems
+    assert "1000000 GB" not in " ".join(neighbours.full(one.seen(), time.time()))
 
 
 def test_many_full_disks_take_one_line(

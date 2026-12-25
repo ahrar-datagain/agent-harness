@@ -62,6 +62,8 @@ SILENT_S: Final = 1800
 """After so long without a word from a machine, a line about a thread there says so."""
 HEARS_S: Final = 86_400
 """What a machine said of itself so long ago says nothing about it any more."""
+FULL: Final = "its disk is too full:"
+"""So begins the answer of a machine that can't take part in the exchange because of that."""
 MORE: Final = "see `harness radar`"
 _MOST: Final = 3
 
@@ -674,10 +676,19 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
 def full(found: Row, now: float) -> list[str]:
     """The disks of other machines that are too full, where nobody was told. What was heard long ago says nothing any more:
     such a machine is named as not reached."""
-    return [
-        f"Disk of {m['name']}, where nobody has heard it: {m['full']} Tell your user."
+    of = {
+        m["name"]: m["full"]
         for m in found.get("machines", [])
         if m["full"] and not m["here"] and 0 <= now - m["heard"] < HEARS_S
+    }
+    of |= {
+        line["name"]: line["problem"].removeprefix(FULL).strip()
+        for line in found.get("not_reached", [])
+        if line["problem"].startswith(FULL) and 0 <= now - line["tried"] < HEARS_S
+    }
+    return [
+        f"Disk of {name}, where nobody has heard it: {why} Tell your user."
+        for name, why in of.items()
     ]
 
 

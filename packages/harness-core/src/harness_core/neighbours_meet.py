@@ -317,7 +317,9 @@ class _Line:
                     now = time.time()
                     new |= _take(db, theirs, done["rows"], mine["id"], now)
             rest = min(max(0.0, float(done.get("rest", 0))), RARELY_S)
-            return {"id": id_, "rest": rest}, new
+            # It could still say what it has, but not keep what it was given.
+            problem = threads.one_line(done.get("refused"))
+            return {"id": id_, "rest": rest, "problem": problem}, new
         finally:
             late.cancel()
 
@@ -451,6 +453,7 @@ class Teller:
         problem, began = "", time.time()
         try:
             about, new = self._talk(name, row)
+            problem = about["problem"]
             if new:
                 self.new.set()
         except _Myself:
@@ -490,7 +493,11 @@ class Teller:
         except BaseException:
             line.close()
             raise
-        self.open[name] = line
+        if found[0]["problem"]:
+            # The other end has said why, and is gone.
+            line.close()
+        else:
+            self.open[name] = line
         return found
 
 
@@ -544,6 +551,17 @@ def serve(argv: Sequence[str] = ()) -> int:
             try:
                 if not _answer(config, _receive(source, head), source, sink, used):
                     break
+            except (HarnessError, OSError, sqlite3.Error) as exc:
+                # On a disk without any room nothing can be written, so no meeting comes about. This much can still be said.
+                from harness_core import disk_said
+
+                # Whoever has left, and a store that is only busy, say nothing of the disk.
+                if isinstance(exc, BrokenPipeError) or "locked" in str(exc):
+                    raise
+                if not (why := disk_said.alarm(config, time.time(), alone=True)):
+                    raise
+                _send(sink, {"v": VERSION, "refused": f"{neighbours.FULL} {why}"})
+                break
             finally:
                 # It can happen in the middle of an answer, and before it counts as over some more may come.
                 late |= touched()
