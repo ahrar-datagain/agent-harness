@@ -1177,9 +1177,9 @@ def moving_ref(repo: Path, name: str, tip: str, *, every: bool = False) -> Any:
     original = getattr(parity, "_refs")
     reads = 0
 
-    def change(root: Path) -> bytes:
+    def change(root: Path, *more: Any) -> bytes:
         nonlocal reads
-        data = original(root)
+        data = original(root, *more)
         if root == repo:
             reads += 1
             if reads == 1 or (every and reads % 2):

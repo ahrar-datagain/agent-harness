@@ -229,7 +229,12 @@ def went(repo: Path, rows: Sequence[Landing]) -> list[Landing]:
     held: dict[str, set[str]] = {}
     if asked := {_HEADS + x.root_branch for x in open_}:
         listed = ("for-each-ref", "--format=%(refname) %(objectname)", *sorted(asked))
-        said = os.fsdecode(parity.read(repo, *listed)).splitlines()
+        warned: list[str] = []
+        said = os.fsdecode(parity.read(repo, *listed, warned=warned)).splitlines()
+        for ref, way in parity.ways(repo, warned).items():
+            if ref in asked:
+                # Nobody can say whether it has the commit.
+                raise parity.Damaged(way)
         for ref, _, tip in (row.rpartition(" ") for row in said):
             # A name is also taken for the folder of longer ones.
             if ref in asked:

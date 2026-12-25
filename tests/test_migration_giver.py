@@ -1084,7 +1084,7 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     file = b.repo / ".git/refs/heads/shy"
     file.write_bytes(b"")
     said = ask(b, b.repo, "y")
-    why = f"not clear, Git cannot read the branch shy: move {file} away"
+    why = f"not clear, Git cannot read the branch shy: `mv {file} "
     assert not said["ok"] and said["next"].startswith(why)
     assert b.map()["next"].startswith(why) and not pair.slots()
     # And the other way round.
@@ -1093,7 +1093,7 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     a.branch("coy")
     (a.repo / ".git/refs/heads/coy").write_bytes(b"")
     said = ask(b, b.repo, "y")
-    why = "giver says: not clear, Git cannot read the branch coy: move "
+    why = "giver says: not clear, Git cannot read the branch coy: `mv "
     assert not said["ok"] and said["next"].startswith(why)
     (a.repo / ".git/refs/heads/coy").write_text("1" * 40 + "\n")
     said = ask(b, b.repo, "y")

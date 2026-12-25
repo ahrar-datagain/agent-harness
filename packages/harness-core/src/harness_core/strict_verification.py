@@ -95,6 +95,9 @@ def classify_missing(
                     if unknown - tracked and parity.history_cut(repo):
                         message = "This shallow checkout has incomplete history. Git could not confirm the removal."
                         fix = "Fetch the missing history and retry with the exact file path."
+            except parity.Damaged as exc:
+                message = "Could not confirm the deletion against the landing line."
+                fix = f"{exc.way}. Then retry."
             except HarnessError as exc:
                 if (
                     exc.code == "leak_git_failed"

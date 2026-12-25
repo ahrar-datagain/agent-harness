@@ -180,7 +180,18 @@ def _no_source(repo: Path, source: str) -> Refused:
         )
     else:
         said = f"{repo.name} has no branch, commit or checkout {source!r}."
+        return _damaged(repo, source) or Refused("invalid_source", said)
     return Refused("invalid_source", said)
+
+
+def _damaged(repo: Path, name: str) -> Refused | None:
+    """How a name comes back that is there and that Git cannot read. None where it is not that."""
+    broken: dict[str, parity.Way] = {}
+    parity.ref_inventory(repo, broken=broken)
+    for ref in ("refs/heads/" + name, parity.REMOTE + name, name):
+        if ref in broken:
+            return Refused("git_cannot_read", f"{broken[ref]}.")
+    return None
 
 
 def _answers[**P](
@@ -1296,9 +1307,12 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         or not state["head_oid"].strip("0")
         or (
             not state["line_oid"]
-            and state.get("line_source") not in {"no_remote", "line_unpublished"}
+            and state.get("line_source")
+            not in {"no_remote", "line_unpublished", "unreadable"}
         )
     ):
+        if why := _damaged(repo, state["branch"] or ""):
+            return why.said
         return "parity_line_missing or unknown HEAD. Inspect with harness radar."
     if state["branch"] is None:
         return "Detached root. Select the integration branch first."
@@ -1627,7 +1641,9 @@ def stores(folders: Sequence[Path], path: str) -> Iterator[Path]:
             continue
 
 
-def pushed(stores: Iterable[Path], commit: str, broken: dict[str, str]) -> bool | None:
+def pushed(
+    stores: Iterable[Path], commit: str, broken: dict[str, parity.Way]
+) -> bool | None:
     """Whether a remote branch has this commit of a submodule, as far as is known here.
 
     It asks no remote. A push from one checkout is not known in the others, so any store
@@ -1636,9 +1652,9 @@ def pushed(stores: Iterable[Path], commit: str, broken: dict[str, str]) -> bool 
     """
     asked = ("for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit)
     known: bool | None = None
-    left: dict[str, str] = {}
+    left: dict[str, parity.Way] = {}
     for store in stores:
-        shut: dict[str, str] = {}
+        shut: dict[str, parity.Way] = {}
         try:
             if parity.read(store, *asked, "refs/remotes"):
                 return True
@@ -1821,6 +1837,8 @@ def _unknown(state: dict[str, Any], said: str) -> dict[str, Any]:
 
 
 def _reason(exc: Exception) -> str:
+    if isinstance(exc, parity.Damaged):
+        return str(exc.way)
     return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
 
 
@@ -2691,9 +2709,8 @@ def land_branch(
         repo, ["rev-parse", "--verify", "--end-of-options", target_ref + "^{commit}"]
     )
     if target_sha_p.returncode != 0:
-        raise Refused(
-            "invalid_target", f"{repo.name} has no branch or commit {target_ref!r}."
-        )
+        said = f"{repo.name} has no branch or commit {target_ref!r}."
+        raise _damaged(repo, target_ref) or Refused("invalid_target", said)
     target_sha = target_sha_p.stdout.strip()
     integration_tip = state["line_oid"] if state["behind"] else state["head_oid"]
     if target_sha in (state["head_oid"], state["line_oid"]):
@@ -3077,12 +3094,12 @@ def land_branch(
         )
     folders = [*filter(None, [cleanup_wt or source_wt]), repo]
     for path, oid in comes.links.items():
-        shut: dict[str, str] = {}
+        shut: dict[str, parity.Way] = {}
         has = pushed(stores(folders, path), oid, shut)
         if shut:
             warnings.append(
                 f"Nobody here can tell whether commit {oid[:12]} of the submodule {path!r} is"
-                f" on a remote branch. {'. '.join(shut.values())}."
+                f" on a remote branch. {'. '.join(map(str, shut.values()))}."
             )
         elif has is False:
             warnings.append(

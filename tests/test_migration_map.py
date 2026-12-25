@@ -985,15 +985,14 @@ def test_a_branch_that_git_cannot_read_can_have_any_number(
     DAMAGE[how](file)
     refused = ask(world, world.repo, "me")
     assert not refused["ok"], refused
-    way = f"Git cannot read the branch shy: move {file} away, then "
+    way = f"Git cannot read the branch shy: `mv {file} {world.repo}/.git/damaged-heads-shy && "
     assert refused["next"].startswith(f"not clear, {way}"), refused["next"]
     assert not locks.list_migrations(world.config, world.repo)
     found = world.map()
     assert found["next"] == refused["next"] and way in " ".join(found["unread"])
     assert "1158" not in ask(world, world.repo, "me")["next"]
     # What it says to do brings the branch back as it stood, and the number after it is free.
-    file.rename(world.base / "away")
-    command = shlex.split(refused["next"].split("`")[1])
+    command = ["sh", "-c", refused["next"].split("`")[1]]
     subprocess.run(command, check=True, cwd=world.base, timeout=20)
     assert world.git("rev-parse", "shy") == stood
     assert ask(world, world.repo, "me")["revision"] == "1159"
@@ -1004,7 +1003,11 @@ def test_the_line_that_git_cannot_read_is_not_taken_for_one_that_is_not_here(
 ) -> None:
     file = world.repo / ".git/refs/remotes/origin/main"
     file.write_bytes(b"")
-    way = f"Git cannot read origin/main: move {file} away, then `git -C {world.repo} fetch origin`"
+    kept = world.repo / ".git/damaged-remotes-origin-main"
+    way = (
+        f"Git cannot read origin/main: `mv {file} {kept} && git -C {world.repo} fetch origin`"
+        " brings it back"
+    )
     assert ask(world, world.repo, "me")["next"] == f"not clear, {way}"
     (world.repo / ".harness.toml").unlink()
     assert ask(world, world.repo, "me")["next"] == f"not clear, {way}"

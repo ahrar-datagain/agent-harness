@@ -49,6 +49,15 @@ class Clash(work.LocalRefusal):
         )
 
 
+def _line(repo: Path, line: str) -> str | None:
+    """Where the line stands as of the last fetch. One that nobody can read has not moved."""
+    broken: dict[str, parity.Way] = {}
+    refs, _ = parity.ref_inventory(repo, broken=broken)
+    if line in broken:
+        raise work.LocalRefusal("candidate_base_missing", f"{broken[line]}.")
+    return refs.get(line)
+
+
 def _published(
     ws: Path, repos: dict[str, Path]
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -58,14 +67,13 @@ def _published(
     bases: dict[str, str] = {}
     for key, repo in repos.items():
         parity.checked_checkout(repo)
-        refs, upstreams = parity.ref_inventory(repo)
-        branch = parity.read(repo, "symbolic-ref", "-q", "HEAD", missing=True)
-        line, _ = parity.resolve_line(
-            refs,
-            upstreams,
-            os.fsdecode(branch.strip()),
-            parity.line_override(policy, key),
-        )
+        broken: dict[str, parity.Way] = {}
+        refs, upstreams = parity.ref_inventory(repo, broken=broken)
+        override = parity.line_override(policy, key)
+        branch = parity.stands_on(repo)
+        line, _ = parity.resolve_line(refs, upstreams, branch, override, broken)
+        if line in broken:
+            raise work.LocalRefusal("candidate_base_missing", f"{broken[line]}.")
         if not line or line not in refs or parity.history_cut(repo):
             raise work.LocalRefusal(
                 "candidate_base_missing", f"Fetch the full published line in {key}."
@@ -1250,8 +1258,7 @@ def run(
         lines = {k: current.lines[k] for k in repos}
         bases = {k: current.base[k] for k in repos}
         moved_here = any(
-            parity.ref_inventory(repo)[0].get(lines[k]) != bases[k]
-            for k, repo in repos.items()
+            _line(repo, lines[k]) != bases[k] for k, repo in repos.items()
         )
     else:
         lines, bases = _published(ws, repos)

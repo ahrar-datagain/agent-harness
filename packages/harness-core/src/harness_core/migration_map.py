@@ -1003,10 +1003,10 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         unread.append(f"what was kept ({_code(exc)})")
     with workspace_policy.only_shows():
         settings = settings_of(ws)
-    broken: dict[str, str] = {}
+    broken: dict[str, parity.Way] = {}
     refs, _ = parity.ref_inventory(repo, broken=broken)
     # A branch that nobody can read can have any number. What is in a stash never counts.
-    shut = [way for ref, way in broken.items() if ref != "refs/stash"]
+    shut = [str(way) for ref, way in broken.items() if ref != "refs/stash"]
     unread += shut
     look = _Look(repo, settings, unread, known, kept, unsure=shut)
     trees = parity.worktrees(repo)

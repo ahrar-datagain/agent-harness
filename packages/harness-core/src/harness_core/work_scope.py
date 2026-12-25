@@ -347,10 +347,10 @@ def _unshared(
                 return
             part = there
         commit = part.commit
-        broken: dict[str, str] = {}
+        broken: dict[str, parity.Way] = {}
         pushed = land.pushed(stores, commit, broken)
         if broken:
-            way = ". ".join(broken.values())
+            way = ". ".join(map(str, broken.values()))
             yield Unshared(part.key, top, commit, "unreadable", commit, first, way=way)
         elif pushed is None:
             # Then nobody can say what is in it either.
@@ -376,10 +376,12 @@ type StartHeads = dict[str, list[str]]
 
 
 def _line_now(ws: Path, main: Path, branch: str) -> str:
-    """The commit on the line of this repository, as of the last fetch or push. Empty without one."""
-    refs, upstreams = parity.ref_inventory(main)
+    """The commit on the line of this repository, as of the last fetch or push. Empty without one, and where nobody can
+    read it."""
+    broken: dict[str, parity.Way] = {}
+    refs, upstreams = parity.ref_inventory(main, broken=broken)
     override = parity.line_override(parity.policy(ws), main.name)
-    line, _ = parity.resolve_line(refs, upstreams, branch, override)
+    line, _ = parity.resolve_line(refs, upstreams, branch, override, broken)
     return refs.get(line or "", "")
 
 
@@ -597,13 +599,17 @@ def _fixed(
     # whether the pair exists as a release, not which line this item requires.
     pairs = [p for p in records.published if p.source_oid == pin and p.line]
     if pairs:
-        refs, _ = parity.ref_inventory(repo)
+        broken: dict[str, parity.Way] = {}
+        refs, _ = parity.ref_inventory(repo, broken=broken)
         destinations = {
             parity.REMOTE + p.line.removeprefix(parity.REMOTE) for p in pairs
         }
         if len(destinations) != 1:
             raise HarnessError("parity_scope_unknown")
-        if head := refs.get(destinations.pop()):
+        line = destinations.pop()
+        if line in broken:
+            raise unclear(repo.name, broken[line])
+        if head := refs.get(line):
             held = parity.reached(repo, head, {p.commit for p in pairs})
             if release := next((p.commit for p in pairs if p.commit in held), None):
                 return release
@@ -624,12 +630,14 @@ def _history(
     with radar.open_db(config, root) as db:
         history = landings.read(db, sorted(keys)) if db is not None else {}
     repos = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
-    return {
-        key: (
-            landings.settled(repos[key], records) if key in repos else records
-        ).for_item(str(item.get("id", "")))
-        for key, records in history.items()
-    }
+    known = dict[str, landings.Records]()
+    for key, records in history.items():
+        try:
+            there = landings.settled(repos[key], records) if key in repos else records
+        except parity.Damaged as exc:
+            raise unclear(key, exc.way) from exc
+        known[key] = there.for_item(str(item.get("id", "")))
+    return known
 
 
 def results(
@@ -684,6 +692,11 @@ class UnclearSource(HarnessError):
     def __init__(self, key: str, why: str, code: str = "item_source_unclear") -> None:
         super().__init__(code, detail={"repo": key})
         self.why = why
+
+
+def unclear(key: str, way: parity.Way) -> UnclearSource:
+    """Which commit it is depends on a name that Git cannot read."""
+    return UnclearSource(key, f"item_source_unclear: {key}. {way}.")
 
 
 def _places(repo: Row, here: str, sources: Sequence[dict[str, str]]) -> list[_Folder]:
@@ -747,8 +760,15 @@ def _around(
     return _Around(spans, mine - {""}, given, tips)
 
 
-def _branch(here: Path) -> str:
-    branch = parity.read(here, "symbolic-ref", "-q", "HEAD", missing=True)
+def _branch(here: Path, key: str) -> str:
+    try:
+        branch = parity.read(here, "symbolic-ref", "-q", "HEAD", missing=True)
+    except HarnessError:
+        broken: dict[str, parity.Way] = {}
+        parity.ref_inventory(here, broken=broken)
+        if way := broken.get(parity.stands_on(here)):
+            raise unclear(key, way) from None
+        raise
     return os.fsdecode(branch).strip().removeprefix("refs/heads/")
 
 
@@ -1197,7 +1217,7 @@ def check_submission(
         here = ws / part.repo.relative_to(root)
         if not os.path.lexists(here / ".git"):
             continue
-        branch = _branch(here)
+        branch = _branch(here, key)
         add_source(checked, key, str(here), branch)
         if any((s["checkout"], s["branch"]) != (str(here), branch) for s in scope[key]):
             pending[key] = (part, here)

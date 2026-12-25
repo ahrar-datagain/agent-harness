@@ -4177,6 +4177,8 @@ def _landed_lines(
         ]
         try:
             landed = landings.went(repos.get(member, ws / member), rows)
+        except parity.Damaged as exc:
+            raise work_scope.unclear(member, exc.way) from exc
         except HarnessError as exc:
             raise HarnessError(
                 "live_tree_resolution_failed",
@@ -9593,10 +9595,14 @@ def evaluate_completion_decision(
     if handing_in is None:
         reasons.extend(
             f"deployment_line_unknown: the settings require {' or '.join(lines)} to be"
-            f" deployed, and nothing says whether {member} lands there: its root"
-            " checkout is on no branch that follows a line. Name its line in the"
-            f" settings, under `[parity.repos]`, or check its branch out.{close_it}"
-            for member, lines in told.unplaced.items()
+            f" deployed, and nothing says whether {member} lands there: "
+            + (
+                f"{way}.{close_it}"
+                if way
+                else "its root checkout is on no branch that follows a line. Name its line in the"
+                f" settings, under `[parity.repos]`, or check its branch out.{close_it}"
+            )
+            for member, (lines, way) in told.unplaced.items()
         )
     never = {member for member, stage in asked.items() if not stage}
     stages = sorted({stage for stage in asked.values() if stage})

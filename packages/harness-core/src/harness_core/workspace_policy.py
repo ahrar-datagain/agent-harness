@@ -663,6 +663,7 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             except HarnessError as exc:
                 if exc.detail.get("reason") not in {
                     "unresolved_remote_line",
+                    "unreadable_remote_line",
                     "ref_inventory_unavailable",
                     "missing_repository_scope",
                 }:

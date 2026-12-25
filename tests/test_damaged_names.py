@@ -2,15 +2,33 @@
 every list. That is not the same as a name that isn't there, and whoever decides something must not take it for that."""
 
 import os
-import shlex
 import subprocess
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
-from harness_core import land, own_changes, parity, paths, proof_plan, work
+from harness_core import (
+    candidate,
+    land,
+    landings,
+    own_changes,
+    parity,
+    paths,
+    proof_plan,
+    radar,
+    strict_verification,
+    ui_proof,
+    work,
+    work_scope,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 
+from .check_who_has import ACTOR as AUTHOR
+from .check_who_has import Day
 from .test_neighbours import ALL_S, Machine, holds
 from .test_neighbours import one as one
 from .test_workspace_members import ACTOR, LINE, commit, git, landed_with_a_submodule
@@ -31,20 +49,20 @@ def hurts(repo: Path, ref: str) -> Path:
     return file
 
 
-def mends(said: str, away: Path) -> None:
-    """Do what it says: move the file away, and then run the command that is named."""
-    file = said.partition(": move ")[2].partition(" away, then `")[0]
-    Path(file).rename(away)
-    way = shlex.split(said.partition(" away, then `")[2].partition("`")[0])
+def mends(said: str) -> None:
+    """Run the command that is named."""
+    way = said[said.index("mv ") :].partition("`")[0]
     allowed = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
-    subprocess.run(way, env=allowed, check=True, capture_output=True, timeout=20)
+    subprocess.run(
+        ["sh", "-c", way], env=allowed, check=True, capture_output=True, timeout=20
+    )
 
 
 # ---- A commit that nobody has pushed ------------------------------------------------------------------------------------
 
 
 def test_what_nobody_can_read_has_pushed_nothing(
-    cfg: paths.HarnessPaths, root: Path, tmp_path: Path
+    cfg: paths.HarnessPaths, root: Path
 ) -> None:
     """With its only remote branch damaged, a submodule looked like one that has no remote, and so its commit like pushed."""
     wid, new = landed_with_a_submodule(cfg, root, ["comp/a.py"])
@@ -68,13 +86,15 @@ def test_what_nobody_can_read_has_pushed_nothing(
     file = hurts(comp, LINE)
     hurts(task, LINE).unlink()
     said, (why,) = close()
+    kept = parity.store(comp) / "damaged-remotes-origin-main"
     assert (
-        f"Git cannot read origin/main: move {file} away, then `git -C {comp} fetch"
-        in said
+        f"Git cannot read origin/main: `mv {file} {kept} && git -C {comp} fetch"
+        " origin` brings it back" in said
     )
     assert "No remote branch" not in said and "nobody here can tell" in why
     assert "because Git cannot read a remote branch" in why
-    mends(said, tmp_path / "away")
+    mends(said)
+    assert kept.exists()
     # Now it is known again that nobody has pushed it.
     assert "No remote branch of it" in close()[0]
     # Another branch that has it is enough, whatever else is damaged.
@@ -93,7 +113,7 @@ def test_a_damaged_branch_of_ones_own_says_nothing_of_what_is_pushed(
     other = root.parent / "other"
     git(root.parent, "clone", "-q", str(root), str(other))
     hurts(root, "refs/heads/mine")
-    broken: dict[str, str] = {}
+    broken: dict[str, parity.Way] = {}
     assert land.pushed([root], new, broken) is False and not broken
     # Without any remote there is nobody to push it for.
     git(root, "update-ref", "-d", LINE)
@@ -127,7 +147,7 @@ def test_a_landing_says_that_nobody_knows_whether_a_submodule_is_pushed(
     assert said.startswith(
         f"Nobody here can tell whether commit {new[:12]} of the submodule 'comp' is"
     )
-    assert f"Git cannot read origin/main: move {file} away" in said
+    assert f"Git cannot read origin/main: `mv {file} " in said
 
 
 # ---- The settings that somebody has approved ------------------------------------------------------------------------------
@@ -194,6 +214,371 @@ def test_nothing_else_is_approved_in_the_place_of_a_damaged_name(root: Path) -> 
     # And a damaged branch is no repository without a commit.
     hurts(root, "refs/heads/trunk")
     assert issue() == "unknown"
+
+
+# ---- Looking, landing and closing -----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def day(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Day:
+    """EX-2 is handed in on the branch `mine`. `third` is somebody else's, with a commit of its own."""
+    monkeypatch.setenv("T3CODE_THREAD_ID", AUTHOR.thread_id)
+    one = Day(cfg, tmp_path / "day")
+    one.commit(one.folder("third"), "of-third")
+    one.git(one.root, "worktree", "remove", "--force", str(one.at / "third"))
+    one.item("EX-2", "mine", "main")
+    return one
+
+
+def issues(day: Day) -> dict[str, tuple[str, str]]:
+    """The issues about names that nobody can read, as `harness radar` has them."""
+    (repo,) = parity.leftovers_snapshot(day.config, day.root)["repos"]
+    about = ("parity_line_missing", "parity_name_unreadable")
+    return {
+        i["code"]: (i["message"], i["next_command"])
+        for i in repo["issues"]
+        if i["code"] in about
+    }
+
+
+def ready(day: Day) -> dict[str, Any]:
+    return land.land_branch(day.config, day.root, AUTHOR, "mine")
+
+
+def closes(day: Day) -> dict[str, Any]:
+    return work.done_work(day.config, day.root, AUTHOR, work_id="EX-2")
+
+
+def test_a_damaged_branch_of_somebody_else_holds_nobody_up(day: Day) -> None:
+    file = hurts(day.root, "refs/heads/third")
+    kept = day.root / ".git/damaged-heads-third"
+    # Whoever looks at everything hears of it, with a command that is enough by itself.
+    said, way = issues(day)["parity_name_unreadable"]
+    assert said == "Git cannot read the branch third"
+    assert way.startswith(
+        f"mv {file} {kept} && git -C {day.root} update-ref refs/heads/"
+    )
+    assert not parity.leftovers_snapshot(day.config, day.root)["ready"]
+    # Landing and closing go on.
+    assert ready(day)["verdict"] == "READY"
+    day.land("mine", "EX-2")
+    day.publish(day.head(day.root))
+    closed = closes(day)
+    assert closed["ok"], closed["reasons"]
+    mends(way)
+    assert not issues(day) and day.git(day.root, "rev-parse", "third")
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_damaged_source_is_not_one_that_is_not_there(day: Day, apply: bool) -> None:
+    tip = day.git(day.root, "rev-parse", "mine")
+    hurts(day.root, "refs/heads/mine")
+    for spelled in ("mine", "refs/heads/mine"):
+        refused = land.land_branch(day.config, day.root, AUTHOR, spelled, apply=apply)
+        assert refused["verdict"] == "BLOCKED" and not refused["applied"]
+        assert refused["code"] == "git_cannot_read"
+        assert "Git cannot read the branch mine: `mv " in refused["apply_error"]
+    mends(refused["apply_error"])
+    assert day.git(day.root, "rev-parse", "mine") == tip
+    assert ready(day)["verdict"] == "READY"
+    # One that was never there is still called that.
+    other = land.land_branch(day.config, day.root, AUTHOR, "never")
+    assert other["code"] == "invalid_source"
+
+
+@pytest.mark.parametrize("spelled", ["", "origin/main", LINE])
+def test_no_landing_and_no_close_is_measured_by_a_damaged_line(
+    day: Day, spelled: str
+) -> None:
+    file = hurts(day.root, LINE)
+    refused = land.land_branch(day.config, day.root, AUTHOR, "mine", into_ref=spelled)
+    assert refused["verdict"] == "BLOCKED"
+    assert f"Git cannot read origin/main: `mv {file} " in refused["apply_error"]
+    moved = land.fast_forward(day.config, day.root)
+    assert not moved["applied"] and f"`mv {file} " in moved["apply_error"]
+    assert "git push" not in str(issues(day))
+    (code,) = issues(day)
+    assert code == "parity_line_missing"
+    closed = closes(day)
+    assert not closed["ok"]
+    assert "Git cannot read origin/main" in " ".join(closed["reasons"])
+
+
+@pytest.mark.parametrize("setting", [False, True])
+def test_a_line_from_the_settings_is_not_wrong_there_because_it_is_damaged(
+    day: Day, setting: bool
+) -> None:
+    if setting:
+        day.commit(day.root, ".harness.toml", '[parity]\nline = "origin/main"\n')
+    hurts(day.root, LINE)
+    (repo,) = parity.leftovers_snapshot(day.config, day.root)["repos"]
+    assert repo["line"] == LINE and repo["line_source"] == "unreadable"
+    assert not [i for i in repo["issues"] if i["code"] == "parity_config_invalid"]
+    # No second one of these takes its place.
+    git(day.root, "update-ref", MASTER, "main")
+    (repo,) = parity.leftovers_snapshot(day.config, day.root)["repos"]
+    assert repo["line"] == LINE and not repo["line_oid"]
+
+
+def test_where_the_root_is_on_a_damaged_branch_that_one_is_named(day: Day) -> None:
+    """Git calls it an ambiguous argument, no such ref or an unknown revision, whatever it is asked."""
+    hurts(day.root, "refs/heads/main")
+    said = "Git cannot read the branch main: `mv "
+    assert said in ready(day)["apply_error"]
+    assert said in land.fast_forward(day.config, day.root)["apply_error"]
+    assert "parity_line_missing" in issues(day)
+    closed = closes(day)
+    assert not closed["ok"]
+    assert "Git cannot read the branch main" in " ".join(closed["reasons"])
+    mends(ready(day)["apply_error"])
+    assert ready(day)["verdict"] == "READY"
+    # Nobody knows what it follows, so another line is no answer.
+    hurts(day.root, "refs/heads/main")
+    broken: dict[str, parity.Way] = {}
+    refs, upstreams = parity.ref_inventory(day.root, broken=broken)
+    branch = parity.worktrees(day.root)[0]["branch"]
+    assert branch == "refs/heads/main" == parity.stands_on(day.root)
+    line = parity.resolve_line(refs, upstreams, branch, "", broken)
+    assert line == (branch, "unreadable")
+    line = parity.resolve_line(refs, upstreams, branch, "origin/main", broken)
+    assert line == (LINE, "config")
+
+
+def test_where_git_fails_only_a_damaged_branch_of_that_folder_is_named(
+    day: Day,
+) -> None:
+    hurts(day.root, "refs/heads/mine")
+    assert "fsck" in parity.unreadable(day.root)
+    said = parity.unreadable(day.at / "mine")
+    assert said.startswith("Git cannot read the branch mine: `mv ")
+    assert said.endswith("` brings it back.")
+
+
+def test_an_item_whose_own_branch_is_damaged_is_not_closed(day: Day) -> None:
+    """Nobody can say whether something lies there that was never handed in."""
+    day.land("mine", "EX-2")
+    day.publish(day.head(day.root))
+    hurts(day.root, "refs/heads/mine")
+    closed = closes(day)
+    assert not closed["ok"]
+    (said,) = [why for why in closed["reasons"] if "Git cannot read" in why]
+    assert "the branch mine" in said
+    mends(said)
+    closed = closes(day)
+    assert closed["ok"], closed["reasons"]
+
+
+def test_a_hand_in_from_a_folder_with_a_damaged_branch_says_so(day: Day) -> None:
+    folder = day.at / "mine"
+    hurts(day.root, "refs/heads/mine")
+    trees = {t["worktree"]: t for t in parity.worktrees(day.root)}
+    assert trees[str(folder)]["branch"] == "refs/heads/mine"
+    with pytest.raises(work.LocalRefusal, match="item_source_unclear") as refused:
+        day.submit(folder, "EX-2")
+    said = refused.value.said
+    assert "Git cannot read the branch mine: `mv " in said
+    mends(said)
+    day.submit(folder, "EX-2")
+    # A folder without its file says nothing of itself.
+    (folder / ".git").unlink()
+    assert parity.stands_on(folder) == ""
+
+
+def test_no_item_starts_from_another_line_than_the_damaged_one(day: Day) -> None:
+    git(day.root, "update-ref", MASTER, "third")
+    other = day.git(day.root, "rev-parse", "third")
+    file = hurts(day.root, LINE)
+
+    def starts(key: str) -> str:
+        day.start(day.folder(key), key)
+        with work.open_db(day.config, day.root, write=False) as db:
+            assert db is not None
+            asked = "SELECT meta_json FROM work_events WHERE work_id=? AND kind='start'"
+            (said,) = db.execute(asked, (key,)).fetchone()
+        return str(said)
+
+    assert other not in starts("EX-8")
+    file.unlink()
+    assert other in starts("EX-9")
+
+
+def test_a_release_candidate_is_built_on_no_other_line_than_the_damaged_one(
+    day: Day, candidate_enabled: None
+) -> None:
+    git(day.root, "remote", "set-url", "origin", str(day.root))
+
+    def asks(action: str, **more: Any) -> dict[str, Any]:
+        return candidate.run(day.config, day.root, AUTHOR, action, **more)
+
+    assert asks("accept", unit="a", owner="author", sources=["mine"])["ok"]
+    assert asks("status")["ok"]
+    file = hurts(day.root, LINE)
+    said = ""
+    for action in ("status", "refresh"):
+        with pytest.raises(work.LocalRefusal, match="candidate_base_missing") as no:
+            asks(action)
+        assert f"Git cannot read origin/main: `mv {file} " in (said := no.value.said)
+    git(day.root, "update-ref", MASTER, "main")
+    with pytest.raises(work.LocalRefusal, match="candidate_base_missing"):
+        asks("refresh")
+    mends(said)
+    assert asks("status")["ok"]
+
+
+def test_a_deleted_file_is_not_compared_with_another_commit_than_the_line(
+    day: Day, tmp_path: Path
+) -> None:
+    assert parity.deletion_base(day.root, day.root)[0]
+    file = hurts(day.root, LINE)
+    with pytest.raises(parity.Damaged) as no:
+        parity.deletion_base(day.root, day.root)
+    assert no.value.way.said == "Git cannot read origin/main"
+    day.git(day.root, "rm", "-q", "item")
+    repos = [radar.git_repo_status(day.root, day.root)]
+    _, (failure,) = strict_verification.classify_missing(day.root, ["item"], repos)
+    assert f"`mv {file} " in failure["fix"] and failure["fix"].endswith("Then retry.")
+
+
+def test_nobody_says_that_an_earlier_landing_got_nowhere_on_a_damaged_branch(
+    day: Day,
+) -> None:
+    tip = day.git(day.root, "rev-parse", "main")
+    row = landings.Landing(
+        "mine", tip, tip, ["mine"], line=LINE, applied=False, root_branch="main"
+    )
+    assert landings.went(day.root, [row]) == [row]
+    # Another damaged branch does not matter for that.
+    hurts(day.root, "refs/heads/third")
+    assert landings.went(day.root, [row]) == [row]
+    # Git takes a name also for the folder of longer ones.
+    file = hurts(day.root, "refs/heads/gone/further")
+    assert landings.went(day.root, [replace(row, root_branch="gone")]) == []
+    file.unlink()
+    hurts(day.root, "refs/heads/main")
+    with pytest.raises(parity.Damaged) as no:
+        landings.went(day.root, [row])
+    assert no.value.way.said == "Git cannot read the branch main"
+
+
+@pytest.mark.parametrize(
+    ("damaged", "told"),
+    [
+        # It was cut off, and the root was on `dev` then.
+        ("refs/heads/dev", "the branch dev"),
+        ("refs/heads/third", ""),
+    ],
+)
+@pytest.mark.parametrize("replayed", [False, True])
+def test_no_close_takes_a_landing_for_one_that_got_nowhere(
+    day: Day, replayed: bool, damaged: str, told: str
+) -> None:
+    tip = day.git(day.root, "rev-parse", "mine")
+    made = day.git(day.root, "rev-parse", "main") if replayed else tip
+    git(day.root, "branch", "dev", "mine")
+    row = landings.Landing(
+        *("mine", made, tip, ["mine"]),
+        line=LINE,
+        work_id="EX-2",
+        applied=False,
+        root_branch="dev",
+    )
+    with radar.open_db(day.config, day.root, write=True) as db:
+        landings.remember(db, "repo", row)
+    hurts(day.root, damaged)
+    closed = " ".join(closes(day)["reasons"])
+    assert ("Git cannot read" in closed) is bool(told) and told in closed
+
+
+def test_a_release_on_a_damaged_line_is_not_one_that_never_was(
+    day: Day, candidate_enabled: None
+) -> None:
+    tip = day.git(day.root, "rev-parse", "mine")
+    made = day.git(day.root, "rev-parse", "main")
+    git(day.root, "branch", "-q", "--set-upstream-to=origin/main", "main")
+    git(day.root, "update-ref", QA, made)
+    with radar.open_db(day.config, day.root, write=True) as db:
+        landings.publish(db, "repo", [landings.Published(tip, made, line=QA)])
+    asked = work.get_contract_spec(day.config, day.root, AUTHOR, work_id="EX-2")
+    assert work_scope.results(day.config, day.root, asked["item"], {}) == {"repo": made}
+    hurts(day.root, QA)
+    said = " ".join(closes(day)["reasons"])
+    assert "item_source_unclear: repo. Git cannot read origin/qa: `mv " in said
+
+
+STAGE = '[land.environments.stage]\nbase_url = "https://web.example.org"\nrequire_deployed_on = ["origin/{}"]\n'
+
+
+@pytest.mark.parametrize(
+    ("line", "damaged", "environment", "unknown"),
+    [
+        # What the line is called is known, whatever its file has.
+        ("main", LINE, "stage", False),
+        # A landing would go to another line, and the commit could be on this one as well.
+        ("qa", QA, "", True),
+        ("qa", "refs/heads/third", "", False),
+        ("qa", "refs/heads/main", "", True),
+    ],
+)
+def test_nobody_says_that_a_commit_is_not_on_a_line_that_cannot_be_read(
+    day: Day, line: str, damaged: str, environment: str, unknown: bool
+) -> None:
+    git(day.root, "update-ref", QA, "main")
+    git(day.root, "branch", "-q", "--set-upstream-to=origin/main", "main")
+    (day.root / ".harness.toml").write_text(STAGE.format(line))
+    tip = day.git(day.root, "rev-parse", "third")
+    file = hurts(day.root, damaged)
+    asked = ui_proof.deployments_asked(
+        day.root, {"repo"}, purpose="inspect", commits={"repo": tip}
+    )
+    assert asked.environments == ({"repo": environment} if environment else {})
+    if unknown:
+        lines, way = asked.unplaced["repo"]
+        assert lines == [f"origin/{line}"] and f"`mv {file} " in way
+    else:
+        assert not asked.unplaced
+
+
+def test_a_close_says_why_nobody_knows_the_line(day: Day) -> None:
+    git(day.root, "update-ref", QA, "main")
+    (day.root / ".harness.toml").write_text(STAGE.format("qa"))
+    file = hurts(day.root, "refs/heads/main")
+    (said,) = [y for y in closes(day)["reasons"] if "deployment_line_unknown" in y]
+    assert (
+        f"whether repo lands there: Git cannot read the branch main: `mv {file}" in said
+    )
+    assert "is on no branch" not in said
+
+
+def test_a_landing_that_goes_on_says_which_branch_nobody_can_read(day: Day) -> None:
+    """It was cut off right after the root moved. Then somebody put the root on another branch."""
+    does = land._advance  # pyright: ignore[reportPrivateUsage]
+
+    def stops(*given: Any, **named: Any) -> Any:
+        does(*given, **named)
+        raise KeyboardInterrupt
+
+    def lands() -> dict[str, Any]:
+        return land.land_branch(
+            day.config, day.root, AUTHOR, "mine", apply=True, cleanup=False
+        )
+
+    with patch.object(land, "_advance", stops), pytest.raises(KeyboardInterrupt):
+        lands()
+    day.git(day.root, "switch", "-qc", "next")
+    hurts(day.root, "refs/heads/main")
+    left = lands()["apply_error"]
+    assert "stopped after that (Git cannot read the branch main: `mv " in left
+
+
+def test_the_settings_name_a_line_that_is_here_and_damaged(day: Day) -> None:
+    (day.root / ".harness.toml").write_text(STAGE.format("main"))
+    assert workspace_policy.validate(day.root, purpose="land") == ""
+    hurts(day.root, LINE)
+    with pytest.raises(HarnessError) as no:
+        workspace_policy.validate(day.root, purpose="land")
+    assert no.value.detail["reason"] == "unreadable_remote_line"
 
 
 # ---- What counts as published in the list of who works where --------------------------------------------------------------

@@ -518,12 +518,15 @@ def validate_deployment_lines(
         return
     for repo, requested in by_repo.items():
         try:
-            refs, _ = parity.ref_inventory(members[repo])
+            broken: dict[str, parity.Way] = {}
+            refs, _ = parity.ref_inventory(members[repo], broken=broken)
         except HarnessError, OSError:
             _environment_error(
                 next(iter(requested.values())), "ref_inventory_unavailable"
             )
         for line, option in requested.items():
+            if parity.REMOTE + line in broken:
+                _environment_error(option, "unreadable_remote_line")
             if parity.REMOTE + line not in refs:
                 _environment_error(option, "unresolved_remote_line")
 
@@ -550,12 +553,13 @@ class DeploymentsAsked(NamedTuple):
     deployed in, or "" where they say it is never deployed (`repos.<name> = []`). One
     they say nothing about is not there. `lines` has the line of each repository that
     has to be deployed. `unplaced` has, for one whose line cannot be told, the lines
-    the settings name for it: nothing says that it lands on none of them.
+    the settings name for it: nothing says that it lands on none of them. Beside them it
+    says how a branch comes back that Git cannot read, where that is the reason.
     """
 
     environments: dict[str, str]
     lines: dict[str, str]
-    unplaced: dict[str, list[str]]
+    unplaced: dict[str, tuple[list[str], str]]
 
 
 def deployments_asked(
@@ -594,19 +598,15 @@ def deployments_asked(
                 asked.environments[key] = ""
             continue
         lines = list((landed_on or {}).get(key, ()))
-        refs, upstreams = parity.ref_inventory(root)
+        broken: dict[str, parity.Way] = {}
+        refs, upstreams = parity.ref_inventory(root, broken=broken)
         checked_out = parity.worktrees(root)[0].get("branch", "")
         commit = (commits or {}).get(key, "")
-        having = (
-            parity.refs_with(
-                root, commit, [checked_out, *(parity.REMOTE + line for line in named)]
-            )
-            if commit
-            else []
-        )
+        could = [checked_out, *(parity.REMOTE + line for line in named)]
+        having = parity.refs_with(root, commit, could) if commit else []
         if not lines or checked_out in having:
             override = parity.line_override(parity.policy(ws), root.name)
-            now, _ = parity.resolve_line(refs, upstreams, checked_out, override)
+            now, _ = parity.resolve_line(refs, upstreams, checked_out, override, broken)
             lines.append(now or "")
         lines.extend(ref for ref in having if ref != checked_out)
         lines.extend((made_on or {}).get(key, ()))
@@ -615,8 +615,10 @@ def deployments_asked(
             if found:
                 asked.environments[key], asked.lines[key] = found, line
                 break
-        if key not in asked.environments and not all(lines):
-            asked.unplaced[key] = named
+        # One that nobody can read could have the commit all the same.
+        hidden = [str(way) for ref, way in broken.items() if ref in could]
+        if key not in asked.environments and (hidden or not all(lines)):
+            asked.unplaced[key] = named, ". ".join(hidden)
     return asked
 
 

@@ -55,6 +55,17 @@ If Git cannot compare patches, the full scan reports
 Those topics stay in place. The scan still reports dirty paths and owners,
 and cleanup can still use proven ancestry for independent branches.
 
+**A branch that Git cannot read is not one that is not there.** Its file can be
+empty after the power went off. Git then leaves the branch out of every list,
+and none of its commands repairs it while that file is there. The scan names it
+(`parity_name_unreadable`, or `parity_line_missing` where it is the line) with
+one command that brings it back. That command keeps the file as
+`.git/damaged-…` and takes the branch from Git's log, or fetches the line again.
+The workspace is not ready while there is such a branch. A landing, a close, a
+hand-in or a release candidate stops only where it depends on it: as its source,
+as its line, or as the branch that the root is on. None of them goes on with
+another line in its place.
+
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. An old claim without checkout
 identity cannot account for two copies of the same file. Age is estimated
@@ -364,7 +375,7 @@ if it has not moved again.
 | `repo_not_found`, `repo_required`, `repo_is_submodule` | The repository has to be named, or another one | The names there are |
 | `no_merge_base` | Source and target have no common commit | A branch from the target, and `git cherry-pick` |
 | `history_cut` | A shallow clone, cut before the common commit | `git fetch --unshallow` |
-| `git_cannot_read` | An object is missing or cannot be opened. That is never read as "not there" | `git fsck --connectivity-only` names it |
+| `git_cannot_read` | An object is missing or cannot be opened, or the file of a branch is damaged. That is never read as "not there" | `git fsck --connectivity-only` names the object. For a branch, the command that brings it back is printed |
 | `git_no_answer` | Git took longer than the limit | The same command again |
 
 Nothing has changed in these cases. A shallow root is refused in any case. The history
