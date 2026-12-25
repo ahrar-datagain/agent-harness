@@ -118,8 +118,8 @@ here. At the end stands who is where, and why somebody stayed. Your own thread g
 | The lead | One message for all of its helpers that went together: title, old number and new address of each. If the lead gave the command itself, it reads the same in the output. From then on `task_status` and `task_cancel` don't reach them, and `t3_thread_send` does |
 | The helper | That it stands by itself now, who its lead is and at which address, and that T3 no longer reports for it. So it writes to its lead itself once it is finished |
 
-**Who gave a thread its work** is noted on this machine before it goes, for every thread and also with `--card`. T3 keeps
-nothing of that after a move. So [the desk](desk.md) of its lead still knows it.
+**Who gave a thread its work** is noted on this machine before it goes, for every thread and also with `--card`. Over there
+T3 says that a person began it. So [the desk](desk.md) of its lead still knows it.
 
 A helper that still works goes at the end of its turn, so its lead gets the result first, as always. A lead that has moved is
 told where it is now, and the helper hears that address. If the lead can't be reached, the helper goes all the same. The
@@ -141,6 +141,25 @@ The command prints the new address: a link that opens the thread in T3, on a com
 refuses it. `harness move` keeps the list of old and new addresses, in `~/.local/state/agent-harness/moves` on the
 machine the thread left. The old folder can go once you no longer need it: the record names the commits that were
 compared over there.
+
+### When the old entry in T3 may go
+
+The command says it at its end, and `harness move` says it of each move:
+
+| What it says | Why |
+| --- | --- |
+| Everything has arrived, so the old entry can be deleted | |
+| Do NOT delete it yet, with what did not arrive so far | The other machine was away, or its folder is not complete |
+| Keep it as long as anybody needs the older messages or the pictures | T3 takes only the text of the newest 2,000 messages, and at most 4 MB |
+
+**What did not arrive goes there by itself.** A small process of the installed harness stays on the machine that the thread
+left, and ends when nothing is open. It sees a person's click within seconds, and asks a machine that is away less and less
+often, at most every ten minutes. After a restart of the machine it comes back as soon as an agent works there. After a week
+only `harness move` goes on.
+
+**A thread that has gone needs nothing of its old entry.** T3 keeps the messages there until somebody deletes the entry, and
+clears them then, but it goes on saying where the thread went. So if somebody deletes it too early, the move is completed all
+the same. Only what T3 did not take along is lost.
 
 T3 always lets the thread begin at once there, with its own sentence "Continue where it left off". If it should stand
 still, its last answer before the move has to say so. A thread that was settled before is asked to settle itself again at

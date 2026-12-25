@@ -28,6 +28,7 @@ from harness_core import (
     handed,
     handed_turns,
     migration_view,
+    move_rest,
     neighbours,
     neighbours_clash,
     neighbours_place,
@@ -1106,6 +1107,8 @@ def reader() -> None:
     minute. It never stays for long, or a new harness would not come to anything."""
     quietly(LIMIT_S)
     config = paths.resolve()
+    # A move whose thread has gone can wait for a machine that was away, and nobody runs a command for that.
+    move_rest.begin(config)
     state, lock = config.state, files_beside(config.state) / "look.lock"
     try:
         # Somebody from another machine may just be looking. That is over soon.

@@ -228,14 +228,15 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/copies_compare.py" = ["tests/test_copies_pieces.py", "tests/test_copies.py"]
 "packages/harness-core/src/harness_core/copies_text.py" = ["tests/test_copies.py", "tests/test_copies_back.py"]
 "packages/harness-cli/src/harness_cli/copies.py" = ["tests/test_copies.py", "tests/test_copies_back.py"]
-"packages/harness-core/src/harness_core/move.py" = ["tests/test_move.py", "tests/test_words.py"]
+"packages/harness-core/src/harness_core/move.py" = ["tests/test_move.py", "tests/test_move_order.py", "tests/test_words.py"]
+"packages/harness-core/src/harness_core/move_rest.py" = ["tests/test_move_order.py"]
 "packages/harness-core/src/harness_core/copies_back.py" = ["tests/test_copies_back.py"]
 "packages/harness-core/src/harness_core/move_code.py" = ["tests/test_move.py", "tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/move_projects.py" = ["tests/test_move.py"]
 "packages/harness-core/src/harness_core/open_file.py" = ["tests/test_open_file.py", "tests/test_copies.py"]
 "packages/harness-core/src/harness_core/move_t3.py" = ["tests/test_move.py"]
 "packages/harness-core/src/harness_core/move_there.py" = ["tests/test_move.py", "tests/test_words.py"]
-"packages/harness-cli/src/harness_cli/move.py" = ["tests/test_move.py"]
+"packages/harness-cli/src/harness_cli/move.py" = ["tests/test_move.py", "tests/test_move_order.py"]
 "packages/harness-core/src/harness_core/user_timer.py" = [
   "tests/test_history_night.py", "tests/test_disk.py",
 ]

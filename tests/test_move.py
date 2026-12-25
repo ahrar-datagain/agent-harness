@@ -2971,7 +2971,7 @@ def test_a_move_is_done_whatever_happens_while_a_lead_is_told(world: World) -> N
         raise sqlite3.OperationalError
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(move, "lead_of", broken)
+        patch.setattr(move, "where_is", broken)
         move.tell_leads(world.config, [record])
     assert record["untold"] and _sent(world) == []
     move.bring_to_an_end(world.config)
@@ -3111,15 +3111,15 @@ def test_a_lead_that_fails_keeps_no_other_one_from_hearing(world: World) -> None
         world.thread(root, name, f"fix/{name}")
         _led(world, name, by=by)
     done = [world.go(), world.go("t2")]
-    real = move.lead_of
+    real = move.where_is
 
-    def broken(thread: str) -> dict[str, Any]:
-        if thread == "t1":
+    def broken(lead: Mapping[str, Any]) -> dict[str, Any]:
+        if lead["first"][1] == "lead":
             raise sqlite3.OperationalError
-        return real(thread)
+        return real(lead)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(move, "lead_of", broken)
+        patch.setattr(move, "where_is", broken)
         move.tell_leads(world.config, done)
     assert [to for to, _ in _sent(world)] == ["other"]
     move.bring_to_an_end(world.config)

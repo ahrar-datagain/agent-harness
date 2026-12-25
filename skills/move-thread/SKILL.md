@@ -47,7 +47,8 @@ number no longer reaches it.
 
 It waits until the thread rests and wakes nobody here. **Its last answer decides what it does over there.** If that says
 "next I will ...", it does so. Give its lead the new address as the command prints it, link and both numbers: nobody can
-write to the old one.
+write to the old one. Pass on what the last line says about the old entry in T3: whether it can be deleted, or what lies only
+there.
 
 ## Over there
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Final, cast
 from urllib.parse import unquote
 
-from harness_core import machines, move, move_projects, move_there, paths
+from harness_core import machines, move, move_projects, move_rest, move_there, paths
 from harness_core.errors import HarnessError
 from harness_core.move_there import No, printable
 
@@ -92,6 +92,7 @@ def run(argv: Sequence[str]) -> int:
     ):
         three = what.add_parser(name, allow_abbrev=False, help=said)
         three.add_argument("move")
+    what.add_parser("stay")
     four = what.add_parser("go")
     four.add_argument("move")
     four.add_argument("--wait", type=float, required=True)
@@ -102,6 +103,10 @@ def run(argv: Sequence[str]) -> int:
     except No as no:
         print(json.dumps({"no": str(no)}) if args.json else str(no), file=sys.stderr)
         return 1
+    finally:
+        # Whatever is still open then goes on by itself.
+        if args.what != "stay":
+            move_rest.begin(config)
 
 
 def _time(text: str) -> float:
@@ -123,6 +128,8 @@ def _run(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
             print("Everything is as before, here and over there.")
         case "finish":
             _finish(config, args.move)
+        case "stay":
+            move_rest.stay(config)
         case "go":
             _told(move.go(config, args.move, args.wait, _say))
         case _:
@@ -200,7 +207,7 @@ def _several(
         print(
             f"\n“{record['title']}”, until now {record['thread']}\n    {move.address(record)}"
         )
-        for remark in _remarks(record):
+        for remark in [*_remarks(record), move.old_entry(record)]:
             print(f"  - {remark}")
     if helpers := [one for one in done if one.get("lead")]:
         print(f"\n{move.for_a_lead(helpers)}")
@@ -278,7 +285,8 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
     else:
         print(
             f"Everything is ready on {name}. A person confirms it: right-click the thread in T3, “Continue on another "
-            f"machine…”, {name}, and the project with {where}. After that `harness move` shows its new address."
+            f"machine…”, {name}, and the project with {where}. After that `harness move` shows its new address, and when the "
+            "old entry in T3 can be deleted."
         )
     print(f"If it is declined: harness move back {record['move']}")
 
@@ -312,7 +320,7 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
         again = ". The next `harness move` tries again"
         said.append(
             f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}"
-            + ("" if record["untold"] == move.DELETED else again)
+            + ("" if record["untold"] == move_rest.DELETED else again)
         )
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
@@ -350,9 +358,8 @@ def _show(record: Mapping[str, Any]) -> None:
         print(f"- {one}")
     if record.get("lead"):
         print(f"It was a helper. {move.for_a_lead([record])}")
-    print(
-        "Nobody can write to the old address any more. Its folder here is as it was, and can go."
-    )
+    print("Nobody can write to the old address any more. Its folder here is as it was.")
+    print(move.old_entry(record))
 
 
 def _finish(config: paths.HarnessPaths, name: str) -> None:
@@ -456,6 +463,9 @@ def _row(one: Mapping[str, Any]) -> None:
                 said += f"\n    {one['owes']} can't be reached. Something of it still lies there"
             for what in one.get("unread") or ():
                 said += f"\n    {printable(what)}"
+            # An older harness has not counted what T3 leaves here.
+            if one.get("words") or "only_here" in one:
+                said += f"\n    {move.old_entry(one)}"
         case "stayed":
             said = f"stayed here. {one.get('why', '')}"
         case stage:
