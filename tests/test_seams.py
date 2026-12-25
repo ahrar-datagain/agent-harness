@@ -198,6 +198,36 @@ def test_pieces_that_were_made_on_the_line_itself_have_not_been_moved(
     assert not found.needed and not found.unknown
 
 
+def test_a_list_that_forgets_to_say_that_a_piece_was_moved_is_not_believed(
+    line: Line,
+) -> None:
+    """Its writer began when the other one had landed, and never saw it. In the version it stands on top of it."""
+    other = line.small("prices")
+    lists = [told("prices", other[0], line.land(*other))]
+    line.branch("labels", line.begun)
+    late = line.commit({"shop/labels.py": "def label():\n    return 1\n"})
+    lists.append(f"labels = {line.land(late)[0]}\n")
+
+    found = seams.look(line.at, line.begun, "main", lists)
+
+    # Git knows that it was made at one moment and came here at another.
+    assert found.needed and found.unknown == ["labels"]
+
+
+def test_what_is_only_said_by_the_list_is_named(line: Line) -> None:
+    """A button that makes one commit of a branch leaves nothing in Git by which anybody could see it."""
+    [prices, labels] = [
+        line.commit({f"shop/{name}.py": "def go():\n    return 1\n"})
+        for name in ("prices", "labels")
+    ]
+    said = [f"prices = {prices} > {prices}\n", f"labels = {labels}\n"]
+
+    found = seams.look(line.at, line.begun, "main", said)
+
+    assert not found.needed
+    assert "The list says that labels came in as it was made." in found.why
+
+
 @pytest.mark.parametrize("old_first", [True, False])
 def test_a_piece_with_two_beginnings_holds_only_what_both_held(
     line: Line, old_first: bool
@@ -278,7 +308,7 @@ def test_a_branch_that_was_moved_onto_the_line_was_made_before(line: Line) -> No
     both = f"{line.git('rev-parse', 'HEAD~1')} {own}"
     line.on("main")
     line.git("merge", "-q", "--ff-only", "labels-2")
-    lists.append(f"labels = {both}\n")
+    lists.append(told("labels", own, both.split()))
 
     assert pairs(line, line.begun, *lists) == {"labels + prices"}
 

@@ -589,8 +589,9 @@ def _parts(
     pieces: dict[tuple[str, str], list[str]] = defaultdict(list)
     for row in rows:
         here = [_whole(known, one) for one in row.commits]
-        # Without a `>` it was not moved. One that isn't here is no reason to stop.
-        piece = row.name, known.get(row.own, "") if row.own else here[-1]
+        # Without a `>` it was made where it is, if Git doesn't know better. One that isn't here is no reason to stop.
+        moved = any((c := history.commits.get(one)) and c.put != c.made for one in here)
+        piece = row.name, known.get(row.own, "") if row.own or moved else here[-1]
         for one in here:
             if one not in history.line:
                 raise HarnessError(
@@ -640,7 +641,10 @@ def _meeting(
 
 
 def _why(
-    new: Sequence[Part], met: Sequence[tuple[Part, Part]], loose: Sequence[str]
+    new: Sequence[Part],
+    met: Sequence[tuple[Part, Part]],
+    loose: Sequence[str],
+    placed: Iterable[str],
 ) -> str:
     said: list[str] = []
     if loose:
@@ -653,12 +657,20 @@ def _why(
         said.append(f"{'These' if len(met) > 1 else 'Two pieces'} meet: {some}.")
     if said:
         return " ".join(said)
-    names = _some([screen.name(one.name) for one in new])
-    if len(new) == 1:
-        return f"Only {names} is new, and it was written on top of all else in this version."
     if not new:
         return "Only merges are new, and what they join had been read."
-    return f"Each of the new pieces was written on top of those before it: {names}."
+    names = _some([screen.name(one.name) for one in new])
+    said.append(
+        f"Only {names} is new, and it was written on top of all else in this version."
+        if len(new) == 1
+        else f"Each of the new pieces was written on top of those before it: {names}."
+    )
+    if some := [screen.name(one.name) for one in new if one.name in placed]:
+        said.append(
+            f"The list says that {_some(some)} came in as it was made. If not, name the commit that the reader of the piece had: "
+            "NAME = OWN > COMMIT."
+        )
+    return " ".join(said)
 
 
 def look(
@@ -703,7 +715,8 @@ def look(
     return Seams(
         repo,
         *(start, end, start not in history.line, bool(met or loose)),
-        *(_why(new, met, loose), [*new, *older], loose),
+        _why(new, met, loose, [row.name for row in rows if not row.own]),
+        *([*new, *older], loose),
         {c: files[c] for c in merges if files[c]},
         *(unknown, pairs),
     )
@@ -844,7 +857,7 @@ def text(found: Seams) -> str:
         )
     if found.unknown:
         said.append(
-            f"\nNobody knows with what these were begun, because the commit that their reader had is missing here: {_names(found.unknown)}. "
+            f"\nNobody knows with what these were begun, because the list doesn't name the commit that their reader had, or it isn't here: {_names(found.unknown)}. "
             "They may meet more that is older than the lists below show."
         )
     if found.solved:

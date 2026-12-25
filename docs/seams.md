@@ -23,7 +23,9 @@ NAME = OWN > IN IN IN
 ```
 
 - `IN` are the commits of the piece as they are in the version, the oldest first.
-- `OWN` is the commit that the reader of the piece had. Without `OWN >` the piece was not moved.
+- `OWN` is the commit that the reader of the piece had. **Leave out `OWN >` only if the piece came in exactly as it was made.** If a
+  commit was made at one time and came here at another, Git shows that, and the list isn't believed. But a branch that a button made
+  into one commit, as GitHub does it, leaves nothing to see. So "nothing to read" also says which pieces only the list vouches for.
 - One list for each version, and all of them can be given at once. The same piece can stand in two lists, but no commit in two
   pieces. A commit that isn't in the version, or that Git doesn't know here, is refused.
 
@@ -68,7 +70,8 @@ How good they are, on two versions that somebody read without them on 12/25/2026
 By chance it would be about one in nine: so many of all pairs of changed program files were in the lists. The third finding, and one
 that was less serious, lay between a new piece and one from before START. The lists of that day had no older pieces. Now they do, and
 name both places. What one piece forgot to ask, because another one had just brought that rule, no list can show. That is why the
-questions are there. These are two versions of one project, and nothing is measured for TypeScript.
+questions are there. These are two versions of one project. In a public one with 41,000 files in TypeScript the lists name the right
+kind of places too, in 36 seconds, but there is no reading to compare them with.
 
 ## For a program
 
