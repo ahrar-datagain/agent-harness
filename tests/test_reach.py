@@ -377,13 +377,18 @@ def test_a_change_without_a_program_says_so(
     assert "nothing to compare" in text
 
 
-def test_a_large_piece_is_called_one(
+def test_a_list_of_little_use_says_so_before_it_begins(
     shop: Shop, said: Callable[..., tuple[int, str]]
 ) -> None:
-    shop.commit({"other.py": many(150).replace("shared_helper", "ask_both")})
+    shop.commit({"pay.py": fixed()})
+    small = said("HEAD^..HEAD")[1]
+    shop.commit({"pay.py": PAY, "other.py": many(150).replace("value,", "one,")})
     code, text = said("HEAD^..HEAD")
     assert not code
-    assert "hardly one piece of work" in text
+    assert "of little use" not in small
+    assert text.index("This list is of little use") < text.index("  1. ")
+    assert json.loads(said("HEAD^..HEAD", "--json")[1])["of_little_use"]
+    assert not json.loads(said("HEAD^^..HEAD^", "--json")[1])["of_little_use"]
 
 
 def test_a_name_from_the_project_cannot_write_into_the_answer(

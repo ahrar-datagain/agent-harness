@@ -58,10 +58,6 @@ def _text(found: reach.Reach, top: int, loose: int) -> str:
         said.append(
             f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here."
         )
-    if len(found.changed) > reach.MANY:
-        said.append(
-            "That is hardly one piece of work. The list says more if you name the commits of one: harness reach BASE..TIP"
-        )
     if found.new:
         new = ", ".join(f"{screen.name(name)} ({n})" for name, n in found.new[:3])
         said.append(f"New in several of them, probably your rule: {new}")
@@ -74,6 +70,11 @@ def _text(found: reach.Reach, top: int, loose: int) -> str:
     if not first:
         said.append("No other place has anything rare in common with them.")
     else:
+        if len(found.changed) > reach.MANY:
+            said.append(
+                f"\nThis list is of little use: more than {reach.MANY} places are hardly one piece of work, and of 7 such ones it "
+                "helped in 2. Don't work through it. Name the commits of one piece instead: harness reach BASE..TIP"
+            )
         said.append(
             f"\nYou haven't changed these {len(first)}, and they are most like what you have changed. Does your rule have to hold there too?"
             if len(first) > 1
@@ -99,6 +100,7 @@ def _data(found: reach.Reach, top: int, loose: int) -> dict[str, Any]:
             {"path": one.path, "name": one.name, "line": one.line}
             for one in found.changed
         ],
+        "of_little_use": len(found.changed) > reach.MANY,
         "compared_with": found.places - len(found.changed),
         "new": [{"name": name, "places": n} for name, n in found.new],
         "places": [one._asdict() for one in found.found[:top]],

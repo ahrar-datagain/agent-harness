@@ -26,7 +26,7 @@ type Key = tuple[str, str]
 SHOWN: Final = 20
 """So many places are shown first. The measured figures are for this number."""
 MANY: Final = 100
-"""A piece that has changed more places than this is hardly one piece, and what is like all of it says little."""
+"""A piece that has changed more places than this is hardly one piece. Of 7 such ones the list helped in 2."""
 UNSEEN: Final = (
     "what is in a text of its own (SQL, templates, settings), in another repository or in other languages",
     "a place that has no rare name in common with the changed ones, such as a table that nobody thought of",

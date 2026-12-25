@@ -47,7 +47,8 @@ the first such repair was taken. The list was made from the piece alone, as it w
 | The new rule was worked out | in 32 of 40 |
 
 So the list is worth the few minutes, and it is **never a reason to stop looking**. It is best for a small piece: with up to 20
-changed places it hit in 10 of 16, with more than 100 in 2 of 7.
+changed places it hit in 10 of 16, with 21 to 100 in 7 of 17, with more than 100 in 2 of 7. For such a large one the answer says before
+the list that it is of little use. Don't work through it, name the commits of one piece instead.
 
 ## What it can't see
 
