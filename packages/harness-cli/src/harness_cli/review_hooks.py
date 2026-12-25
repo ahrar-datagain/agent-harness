@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import redirect_stdout
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
-from harness_core import handed, paths, radar, scale, vault_rules, waiting
+from harness_core import handed, paths, radar, scale, vault_rules, vault_take, waiting
 from harness_core.errors import HarnessError
 from harness_core.guard import codex, settings
 
@@ -335,10 +336,14 @@ def manage(
     return 0 if good and visited else 3
 
 
+def _argv(command: str) -> list[str]:
+    return shlex.split(command.split("\nexec ", 1)[1])
+
+
 def _starts(command: str, family: str) -> bool:
     """Whether what an entry of ours starts is still there. Only for one that is proven to be written by the harness."""
     try:
-        argv = shlex.split(command.split("\nexec ", 1)[1])
+        argv = _argv(command)
         python, module = Path(argv[0]), Path(argv[6], "harness_core", f"{family}.py")
     except IndexError, ValueError:
         return False
@@ -692,6 +697,45 @@ def _runtime_check(
         ), changed
 
 
+def _knows_whose(command: str, wanted: settings.Registration) -> bool:
+    """Whether an entry of ours says whose hook it is, and starts a version that goes by it. An older one asks what is around
+    it, and around a hook of Codex nothing says that it is Codex. Nobody changes an entry there without a person."""
+    argv, new = _argv(command), _argv(wanted.entry["hooks"][0]["command"])
+    module = Path(argv[6], "harness_core", "vault_take.py")
+    return argv[7:] == new[7:] and vault_take.KNOWS_WHOSE.encode() in module.read_bytes()  # fmt: skip
+
+
+def _codex_elsewhere(config: paths.HarnessPaths, looked: Path) -> list[str]:
+    """What else runs Codex here, in a folder that nobody has looked into. T3 can give each account one of its own, and an
+    approval counts only for the path of the file that it was given for."""
+
+    def same(folder: str) -> bool:
+        path = Path(folder)
+        path = config.home.joinpath(*path.parts[1:]) if path.parts[:1] == ("~",) else path  # fmt: skip
+        return path.resolve() == looked.resolve()
+
+    usual = config.home / ".codex"
+    out = ["~/.codex"] if usual.is_dir() and not same(str(usual)) else []
+    file = agent_home(config.home, "T3CODE_HOME") / "userdata/settings.json"
+    if not os.path.lexists(file):
+        return out
+    try:
+        said = cast(dict[str, dict[str, Any]], json.loads(file.read_text("utf-8")))
+        # How T3 wrote it before it knew more than one account.
+        rows = {name: {"driver": name, "config": row} for name, row in said.get("providers", {}).items()}  # fmt: skip
+        for name, row in [*rows.items(), *said.get("providerInstances", {}).items()]:
+            conf = cast(dict[str, Any], row.get("config") or {})
+            if row.get("driver") != "codex" or False in (row.get("enabled"), conf.get("enabled")):  # fmt: skip
+                continue
+            apart = conf.get("shadowHomePath") or "CODEX_HOME" in json.dumps(row.get("environment"))  # fmt: skip
+            apart = apart or (conf.get("setupMode") == "managed" and name != "codex")
+            if apart or not same(str(conf.get("homePath") or usual)):
+                out.append(f'"{name}" of T3')
+    except (*PROBLEMS, AttributeError, TypeError):
+        out.append("T3, whose settings can't be read")
+    return out
+
+
 def _card_stays(
     config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
 ) -> str | None:
@@ -707,6 +751,8 @@ def _card_stays(
         return "the hook for it is not set up"
     if not _starts(change.existing, "vault_take"):
         return "the hook for it starts a version that is gone, or one that doesn't know the vault yet"
+    if not _knows_whose(change.existing, wanted):
+        return "the hook for it is an older one that can't tell whose it is"
     matcher = _group(change, wanted).get("matcher", ".*")
     named = [f"mcp__t3-code__{tool}" for tool in (waiting.CARD, waiting.CALLS)]
     if not all(re.search(matcher, name) for name in named):
@@ -731,19 +777,41 @@ def _cards(
     config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
 ) -> Check:
     """Whether an agent in `never` of vault.toml really gets no value out of a card that it opens. A person has said so, and
-    only one hook sees to it. So this counts, also where only a person can put it right."""
-    check = partial(Check, "agents", f"vault.never.{target.provider}")
+    only one hook sees to it. So this counts, also where only a person can put it right. Of Codex it says that all is well
+    only if Codex itself has said so, for each folder in which it can run here."""
+    # Several profiles of T3 can have Antigravity, and each has a line of its own.
+    which = [target.provider, *target.name.split("T3 Antigravity ")[1:]]
+    check = partial(Check, "agents", f"vault.never.{'.'.join(which)}")
     why, name = _card_stays(config, target, says), target.name
+    others = _codex_elsewhere(config, target.path.parent) if target.provider == "codex" else []  # fmt: skip
+    if why == "" and not others:
+        text = f"{name} gets no value out of a card that it opens."
+        if target.provider in ASKS_A_PERSON:
+            text += " That counts for threads begun since the hook was approved: one that was open before runs without it until Codex starts anew."  # fmt: skip
+        return check("ok", text)
+    apart = f" Nobody has looked into the folder of {' and '.join(others)}." if others else ""  # fmt: skip
     if why == "":
-        return check("ok", f"{name} gets no value out of a card that it opens.")
+        text = f"Nobody knows whether {name} can read what a person types into a card that it opens. In {target.path.parent} it can't.{apart}"  # fmt: skip
+        return check("unknown", text, "Type no password into a card of Codex there.")  # fmt: skip
     add = f'"$HOME/.local/bin/harness" radar hooks add --agent {target.provider}'
     if target.provider in ASKS_A_PERSON:
         add += ", then approve them in Codex under /hooks"
     if why is None:
-        text = f"Nobody knows whether {name} can read what a person types into a card that it opens: it didn't say whether the hook for it is approved."  # fmt: skip
+        text = f"Nobody knows whether {name} can read what a person types into a card that it opens: it didn't say whether the hook for it is approved.{apart}"  # fmt: skip
         return check("unknown", text, "See it in Codex under /hooks.")
-    text = f"{name} CAN READ what a person types into a card that it opens, although it is to get no value (never in vault.toml): {why}."  # fmt: skip
+    text = f"{name} CAN READ what a person types into a card that it opens, although it is to get no value (never in vault.toml): {why}.{apart}"  # fmt: skip
     return check("you", text, f"Type no password there until this is put right. Run {add}.")  # fmt: skip
+
+
+def _nowhere(config: paths.HarnessPaths, provider: str) -> Check:
+    """The same for one that has no folder where the doctor looks. Nothing holds it back once it runs here."""
+    binary = {"antigravity": "agy"}.get(provider, provider)
+    others = _codex_elsewhere(config, config.home / ".codex") if provider == "codex" else []  # fmt: skip
+    text = f"Nobody knows whether {provider} can read what a person types into a card that it opens (never in vault.toml): it has no folder where the doctor looks."  # fmt: skip
+    if others:
+        text += f" There is {' and '.join(others)}."
+    step = f'Once it runs here, run "$HOME/.local/bin/harness" radar hooks add --agent {provider} before anybody types a password into its cards.'  # fmt: skip
+    return Check("agents", f"vault.never.{provider}", "unknown", text, step, note=not (others or shutil.which(binary)))  # fmt: skip
 
 
 def inspect_runtime_hooks(
@@ -811,4 +879,6 @@ def inspect_runtime_hooks(
     for target in homes:
         if target.provider in never:
             checks.append(_cards(config, target, partial(ask, target.path.parent)))
+    seen = {target.provider for target in homes}
+    checks += [_nowhere(config, one) for one in ("claude", "codex", "antigravity") if one in never and one not in seen]  # fmt: skip
     return checks, changes

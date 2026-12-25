@@ -79,7 +79,7 @@ harness vault sort chat-password shop-admin --kind test-account --for "the shop'
 ```
 
 No card is ever turned back. T3 deletes its own file of a card after a while, and until then the agent that opened the
-card can use it. An agent in `never` can't: the file goes as soon as the value is sealed, and also if nothing is kept,
+card can use it. An agent in `never` can't: the file goes before anything else happens, and also if nothing is kept,
 such as a code that passes, a value that the vault refuses, or without `card` in `take`. Then somebody else has to do that
 step.
 
@@ -160,14 +160,19 @@ never = ["codex"]                            # who gets no value at all: the fil
 take = ["card", "chat"]                      # what goes in by itself. Without this line: both. [] for nothing
 ```
 
-**The keeper's own `users` decide.** `codex` is not in the list unless you put it there. `never` counts wherever it
-stands, on the keeper or on the machine of the agent. With `--users`, `--never` and `--take` the command writes these
-lines on every machine. Only a person at a terminal can let somebody in that way.
+**The keeper's own `users` decide.** `codex` is not in the list unless you put it there. With `--users`, `--never` and
+`--take` the command writes these lines on every machine. Only a person at a terminal can let somebody in that way.
+
+**`never` has to stand in the `vault.toml` of each machine where that agent runs.** Then the file of its card goes before
+anything else happens. If only the keeper has it, the file stays whenever nothing gets as far as the keeper: with
+`take = []`, with a code that passes, and as long as the keeper is silent.
 
 **Look whether `never` holds:** one hook of the harness takes the file of a card away. `harness doctor` says for each agent
 in `never` of this machine whether that hook runs, and otherwise that the agent CAN READ what is typed there. Codex runs it
-only after a person has approved it, and after a new version perhaps once more. No line about it means that no agent stands
-in `never` here.
+only after a person has approved it, and after a new version perhaps once more. A thread of Codex that was open before that
+runs without it until Codex starts anew. For Codex the doctor says "ok" only if Codex itself has said that it runs the
+hook. If it doesn't answer, has no folder here, or T3 runs it in one of its own, nobody knows, and the doctor says that. No
+line about it means that no agent stands in `never` here.
 
 If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
 hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over

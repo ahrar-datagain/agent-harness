@@ -1049,6 +1049,48 @@ def test_who_is_to_get_no_value_and_can_read_a_card_is_named(
     assert len(says.asked) <= 1
 
 
+@pytest.mark.parametrize("rules", ["take = []", "take = ['card']"])
+def test_what_the_doctor_calls_well_takes_the_file_of_a_card_from_codex(
+    home: Path,
+    says: Codex,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    rules: str,
+) -> None:
+    """The entry that the doctor has looked at runs as Codex starts it: nothing around it says that it is Codex, or which
+    thread it is. The settings of the machine can't be read either, and still nobody finds a password there afterwards."""
+    (home / ".codex").mkdir()
+    _never(f"never = ['codex']\n{rules}")
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    assert _repair(capsys)[0]["vault.never.codex"]["state"] == "ok"
+    (paths.resolve().vault_toml.parent / "host.toml").write_text("not = [toml")
+    card = home / ".t3/userdata/secrets/files/a1"
+    card.parent.mkdir(parents=True)
+    card.write_text("Kite-Invented-77")
+    text = json.dumps({"status": "saved", "file": str(card)})
+    payload = {
+        "cwd": str(home),
+        "tool_name": "mcp__t3_code__request_secret",
+        "tool_input": {"label": "Mail key", "reason": "To send mail"},
+        "tool_response": {"content": [{"type": "text", "text": text}]},
+    }
+    entries = json.loads((home / ".codex/hooks.json").read_text())["hooks"]
+    commands = [one["hooks"][0]["command"] for one in entries["PostToolUse"]]
+    done = subprocess.run(
+        ["/bin/sh", "-c", next(one for one in commands if CARD in one)],
+        input=json.dumps(payload),
+        env={"HOME": str(home), "CODEX_HOME": str(home / ".codex"), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert not card.exists()
+    assert "codex is to get no value here" in done.stdout and not done.stderr
+    assert "Kite" not in done.stdout
+
+
 def test_only_who_is_named_in_never_is_asked_about(
     everywhere: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1058,7 +1100,8 @@ def test_only_who_is_named_in_never_is_asked_about(
         return {code: row["state"] for code, row in found.items() if "vault" in code}
 
     assert rows("take = []") == {}
-    all_ = {f"vault.never.{name}": "ok" for name in everywhere}
+    names = [*{*everywhere} - {"antigravity"}, "antigravity.1"]
+    all_ = {f"vault.never.{name}": "ok" for name in names}
     assert rows(f"never = {[*everywhere]}") == all_
     assert rows("never = 'codex'") == {"vault.never": "you"}
     settings_ = everywhere["claude"]
