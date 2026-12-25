@@ -463,16 +463,17 @@ def _short(url: str) -> str:
 
 
 def about(repo: Path) -> Row:
-    """What one machine says of a repository, so that another one finds the same there."""
-    first = own_changes.identity(repo)
+    """What one machine says of a repository, so that another one finds the same there. It is the same from every worktree:
+    `find` compares the name with that of a main checkout, and T3 calls the folder of a thread as it likes."""
+    name, first = (radar.repo_owner(repo) or repo).name, own_changes.identity(repo)
     if not first:
-        raise No(f"{repo.name} has no commit yet")
+        raise No(f"{name} has no commit yet")
     if parity.history_cut(repo):
-        raise No(f"{repo.name} has only a part of its history (a shallow clone)")
+        raise No(f"{name} has only a part of its history (a shallow clone)")
     asked = ("config", "--get-regexp", r"^remote\..*\.url$")
     rows = os.fsdecode(parity.read(repo, *asked, missing=True)).splitlines()
     remotes = sorted({_short(row.partition(" ")[2]) for row in rows})
-    return {"first": first, "name": repo.name, "remotes": remotes}
+    return {"first": first, "name": name, "remotes": remotes}
 
 
 def others(config: paths.HarnessPaths, main: Path) -> list[str]:

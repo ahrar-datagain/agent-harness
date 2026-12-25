@@ -153,6 +153,20 @@ def _edit(at: Path) -> bool:
     return True
 
 
+def test_a_commit_comes_into_the_worktree_of_a_thread_too(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its folder has another name than the project, and no address is the same on both machines."""
+    _, commit = beta(world)
+    at = world.one.thread("alpha")
+    world.one.here()
+    world.patch.chdir(at)
+    assert harness_cli.main(["radar", "who", "--commit", commit, "--get"]) == 0
+    assert "neither its name" not in capsys.readouterr().out
+    assert world.one.git("cat-file", "-t", commit) == "commit"
+    assert shared.about(at) == shared.about(world.one.root)
+
+
 def test_a_number_alone_leads_to_whoever_made_it(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
