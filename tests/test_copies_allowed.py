@@ -108,6 +108,8 @@ def test_a_path_that_holds_a_secret_stays_out() -> None:
         ('{"val": "Ab3Cd4Ef5Gh6"}', True),
         ('{"tok": "v1.AbCdEfGhIjKlMnOpQrStUvWxYz"}', True),
         ('{"tok": "v1.kQxWvTbNmZpLrHsD"}', True),
+        # Every piece of it could be a word, but words are not that short.
+        ('{"tok": "v1.AbcDefGhiJkl"}', True),
         # Cut into short pieces by its own signs.
         ('{"tok": "v1.hjibpwXgq_AKWBlS"}', True),
         ('{"tok": "aXbqpLwRtk.QmZpwyTrgx.pWqkRtyLmn"}', True),
