@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import sqlite3
 import sys
 import threading
@@ -1058,6 +1059,8 @@ def test_a_slow_answer_of_github_holds_up_no_look(one: Machine, hub: Hub) -> Non
     one.patch.setattr(os, "nice", int)
     neighbours.wants(one.config.state, str(at), time.time())
     neighbours_look.reader()
+    # It would end whatever runs after this one.
+    signal.alarm(0)
     assert looks[:2] == [False, False]
 
 
@@ -1291,6 +1294,8 @@ def test_the_process_that_stays_asks_beside_its_looks(one: Machine, hub: Hub) ->
     began: list[int] = []
     one.patch.setattr(neighbours, "begin", lambda: began.append(1))
     neighbours_look.reader()
+    # It would end whatever runs after this one.
+    signal.alarm(0)
     # Either it has still looked itself, or the next one begins and does.
     if began:
         one.look()
