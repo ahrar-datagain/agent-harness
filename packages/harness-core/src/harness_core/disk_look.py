@@ -47,7 +47,14 @@ class Rule(NamedTuple):
 
 RULES: Final = (
     Rule(SYSTEM, "no", ("/", "~/.local")),
-    Rule(NOBODY, "", ("~", "/srv", "/home", "/Users", "/data", "/mnt", "/media")),
+    Rule(
+        NOBODY,
+        "",
+        (
+            *("~", "~/.local/share", "~/.local/state"),
+            *("/srv", "/home", "/Users", "/data", "/mnt", "/media"),
+        ),
+    ),
     Rule("T3", "no", ("~/.t3", "~/.t3-*")),
     Rule("Claude", "no", ("~/.claude",)),
     Rule("Codex", "no", ("~/.codex",)),

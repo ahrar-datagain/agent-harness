@@ -284,9 +284,11 @@ def test_each_folder_counts_once_for_the_nearest_owner(whole: Whole) -> None:
     whole.file("/tmp/left/behind", 600)
     whole.file("/usr/bin/program", 700)
     whole.file("/people/ann/pictures/beans", 800)
+    whole.file("/people/ann/.local/bin/program", 200)
+    whole.file("/people/ann/.local/share/of-somebody/beans", 100)
     assert whole.sizes() == {
-        disk_look.NOBODY: 800,
-        disk_look.SYSTEM: 700,
+        disk_look.NOBODY: 900,
+        disk_look.SYSTEM: 900,
         "Left in temporary folders": 600,
         "Antigravity": 500,
         "Checkouts that T3 made": 400,
