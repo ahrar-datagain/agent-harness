@@ -1365,28 +1365,32 @@ def test_until_somebody_clicks_the_words_are_set_aside_again_and_again(
     assert "no longer has" not in said
 
 
-def packed(on: World) -> int:
+def packed(on: World) -> int | None:
+    """How many words are set aside, or None if no thread can go at any moment any more."""
     with closing(sqlite3.connect(words.store(on.config.state))) as db:
-        return db.execute("SELECT count(*) FROM packed").fetchone()[0]
+        ask = "SELECT (SELECT count(*) FROM going), (SELECT count(*) FROM packed)"
+        going, many = db.execute(ask).fetchone()
+        assert going or not many
+        return many if going else None
 
 
 def test_nothing_is_kept_a_second_time_once_it_has_gone_or_stays(lead: World) -> None:
     lead.mode = "refuse"
-    seen: list[int] = []
+    seen: list[int | None] = []
     lead.before = lambda: seen.append(packed(lead))
     with pytest.raises(No, match="Not today"):
         lead.go()
-    assert seen == [3] and packed(lead) == 0
+    assert seen == [3] and packed(lead) is None
     lead.mode = ""
     lead.go()
-    assert seen == [3, 3] and packed(lead) == 0
+    assert seen == [3, 3] and packed(lead) is None
 
 
 def test_what_was_set_aside_is_there_until_the_other_side_has_answered(
     lead: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Taking a move back first asks the other machine whether the thread has arrived there after all."""
-    seen: list[int] = []
+    seen: list[int | None] = []
     lead.tidy, ask = False, move.ask
     record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
 
@@ -1402,7 +1406,7 @@ def test_what_was_set_aside_is_there_until_the_other_side_has_answered(
         move.back(lead.config, record["move"])
     assert packed(lead) == 3
     move.bring_to_an_end(lead.config)
-    assert seen == [3, 3] and packed(lead) == 0
+    assert seen == [3, 3] and packed(lead) is None
 
 
 def test_nothing_stays_set_aside_of_a_move_that_was_cut_off_or_has_nothing_to_take(
@@ -1421,7 +1425,7 @@ def test_nothing_stays_set_aside_of_a_move_that_was_cut_off_or_has_nothing_to_ta
     [record] = move.records(lead.config)
     move.save(lead.config, record | {"at": record["at"] - 60}, "asked")
     [record] = move.bring_to_an_end(lead.config)
-    assert record["stage"] == "stayed" and packed(lead) == 0
+    assert record["stage"] == "stayed" and packed(lead) is None
     # Everything is said to be done before the click, days ago, and so there is no list to take along.
     record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
     state, old = lead.config.state, time.time() - 2 * words.DAY_S
@@ -1433,7 +1437,7 @@ def test_nothing_stays_set_aside_of_a_move_that_was_cut_off_or_has_nothing_to_ta
     assert packed(lead) == 3
     click(lead, record)
     [*_, record] = move.bring_to_an_end(lead.config)
-    assert (record["stage"], record["words"]) == ("done", "") and packed(lead) == 0
+    assert (record["stage"], record["words"]) == ("done", "") and packed(lead) is None
 
 
 def click(on: World, record: move.Record) -> None:
@@ -1537,6 +1541,8 @@ def test_a_conversation_without_another_agent_stays_one(world: World) -> None:
     words.beside(state, "t1", time.time(), True, 9000)
     wrote(world, "Never mind, thanks")
     assert words.beside(state, "t1", time.time(), True, 9000) == ""
+    # Nor is there anything to say of what was typed last, although nobody could look at that.
+    world.tidy = True
     record = world.go()
     assert (record["words"], record["unread"]) == ("", [])
     world.use("b")
