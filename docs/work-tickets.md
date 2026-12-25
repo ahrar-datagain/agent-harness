@@ -402,29 +402,35 @@ harness work add --text "One finding" --to EX-12
 harness work add --from EX-91 --to EX-12          a ticket that was one too many becomes a line and is closed
 ```
 
-- **A finding is a heading or an entry of a list that says its weight:** `### HIGH: A total is off by a cent`, or
-  `- **LOW** The margin is too small`. It goes on until the next one of the same or a higher level, or until one below it that has
-  a weight of its own. So all the evidence stays with it, blocks of code too. The weights are CRITICAL, HIGH, MEDIUM and LOW, in
-  capitals. `### HIGH` alone gives its weight to what stands directly below.
-- A file without any weight gives each entry of its list, or each paragraph. Tables are not read. Whatever is left out is named.
-- So a reader says in the heading what is wrong, gives every finding its weight, also the small ones, and writes nothing twice.
+**How a report is written, so that it can be filed.** Two forms count, and no others:
+
+1. `### HIGH: what is wrong`, with all about it below, up to the next heading of the same or a higher level. No heading of the next
+   level stands under it.
+2. `- LOW: what is wrong` in a list that isn't indented. All its entries have a weight, or none.
+3. The weights are CRITICAL, HIGH, MEDIUM and LOW. Each finding has one, also the small ones, at its beginning. Only what is still
+   open begins with a weight: write what is closed or was only checked without one.
+4. A weight anywhere else in a heading, at the beginning of a line, or behind `Severity:` or `Priority:` is refused with its line,
+   and then nothing of the file is written. Write that place anew.
+5. All other text, tables too, is left out and named. For one finding without a file: `--text`.
+
 - The order comes from the words only. On 506 real tickets the right one was among the eight for 84%, and for 75% where they had
   no names yet. If none of the eight fits, `--to` takes any other open ticket. Only if there is none, open a new one.
 - The first sentence becomes the line, and the whole text is kept as its note. The same words in the same ticket are the same
   line, so a second try files nothing twice and names what is there already.
 - **All is checked before anything is written.** One finding with a secret or with the path of a home folder stops the whole file.
   So does a ticket that is closed, isn't there or is a subject, and a finding with two tickets.
-- **A ticket becomes a line only if it is nothing but its text.** Its priority, labels and dates go into the note. If it has
-  comments, links, a list, tickets below it or anything else, if somebody has begun, or if a part can't be read, it is refused and
-  the reason named. The line has its number at the end (`· EX-91`), and the ticket is closed as "won't do" with a comment that says
-  where it went. Of 1,783 open tickets of a real project 960 are nothing but their text.
+- **A ticket becomes a line only if it is nothing but its text.** Its priority, labels, dates and own fields go into the note.
+  Anything else is refused with its name, before anything is written: comments, links, a list, tickets below it, somebody else who
+  watches or works on it, and also a field that is missing or that this version doesn't know. The line has its number at the end
+  (`· EX-91`), and the ticket is closed as "won't do" with a comment that says where it went.
 - If Colophon stops in the middle, the command says what is written, where it stopped and what it hasn't begun. The same command
   goes on from there. There is no queue.
 
 After `colophon issue create`, and after `create_issues` of Colophon's MCP server, a hook tells Claude which number is new, and
 that `--from` with it puts the ticket where it belongs. It asks Colophon which number in the answer was opened during that call, and
-says nothing if it isn't sure. It is the hook of `harness compact`, because no other runs after each shell command. It only informs.
-Codex is not told, and neither is anybody whose command doesn't print the number.
+says nothing if it isn't sure, or if the command also asks Colophon for something else. It is the hook of `harness compact`, because
+no other runs after each shell command. It only informs. Codex is not told, and neither is anybody whose command doesn't print the
+number.
 
 ## Two builds side by side
 

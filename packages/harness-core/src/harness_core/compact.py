@@ -52,7 +52,6 @@ KEEP = (
     "file paths touched, decisions and their reasons, failing checks and errors, and commands to re-run. "
     "Drop tool output that was already acted on and superseded drafts."
 )
-OPENS = re.compile(r"\bcolophon\b.*\bissue\s+create\b", re.S)
 DONE = {"task": "finished a task", "commit": "made a commit"}
 
 
@@ -557,14 +556,18 @@ def roots_from(installed: str) -> list[Path]:
 
 
 def _opens(command: object) -> bool:
-    """Whether a command really runs `colophon issue create`, and doesn't only speak of it."""
-    if not isinstance(command, str) or not OPENS.search(command):
+    """Whether a command really runs `colophon issue create`, and asks Colophon for nothing else that could name a ticket."""
+    if not isinstance(command, str) or not all(word in command for word in ("colophon", "issue", "create")):  # fmt: skip
         return False
     try:
         calls = [shell._unwrap(args, None)[0] for args, _ in shell._scan(command)[0]]  # pyright: ignore[reportPrivateUsage]  # fmt: skip
     except shell.Unreadable, ValueError, IndexError, RecursionError:
         return False
-    return any(argv and os.path.basename(argv[0]) == "colophon" and "issue create" in " ".join(argv) for argv in calls)  # fmt: skip
+    its = [argv[1:] for argv in calls if argv and os.path.basename(argv[0]) == "colophon"]  # fmt: skip
+    for words in its:
+        while words and words[0].startswith("--"):
+            del words[: 1 if "=" in words[0] or words[0] == "--json" else 2]
+    return bool(its) and all(words[:2] == ["issue", "create"] and "--help" not in words for words in its)  # fmt: skip
 
 
 def opened(data: dict[str, Any], now: float) -> str:

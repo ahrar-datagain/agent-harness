@@ -3,8 +3,10 @@
 import argparse
 import json
 import shlex
+import sqlite3
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,7 @@ FAILS = (HarnessError, OSError, UnicodeError, LookupError, TypeError, AttributeE
 def arguments(sub: Any, common: argparse.ArgumentParser) -> None:
     add = sub.add_parser("add", parents=[common], help="Put what was found into the ticket where it belongs. It shows up to eight and you choose.")  # fmt: skip
     what = add.add_mutually_exclusive_group(required=True)
-    what.add_argument("file", nargs="?", type=Path, help="one entry of a list for each finding, or one paragraph")  # fmt: skip
+    what.add_argument("file", nargs="?", type=Path, help="a report: `### HIGH: what is wrong` with all about it below, or `- LOW: what is wrong` in a list")  # fmt: skip
     what.add_argument("--text", default="", help="one finding")
     what.add_argument("--from", dest="tickets", nargs="+", default=[], metavar="EX-91", help="tickets that become lines and are closed")  # fmt: skip
     add.add_argument("--to", nargs="+", action="extend", default=[], metavar="[N=]EX-12", help="the ticket, for one finding or for all")  # fmt: skip
@@ -63,12 +65,20 @@ def _project(ws: Path, given: str, keys: Sequence[str]) -> str:
     find = colophon_tickets.discover_project
     found = (
         find(ws, explicit=given or (keys[0].rpartition("-")[0] if keys else ""))[0]
-        or find(ws, saved=work.configure(paths.resolve(), ws).get("project_key", ""))[0]
+        or find(ws, saved=_saved(ws))[0]
         or find(ws, projects=colophon_tickets.list_projects())[0]
     )
     if not colophon_tickets.PROJECT_KEY_RE.fullmatch(found):
         raise pieces.No("piece_no_project", "Name the project: --project EX")
     return found
+
+
+def _saved(ws: Path) -> str:
+    """What `harness work config --project` has saved for this folder. A store that can't be read has nothing."""
+    with suppress(sqlite3.Error), work.open_db(paths.resolve(), ws, write=False) as db:
+        if db and (row := db.execute("SELECT value FROM meta WHERE key = 'project_key'").fetchone()):  # fmt: skip
+            return str(row[0])
+    return ""
 
 
 def _targets(given: Sequence[str], count: int) -> dict[int, str]:
@@ -94,10 +104,10 @@ def _fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
     keys = [*dict.fromkeys([*from_, *targets])]
     there = {row["key"]: row for row in _asked(f"key in ({', '.join(keys)})")}
     # harness: allow-loop-io one question for each project, and mostly it is one
-    above = {name: pieces.subjects(name) for name in {key.rpartition("-")[0] for key in keys}}  # fmt: skip
+    above = {name: pieces.subjects(name) for name in {row["project"] for row in there.values()}}  # fmt: skip
     wrong = {key: ["it isn't there"] for key in keys if key not in there}
     wrong |= {key: ["it is a subject"] for key, row in there.items() if row["type"] in above[row["project"]]}  # fmt: skip
-    wrong |= {key: ["it is closed"] for key in targets if key in there and there[key]["status_category"] == "done"}  # fmt: skip
+    wrong |= {key: ["it is closed"] for key, row in there.items() if row["status_category"] == "done"}  # fmt: skip
     wrong |= {key: ["it is named with --to as well"] for key in {*from_} & {*targets}}
     below = {row["parent"] for row in _asked(f"parent in ({', '.join(from_)})")} if rows else set[str]()  # fmt: skip
     for row in rows:
@@ -110,24 +120,33 @@ def _fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
 
 def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | None) -> Said:  # fmt: skip
     tickets = [*dict.fromkeys(map(_key, opts.tickets))]
-    texts, around = pieces.findings(opts.file.read_text(encoding="utf-8-sig")) if opts.file else ([" ".join(opts.text.split())], [])  # fmt: skip
     screen = rules or leak.Ruleset.local()
-    around = ["(withheld, because it holds what may not go out)" if leak.scan_text(screen, one, path="left-out").hits else one for one in around]  # fmt: skip
+
+    def shown(one: str) -> str:
+        hits = leak.scan_text(screen, one, path="file").hits
+        return "(withheld, because it holds what may not go out)" if hits else one
+
+    texts, around, wrong = pieces.findings(opts.file.read_text(encoding="utf-8-sig")) if opts.file else ([" ".join(opts.text.split())], [], [])  # fmt: skip
+    around = [*map(shown, around)]
+    left = [f"Left out: {threads.one_line(one, 90)}" for one in around]
+    if wrong:
+        raise pieces.No("piece_unclear", "\n".join([*(f'Line {at}: "{threads.one_line(shown(one), 60)}" {why}.' for at, one, why in wrong), pieces.FORM]))  # fmt: skip
     # harness: allow-loop-io one read for each ticket that somebody has named
     rows = [colophon_tickets.call(["issue", "view", key, "--json"]) for key in tickets]
     texts = [*map(pieces.told, rows)] or texts
     if not any(texts):
-        raise pieces.No("piece_nothing", "There is no finding in it." + "".join(f"\nLeft out: {threads.one_line(one, 90)}" for one in around))  # fmt: skip
+        raise pieces.No("piece_nothing", "\n".join(["There is no finding in it.", *left, *([pieces.FORM] if opts.file else [])]))  # fmt: skip
     colophon_tickets.ensure_no_leaks([(f"finding-{n}", text) for n, text in enumerate(texts, 1)], rules)  # fmt: skip
     to = _targets(opts.to, len(texts))
     project = _project(ws, given, [*tickets, *to.values()])
-    left = [f"Left out: {threads.one_line(one, 90)}" for one in around]
+    # After a break some are closed already. The others keep their number.
+    gone = {n for n, row in enumerate(rows) if row["status_category"] == "done"}
     if not to:
+        if rows:
+            _fit(rows, [])
         found, out = _offered(texts, project, tickets)
         return {**found, "left_out": around}, [*out, *left, "Nothing is filed yet. Say where, in the same command: --to 1=EX-12 2=EX-40, or --to EX-12 for all. If none fits, look through all of them, and only then open a new one: " + f"colophon issue list 'project = {project} AND statusCategory != done' --all"]  # fmt: skip
     left += [f"In no ticket yet: {n}. {threads.one_line(text, 100)}" for n, text in enumerate(texts, 1) if n - 1 not in to]  # fmt: skip
-    # After a break some are closed already. The others keep their number.
-    gone = {n for n, row in enumerate(rows) if row["status_category"] == "done"}
     left += [f"Closed already, so nothing is done with it: {tickets[n]}" for n in gone]
     to = {n: key for n, key in to.items() if n not in gone}
     if to:
@@ -164,7 +183,7 @@ def _offered(texts: Sequence[str], project: str, tickets: Sequence[str]) -> Said
     for n, text in enumerate(texts, 1):
         likely = suggest(text)
         said.append([piece.key for piece, _ in likely])
-        out.append(f"{n}. {threads.one_line(text, 160)}")
+        out += [f"{n}. {threads.one_line(text, 160)}", *([] if likely else ["     No open ticket has a word of it."])]  # fmt: skip
         for piece, why in likely:
             under = f"  [{threads.one_line(piece.subject, 40)}]" if piece.subject else ""  # fmt: skip
             out.append(f"     {piece.key}  {threads.one_line(piece.title, 90)}{under}  ({', '.join(why)})")  # fmt: skip

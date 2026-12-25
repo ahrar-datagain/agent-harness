@@ -13,7 +13,6 @@ import stat
 import subprocess
 import sys
 import time
-from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -709,23 +708,29 @@ def page(rows, name, **more):
 def view(row):
     count = lambda kind: sum(i["kind"] == kind for i in row["items"])
     return {{"comments": {{"items": [], "total": 0}}, "links": {{"items": [], "total": 0}}, "evidence": [],
-            "context_summary": {{"artifact_count": 0, "artifacts_visible": True}},
-            **{{k: v for k, v in row.items() if k not in ("items", "fails", "busy", "said")}},
-            "work": {{"todo_count": count("todo"), "criterion_count": count("criterion"), "missing_definition": True}},
+            "watchers": {{"items": [], "total": 0}}, "context_summary": {{"artifact_count": 0, "artifacts_visible": True}},
+            **{{k: v for k, v in row.items() if k not in ("items", "fails", "busy", "said", "work")}},
+            "work": {{"todo_count": count("todo"), "criterion_count": count("criterion"), "missing_definition": True,
+                     "blocked_reasons": ["Finish 1 remaining to-do."], **row.get("work", {{}})}},
             "transitions": [dict(name=n, outcome=o) for n, o in (("Live", "completed"), ("Won't do", "cancelled"))]}}
 row = next((r for r in all_ if r["key"] == args[2]), None)
 opened = [r for r in all_ if r["status_category"] != "done"]
 if row and row.get("fails") == args[1]: no("Zebra has no right to do this.")
 match args[:2]:
     case ["project", "export"]:
+        if args[2] != "EX": no("There is no such project.")
         out({{"issue_types": [dict(id="subject", name="Subject", level=1), dict(id="piece", name="Piece", level=0)]}})
     case ["issue", "list"]:
         field, _, keys = args[2].partition(" in ")
+        if keys == "()": no("TQL: expected a value")
         out([view(r) for r in all_ if r[field] in re.findall(r"[\\w-]+", keys)] if keys else [view(r) for r in opened])
     case ["issue", "view"]: out(view(row))
     case ["issue", "move"]:
         if str(row["version"]) != opt("--if-version"): no("The issue changed.")
-        row.update(status_category="done", version=row["version"] + 1, said=[args[3], opt("--comment")])
+        gone = row.get("fails") == "gone"
+        why = "Live now" if gone else opt("--comment")
+        row.update(status_category="done", version=row["version"] + 1, said=[args[3], why], comments={{"items": [{{"body": why}}], "total": 1}})
+        if gone: at.write_text(json.dumps(all_)); no("The issue changed.")
         out(row)
     case ["delivery", "todos"]:
         out(page([dict(i, key=r["key"]) for r in opened for i in r["items"] if i["state"] == "open"], "todos"))
@@ -795,30 +800,33 @@ def test_a_finding_goes_into_the_ticket_that_somebody_chose(shop: Shop, tmp_path
     """The day behind it: 868 of 1,062 commands opened one ticket for one finding, and nobody found its place again."""
     totals = shop.ticket("Totals of a bill", "The rounding of a total is off by a cent")
     # Another agent files the same into it between two pages.
-    same = pieces.line("EX-3", "The code by mail is too short.")
+    same = pieces.line("EX-3", "LOW: The code by mail is too short.")
     login = shop.ticket("Signing in", "The code by mail comes twice", "A", "B", busy=same | {"state": "open"})  # fmt: skip
     for n in range(9):
         shop.ticket(f"Something with a total, number {n}")
     file = tmp_path / "found.md"
-    file.write_text("# Read by somebody\n\nIt holds.\n\n- The total of a bill has a rounding of its own on paper.\n  See `totals.py`.\n\n  Also for credits.\n- The code by mail is too short.\n")  # fmt: skip
+    file.write_text("# Read by somebody\n\nIt holds.\n\n- LOW: The total of a bill has a rounding of its own on paper.\n  See `totals.py`.\n\n  Also for credits.\n- LOW: The code by mail is too short.\n")  # fmt: skip
     before = shop.tickets
     first, second = shop.add(str(file), "--project", "ex").split("\n2. ")
     assert totals in first.splitlines()[1] and login in second.splitlines()[1]
     assert first.count("  EX-") == 8 and "EX-1 " not in first
+    assert "No open ticket has a word of it." in shop.add("--text", "Zebras", "--project", "EX")  # fmt: skip
     assert "It holds." in second and shop.tickets == before, "it is named, and nothing is filed by itself"  # fmt: skip
 
-    assert "In no ticket yet: 2. The code" in shop.add(str(file), "--to", f"1={totals}")
+    assert "In no ticket yet: 2. LOW: The code" in shop.add(
+        str(file), "--to", f"1={totals}"
+    )
     again = shop.add(str(file), "--to", f"1={totals}", f"2={login}")
     assert again.count("there already (open)") == 2
-    assert shop.lines(totals)[1:] == ["The total of a bill has a rounding of its own on paper."]  # fmt: skip
+    assert shop.lines(totals)[1:] == ["LOW: The total of a bill has a rounding of its own on paper."]  # fmt: skip
     assert "Also for credits." in shop.tickets[totals]["items"][1]["note"]
-    assert shop.lines(login) == ["The code by mail is too short.", "The code by mail comes twice", "A", "B"]  # fmt: skip
+    assert shop.lines(login) == ["LOW: The code by mail is too short.", "The code by mail comes twice", "A", "B"]  # fmt: skip
 
 
 def test_a_ticket_too_many_becomes_a_line_once(shop: Shop) -> None:
     piece = shop.ticket("Totals of a bill", "Credits")
     default = dict(id="x", kind="criterion", title="Read", state="open", origin="type:piece")  # fmt: skip
-    small = shop.ticket("A bill is off by a cent", items=[default], priority="low", fails="move")  # fmt: skip
+    small = shop.ticket("A bill is off by a cent", items=[default], due_at="2027-01-02", fields={"paper": False}, fails="move")  # fmt: skip
     assert piece in shop.add("--from", small)
     said = json.loads(shop.add("--from", small, "--to", piece, "--json", ok=False))
     assert said["done"] == [f"{piece} has {small}"] and said["failed"] == f"{small} is closed"  # fmt: skip
@@ -826,10 +834,18 @@ def test_a_ticket_too_many_becomes_a_line_once(shop: Shop) -> None:
     shop.change(small, fails="", description="Only for credits.", version=2)
     for _ in range(2):
         shop.add("--from", small, "--to", piece)
+    assert f"{small}: it is closed." in shop.add("--from", small, ok=False)
     assert shop.lines(piece) == ["Credits", f"A bill is off by a cent · {small}"]
     note = shop.tickets[piece]["items"][1]["note"]
-    assert "Only for credits." in note and 'priority: "low"' in note
+    assert (
+        "Only for credits." in note
+        and "2027-01-02" in note
+        and '{"paper": false}' in note
+    )
     assert shop.tickets[small]["said"] == ["Won't do", f"It is a line of {piece} now."]
+    other = shop.ticket("Closed by somebody else in between", fails="gone")
+    said = shop.add("--from", other, "--to", piece, ok=False)
+    assert f"Somebody else has closed {other} meanwhile" in said and f"\n{other} is closed." not in said  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -837,19 +853,24 @@ def test_a_ticket_too_many_becomes_a_line_once(shop: Shop) -> None:
     [
         ({"comments": {"items": [{"body": "It is worse"}], "total": 1}}, "comments"),
         ({"context_summary": {"artifact_count": 0, "artifacts_visible": False}}, "context_summary"),
+        ({"comments": {}}, "comments"),
         ({"links": None}, "links"),
+        ({"watchers": {"items": [{"person": {"id": "2"}}], "total": 1}}, "watchers"),
+        ({"work": {"approval_pending": 1}}, "work.approval_pending"),
         ({"items": [{"id": "x", "kind": "criterion", "title": "Paper too", "state": "open"}]}, "a list of its own"),
+        ({"items": [{"id": "x", "kind": "criterion", "title": "Read", "state": "open", "origin": "type:piece", "note": "By her"}]}, "note in its list"),
         ({"status_category": "in_progress"}, "work that has begun"),
         ({"assignee": {"person": {"id": "2"}}, "reporter": {"person": {"id": "1"}}}, "assignee"),
-        ({"something_new": ["x"]}, "something_new"),
+        ({"something_new": False}, "something_new"),
         ({"type": "subject"}, "a subject"),
     ],
 )  # fmt: skip
 def test_only_what_is_nothing_but_its_text_is_closed(shop: Shop, more: dict[str, Any], why: str) -> None:  # fmt: skip
     piece, small = shop.ticket("Totals of a bill"), shop.ticket("A cent is lost", **more)  # fmt: skip
     before = shop.tickets
-    said = shop.add("--from", small, "--to", piece, ok=False)
-    assert f"{small}: it " in said and why in said and shop.tickets == before
+    for to in ((), ("--to", piece)):
+        said = shop.add("--from", small, *to, ok=False)
+        assert f"{small}: it " in said and why in said and shop.tickets == before
 
 
 def test_what_can_not_go_in_is_refused_before_anything_is_written(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
@@ -857,14 +878,16 @@ def test_what_can_not_go_in_is_refused_before_anything_is_written(shop: Shop, tm
     shop.ticket("Below", parent=above)
     closed = shop.ticket("Long gone", status_category="done")
     file = tmp_path / "found.md"
-    file.write_text("\ufeff- A cent is lost\n- It prints ghp_" + "a1B2" * 9 + "\n")
+    file.write_text(
+        "\ufeff- LOW: A cent is lost\n- LOW: It prints ghp_" + "a1B2" * 9 + "\n"
+    )
     before = shop.tickets
     for why, *args in (
         ("finding-2", str(file), "--to", f"1={piece}"),
         ("tickets below it", "--from", above, "--to", piece),
         ("is closed", "--text", "A cent is lost", "--to", closed),
         ("a subject", "--text", "A cent is lost", "--to", "EX-1"),
-        ("isn't there", "--text", "A cent is lost", "--to", "EX-99"),
+        ("OTHER-9: it isn't there", "--text", "A cent is lost", "--to", "OTHER-9"),
         ("has two tickets", "--text", "A cent is lost", "--to", f"1={piece}", above),
         ("no number of a ticket", "--from", "../somebody/secret", "--to", piece),
         ("no finding", "--text", "  ", "--to", piece),
@@ -872,7 +895,7 @@ def test_what_can_not_go_in_is_refused_before_anything_is_written(shop: Shop, tm
         said = shop.add(*args, ok=False)
         assert why in said and "Nothing is written." in said and "ghp_" not in said
     assert shop.tickets == before
-    file.write_text("| ghp_" + "a1B2" * 9 + " |\n\n- A cent is lost\n")
+    file.write_text("| ghp_" + "a1B2" * 9 + " |\n\n- LOW: A cent is lost\n")
     assert "ghp_" not in shop.add(str(file), "--to", piece) + shop.add(str(file), "--project", "EX", "--json")  # fmt: skip
 
 
@@ -880,53 +903,56 @@ def test_whoever_is_stopped_hears_what_is_written_and_what_is_not(shop: Shop, tm
     one, two, three = (shop.ticket(name) for name in ("Totals", "Paper", "Mail"))
     shop.change(two, fails="update")
     file = tmp_path / "found.md"
-    file.write_text("- A cent is lost\n- The margin is small\n- It comes twice\n")
+    file.write_text(
+        "- LOW: A cent is lost\n- LOW: The margin is small\n- LOW: It comes twice\n"
+    )
     said = shop.add(str(file), "--to", f"1={one}", f"2={two}", f"3={three}", ok=False)
     assert said.startswith(f"{one} has finding 1.\n") and f"Not begun: {three} has finding 3." in said  # fmt: skip
     assert f"This failed, or nobody knows: {two} has finding 2. Zebra" in said
     assert f"harness work add {file} --to 1={one}" in said
-    assert shop.lines(one) == ["A cent is lost"] and not shop.lines(three)
+    assert shop.lines(one) == ["LOW: A cent is lost"] and not shop.lines(three)
 
     shop.patch.setenv("HARNESS_COLOPHON_BIN", "/nonexistent/x")
     said = shop.add("--text", "A cent is lost", "--to", one, ok=False)
     assert "Nothing is written." in said and "harness work add --text 'A cent" in said
 
 
-LONG = "### 4. MEDIUM — The handler forgets to look whether the same payment has come twice from one customer"
-REPORTS: list[tuple[str, list[str], list[str]]] = [
-    # A block of code is no list and no heading, and a heading goes on until the next one of its level.
-    ("## R-1 HIGH: A cent\n#### Where\n```sh\n## sum\n- a\n```\nIt grows.\n## Right\n- Paper", ["R-1 HIGH: A cent Where ```sh ## sum - a ``` It grows."], ["Right Paper"]),
-    # What stands below another one is one of its own, however deep it is.
-    ("### HIGH: First\nBad.\n\n- **LOW** Second\n  on a line\n- Backend\n  - **LOW** Third", ["HIGH: First Bad. Backend", "LOW** Second on a line", "LOW** Third"], []),
-    ("## Findings (HIGH / LOW)\n### HIGH\n1. A cent\n   - where\n2. A bill\n### HIGH: Bug\n### LOW\nNothing.", ["A cent where", "A bill", "HIGH: Bug"], ["Findings (HIGH / LOW)", "HIGH", "LOW Nothing."]),
-    (f"# HIGH: Top\nIt is.\n{LONG}\n", ["HIGH: Top It is.", LONG[4:]], []),
-    ("### 1. A cent is lost\n- **Severity:** CRITICAL\n- **File:** `totals.py`\n### 2. Fine\n- Paper", ["1. A cent is lost **Severity:** CRITICAL **File:** `totals.py`"], ["2. Fine Paper"]),
-    ("### HIGH: A cent\n- **Severity: HIGH**\n- **File:** x", ["HIGH: A cent **Severity: HIGH** **File:** x"], []),
-    ("## Findings\n1. A cent\n   - Severity: HIGH\n2. A bill\n   - Severity: LOW", ["A cent Severity: HIGH", "A bill Severity: LOW"], ["Findings"]),
-    ("## Findings\n- Severity: HIGH, a cent\n- Severity: LOW, a bill", ["Severity: HIGH, a cent", "Severity: LOW, a bill"], ["Findings"]),
-    # A block of code may begin in an entry, and one that never ends is named.
-    ("- ```sh\n  - x\n  ```\n### HIGH: Next\n```\n### LOW: Two", ["HIGH: Next ``` ### LOW: Two"], ["```sh - x ```", "The block of code in line 5 never ends, so all below it belongs to it."]),
-    # Who only speaks of a weight has found nothing, and a table is no text.
-    ("- **Verdict:** FIX (1 HIGH)\n- No LOW ones\n- **R-2 (LOW)** Margin", ["R-2 (LOW)** Margin"], ["**Verdict:** FIX (1 HIGH)", "No LOW ones"]),
-    ("## Table\n\n| 1 | HIGH | A cent |\n| - | - | - |\n", [], ["Table", "| 1 | HIGH | A cent | | - | - | - |"]),
+REPORTS: list[tuple[str, list[str], list[str], list[int]]] = [
+    # A heading goes on until the next one of its level, and a block of code is neither a list nor a heading.
+    ("## 1. HIGH: A cent\n#### Where\n```sh\n## sum\n- LOW a\n```\n- It grows.\n## Right\n- Paper", ["1. HIGH: A cent Where ```sh ## sum - LOW a ``` It grows."], ["Right Paper"], []),
+    ("# Report (1 of 2)\n- **LOW** Margin\n  - page 2\n- MEDIUM: Bill\n\nThe end, no HIGH one.", ["**LOW** Margin page 2", "MEDIUM: Bill"], ["Report (1 of 2)", "The end, no HIGH one."], []),
+    # All else is named with its line, and nothing is guessed.
+    ("## HIGH Issues\n### 1. A cent\n### 2. A bill", [], ["HIGH Issues", "1. A cent", "2. A bill"], [1]),
+    ("### 1. A cent\n- **Severity:** HIGH\n- Priority: Low", [], ["1. A cent", "**Severity:** HIGH Priority: Low"], [2, 3]),
+    ("### 1. A cent\n**Severity:** HIGH\nIt is off.\n### LOW: Paper\n## HIGH-LEVEL VIEW", ["LOW: Paper"], ["1. A cent", "**Severity:** HIGH It is off.", "HIGH-LEVEL VIEW"], [2, 5]),
+    ("### HIGH: A cent\n- **LOW** Paper\n### R-2 (LOW)\n### High: x", ["HIGH: A cent **LOW** Paper"], ["R-2 (LOW)", "High: x"], [2, 3, 4]),
+    ("- LOW Margin\n- Paper\n  - HIGH A cent\n```\nx", ["LOW Margin"], ["Paper", "HIGH A cent ``` x"], [2, 3, 4]),
+    ("| HIGH | A cent |\n\n- Paper", [], ["| HIGH | A cent | Paper"], []),
 ]  # fmt: skip
 
 
-@pytest.mark.parametrize(("text", "found", "rest"), REPORTS)
-def test_a_report_is_read_by_its_headings_and_lists(text: str, found: list[str], rest: list[str]) -> None:  # fmt: skip
+@pytest.mark.parametrize(("text", "found", "rest", "wrong"), REPORTS)
+def test_a_report_is_read_by_two_forms_and_all_else_is_named(text: str, found: list[str], rest: list[str], wrong: list[int]) -> None:  # fmt: skip
     got = pieces.findings(text)
-    assert [one.removeprefix("**") for one in got[0]] == found and got[1] == rest
-    words, all_ = re.compile(r"[A-Za-z]\w*"), " ".join([*got[0], *got[1]])
-    assert not Counter(words.findall(text)) - Counter(words.findall(all_)), "no word is lost"  # fmt: skip
+    assert got[:2] == (found, rest) and [at for at, _, _ in got[2]] == wrong
+
+
+def test_a_report_that_is_not_clear_is_not_filed(shop: Shop, tmp_path: Path) -> None:
+    piece, file = shop.ticket("Totals of a bill"), tmp_path / "VERDICT.md"
+    file.write_text("### LOW: Paper\n## HIGH Issues\n### A cent\n### A bill\n")
+    said = shop.add(str(file), "--to", piece, ok=False)
+    assert 'Line 2: "HIGH Issues" has 2 headings under it.' in said and pieces.FORM in said  # fmt: skip
+    file.write_text("- A cent is lost\n")
+    assert pieces.FORM in shop.add(str(file), "--to", piece, ok=False) and not shop.lines(piece)  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("tool", "how", "answer", "new"),
     [
         ("Bash", "colophon --workspace w issue create --json | head -4", {"stdout": '{\n  "id": "x",\n  "key": "EX-2",\n  "parent": "EX-1"'}, "EX-2"),
-        ("Bash", "colophon issue view EX-1; for i in 1 2; do /x/colophon issue create; done", {"stdout": "EX-1  Old\nUTF-8\nEX-2\nEX-3\n"}, "EX-2 EX-3"),
-        ("Bash", "# like colophon issue create\necho 'colophon issue create'; colophon issue view EX-2", {"stdout": "EX-2\n"}, ""),
-        ("Bash", "colophon issue view EX-1 --json && colophon issue create", {"stdout": '{\n  "key": "EX-1"\n}\n'}, ""),
+        ("Bash", "cat old; for i in 1 2; do /x/colophon issue create; done", {"stdout": "EX-1  Old\nUTF-8\nEX-2\nEX-3\n"}, "EX-2 EX-3"),
+        ("Bash", "# like colophon issue create\necho 'colophon issue create'; colophon issue comment EX-2 --body 'issue create'", {"stdout": "EX-2\n"}, ""),
+        ("Bash", "colophon issue view EX-2 --json && colophon issue create || true", {"stdout": '{\n  "key": "EX-2"\n}\n'}, ""),
         ("mcp__colophon__create_issues", "", [{"type": "text", "text": '{"issues":[{"key":"EX-2","parent":"EX-1"}]}'}], "EX-2"),
     ],
 )  # fmt: skip

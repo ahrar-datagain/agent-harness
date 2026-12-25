@@ -8,6 +8,7 @@ import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
+from itertools import takewhile
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import colophon_tickets
@@ -20,27 +21,29 @@ _COMMON: Final = frozenset(
     "the and for with that this not are its from has have but than then one can when only each which they their them there"
     " was were will what who any all does into".split()
 )
-# A line of a file: a heading, an entry of a list, or a table.
+# A line of a file: a heading, an entry of a list, or the beginning of a block of code.
 _HEAD: Final = re.compile(r"(#{1,6})\s+")
 _ITEM: Final = re.compile(r"(\s*)(?:[-*+]|\d+[.)])\s+")
 _CODE: Final = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)?(```+|~~~+)[^`]*$")
 _SENTENCE: Final = re.compile(r".{25,}?[.?!](?=\s|$)")
-# Behind a number of its own it is a count: "0 CRITICAL, 12 HIGH".
-_WEIGHT: Final = re.compile(
-    r"(?<![\s(*]\d )(?<![\s(*]\d\d )\b(?:CRITICAL|HIGH|MEDIUM|LOW)\b"
-)
-_NAMED: Final = r"(?:[Ss]everity|[Ww]eight|[Pp]riority)\W+"
-# In an entry it stands at the beginning, after a number or such a name at most, or in what is printed bold there.
-_FIRST: Final = re.compile(
-    rf"(?:\*\*[^*]*?|\W*(?:[A-Z][A-Z\d-]*\d\W+|{_NAMED})?){_WEIGHT.pattern}"
-)
-_LABEL: Final = re.compile(rf"\W*{_NAMED}{_WEIGHT.pattern}")
+# The two forms of a finding. Wherever else a weight stands at a beginning, nobody knows for certain what is meant.
+_W: Final = "(?:CRITICAL|HIGH|MEDIUM|LOW)"
+_WEIGHT: Final = re.compile(rf"\b{_W}\b")
+_HEADED: Final = re.compile(rf"(?:\d+[.)]?\s+)?{_W}(?:\s*[:—–]|\s+-)\s*\S")
+_LISTED: Final = re.compile(rf"(?:\*\*|\[)?{_W}\b(?!-\w)\W*\w")
+_NEAR: Final = re.compile(rf"(?!\s*\|)\W*(?:\*\*[^*]*?\b{_W}\b|(?:[A-Z][A-Z\d-]*\d\W+)?{_W}\b|(?i:{_W})\s*[:*\])]|(?i:severity|priority)\W+(?i:{_W})\b)")  # fmt: skip
+FORM: Final = "A finding is `### HIGH: what is wrong` with all about it below, or `- LOW: what is wrong` in a list that isn't indented."  # fmt: skip
 # What a ticket says of itself, and what goes into the note of its line. Whatever else it has would be lost with it.
 _ITSELF: Final = frozenset(
     "key project type summary description status status_category version rank parent reporter created_by created_at updated_at"
-    " permissions conversations_enabled can_link_creator client_ref watchers transitions due_at".split()
+    " permissions conversations_enabled can_link_creator client_ref transitions".split()
 )
-_ALONG: Final = ("priority", "labels", "components", "due", "fields")
+_ALONG: Final = ("priority", "labels", "components", "due", "due_at", "fields")
+_TIMES: Final = ("estimate_s", "remaining_s", "spent_s")
+# What an entry that its type has given to every ticket says of itself, and what Colophon says of its own counts.
+_GIVEN: Final = frozenset("id kind state title origin position human_required proof_required owner_mode".split())  # fmt: skip
+_COUNTS: Final = frozenset("todo_count criterion_count proof_missing human_count missing_definition".split())  # fmt: skip
+_REASON: Final = re.compile(r"Define at least one verifiable outcome in Definition of Done\.|(?:Finish|Verify|Provide evidence for) \d+ [a-z -]+\.")  # fmt: skip
 
 
 class No(HarnessError):
@@ -90,84 +93,67 @@ def opened(project: str) -> list[Piece]:
     return [Piece(row["key"], row["summary"], name.get(row["parent"], ""), lines[row["key"]]) for row in rows if row["type"] not in above]  # fmt: skip
 
 
-def findings(text: str) -> tuple[list[str], list[str]]:
-    """What a file says, one by one, and what is left out of it.
+def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]]]:
+    """What a file says, one by one, what is left out of it, and each line of which nobody knows for certain what is meant,
+    with its number and the reason.
 
-    Each line is read by three facts: inside a block of code or not, the level of its heading, and the depth of its list. A
-    finding is a heading or an entry with its weight, such as HIGH, and all below it until the next one of the same or a higher
-    level. A heading that is nothing but a weight gives it to what stands directly below. Without any weight each entry of a
-    list is one, or each paragraph. Tables are none."""
-    parts: list[tuple[int, str, list[str]]] = []
-    code, opened_at, gap = "", 0, True
+    Two forms count: a heading that begins with its weight, with all below it up to the next one of the same or a higher level,
+    and an entry of a list that isn't indented and begins with its weight."""
+    parts: list[tuple[int, int, str, list[str]]] = []
+    code, since, gap = "", 0, True
     for at, line in enumerate(text.expandtabs(4).splitlines(), 1):
         inside, mark = bool(code), _CODE.match(line)
         if inside:
             code = "" if mark and mark[1].startswith(code) and not line.strip(" `~") else code  # fmt: skip
         elif mark:
-            code, opened_at = mark[1], at
+            code, since = mark[1], at
         elif not line.strip(" -*_="):
             gap = True
             continue
         if not inside and (head := _HEAD.match(line)):
-            parts.append((len(head[1]), "head", [line[head.end() :]]))
+            parts.append((at, len(head[1]), "head", [line[head.end() :]]))
         elif not inside and (item := _ITEM.match(line)):
-            parts.append((7 + len(item[1]), "item", [line[item.end() :]]))
-        elif parts and (not gap or line[:1] in ("", " ")):
-            parts[-1][2].append(line)
+            parts.append((at, 7 + len(item[1]), "item", [line[item.end() :]]))
+        elif parts and (not gap or line[:1] in ("", " ")) and (inside or not _NEAR.match(line)):  # fmt: skip
+            parts[-1][3].append(line)
         else:
-            parts.append((7, "table" if line[0] == "|" else "text", [line]))
+            parts.append((at, 7, "text", [line]))
         gap = False
-    starts = _starts(parts)
-    above: list[int] = []
-    found = {n: list[str]() for n in starts}
-    rest: list[list[str]] = []
-    for n, (depth, kind, lines) in enumerate(parts):
-        while above and parts[above[-1]][0] >= depth:
-            above.pop()
-        if n in found:
-            above.append(n)
-        if above:
-            found[above[-1]] += lines
-        elif kind == "head" or not rest or _WEIGHT.search(" ".join(lines)):
+    wrong = [(since, "```", "begins a block of code that never ends")] if code else []
+    found, rest = list[list[str]](), list[list[str]]()
+    # The level of the heading whose finding we are in, whether we are in an entry, and the entries of this list without a weight.
+    over, entry, listed, plain = 0, False, False, list[tuple[int, str, str]]()
+    for n, (at, depth, kind, lines) in enumerate(parts):
+        first, head = lines[0].strip(), kind == "head"
+        entry = entry and depth > 7
+        if head:
+            over, listed, plain = over if depth > over else 0, False, []
+        heavy = _NEAR.match(first) or (head and _WEIGHT.search(first))
+        below = takewhile(lambda one: one[2] != "head" or one[1] > depth, parts[n + 1 :])  # fmt: skip
+        if heavy and head and (under := sum(one[1:3] == (depth + 1, "head") for one in below)):  # fmt: skip
+            wrong.append((at, first, f"has {under} heading{'s' * (under > 1)} under it. Write each one as `### HIGH: what is wrong`"))  # fmt: skip
+        elif heavy and over:
+            wrong.append((at, first, "has a weight of its own inside another finding"))
+        elif heavy and head and _HEADED.match(first):
+            over = depth
+            found.append([])
+        elif heavy and (kind, depth) == ("item", 7) and _LISTED.match(first):
+            entry = listed = True
+            found.append([])
+        elif heavy:
+            wrong.append((at, first, "has a weight, but isn't written as a finding"))
+        elif (kind, depth, over) == ("item", 7, 0):
+            plain.append((at, first, "has no weight, and others in its list have one"))
+        if listed:
+            wrong, plain = [*wrong, *plain], []
+        if over or entry:
+            found[-1] += lines
+        elif head or not rest or _WEIGHT.search(" ".join(lines)):
             rest.append([*lines])
         else:
             rest[-1] += lines
-    if code:
-        rest.append([f"The block of code in line {opened_at} never ends, so all below it belongs to it."])  # fmt: skip
-    return [" ".join(" ".join(one).split()) for one in found.values()], [" ".join(" ".join(one).split()) for one in rest]  # fmt: skip
-
-
-def _starts(parts: Sequence[tuple[int, str, list[str]]]) -> list[int]:
-    """Where a finding begins."""
-    found: list[int] = []
-    above: list[int] = []
-    # An entry that is a name and a weight, by what it stands below.
-    labels: defaultdict[int, list[int]] = defaultdict(list)
-    over = below = 0
-    for n, (depth, kind, lines) in enumerate(parts):
-        while above and parts[above[-1]][0] >= depth:
-            above.pop()
-        if kind == "item" and _LABEL.match(lines[0]):
-            labels[above[-1] if above else n].append(n)
-            continue
-        above.append(n)
-        if depth <= over:
-            over = below = 0
-        weights = {*_WEIGHT.findall(lines[0])}
-        if kind == "head" and len(weights) == 1 and not re.sub(rf"{_WEIGHT.pattern}|[Ff]indings|\W|\d", "", lines[0]):  # fmt: skip
-            over, below = depth, 0
-            continue
-        if over and kind in ("head", "item"):
-            below = below or depth
-        if (over and depth == below) or (len(weights) == 1 if kind == "head" else kind == "item" and _FIRST.match(lines[0])):  # fmt: skip
-            # One that has nothing of its own only stands above the others.
-            if found and found[-1] == n - 1 and parts[n - 1][0] < depth and len(parts[n - 1][2]) == 1:  # fmt: skip
-                found.pop()
-            found.append(n)
-    # It gives its weight to what it stands below. If several stand there, each is one of its own.
-    found += [n for one, its in labels.items() for n in ([one] if len(its) == 1 else its)]  # fmt: skip
-    lists = [depth for depth, kind, _ in parts if kind == "item"]
-    return sorted({*found}) or [n for n, (depth, kind, _) in enumerate(parts) if (kind == "item" and depth == min(lists) if lists else kind == "text")]  # fmt: skip
+    flat = [[" ".join(" ".join(one).split()) for one in some] for some in (found, rest)]
+    return flat[0], flat[1], sorted(wrong)
 
 
 def _words(text: str) -> Counter[str]:
@@ -211,37 +197,58 @@ def _ways(row: Row) -> list[str]:
     return [step["name"] for step in row["transitions"] if step.get("outcome") == "cancelled" and not step.get("person_only")]  # fmt: skip
 
 
-def _empty(value: Any) -> bool:
-    if isinstance(value, dict):
-        return all(map(_empty, cast(Row, value).values()))
-    return value in (None, "", 0) or value == []
+# `False` and 0 are none of these: somebody may have meant them.
+_NOTHING: Final[tuple[Any, ...]] = (None, "", [], {})
+
+
+def _said(value: Any) -> Any:
+    return {k: v for k, v in cast(Row, value).items() if v is not None} if isinstance(value, dict) else value  # fmt: skip
+
+
+def _own_list(row: Row) -> list[str]:
+    """What stands in the list of a ticket that its type hasn't given to every ticket."""
+    work = cast(Row, _said(row.get("work")) or {})
+    if not {"todo_count", "criterion_count", "blocked_reasons"} <= work.keys():
+        return ["work"]
+    found = [f"work.{name}" for name, value in work.items() if name not in (*_COUNTS, "blocked_reasons") and value != 0]  # fmt: skip
+    if not all(_REASON.fullmatch(str(one)) for one in work["blocked_reasons"]):
+        found.append("work.blocked_reasons")
+    # harness: allow-loop-io one read, and only for a ticket that has a list
+    items = _pages("work", "list", row["key"], of="items")[0] if work["todo_count"] or work["criterion_count"] else []  # fmt: skip
+    for item in items:
+        given = item["state"] == "open" and str(item.get("origin")).startswith("type:") and item.get("owner_mode") in (None, "unassigned")  # fmt: skip
+        found += [f"{name} in its list" for name, value in item.items() if name not in _GIVEN and value not in _NOTHING] or ([] if given else ["a list of its own"])  # fmt: skip
+    return [*dict.fromkeys(found)]
 
 
 def more(row: Row) -> list[str]:
-    """What a ticket holds beyond its text, by name. It is empty only if all of the ticket could be read, and is known."""
-    left = {name: value for name, value in row.items() if name not in (*_ITSELF, *_ALONG)}  # fmt: skip
-    found = [name for name in ("comments", "links", "evidence", "work", "context_summary") if row.get(name) is None]  # fmt: skip
+    """What a ticket holds beyond its text, by name. Whatever isn't known for certain counts, and so does what is missing."""
+    who = {"person": cast(Row, row.get("reporter") or {}).get("person")}
+    none: Row = {"items": [], "total": 0}
+    empty: dict[str, list[Any]] = {
+        **{"comments": [none], "links": [none], "evidence": [[]]},
+        # Whoever has opened it is told of it, always.
+        "watchers": [none, {"items": [who], "total": 1}],
+        "context_summary": [{"artifact_count": 0, "artifacts_visible": True}],
+    }
+    found = [name for name, fits in empty.items() if _said(row.get(name)) not in fits]
     if row["status_category"] != "todo":
         found.append("work that has begun")
     if not _ways(row):
         found.append("no step that closes it")
     # Everybody who is named is whoever has opened it.
-    for name, first in (("assignee", "reporter"), ("current_worker", "created_by")):
+    people = (("assignee", "reporter"), ("current_worker", "created_by"))
+    for name, first in people:
         its, known = cast(Row, row.get(name) or {}), cast(Row, row.get(first) or {})
-        left[name] = {k: v for k, v in its.items() if v != known.get(k)}
-    if shown := left.get("context_summary"):
-        left["context_summary"] = {**shown, "artifacts_visible": shown.get("artifacts_visible") is not True}  # fmt: skip
-    if work := left.pop("work", None):
-        if work["todo_count"] or work["criterion_count"]:
-            # What its type gives to every ticket says nothing about this one.
-            items = _pages("work", "list", row["key"], of="items")[0]
-            found += ["a list of its own"] if [one for one in items if one["state"] != "open" or not str(one.get("origin")).startswith("type:")] else []  # fmt: skip
-    return [*found, *(name for name, value in left.items() if not _empty(value))]
+        found += [name] if any(v != known.get(k) for k, v in its.items()) else []
+    known_ = {*_ITSELF, *_ALONG, *empty, "work", *(name for name, _ in people)}
+    found += [name for name, value in row.items() if name not in known_ and value not in _NOTHING and not (name in _TIMES and value == 0)]  # fmt: skip
+    return [*found, *_own_list(row)]
 
 
 def told(row: Row) -> str:
     """All that a ticket says, if there is nothing more in it."""
-    along = [f"{name}: {json.dumps(row[name], ensure_ascii=False)}" for name in _ALONG if not _empty(row.get(name))]  # fmt: skip
+    along = [f"{name}: {json.dumps(row[name], ensure_ascii=False)}" for name in _ALONG if row.get(name)]  # fmt: skip
     return " ".join(" ".join((f"{row['summary']}.", row.get("description") or "", *along)).split())  # fmt: skip
 
 
@@ -254,7 +261,7 @@ def line(key: str, text: str, row: Row | None = None) -> Row:
     if len(first) + len(end) > 255:
         first = first[: 254 - len(end)].rsplit(" ", 1)[0] + "…"
     id_ = uuid.uuid5(uuid.NAMESPACE_URL, f"harness\n{key}\n{row['key'] if row else text}")  # fmt: skip
-    return {"id": str(id_), "kind": "todo", "title": first + end} | ({"note": text} if text not in (first, f"{first}.") else {})  # fmt: skip
+    return {"id": str(id_), "kind": "todo", "title": first + end} | ({"note": text} if row or text != first else {})  # fmt: skip
 
 
 def put(key: str, lines: Sequence[Row], anew: bool) -> list[Row]:
@@ -278,10 +285,14 @@ def put(key: str, lines: Sequence[Row], anew: bool) -> list[Row]:
 
 def fold(row: Row, into: str) -> list[str]:
     """Close a ticket that is a line of another one now."""
+    why = f"It is a line of {into} now."
     try:
-        colophon_tickets.call(["issue", "move", row["key"], _ways(row)[0], "--if-version", str(row["version"]), "--comment", f"It is a line of {into} now.", "--json"])  # fmt: skip
+        colophon_tickets.call(["issue", "move", row["key"], _ways(row)[0], "--if-version", str(row["version"]), "--comment", why, "--json"])  # fmt: skip
     except colophon_tickets.TicketCallError:
-        # Another agent may have done the same.
-        if colophon_tickets.call(["issue", "view", row["key"], "--json"])["status_category"] != "done":  # fmt: skip
+        now = colophon_tickets.call(["issue", "view", row["key"], "--json"])
+        if now["status_category"] != "done":
             raise
+        # Another agent may have done the same, or something else.
+        if why not in [one.get("body") for one in now["comments"]["items"]]:
+            raise No("piece_closed", f"Somebody else has closed {row['key']} meanwhile. Its line stands in {into}: look whether it still belongs there.") from None  # fmt: skip
     return []
