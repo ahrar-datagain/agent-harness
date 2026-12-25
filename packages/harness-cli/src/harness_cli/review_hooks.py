@@ -2,13 +2,14 @@
 
 import argparse
 import io
+import json
 import os
 import shlex
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from harness_core import compact as compact_core
 from harness_core import paths, radar, scale, waiting
@@ -27,6 +28,9 @@ _MODULES: dict[Feature, str] = {
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
 }
+ASKS_A_PERSON: Final = frozenset(("codex",))
+"""These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
+writes there. Only a command does that somebody has typed for it."""
 
 
 def marker_name(feature: Feature) -> str:
@@ -320,6 +324,64 @@ def manage(
     return 0 if good and visited else 3
 
 
+def _starts(command: str) -> bool:
+    """Whether what an entry of ours starts is still there. Only for one that is proven to be written by the harness."""
+    try:
+        argv = shlex.split(command.split("\nexec ", 1)[1])
+        return os.access(argv[0], os.X_OK) and Path(argv[6], "harness_core").is_dir()
+    except IndexError, ValueError:
+        return False
+
+
+def _differs(
+    event: str, change: settings.Change, wanted: settings.Registration
+) -> tuple[str, bool]:
+    """How an entry of ours differs from what this version would write, and whether it does its work as it is."""
+    if not change.existing:
+        return f"{event} is not there", True
+    raw = json.loads((change.before or b"").decode("utf-8-sig"))
+    group: dict[str, Any] = raw[wanted.container][wanted.event][change.slot]
+    old: dict[str, Any] = group["hooks"][0]
+    new: dict[str, Any] = wanted.entry["hooks"][0]
+    how = [
+        text
+        for text, differs in (
+            (
+                f"may take {old.get('timeout')} seconds instead of {new.get('timeout')}",
+                old.get("timeout") != new.get("timeout"),
+            ),
+            (
+                "is for other tools",
+                group.get("matcher") != wanted.entry.get("matcher"),
+            ),
+            ("starts another command", old["command"] != new["command"]),
+        )
+        if differs
+    ]
+    if change.planned_stage:
+        how.append("was being changed when that was cut off")
+    works = old["command"] == new["command"] or _starts(old["command"])
+    return f"{event} {' and '.join(how) or 'is written in another way'}", works
+
+
+def _for_a_person(
+    code: str, name: str, command: str, found: Mapping[str, tuple[str, bool]]
+) -> Check:
+    works = all(good for _, good in found.values())
+    return Check(
+        "agents",
+        code,
+        "you",
+        f"{name} is not what this version would write: "
+        + ", ".join(text for text, _ in found.values())
+        + (". What is there works as before." if works else ". It no longer starts."),
+        "Codex asks you to approve each entry, so no repair changes one. To change them, run "
+        + command
+        + ", then approve them in Codex under /hooks.",
+        note=works,
+    )
+
+
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
@@ -358,14 +420,17 @@ def _runtime_check(
             else events_for(family, acp, binary == "codex")
         )
 
-        def plan(event: str) -> settings.Change:
+        def wanted(event: str) -> settings.Registration:
             if family == "compact":
                 spec = compact.entry(
                     event, root, conf, (path.parent / "projects").resolve()
                 )
             else:
                 spec = entry(family, event, root, binary == "codex", acp)
-            return settings.plan(path, root / event, registration=bind(spec, runtime))
+            return bind(spec, runtime)
+
+        def plan(event: str) -> settings.Change:
+            return settings.plan(path, root / event, registration=wanted(event))
 
         plans = {ev: plan(ev) for ev in events}
         absent = not any(c.existing or c.planned_stage for c in plans.values())
@@ -382,6 +447,9 @@ def _runtime_check(
         problems = [
             ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
         ]
+        if problems and binary in ASKS_A_PERSON:
+            differ = {ev: _differs(ev, plans[ev], wanted(ev)) for ev in problems}
+            return _for_a_person(code, name, fix, differ), False
         if problems and repair:
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
@@ -436,7 +504,10 @@ def _runtime_check(
 def inspect_runtime_hooks(
     config: paths.HarnessPaths, *, repair: bool = False
 ) -> tuple[list[Check], list[str]]:
-    """Inspect opted-in homes only. Registration verification does not grant provider trust."""
+    """Inspect opted-in homes only. Registration verification does not grant provider trust.
+
+    A repair changes nothing where a person has to approve it (`ASKS_A_PERSON`). There it says what differs, and which
+    command changes that."""
     checks: list[Check] = []
     changes: list[str] = []
     try:

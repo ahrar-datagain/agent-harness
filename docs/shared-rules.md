@@ -71,7 +71,7 @@ uv run harness onboard
 uv run harness doctor
 ```
 
-`onboard` also installs or repairs skill links. For rules it updates only an intact, older block and names each change. It never adds the first block. `doctor` reports what it finds. Start a new agent session to pick up changes.
+`onboard` also installs or repairs skill links. For rules it updates only an intact, older block and names each change. It never adds the first block. `harness doctor --fix` updates such a block in the same way. `doctor` reports what it finds. Start a new agent session to pick up changes.
 
 ## Remove the rules
 

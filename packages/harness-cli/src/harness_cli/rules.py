@@ -15,7 +15,7 @@ from .probes import Check
 
 OFFER = "Read them with uv run harness rules show. If you agree, run uv run harness rules add."
 CONSENT = (
-    "From now on harness onboard keeps this block up to date and tells you when it does. "
+    "From now on harness onboard and harness doctor --fix keep this block up to date and tell you when they do. "
     "harness rules remove takes it out."
 )
 DIFF = "Run uv run harness rules show and compare the marked lines in your editor."

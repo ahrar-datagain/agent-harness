@@ -1658,6 +1658,8 @@ def _install_release(
         print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
         return 3
     blocked = False
+    # So whoever installs a release sees at the end what came of it, however many lines there are.
+    placed = there = 0
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
         name = scanner.display(report.names[row.skill])
@@ -1668,6 +1670,8 @@ def _install_release(
             release=True,
         )
         blocked |= needs_user
+        placed += not needs_user and words != "already installed"
+        there += words == "already installed"
         print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
     for home, name in report.retired:
         blocked = True
@@ -1682,7 +1686,9 @@ def _install_release(
         print(SHUT)
     print(
         f"Skills come from the installed release {(report.found.revision or '')[:12]}. "
-        "Installing a new release updates them."
+        f"{placed} {'would be placed' if args.dry_run else 'placed now'}, {there} were there already, "
+        f"{len(report.rows) - placed - there} left as they are. "
+        "After the next installation run harness skills install again."
     )
     if blocked:
         return 3

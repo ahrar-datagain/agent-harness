@@ -2,17 +2,21 @@
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 import harness_cli
-from harness_cli import onboarding
-from harness_core import paths
-from harness_core.guard import codex
+from harness_cli import onboarding, review_hooks
+from harness_core import paths, waiting
+from harness_core.guard import codex, settings
+
+from .conftest import activate
 
 
 @pytest.fixture
@@ -82,8 +86,6 @@ def test_doctor_repairs_only_opted_in_hooks(
     "damage", ["interpreter", "module", "edited", "missing_launcher"]
 )
 def test_unrepairable_settings_are_preserved(home: Path, damage: str) -> None:
-    from harness_cli import review_hooks
-
     assert harness_cli.main(["compact", "add"]) == 0
     file = home / ".claude/settings.json"
     if damage == "interpreter":
@@ -109,8 +111,6 @@ def test_unrepairable_settings_are_preserved(home: Path, damage: str) -> None:
 def test_repair_does_not_enrol_other_profiles(
     home: Path, hook_install: Callable[[Path, str], Path]
 ) -> None:
-    from harness_cli import review_hooks
-
     base = home / ".t3/userdata/providers/antigravity"
     first = base / "one/config"
     first.mkdir(parents=True)
@@ -135,7 +135,6 @@ def test_repair_does_not_enrol_other_profiles(
 def test_binding_preserves_installed_templates(home: Path) -> None:
     """Compare every bound definition to the original builder run inside the same venv."""
     from harness_cli import compact as cli_compact
-    from harness_cli import review_hooks
     from harness_core import compact, scale
 
     cfg = paths.resolve()
@@ -185,3 +184,185 @@ def test_remove_refuses_replaced_checkpoint_directory(home: Path) -> None:
     assert harness_cli.main(["compact", "remove"]) == 3
     assert settings.read_bytes() == before
     assert (target / "keep").read_text() == "protected"
+
+
+# --- what a person has approved ------------------------------------------------------------------------------------------
+
+SOMEBODY = {
+    "SessionStart": 3,
+    "PostToolUse": 2,
+    "Stop": 1,
+    "SessionEnd": 1,
+    "UserPromptSubmit": 1,
+}
+"""How many entries of other programs stand there for each event."""
+
+
+def _nothing(*_: object) -> dict[str, Any]:
+    return {"hooks": []}
+
+
+def _five(_: str) -> int:
+    return 5
+
+
+def _nobody_asks(*_: object, **__: object) -> dict[str, Any]:
+    raise AssertionError("Codex was asked")
+
+
+@pytest.fixture
+def approved(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The entries of Codex as an earlier version has written them, between those of others. A person has approved each."""
+    file = home / ".codex/hooks.json"
+    file.parent.mkdir()
+    others = {
+        event: [
+            {
+                "hooks": [
+                    {"type": "command", "command": f"other {event} {n}", "timeout": 5}
+                ]
+            }
+            for n in range(number)
+        ]
+        for event, number in SOMEBODY.items()
+    }
+    file.write_text(json.dumps({"hooks": others}, indent=2))
+    with monkeypatch.context() as earlier:
+        earlier.setattr(review_hooks, "limit", _five)
+        earlier.setattr(waiting, "CODEX_EVENTS", ())
+        earlier.setattr(codex, "listing", _nothing)
+        for family in (["radar", "hooks"], ["scale"]):
+            harness_cli.main([*family, "add", "--agent", "codex"])
+    assert file.read_text().count("agent-harness-") >= 6
+    assert "agent-harness-waiting" not in file.read_text()
+    monkeypatch.setattr(codex, "listing", _nobody_asks)
+    return file
+
+
+def _repair(
+    capsys: pytest.CaptureFixture[str], *flags: str
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    capsys.readouterr()
+    with patch.object(onboarding, "inspect", return_value=onboarding.Inspection()):
+        harness_cli.main(["doctor", "--json", *flags])
+    said = json.loads(capsys.readouterr().out)
+    return {check["code"]: check for check in said["checks"]}, said["changes"]
+
+
+def test_no_repair_rewrites_what_a_person_has_approved(
+    home: Path, approved: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A day that happened: the next version gave the start of a session more time, and brought the waiting messages. The
+    repair wrote both, and Codex would have asked again, or left out what was approved already."""
+    claude = home / ".claude/settings.json"
+    with patch.object(review_hooks, "limit", return_value=5):
+        assert harness_cli.main(["scale", "add", "--agent", "claude"]) == 0
+    before = approved.read_bytes(), approved.stat().st_ino
+    rows, changes = _repair(capsys, "--fix")
+    assert (approved.read_bytes(), approved.stat().st_ino) == before
+    assert not any("Codex" in change for change in changes)
+    # It goes on with the rest: nobody has to approve anything in Claude Code.
+    assert any("Claude Code scale" in change for change in changes), changes
+    assert '"timeout":15' in claude.read_text()
+    scale, radar = (rows[f"hooks.{x}.codex.runtime"] for x in ("scale", "radar"))
+    for row, family in ((scale, "scale"), (radar, "radar hooks")):
+        assert (row["state"], row["note"]) == ("you", True)
+        assert "SessionStart may take 5 seconds instead of 15." in row["message"]
+        assert "works as before" in row["message"] and "PostToolUse" not in row["message"]  # fmt: skip
+        assert f"{family} add --agent codex, then approve" in row["next"]
+    missing = rows["hooks.waiting.codex.runtime"]
+    assert "AfterStep is not there, PostToolUse is not there" in missing["message"]
+    assert "radar hooks add --agent codex" in missing["next"] and missing["note"]
+    # The same without --fix, and the command that is named does change them.
+    assert _repair(capsys)[0]["hooks.scale.codex.runtime"] == scale
+    with patch.object(codex, "listing", return_value={"hooks": []}):
+        harness_cli.main(["scale", "add", "--agent", "codex"])
+    assert approved.read_bytes() != before[0]
+    assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
+    # Somebody puts the approved file back. That holds as well, and the command works again.
+    approved.write_bytes(before[0])
+    assert not _repair(capsys, "--fix")[1] and approved.read_bytes() == before[0]
+    with patch.object(codex, "listing", return_value={"hooks": []}):
+        harness_cli.main(["scale", "add", "--agent", "codex"])
+    assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("day", "said", "optional"),
+    [
+        ("a person has changed one", "edited, duplicated or ownership unverified", False),
+        ("the version that it starts is gone", "It no longer starts", False),
+        ("another version, and the old one is there", "SessionStart may take 5 seconds instead of 15 and starts another command", True),
+        ("half of the file is written", "edited, duplicated or ownership unverified", False),
+        ("no release is installed", "launcher_missing", False),
+        ("only entries of others", "", False),
+        ("Codex is not installed", "", False),
+    ],
+)  # fmt: skip
+def test_the_days_on_which_a_repair_leaves_the_file_of_codex(
+    home: Path,
+    approved: Path,
+    capsys: pytest.CaptureFixture[str],
+    hook_install: Callable[[Path, str], Path],
+    day: str,
+    said: str,
+    optional: bool,
+) -> None:
+    raw = json.loads(approved.read_text())
+    if day == "a person has changed one":
+        text = approved.read_text()
+        at = text.index("agent-harness-scale-v1-SessionStart")
+        approved.write_text(
+            text[:at] + text[at:].replace('"timeout":5', '"timeout":60', 1)
+        )
+    elif day.startswith(("the version", "another version")):
+        hook_install(home, "second")
+        if day.startswith("the version"):
+            shutil.rmtree(home / "first")
+    elif day.startswith("half"):
+        approved.write_bytes(approved.read_bytes()[:-20])
+    elif day == "no release is installed":
+        (home / ".local/bin/harness").unlink()
+    elif day == "only entries of others":
+        raw["hooks"] = {
+            event: [g for g in groups if "agent-harness" not in json.dumps(g)]
+            for event, groups in raw["hooks"].items()
+        }
+        approved.write_text(json.dumps(raw))
+    elif day == "Codex is not installed":
+        approved.parent.rename(home / "gone")
+    file = approved if approved.exists() else home / "gone/hooks.json"
+    before = file.read_bytes(), file.stat().st_ino
+    rows, changes = _repair(capsys, "--fix")
+    assert (file.read_bytes(), file.stat().st_ino) == before and not changes
+    assert approved.parent.exists() == (day != "Codex is not installed")
+    row = rows.get("hooks.scale.codex.runtime")
+    assert (row is not None) == bool(said), rows
+    if row:
+        assert said in row["message"] and row["note"] == optional
+        assert row["state"] == ("unknown" if "launcher" in said else "you")
+
+
+def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where nobody has to approve anything it repairs. Then the change of the other one stays."""
+    assert harness_cli.main(["scale", "add", "--agent", "claude"]) == 0
+    (home / "first").rename(home / "older")
+    activate(home, "second")
+    file = home / ".claude/settings.json"
+    save = settings.Change.save
+
+    def late(change: settings.Change) -> None:
+        file.write_text(file.read_text().replace("{", '{"theirs":1,', 1))
+        monkeypatch.setattr(settings.Change, "save", save)
+        save(change)
+
+    monkeypatch.setattr(settings.Change, "save", late)
+    rows, _ = _repair(capsys, "--fix")
+    assert json.loads(file.read_text())["theirs"] == 1
+    assert rows["hooks.scale.claude.runtime"]["state"] == "you"
+    # The next one finds it as it is and repairs it.
+    rows, changes = _repair(capsys, "--fix")
+    assert rows["hooks.scale.claude.runtime"]["state"] == "ok" and changes
+    assert json.loads(file.read_text())["theirs"] == 1

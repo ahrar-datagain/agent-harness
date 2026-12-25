@@ -196,10 +196,12 @@ one without where the launcher leads elsewhere.
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
 
 `harness skills install`, `harness onboard` and `harness doctor --fix` do the
-same three things and nothing else. They create a missing placement from the
+same three things with placements. They create a missing placement from the
 bundle. They repair a placement that already comes from a release. They leave
-every other placement exactly as it is and print its row. Only
-`harness skills move` changes where an existing placement comes from. Without a
+every other placement exactly as it is and print its row. `harness skills
+install` does nothing else, so it is the one for after an installation. The
+other two also look after the rest of the setup. Only `harness skills move`
+changes where an existing placement comes from. Without a
 usable bundle all three place nothing and exit 3. `harness skills install`
 refuses `--release-root` there (`skill_release_only`). The low-level
 `harness skills repair` and `harness skills check --repair` are refused there
@@ -390,10 +392,21 @@ back. Commands that only read never wait.
 ### When the next release is installed
 
 One digest names the whole bundle, so after an installation every link leads to
-the earlier bundle and doctor marks it `[fix]`. `harness doctor --fix` then
-exchanges each link for one into the new bundle. The exchange is one step: at
-every moment the name leads to a complete, verified skill, either the earlier
-one or the new one. The earlier bundle stays on disk.
+the earlier bundle and doctor marks it `[fix]`. `harness skills install` then
+exchanges each link for one into the new bundle. It belongs to the installation,
+as its last step, once the release record is written:
+
+```sh
+"$HOME/.local/bin/harness" skills install
+```
+
+It touches skill placements and nothing else, no hook and no setting. Its last
+line says how many it placed, how many were there already and how many it left.
+Exit 3 means that it left something that is somebody's own, or comes from a
+checkout. The rest is done all the same. `harness doctor --fix` does it too.
+
+The exchange is one step: at every moment the name leads to a complete, verified
+skill, either the earlier one or the new one. The earlier bundle stays on disk.
 
 A session that reads a skill during the exchange gets one of the two. For a
 skill the release did not change, both hold the same bytes, so the session
@@ -426,13 +439,22 @@ After installing verified wheels in their durable environment and switching the
 stable launcher, run these checks as the owner of the provider settings.
 
 ```sh
-"$HOME/.local/bin/harness" doctor --fix
+"$HOME/.local/bin/harness" skills install
 "$HOME/.local/bin/harness" doctor --json
 ```
 
 Check the output for each provider where you previously enabled Radar, scale
-or compaction. Doctor uses ownership receipts to re-register those families.
-An absent family stays off. A changed or unowned entry requires inspection.
+or compaction. `harness doctor --fix` re-registers those families for Claude Code
+and Antigravity, by its ownership receipts. An absent family stays off, only the
+waiting messages come with Radar. A changed or unowned entry requires inspection.
+
+**What a person has approved in Codex no repair rewrites.** Codex runs an entry
+only after somebody has approved it, and asks again once a word in it has
+changed. So where an entry differs from what the new version would write, doctor
+names it, says how it differs and which command changes it, for example
+`harness scale add --agent codex`. As long as the entry does its work, that line is
+optional. After the command, approve the entries in Codex under `/hooks`.
+
 Run the matching status command for each opted-in provider, for example
 `harness radar hooks status --agent codex`, `harness scale status --agent codex`
 or `harness compact status --agent claude`. Confirm that current Codex commands

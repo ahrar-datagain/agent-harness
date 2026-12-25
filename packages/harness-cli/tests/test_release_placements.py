@@ -292,6 +292,40 @@ def test_a_missing_placement_is_created_from_the_bundle(
     assert f"Skills come from the installed release {REV_A[:12]}." in out
 
 
+def test_after_an_installation_one_command_brings_the_skills_and_touches_nothing_else(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Three versions came in one day, and the links of two skills still led to the text of the day before."""
+    agent(home, "claude")
+    agent(home, "codex")
+    release(tmp_path, REV_A)
+    run(capsys, "skills", "install")
+    own = folders(home)["claude"] / "example"
+    own.unlink()
+    own.mkdir()
+    (own / "SKILL.md").write_text("Somebody's own.")
+    others = [home / ".codex/hooks.json", home / ".claude/settings.json"]
+    for file in others:
+        file.parent.mkdir(exist_ok=True)
+        file.write_text('{"hooks": {"Stop": []}}')
+    before = [(file.read_bytes(), file.stat().st_ino) for file in others]
+
+    pin = release(tmp_path, REV_B, "Text of the next release.")
+    link = folders(home)["claude"] / "second"
+    code, out, _ = run(capsys, "skills", "install", "--dry-run")
+    assert code == 3 and "3 would be placed, 0 were there already, 1 left" in out
+    assert "Text of the installed release." in (link / "SKILL.md").read_text()
+    code, out, _ = run(capsys, "skills", "install")
+    assert (
+        code == 3 and "3 placed now, 0 were there already, 1 left as they are." in out
+    )
+    assert os.readlink(link) == str(store_root(pin) / "skills/second")
+    assert (own / "SKILL.md").read_text() == "Somebody's own."
+    code, out, _ = run(capsys, "skills", "install")
+    assert "0 placed now, 3 were there already, 1 left as they are." in out
+    assert [(file.read_bytes(), file.stat().st_ino) for file in others] == before
+
+
 @pytest.mark.parametrize(
     ("state", "code_name", "sentence"),
     [
