@@ -29,7 +29,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from harness_core import files, neighbours, paths, t3_runs, threads
+from harness_core import files, migration_view, neighbours, paths, t3_runs, threads
 from harness_core.errors import HarnessError
 
 HEARD: Final = "heard"
@@ -55,6 +55,8 @@ _READ: Final = 4000
 that takes as long as all that is said there may take together."""
 _STEP_S: Final = 0.1
 """So long a step waits for a list that somebody is writing in. No signal ends such a wait. The next look tries again."""
+_VAULT_SAYS: Final = 600
+"""So much room has what the vault says of a password. With less it is asked at a later step."""
 
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
@@ -146,7 +148,7 @@ _WHERE: Final = f"""
      WHERE t.thread_id = k.value
 """
 
-_FORM: Final = 1
+_FORM: Final = 2
 """One more for each table that comes to these."""
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS threads(
@@ -160,6 +162,7 @@ CREATE TABLE IF NOT EXISTS notes(
  id INTEGER PRIMARY KEY, matter INTEGER NOT NULL, at REAL NOT NULL, state TEXT NOT NULL, said TEXT NOT NULL, who TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS notes_matter ON notes(matter, id);
 CREATE INDEX IF NOT EXISTS about_word ON about(thread, at);
+CREATE TABLE IF NOT EXISTS unhanded(thread TEXT PRIMARY KEY, since TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS heirs(thread TEXT NOT NULL, old TEXT NOT NULL, PRIMARY KEY(thread, old)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS brought(
  thread TEXT NOT NULL, at TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at)) WITHOUT ROWID;
@@ -177,7 +180,8 @@ where T3 may have left them out. `going` has the threads that can go at any mome
 when somebody last looked, and `packed` the text of the words of such a thread, `of`. `arrived` has the moves that brought a
 list here, so that none is taken in twice, and `went` the threads whose list is on another machine now, or with another
 thread here if `machine` is empty. What stood here stays, and is no longer counted here.
-`heirs.thread` has read what the finished thread `old` has left open."""
+`heirs.thread` has read what the finished thread `old` has left open. `unhanded` says since when a thread has something
+typed in it that did not go to the vault yet, because `harness desk` has read it first."""
 
 type Word = tuple[str, str]
 """A thread, and the time at which it was typed there."""
@@ -371,7 +375,7 @@ def handles(words: Iterable[Word]) -> dict[Word, str]:
 class _Text(NamedTuple):
     plain: str
     files: str
-    """Each picture and file by its path, one in a line."""
+    """Under which name a password lies that was taken out, and each picture and file by its path, one in a line."""
     begins: str
     size: int
     """How many letters there are in all."""
@@ -400,6 +404,7 @@ def _shown(
     files_: Callable[[], Mapping[str, str]] = dict,
     on: str = "",
     most: int = 0,
+    names: Callable[[], Collection[str]] = tuple,
 ) -> _Text:
     """A word as somebody reads it who was not there. A summary keeps no picture, so each one is named with its file. For
     another machine also with the name of this one, because T3 takes no picture along."""
@@ -407,7 +412,12 @@ def _shown(
 
     text = "" if text.strip() == ATTACHMENT_ONLY else text
     size = len(text)
-    text = credential_text_without(text[:most] if most else text)
+    typed = text[:most] if most else text
+    text = credential_text_without(typed)
+    lying = ", ".join(names()) if text != typed else ""
+    if lying:
+        # On another machine it stands there as it was when the thread left. The vault can have another name for it later.
+        lying = f"[It {f'lay on {on}' if on else 'lies'} in the vault as {lying}]"
     lies: Mapping[str, str] = files_() if attached else {}
 
     def link(found: re.Match[str]) -> str:
@@ -425,7 +435,7 @@ def _shown(
         named.append(f"[{what}{on and f' on {on}'}: {at or 'T3 no longer has it'}]")
     alone = "[picture]" if any("[Picture" in one for one in named) else "[file]"
     begins = threads.one_line(plain, 90) or (alone if named else "(empty)")
-    return _Text(plain, "\n".join(named), begins, size)
+    return _Text(plain, "\n".join(filter(None, [lying, *named])), begins, size)
 
 
 def credential_text_without(text: str) -> str:
@@ -441,6 +451,15 @@ def credential_text_without(text: str) -> str:
     return "".join([*out, text[last:]])
 
 
+def _lies_as(words: Collection[Word]) -> Mapping[Word, Collection[str]]:
+    """Under which names the vault has what was typed into these words. Nothing for one that it does not know, or not yet."""
+    from harness_core import vault
+
+    with suppress(OSError, sqlite3.Error, HarnessError):
+        return vault.typed_names(paths.resolve(), words)
+    return {}
+
+
 class _Texts:
     """What was typed. Each word is made readable when somebody asks for it, because of hundreds only a few are shown."""
 
@@ -450,10 +469,13 @@ class _Texts:
         on: str = "",
         most: int = 0,
     ) -> None:
-        lies = cache(_files)
+        # Both are asked for once, and only if a word has a picture, or had a password.
+        lies, names = cache(_files), cache(lambda: _lies_as([*raw]))
 
         def made(word: Word) -> _Text:
-            return _shown(*raw[word], lies, on, most) if word in raw else _GONE
+            if word not in raw:
+                return _GONE
+            return _shown(*raw[word], lies, on, most, lambda: names().get(word, ()))
 
         self.of = cache(made)
 
@@ -532,12 +554,18 @@ class _Known(NamedTuple):
     leads: bool
     came: str
     """When this thread came here from another machine with a list. That is a break as well."""
+    line: str
+    """What the vault says of a password that has just been typed."""
 
 
-def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Known:
-    """Write down which words have come since the last time. Only which, and nothing is written if there are none."""
+def _take_in(
+    state: Path, t3: Any, me: str, now: float, wait: float = 5, vault: bool = False
+) -> _Known:
+    """Write down which words have come since the last time. Only which, and nothing is written if there are none. With
+    `vault` whatever a person has typed since then also goes to the vault, once. This is for the thread itself between two
+    steps, because only there somebody reads what the vault says. Whoever else looks first only writes down since when."""
     unpack(state, t3, wait)
-    row, away, arrived = None, None, ""
+    row, away, arrived, late = None, None, "", None
     with _opened(state, wait) as db:
         if db:
             ask = "SELECT read, shown, told, leads FROM threads WHERE thread = ?"
@@ -546,6 +574,8 @@ def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Kno
             away = db.execute(ask, (me,)).fetchone()
             ask = "SELECT max(at) FROM arrived WHERE thread = ?"
             arrived = str(db.execute(ask, (me,)).fetchone()[0] or "")
+            ask = "SELECT since FROM unhanded WHERE thread = ?"
+            late = db.execute(ask, (me,)).fetchone() if vault else None
     if away and (there := _where(t3, [me]).get(me)) and not there.left:
         # T3 has it here again under the same address, without a list from there. So it has the one that it left here.
         with _writing(state, wait) as db:
@@ -557,12 +587,15 @@ def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Kno
         begun = t3.execute(_WROTE, (me,)).fetchone()[0] or 0
         row = (_stamp(now - AGAIN_S), _broke(t3, me, ""), 0.0, int(begun))
     read, shown, told, led = row
-    rows = t3.execute(_NEW, (me, read)).fetchall()
-    came = [
-        (me, str(at), str(came_at))
-        for came_at, at, typed, text, _ in rows
-        if typed and not _COMMAND.match(str(text or ""))
+    since = late[0] if late else read
+    rows = t3.execute(_NEW, (me, min(since, read))).fetchall()
+    typed = [
+        (str(came_at), str(at), str(text or ""))
+        for came_at, at, by_hand, text, _ in rows
+        if by_hand and not _COMMAND.match(str(text or ""))
     ]
+    came = [(me, at, came_at) for came_at, at, _ in typed]
+    typed = [one for one in typed if one[0] > since]
     if came:
         # The last message comes again at each look, because two can come at the same moment.
         ask = "SELECT thread, at FROM words WHERE thread = ? AND at IN (SELECT value FROM json_each(?))"
@@ -572,7 +605,10 @@ def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Kno
         came = [word for word in came if word[:2] not in known]
     leads = int(bool(led or any(row[4] for row in rows)))
     upto = max([read, *(str(row[0]) for row in rows)])
-    if first or came or upto != read or leads != led:
+    said = list[str]()
+    if first or came or upto != read or leads != led or late:
+        # Loaded here, because that takes a moment, and below nobody else can write.
+        hand = _vault(t3, me) if vault and typed else None
         with _writing(state, wait) as db:
             db.executemany("INSERT OR IGNORE INTO words VALUES(?, ?, ?, 0)", came)
             db.execute(
@@ -580,61 +616,95 @@ def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Kno
                 " SET read = max(read, excluded.read), leads = max(leads, excluded.leads)",
                 (me, upto, shown, told, leads),
             )
+            if vault:
+                db.execute("DELETE FROM unhanded WHERE thread = ?", (me,))
+                # If the time is over between this and the end, it goes there again, and the vault knows it.
+                # harness: allow-loop-io a message or two since the last look, and the vault takes each by itself
+                said = [hand(at, text) for _, at, text in typed] if hand else []  # fmt: skip
+            elif typed:
+                db.execute("INSERT OR IGNORE INTO unhanded VALUES(?, ?)", (me, since))
             if first:
                 # Of a conversation without another agent nothing is needed for long.
                 old = (_stamp(now - MONTH_S),)
                 db.execute("DELETE FROM words WHERE came < ? AND thread IN (SELECT thread FROM threads WHERE leads = 0)", old)  # fmt: skip
                 db.execute("DELETE FROM threads WHERE leads = 0 AND read < ?", old)
-    _keep_up(state, t3, me, now, wait)
-    return _Known(shown, told, bool(leads), arrived)
+    # What the vault says is said once. So this must not take it along, and the next step tries it again.
+    with suppress(HarnessError):
+        _keep_up(state, t3, me, now, wait)
+    line = "\n".join(dict.fromkeys(filter(None, said)))
+    return _Known(shown, told, bool(leads), arrived, line)
+
+
+def _vault(t3: Any, me: str) -> Callable[[str, str], str]:
+    """Hands over what was typed at a time. A hook can run anywhere, so T3 says in which project."""
+    from harness_core import vault_take
+
+    here, conf = _where(t3, [me]).get(me), paths.resolve()
+    return lambda at, text: vault_take.typed(conf, me, at, text, here.root if here else "")  # fmt: skip
 
 
 def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
-    """What a thread is told between two steps: after a break what is still open, word for word, and else which words
-    have no note yet. At the beginning of a turn also what a finished thread has left open, once. Nothing for a thread that
-    only the owner writes to. Whatever does not fit does not count as said, and comes at a later step."""
+    """What a thread is told between two steps: what the vault says of a password that was just typed, and in a thread that
+    agents write to also what `_open_ones` says of the owner's words."""
     with _t3() as t3:
-        known = _take_in(state, t3, me, now, _STEP_S)
+        known = _take_in(state, t3, me, now, _STEP_S, room >= _VAULT_SAYS)
         if not known.leads:
+            return known.line
+        try:
+            left = max(0, room - len(known.line) - 2) if known.line else room
+            said = _open_ones(state, t3, known, me, now, begins, left)
+        except migration_view.Late, HarnessError, sqlite3.Error:
+            # Nobody says this line a second time, and the other half comes at a later step.
+            if known.line:
+                return known.line
+            raise
+    return "\n\n".join(filter(None, (known.line, said)))
+
+
+def _open_ones(
+    state: Path, t3: Any, known: _Known, me: str, now: float, begins: bool, room: int
+) -> str:
+    """After a break what is still open, word for word, and else which words have no note yet. At the beginning of a turn
+    also what a finished thread has left open, once. Whatever does not fit does not count as said, and comes at a later
+    step."""
+    broke, of = _broke(t3, me, known.came), set[str]()
+    with _opened(state, _STEP_S) as db:
+        if db is None:
             return ""
-        broke, of = _broke(t3, me, known.came), set[str]()
-        with _opened(state, _STEP_S) as db:
-            if db is None:
-                return ""
-            ask, said = "SELECT old FROM heirs WHERE thread = ?", ""
-            old = {row[0] for row in db.execute(ask, (me,))}
-            if broke > known.shown or begins:
-                held = _held(db, t3, now, me)
-                of, why = (
-                    _behind(held, me),
-                    (
-                        "Another thread of this project is finished and has left this open. It is yours now, until somebody"
-                        " else notes something of it:"
-                    ),
-                )
-                if broke > known.shown:
-                    of.add(me)
-                    why = (
-                        "What the owner has said and what is not done yet, word for word, because you began anew at"
-                        f" {_clock(_seconds(broke), now, zone())} and a summary does not say what became of it:"
-                    )
-                else:
-                    of -= old
-                again = _again(db, t3, held, of, why, now, room)
-                if again is None:
-                    return ""
-                said = again
-            if not said:
-                said = _reminds(db, t3, known, {me, *old}, me, now, room)
-                if not said and broke <= known.shown:
-                    return ""
-        # Last of all. If the time is over before, nobody has read it, and it comes again.
-        with _writing(state, _STEP_S) as db:
-            db.execute(
-                "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
-                (broke, now if said else known.told, me),
+        ask, said = "SELECT old FROM heirs WHERE thread = ?", ""
+        old = {row[0] for row in db.execute(ask, (me,))}
+        if broke > known.shown or begins:
+            held = _held(db, t3, now, me)
+            of, why = (
+                _behind(held, me),
+                (
+                    "Another thread of this project is finished and has left this open. It is yours now, until somebody"
+                    " else notes something of it:"
+                ),
             )
-            db.executemany("INSERT OR IGNORE INTO heirs VALUES(?, ?)", [(me, one) for one in of - {me}])  # fmt: skip
+            if broke > known.shown:
+                of.add(me)
+                why = (
+                    "What the owner has said and what is not done yet, word for word, because you began anew at"
+                    f" {_clock(_seconds(broke), now, zone())} and a summary does not say what became of it:"
+                )
+            else:
+                of -= old
+            again = _again(db, t3, held, of, why, now, room)
+            if again is None:
+                return ""
+            said = again
+        if not said:
+            said = _reminds(db, t3, known, {me, *old}, me, now, room)
+            if not said and broke <= known.shown:
+                return ""
+    # Last of all. If the time is over before, nobody has read it, and it comes again.
+    with _writing(state, _STEP_S) as db:
+        db.execute(
+            "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
+            (broke, now if said else known.told, me),
+        )
+        db.executemany("INSERT OR IGNORE INTO heirs VALUES(?, ?)", [(me, one) for one in of - {me}])  # fmt: skip
     return said
 
 

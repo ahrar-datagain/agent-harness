@@ -62,7 +62,7 @@ came, and by that they are told apart. A command such as `/compact` is no word.
 | Somebody moves it in T3 without `harness move` | The list stays on the old machine, and all others say so. Its words are there as long as nobody deletes the old entry in T3 |
 | Two notes at the same moment | Both count, one after the other |
 | T3 has deleted a message | The matter stays, and says that the words are gone |
-| A password in a message | It is shown nowhere, also not in the list that moves. "The password is wrong on that page" stays as it was said |
+| A password in a message | It is shown nowhere, also not in the list that moves. At the next step of that thread it goes into the [vault](vault.md) by itself, and the word says under which name it lies there. "The password is wrong on that page" stays as it was said |
 | Two projects on one machine | Each sees its own. A number of the other project is refused |
 | First time on a machine | Only words from then on are asked for, and those of the ten minutes before |
 | T3 is busy, or has another form after an update | The step goes on. `harness desk open` says that it could not read, never that nothing is open. The radar names it |

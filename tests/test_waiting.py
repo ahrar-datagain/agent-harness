@@ -802,14 +802,16 @@ def test_a_slow_part_beside_them_never_costs_the_messages(
 
 
 def test_what_every_step_loads_is_small() -> None:
-    """A shown text needs the rule for passwords, and that takes a fifth of the time that all of them have."""
+    """A shown text needs the rule for passwords, and that takes a fifth of the time that all of them have. A message that
+    a person has just typed also needs the vault."""
     ask = (
         "import sys; from harness_core import waiting, desk, words; print(*sys.modules)"
     )
     ran = subprocess.run([sys.executable, "-c", ask], capture_output=True, check=True, timeout=20)  # fmt: skip
     loaded = ran.stdout.decode().split()
     assert "harness_core.words" in loaded
-    assert not {"harness_core.credential_text", "harness_core.leak"} & {*loaded}
+    heavy = {"credential_text", "leak", "vault", "vault_take"}
+    assert not {f"harness_core.{one}" for one in heavy} & {*loaded}
 
 
 def test_codex_reads_it_by_the_entries_that_are_trusted_already(

@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,11 +24,14 @@ import harness_cli
 from harness_cli import move as command
 from harness_core import (
     credential_text,
+    migration_view,
     move,
     neighbours,
     neighbours_list,
     paths,
     radar,
+    vault,
+    vault_take,
     waiting,
     words,
 )
@@ -45,6 +48,8 @@ NOON = datetime(2026, 12, 25, 12, tzinfo=UTC).timestamp()
 MIN = 60.0
 # In two pieces, so that no check takes it for the address of a real thread.
 LINK = "t3" + "-"
+INVENTED = "Kite-Invented-77"
+TOLD = "It goes into the vault now."
 
 
 def stamp(when: float) -> str:
@@ -487,6 +492,176 @@ def test_no_password_is_brought_back(desk: Desk) -> None:
     assert secret not in said and said.count("use it for the list") >= 3
 
 
+class Vault:
+    """What was handed to the vault, and under which names it has it."""
+
+    def __init__(self) -> None:
+        self.given: list[tuple[str, str]] = []
+        self.names: dict[tuple[str, str], list[str]] = {}
+        self.asked, self.says, self.folder = 0, TOLD, ""
+
+    def typed(
+        self, _: paths.HarnessPaths, thread: str, at: object, text: str, folder: str
+    ) -> str:
+        self.folder = folder
+        self.given.append((thread, text))
+        if INVENTED not in text:
+            return ""
+        self.names[thread, str(at)] = [f"chat-password-{len(self.names) + 1}"]
+        return self.says
+
+    def typed_names(
+        self, _: paths.HarnessPaths, words: Collection[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[str]]:
+        self.asked += 1
+        return {word: self.names[word] for word in words if word in self.names}
+
+
+@pytest.fixture
+def safe(monkeypatch: pytest.MonkeyPatch) -> Vault:
+    made = Vault()
+    monkeypatch.setattr(vault_take, "typed", made.typed)
+    monkeypatch.setattr(vault, "typed_names", made.typed_names)
+    return made
+
+
+def test_a_password_goes_into_the_vault_once_and_its_name_stands_in_its_place(
+    desk: Desk, safe: Vault
+) -> None:
+    # In an ordinary conversation as well, which has no list.
+    desk.thread("chat")
+    text = f"The password is {INVENTED}, use it for the shop"
+    desk.says(text, "chat")
+    assert desk.step("chat") == TOLD and desk.step("chat") == ""
+    assert safe.folder == str(desk.home / "shop")
+    one = desk.says(text)
+    said = desk.step()
+    assert said.startswith(f"{TOLD}\n\n1 word of the owner") and INVENTED not in said
+    desk.note(one, matter="The shop")
+    assert desk.step(wait=30) == ""
+    assert safe.given == [("chat", text), ("lead", text)]
+    desk.summary()
+    line = "The password is [password removed], use it for the shop\n[It lies in the vault as chat-password-2]"
+    for said in (desk.step(), desk.open(full=True), words.whole(desk.state, "lead", one)):  # fmt: skip
+        assert line in said and INVENTED not in said
+    del safe.names["lead", next(at for of, at in safe.names if of == "lead")]
+    said = desk.open(full=True)
+    assert "[password removed], use" in said and "lies in the vault" not in said
+
+
+def test_only_what_somebody_has_typed_goes_into_the_vault(
+    desk: Desk, safe: Vault
+) -> None:
+    text = f"The password is {INVENTED}"
+    desk.agent(text)
+    desk.says(text, kind="async-answer:")
+    desk.says(text, kind="scheduled-task-message:")
+    desk.says(text, source="server")
+    desk.says("/compact")
+    assert desk.step() == "" and not safe.given
+
+
+def test_what_the_vault_says_is_lost_to_nobody_who_looks_at_the_list_first(
+    desk: Desk, safe: Vault
+) -> None:
+    """The step that would have said it comes only after the command."""
+    old = desk.says("Blue")
+    desk.step()
+    one = desk.says(f"The password is {INVENTED}")
+    assert one in desk.run("open")
+    desk.says(f"I mean {INVENTED}")
+    assert one in desk.run("open")
+    desk.note(old, matter="The colour")
+    words.pack(desk.state, "lead", "there", desk.now)
+    assert len(safe.given) == 1, "only Blue"
+    said = desk.step()
+    assert said.startswith(TOLD) and said.count(TOLD) == 1
+    assert [text for _, text in safe.given[1:]] == [f"The password is {INVENTED}", f"I mean {INVENTED}"]  # fmt: skip
+    assert TOLD not in desk.step(wait=700) and len(safe.given) == 3
+
+
+def test_what_the_vault_says_comes_before_the_words_and_takes_no_room_that_is_not_there(
+    desk: Desk, safe: Vault
+) -> None:
+    desk.note(desk.says("Make it blue, and not green as it was"), matter="The colour")
+    desk.summary()
+    one = desk.says(f"The password is {INVENTED}")
+    assert desk.step(room=100) == "" and not safe.given
+    assert desk.step(room=640) == TOLD
+    said = desk.step()
+    assert "Make it blue, and not green as it was" in said and one in said
+    # Both together never take more than there is, however little that is.
+    safe.says = "x" * 300
+    for room in range(650, 1700, 50):
+        desk.summary()
+        desk.says(f"The password is {INVENTED}")
+        said = desk.step(room=room)
+        assert said.startswith(safe.says) and len(said) <= room
+
+
+@pytest.mark.parametrize("wrong", [HarnessError("x"), sqlite3.OperationalError("x"), migration_view.Late()])  # fmt: skip
+def test_what_the_vault_says_is_said_also_if_the_other_half_goes_wrong(
+    desk: Desk, safe: Vault, monkeypatch: pytest.MonkeyPatch, wrong: BaseException
+) -> None:
+    def fails(*_: object) -> None:
+        raise wrong
+
+    with monkeypatch.context() as patch:
+        patch.setattr(words, "_broke", fails)
+        one = desk.says(f"The password is {INVENTED}")
+        assert desk.step() == TOLD
+        with pytest.raises((HarnessError, migration_view.Late)):
+            desk.step()
+    assert one in desk.step() and len(safe.given) == 1
+
+
+def test_a_list_that_somebody_writes_in_gives_nothing_to_the_vault_twice(
+    desk: Desk, safe: Vault
+) -> None:
+    desk.step()
+    desk.says(f"The password is {INVENTED}")
+    with closing(sqlite3.connect(words.store(desk.state), isolation_level=None)) as held:  # fmt: skip
+        held.execute("BEGIN IMMEDIATE")
+        assert waiting.at_event("PostToolBatch", {}, desk.state) == ""
+    desk.now += 30
+    assert TOLD in waiting.at_event("PostToolBatch", {}, desk.state)
+    assert len(safe.given) == 1
+
+
+@pytest.mark.parametrize("many", [1, 1000])
+def test_the_vault_is_asked_once_for_the_names_of_all_words(
+    desk: Desk, safe: Vault, many: int
+) -> None:
+    for n in range(many):
+        at = stamp(NOON + 100 + n)
+        about = json.dumps({"text": f"The password is {INVENTED}", "createdBy": "user", "creationSource": "web"})  # fmt: skip
+        safe.names["lead", at] = [f"name-{n}"]
+        desk.sql(f"INSERT INTO {MESSAGES}(message_id, thread_id, role, created_at, updated_at, payload_json) VALUES(?, 'lead', 'user', ?, ?, ?)", f"p{n}", at, at, about)  # fmt: skip
+    desk.now += 100 + many
+    said = desk.open(full=True)
+    assert safe.asked == 1 and said.count("[It lies in the vault as name-") == many
+    desk.open()
+    desk.says("Blue")
+    assert safe.asked == 2 and INVENTED not in said
+
+
+def test_the_real_vault_gets_it_and_a_broken_one_stops_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    # A comma could belong to it, and then the vault asks instead of keeping half of one.
+    one = desk.says(f"The password is {INVENTED} and it is for the shop")
+    said = desk.step()
+    assert "It goes into the vault now" in said and one in said
+    for child in vault_take._running:  # pyright: ignore[reportPrivateUsage]
+        child.wait(20)
+    vault_take._running.clear()  # pyright: ignore[reportPrivateUsage]
+    assert "[It lies in the vault as chat-password]" in desk.open(full=True)
+    (desk.state / "vault/here.sqlite3").write_bytes(b"no list at all" * 1000)
+    said = desk.open(full=True)
+    assert "[password removed]" in said and "lies in the vault" not in said
+
+
 def test_what_only_looks_like_a_password_stays_as_it_was_said(desk: Desk) -> None:
     wish = "The password is wrong on that page. Key: value table looks bad"
     desk.note(desk.says(wish), matter="The page")
@@ -729,7 +904,8 @@ def test_it_asks_as_often_for_one_word_as_for_a_thousand(
     monkeypatch.setattr(words, "_t3", counting)
     begun = time.monotonic()
     desk.step()
-    assert len(asked) == 4, asked
+    # One of them for the vault: in which project this thread is.
+    assert len(asked) == 5, asked
     asked.clear()
     desk.summary()
     said = desk.step()
@@ -817,7 +993,7 @@ def test_a_long_conversation_without_agents_is_looked_through_once(desk: Desk) -
 
 
 def test_a_pasted_log_takes_no_more_of_a_step_than_a_sentence(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
+    desk: Desk, safe: Vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real, looked = credential_text.find, list[int]()
 
@@ -835,6 +1011,8 @@ def test_a_pasted_log_takes_no_more_of_a_step_than_a_sentence(
     assert time.monotonic() - begun < 0.4 and len(looked) == 2 and max(looked) <= 4000
     assert f"[{len(log) + 14} letters in all: `harness desk open --word {one}`]" in said
     assert words.whole(desk.state, "lead", one) == f"Look at this: {log}"
+    # The vault gets all of it, once, because a password can stand anywhere in it.
+    assert safe.given == [("lead", f"Look at this: {log}")]
 
 
 # ---- At a shell, and between two steps ----------------------------------------------------------------------------------
@@ -1091,9 +1269,11 @@ def leaves(on: World, thread: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize("tidy", [True, False])
 def test_the_list_goes_along_with_its_thread_and_the_old_machine_says_where_it_is(
-    lead: World, tidy: bool
+    lead: World, safe: Vault, tidy: bool
 ) -> None:
     lead.tidy = tidy
+    lead.say("t1", f"The password is {INVENTED}", "user", stamp(time.time()), createdBy="user", creationSource="web")  # fmt: skip
+    assert TOLD in words.beside(lead.config.state, "t1", time.time(), False, 9000)
     before = noted(lead)
     record = lead.go()
     assert record["words"] == "" and record["stage"] == "done"
@@ -1102,7 +1282,7 @@ def test_the_list_goes_along_with_its_thread_and_the_old_machine_says_where_it_i
     # T3 calls it "Deleted thread" after that, and then its new address says more.
     called = there if tidy else "title of t1"
     assert said == (
-        f'On env-b, in "{called}": 1 open, 1 of them for the owner, 1 without a note. The list lies there: '
+        f'On env-b, in "{called}": 1 open, 1 of them for the owner, 2 without a note. The list lies there: '
         f'`t3_thread_send(threadId="{there}", environmentId="env-b")`'
     )
     lead.use("b")
@@ -1111,6 +1291,8 @@ def test_the_list_goes_along_with_its_thread_and_the_old_machine_says_where_it_i
     said = words.beside(state, there, time.time(), True, 9000)
     assert "Make it blue\nand not green" in said and "What about mine?" in said
     assert "Which blue?" in said and "The speed" not in said
+    assert INVENTED not in said and len(safe.given) == 1 + 3
+    assert re.search(r"\[It lay on \S+ in the vault as chat-password-1\]", said)
     # T3 takes no picture along, and nobody would know that there was one.
     assert re.search(
         r"\[Picture on \S+: \S+/a/.t3/userdata/attachments/p1-1.png\]", said
@@ -1644,7 +1826,10 @@ def test_words_that_an_older_harness_has_brought_without_a_text_have_it_again(
         assert db.execute("SELECT count(*) FROM brought").fetchone() == (0,)
 
 
-def test_a_list_that_an_older_harness_has_made_gets_what_came_since(desk: Desk) -> None:
+@pytest.mark.parametrize("table", ["packed", "unhanded"])
+def test_a_list_that_an_older_harness_has_made_gets_what_came_since(
+    desk: Desk, table: str
+) -> None:
     """Somebody who only reads has to be enough."""
     one = desk.says("Blue")
     assert one in desk.step()
@@ -1652,16 +1837,17 @@ def test_a_list_that_an_older_harness_has_made_gets_what_came_since(desk: Desk) 
 
     def form() -> tuple[int, int]:
         with closing(sqlite3.connect(at)) as db:
-            ask = "SELECT count(*) FROM sqlite_schema WHERE name = 'packed'"
-            return db.execute(ask).fetchone()[0], db.execute("PRAGMA user_version").fetchone()[0]  # fmt: skip
+            ask = "SELECT count(*) FROM sqlite_schema WHERE name = ?"
+            return db.execute(ask, (table,)).fetchone()[0], db.execute("PRAGMA user_version").fetchone()[0]  # fmt: skip
 
     before = form()
     with closing(sqlite3.connect(at)) as db:
-        db.executescript("DROP TABLE packed; PRAGMA user_version = 0;")
+        db.executescript(f"DROP TABLE {table}; PRAGMA user_version = 0;")
     assert form() == (0, 0)
     assert words.brief(desk.state, "", desk.home / "shop", desk.now)
-    assert form() == before == (1, 1)
+    assert form() == before and before[0] == 1
     assert one in desk.open()
+    assert desk.says("Red") in desk.step()
 
 
 def test_a_list_that_came_twice_is_taken_in_once(lead: World) -> None:
