@@ -498,7 +498,7 @@ def test_git_is_asked_as_often_for_200_branches_as_for_one(
         counts.append((looked, len(asked)))
         asked.clear()
         monkeypatch.undo()
-    assert counts[0] == counts[1] and counts[0][0] == 6, counts
+    assert counts[0] == counts[1] and counts[0][0] == 7, counts
 
 
 def test_the_owner_is_who_brought_it_in_and_never_a_joining_line(world: World) -> None:

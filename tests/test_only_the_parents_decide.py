@@ -310,7 +310,37 @@ def forget(day: Day, commit: str) -> None:
     (day.root / ".git/objects" / commit[:2] / commit[2:]).unlink()
 
 
-@pytest.mark.parametrize("number", [1, 40])
+@pytest.mark.parametrize("number", [1, 100])
+@pytest.mark.parametrize("how", ["commit", "tag", "name"])
+def test_a_commit_that_is_left_out_itself_is_there(
+    day: Day, number: int, how: str
+) -> None:
+    """Git never names such a one. But whoever asks can have the commits from somewhere else."""
+    line = day.head(day.root)
+    first, *more = branches(day, number, line)
+    day.git(day.root, "tag", "-am", "a tag", "v1", first)
+    names = {"commit": first, "tag": day.git(day.root, "rev-parse", "v1"), "name": "v1"}
+    above = {one: [line] for one in (first, *more)}
+    assert parity.overlooked(day.root, above, [names[how]]) == {first}
+    assert parity.overlooked(day.root, above, [line, names[how]]) == {first}
+    below = {first: [line], line: list[str]()}
+    assert parity.overlooked(day.root, below, [names[how]]) == {first, line}
+
+
+def test_two_lines_of_which_one_has_the_other_take_no_read_of_the_history(
+    day: Day,
+) -> None:
+    """Most repositories have two, and the map of migrations gives both."""
+    older = day.head(day.root)
+    line = go_on(day, 0)
+    (tip,) = branches(day, 1, line)
+    with patch.object(parity, "read", wraps=parity.read) as asked:
+        assert parity.outside(day.root, [tip], [line, older]) == {tip: [line]}
+    said = [call.args[1] for call in asked.call_args_list]
+    assert said == ["rev-list", "merge-base", "merge-base"]
+
+
+@pytest.mark.parametrize("number", [1, 100])
 @pytest.mark.parametrize("lost", ["far below", "between"])
 def test_an_error_never_says_that_nothing_was_overlooked(
     day: Day, number: int, lost: str
@@ -410,5 +440,9 @@ def test_in_any_history_with_any_dates_the_parents_alone_decide(day: Day) -> Non
         assert parity.ahead_behind(day.root, *(ids[one] for one in last[:2])) == two
         place = {commit: n for n, commit in enumerate(found)}
         assert all(place[c] < place.get(p, 99) for c, up in found.items() for p in up)
+        # The same with all commits of these, as if Git had left out nothing.
+        whole = parity.outside(day.root, given[0], [])
+        both = has(tips) & has(without)
+        assert parity.overlooked(day.root, whole, given[1]) == both
     print("Histories in which Git was wrong by itself:", wrong)
     assert wrong > 5, "the dates misled Git too rarely to prove anything"

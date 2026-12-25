@@ -124,8 +124,8 @@ def lines(ids: Sequence[str]) -> bytes:
     return "".join(i + "\n" for i in ids).encode("ascii")
 
 
-# With more than these it is quicker to read the whole history once than to compare each with all others.
-_FEW: Final = 16
+# With more than these Git can take longer to compare each with all others than to read the whole history once.
+_FEW: Final = 64
 
 
 def overlooked(
@@ -147,10 +147,19 @@ def overlooked(
     if not low or not without:
         return set()
 
+    def highest(*commits: str) -> set[str]:
+        """Those that no other one has. Git compares each with all others here, and goes by the parents."""
+        raw = ask("merge-base", "--independent", "--", *commits)
+        return {*raw.decode("ascii").split()}
+
     def none() -> bool:
-        """Git compares each with all others here, and goes by the parents."""
-        said = ask("merge-base", "--independent", *without, *low)
-        return {*low} <= {*said.decode("ascii").split()}
+        said = highest(*without, *low)
+        if not said.issuperset(low):
+            return False
+        # What is given twice is named once, and a tag by its commit. So one that is left out can be one of these
+        # itself, unless it is named here too or lies right below them. It can also lie below another one.
+        clear = said.union(*above.values()) - above.keys()
+        return clear.issuperset(without) or above.keys().isdisjoint(highest(*without))
 
     def some() -> set[str]:
         """Where Git leaves out nothing, no date counts."""
