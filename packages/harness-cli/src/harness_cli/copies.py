@@ -7,8 +7,9 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness_core import copies, copies_text, paths
+from harness_core import copies, copies_back, copies_text, paths
 from harness_core.errors import HarnessError
+from harness_core.move_there import No
 
 _HINTS = {
     "copies_folder_in_repository": "This folder lies in a Git repository. The copy holds work of all projects, so it lies beside them. "
@@ -58,6 +59,32 @@ def run(argv: Sequence[str]) -> int:
     status = what.add_parser(
         "status", allow_abbrev=False, help="how old the copy is, and what is missing"
     )
+    back = what.add_parser(
+        "back",
+        allow_abbrev=False,
+        help="bring one piece back into a clone of its project, in a new folder on a new branch. It ends with 1 if something "
+        "is not as it was",
+    )
+    back.add_argument("project", help="the project, by the end of its name in the list")
+    back.add_argument("name", help="the branch, stash, folder or old state")
+    back.add_argument(
+        "--to", type=Path, required=True, metavar="FOLDER", help="a new folder"
+    )
+    back.add_argument(
+        "--repo",
+        type=Path,
+        metavar="CLONE",
+        help="the clone, if it is not the project's own folder on this machine",
+    )
+    back.add_argument(
+        "--from",
+        dest="from_",
+        type=Path,
+        metavar="COPY",
+        help="a copy in another folder",
+    )
+    back.add_argument("--branch", default="", help="another name for the branch")
+    back.add_argument("--json", action="store_true")
     for one in (write, status):
         one.add_argument(
             "--to", type=Path, metavar="FOLDER", help="a copy in another folder"
@@ -65,6 +92,8 @@ def run(argv: Sequence[str]) -> int:
         one.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     config = paths.resolve()
+    if args.what == "back":
+        return _back(config, args)
     try:
         if args.what == "write":
             root, state = copies.write(
@@ -92,3 +121,32 @@ def run(argv: Sequence[str]) -> int:
     print(copies_text.summary(state))
     print(f"Read it: {root / copies_text.LIST}")
     return int(bool(left))
+
+
+def _back(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
+    try:
+        done = copies_back.back(
+            config,
+            args.project,
+            args.name,
+            args.to,
+            repo=args.repo,
+            from_=args.from_,
+            branch=args.branch,
+        )
+    except (No, OSError) as error:
+        left = "" if isinstance(error, copies_back.Stays) else "\nNothing was changed."
+        print(f"{error}{left}", file=sys.stderr)
+        return 1
+    if args.json:
+        said = {
+            "folder": str(done.folder),
+            "branch": done.branch,
+            "commit": done.commit,
+            "left": [one._asdict() for one in done.left],
+            "remarks": done.remarks,
+        }
+        print(json.dumps(said))
+    else:
+        print(copies_back.summary(done), end="")
+    return int(bool(done.left))

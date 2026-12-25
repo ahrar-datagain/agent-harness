@@ -98,20 +98,21 @@ def run_git(
     try:
         done = subprocess.run(
             [*argv, "-C", str(repo), *args],
-            input=data,
+            # As bytes: a path can have a letter in it that Python would take for the end of a line.
+            input=None if data is None else data.encode(errors="surrogateescape"),
             stdin=subprocess.DEVNULL if data is None else None,
             capture_output=True,
-            text=True,
-            errors="surrogateescape",
             env=clean,
             timeout=_GIT_S,
         )
     except subprocess.TimeoutExpired:
         raise No(f"{repo.name}: git {verb} took too long.") from None
     if check and done.returncode:
-        why = (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+        error = done.stderr.decode(errors="surrogateescape").strip()
+        why = (error.splitlines() or ["no reason given"])[-1]
         raise No(f"{repo.name}: git {verb} failed ({why[:200]}).")
-    return done.stdout.rstrip("\n") if not done.returncode else ""
+    said = done.stdout.decode(errors="surrogateescape")
+    return said.rstrip("\n") if not done.returncode else ""
 
 
 def place(text: str) -> Path:

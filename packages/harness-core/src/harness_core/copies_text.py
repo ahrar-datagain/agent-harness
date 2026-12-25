@@ -3,6 +3,7 @@ goes where, which a program reads to bring a piece back."""
 
 import itertools
 import re
+import shlex
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -375,6 +376,7 @@ def head(
             "Table",
             f"{piece['text']}.files says which file goes where. The files are in files/, by their number",
         ),
+        ("Back", way_back(piece["project"], piece["name"], piece["text"])),
     ]
     text = f"{verdict(piece['lacks'], bool(below))}\n\n"
     text += "".join(f"{name:<10} {said}\n" for name, said in rows if said)
@@ -402,7 +404,24 @@ def commits(found: Mapping[str, Commit], own: Sequence[str]) -> str:
             for line in rest.strip().split("\n")
             if rest.strip()
         )
-    return f"\nCOMMITS, THE NEWEST FIRST\n{text}" if text else ""
+    return f"{_COMMITS}{text}" if text else ""
+
+
+_COMMITS: Final = "\nCOMMITS, THE NEWEST FIRST\n"
+
+
+def messages(text: str) -> str:
+    """What `commits` wrote into the text of a piece. No line of a message begins at the left."""
+    _, _, rest = text.partition(_COMMITS)
+    lines = itertools.takewhile(lambda one: not one or one[0] == " ", rest.split("\n"))
+    return "\n".join(lines).strip("\n")
+
+
+def way_back(project: str, name: str, text: str) -> str:
+    """The command that brings a piece back. One whose name no shell takes is named by its text."""
+    which = text if name.startswith('"') else name.removeprefix("~/")
+    said = shlex.join([project.removeprefix("~/"), which])
+    return f"harness copies back {said} --to FOLDER"
 
 
 def names(files: Sequence[File]) -> str:
@@ -464,6 +483,7 @@ def states(
     """The old states of one week. `earlier` are the commits of those that are not there any more."""
     text = f"Old states of {name}, week {week}, the newest first.\n"
     text += f"{week}.files says which file goes where, for one after the other.\n"
+    text += f"To bring one back: {way_back(name, 'NAME', '')}\n"
     for about, kept in these:
         text += f"\n{moment(int(about.get('when', 0)))}  {about['name']}  {about['commit'][:12]}"
         text += f"  {_EARLIER}\n" if about["commit"] in earlier else "\n"

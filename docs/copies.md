@@ -8,10 +8,11 @@ harness copies write              # all projects that T3 knows here. Ends with 1
 harness copies write PROJECT      # only this one, by a folder of it or the end of its name
 harness copies write --ask PROJECT  # ask its server first what it has by now. `--ask all` asks for each
 harness copies status             # how old the copy is, and what somebody has to look at
+harness copies back PROJECT NAME --to FOLDER  # bring one piece back into a clone, in a new folder on a new branch
 ```
 
-**This is the first step.** The copy lies on the same machine, somebody has to start it, and no command brings a piece back
-yet. Fetching it from another machine every night, bringing back and tidying up come later.
+**This is not all of it yet.** The copy lies on the same machine, and somebody has to start it. Fetching it from another machine
+every night and tidying up come later.
 
 ## What you read
 
@@ -46,6 +47,54 @@ lines that changed. It says at the top whether it is complete.
 | `old/` | old states that a project keeps under a name, one text and one table for each week. One that is no longer there stays, and says so |
 | `files/` | each version of a file once and whole. Its name is Git's number of the content |
 | `lists/` | the list of each day |
+
+## Bringing a piece back
+
+It needs the copy and a clone of the project from its server, and asks nobody. The text of a piece has the command near its top.
+
+```sh
+harness copies back shop t3/fix --to ~/shop-fix --repo ~/shop
+harness copies back shop 1f0c22aa91d3 --to ~/shop-stash --repo ~/shop --from /mnt/copy
+```
+
+`--repo` is the clone. Without it the project's own folder counts, as on the machine that wrote the copy. `--from` is the
+folder of the copy if it isn't that of this machine. The name is the one in the list: a branch, the twelve signs of a stash, the
+folder of work without a branch, or an old state. If several have it, the command lists them and what to write instead.
+
+What you get is a new folder on a new branch of that clone:
+
+- **The commits come back as one commit** on the server's commit on which the work stood. Its message has what the earlier ones
+  said. If many branches shared commits that the server lacked, those are one more commit below it.
+- **What was in no commit lies there as open files**, byte for byte, also what was deleted. A version that was staged and then
+  changed again is staged again. Other files that were staged come back as open files.
+- The branch has the old name. Work without one gets `back/…`, and `--branch` takes another name.
+
+**It is exactly what was copied, or it is named.** The number that Git had for all files together must come out again before
+anything is written. Where Git had lost a part, a name was left out, or a table has lost its end, it can't, and the command says
+so. Each file must have its own number, also one that a password was cut out of. What the copy lacks stands on the screen, in the message of the commit, and
+in `harness-copies-back.txt` in the folder that Git keeps for the new worktree:
+
+| It says | What lies there |
+| --- | --- |
+| `OLDER VERSION FROM THE SERVER` | the server's version, because the copy lacks the one that belongs there. It can also be from the common line or from the piece's last commit |
+| `NOT THERE` | nothing. The copy lacks the file, and nothing older is known |
+| `A PASSWORD OR KEY IS CUT OUT` | the file with a note in place of the password |
+| `ONLY THE NUMBER OF THE COMMIT` | a repository inside this one. Its own work is a piece of its own |
+| `ITS NAME WAS LEFT OUT` | the server's version if it has the file. The copy says that there was a file with a password or key in its name, and not which |
+| `NOT AS IT WAS` | see the reason. For example, two names that this disk takes for one |
+
+It ends with 0 if everything is back, and with 1 if something is named or the command refused.
+
+**Nothing that exists is changed**: no branch, no folder, no open file, no setting. The new folder must not be there yet, and it
+may not lie in a repository or in the copy, also not by way of a link. If something is wrong with the copy or the clone, nothing
+is written. If it is stopped later, the folder and the branch go away again. Contents that nothing points to can then stay in the
+clone until Git clears them away.
+
+Of the copy only the tables (`.files`) and `files/` are needed. Without the text of a piece the message lacks what its commits
+said. To be rid of what came back: `git worktree remove FOLDER`, then `git branch -D BRANCH`.
+
+A table that has lost its end gives back what is left of it, and the command says that it is not everything. One that cannot be read
+at all keeps no other piece back: the command names it.
 
 ## What counts as unfinished
 
