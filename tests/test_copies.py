@@ -248,6 +248,27 @@ def test_a_file_that_is_named_like_a_secret_stays_out(repo: Repo, path: str) -> 
     assert (root / f"files/{link[3][:2]}/{link[3]}.txt").read_text() == path
 
 
+def test_a_change_that_git_was_told_not_to_show(repo: Repo) -> None:
+    folder = repo.branch("work")
+    repo.commit("fine.py", "x = 1\n", folder)
+    repo.commit("local.toml", "port = 1\n", folder)
+    repo.write(".env", "MARK = 1\n", folder)
+    repo("add", "-f", "--", ".env", at=folder)
+    repo("commit", "-q", "-m", "x", at=folder)
+    repo("update-index", "--skip-worktree", ".env", at=folder)
+    repo("update-index", "--assume-unchanged", "local.toml", at=folder)
+    repo.write(".env", "MARK = 2\n", folder)
+    repo.write("local.toml", "port = 2\n", folder)
+    assert not repo("status", "--porcelain", at=folder)
+    root, state = copied()
+    work = the(state)["work"]
+    # One goes in and one does not. Both are treated like any other open file.
+    assert work["open"] == 2
+    assert "port = 2" in text(root, work)
+    assert not [at for at, data in everything(root) if b"MARK" in data]
+    assert work["lacks"] == {"file* named like a secret": 1}
+
+
 def test_a_link_to_a_folder_is_not_followed(repo: Repo, tmp_path: Path) -> None:
     folder = repo.branch("work")
     repo.commit("sub/app.py", "x = 1\n", folder)

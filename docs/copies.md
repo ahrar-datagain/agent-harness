@@ -82,6 +82,9 @@ own as soon as they stand on another commit than the last one of a piece, also i
 around it stands only the commit that it is on, and the one that was staged if that is another one. `--ask` for a project asks the
 servers of its submodules too. A repository inside another one that is no submodule is named and not copied.
 
+A file that somebody told Git not to look at (`git update-index --skip-worktree` or `--assume-unchanged`) counts as open when it
+differs, although `git status` says nothing about it. The mark stays as it is.
+
 What Git ignores isn't looked at. Repositories that no project in T3 knows are named if they lie beside one that is known, and
 not copied.
 
@@ -155,5 +158,5 @@ both lists name it. Of old states they also say which ones are lost.
 ## What it costs
 
 Reading changes nothing in a repository. For each one Git is asked a fixed number of times, however many files there are, twice more
-for each checkout, and once more for every 200 branches and for every 16 MB of changed text. Only new versions of files are read:
+for each checkout, up to three times more for one in which Git was told not to look at some files, and once more for every 200 branches and for every 16 MB of changed text. Only new versions of files are read:
 about 10 MB in a second.

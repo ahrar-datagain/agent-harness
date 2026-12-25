@@ -11,9 +11,9 @@ A repository that lies inside this one as a submodule has work of its own, so wh
 Several branches can stand on commits that they share and that the server lacks. Those are written down once, as the common
 line, and each piece holds only what comes on top of it, so that a hundred branches do not repeat the same files.
 
-The number of Git's processes does not depend on how many commits or files there are. Each checkout costs two, for its open
-files and its submodules, every `AT_ONCE` comparisons cost one, and whatever cannot be read costs a few, so that all the
-others can."""
+The number of Git's processes does not depend on how many commits or files there are. Each checkout costs two, for what Git
+knows in it and what is open, and up to three more if Git was told not to look at some files (`hidden_files.py`). Every
+`AT_ONCE` comparisons cost one, and whatever cannot be read costs a few, so that all the others can."""
 
 import hashlib
 import os
@@ -26,7 +26,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from harness_core import own_changes, parity
+from harness_core import hidden_files, own_changes, parity
 from harness_core.copies_allowed import PART
 from harness_core.errors import HarnessError
 from harness_core.leak.model import LeakError
@@ -389,12 +389,15 @@ def _walk(
 
 
 def _open(checkout: Checkout) -> None:
-    """The files of a folder that are in no commit yet."""
-    raw = own_changes.ask(
-        checkout.at,
-        *("status", "--porcelain=v2", "-z", "-uall", "--no-renames"),
-        "--ignore-submodules=dirty",
-    )
+    """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
+    at = checkout.at
+    rows = own_changes.ask(at, *hidden_files.LISTED).split("\0")
+    # Git can also know of a submodule that is not here.
+    parts = (row.partition("\t")[2] for row in rows if row[2:].startswith(PART))
+    checkout.inside = [at / one for one in parts if os.path.lexists(at / one / ".git")]
+    how = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
+    with hidden_files.shown(at, hidden_files.marked(at, rows)) as env:
+        raw = own_changes.ask(at, *how, "--ignore-submodules=dirty", env=env)
     found: dict[str, Open] = {}
     for row in raw.split("\0"):
         match row[:1]:
@@ -428,13 +431,6 @@ def _head(at: Path) -> str:
         return ""
 
 
-def _inside(at: Path) -> list[Path]:
-    """The submodules that are checked out in a folder. Git can also know of one that is not here."""
-    raw = own_changes.ask(at, "ls-files", "--stage", "-z")
-    parts = (row.partition("\t")[2] for row in raw.split("\0") if row[:6] == PART)
-    return [at / one for one in parts if os.path.lexists(at / one / ".git")]
-
-
 def _checkouts(repo: Path) -> list[Checkout]:
     found: list[Checkout] = []
     how = "rev-parse", "--path-format=absolute", "--git-common-dir"
@@ -454,7 +450,6 @@ def _checkouts(repo: Path) -> list[Checkout]:
             one.busy = next(busy, "")
             with within(STATUS_S):
                 _open(one)
-                one.inside = _inside(at)
         except (HarnessError, OSError, ValueError) as exc:
             one.trouble = "the folder is gone" if not at.exists() else _why(exc)
     return found

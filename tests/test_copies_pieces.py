@@ -3,7 +3,7 @@
 import os
 import random
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import pytest
@@ -385,10 +385,12 @@ def test_a_folder_that_is_gone_or_does_not_answer_is_named(
     gone.rmdir()
     real = own_changes.ask
 
-    def ask(at: Path, *args: str, data: bytes = b"") -> str:
+    def ask(
+        at: Path, *args: str, data: bytes = b"", env: Mapping[str, str] | None = None
+    ) -> str:
         if at == slow and args[0] == "status":
             raise LeakError("leak_git_failed", detail={"reason": "timeout"})
-        return real(at, *args, data=data)
+        return real(at, *args, data=data, env=env)
 
     monkeypatch.setattr(own_changes, "ask", ask)
     work = copies_pieces.read(repo.at)

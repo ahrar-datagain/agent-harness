@@ -82,16 +82,20 @@ class Checkout(NamedTuple):
 
 
 def ask(
-    repo: Path, *args: str, data: bytes = b"", warned: list[str] | None = None
+    repo: Path,
+    *args: str,
+    data: bytes = b"",
+    warned: list[str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str:
-    """One question to Git about what is here. It locks nothing and writes nothing.
+    """One question to Git about what is here. It locks nothing and writes nothing. `env` comes on top of ours.
 
     Nobody waits for it, so it takes one processor: to share a few thousand files out costs up to as much again."""
     plain = ("--no-optional-locks", "-c", "core.fsmonitor=false")
     plain += ("-c", "core.preloadIndex=false")
-    return os.fsdecode(
-        git(repo, *plain, "-c", "core.quotePath=false", *args, data=data, warned=warned)
-    )
+    plain += ("-c", "core.quotePath=false")
+    ours = {**os.environ, **(env or {})}
+    return os.fsdecode(git(repo, *plain, *args, data=data, env=ours, warned=warned))
 
 
 def key_of(author: str, when: str, subject: str) -> str:
