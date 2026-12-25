@@ -56,8 +56,8 @@ WAIT_S: Final = 60.0
 LIMIT_S: Final = 120
 MOST: Final = 16 << 20
 """So many bytes of notes go in one answer. Whoever asks goes on asking until it has all of them."""
-KEPT_S: Final = 3600.0
-"""How long a state stays after the next one has come. Somebody may still be reading it."""
+KEPT_S: Final = 600.0
+"""How long a state stays after the next one has come. Somebody may still be reading it, and that takes seconds."""
 _NEXT: Final = "next"
 """The texts that have come for the next state, each under its number. After a break they need not come again."""
 _STATE: Final = "state-"
@@ -162,14 +162,14 @@ def _fit(looked: ask.Folder, screen: sharing.Screen) -> tuple[list[_Note], int]:
         raise No("somebody is just changing its notes")
     if screen.no_list:
         raise No("it has no private list to screen them with")
-    # On some machines two names that differ only in capital letters are one file. Then the first one goes.
-    names = {one.rel.lower(): one.rel for one in reversed(looked.notes)}
     fit = [
         _Note(one.rel, one.sha, one.size, one.at, one.retired_at)
         for one in looked.notes
         if one.whole and one.size <= MOST and not one.hidden and _plain(one.rel)
-        if names[one.rel.lower()] == one.rel
     ]
+    # On some machines two names that differ only in capital letters are one file. Then the first one goes.
+    names = {one.rel.lower(): one for one in reversed(fit)}
+    fit = [one for one in fit if names[one.rel.lower()] is one]
     return fit, len(looked.notes) - len(fit) + looked.withheld + looked.unreadable
 
 
@@ -500,11 +500,17 @@ def _point(link: Path, state: str) -> None:
 
 
 def _tidy(top: Path, state: str, now: float) -> None:
-    """Take away what nobody can be reading any more."""
+    """Take away what nobody can be reading any more, and at once what the place has taken back: that can be a name which may
+    not lie here."""
     for text in (top / _NEXT).iterdir():
         # harness: allow-private-unlink The text lies in the copy by now.
         text.unlink()
+    names = {one.name for one in (top / state).iterdir()}
     for left in top.glob(f"{_STATE}*"):
+        for one in () if left.is_symlink() else left.iterdir():
+            if one.name not in names and not one.is_dir():
+                # harness: allow-private-unlink A note of the harness's own copy. All else that lay there is in the new state.
+                one.unlink()
         if left.name == state or now - left.lstat().st_mtime < KEPT_S:
             continue
         if left.is_dir() and any(

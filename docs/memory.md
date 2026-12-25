@@ -145,7 +145,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | Nothing has come for more than a day | `harness doctor` says so too |
 | Somebody changes a copy | It is not given any more, `find` says so, and the next visit brings it back |
 | A visit is cut off | What was there before is shown whole, with its true age. The next visit goes on where this one ended |
-| Somebody searches during a visit | The search sees the state before or the one after, never a part. The old one stays for an hour |
+| Somebody searches during a visit | The search sees the state before or the one after, never a part. The old one stays for ten minutes, but without a note that was taken back |
 | Another machine is set to keep them | If it is this one, its own notes count and the copy no longer does. If none is set any more, the copy is still shown, and it is said that nothing new comes |
 | It no longer lets a machine in | That machine keeps what it has, with the age and the reason |
 | A machine is switched off | It keeps a note that was taken back until it asks again. Nothing can prevent that |

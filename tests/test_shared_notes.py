@@ -497,6 +497,26 @@ def test_what_somebody_has_found_can_still_be_read_after_the_next_visit(
     assert left == [path.parent.resolve()] and path.exists()
 
 
+def test_a_note_that_is_taken_back_leaves_the_disk_at_once(notes: World) -> None:
+    """Somebody has put a name on the private list, and one note has it. Who is still reading the old state gets the rest."""
+    for name in "general", "partner":
+        add(notes.place, name)
+    visit(notes)
+    config = notes.one.config
+    top, store = stores.copy_folder(config).parent, stores.copy_store(config)
+    add(notes.place, "another")
+    visit(notes)
+    assert len([*top.glob("state-*/partner.md")]) == 2
+    own = stores.copy_folder(config) / "own.md"
+    own.write_text("Somebody has put this here\n")
+    notes.place.config.leak_denylist.write_text("partner\n")
+    visit(notes)
+    assert not [*top.rglob("partner.md")]
+    looked = ask.look(config, store)
+    assert looked.steady and [x.rel for x in looked.notes] == ["general.md"]
+    assert {*copy(notes)} == {"another.md", "general.md", "own.md"}
+
+
 def test_as_much_as_there_is_comes_with_one_visit(
     notes: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
