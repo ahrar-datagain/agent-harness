@@ -1064,22 +1064,18 @@ def test_what_another_machine_says_in_another_form_is_left_out(said: Any) -> Non
 
 @pytest.fixture
 def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
-    """Thread `t1` on machine `a` with a list, and two machines whose T3 has all that a word needs."""
+    """Thread `t1` on machine `a` with a list, and two machines whose T3 has all that a word needs beside what a move does."""
     monkeypatch.setattr(words, "zone", lambda: UTC)
     for name in "ab":
         with closing(sqlite3.connect(world.base / name / ".t3/userdata/statev2.sqlite")) as db:  # fmt: skip
             # What comes in with a thread stands there as the owner's, from T3 itself.
             db.executescript(f"""
-                ALTER TABLE {MESSAGES} ADD COLUMN updated_at TEXT;
                 ALTER TABLE {RUNS} ADD COLUMN requested_at TEXT;
-                ALTER TABLE {RUNS} ADD COLUMN ordinal INTEGER;
                 ALTER TABLE {ITEMS} ADD COLUMN status TEXT;
                 ALTER TABLE {ITEMS} ADD COLUMN updated_at TEXT;
-                CREATE INDEX {MESSAGES}_latest_user_idx ON {MESSAGES}(thread_id, updated_at DESC, message_id DESC) WHERE role = 'user';
                 CREATE INDEX {MESSAGES}_thread_created_idx ON {MESSAGES}(thread_id, created_at, message_id);
                 CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
-                CREATE INDEX {RUNS}_thread_ordinal_idx ON {RUNS}(thread_id, ordinal);
-                CREATE TRIGGER came AFTER INSERT ON {MESSAGES} WHEN NEW.updated_at IS NULL BEGIN
+                CREATE TRIGGER came AFTER INSERT ON {MESSAGES} BEGIN
                   UPDATE {MESSAGES} SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), payload_json = CASE
                     WHEN thread_id LIKE 'thread:import:%'
                     THEN json_set(payload_json, '$.createdBy', 'user', '$.creationSource', 'server')
