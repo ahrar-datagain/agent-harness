@@ -770,27 +770,11 @@ class _History:
             .decode("ascii")
             .splitlines()
         )
-        data = lines([*names, *("^" + b for b in bottom)])
-        raw = parity.read(
-            repo,
-            "rev-list",
-            "--parents",
-            "--timestamp",
-            "--topo-order",
-            "--stdin",
-            data=data,
-        )
-        rows = [row.split() for row in raw.decode("ascii").splitlines()]
-        above = {commit: parents for _, commit, *parents in rows}
-        known = parity.overlooked(repo, above, bottom)
-        for when, commit, *parents in rows:
-            if commit in known:
-                continue
-            self.times[commit] = int(when)
+        self.parents, self.times = parity.history(repo, names, bottom)
+        for commit, parents in self.parents.items():
             mask = self.reach.get(commit, 0)
             if not mask:
                 raise HarnessError("parity_scan_failed")
-            self.parents[commit] = parents
             for parent in parents:
                 self.reach[parent] = self.reach.get(parent, 0) | mask
         for base in bottom:

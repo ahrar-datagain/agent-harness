@@ -599,17 +599,25 @@ def overlooked(
     return repository.overlooked(partial(read, repo), above, without)
 
 
+def history(
+    repo: Path, tips: Collection[str], without: Collection[str] = ()
+) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """What these have and `without` lacks: each commit with its parents, and before them. And when each was made."""
+    asked = lines([*tips, *("^" + one for one in without)])
+    how = ("rev-list", "--topo-order", "--parents", "--timestamp", "--stdin")
+    said = read(repo, *how, data=asked).decode("ascii")
+    rows = [row.split() for row in said.splitlines()]
+    above = {commit: parents for _, commit, *parents in rows}
+    for commit in overlooked(repo, above, without):
+        del above[commit]
+    return above, {commit: int(at) for at, commit, *_ in rows if commit in above}
+
+
 def outside(
     repo: Path, tips: Collection[str], without: Collection[str]
 ) -> dict[str, list[str]]:
-    """What these have and `without` lacks: each commit with its parents, and before them."""
-    asked = lines([*tips, *("^" + one for one in without)])
-    said = read(repo, "rev-list", "--topo-order", "--parents", "--stdin", data=asked)
-    rows = map(str.split, said.decode("ascii").splitlines())
-    above = {commit: parents for commit, *parents in rows}
-    for commit in overlooked(repo, above, without):
-        del above[commit]
-    return above
+    """The same without the times."""
+    return history(repo, tips, without)[0]
 
 
 def ahead_behind(repo: Path, one: str, other: str) -> tuple[int, int]:

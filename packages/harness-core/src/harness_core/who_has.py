@@ -177,23 +177,6 @@ def _shown(repo: Path, commits: Sequence[str]) -> dict[str, Row]:
     return found
 
 
-def _history(
-    repo: Path, tips: Sequence[str]
-) -> tuple[dict[str, list[str]], dict[str, int]]:
-    """The parents of each commit that these have, a commit before its parents, and when each was made.
-
-    That is all of the history. When Git leaves some of it out, as for `low..high`, it goes by
-    the dates of the commits, and after one clock that was behind it names wrong ones.
-    """
-    how = ("rev-list", "--topo-order", "--parents", "--timestamp", "--stdin")
-    raw = parity.read(repo, *how, data=lines(tips)).decode("ascii")
-    rows = [row.split() for row in raw.splitlines()]
-    return (
-        {commit: parents for _, commit, *parents in rows},
-        {commit: int(at) for at, commit, *_ in rows},
-    )
-
-
 class _Git:
     """Which branches, and which commits that somebody names, have a commit in their history.
 
@@ -214,7 +197,7 @@ class _Git:
         self.line = parity.resolve_line(refs, upstreams, self.root, setting)[0] or ""
         tips = own_changes.here(repo, {*self.branches.values(), *others})
         self.bit = {tip: 1 << n for n, tip in enumerate(tips)}
-        self.parents, self.times = _history(repo, tips)
+        self.parents, self.times = parity.history(repo, tips)
         self.has = dict(self.bit)
         for commit, parents in self.parents.items():
             for parent in parents:

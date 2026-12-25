@@ -2437,9 +2437,9 @@ def test_an_unreachable_commit_in_the_walk_stops_a_close(
     read = parity.read
 
     def disconnected(repo: Path, *args: str, **kwargs: Any) -> bytes:
-        if args[0] == "rev-list" and "--parents" in args:
-            return b"0" * 40 + b"\n"
-        return read(repo, *args, **kwargs)
+        data = read(repo, *args, **kwargs)
+        # One more than the commits that the branch and the line lead to.
+        return data + b"0 " + b"0" * 40 + b"\n" if "--timestamp" in args else data
 
     with patch.object(parity, "read", side_effect=disconnected):
         result = work_scope.close_projection(config, root, item)
