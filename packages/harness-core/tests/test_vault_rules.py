@@ -905,8 +905,8 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
     assert "Came over just now: shop." in capfd.readouterr().out
     # An older hook writes something in the middle of it.
     with closing(sqlite3.connect(file)) as db, monkeypatch.context() as patch:
-        late = "UPDATE given SET at = 8"
-        patch.setattr(vault_over, "bring", lambda _: (bring(conf), db.executescript(late))[0])  # fmt: skip
+        late: Callable[[Any], Any] = lambda _: (bring(conf), db.executescript("UPDATE given SET at = 8"))[0]  # fmt: skip  # noqa: E731
+        patch.setattr(vault_over, "bring", late)
         assert harness(["vault", "come-over", "--then-delete"]) == 3 and file.exists()
     assert harness(["vault", "come-over", "--then-delete"]) == 0
     assert "Nothing of a value lies on this machine" in capfd.readouterr().out

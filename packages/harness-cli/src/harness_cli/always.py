@@ -41,12 +41,12 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
 
-from . import compact, hooks, review_hooks, roster_versions
+from . import compact, hooks, review_hooks, roster_versions, vault
 from .guard import PROBLEMS
 
 _SILENT: Final = "systemd for this user gave no answer, or said no"
 _WORDS: Final = {
-    "vault_nowhere": "this machine has no sign-in to the vault. `harness vault up` on the machine with the server gives it one",
+    **{code: said for code, said in vault.SAYS.items() if "{" not in said},
     "vault_not_opened": "something in it can't be opened. `harness vault come-over` names it",
     "machine_unnamed": f"{shared.NO_NAME}. This is tried again each night",
     "no_scheduler": _SILENT,
@@ -200,7 +200,7 @@ def _tell(config: paths.HarnessPaths, missing: list[str]) -> None:
         ends = f"{f' and {len(missing) - 1} more' * (len(missing) > 1)}. All of it, and to try again: harness skills install"
         room = desk.LETTERS - len(begins + ends)
         try:
-            why = desk.clean(f"{begins}{missing[0][:room]}{ends}", "it")
+            why = desk.clean(f"{begins}{missing[0].rstrip(".")[:room]}{ends}", "it")
         except HarnessError:
             why = f"Something is not on after the installation on {name}. To see it: harness skills install"
     who_hears.matter(config.state, "harness-installation", "THE INSTALLATION", why)

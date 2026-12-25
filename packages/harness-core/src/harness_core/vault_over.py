@@ -92,7 +92,7 @@ def _plain(body: bytes, key: bytes) -> bytes:
 
 
 def bring(conf: paths.HarnessPaths) -> Over:
-    me, now, over = who(conf), int(time.time()), Over(0, {}, 0, [], [])
+    now, over = int(time.time()), Over(0, {}, 0, [], [])
     entries = _rows(conf, "vault", "SELECT * FROM entries ORDER BY name")
     given = _rows(conf, "vault", "SELECT * FROM given ORDER BY until = 0, until, n")
     sites = {row["name"]: row for row in _rows(conf, "vault", "SELECT * FROM sites")}
@@ -102,7 +102,7 @@ def bring(conf: paths.HarnessPaths) -> Over:
     values = _opened(conf, "values")
     before = {row["id"]: row for row in _rows(conf, "here", "SELECT * FROM came")}
     n = typed = 0
-    with Server(conf, me) as v:
+    with Server(conf, who(conf)) as v:
         for entry in entries:
             all_ = [row for row in given if row["name"] == entry["name"] and not 0 < row["until"] <= now]  # fmt: skip
             good = [row for row in all_ if row["id"] in values]
