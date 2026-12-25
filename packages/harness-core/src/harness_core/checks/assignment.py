@@ -273,13 +273,6 @@ def _target(terms: tuple[object, ...]) -> str:
     return _digest(json.dumps(terms, sort_keys=True, separators=(",", ":")))
 
 
-@_guard
-def claims_digest(claims: Claims) -> str | Result:
-    """Bind the owner, unit, group, revision and complete ordered resource batch."""
-    fields = _claim_fields(claims)
-    return fields if isinstance(fields, Result) else _target(fields)
-
-
 def _route_fields(route: _Binding, environment: str) -> tuple[object, ...]:
     return (
         environment,
@@ -288,24 +281,6 @@ def _route_fields(route: _Binding, environment: str) -> tuple[object, ...]:
         route.deputy,
         route.source_digest,
         route.leadership.to_dict(),
-    )
-
-
-@_guard
-def leadership_target(
-    routes: RouteConfig, claims: Claims, *, environment: str, release_id: str
-) -> str | Result:
-    """Derive the designated lead's verify target before a worker slot exists."""
-    digest = claims_digest(claims)
-    if isinstance(digest, Result):
-        return digest
-    if not _opaque(environment) or not _opaque(release_id):
-        return _hold("invalid")
-    route = routes.lookup(claims.tenant, environment, claims.project)
-    if route is None:
-        return _hold("venue", "verify_route")
-    return _target(
-        ("leadership", digest, *_route_fields(route, environment), release_id)
     )
 
 
@@ -464,19 +439,6 @@ def _authorize(
     return intent
 
 
-@_guard
-def check_assignment(
-    req: Request,
-    *,
-    verifier: d.GrantVerifier | None,
-    slot: d.VersionRef | None = None,
-    successor: d.Event | None = None,
-) -> Result:
-    """Preflight routing only. This never grants a dispatch or changes the slot."""
-    checked = _authorize(req, verifier, slot=slot, successor=successor)
-    return checked if isinstance(checked, Result) else Result("allow")
-
-
 def _scope(view: d.View, route: _Binding, action: d.Action) -> Result | None:
     if problem := _problem(view):
         return problem
@@ -495,34 +457,6 @@ def _scope(view: d.View, route: _Binding, action: d.Action) -> Result | None:
     ):
         return _hold("authority", "verify_grant")
     return None
-
-
-@_guard
-def check_leadership(
-    view: d.View,
-    routes: RouteConfig,
-    claims: Claims,
-    *,
-    environment: str,
-    actor: str,
-    action: d.Action,
-) -> Result:
-    """Check the designated lead on the caller's final snapshot, before assignment.
-
-    This pure check never authorizes a deputy or a dispatch. The caller must
-    independently verify the leadership grant and the requested action scope.
-    """
-    checked = check_claims(claims)
-    if checked.verdict == "hold":
-        return checked
-    if not _opaque(environment) or not _opaque(actor):
-        return _hold("invalid")
-    route = routes.lookup(claims.tenant, environment, claims.project)
-    if route is None:
-        return _hold("venue", "verify_route")
-    if actor != route.lead:
-        return _hold("other", "route_to_project_lead")
-    return _scope(view, route, action) or Result("allow")
 
 
 def _slot(
@@ -595,39 +529,6 @@ def _current_slot(
     ):
         return _hold("stale", "reconcile_assignment")
     return Result("allow")
-
-
-@_guard
-def check_slot(
-    view: d.View,
-    version: d.VersionRef,
-    *,
-    leadership: d.VersionRef,
-    unit: str,
-    group: str,
-    role: d.Role,
-    destination: str,
-    environment: str,
-    release_id: str,
-) -> Result:
-    """Check a confirmed assignment on the caller's verified leadership snapshot."""
-    if (
-        role not in ("writer", "watcher", "reviewer")
-        or not _opaque(unit)
-        or not _opaque(group)
-    ):
-        return _hold("invalid")
-    return _current_slot(
-        view,
-        version,
-        leadership=leadership,
-        family=_family(unit, group, role),
-        role=role,
-        destination=destination,
-        environment=environment,
-        release_id=release_id,
-        phase="confirmed",
-    )
 
 
 def _persist(

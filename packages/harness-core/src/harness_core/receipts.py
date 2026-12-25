@@ -5511,71 +5511,6 @@ def standing_rejection(
     return verdict if verdict.stands or (own and not holds) else None
 
 
-@dataclass(frozen=True)
-class CaptureSnapshot:
-    record: dict[str, Any]
-    latest_id: str
-    dispatch: dict[str, Any] | None
-
-
-def get_capture_snapshots(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    ids: Sequence[str],
-    *,
-    walkthrough: bool,
-) -> dict[str, CaptureSnapshot]:
-    """Load referenced captures and their current scope and assignment in one read transaction."""
-    if not ids:
-        return {}
-    kind = "walkthrough" if walkthrough else "visual"
-    key = f"{kind}_id"
-    table = f"{kind}_receipts"
-    order = (
-        "created_at DESC, attempt_seq DESC, rowid DESC"
-        if walkthrough
-        else "created_at DESC, rowid DESC"
-    )
-    scope = (
-        "AND work_id=r.work_id AND contract_gen=r.contract_gen" if walkthrough else ""
-    )
-    decode = _row_to_walkthrough_receipt if walkthrough else _row_to_visual_receipt
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return {}
-        try:
-            conn.execute("BEGIN")
-            rows = conn.execute(
-                f"""SELECT r.*, (
-                       SELECT {key} FROM {table}
-                       WHERE repo=r.repo AND tree_sha=r.tree_sha {scope}
-                       ORDER BY {order} LIMIT 1
-                   ) AS latest_id
-                   FROM json_each(?) ids JOIN {table} r ON r.{key}=ids.value""",
-                (json.dumps(list(dict.fromkeys(ids))),),
-            ).fetchall()
-            assignments = {
-                row["dispatch_id"]: dict(row)
-                for row in conn.execute(
-                    """SELECT d.* FROM json_each(?) ids JOIN review_dispatches d
-                       ON d.dispatch_id=ids.value""",
-                    (
-                        json.dumps(
-                            sorted({r["dispatch_id"] for r in rows if r["dispatch_id"]})
-                        ),
-                    ),
-                )
-            }
-            return {
-                r[key]: CaptureSnapshot(
-                    decode(r), r["latest_id"], assignments.get(r["dispatch_id"])
-                )
-                for r in rows
-            }
-        except sqlite3.Error as exc:
-            raise HarnessError("receipt_read_failed") from exc
-
-
 def lookup_fresh_visual_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5590,7 +5525,6 @@ def lookup_fresh_visual_receipt(
     require_cross_provider: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
-    _snapshot: CaptureSnapshot | None = None,
     _producers: EvaluationProducers | None = None,
     _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
@@ -5601,15 +5535,7 @@ def lookup_fresh_visual_receipt(
     `(repo, tree_sha)` stands across re-captures until a newer independent pass (`tree_verdicts`).
     """
     ts = int(time.time()) if now is None else now
-    if _snapshot and _snapshot.latest_id != _snapshot.record["visual_id"]:
-        return None, [
-            f"Visual receipt was superseded by newer visual {_snapshot.latest_id}."
-        ]
-    rec = (
-        _snapshot.record
-        if _snapshot
-        else latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
-    )
+    rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
     if rec is None:
         return None, [
             f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."
@@ -5628,9 +5554,7 @@ def lookup_fresh_visual_receipt(
     if rec["review_verdict"] == "pass" and _visual_manifest_matches(rec):
         problem = _verdict_problem(
             rec,
-            _snapshot.dispatch
-            if _snapshot
-            else get_review_dispatch(config, workspace, rec["dispatch_id"]),
+            get_review_dispatch(config, workspace, rec["dispatch_id"]),
             _producers,
         )
     if rec["review_verdict"] == "fail":
@@ -5835,32 +5759,6 @@ def identity_source(row: sqlite3.Row) -> str:
     ):
         return "self_declared"
     return "legacy_unknown"
-
-
-def latest_evaluator_source(
-    config: paths.HarnessPaths, workspace: Path, work_id: str, generation: int
-) -> str:
-    """Read only attribution for the current spec, never a certification decision."""
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return "none"
-        columns = {
-            r["name"] for r in conn.execute("PRAGMA table_info(walkthrough_receipts)")
-        }
-        if not columns:
-            return "none"
-        source = (
-            "evaluator_identity_source"
-            if "evaluator_identity_source" in columns
-            else "''"
-        )
-        row = conn.execute(
-            f"""SELECT review_verdict, {source} AS evaluator_identity_source
-            FROM walkthrough_receipts WHERE work_id=? AND contract_gen=?
-            ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
-            (work_id, generation),
-        ).fetchone()
-        return identity_source(row) if row else "none"
 
 
 def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
@@ -6759,7 +6657,6 @@ def lookup_fresh_walkthrough_receipt(
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
     _history: Sequence[sqlite3.Row] | None = None,
-    _snapshot: CaptureSnapshot | None = None,
     _runs: RunModels | None = None,
     _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
@@ -6774,21 +6671,13 @@ def lookup_fresh_walkthrough_receipt(
     running at the application's address. Without them no deployment is asked for.
     """
     ts = int(time.time()) if now is None else now
-    if _snapshot and _snapshot.latest_id != _snapshot.record["walkthrough_id"]:
-        return None, [
-            f"Walkthrough receipt was superseded by newer walkthrough {_snapshot.latest_id}."
-        ]
-    rec = (
-        _snapshot.record
-        if _snapshot
-        else latest_walkthrough_receipt(
-            config,
-            workspace,
-            repo=repo,
-            tree_sha=tree_sha,
-            work_id=work_id,
-            contract_gen=contract_gen,
-        )
+    rec = latest_walkthrough_receipt(
+        config,
+        workspace,
+        repo=repo,
+        tree_sha=tree_sha,
+        work_id=work_id,
+        contract_gen=contract_gen,
     )
     if rec is None:
         return None, [
@@ -6892,11 +6781,7 @@ def lookup_fresh_walkthrough_receipt(
             producers = evaluation_producers(
                 config, workspace, rec, _history, _runs=_runs
             )
-            assignment = (
-                _snapshot.dispatch
-                if _snapshot
-                else get_review_dispatch(config, workspace, rec["dispatch_id"])
-            )
+            assignment = get_review_dispatch(config, workspace, rec["dispatch_id"])
             problem = _verdict_problem(rec, assignment, producers)
             independent = not problem
             if problem:

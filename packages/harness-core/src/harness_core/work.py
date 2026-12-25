@@ -3203,16 +3203,6 @@ class CloseSubject(NamedTuple):
             by_commit=call.by_commit() + suffix if call else "",
         )
 
-    def other_tree(self, record: Mapping[str, Any]) -> str:
-        """Why this evidence is not about the trees being closed. Empty where it is."""
-        repo, tree = str(record["repo"]).strip(), str(record["tree_sha"]).strip()
-        if self.judged.get(repo) == tree:
-            return ""
-        return (
-            f"receipt scope ({repo}@{tree[:12]}) != expected candidate"
-            f" ({self.repo}@{self.tree_sha[:12]})."
-        )
-
     def elsewhere(self, rejected: Collection[str] = ()) -> dict[str, str]:
         """Each repository of the item a landing does not change, and what the close asks of it there."""
         # A name that is no token does not survive in the error a silent Git raises.

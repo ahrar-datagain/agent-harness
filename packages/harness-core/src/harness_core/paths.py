@@ -201,41 +201,11 @@ class HarnessPaths:
         """The user tier's policy anchor. On the root tier it is `RootTier.anchor`."""
         return self.config / "anchor"
 
-    @property
-    def projects_config_dir(self) -> Path:
-        return self.config / "projects"
-
-    def project_config_dir(self, project: str) -> Path:
-        return self.projects_config_dir / safe_name(project, what="project")
-
-    def project_descriptor(self, common: str) -> Path:
-        return self.project_config_dir(common) / "project.toml"
-
-    def project_enrollment(self, common: str) -> Path:
-        return self.project_config_dir(common) / "enrollment.json"
-
-    def project_lock(self, common: str) -> Path:
-        return self.project_config_dir(common) / "consent.lock"
-
     # --- state ----------------------------------------------------------------------------------------------------
     @property
     def tickets_dir(self) -> Path:
         """Local ticket records, separate from the remote credential and session journal."""
         return self.state / "tickets"
-
-    @property
-    def journal_dir(self) -> Path:
-        return self.state / "journal"
-
-    def journal_session_dir(self, session: str) -> Path:
-        return self.journal_dir / safe_name(session, what="session")
-
-    @property
-    def checkpoints_dir(self) -> Path:
-        return self.state / "checkpoints"
-
-    def checkpoint_dir(self, session: str) -> Path:
-        return self.checkpoints_dir / safe_name(session, what="session")
 
     @property
     def decisions_dir(self) -> Path:
@@ -250,15 +220,6 @@ class HarnessPaths:
     def memory_dir(self) -> Path:
         """Notes the harness owns: the machine-wide ones, and an old archive."""
         return self.state / "memory"
-
-    def evidence_dir(self, stream: str) -> Path:
-        return self.state / "evidence" / safe_name(stream, what="stream")
-
-    def evidence_key(self, stream: str) -> Path:
-        return self.keys_dir / "evidence" / safe_name(stream, what="stream")
-
-    def check_config_dir(self, stream: str) -> Path:
-        return self.project_config_dir(stream) / "checks"
 
     @property
     def skills_dir(self) -> Path:
