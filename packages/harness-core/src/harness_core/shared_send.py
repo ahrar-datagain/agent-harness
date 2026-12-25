@@ -306,7 +306,8 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
     while time.monotonic() - began < LIFE_S and not exchanged():
         # Longer than any visit. Whoever hangs is ended, and the next hook begins anew.
         signal.alarm(int(2 * SEND_S))
-        place = shared.place(config)
+        keeps = shared.place(config)  # It keeps the notes as well.
+        place = keeps or shared.place(config, machines.COPY)
         if not place or place.here:
             mark(state, "off").touch(0o600)
             if not stays:
@@ -322,7 +323,8 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
         from harness_core import shared_notes
 
         # The other way round: what everybody should know comes from there.
-        shared_notes.due(config, place)
+        if keeps:
+            shared_notes.due(config, place)
         works = young(mark(state, "asked"), STAYS_S)
         if not works and not stays:
             return

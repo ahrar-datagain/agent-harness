@@ -13,6 +13,7 @@ from contextlib import suppress
 from typing import Any
 
 from harness_core import (
+    machines,
     neighbours,
     paths,
     screen,
@@ -233,9 +234,14 @@ def run(argv: Sequence[str]) -> int:
         parser.error("--apply and --remove belong to `harness commits service`")
     if args.do == "service":
         return _service(args)
-    place = shared.place(config)
-    if place and place.here or not place and shared_take.lies(config):
-        return _place(config, args.json)
+    place, copy = shared.place(config), shared.place(config, machines.COPY)
+    if args.do == "status" or not copy:
+        if place and place.here or not place and shared_take.lies(config):
+            code = _place(config, args.json)
+            if copy and not args.json:
+                print(_show(config, copy, shared.kept(config, "sent.json")))
+            return code
+    place = place or copy
     if not place:
         print(_NOT_SET)
         return 1

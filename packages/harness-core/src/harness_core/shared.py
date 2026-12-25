@@ -235,12 +235,12 @@ class Place(NamedTuple):
     here: bool
 
 
-def place(config: paths.HarnessPaths) -> Place | None:
+def place(config: paths.HarnessPaths, word: str = machines.COMMITS) -> Place | None:
     """Where the commits of all machines lie, and how to get there. None if nobody has set it on this machine."""
     if "machines" not in host.settings(config):
         return None
     known = machines.load(config)
-    name = machines.keeper(known)
+    name = machines.keeper(known, word)
     if not name:
         return None
     if _helps(config, name, known[name]):

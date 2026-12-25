@@ -856,6 +856,44 @@ def test_wrong_settings_do_not_start_a_process_at_each_hook(world: World) -> Non
     assert 500 < time.time() - off.stat().st_mtime < shared_wake.OFF_S
 
 
+def test_the_place_sends_its_own_commits_elsewhere_and_nothing_else_changes(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, c = world.a, world.b, world.c
+    text = a.config.host_toml.read_text()
+    a.config.host_toml.write_text(
+        text.replace("[machines.b]", "[machines.b]\ncopy = true")
+    )
+    a.git("switch", "-qc", "of-a")
+    c.git("switch", "-qc", "of-c")
+    mine, theirs = a.commit("of a"), c.commit("of c")
+    world.send(c)
+    world.patch.setenv("HOME", str(a.home))
+    world.patch.setattr(shared_send, "STAYS_S", 0)
+    started: list[str] = []
+    world.patch.setattr(migration_view, "away", started.append)
+    shared_wake.wakes(a.config.state)
+    assert started
+    shared_send.reader()
+    # What others have sent goes no further, so nothing goes round in circles.
+    assert ours(b.names()) == {"refs/shared/a/heads/of-a": mine}
+    assert theirs in a.names().values()
+    # `b` is asked for no notes, and is not the place for anybody.
+    assert not (a.config.state / "memory").exists() and not shared.place(a.config)
+    capsys.readouterr()
+    assert commits.run([]) == 0
+    said = capsys.readouterr().out
+    assert "from c: " in said and "The commits of this machine go to b." in said
+    # With a place for all as well nobody would know which of the two gets them.
+    a.config.host_toml.write_text(
+        a.config.host_toml.read_text().replace(
+            "[machines.c]", "[machines.c]\ncommits = true"
+        )
+    )
+    with pytest.raises(HarnessError, match="machine_settings_invalid"):
+        machines.load(a.config)
+
+
 # --- what a person sees -------------------------------------------------------------------------------------------------
 
 

@@ -49,6 +49,17 @@ itself it shows how many names lie there of each machine.
 The place has to be able to sign in to the machines of its own `[machines]`, as for
 [who works where](neighbours.md#several-machines).
 
+**What the place itself makes lies nowhere else.** So let it send that to one of the others, with one line in the table of that
+machine in the `host.toml` of the place:
+
+```toml
+[machines.small]
+copy = true
+```
+
+Then each commit lies on two machines. Nothing else changes: the place stays the place, also for the notes, and what the others
+have sent goes no further. That is why it is not `commits = true` there. States from before and names that are no branch don't go.
+
 ## Who may bring and take
 
 **Nothing is pushed.** The machine with a new commit opens an ssh line to the place and offers its commits there for reading.

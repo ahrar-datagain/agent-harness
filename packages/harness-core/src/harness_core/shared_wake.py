@@ -29,7 +29,8 @@ def young(file: Path, seconds: float) -> bool:
 def _set() -> bool:
     """Whether the settings can name a place at all. Where they don't, nothing is ever started."""
     with suppress(OSError):
-        return b"commits" in paths.resolve().host_toml.read_bytes()
+        text = paths.resolve().host_toml.read_bytes()
+        return b"commits" in text or b"copy" in text
     return False
 
 

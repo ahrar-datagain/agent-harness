@@ -28,9 +28,10 @@ CLICK: Final = "move_without_click"
 NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others.
 NOT_HERE: Final = "not_here"  # The projects of which it gets no commit.
 COMMITS: Final = "commits"  # The commits of all others lie there too.
+COPY: Final = "copy"  # What was made here goes there as well, and nothing else.
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
-_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS}
+_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY}
 _WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (
@@ -49,9 +50,9 @@ _SSH: Final = (
 )
 
 
-def keeper(known: Mapping[str, Mapping[str, Any]]) -> str:
+def keeper(known: Mapping[str, Mapping[str, Any]], word: str = COMMITS) -> str:
     """The one of these machines that is set to keep the commits of all, and the notes. Empty if none is."""
-    return next((name for name, row in known.items() if row.get(COMMITS)), "")
+    return next((name for name, row in known.items() if row.get(word)), "")
 
 
 def load(
@@ -106,9 +107,9 @@ def load(
             raise HarnessError(
                 "machine_settings_invalid", detail={"machine": name, "key": min(wrong)}
             )
-    for key in (NUMBERS, COMMITS):
-        if sum(row.get(key, False) for row in machines.values()) > 1:
-            raise HarnessError("machine_settings_invalid", detail={"key": key})
+    for keys in ((NUMBERS,), (COMMITS, COPY)):
+        if sum(row.get(key, False) for row in machines.values() for key in keys) > 1:
+            raise HarnessError("machine_settings_invalid", detail={"key": keys[-1]})
     return machines
 
 
