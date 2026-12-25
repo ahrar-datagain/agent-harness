@@ -775,6 +775,8 @@ def test_nobody_reads_the_file_past_the_lookup(functions: dict[Name, Function]) 
         key
         for key, function in functions.items()
         if key[0] != POLICY
+        # Codex calls its own file by one of these names.
+        and key != ("codex", "of_a_copy")
         and any(
             isinstance(node, ast.Constant) and node.value in NAMES
             for node in ast.walk(function.node)
