@@ -105,7 +105,7 @@ nothing, except a link of ours that leads nowhere any more.
 conversation and its own work:
 
 ```sh
-harness move thread --to agents-1 --thread HELPER --thread ANOTHER
+harness move thread --to small --thread HELPER --thread ANOTHER
 ```
 
 `--thread` can be repeated. They go one after the other, whoever rests first, and one that has to stay keeps no other one

@@ -146,8 +146,8 @@ It came here just now, whole, under refs/harness/got/3a18edd95c5e…. No branch 
 | What to type after `--commit` | What it is |
 | --- | --- |
 | `3a18edd95c5e` | This commit, wherever it was made |
-| `agents-1:t3/slots` | A branch by its machine, as it is at the shared place now |
-| `agents-1:refs/harness/open/shop-1a2b3c4d` | The newest snapshot of what is open in that folder there and not committed yet |
+| `small:t3/slots` | A branch by its machine, as it is at the shared place now |
+| `small:refs/harness/open/shop-1a2b3c4d` | The newest snapshot of what is open in that folder there and not committed yet |
 
 Several go in one command. A range is refused with `--get`: its last commit brings the others.
 
