@@ -48,6 +48,7 @@ KEPT_S: Final = 14 * 86_400
 OVER_S: Final = 3 * 86_400
 """So long the others hear of what is over. Then every machine that is ever there has heard it."""
 PAST_S: Final = 90 * 86_400
+"""So long a question can be open. Its answer is kept longer, or it would be open again."""
 SOON_S: Final = 45 * 60
 """A message that the same sender follows up so soon was out of date for whoever read it."""
 MOST: Final = 500
@@ -272,7 +273,7 @@ def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
 
 
 def _own(state: Path, now: float) -> Row:
-    """What the threads of this machine have said, and what its leads have done. An old line says nothing any more."""
+    """What the threads of this machine have said, and what its leads have done. What is old says nothing any more."""
     found: Row = {"lines": [], "asks": [], "marks": {}}
     with migration_view.opened(store(state)) as db:
         if db is None:
@@ -280,7 +281,8 @@ def _own(state: Path, now: float) -> Row:
         db.row_factory = sqlite3.Row
         ask = "SELECT * FROM desk_lines WHERE at > ?"
         found["lines"] = [dict(row) for row in db.execute(ask, (now - KEPT_S,))]
-        found["asks"] = [dict(row) for row in db.execute("SELECT * FROM desk_asks")]
+        ask = "SELECT * FROM desk_asks WHERE at > ?"
+        found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S,))]
         found["marks"] = {
             row["what"]: [row["seen"], row["over"], row["said"], row["first"]]
             for row in db.execute("SELECT * FROM desk_marks")
@@ -476,7 +478,7 @@ def say(
         )
         db.execute("DELETE FROM desk_past WHERE at < ?", (now - 3 * KEPT_S,))
         db.execute("DELETE FROM desk_lines WHERE at < ?", (now - KEPT_S,))
-        db.execute("DELETE FROM desk_asks WHERE over > 0 AND over < ?", (now - PAST_S,))
+        db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
     return ids
 
 
@@ -511,7 +513,8 @@ def _set(state: Path, rows: Collection[tuple[str, float, float, str, float]]) ->
                    seen = max(seen, ?2), over = max(over, ?3), at = ?5""",
                 rows,
             )
-            db.execute("DELETE FROM desk_marks WHERE at < ?", (max(row[4] for row in rows) - PAST_S,))  # fmt: skip
+            old = max(row[4] for row in rows) - PAST_S - OVER_S
+            db.execute("DELETE FROM desk_marks WHERE at < ?", (old,))
 
 
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip

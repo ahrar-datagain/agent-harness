@@ -72,5 +72,5 @@ message, so the time before is counted by the same rule.
 ## What it doesn't do
 
 It sends nothing by itself, sorts no messages and stops nobody. It doesn't know what a line is worth, and never says that
-something is done. Lines are kept for 14 days. Each machine keeps only what its own threads have said, in
+something is done. Lines are kept for 14 days, questions for 90. Each machine keeps only what its own threads have said, in
 `~/.local/state/agent-harness/desk/`.

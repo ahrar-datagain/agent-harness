@@ -331,6 +331,26 @@ def test_an_old_line_goes_and_an_old_question_stays(
     assert units == ["OTHER"]
 
 
+def test_an_answered_question_never_comes_back(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    def asks(what: str) -> str:
+        return ids(writer.say("--stuck", what))[0]
+
+    lead.run("answer", asks("No disk"), "There is room now")
+    later((desk.PAST_S // 86_400 - 1) * 86_400)
+    lead.run("answer", asks("No network"), "It is back")
+    # The answer is kept longer than the question, whichever of the two is written again.
+    for days in (2, 91, 100):
+        later(days * 86_400)
+        lead.run("answer", asks(f"Day {days}"), "Go on")
+        assert lead.run().startswith("Nothing lies on your desk"), days
+    lead.on.here()
+    with desk.writing(lead.on.config.state) as db:
+        assert db.execute("SELECT count(*) FROM desk_asks").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM desk_marks").fetchone()[0] == 1
+
+
 def test_a_thread_that_a_person_began_names_its_lead_once(
     lead: Desk, capsys: pytest.CaptureFixture[str]
 ) -> None:
