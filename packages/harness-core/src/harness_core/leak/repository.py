@@ -8,7 +8,7 @@ import tarfile
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Final
@@ -400,13 +400,11 @@ class Repository:
         # With multiple exclusions a walk from the tip is a safe superset.
         if selection.range_hint and len(exclude) == 1:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
-        named = self.run(
-            "rev-list", "--parents", "--stdin", data=lines(roots + exclude)
+        selection.commits = (
+            self.run("rev-list", "--stdin", data=lines(roots + exclude))
+            .decode()
+            .splitlines()
         )
-        rows = map(str.split, named.decode().splitlines())
-        selection.parents = {commit: parents for commit, *parents in rows}
-        selection.without = [one.removeprefix("^") for one in exclude]
-        selection.commits = [*selection.parents]
         if selection.commits:
             raw = self.run(
                 "diff-tree",
@@ -419,24 +417,6 @@ class Repository:
             )
             selection.parse(raw)
         return selection
-
-    def exactly(self, selection: Selection) -> Selection:
-        """The same range, without what the published side of it has after all. If nothing is, the very same.
-
-        After a clock that was behind Git names such commits too, and then they are looked through as well. That
-        does no harm as long as nothing is found, so a scan asks this only after that. In doubt they all stay.
-        """
-        try:
-            known = overlooked(self.run, selection.parents, selection.without)
-        except HarnessError:
-            return selection
-        if not known:
-            return selection
-        return replace(
-            selection,
-            commits=[c for c in selection.commits if c not in known],
-            changes={c: x for c, x in selection.changes.items() if c not in known},
-        )
 
     def commit_range(self, expr: str) -> Selection:
         parts = expr.split("..")
@@ -460,7 +440,6 @@ class Repository:
 class Change:
     before: list[BlobRef] = field(default_factory=list[BlobRef])
     after: list[BlobRef] = field(default_factory=list[BlobRef])
-    gitlinks: list[str] = field(default_factory=list[str])
 
 
 @dataclass
@@ -468,16 +447,10 @@ class Selection:
     range_hint: str = ""
     changes: dict[str, Change] = field(default_factory=dict[str, Change])
     commits: list[str] = field(default_factory=list[str])
-    # Of these commits, and what was left out of the range, which is published.
-    parents: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    without: list[str] = field(default_factory=list[str])
     tags: list[str] = field(default_factory=list[str])
     refs: list[str] = field(default_factory=list[str])
     direct: list[BlobRef] = field(default_factory=list[BlobRef])
-
-    @property
-    def gitlinks(self) -> list[str]:
-        return [path for change in self.changes.values() for path in change.gitlinks]
+    gitlinks: list[str] = field(default_factory=list[str])
 
     def parse(self, raw: bytes) -> None:
         """N parent modes, result mode, N old IDs, result ID, status and raw path."""
@@ -499,7 +472,7 @@ class Selection:
                 if mode not in ("000000", "160000"):
                     change.before.append(BlobRef(path, oid(value)))
             if fields[n] == "160000":
-                change.gitlinks.append(path)
+                self.gitlinks.append(path)
             elif fields[n] != "000000":
                 change.after.append(BlobRef(path, oid(fields[-2])))
 
