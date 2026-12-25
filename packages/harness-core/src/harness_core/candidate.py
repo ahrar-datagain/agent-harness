@@ -1257,9 +1257,7 @@ def run(
     if action == "status" and current and existing:
         lines = {k: current.lines[k] for k in repos}
         bases = {k: current.base[k] for k in repos}
-        moved_here = any(
-            _line(repo, lines[k]) != bases[k] for k, repo in repos.items()
-        )
+        moved_here = any(_line(repo, lines[k]) != bases[k] for k, repo in repos.items())
     else:
         lines, bases = _published(ws, repos)
         moved_here = False
