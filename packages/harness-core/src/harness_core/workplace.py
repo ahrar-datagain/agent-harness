@@ -92,6 +92,7 @@ def _git(
         input=None if source else data or b"",
         capture_output=True,
         check=False,
+        umask=0o022,  # So the files look the same, whoever takes the place.
     )
     if done.returncode:
         step = next((word for word in argv if not word.startswith("-")), "git")
@@ -371,25 +372,27 @@ def _key(files: Files, names: Sequence[str], *more: str) -> str:
 
 
 def _call(argv: Sequence[str | Path], folder: Path, env: Mapping[str, str]) -> None:
-    """Build something. What it says goes where the run's own errors go."""
-    try:
-        done = subprocess.run(
-            argv,
-            cwd=folder,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=2,
-            timeout=_BUILD_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise HarnessError(
-            "workplace_packages_failed", detail={"tool": Path(argv[0]).name}
-        ) from error
-    if done.returncode:
-        raise HarnessError(
-            "workplace_packages_failed", detail={"tool": Path(argv[0]).name}
-        )
+    """Build something. What it says is only of use if it fails."""
+    tool = Path(argv[0]).name
+    with tempfile.TemporaryFile() as said:
+        try:
+            done = subprocess.run(
+                argv,
+                cwd=folder,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=said,
+                stderr=said,
+                timeout=_BUILD_S,
+                check=False,
+                umask=0o022,
+            ).returncode
+        except OSError, subprocess.TimeoutExpired:
+            done = -1
+        if done:
+            said.seek(0)
+            print(said.read().decode(errors="replace")[-4000:], file=sys.stderr)
+            raise HarnessError("workplace_packages_failed", detail={"tool": tool})
 
 
 def _uv() -> str:
@@ -611,6 +614,7 @@ def take(
     try:
         _note(own, said | {"busy": True})
         own.mkdir(exist_ok=True)
+        own.chmod(0o755)
         with _lock(store.with_suffix(".lock"), fcntl.LOCK_SH):
             files = content.listing(store, tree)
             _written(store, tree, own, index)
@@ -631,7 +635,13 @@ def take(
             ):
                 paths.append(path)
         (root / "tmp").mkdir(exist_ok=True)
-        temp = Path(tempfile.mkdtemp(dir=root / "tmp"))
+        if had is None:
+            temp = Path(tempfile.mkdtemp(dir=root / "tmp"))
+        else:
+            # By the name of the place: so what a run left that was ended is gone with the next one.
+            temp = root / "tmp" / f"{own.parent.name}-{own.name}"
+            _away(root, temp)
+            temp.mkdir(mode=0o700)
         env |= {
             "TMPDIR": str(temp),
             "PATH": os.pathsep.join([*paths, os.environ.get("PATH", os.defpath)]),
