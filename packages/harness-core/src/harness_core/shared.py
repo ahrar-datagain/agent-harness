@@ -501,14 +501,7 @@ def may_go(config: paths.HarnessPaths, main: Path, name: Name, to: str) -> bool:
 
 def published(main: Path) -> list[str]:
     """Where the published lines of a repository stand here: the same ones as for who works where."""
-    names = {"origin/main", "origin/master", "origin/qa"}
-    with suppress(HarnessError, OSError):
-        from harness_core import migration_map
-
-        lines = migration_map.settings_of(main)
-        names |= {lines[key] for key in ("live", "qa") if lines[key]}
-    asked = [f"refs/remotes/{name}" for name in sorted(names)]
-    return own_changes.published(main, asked, ())[1]
+    return own_changes.published(main, own_changes.lines_of(main), ())[1]
 
 
 def repositories(config: paths.HarnessPaths) -> dict[Path, Path]:

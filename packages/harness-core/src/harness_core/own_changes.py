@@ -510,6 +510,17 @@ def around(folder: Path) -> list[tuple[Path, Path]]:
     return [*dict.fromkeys([*checkouts(folder), *links])]
 
 
+def lines_of(repo: Path) -> list[str]:
+    """What the lines are called at the server on which the work of all comes together. A project can name its own ones."""
+    names = {"origin/main", "origin/master", "origin/qa"}
+    with suppress(HarnessError, OSError):
+        from harness_core import migration_map
+
+        its = migration_map.settings_of(repo)
+        names |= {its[key] for key in ("live", "qa") if its[key]}
+    return [f"refs/remotes/{name}" for name in sorted(names)]
+
+
 def published(
     repo: Path, wanted: Sequence[str], told: Collection[str]
 ) -> tuple[list[str], list[str]]:
@@ -557,42 +568,95 @@ def published(
     return sorted(both or set(refs.values())), sorted({*mine})
 
 
-def _below(open_: Mapping[str, Commit], keys: Collection[str], tip: str) -> str | None:  # fmt: skip
-    """The commit below the oldest of these on the way down from here. Empty if that one is the very first, and None if none
-    of them is there."""
-    base, at = None, tip
-    while commit := open_.get(at):
-        parent = commit.parents[0] if commit.parents else ""
-        if len(commit.parents) < 2 and commit.key in keys:
-            base = parent
-        at = parent
-    return base
+# Where Git's log says that a branch, or a folder without one, was put on another commit. `onto` is where, if that is not simply
+# where it stands afterwards.
+_PUT: Final = re.compile(
+    r"(?:rebase|pull)\b.*\(finish\): .* onto (?P<onto>[0-9a-f]{40,64})$"
+    r"|(?:rebase|pull)\b.*\(start\): |reset: moving to |branch: (?:Created from|Reset to) |checkout: moving from "
+)
 
 
-def since_made(repo: Path, branch: str, tip: str) -> tuple[str, int]:
-    """After which commit a branch has changed something itself, by its own log, and how many commits lie below that and are
-    not published either.
+def _under(graph: Mapping[str, Commit], tip: str, seen: set[str]) -> set[str]:
+    """`seen` with this commit and all that lies below it, as far down as the first ones that are published."""
+    todo = [tip]
+    while todo:
+        if (at := todo.pop()) not in seen:
+            seen.add(at)
+            todo += graph[at].parents if at in graph else ()
+    return seen
 
-    This is what somebody means by "the change on this branch". `began` answers what has to be read, and rather takes too
-    much: also what was made here before there was this branch. Without a branch only the log of the folder is left."""
+
+def put_on(
+    moves: Sequence[tuple[str, str, int, str]], graph: Mapping[str, Commit]
+) -> str | None:
+    """On which commit a branch was put last from outside, by its own log. Empty if its first commit was made on it, and None if
+    the log doesn't say it, also because something is missing in it. `graph` is what is open in all its states.
+
+    Whoever tidies up puts it on a commit that it has had before: `rebase -i HEAD~2`, `reset HEAD~1`, or back to what was
+    there before that. This is no new beginning, or their own commits would be missing."""
+    found: str | None = None
+    had, last = set[str](), "0"
+    for before, after, _, why in moves:
+        begins = set(before) == {"0"}
+        if before != last and not (begins and last == "0"):
+            return None
+        if begins and why.startswith("commit (initial): "):
+            found = ""
+        elif (put := _PUT.match(why)) and (to := put["onto"] or after) not in had:
+            found = to
+        # What is published was somebody's beginning, but never counts as one. A commit lies above what was there.
+        elif found and found in graph and not why.startswith("commit: "):
+            if found not in _under(graph, after, set()):
+                # It went to below its beginning, or elsewhere and nothing says where to.
+                to = put and (put["onto"] or after)
+                found = to if to in _under(graph, found, set()) else None
+        _under(graph, after, had)
+        last = after
+    return found
+
+
+class Since(NamedTuple):
+    """From where on the change of a branch is shown."""
+
+    commit: str
+    """Empty if it is all that is there, from the very first commit."""
+    published: bool
+    """Whether that is the newest published commit in it. Otherwise somebody has begun there."""
+    below: int
+    """How many commits lie below it that are not published either."""
+
+
+def since(repo: Path, branch: str, tip: str) -> Since | None:
+    """From where on a branch has changed something. None if nobody can say it.
+
+    That is what isn't published. If it was put on something that isn't published either, it begins there, as long as nothing
+    published has come in since: with that nobody could tell the two apart, and too much is better than too little. Without a
+    branch it is the folder. `began` answers another question: what has to be read before it goes out."""
     from harness_core import parity
 
-    lines_, _ = published(repo, (), ())
-    open_ = commits(repo, [tip], lines_)
-    log = read_log(parity.ref_moves(repo, f"refs/heads/{branch}" if branch else "HEAD"))
-    gone = left(repo, log.made.keys() - open_.keys())
-    keys = {(open_.get(oid) or gone[oid]).key for oid in log.made if oid in open_ or oid in gone}  # fmt: skip
-    # Nothing was committed on it yet. Then all that is open is what is not committed.
-    base = _below(open_, keys, tip)
-    base = tip if base is None else base
-    if not lines_:
-        return base, 0
-    todo, seen = [base], set[str]()
-    while todo:
-        if (oid := todo.pop()) in open_ and oid not in seen:
-            seen.add(oid)
-            todo += open_[oid].parents
-    return base, len(seen)
+    lines_, _ = published(repo, lines_of(repo), ())
+    moves = parity.ref_moves(repo, f"refs/heads/{branch}" if branch else "HEAD")
+    states = {oid for before, after, _, _ in moves for oid in (before, after)}
+    states = {tip, *(oid for oid in states if set(oid) != {"0"})}
+    there = here(repo, states)
+    graph = commits(repo, there, lines_)
+    whole = len(there) == len(states) and moves and moves[-1][1] == tip
+    start = put_on(moves, graph) if whole else None
+
+    def lowest(at: str) -> str:
+        raw = parity.read(repo, "merge-base", at, *lines_, missing=True).decode()
+        return raw.split()[0] if raw.split() else ""
+
+    newest = lowest(tip) if lines_ else None
+    # Nobody begins on a commit that they have made themselves. Whatever the log looks like, none of those stays out.
+    own_ = {after for _, after, _, why in moves if parity.makes(why)}
+    mine = _under(graph, tip, set()) & graph.keys()
+    if start == "" and newest is None:
+        return Since("", False, 0)
+    if start in mine - own_ and (newest is None or lowest(start) == newest):
+        below = _under(graph, start, set()) & graph.keys() if lines_ else ()
+        return Since(start, False, len(below))
+    return None if newest is None else Since(newest, True, 0)
 
 
 def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
@@ -603,7 +667,7 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
     that somebody else has read it."""
     from harness_core import parity
 
-    lines_, _ = published(repo, (), ())
+    lines_, _ = published(repo, lines_of(repo), ())
     open_ = commits(repo, [tip], lines_)
     if not open_:
         return "", set()
@@ -613,7 +677,12 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
     made = {oid for log in logs for oid in log.made}
     gone = left(repo, made - open_.keys())
     keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}  # fmt: skip
-    base = _below(open_, keys, tip)
+    base, at = "", tip
+    while commit := open_.get(at):
+        parent = commit.parents[0] if commit.parents else ""
+        if len(commit.parents) < 2 and commit.key in keys:
+            base = parent
+        at = parent
     if not base or base not in open_:
         # It builds on what is published, or nobody knows what is its own. Then it is all that is not published.
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip

@@ -14,6 +14,7 @@ from typing import Any, Final, NamedTuple
 
 from harness_core import calm_git, leak, open_file, own_changes, screen
 from harness_core.errors import HarnessError
+from harness_core.leak.scan import Scanner
 
 LINES: Final = ("main", "master")
 """On a line where the work of all comes together nobody can tell which commits somebody means."""
@@ -74,16 +75,24 @@ def _begins(repo: Path, since: str) -> tuple[str, str]:
             f"only what is not committed. On `{branch}` nobody can tell which commits are meant: {_FROM} says it.",
         )
     name = f"`{screen.name(branch)}`" if branch else "this checkout"
+    open_ = "only what is not committed, because"
     try:
-        start, below = own_changes.since_made(repo, branch, head)
+        since_ = own_changes.since(repo, branch, head)
     except HarnessError as exc:
         # What is open can still be told apart, and that is better than whole files.
-        return head, f"only what is not committed, because Git can't say where the branch began ({exc.code}). {_FROM} says it."  # fmt: skip
+        return head, f"{open_} Git can't say where the branch began ({exc.code}). {_FROM} says it."  # fmt: skip
+    if not since_:
+        return head, f"{open_} the log of {name} doesn't say where it began. {_FROM} says it."  # fmt: skip
+    start = since_.commit
     if not start:
         return "", f"all of it, because {name} began with the very first commit."
-    more = f" Below that lie {below} commits that are not published either: {_FROM} takes them in." if below else ""  # fmt: skip
+    if since_.published:
+        said = f"{open_} all commits of {name} are published." if start == head else f"everything since `{start[:12]}`, the newest published commit in it, committed or not."  # fmt: skip
+        return start, said
+    lie = "lies 1 commit that is" if since_.below == 1 else f"lie {since_.below} commits that are"  # fmt: skip
+    more = f" Below that {lie} not published either: {_FROM} takes that in." if since_.below else ""  # fmt: skip
     if start == head:
-        return head, f"only what is not committed, because nothing was committed on {name} since it was made.{more}"  # fmt: skip
+        return head, f"{open_} nothing was committed on {name} since it was made.{more}"
     return start, f"everything since `{start[:12]}`, where {name} began, committed or not.{more}"  # fmt: skip
 
 
@@ -194,7 +203,9 @@ def shown(
         found = [hit.pattern_id for hit in leak.scan_text(rules, now, path=path).hits]
         # A name that says that the file holds secrets is no matter any more once the file is gone.
         found += names if os.path.lexists(repo / path) else []
-        held.extend({"path": path, "line": 0, "col": 0, "pattern": one} for one in found)  # fmt: skip
+        # A name can hold one itself.
+        name = Scanner(rules).display(path)
+        held.extend({"path": name, "line": 0, "col": 0, "pattern": one} for one in found)  # fmt: skip
         kept.append(path)
         return False
 

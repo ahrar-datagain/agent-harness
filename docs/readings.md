@@ -71,8 +71,8 @@ one that is open has not said GO, whatever the word before it is.
 ## Without a plan: `harness consult`
 
 `harness consult PATH ...` writes the brief for a reader that somebody chooses themselves. It shows the change and not the
-files: everything since the branch was made, committed or not. If below that lie commits that aren't published either, the brief
-says how many.
+files: everything in the branch that isn't published yet, committed or not. If the branch was made on commits that aren't
+published either, it begins there, and the brief says how many lie below.
 
 - **On `main` it shows only what isn't committed**, because nobody can tell there which commits are meant. `--from COMMIT`
   says it, and works on every branch.
@@ -82,7 +82,7 @@ says how many.
   the reader reads more of the file than is shown. What somebody has accepted in the repository stops nothing. If it is only in a
   line that was removed, just that file stays out, and the brief says so.
 
-`harness land-check --review-packet` shows the same, always since the branch was made.
+`harness land-check --review-packet` shows the same. There is no `--from` for it.
 
 ## What it doesn't do
 

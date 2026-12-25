@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -83,7 +84,7 @@ def test_a_committed_change_is_shown_as_a_difference(
     # Not the file from its beginning, and not as if it were new.
     assert "row0 = 0" not in brief and "new file" not in brief
     assert (
-        f"What is shown: everything since `{base[:12]}`, where `orders` began, committed or not."
+        f"What is shown: everything since `{base[:12]}`, the newest published commit in it, committed or not."
         in brief
     )
     # The same through the other command.
@@ -217,7 +218,7 @@ def test_a_branch_whose_beginning_nobody_can_say_still_shows_what_is_open(
 
     commits(repo, app__py=mine("committed"))
     (repo / "other.py").write_text("one = 'open'\n")
-    monkeypatch.setattr(own_changes, "since_made", fails)
+    monkeypatch.setattr(own_changes, "since", fails)
     text, about = shown(repo, "app.py", "other.py")
     assert text.count("diff --git") == 1 and "+one = 'open'\n" in text
     assert "can't say where the branch began (line_unreadable)" in about
@@ -436,6 +437,152 @@ def test_new_files_of_every_kind_are_shown(repo: Path) -> None:
 # ---- Where the change of a branch begins --------------------------------------------------------------------------------
 
 
+def rebased(repo: Path, step: str, onto: str) -> None:
+    """`rebase -i`, with this step for the second commit."""
+    todo, words = f"sed -i '2s/^pick/{step}/'", "sed -i '1s/$/ again/'"
+    git(repo, "-c", f"sequence.editor={todo}", "-c", f"core.editor={words}", "rebase", "-q", "-i", onto)  # fmt: skip
+
+
+def later_on_the_server(repo: Path) -> None:
+    commits(repo.parent / "server", other__py="theirs = 1\n")
+    git(repo, "fetch", "-q")
+
+
+def merges_what_is_new(repo: Path) -> None:
+    later_on_the_server(repo)
+    git(repo, "merge", "-q", "--no-edit", "origin/main")
+
+
+def merges_and_goes_on(repo: Path) -> None:
+    merges_what_is_new(repo)
+    commits(repo, words__md="mine-3\n")
+
+
+def pulls_what_is_new(repo: Path) -> None:
+    later_on_the_server(repo)
+    git(repo, "pull", "-q", "--rebase", "origin", "main")
+
+
+def undoes_a_reset(repo: Path) -> None:
+    git(repo, "reset", "-q", "--hard", "HEAD~2")
+    git(repo, "reset", "-q", "--hard", "HEAD@{1}")
+
+
+def makes_one_of_all(repo: Path) -> None:
+    git(repo, "reset", "-q", "--soft", "HEAD~2")
+    git(repo, "commit", "-qm", "One")
+
+
+def goes_on_under_another_name(repo: Path) -> None:
+    git(repo, "branch", "-m", "other-name")
+    commits(repo, words__md="mine-3\n")
+
+
+def loses_its_log(repo: Path) -> None:
+    (repo / ".git/logs/refs/heads/orders").unlink()
+
+
+def loses_the_beginning_of_its_log(repo: Path) -> None:
+    log = repo / ".git/logs/refs/heads/orders"
+    log.write_text("".join(log.read_text().splitlines(keepends=True)[1:]))
+
+
+def goes_on_without_a_branch(repo: Path) -> None:
+    git(repo, "switch", "-q", "--detach")
+    commits(repo, words__md="mine-3\n")
+
+
+def does(*args: str) -> Callable[[Path], None]:
+    def day(repo: Path) -> None:
+        if args:
+            git(repo, *args)
+
+    return day
+
+
+def tidies(step: str, onto: str) -> Callable[[Path], None]:
+    def day(repo: Path) -> None:
+        rebased(repo, step, onto)
+
+    return day
+
+
+DAYS: dict[str, Callable[[Path], None]] = {
+    "nothing": does(),
+    "amend": does("commit", "-q", "--amend", "-m", "Again"),
+    "squash": tidies("squash", "HEAD~2"),
+    "reword": tidies("reword", "HEAD~2"),
+    "other dates": does("rebase", "-q", "--reset-author-date", "HEAD~2"),
+    "again": does("switch", "-q", "-C", "orders"),
+    "reset and back": undoes_a_reset,
+    "one of all": makes_one_of_all,
+    "another name": goes_on_under_another_name,
+    "in the middle of a rebase": tidies("edit", "HEAD~2"),
+    "rebase from the published one": tidies("squash", "origin/main"),
+    "merge": merges_what_is_new,
+    "merge and go on": merges_and_goes_on,
+    "pull with a rebase": pulls_what_is_new,
+    "without a branch": goes_on_without_a_branch,
+    "no log": loses_its_log,
+    "no beginning of the log": loses_the_beginning_of_its_log,
+}
+ALL_THAT_IS_OPEN = {*list(DAYS)[-8:]}
+"""After these nobody can tell the commit below from the own ones. Then it is shown as well, and that is said."""
+
+
+@pytest.mark.parametrize("day", DAYS)
+@pytest.mark.parametrize("on", ["published", "not published"])
+def test_all_that_a_branch_has_made_is_shown_whatever_was_done_with_it(
+    repo: Path, day: str, on: str
+) -> None:
+    """And nothing that others have published."""
+    if on == "not published":
+        git(repo, "switch", "-q", "main")
+        commits(repo, below__py="below = 1\n")
+        git(repo, "switch", "-q", "-C", "orders", "main")
+    commits(repo, app__py=mine("mine-0"))
+    commits(repo, app__py=mine("mine-1"))
+    commits(repo, own__py="mine-2\n")
+    DAYS[day](repo)
+    # A rebase that waits in the middle has not come to the last one yet.
+    there = git(repo, "archive", "--format=tar", "HEAD")
+    made = {word for word in ("mine-1", "mine-2", "mine-3") if word in there}
+    assert "mine-1" in made
+    text, about = shown(repo, ".")
+    assert {word for word in ("mine-1", "mine-2", "mine-3") if word in text} == made, about  # fmt: skip
+    assert "theirs" not in text
+    assert "nothing was committed" not in about and "No difference" not in about
+    everything = on == "published" or day in ALL_THAT_IS_OPEN
+    assert ("the newest published commit in it" in about) == everything, about
+    if on == "not published":
+        assert ("below = 1" in text) == everything
+        below = "Below that lies 1 commit that is not published either"
+        assert (below in about) != everything
+
+
+@pytest.mark.parametrize("how", ["follows", "is moved"])
+@pytest.mark.parametrize("day", ["squash", "reword", "one of all", "reset and back"])
+def test_a_branch_that_went_elsewhere_before_its_first_commit(repo: Path, how: str, day: str) -> None:  # fmt: skip
+    """Where it was made lies below it then, or isn't in it at all. What somebody tidies up is no beginning all the same."""
+    if how == "follows":
+        later_on_the_server(repo)
+        git(repo, "merge", "-q", "--ff-only", "origin/main")
+    else:
+        # Made on one commit that isn't published, and put on another one by a program that says nothing of it.
+        commits(repo, below__py="below = 1\n")
+        git(repo, "switch", "-q", "-c", "there")
+        other = git(repo, "commit-tree", "-p", "main", "-m", "Other", "main^{tree}")
+        git(repo, "update-ref", "refs/heads/there", other)
+        git(repo, "reset", "-q", "--hard")
+    commits(repo, app__py=mine("mine-0"))
+    commits(repo, app__py=mine("mine-1"))
+    commits(repo, own__py="mine-2\n")
+    DAYS[day](repo)
+    text, about = shown(repo, ".")
+    assert "mine-1" in text and "mine-2" in text and "theirs" not in text
+    assert "the newest published commit in it" in about
+
+
 def test_a_branch_begins_where_it_was_made(repo: Path) -> None:
     """The published line can be far below: nobody publishes from here, or the branch stands on another one."""
     git(repo, "switch", "-q", "main")
@@ -464,39 +611,76 @@ def test_a_branch_begins_where_it_was_made(repo: Path) -> None:
     assert "+Second" in text and "'first'" not in text and f"since `{tip[:12]}`" in about  # fmt: skip
     text, _ = shown(repo, *names, since="main")
     assert "+Second" in text and "'first'" in text
+    # The one below was made anew, and the one above follows it.
+    git(repo, "switch", "-q", "first")
+    commits(repo, app__py=mine("again"))
+    new = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "second")
+    git(repo, "rebase", "-q", "first")
+    text, about = shown(repo, *names)
+    assert "+Second" in text and "'again'" not in text and f"since `{new[:12]}`" in about  # fmt: skip
+    # A branch that only brings others together has no commit of its own, and that is its change.
+    git(repo, "switch", "-q", "-c", "both", "main")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "second")
+    text, about = shown(repo, *names)
+    assert "+Second" in text and "'again'" in text and f"since `{top[:12]}`" in about
 
 
-def test_a_branch_after_a_rebase_and_one_from_elsewhere(repo: Path) -> None:
-    commits(repo, app__py=mine("mine"))
+@pytest.mark.parametrize("line", ["qa", "next"])
+def test_a_project_whose_work_comes_together_on_another_line(repo: Path, line: str) -> None:  # fmt: skip
+    """There `main` lies far below, for example what the clients have. What is on `qa` is published all the same."""
     server = repo.parent / "server"
+    git(server, "switch", "-q", "-c", line)
+    commits(server, words__md="theirs-0\n")
+    git(repo, "fetch", "-q")
+    if line == "next":
+        (repo / ".harness.toml").write_text('[migrations]\nqa = "origin/next"\n')
+    git(repo, "switch", "-q", "-c", "piece", f"origin/{line}")
+    commits(repo, app__py=mine("mine-1"))
+    _, about = shown(repo, ".")
+    assert "newest published commit in it" in about and "Below that" not in about
     commits(server, other__py="theirs = 1\n")
-    git(repo, "pull", "-q", "--rebase", "origin", "main")
-    text, _ = shown(repo, "app.py", "other.py")
-    assert "'mine'" in text and "theirs" not in text
+    git(repo, "fetch", "-q")
+    git(repo, "merge", "-q", "--no-edit", f"origin/{line}")
+    text, about = shown(repo, "app.py", "other.py", "words.md")
+    assert "mine-1" in text and "theirs" not in text
+    # What has to be read before it goes out begins there as well.
+    base, open_ = own_changes.began(repo, "piece", git(repo, "rev-parse", "HEAD"))
+    assert base == git(repo, "rev-parse", f"origin/{line}") and len(open_) == 2
+
+
+def test_a_branch_from_elsewhere(repo: Path) -> None:
+    server = repo.parent / "server"
     # Somebody else's branch: nothing on it is of this folder, and it says how to see what is on it.
     git(server, "switch", "-q", "-c", "far")
     commits(server, words__md="Far\n")
     git(repo, "fetch", "-q")
-    git(repo, "switch", "-q", "--detach")
     git(repo, "switch", "-q", "-c", "looks", "origin/far")
     text, about = shown(repo, "words.md")
-    assert text == "" and "Below that lie 1 commits that are not published either: `harness consult --from COMMIT`" in about  # fmt: skip
+    assert text == "" and "Below that lies 1 commit that is not published either: `harness consult --from COMMIT`" in about  # fmt: skip
     assert "+Far" in shown(repo, "words.md", since="origin/main")[0]
-    # Without a branch the log of the folder is all there is.
-    git(repo, "switch", "-q", "--detach", "origin/main")
-    commits(repo, words__md="Loose\n")
+    # One that came here with its commits, as with a thread that moves, has nobody who began it here.
+    git(repo, "fetch", "-q", "origin", "far:came")
+    git(repo, "switch", "-q", "came")
     text, about = shown(repo, "words.md")
-    assert "+Loose" in text and "where this checkout began" in about
+    assert "+Far" in text and "the newest published commit in it" in about
+    # All of it is published by now.
+    git(repo, "switch", "-q", "orders")
+    (repo / "words.md").write_text("Open\n")
+    text, about = shown(repo, "words.md")
+    assert "+Open" in text and "all commits of `orders` are published" in about
 
 
-def test_a_repository_without_a_line_called_main(tmp_path: Path) -> None:
+def test_a_repository_whose_lines_nobody_has_named(tmp_path: Path) -> None:
     server, at = tmp_path / "server", tmp_path / "project"
     server.mkdir()
-    git(server, "init", "-q", "-b", "qa")
+    git(server, "init", "-q", "-b", "trunk")
     commits(server, app__py=LONG, other__py="one = 1\n")
     git(tmp_path, "clone", "-q", str(server), str(at))
-    git(at, "switch", "-q", "-c", "orders")
     (at / "app.py").write_text(mine("open"))
+    text, about = shown(at, "app.py")
+    assert text.count("@@ -") == 1 and "the log of `trunk` doesn't say where it began" in about  # fmt: skip
+    git(at, "switch", "-q", "-c", "orders")
     text, about = shown(at, "app.py")
     assert "row0 = 0" not in text and "+row150 = 'open'" in text
     assert "not published either" not in about, "nobody can count that here"
