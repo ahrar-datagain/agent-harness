@@ -604,6 +604,9 @@ def save(config: paths.HarnessPaths, record: Record, stage: str = "") -> None:
     if stage:
         record["stage"] = stage
     path = _folder(config) / f"{record['move']}.json"
+    # Whoever writes can have read it before somebody called the move off. This one place keeps that, whoever it is.
+    if (read(path) or {}).get("off"):
+        record["off"] = True
     files.atomic_write(path, json.dumps(record).encode())
 
 
@@ -1240,7 +1243,7 @@ def _leave(
             answer = _start(config, record)
         try:
             return settle(config, record, answer)
-        except Incomplete:
+        except Incomplete, CalledOff:
             raise
         except No:
             # Somebody wrote to the thread in the last second. Their turn comes first, and then it is tried again. A short one
@@ -1417,7 +1420,8 @@ def settle(
         # Only here nobody else changes anything. It can have gone just before.
         state, going = _state(record["thread"])
         now = record_of(config, record["move"])
-        if patience == 0 or now["stage"] == "done":  # Somebody else can have done it.
+        # Somebody else can have done it, or called it off.
+        if patience == 0 or now["stage"] == "done" or now.get("off"):
             record |= now
         if state == "departed":
             return _went(config, record, going)
@@ -1441,6 +1445,8 @@ def settle(
         record["why"] = why
         if record["stage"] != "back":
             save(config, record, "stayed")
+    if record.get("off"):
+        raise CalledOff("The move was called off.")
     raise No(f"The thread stays here, and everything is as before. {why}".strip())
 
 
@@ -1764,6 +1770,10 @@ def back(config: paths.HarnessPaths, move: str) -> Record:
             if state in ("pending", "departing", "departed"):
                 raise No(f"T3 says that the thread is on its way ({state}).")
             record["off"] = True
+            if record["stage"] == "stayed":
+                # Nothing of it is left. What is set aside for this thread belongs to a later move of it.
+                save(config, record)
+                return record
             _return(config, record)
             if record["stage"] == "back":
                 raise Unreached(
