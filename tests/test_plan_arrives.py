@@ -36,6 +36,7 @@ from tests.test_waiting import queue as queue
 from harness_cli import readings as command
 from harness_core import (
     migration_view,
+    move_rest,
     neighbours,
     neighbours_list,
     neighbours_look,
@@ -415,10 +416,10 @@ def test_after_an_update_each_machine_is_met_soon(
     before = signal.getsignal(signal.SIGALRM)
     try:
         signal.signal(signal.SIGALRM, signal.SIG_IGN)
-        reads(one.config)
+        reads(one.config, move_rest.Rest(one.config))
         first = news()
         assert first["door"] == neighbours_list.DOOR and first["news"]
-        reads(one.config)
+        reads(one.config, move_rest.Rest(one.config))
         assert news() == first, "only once for each version"
     finally:
         signal.alarm(0)

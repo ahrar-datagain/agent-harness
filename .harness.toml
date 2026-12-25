@@ -551,8 +551,8 @@ effort = "xhigh"
   "tests/test_damaged_names.py",
 ]
 "packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
-"packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py"]
-"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_who_hears_t3.py", "tests/test_move_order.py"]
+"packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py", "tests/test_plan_arrives.py"]
+"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_who_hears_t3.py", "tests/test_move_order.py", "tests/test_plan_arrives.py"]
 "packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/neighbours_clash.py" = ["tests/test_neighbours_clash.py", "tests/test_neighbours_dates.py", "tests/test_neighbours.py", "tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/neighbours_place.py" = ["tests/test_neighbours_place.py", "tests/test_neighbours_doubt.py"]
