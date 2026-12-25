@@ -48,6 +48,7 @@ _PROJECT: Final = "agent-harness"
 """As T3 calls the project whose lead answers for the installations."""
 _SILENT: Final = "systemd for this user gave no answer, or said no"
 _WORDS: Final = {
+    "machine_unnamed": f"{shared.NO_NAME}. This is tried again each night",
     "no_scheduler": _SILENT,
     "history_zone_unset": "nobody knows in which time zone a day ends here, because history.toml has no time_zone",
     "git_settings_closed": f"your Git settings are a link or can't be written, so please run `{git_packs.SET}` yourself",
@@ -140,6 +141,8 @@ def _text() -> None:
 
 def _commits(config: paths.HarnessPaths) -> None:
     """Only where the settings name another machine that has the commits of all, or one that gets a copy."""
+    if shared.ways(config) and not neighbours.name_here(config.state):
+        raise HarnessError("machine_unnamed")
     if shared.goal(config):
         shared_service.apply()
 
