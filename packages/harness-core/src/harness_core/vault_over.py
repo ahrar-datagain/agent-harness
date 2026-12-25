@@ -48,8 +48,7 @@ def _folder(conf: paths.HarnessPaths) -> Path:
 
 def there(conf: paths.HarnessPaths) -> list[Path]:
     """What is left of the store on this machine."""
-    boxes = ("vault", "values", "copies")
-    return [one for box in boxes for one in sorted(_folder(conf).glob(f"{box}.sqlite3*"))]  # fmt: skip
+    return [one for box in _BOXES for one in sorted(_folder(conf).glob(f"{box}.sqlite3*"))]  # fmt: skip
 
 
 def _rows(conf: paths.HarnessPaths, box: str, ask: str) -> list[Row]:
@@ -218,13 +217,16 @@ def _typed(v: Server, conf: paths.HarnessPaths, said: Row, by: Who, at: str) -> 
     return name
 
 
+_BOXES: Final = ("vault", "values", "copies")
 _OURS_HERE: Final = ("later", "copies", "copy_for", "seen", "came")
 """What only the store of before had in the file that stays."""
 
 
 def _what_lies(conf: paths.HarnessPaths) -> list[list[Row]]:
+    """The older hook writes a value first and what it is after that, into two files. So each of them counts."""
     store = [_rows(conf, "vault", f"SELECT * FROM {one}") for one in ("entries", "given")]  # fmt: skip
-    return [*store, _rows(conf, "here", "SELECT row FROM later")]
+    sealed = [_rows(conf, box, "SELECT id FROM sealed") for box in ("values", "copies")]
+    return [*store, *sealed, _rows(conf, "here", "SELECT row FROM later")]
 
 
 def delete(conf: paths.HarnessPaths) -> tuple[Over, bool]:
@@ -244,9 +246,10 @@ def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
     the older hook after that hears that nothing was kept, and never writes into a file that is just being deleted."""
     with ExitStack() as open_:
         boxes: list[tuple[sqlite3.Connection, Collection[str]]] = []
-        for box, tables in (("vault", ()), ("here", _OURS_HERE)):
+        for box in (*_BOXES, "here"):
+            tables = _OURS_HERE if box == "here" else ()
             if (file := _folder(conf) / f"{box}.sqlite3").exists():
-                # harness: allow-loop-io two files, once in the life of a machine
+                # harness: allow-loop-io four files, once in the life of a machine
                 db = open_.enter_context(closing(files.open_sqlite(file, write=True, timeout=20, isolation_level=None)))  # fmt: skip
                 boxes.append((db, [one for one in _locked(db) if one in tables or not tables]))  # fmt: skip
         if _what_lies(conf) != before:
@@ -254,7 +257,7 @@ def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
         for db, tables in boxes:
             # Not as one script, because that would end the transaction first, and the lock with it.
             for one in (*(f"DROP TABLE {name}" for name in tables), "COMMIT"):
-                # harness: allow-loop-io the same two files, and a few tables in each
+                # harness: allow-loop-io the same four files, and a few tables in each
                 db.execute(one)
     return True
 

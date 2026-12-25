@@ -85,9 +85,7 @@ def may_use(conf: paths.HarnessPaths, name: str = "map") -> bool:
         return False
 
 
-def test_a_project_is_the_same_in_every_folder_clone_and_worktree(
-    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_project_is_the_same_in_every_folder_clone_and_worktree(conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     app = repository(tmp_path / "a/app", "of a")
     git(app, "worktree", "add", "-q", str(tmp_path / "elsewhere"))
     subprocess.run(["git", "clone", "-q", str(app), str(tmp_path / "copy")], check=True, timeout=20)  # fmt: skip
@@ -102,9 +100,7 @@ def test_a_project_is_the_same_in_every_folder_clone_and_worktree(
     assert vault.listing(conf) == ([], 1, [])
 
 
-def test_a_name_alone_opens_nothing(
-    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_name_alone_opens_nothing(conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     """A folder without Git and a repository without a commit say nothing of where they come from."""
     repository(tmp_path / "a/app", "of a")
     (tmp_path / "plain/app/docs").mkdir(parents=True)
@@ -122,9 +118,7 @@ def test_a_name_alone_opens_nothing(
         assert found == [asker]
 
 
-def test_the_repositories_of_a_marked_workspace_are_one_project(
-    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_repositories_of_a_marked_workspace_are_one_project(conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     both = [repository(tmp_path / "shop" / name, name) for name in ("back", "front")]
     monkeypatch.chdir(both[0])
     key(conf)
@@ -714,9 +708,7 @@ def started(*ours: str) -> tuple[subprocess.Popen[str], Path]:
     code = "import sys; from harness_cli import main; sys.exit(main(sys.argv[1:]))"
     call = [sys.executable, "-B", "-c", code, *ours, "--", sys.executable, "-c", WAITS]
     env = os.environ | {"PYTHONPATH": ":".join(p for p in sys.path if p)}
-    process = subprocess.Popen(
-        call, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-    )
+    process = subprocess.Popen(call, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # fmt: skip
     assert process.stdout
     file = Path(process.stdout.readline().strip())
     assert file.read_text() == FILED and file.stat().st_mode & 0o077 == 0
@@ -736,9 +728,7 @@ CREDS = ("creds", "exec", "old", "--file-env", "F")
 
 @pytest.mark.parametrize("ours", [VAULT, CREDS], ids=["vault", "creds"])
 @pytest.mark.parametrize("sign", ["SIGTERM", "SIGKILL"])
-def test_the_file_is_gone_however_we_are_ended(
-    filed: paths.HarnessPaths, ours: tuple[str, ...], sign: str
-) -> None:
+def test_the_file_is_gone_however_we_are_ended(filed: paths.HarnessPaths, ours: tuple[str, ...], sign: str) -> None:  # fmt: skip
     process, file = started(*ours)
     process.send_signal(getattr(signal, sign))
     process.wait(10)
@@ -747,9 +737,7 @@ def test_the_file_is_gone_however_we_are_ended(
     process.stdout.close()
 
 
-def test_what_a_power_cut_leaves_goes_and_what_is_in_use_stays(
-    filed: paths.HarnessPaths,
-) -> None:
+def test_what_a_power_cut_leaves_goes_and_what_is_in_use_stays(filed: paths.HarnessPaths) -> None:  # fmt: skip
     process, file = started(*VAULT)
     left = file.with_name(".cred-left")
     left.write_text(FILED)
@@ -765,9 +753,7 @@ def test_what_a_power_cut_leaves_goes_and_what_is_in_use_stays(
     process.stdout.close()
 
 
-def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
-    tmp_path: Path,
-) -> None:
+def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(tmp_path: Path) -> None:  # fmt: skip
     def line(does: str, path: str, at: str, said: dict[str, str], **more: object) -> str:  # fmt: skip
         head = {"x-harness-who": [urlencode(said)]} if said else {}
         asked = {"operation": does, "path": path, "headers": head}
@@ -778,9 +764,7 @@ def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
     use = {"agent": "claude", "thread": "t 1", "project": "a&b#1", "for": "./test --in"}
     look, entry = {**use, "for": "said: list"}, "vault/data/open/shop-admin"
     log = tmp_path / "audit.log"
-    log.with_name("audit.log.1").write_text(
-        line("read", entry, "2026-12-25T12:00:00.5Z", use)
-    )
+    log.with_name("audit.log.1").write_text(line("read", entry, "2026-12-25T12:00:00.5Z", use))  # fmt: skip
     log.write_text(
         line("read", entry, "2026-12-25T12:00:01.123456789Z", use)
         + line("read", entry, "2026-12-25T12:00:02Z", look)
