@@ -8,6 +8,7 @@ harness disk                     # the last look, at once
 harness disk --owner Codex       # the largest folders of one owner
 harness disk look                # look at the whole disk now: about a minute for three million files
 harness disk hourly --apply      # once on each machine: a reading every hour, a look every night
+harness disk cleaned NAME ...    # for programs that clean up, at the end of each run
 ```
 
 **Why.** On 25 December 2026 a program refused its update, because the disk of its machine was full. It was the third time in
@@ -69,6 +70,25 @@ A clean-up by hand ends the days that count, and one busy day after it is no rat
 (`tests/test_disk.py` has them), it spoke two to three days before each of the three times. Once it spoke for nothing: when
 100 GB went within four days and then no more.
 
+## Programs that clean up say so
+
+A cleaner that does nothing looks exactly like one that has nothing to do. So each calls this at the end of every run:
+
+```sh
+harness disk cleaned docker-images --every 1d --removed 7GB --could 0
+harness disk cleaned old-scratch --every 15m --could 70GB --refused "its keep file has a line that can't be read"
+harness disk cleaned old-scratch --gone       # this program is no more
+```
+
+`--could` is what it has left, though its rules would let it go. `harness disk` lists all of them with their last run and the day on
+which each last removed something. Somebody hears of one at the start of a session, if
+
+- it leaves a gigabyte or more, and has removed nothing for three of its runs and at least a day,
+- it refuses to work for as long as that, with its reason,
+- it hasn't reported for as long as that.
+
+One that finds nothing to remove is well, however long that lasts.
+
 ## What it costs
 
 A look is one process at the lowest priority. It took 48 seconds for 2.9 million files on a busy machine and ends after 20
@@ -79,5 +99,4 @@ days, and not at all while somebody holds the `pause_file` of [`[room]`](room.md
 
 - It looks for owners only on the disk that holds the home folder.
 - A Mac has no timer for it. There every session start takes a reading, and a look has to be started by hand.
-- Cleaning up, cleaners that say how long they have deleted nothing, and one question for what a person has to decide are the
-  next pieces.
+- It cleans up nothing, and it doesn't check what a cleaner says of itself. What may go by itself is the next piece.

@@ -12,7 +12,16 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import disk, disk_look, disk_night, files, paths, radar, room
+from harness_core import (
+    disk,
+    disk_cleaners,
+    disk_look,
+    disk_night,
+    files,
+    paths,
+    radar,
+    room,
+)
 from harness_core.errors import HarnessError
 
 DAY = 86_400
@@ -519,6 +528,89 @@ def test_a_broken_record_is_said_and_stops_nothing(
     assert "state_file_invalid" in disk_night.told(config, NOW)
 
 
+# --- those who clean up ------------------------------------------------------------------------------------------------
+
+
+def _says(config: paths.HarnessPaths, days: float, **said: Any) -> list[str]:
+    now = NOW + days * DAY
+    every: float = said.pop("every", 900.0)
+    disk_cleaners.report(config, "broom", now, every=every, **said)
+    return disk_cleaners.trouble(config, now)
+
+
+def test_a_cleaner_that_only_reports_for_weeks_is_said(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 300)
+    assert _says(config, 0, could=70 * GB) == []
+    assert _says(config, 0.5, could=70 * GB) == []
+    said = "broom has removed nothing for 49 days, though 70 GB could go"
+    assert _says(config, 49, could=70 * GB) == [said]
+    told = disk_night.told(config, NOW + 49 * DAY)
+    assert told == f"Disk: A clean-up needs somebody: {said}."
+    # Once it has removed something it is well, whatever it had to leave.
+    assert _says(config, 50, removed=GB, could=69 * GB) == []
+
+
+def test_a_cleaner_that_must_not_work_says_why_and_how_long(
+    config: paths.HarnessPaths,
+) -> None:
+    why = "its list has\na line nobody can read"
+    assert _says(config, 0, refused=why) == _says(config, 0.9, refused=why) == []
+    assert _says(config, 2, refused=why) == [
+        "broom has refused to work for 2 days: its list has a line nobody can read"
+    ]
+    assert _says(config, 4) == []
+    # It counts from anew, not from the last time.
+    assert _says(config, 5, refused="busy") == []
+
+
+def test_a_cleaner_with_nothing_to_do_is_well_for_ever(
+    config: paths.HarnessPaths,
+) -> None:
+    assert not any(_says(config, day) for day in range(0, 200, 10))
+    assert _says(config, 201, could=5 << 20) == _says(config, 300, could=5 << 20) == []
+
+
+def test_a_cleaner_that_is_silent_is_missed_until_it_is_gone_for_good(
+    config: paths.HarnessPaths,
+) -> None:
+    _says(config, 0, every=6 * 3600.0)
+    assert disk_cleaners.trouble(config, NOW + 0.9 * DAY) == []
+    (said,) = disk_cleaners.trouble(config, NOW + 5 * DAY)
+    assert said == "broom has not reported for 5 days, and it should every 6 hours"
+    assert disk_cleaners.retire(config, "broom")
+    assert not disk_cleaners.retire(config, "broom")
+    assert disk_cleaners.trouble(config, NOW + 5 * DAY) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "size"),
+    [("0", 0), ("1536", 1536), ("300MB", 300 << 20), ("1.5 gb", 3 << 29)],
+)
+def test_sizes_are_written_as_people_write_them(text: str, size: int) -> None:
+    assert disk_cleaners.amount(text) == size
+
+
+def test_the_command_for_cleaners(
+    config: paths.HarnessPaths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _free(monkeypatch, 300)
+    call = ["disk", "cleaned", "broom", "--every", "15m"]
+    assert harness_cli.main([*call, "--removed", "2GB", "--could", "1GB"]) == 0
+    assert capsys.readouterr().out == ""
+    row = disk_cleaners.read(config)["broom"]
+    assert row["removed"] == 2 * GB and row["every"] == 900
+    assert harness_cli.main([*call, "--could", "much"]) == 1
+    assert "1.5GB" in capsys.readouterr().err
+    assert harness_cli.main(["disk", "cleaned", "broom"]) == 1
+    assert harness_cli.main(["disk", "cleaned", "Broom!", "--every", "1d"]) == 1
+    assert harness_cli.main(["disk", "cleaned", "broom", "--gone"]) == 0
+    assert disk_cleaners.read(config) == {}
+
+
 # --- the command -----------------------------------------------------------------------------------------------------
 
 
@@ -553,8 +645,10 @@ def test_the_command_shows_the_last_look(
     }
     files.ensure_private_dir(disk.folder(config))
     (disk.folder(config) / "look.json").write_text(json.dumps(said))
+    disk_cleaners.report(config, "broom", time.time(), every=900, refused="busy")
     assert harness_cli.main(["disk"]) == 0
     out = capsys.readouterr().out
+    assert "has never removed anything. It refuses: busy" in out
     assert "~/a\n" in out and "~/a/b" not in out and "/srv/x" in out
     assert "   >12" in out and "> means at least" in out
     assert "255" in out and "/root, /srv/checks" in out

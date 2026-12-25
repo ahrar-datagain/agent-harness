@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from harness_core import disk, disk_look, paths
+from harness_core import disk, disk_cleaners, disk_look, paths
 from harness_core.errors import HarnessError, render
 from harness_core.installation import runs_from_installed
 from harness_core.user_timer import Timer, environment, folder, quoted
@@ -45,7 +45,11 @@ def told(config: paths.HarnessPaths, now: float) -> str:
     """What somebody here has to know of the disk, in one line. Nothing if all is well. It never fails: whoever asks has
     come for something else."""
     try:
-        if text := disk.line(config, now):
+        text = disk.line(config, now)
+        if idle := disk_cleaners.trouble(config, now):
+            more = f" and {len(idle) - 1} more like it" if len(idle) > 1 else ""
+            text = f"{text or 'Disk:'} A clean-up needs somebody: {idle[0]}{more}."
+        if text:
             return text
         looks = disk.read(config)["looks"]
         # A timer that has stopped looks just like a disk on which nothing happens. So that is said too.
