@@ -15,7 +15,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, cast
+from typing import Any, Final, cast
 
 from harness_core import (
     board,
@@ -113,7 +113,11 @@ def screen(config: paths.HarnessPaths, found: Board) -> tuple[Board, dict[str, s
             good.append(one)
     names = [name for name in found.working if not leak.scan_text(rules, name).hits]
     # What is out keeps its words, but not these. The ones that its writer says instead count, however late they come.
-    out = {one: [since, "", True] if says and says in words else [since, says, anew] for one, (since, says, anew) in found.out.items()}  # fmt: skip
+    out: dict[str, list[Any]] = {}
+    for one, (since, said, anew) in found.out.items():
+        lost = [key for key, says in said.items() if says in words]
+        kept = {key: says for key, says in said.items() if key not in lost}
+        out[one] = [since, kept, sorted({*anew, *lost})]
     more = found.more + len(found.pieces) - len(good)
     return found._replace(pieces=good, more=more, working=names, out=out), bad, rules
 

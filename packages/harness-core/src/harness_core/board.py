@@ -532,7 +532,8 @@ class Board(NamedTuple):
     blind: list[str]
     # Whether that may pass by itself.
     passes: bool
-    # When each version was first seen to be out, what was said of it by then, and whether that has to be said anew.
+    # When each commit was first seen to be out, what was said by then of the pieces that it brought, and of which of them it
+    # has to be said anew.
     out: dict[str, list[Any]]
     # When a machine was last heard on which one of these pieces is on its way, or 0 if all of them are.
     unheard: float = 0
@@ -646,7 +647,8 @@ class _Out:
             self.commit, self.since, line = _line(chosen, config)
             self.has = {one[:SHORT] for one in line} & {*wanted}
         except No as exc:
-            self.trouble = exc.said
+            # While a version is being installed there is none for a moment.
+            self.trouble, self.passes = exc.said, exc.code == "board_no_version"
         except (HarnessError, OSError, ValueError) as exc:
             name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
             self.trouble, self.passes = f"What is out can't be read right now ({name}), so no piece is shown as out.", True  # fmt: skip
@@ -688,8 +690,9 @@ class _All:
         self.blind += [(self.line.trouble, self.line.passes)] if self.line.trouble else []  # fmt: skip
         self.holds = self._holds()
         self.before = bool(out)
-        new = {one: [self._since(one), "", False] for one in self.line.has - out.keys()}
-        self.first: dict[str, list[Any]] = {**new, **{one: [*was] for one, was in out.items()}}  # fmt: skip
+        self.first: dict[str, list[Any]] = {one: [self._since(one), {}, []] for one in self.line.has}  # fmt: skip
+        for one, (since, words, anew) in out.items():
+            self.first[one] = [since, {**words}, [*anew]]
 
     def _newest(self) -> list[desk.Line]:
         """Of each unit on this desk what was said last, also if the lead has dealt with it."""
@@ -789,11 +792,6 @@ class _All:
         keys = (who, unit), (desk.NOBODY, _fold(unit)), (desk.NOBODY, _fold(name))
         return next((self.said[key] for key in keys if key in self.said), (0.0, ""))
 
-    def key(self, who: Address, unit: str, name: str = "") -> str:
-        """What two parts of one piece have in common."""
-        one = self.about(who, unit, name)
-        return _fold(one.name if one else unit)
-
     def far(self, tip: str, ready: float) -> _Far:
         """How far a commit is that was handed in."""
         short = tip[:SHORT]
@@ -837,16 +835,17 @@ class _All:
     def _row(self, who: Address, unit: str, far: _Far, when: float, name: str = "", handed: bool = True, word: float = 0) -> _Row:  # fmt: skip
         """One row. What is out keeps the words that were said of it when it went out."""
         one, (at, said) = self.about(who, unit, name), self.word(who, unit, name)
+        key = _fold(one.name if one else unit)
         if far.state == OUT:
-            was = self.first[far.inside]
+            since, words, anew = self.first[far.inside]
             # Whatever was said later is about the next part, unless these very words couldn't go out and were asked for anew.
-            if not was[1] and (was[2] or not was[0] or at <= was[0]):
-                was[1] = said
-            said = was[1]
+            if said and key not in words and (key in anew or not since or at <= since):
+                words[key] = said
+            said = words.get(key, "")
         about = one.name if one else nice(unit), said or (one.says if one else "")
         machine = far.machine or who[0]
         piece = Piece(unit, *about, *far[:5])
-        return _Row(self.key(who, unit, name), piece, handed, when, machine, at, word)
+        return _Row(key, piece, handed, when, machine, at, word)
 
     def _from_lines(self) -> Generator[_Row]:
         """What somebody has said at the desk."""
@@ -925,7 +924,8 @@ class _All:
             unit, works = desk.unit_of(title), self.world.states[who] in desk.WORKS
             if who in self.mine and (works or self.now - worked <= AT_WORK_S):
                 one = self.about(who, unit)
-                if (one and one.says or self.word(who, unit)[1]) and self.key(who, unit) not in seen:  # fmt: skip
+                says = one and one.says or self.word(who, unit)[1]
+                if says and _fold(one.name if one else unit) not in seen:
                     found.add(one.name if one else nice(unit))
         return sorted(found)
 

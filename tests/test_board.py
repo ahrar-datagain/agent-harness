@@ -701,6 +701,20 @@ def test_the_moment_of_the_installation_counts_and_not_that_of_the_look(
     assert not found.pieces and "ORDERS" in found.bare
 
 
+def test_two_pieces_in_one_commit_keep_words_of_their_own(
+    writer: Writer, shown: Board
+) -> None:
+    tip = described(writer).commits()
+    writer.run("say", "Done", "--ready")
+    writer.run("say", "Done", "--ready", "--unit", "THE GATE")
+    writer.run("say", "--people", "It opens by itself", "--unit", "THE GATE")
+    goes_out(shown, tip)
+    for _ in range(2):
+        shown.run("publish")
+        rows = {one.name: one.says for one in shown.look().pieces}
+        assert rows == {"Orders": SAYS, "The gate": "It opens by itself"}
+
+
 def test_whoever_replaces_a_sentence_for_what_was_handed_in_hears_of_it(
     writer: Writer, shown: Board
 ) -> None:
@@ -1315,6 +1329,11 @@ def _cannot_ask_git(shown: Board, monkeypatch: pytest.MonkeyPatch) -> str:
     return "What is out"
 
 
+def _is_just_installed(shown: Board, monkeypatch: pytest.MonkeyPatch) -> str:
+    shown.set(out="installed")
+    return "Which version is installed"
+
+
 def _cannot_read_the_others(shown: Board, monkeypatch: pytest.MonkeyPatch) -> str:
     real = desk.world
 
@@ -1332,7 +1351,7 @@ def _cannot_read_the_checks(shown: Board, monkeypatch: pytest.MonkeyPatch) -> st
     return "One of your machines says"
 
 
-@pytest.mark.parametrize("breaks", [_cannot_ask_git, _cannot_read_the_others, _cannot_read_the_checks])  # fmt: skip
+@pytest.mark.parametrize("breaks", [_cannot_ask_git, _is_just_installed, _cannot_read_the_others, _cannot_read_the_checks])  # fmt: skip
 def test_what_cannot_be_read_never_becomes_a_page(
     writer: Writer,
     shown: Board,
@@ -1357,6 +1376,7 @@ def test_what_cannot_be_read_never_becomes_a_page(
         later(3600)
         shown.run("publish", "--due", ok=False)
         assert why in shown.told()[0]
+    shown.set()
     if not shown.checks.exists():
         shown.checks.with_name("away").rename(shown.checks)
     later(7200)
