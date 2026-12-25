@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -11,8 +12,8 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_cli import onboarding, probes, review_hooks
-from harness_core import paths, waiting
+from harness_cli import always, onboarding, probes, review_hooks
+from harness_core import installation, paths, waiting
 from harness_core.guard import codex, settings
 from harness_core.rules.publish import staging
 from harness_core.skills import swap
@@ -71,12 +72,11 @@ def test_repair_does_not_enrol_other_profiles(
     hook_install(home, "second")
     config = paths.resolve()
     checks, changes = review_hooks.inspect_runtime_hooks(config)
-    # The radar, the waiting messages that come and go with it, and what a person switches on.
-    assert not changes and [check.state for check in checks] == ["fix", "fix", "you"]
-    assert all(check.next.endswith("doctor --fix") for check in checks[:2])
+    # The radar, and what belongs where it is: the waiting messages, and the end of a turn.
+    assert not changes and [check.state for check in checks] == ["fix"] * 3
+    assert all(check.next.endswith("doctor --fix") for check in checks)
     checks, changes = review_hooks.inspect_runtime_hooks(config, repair=True)
-    assert len(changes) == 2
-    assert [check.state for check in checks] == ["ok", "ok", "you"] and checks[2].note
+    assert len(changes) == 3 and [check.state for check in checks] == ["ok"] * 3
     assert not (second / "hooks.json").exists()
     contents = (first / "hooks.json").read_bytes()
     assert b"PreToolUse" not in contents and b"/second/bin/python" in contents
@@ -278,6 +278,100 @@ def test_no_repair_rewrites_what_a_person_has_approved(
     assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
 
 
+def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
+    home: Path, approved: Path
+) -> None:
+    """Codex knows an entry by its place and its words. So what is new comes after all that is there."""
+    config, claude = paths.resolve(), home / ".claude/settings.json"
+    before = json.loads(approved.read_text())["hooks"]
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    after = json.loads(approved.read_text())["hooks"]
+    assert {event: after[event][: len(groups)] for event, groups in before.items()} == before  # fmt: skip
+    for text in (approved.read_text(), claude.read_text()):
+        for one in ("radar", "waiting", "scale", "handed"):
+            assert f"agent-harness-{one}-" in text
+    assert "agent-harness-compact-" in claude.read_text()
+    there = approved.read_bytes(), claude.read_bytes()
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert (approved.read_bytes(), claude.read_bytes()) == there
+    # Settings that were copied from another machine have no record here, or an old one. They are the same entries.
+    shutil.rmtree(config.state / "compact")
+    for old in (config.state / "handed").glob("*/registration-*.json"):
+        old.write_text(old.read_text().replace('"digest":"', '"digest":"0'))
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert (approved.read_bytes(), claude.read_bytes()) == there
+    # Codex keeps the words that a person has approved, also where this version has others.
+    other = approved.read_text().replace("agent-harness-scale-v1", "agent-harness-scale-v1 ", 1)  # fmt: skip
+    approved.write_text(other)
+    said = [*always._hooks(config)]  # pyright: ignore[reportPrivateUsage]
+    assert approved.read_text() == other and len(said) == 1 and "scale" in said[0]
+    approved.write_bytes(there[0])
+    # A program that stands behind ours in two lists puts itself there again each time. So ours goes before it, and nothing moves
+    # later. One that somebody has put there once keeps its place, and with it the approval.
+    book = json.loads(approved.read_text())["hooks"]
+    for event in ("SessionStart", "PostToolUse"):
+        book[event].append({"hooks": [{"type": "command", "command": f"python3 /x/clean.py {event}"}]})  # fmt: skip
+    clean, theirs = ({"hooks": [{"type": "command", "command": one}]} for one in ("python3 /x/clean.py Stop", "sh /x/theirs.sh"))  # fmt: skip
+    for others, place in (([theirs, clean], 1), ([clean, theirs], 2)):
+        approved.write_text(json.dumps({"hooks": {**book, "Stop": others}}, indent=2))
+        shutil.rmtree(config.state / "handed")
+        assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+        after = json.loads(approved.read_text())["hooks"]
+        ours = after["Stop"].pop(place)
+        assert after == {**book, "Stop": others} and "agent-harness-handed" in str(ours)
+    # Two that only share a last word, or a Python, are two programs. Nobody loses an approval because of that.
+    for words in ("sh /x/{}.sh 2>/dev/null", "/usr/bin/python3 -m {} Stop", "{} || /bin/true"):  # fmt: skip
+        book = {event: [one for one in groups if "agent-harness" in str(one)] for event, groups in book.items()}  # fmt: skip
+        for event, name in (("SessionStart", "one"), ("PostToolUse", "two")):
+            book[event].append({"hooks": [{"type": "command", "command": words.format(name)}]})  # fmt: skip
+        theirs = {"hooks": [{"type": "command", "command": words.format("three")}]}
+        approved.write_text(json.dumps({"hooks": {**book, "Stop": [theirs]}}))
+        shutil.rmtree(config.state / "handed")
+        assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+        assert json.loads(approved.read_text())["hooks"]["Stop"][0] == theirs
+    # When Claude sums up is the owner's choice, and one that somebody has made stays.
+    assert json.loads(claude.read_text())["autoCompactWindow"] == 700_000
+    claude.write_text(claude.read_text().replace("700000", "300000"))
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert json.loads(claude.read_text())["autoCompactWindow"] == 300_000
+    # Whoever has switched off all hooks of an agent hears of no fault, and nothing changes there.
+    off = json.dumps({"disableAllHooks": True, "autoCompactWindow": 1})
+    kept, _ = claude.read_bytes(), claude.write_text(off)
+    assert [*always._hooks(config)] == [] and claude.read_text() == off  # pyright: ignore[reportPrivateUsage]
+    claude.write_bytes(kept)
+    checks, _ = review_hooks.inspect_runtime_hooks(config)
+    assert {one.state for one in checks if ".claude." in one.code} == {"ok"}
+    # A checkout or a test is not the installed harness, and puts nothing anywhere.
+    assert always.put(config) is None and not installation.finished(config).exists()
+
+
+@pytest.mark.parametrize(
+    "text", ["", " \n", "\ufeff{}", '{"a": 1}', '{\n  "a": [1, 2]\n}\n']
+)
+def test_one_value_is_written_once_and_a_cut_off_change_stops_nobody(
+    home: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    file, state = home / ".claude/settings.json", home / "state"
+    state.mkdir(0o700)
+    file.write_text(text)
+    file.chmod(0o600)
+
+    def stop(*_: object, **__: object) -> None:
+        raise RuntimeError("cut off")
+
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError):
+        patched.setattr(swap, "move_at", stop)
+        settings.fill_in(file, state, "window", 7)
+    assert file.read_text() == text and staging(file).is_dir()
+    assert settings.fill_in(file, state, "window", 7)
+    said = json.loads(file.read_text("utf-8-sig"))
+    assert said == {**json.loads(text.strip("\ufeff \n") or "{}"), "window": 7}
+    assert not settings.fill_in(file, state, "window", 8)
+    # Nothing of ours is left, neither beside the settings nor in our own folder.
+    assert not staging(file).exists() and [*state.iterdir()] == []
+    assert not [*file.parent.glob("registration-*")]
+
+
 @pytest.mark.parametrize("after", [False, True])
 @pytest.mark.parametrize(
     ("command", "position", "family", "event"),
@@ -364,7 +458,7 @@ def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(
     assert json.loads(file.read_text())["theirs"] == 1
 
 
-# --- the end of a turn, which a person switches on -----------------------------------------------------------------------
+# --- the end of a turn -----------------------------------------------------------------------
 
 """What the version before this one registers. Written out, so that nobody adds to it by accident."""
 

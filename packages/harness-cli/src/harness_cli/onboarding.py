@@ -29,7 +29,7 @@ from harness_core import (
     gc,
     git_packs,
     git_version,
-    line_versions,
+    host,
     parity,
     paths,
     proof_plan,
@@ -337,7 +337,7 @@ def _history_checks() -> list[Check]:
         "unknown" if found.state == "unknown" else "fix" if found.bad else "ok",
         found.what or "The daily text of what was said is kept up.",
         ""
-        if found.state in ("good", "running", "stopped")
+        if found.state in ("good", "running", "stopped", "new")
         else "Run harness history status.",
     )
     # On a Mac something else starts the nightly run. If it does not come, the text itself says so.
@@ -554,9 +554,8 @@ def run_sync_check() -> Check:
 def line_versions_check() -> Check | None:
     """Tell when a person has to look after the model versions."""
     code = "t3.line_versions"
-    if not line_versions.switched_on():
-        wrong = line_versions.trouble()
-        return Check("t3", code, "you", wrong) if wrong else None
+    if wrong := host.trouble(paths.resolve()):
+        return Check("t3", "machine.settings", "you", wrong)
     snapshot = catalog.Catalog()
     try:
         look = version_trials.view(snapshot)

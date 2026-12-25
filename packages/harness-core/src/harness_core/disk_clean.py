@@ -290,8 +290,9 @@ def _docker(*args: str) -> str:
         )
     except subprocess.TimeoutExpired:
         raise HarnessError("disk_docker_silent") from None
-    if "permission denied" in ran.stderr.casefold() and ran.returncode:
-        # Whoever may not ask it has not started a container with it either.
+    # Whoever may not ask it has not started a container with it either. And in Windows' Linux a program of this name can stand
+    # there that only says that Docker isn't. Any other silence says nothing: containers go on without the service.
+    if ran.returncode and ("permission denied" in ran.stderr.casefold() or "could not be found in this WSL" in ran.stdout + ran.stderr):  # fmt: skip
         raise FileNotFoundError
     if ran.returncode:
         raise _Failed
@@ -495,7 +496,7 @@ def clean(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> D
 def nightly(
     config: paths.HarnessPaths, wanted: bool, now: Callable[[], float] = time.time
 ) -> None:
-    """What the timer does once a night. It says of itself what every cleaner says, and only as long as somebody wants it.
+    """What the timer does once a night. It says of itself what every cleaner says.
     Nothing that goes wrong with that stops the look that comes after it."""
     done = clean(config, now) if wanted else None
     with suppress(OSError, HarnessError):

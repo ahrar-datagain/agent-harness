@@ -105,7 +105,7 @@ def git_version_check() -> Check:
 
 
 def git_packs_check() -> Check:
-    """Git's setting against the loss of commits. The harness reads it, and the person sets it."""
+    """Git's setting against the loss of commits. The installation sets it, unless a person has said `false`."""
     value = git_packs.setting()
     if value:
         said = f"{git_packs.SETTING} is set, so Git keeps commits with a name when several fetches bring them at once."

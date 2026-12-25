@@ -39,7 +39,7 @@ KINDS: Final[dict[str, Kind]] = {
     "release-key": Kind("a key that only a release may use", True, True, ready=False),
 }  # fmt: skip
 """The one place that says what each kind allows."""
-USERS: Final = policy.KEEPERS
+USERS: Final = ("claude", "antigravity", "codex", "shell")
 """Who may use the vault if `users` in vault.toml does not name others."""
 TAKES: Final = ("card", "chat")
 PERSON: Final = "shell"

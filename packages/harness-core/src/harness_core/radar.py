@@ -2076,8 +2076,6 @@ def _model_reminders(config: paths.HarnessPaths) -> list[str]:
     """Notice and judge new versions. Say what changed, then what waits, each once."""
     from harness_core import catalog, line_versions, version_news, version_trials
 
-    if not line_versions.switched_on():
-        return []
     if config.state != paths.resolve().state:
         # The record belongs to this machine's own state. A brief for another
         # one, as a test asks for, must neither read nor write it.
@@ -2191,9 +2189,9 @@ def build_brief(
     except (OSError, HarnessError, ValueError) as exc:
         reminders.append("Handoff warning · " + render(exc))
 
-    from harness_core import disk_said, history_night, line_versions
+    from harness_core import disk_said, history_night, host
 
-    if wrong := line_versions.trouble(config):
+    if wrong := host.trouble(config):
         reminders.append(wrong)
     # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief.
     data["disk"] = disk_said.told(config, now)
@@ -3553,12 +3551,22 @@ def _start_in_time(event: str) -> Generator[None]:
         yield
 
 
+def _finish_installation() -> None:
+    """An installer that ended too early has left out what belongs to the harness. Nobody waits for it here."""
+    from harness_core import installation
+
+    with suppress(Exception):
+        installation.finish(paths.resolve())
+
+
 def hook() -> None:
     """Advisory-only hook entrypoint invoked by Claude, Codex, and Antigravity."""
     event = sys.argv[2]
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):
         return
+    if event == "SessionStart":
+        _finish_installation()
     message = ""
     data: object = None
     try:

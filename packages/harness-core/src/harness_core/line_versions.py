@@ -24,9 +24,9 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple
 
-from harness_core import files, host, paths
+from harness_core import files, paths
 from harness_core.catalog import (
     Catalog,
     Listed,
@@ -80,35 +80,6 @@ def _given(columns: int) -> str:
 _KEEP: Final = f"INSERT OR REPLACE INTO versions SELECT {_given(14)} FROM json_each(?)"
 _SAID: Final = f"""INSERT INTO words(at,instance,line,model,word,by,thread,why)
   SELECT {_given(8)} FROM json_each(?) ORDER BY key"""
-
-
-def switched_on() -> bool:
-    """Whether this machine follows model versions at all. Not unless `host.toml` says so.
-
-    Otherwise nothing is read, written or said, and a line gives what T3 lists as newest."""
-    try:
-        part = host.settings(paths.resolve()).get("model_versions")
-    except HarnessError:
-        return False
-    return isinstance(part, dict) and cast(dict[str, object], part).get("on") is True
-
-
-def trouble(config: paths.HarnessPaths | None = None) -> str:
-    """What is wrong with `host.toml`, if it is there and does not say whether this machine
-    follows them. One slip in it must not end every choice without a word."""
-    why = ""
-    try:
-        part = host.settings(config := config or paths.resolve()).get("model_versions")
-        on = cast(dict[str, object], part).get("on") if isinstance(part, dict) else None
-        if part is not None and not isinstance(on, bool):
-            why = "[model_versions] needs on = true or on = false"
-    except HarnessError as exc:
-        why = str(exc.detail.get("reason", "")).replace("_", " ")
-        if known := str(exc.detail.get("known", "")).replace(".", ", "):
-            why += f", known are {known}"
-    if not (config and why):
-        return ""
-    return f"{config.host_toml} is not valid ({why}). Until it is corrected, no model version is followed here: no choice and no trial holds, and each line gives the newest version that T3 lists."
 
 
 def now() -> datetime:
@@ -322,7 +293,6 @@ class Record:
     began: float = 0
     broken: str = ""  # why it cannot be read
     closed: bool = False  # it may well be whole, and it only cannot be opened
-    unasked: str = ""  # why nobody can tell whether it should be read at all
 
     def line(self, key: Key) -> Line:
         return self.lines.get(key) or Line()
@@ -330,7 +300,7 @@ class Record:
     def notes(self) -> list[str]:
         """What everybody has to know while it cannot be read."""
         if not self.broken:
-            return [self.unasked] if self.unasked else []
+            return []
         way = (
             "Look at the disk and at the rights of its folder"
             if self.closed
@@ -398,8 +368,6 @@ def _read(db: sqlite3.Connection) -> Record:
 
 def load(wait: float = 2) -> Record:
     """What everybody reads. One that is being written is no broken one."""
-    if not switched_on():
-        return Record(unasked=trouble())
     try:
         store().stat()
         with closing(
@@ -471,8 +439,6 @@ def write(change: Callable[[Record], Record], *, wait: float = 2) -> Record:
 
     Nobody else can write until it is done, and it may read our runs: that waits for nobody.
     No list of T3 is read under this lock and nothing is synced."""
-    if not switched_on():
-        raise HarnessError("line_versions_off")
     if load(wait).broken:
         raise HarnessError("line_versions_unreadable")
     if not may_write():

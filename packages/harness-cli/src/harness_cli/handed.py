@@ -158,7 +158,7 @@ def _list(_: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now:
 
 
 def _hooks(opts: argparse.Namespace) -> int:
-    """Only this switches them on. They run at the end of every turn, and without them everything works, ten minutes later."""
+    """They run at the end of every turn. Without them everything works, ten minutes later."""
     from . import review_hooks
 
     def entry(event: str, root: Path, is_codex: bool, acp: bool = False) -> settings.Registration:  # fmt: skip

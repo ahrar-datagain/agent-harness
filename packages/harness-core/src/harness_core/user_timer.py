@@ -149,7 +149,8 @@ class Timer(NamedTuple):
     def apply(self, wanted: Mapping[str, str]) -> None:
         """Write the timer and switch it on. Again changes nothing."""
         present = self.present()
-        systemctl("--version")
+        # Without a manager for this user nothing is written. The program alone can be there without one.
+        systemctl("daemon-reload")
         folder().mkdir(parents=True, exist_ok=True)
         for name, text in wanted.items():
             if present.get(name) != text:

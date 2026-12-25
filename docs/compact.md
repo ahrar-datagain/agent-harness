@@ -73,7 +73,9 @@ without following a final link and reads at most 256 KB.
 
 ## Set up
 
-Use the [installed runtime](release-check.md#refresh-installed-hooks). The stable launcher selects the interpreter and module directory.
+[Each installation](release-check.md#refresh-installed-hooks) sets these hooks for Claude Code. If its settings don't say when it
+compacts, the installation also writes `autoCompactWindow` = 700,000 there. A value that is there stays. These commands show the
+hooks and change the thresholds:
 
 ```sh
 "$HOME/.local/bin/harness" compact show

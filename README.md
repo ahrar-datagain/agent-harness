@@ -195,7 +195,7 @@ and never keep an agent from working.
 | **The conversation gets too long** and is shortened | What was in progress is saved before and handed back after |
 | **A thread arrives from another machine** | Its last answer, what nobody has answered yet, where its code and notes are |
 | **Something is committed or pushed** | A check for keys and private names, where that protection is on |
-| **Every night** | All conversations of the day as plain text, with secrets removed, where that is switched on |
+| **Every night** | All conversations of the day as plain text, with secrets removed |
 
 ### Dividing work and bringing it to an end
 
@@ -290,7 +290,7 @@ and never keep an agent from working.
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
 | `harness skills` · `rules` | Links the skills for all three agents · checks the shared rules |
 | `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |
-| `harness guard` · `scale` · `compact` · `hooks` | Optional helpers, each switched on by itself. [What they do](#optional-checks-and-shared-rules) |
+| `harness guard` · `scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
 
 ### What works with what
 
@@ -340,8 +340,8 @@ Use the project's existing settings for branches, environments, budgets,
 tools and document destinations. No skill requires a particular hosting
 service. See [examples and boundaries](docs/skill-checks.md).
 
-Installing skills links their folders and leaves your agent settings alone.
-You can also turn on [optional checks and shared rules](#optional-checks-and-shared-rules).
+Installing the harness also sets [its hooks and timers](docs/release-check.md#refresh-installed-hooks). There is nothing to switch
+on. For single projects there are [more checks and shared rules](#optional-checks-and-shared-rules).
 
 ## Quick start
 
@@ -370,8 +370,8 @@ For other systems see [Git's own page](https://git-scm.com/install/linux). After
 newer. If a command asks for a password, the agent shows it to you, and you run it.
 
 Git can lose a commit that several threads fetch at the same moment. One line in your Git settings prevents that for
-commits with a name: `git config --global repack.packKeptObjects true`. The harness doesn't set it for you. `harness doctor`
-says when it's missing ([why, and how to take it back](docs/git-packs.md)).
+commits with a name: `git config --global repack.packKeptObjects true`. The installation sets it for you
+([why, and how to say no](docs/git-packs.md)).
 
 ### Let your agent set it up
 
@@ -439,9 +439,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
-| Get local scale reminders after relevant prompts, edits and session recovery. | `"$HOME/.local/bin/harness" scale show` | [Scale checks and hooks](docs/scale.md) |
 | Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Measured journeys and evidence](docs/ux.md) |
-| Keep working state across compactions and get advice at logical points. | `"$HOME/.local/bin/harness" compact show` | [Compaction checkpoints](docs/compact.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
 | Keep all unfinished work of a machine as text that anyone can open, and bring a piece of it back. | `harness copies` | [A copy of unfinished work](docs/copies.md) |

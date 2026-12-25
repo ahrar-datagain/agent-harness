@@ -17,26 +17,29 @@ harness history nightly                     # shows the timer; --apply writes it
 **This text is for reading and searching. Something can be missing in it.** The source has the last word:
 T3, or the session's file while it exists. Finding nothing does not prove that nothing was said.
 
-## Set it up
+## Its settings
 
-Create `history.toml` in the harness's configuration folder (`~/.config/agent-harness`):
+Each installation switches it on where systemd is, and writes the time zone of the machine down. The first run comes the next
+night. **On a Mac** write the file yourself, and have launchd start `harness history write` once a day. Everything but the time
+zone has a default in `history.toml`, in the harness's configuration folder (`~/.config/agent-harness`):
 
 ```toml
 time_zone = "Europe/Berlin"     # required: it decides where a day ends
 dir = "~/notes/history"         # optional: the default is history-text/ in the harness's state folder
 nightly = "06:00"               # optional: when the nightly run starts, in time_zone
-readers = ["claude", "shell"]   # optional, and this is the default: who may search. Also codex, antigravity, any
+readers = ["any"]               # who may search. Without this line: claude and shell
 ```
 
 `readers` says who gets an answer from `find`, sees what `forget` would remove, reads in `status` which sources have
 gaps, and hears of the text at session start, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
-holds what was said for every client, so other providers get it only if you name them. This decides what the
+holds what was said for every client. An installation that writes this file lets every provider read it. This decides what the
 command hands out, not who can open the files: every agent runs as the same user.
 
-Then run `harness history write` once. The first run reads everything and can take an hour. You can stop it at
+The first run reads everything and can take an hour. `harness history write` begins it at once. You can stop it at
 any time with Ctrl+C, and the next run goes on. **Until one run has gone through every source, `find` shows
 nothing** and says so: a password can stand in the text by then that only a later source names as one. After
-that, `harness history nightly --apply` keeps the text up to date.
+that, the nightly run keeps the text up to date. It gives way to [heavy work](room.md) that has the machine for itself, and
+comes again later.
 
 `time_zone` cannot change once text exists. To change it, choose a new `dir` and write the text again.
 
@@ -46,7 +49,7 @@ Where there are settings, every session begins with one line: that there is such
 to which night, and the command to search it. A [lead's hand-off](coordination.md) carries the same line,
 and the [shared rules](shared-rules.md) tell agents who see it to look there before they ask a
 person again. Without settings nothing is said, and nothing to an agent that
-[`readers`](#set-it-up) leaves out.
+[`readers`](#its-settings) leaves out.
 
 ## What lies in the folder
 

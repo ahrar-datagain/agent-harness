@@ -30,7 +30,6 @@ _HELP = {
 ACTIONS = tuple(_HELP)
 _REFRESH = "In T3, open Settings, Providers, and select Refresh provider status."
 _HINTS = {
-    "line_versions_off": "This machine does not follow model versions yet, so a line gives the newest one that T3 lists. The lead switches it on (docs/roster.md).",
     "line_versions_by": "Say who decided: --by lead or --by owner.",
     "line_versions_reason": f"Give the reason in one line of at most {line_versions.MAX_REASON} characters.",
     "line_versions_unknown_line": "Name a line that harness roster versions shows.",
@@ -280,8 +279,6 @@ def run(argv: Sequence[str]) -> int:
     snapshot = catalog.Catalog()
     status = 0
     try:
-        if not line_versions.switched_on():
-            raise HarnessError("line_versions_off")
         if args.action == "versions":
             result, show = _versions(snapshot), _show_versions
         elif args.action == "upgrade":
@@ -295,8 +292,7 @@ def run(argv: Sequence[str]) -> int:
             result, show = _say(snapshot, args), _show_said
     except HarnessError as exc:
         result = {"error": exc.code}
-        off = exc.code == "line_versions_off" and line_versions.trouble()
-        if hint := off or _HINTS.get(exc.code):
+        if hint := _HINTS.get(exc.code):
             result["hint"] = hint
         print(json.dumps(result) if args.json else " · ".join(result.values()))
         return 1

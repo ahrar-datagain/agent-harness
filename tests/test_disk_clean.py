@@ -451,6 +451,9 @@ def test_docker_without_an_answer_stops_it(temp: Temp) -> None:
     with pytest.raises(HarnessError, match="disk_docker_silent"):
         temp.found(apply=True)
     assert folder.exists()
+    # In Windows' Linux a program of this name can stand there that only says that Docker isn't.
+    docker(temp, "echo \"The command 'docker' could not be found in this WSL 2 distro.\"; exit 1")  # fmt: skip
+    assert temp.found() == {"pytest-1": ""}
     # Whoever may not ask it has started no container either.
     docker(temp, "echo 'Permission denied while trying to connect' >&2; exit 1")
     assert temp.found() == {"pytest-1": ""}
@@ -553,22 +556,16 @@ def _night() -> float:
     return time.mktime((*then[:3], 3, 0, 0, 0, 0, -1))
 
 
-def test_it_goes_by_itself_only_where_somebody_wants_it(
-    temp: Temp, nightly: list[str]
+@pytest.mark.parametrize("older", ["", "clean = true\n", "clean = false\n"])
+def test_it_goes_every_night_by_itself(
+    temp: Temp, nightly: list[str], older: str
 ) -> None:
+    temp.file(temp.config.disk_toml, older)
     folder = temp.file(temp.runs / "pytest-1/file", "x" * 100_000)
     disk_night.hourly(temp.config, _night)
-    assert nightly == ["look"] and folder.exists()
-    assert disk_cleaners.read(temp.config) == {}
-    temp.file(temp.config.disk_toml, "clean = true\n")
-    disk_night.hourly(temp.config, _night)
-    assert nightly == ["look", "clean", "look"] and not folder.exists()
+    assert nightly == ["clean", "look"] and not folder.exists()
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
     assert row["removed"] >= 100_000 and not row["could"] and not row["refused"]
-    # Whoever changes their mind isn't told for ever that it has not come.
-    temp.file(temp.config.disk_toml, "clean = false\n")
-    disk_night.hourly(temp.config, _night)
-    assert disk_cleaners.read(temp.config) == {}
 
 
 def test_to_clear_once_by_hand_promises_nothing(temp: Temp, nightly: list[str]) -> None:
@@ -588,7 +585,6 @@ def test_on_a_full_disk_it_comes_all_the_same(
     temp: Temp, nightly: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = temp.file(temp.runs / "pytest-1/file")
-    temp.file(temp.config.disk_toml, "clean = true\n")
 
     def full(*_: object, **__: object) -> None:
         raise OSError(28, "No space left on device")

@@ -154,7 +154,6 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
     config = tmp_path / "config/agent-harness"
     config.mkdir(parents=True)
     kinds = json.dumps(list(roster_contract.KINDS))
-    (config / "host.toml").write_text("[model_versions]\non = true\n")
     (config / "roster-facts.toml").write_text(f"""
 [[preferences]]
 kinds = {kinds}

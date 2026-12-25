@@ -2,15 +2,16 @@
 
 Git can lose a commit that it has just fetched. It happens when two processes fetch the same commit into one repository
 at the same moment, and Git tidies up in between. The harness lets many threads work in one repository, so it can happen
-to every project here. One setting of Git prevents it for commits with a name:
+to every project here. One setting of Git prevents it for commits with a name, and each installation of the harness makes it
+in your own Git settings:
 
 ```sh
 git config --global repack.packKeptObjects true
 ```
 
-`harness doctor` and `harness onboard` say whether it's set. They never set it: it belongs to your own Git settings, so you
-or your agent runs the command. If you don't want it, set it to `false`, and it's no longer a step that is left. To take it
-back: `git config --global --unset repack.packKeptObjects`.
+If you don't want it, set it to `false`: then it stays so, and nobody asks again. If your Git settings are a link, for example into
+a repository of your own, or if they can't be written, the installation leaves them alone and says so. `harness doctor` and `harness onboard` say
+whether it's set.
 
 ## What happens without it
 

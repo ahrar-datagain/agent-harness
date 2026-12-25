@@ -155,12 +155,12 @@ hand:
 
 ```toml
 keeper = "NAME"                              # not on the keeper itself
-users = ["claude", "antigravity", "shell"]   # who may use it. Without this line: claude and shell
+users = ["claude", "antigravity", "shell"]   # who may use it. Without this line: these and codex
 never = ["codex"]                            # who gets no value at all: the file of its own cards goes, too
 take = ["card", "chat"]                      # what goes in by itself. Without this line: both. [] for nothing
 ```
 
-**The keeper's own `users` decide.** `codex` is not in the list unless you put it there. With `--users`, `--never` and
+**The keeper's own `users` decide.** Claude, Gemini and Codex are all in it unless you name others. With `--users`, `--never` and
 `--take` the command writes these lines on every machine. Only a person at a terminal can let somebody in that way.
 
 **`never` has to stand in the `vault.toml` of each machine where that agent runs.** Then the file of its card goes before

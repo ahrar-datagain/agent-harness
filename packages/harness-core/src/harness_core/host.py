@@ -14,6 +14,7 @@ from harness_core.errors import HarnessError
 PARTS: Final = (
     "helpers",
     "machines",
+    # Of an older version. Model versions are followed on every machine now, and a file that still has it stays valid.
     "model_versions",
     "report",
     "room",
@@ -64,3 +65,16 @@ def read(path: Path) -> bytes | None:
 
 def _invalid(reason: str, **more: str) -> HarnessError:
     return HarnessError("host_settings_invalid", detail={"reason": reason, **more})
+
+
+def trouble(config: paths.HarnessPaths) -> str:
+    """Why nothing in the file holds, if it is there and can't be used. One slip in it must not end all that stands there
+    without a word."""
+    try:
+        settings(config)
+    except HarnessError as exc:
+        why = str(exc.detail.get("reason", exc.code)).replace("_", " ")
+        if known := str(exc.detail.get("known", "")).replace(".", ", "):
+            why += f". Known are: {known}"
+        return f"{config.host_toml} is not valid ({why}). Until it is corrected, nothing that stands in it holds."
+    return ""

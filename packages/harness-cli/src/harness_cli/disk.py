@@ -20,7 +20,7 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 
 _HINTS = {
-    "disk_settings_invalid": "In disk.toml, clean = true lets the timer clear the temporary folder every night, and [owners] "
+    "disk_settings_invalid": "In disk.toml, [owners] "
     'says whose a folder is, for example "~/archive" = "Old papers". Nothing else belongs into this file. See docs/disk.md.',
     "disk_clean_unknown_use": "Nothing goes, because this machine can't say which folders are in use. That needs Linux.",
     "disk_docker_silent": "Nothing goes, because Docker doesn't answer, and its containers may have some of the folders.",
@@ -299,7 +299,6 @@ def _cleaned(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
 
 
 def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
-    wanted = disk_look.settings(config).clean
     if args.apply:
         done = disk_clean.clean(config)
         if args.json:
@@ -330,18 +329,17 @@ def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         print("Old enough, and stays all the same")
     for one in sorted(stay, key=lambda one: -one.size)[:10]:
         print(f"{disk.gb(one.size):>6}  {one.path}: {one.why}")
-    print(
-        "The timer removes this every night."
-        if wanted
-        else "Remove it with `harness disk clean --apply`, or every night with `clean = true` in "
-        f"{_short(str(config.disk_toml), str(config.home))}."
-    )
+    print("The timer removes this every night. At once: `harness disk clean --apply`.")
     return 0
 
 
 def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
     if args.now:
-        disk_night.hourly(config)
+        if disk_night.hourly(config) is not None:
+            # The one time of the night in which nobody needs the machine. It says itself what went wrong, at the next session.
+            from . import always
+
+            always.nightly(config)
     elif args.apply:
         disk_night.apply()
         print("On: every hour one reading, and one look at the whole disk each night.")
@@ -353,5 +351,7 @@ def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         )
     else:
         print(disk_night.shown())
-        print(f"State: {disk_night.timer()}. Switch it on with --apply.")
+        print(
+            f"State: {disk_night.timer()}. Each installation sets it. At once: --apply."
+        )
     return 0

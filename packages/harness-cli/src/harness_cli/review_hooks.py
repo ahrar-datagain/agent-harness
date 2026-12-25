@@ -175,7 +175,10 @@ def for_home(
     dry: bool,
     *,
     acp: bool = False,
+    approved_stay: bool = False,
 ) -> bool:
+    """`approved_stay`: what a person has approved in Codex keeps its words, and Codex isn't asked. Only what isn't there yet
+    comes, behind all that is."""
     root = config.state / feature
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
@@ -210,6 +213,8 @@ def for_home(
                 spec = bind(build(ev, root, is_codex, acp), runtime)
                 print(settings.compact({spec.container: {spec.event: [spec.entry]}}))
         return True
+    if approved_stay := approved_stay and is_codex:
+        order = tuple(ev for ev in order if changes[ev].status != "outdated")
     if action in ("add", "remove"):
         for ev in order:
             change = plan(ev)
@@ -229,7 +234,7 @@ def for_home(
             f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar', 'handed') else ''} show."
         )
         return False
-    if not is_codex:
+    if not is_codex or approved_stay:
         print(
             f"{len(order)} entries registered. Requires a session loading these user settings."
         )
@@ -550,9 +555,7 @@ def _runtime_check(
     family: Literal["radar", "scale", "compact", "waiting", "handed"],
     repair: bool,
     says: Callable[[], _Codex],
-    there: bool,
 ) -> tuple[Check, bool]:
-    """`there` says whether an entry of this family stands in the file at all."""
     from . import compact
 
     binary, path, label = target
@@ -568,20 +571,9 @@ def _runtime_check(
     show = command + " show --agent " + binary
     changed = False
 
-    def off() -> tuple[Check, bool]:
-        """`handed` runs at the end of every turn of every agent. So only its own command switches it on. The radar does not
-        bring it along, and a repair leaves it off."""
-        step = f"Whoever wants it runs {command} add --agent {binary}"
-        if binary in ASKS_A_PERSON:
-            step += ", then approves it in Codex under /hooks"
-        text = f"{name} is not switched on yet. {LATER}"
-        return Check("agents", code, "you", text, step + ". No repair does that.", note=True), False  # fmt: skip
-
     try:
         runtime = installed_runtime(config.home, family)
     except (OSError, ValueError) as error:
-        if family == "handed" and not there:
-            return off()
         reason = str(error) if isinstance(error, ValueError) else "launcher_missing"
         return Check(
             "agents",
@@ -616,24 +608,21 @@ def _runtime_check(
         astray = family in ("waiting", "handed") and marker_name(family).encode() in (
             plans[events[0]].before or b""
         )
-        if absent and family == "handed" and not astray:
-            return off()
-        if absent and (family != "waiting" or astray):
+        if absent and (family not in ("waiting", "handed") or astray):
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
         leaving = any(c.leaving for c in plans.values())
         gone = [ev for ev, c in plans.items() if not c.existing]
-        if family == "handed" and (leaving or gone and binary not in ASKS_A_PERSON):
-            # Somebody was switching it, and a repair would bring back what they were taking out.
-            text = f"{name}: {'taking it out' if leaving else 'a change'} was cut off."
+        if family == "handed" and leaving:
+            # Somebody was taking it out, and a repair would bring it back.
+            text = f"{name}: taking it out was cut off."
             if gone:
                 text += f" Not there: {', '.join(gone)}."
             if any(c.planned_stage for c in plans.values()):
                 text += " Until it is finished no other entry of the harness can be changed there."
-            step = f"Run {command} {'remove' if leaving else 'add'} --agent {binary}"
-            step += "" if leaving else ", or remove instead of add to take it out"
-            return Check("agents", code, "you", text, step + ". No repair does that."), False  # fmt: skip
+            step = f"Run {command} remove --agent {binary}. No repair does that."
+            return Check("agents", code, "you", text, step), False
         if any(c.disabled or c.status == "moved" for c in plans.values()) or (
             family == "compact" and (root / "disabled").exists()
         ):
@@ -646,7 +635,8 @@ def _runtime_check(
         problems = [
             ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
         ]
-        if problems and repair:
+        # Of an entry that somebody has copied from another machine only our own record is missing.
+        if repair and any(problems or (c.receipt for c in plans.values())):
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
                     good = compact.for_home(config, path, "add", False, conf)
@@ -864,7 +854,7 @@ def inspect_runtime_hooks(
             # These two belong where the radar is. Without it, entries of theirs can be left.
             if not there or (family not in ("waiting", "handed") and family not in there):  # fmt: skip
                 continue
-            check, changed = _runtime_check(config, target, family, repair, says, family in there)  # fmt: skip
+            check, changed = _runtime_check(config, target, family, repair, says)
             checks.append(check)
             if changed:
                 changes.append(

@@ -16,8 +16,8 @@ session. Video review alone does not open a browser.
 
 Version 4 adds [Scale Architect](../skills/scale-architect/SKILL.md).
 Trace substantial changes through the full workflow and check costs as
-data grows. The optional [hooks and evidence checks](scale.md) have
-their own setup. Adding rules never installs hooks.
+data grows. [Hooks and evidence checks](scale.md) come with the
+installation. Adding rules never installs hooks.
 
 Version 5 makes host Chrome the default for ordinary work and tests.
 When the user or project has already selected the host, skip the recording
@@ -32,7 +32,7 @@ it there for frontend work. The choice of a browser stays as it was.
 
 Version 6 tells agents to look in the [daily text](history.md) before
 they ask a person again. It applies only to a session that begins with the
-`History:` line, so where the nightly run is on and for those it is open to.
+`History:` line, so where the daily text has settings and for those it is open to.
 
 Version 8 tells agents to look in the [vault](vault.md) before they ask a
 person for a password, a key or an address, to put in what they are given,

@@ -45,7 +45,7 @@ _DAMAGED: Final = (
 _WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
 
 type Verdict = Literal[
-    "off", "running", "good", "stopped", "late", "died", "failed", "unknown"
+    "off", "new", "running", "good", "stopped", "late", "died", "failed", "unknown"
 ]
 _BAD: Final = ("late", "died", "failed")
 
@@ -134,9 +134,12 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         n = len(state.damaged)
         what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."
         return Health("failed", what, whole, asks=True)
+    if good is None and not began and now - _set_up() <= _LATE:
+        # The first night has not come yet.
+        return Health("new", "The first run comes tonight. Until then there is nothing to find.")  # fmt: skip
     if good is None or now - good > _LATE:
         since = f"since {shown(good)}" if good else "yet"
-        what = f"No run was started {since}. Is the timer on?"
+        what = f"No run was started {since}. Does anything start it?"
         if began and error:
             what = f"No run went well {since}. T3 was busy at every try, last {shown(began)}."
         elif began and run.get("stopped"):
@@ -159,7 +162,7 @@ def line(*, now: datetime | None = None) -> str:
         if not settings().may_read():
             return ""
     found = health(now)
-    if found.state == "off":
+    if found.state in ("off", "new"):
         return ""
     since = f" up to {found.good:%-d %b %H:%M}" if found.good else ""
     text = (
@@ -192,7 +195,7 @@ def units() -> dict[str, str]:
         f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: write the daily text\n"
         "# A busy source ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
-        f"ExecStart={quoted(str(harness))} history write\n{environment()}"
+        f"ExecStart={quoted(str(harness))} history write --gives-way\n{environment()}"
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
         "TimeoutStartSec=2h\nTimeoutStopSec=3min\n"
         # 1 is a run that ended with something to look at, 2 a wrong command. Neither gets better by itself.

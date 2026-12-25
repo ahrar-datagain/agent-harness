@@ -242,18 +242,6 @@ def others(
     return found
 
 
-def paused(config: paths.HarnessPaths) -> bool:
-    """Whether somebody holds the pause file of this machine. Then nothing heavy starts, and a look is heavy. The file is
-    always there. Only its lock says something, and whoever pauses takes a shared one (`docs/room.md`)."""
-    room: Any = host.settings(config).get("room", {})
-    file: Any = (
-        cast(dict[str, Any], room).get("pause_file") if isinstance(room, dict) else None
-    )
-    if not isinstance(file, str) or not file.startswith(("/", "~/")):
-        return False
-    return files.lock_is_held(host.place(config, file), or_shared=True)
-
-
 def _today(
     config: paths.HarnessPaths, said: Mapping[str, Any], now: float
 ) -> tuple[Date, int, int]:

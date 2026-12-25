@@ -5,7 +5,7 @@ import json
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
-from harness_core import catalog, line_versions, selection, t3_runs
+from harness_core import catalog, selection, t3_runs
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS, REASONS
 
@@ -105,8 +105,6 @@ def _act(args: argparse.Namespace) -> dict[str, Any]:
 def _looked() -> dict[str, Any]:
     """What this judgment changes about the versions here. Another session may have looked at
     the run just before, so whoever corrects one looks again at once."""
-    if not line_versions.switched_on():
-        return {}
     from harness_core import version_trials
 
     from . import roster_versions

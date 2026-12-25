@@ -577,15 +577,15 @@ def test_a_file_that_is_gone_is_written_again(host: Host) -> None:
 
 
 def test_the_day_is_the_owners_day(host: Host, tmp_path: Path) -> None:
-    settings = tmp_path / "config" / "agent-harness" / "history.toml"
-    settings.write_text('time_zone = "Asia/Kolkata"\n')
+    settings, host.root = tmp_path / "config/agent-harness/history.toml", tmp_path / "my own"  # fmt: skip
+    settings.write_text(f'time_zone = "Asia/Kolkata"\ndir = "{host.root}"\n')
     host.thread("t1")
     host.say("t1", "still the tenth", at="2026-03-10T18:29:59.999Z")
     host.say("t1", "already the eleventh", at="2026-03-10T18:30:00.000Z")
     host.run()
     assert "still the tenth" in host.only() and "23:59:59" in host.only()
     assert "already the eleventh" in host.only("2026-03-11")
-    settings.write_text('time_zone = "UTC"\n')
+    settings.write_text(f'time_zone = "UTC"\ndir = "{host.root}"\n')
     with pytest.raises(HarnessError, match="history_zone_changed"):
         host.run()
 

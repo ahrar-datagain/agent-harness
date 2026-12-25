@@ -1631,6 +1631,13 @@ def _left_open(
     return kept_issues(kept.Kept(unfinished=left), homes, display)
 
 
+def _always() -> bool:
+    """What an installation ends with. Returns whether something of it is missing."""
+    from . import always
+
+    return always.show(paths.resolve())
+
+
 def _install_release(
     args: argparse.Namespace, found: bundle.Reference, store: bundle.Store | None
 ) -> int:
@@ -1649,7 +1656,8 @@ def _install_release(
         print(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
         )
-        return 0
+        # What belongs to the machine and not to an agent comes all the same.
+        return 3 if not args.dry_run and _always() else 0
     report = release_homes(
         found, store, homes, repair=not args.dry_run, display=scanner.display
     )
@@ -1701,6 +1709,8 @@ def _install_release(
         + (f"{begun} begun earlier would be ended first. " if begun else "")
         + "After the next installation run harness skills install again."
     )
+    if not args.dry_run:
+        blocked |= _always()
     if blocked:
         return 3
     count = len(report.names)

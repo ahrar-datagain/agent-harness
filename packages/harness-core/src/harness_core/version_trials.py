@@ -347,8 +347,6 @@ def advance(
     `judged` is for whoever has just changed a judgment. It always waits for the lock, because
     a session that holds it may have read the judgment as it was before. It begins no record.
     """
-    if not line_versions.switched_on():
-        raise HarnessError("line_versions_off")
     wait = 0 if brief else 2
     look = view(snapshot, failed=failed, wait=wait)
     if look.then == look.record and not (judged and look.record.began):
@@ -400,8 +398,6 @@ def say(snapshot: Catalog, word: str, target: str, *, by: str, reason: str) -> S
     It looks at the line first, so nobody lands on a version that failed since the last look.
     If our runs or settings cannot be read, the word counts all the same, and that is said.
     Nothing is judged then, but that runs which are only old can still show a new failure."""
-    if not line_versions.switched_on():
-        raise HarnessError("line_versions_off")
     if by not in PEOPLE:
         raise HarnessError("line_versions_by")
     most = line_versions.MAX_REASON

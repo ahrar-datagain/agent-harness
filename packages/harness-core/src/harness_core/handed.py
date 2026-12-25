@@ -1452,8 +1452,8 @@ def forget(state: Path, mine: Address, name: str, now: float) -> str:
 
 
 def hook() -> None:
-    """At the end of a turn, where a person has switched it on (`harness handed hooks add`). It never says anything: a word
-    from a hook at this place would let the turn go on."""
+    """At the end of a turn (`harness handed hooks`). It never says anything: a word from a hook at this place would let the turn
+    go on."""
     from harness_core import handed_turns, waiting
 
     event, state = sys.argv[2], Path(sys.argv[3]).parent

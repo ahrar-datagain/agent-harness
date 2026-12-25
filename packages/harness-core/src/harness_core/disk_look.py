@@ -128,8 +128,6 @@ class _Node(NamedTuple):
 class Settings(NamedTuple):
     # Whose a folder is.
     owners: dict[str, str]
-    # Whether the timer also clears the temporary folder every night (`disk_clean`).
-    clean: bool
 
 
 def settings(config: paths.HarnessPaths) -> Settings:
@@ -139,8 +137,9 @@ def settings(config: paths.HarnessPaths) -> Settings:
     try:
         said: Any = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
         named: Any = said.pop("owners", {})
-        clean: Any = said.pop("clean", False)
-        if said or not isinstance(clean, bool):
+        # What an older version asked here. The temporary folder is cleared every night on every machine now.
+        said.pop("clean", None)
+        if said:
             raise ValueError
         if not all(
             isinstance(name, str) and name.strip() and at.startswith(("/", "~/"))
@@ -149,7 +148,7 @@ def settings(config: paths.HarnessPaths) -> Settings:
             raise ValueError
     except ValueError, AttributeError:
         raise HarnessError("disk_settings_invalid", paths=[config.disk_toml]) from None
-    return Settings(cast(dict[str, str], named), clean)
+    return Settings(cast(dict[str, str], named))
 
 
 def rules(config: paths.HarnessPaths) -> list[Rule]:

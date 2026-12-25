@@ -410,8 +410,8 @@ as its last step, once the release record is written:
 "$HOME/.local/bin/harness" skills install
 ```
 
-It touches skill placements and nothing else, no hook and no setting. Its last
-line says how many it placed, how many were there already and how many it left.
+Of the skills it touches only their placements, and says how many it placed, how many were there already and how many it left.
+Then it puts [everything else that belongs to the harness](#refresh-installed-hooks) in place.
 Exit 3 means that it left something that is somebody's own, or comes from a
 checkout. The rest is done all the same. `harness doctor --fix` does it too.
 
@@ -438,29 +438,41 @@ earlier command had begun. It decides afresh.
 
 ## Refresh installed hooks
 
-On a machine that [follows model versions](roster.md#the-version-in-use): directly
-after the switch, before anybody works on the new build, run
-`harness roster upgrade`. It ends with status 0 when all our own runs were read in
-and the record of the model versions is in order. If it does not, settle what it
-names first. What worked here before that moment counts as the version a line
-begins with, and what works later is a trial.
-
-After installing verified wheels in their durable environment and switching the
-stable launcher, run these checks as the owner of the provider settings.
+After installing verified wheels in their durable environment and switching the stable launcher, run this as the owner of the
+provider settings, before anybody works on the new build:
 
 ```sh
 "$HOME/.local/bin/harness" skills install
-"$HOME/.local/bin/harness" doctor --json
 ```
 
-Check the output for each provider where you previously enabled Radar, scale
-or compaction. `harness doctor --fix` re-registers those families for Claude Code
-and Antigravity, by its ownership receipts. An absent family stays off, only the
-waiting messages come with Radar. A changed or unowned entry requires inspection.
+**It ends with everything on that belongs to the harness.** Nobody has to switch anything on, and no setting asks whether:
 
-**[The end of a turn](handed-out.md#the-hook-at-the-end-of-a-turn) stays off** until a person
-runs `harness handed hooks add`. Until then doctor says `[you] (waits for a person)` with "is not
-switched on yet", counts it as nothing, and repairs nothing there.
+| What | Where |
+| --- | --- |
+| Hooks of the radar, the waiting messages, the scale notes and [the end of a turn](handed-out.md#the-hook-at-the-end-of-a-turn) | each agent that is set up here |
+| Hooks that [save the work before a long conversation is shortened](compact.md), and `autoCompactWindow` if it isn't there | Claude Code |
+| [The disk](disk.md): a reading every hour, and every night a look and the leftovers | Linux |
+| [The daily text](history.md) | Linux |
+| [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
+| [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |
+| [Git keeps what it fetches](git-packs.md) | everywhere, unless somebody has set `false` |
+
+What is there already is not touched. An entry that is to the letter ours counts as ours, also in settings that somebody has
+copied from another machine. An entry that somebody has changed stays, and is named. If a person has switched off all hooks of an
+agent, they stay off, and the installation says so. A second Codex account with a folder of its own gets none by itself:
+`harness doctor` names it.
+
+**The last line says whether all of it is on.** Otherwise each part that is missing has a line `Not on:` with the reason, the
+command ends with 3, and the lead of the project `agent-harness` finds it on [their desk](desk.md) until it is on. It is tried again every
+night. If an installation ends before it comes to this, the next start of a session on that machine does it.
+
+In Codex new entries come behind all others, because Codex asks a person again about an entry that has another place. Only a
+program that puts itself at the end of several lists each time stays behind ours. Before the last line the installation asks
+Codex and says which entries still wait for a person under `/hooks`.
+
+Then `"$HOME/.local/bin/harness" doctor` names only what a person alone can do: sign in, and approve entries in Codex.
+`harness doctor --fix` registers the same families again, by their ownership receipts. A changed or unowned entry requires
+inspection.
 
 **What a person has approved in Codex no repair rewrites.** Codex runs an entry
 only after somebody has approved it, and asks again once a word in it has
@@ -477,7 +489,7 @@ example what the owner says.
 
 | Doctor finds | It begins with | It counts |
 | --- | --- | --- |
-| Not approved, older than the installed version, a family that was never set up, or all hooks switched off | `[you] (waits for a person)` | no: no agent can change it |
+| Not approved, older than the installed version, or all hooks switched off | `[you] (waits for a person)` | no: no agent can change it |
 | One entry that a person has switched off | `[ok]` | no: it stays off |
 | Codex gives no answer, or one that doctor doesn't know | `[unknown] (optional)` | no |
 | Missing, cut off, starts nothing any more, or Codex can't read its file | `[you]` | yes: it ends with 3 |
@@ -485,7 +497,7 @@ example what the owner says.
 If somebody takes out an entry of their own before ours, ours moves. The commands above
 follow it, so nothing has to be taken out first.
 
-Run the matching status command for each opted-in provider, for example
+Run the matching status command for each provider, for example
 `harness radar hooks status --agent codex`, `harness scale status --agent codex`
 or `harness compact status --agent claude`. Confirm that current Codex commands
 and their positions are unchanged. Only the provider can confirm trust.

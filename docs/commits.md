@@ -100,14 +100,8 @@ A hook of an agent says that there may be something new. One process on each mac
 name has moved, and ends 90 seconds after the last hook. It respects `harness radar config --disable` for a project and
 `HARNESS_RADAR=0` for a session.
 
-**For what a person commits in a shell** no hook says anything. So on each machine with systemd, once:
-
-```sh
-harness commits service --apply
-```
-
-That is the same process, only that it stays and looks every ten seconds. Without `--apply` it shows the file that it would
-write, and `--remove` takes it away again. **On a Mac there is no such service yet.** There a commit from a shell goes with
+**For what a person commits in a shell** no hook says anything. So each installation on a machine with systemd sets a service.
+That is the same process, only that it stays and looks every ten seconds. `harness commits service` shows its file. **On a Mac there is no such service yet.** There a commit from a shell goes with
 the next hook of any agent. `harness commits` says so.
 
 ## What goes away again

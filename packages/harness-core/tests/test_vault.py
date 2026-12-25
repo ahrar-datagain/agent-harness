@@ -290,7 +290,10 @@ def test_who_may_and_for_which_project(
         assert entry.fields["password"] == VALUE and VALUE not in repr(entry)
     with refused("vault_other_project"), vault.using(conf, "mail-key", what="look"):
         pass
+    # Whoever the owner has not left out may use it, and a file can leave out one of them.
     be(monkeypatch, agent="codex")
+    assert len(vault.entries(conf)) == 2
+    settings(conf, 'users = ["claude"]\n')
     for what in (vault.entries, vault.uses):
         with refused("vault_not_for_you"):
             what(conf)
@@ -703,8 +706,7 @@ def test_another_machine_keeps_it(
     assert not (conf.state / "vault" / "vault.sqlite3").exists()
     assert (there / "state/agent-harness/vault/vault.sqlite3").exists()
     be(monkeypatch, agent="codex")
-    with refused("vault_not_for_you"):
-        vault.entries(conf)
+    assert vault.entries(conf)
     be(monkeypatch)
     with refused("vault_unknown"):
         vault.take_out(conf, "nothing")

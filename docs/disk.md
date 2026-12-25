@@ -8,8 +8,8 @@ how many days the disk is full at this rate. It only reads. The one thing that i
 harness disk                     # the last look, at once
 harness disk --owner Codex       # the largest folders of one owner
 harness disk look                # look at the whole disk now: about a minute for three million files
-harness disk clean               # which leftovers of tests, builds and agents may go; --apply removes them
-harness disk hourly --apply      # once on each machine: a reading every hour, a look every night
+harness disk clean               # which leftovers of tests, builds and agents may go; --apply removes them at once
+harness disk hourly              # the timer: a reading every hour, a look every night. Each installation sets it
 harness disk cleaned NAME ...    # for programs that clean up, at the end of each run
 ```
 
@@ -106,12 +106,8 @@ One that finds nothing to remove is well, however long that lasts.
 
 ## What may go by itself
 
-`harness disk clean` shows it and removes nothing. With `--apply` it goes. With this line in
-`~/.config/agent-harness/disk.toml` the timer does it every night before the look:
-
-```toml
-clean = true
-```
+The timer removes it every night before the look. `harness disk clean` shows what would go now, and with `--apply` it goes at
+once.
 
 | In `/tmp`, by the names that the programs give | Goes after |
 | --- | --- |
@@ -126,7 +122,8 @@ one a day, so what was read counts a day longer. **It stays all the same if**
 - a program works in it, has a file of it open or in memory, listens on a socket in it, or was started with its name. That is
   asked again right before a folder goes, if the last answer is older than a second,
 - a container has it, also one that is stopped. If the `docker` command is there and gets no answer, nothing goes. "Permission
-  denied" is an answer: whoever may not ask Docker has started no container,
+  denied" is an answer: whoever may not ask Docker has started no container. So is the `docker` of Windows' Linux that only
+  says that there is no Docker in it,
 - somebody has the conversation open, or a scratch folder has a Git repository in it,
 - it has a file of another user or a mounted disk in it, or not all of it can be read,
 - `~/.config/janitor/keep` names it: `path /tmp/x 2027-01-31 who why` counts until that day. If nobody can read a line of that
@@ -135,11 +132,12 @@ one a day, so what was read counts a day longer. **It stays all the same if**
 Everything else in `/tmp` belongs to somebody and is never looked at: browsers, Playwright, single files, whatever a person
 made there. What must stay longer than that belongs into a folder of its own anyway, because `/tmp` can be empty after any
 restart. Of a program that hides what it does, as an agent for keys does, only what it was started with counts. A Mac can't say
-what is in use, so there nothing goes.
+what is in use, so there nothing goes. While somebody [holds the room of the machine](room.md), for example for a release, the
+timer waits for the next hour.
 
 The timer says after each run what it has removed and left, as `temporary-folders` in the list of
 [programs that clean up](#programs-that-clean-up-say-so). So if it can't work for days, somebody hears of it. Without
-`clean = true`, or without the timer, nobody waits for it. Two never work at once.
+the timer, nobody waits for it. Two never work at once.
 
 ## What it costs
 

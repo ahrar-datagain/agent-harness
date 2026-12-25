@@ -1,4 +1,4 @@
-"""Manage opt-in scale reminders separately from Git interception and skill installation."""
+"""Manage scale reminders separately from Git interception and skill installation."""
 
 import argparse
 from collections.abc import Sequence
