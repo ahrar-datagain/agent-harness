@@ -16,7 +16,7 @@ a.go a.rs a.java a.kt a.kts a.vue a.proto
 Dockerfile dir/Makefile .github/workflows/ci.yml .harness.toml app/auth.py docs/env.md .prettierrc.js
 """
 LOOSE = """
-a.json a.txt a.csv a.tsv a.svg a.log a.lock a.html a.ipynb a.xml a.conf a.unheard-of
+a.json a.txt a.csv a.tsv a.jsonl a.ndjson a.svg a.log a.lock a.html a.ipynb a.xml a.conf a.unheard-of
 LICENSE .gitignore .python-version a. .py dir.py/file
 """
 OUT = "a.xlsx a.pdf a.png a.zip a.gz a.dump a.sqlite3 a.db a.docx a.woff2 a.mp4 a.py.bak A.PDF"
@@ -40,6 +40,19 @@ def test_other_text_goes_in_only_from_a_commit(path: str) -> None:
     assert not copies_allowed.why_not(path, "100644", True)
     said = copies_allowed.why_not(path, "100644", False)
     assert said.endswith("a kind that goes in only from a commit")
+
+
+@pytest.mark.parametrize("path", LOOSE.split())
+def test_of_a_known_file_the_other_version_goes_in_unless_it_holds_rows(
+    path: str,
+) -> None:
+    said = copies_allowed.why_not(path, "100644", False, known=True)
+    data = path.endswith((".csv", ".tsv", ".log", ".jsonl", ".ndjson"))
+    assert bool(said) == data
+    # Nothing else changes because of it.
+    for one in [*OUT.split(), *SECRET.split()]:
+        its = copies_allowed.why_not(one, "100644", False)
+        assert its and copies_allowed.why_not(one, "100644", False, True) == its
 
 
 @pytest.mark.parametrize("path", OUT.split())

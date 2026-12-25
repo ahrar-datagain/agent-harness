@@ -1,8 +1,9 @@
-"""What may go into the copy of unfinished work, and what is cut out of it.
+"""What of unfinished work may go along to others, as a copy or as a snapshot, and what is cut out of it.
 
-What somebody has committed is meant for the server and for all who work on the project, so all of its text goes in. Beside it
-lie reports, exports and files of clients that nobody meant for anyone else. Of what is in no commit, or only put aside, goes in
-what is on a list: programs, settings and plain documents. What stays out is named."""
+What somebody has committed is meant for the server and for all who work on the project, so all of its text goes along. Beside it
+lie reports, exports and files of clients that nobody meant for anyone else. Of what is in no commit, or only put aside, goes
+what is on a list: programs, settings and plain documents. A file that the commit below has already is known, so its other
+version goes along too, unless it is of a kind that mostly holds rows of data. What stays out is named."""
 
 import functools
 import hashlib
@@ -36,6 +37,8 @@ NEVER: Final = frozenset(
     bak db dump parquet sqlite sqlite3""".split()
 )
 """What stays out even if it is committed: pictures, office files, archives, recordings, fonts and dumps."""
+DATA: Final = frozenset("csv tsv jsonl ndjson log".split())
+"""What goes in only as it was committed. In such a file somebody puts real rows for a test, and never commits them."""
 _NAMES: Final = frozenset(("dockerfile", "makefile"))
 _KEPT_OUT: Final = frozenset((".lead-instruments",))
 _SQL: Final = 300_000
@@ -104,8 +107,9 @@ def validate(raw: Mapping[str, Any]) -> Settings:
     return known
 
 
-def why_not(path: str, mode: str, meant: bool) -> str:
-    """Why a file must not go in, going by its path alone. Empty if it may. `meant` says that it is in a commit."""
+def why_not(path: str, mode: str, meant: bool, known: bool = False) -> str:
+    """Why a file must not go in, going by its path alone. Empty if it may. `meant` says that it is in a commit, and `known`
+    that it is a version in no commit of a file that the commit below has."""
     if _tells(path):
         return SAID
     parts = path.lower().split("/")
@@ -123,6 +127,8 @@ def why_not(path: str, mode: str, meant: bool) -> str:
         return ""
     ending = _ending(name)
     if ending in KINDS or meant and ending not in NEVER:
+        return ""
+    if known and ending not in NEVER | DATA:
         return ""
     return f"{ending or 'without an ending'}, {KIND if ending in NEVER else LOOSE}"
 
