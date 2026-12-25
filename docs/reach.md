@@ -13,6 +13,8 @@ harness reach BASE..TIP --json
 It reads commits and changes nothing. Files that are in no commit yet don't count, and the answer says how many there are. In a
 repository with 51,000 places it takes about six seconds.
 
+`harness desk say --ready` shows the first three by itself, from where your branch began.
+
 ## What you read
 
 ```text

@@ -4,11 +4,11 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import calm_git, parity, radar, reach, screen, seams
+from harness_core import calm_git, own_changes, parity, radar, reach, screen, seams
 from harness_core.errors import HarnessError
 
 _LITTLE_USE = (
@@ -99,6 +99,24 @@ def _text(found: reach.Reach, top: int | None, loose: int) -> str:
     )
     said += [f"- {what}" for what in reach.UNSEEN]
     return "\n".join(said)
+
+
+def beside(state: Path, mine: object, unit: str, line: Mapping[str, str], now: float) -> tuple[dict[str, Any], list[str]]:  # fmt: skip
+    """Whoever says "ready" sees the first places in which their rule may have been forgotten. More than `MANY` are no piece."""
+    if not line["tip"]:
+        return {}, []
+    try:
+        repo = _repository(Path.cwd())
+        begin = own_changes.since(repo, line["branch"], line["tip"])
+        found = reach.look(repo, begin.commit, line["tip"]) if begin else None
+    except (HarnessError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", type(exc).__name__)
+        why = [] if code == "reach_nothing_above" else [f"Whether a place was forgotten can't be said here ({code})."]  # fmt: skip
+        return {"reach": {"why": code}}, why
+    if not found or not found.found or len(found.changed) > reach.MANY:
+        return {}, []
+    first = [_line(n, one) for n, one in enumerate(found.found[:3], 1)]
+    return {"reach": {"places": first}}, ["These places are most like what you have changed. If your rule has to hold there too, repair them and say \"ready\" once more:", *first]  # fmt: skip
 
 
 def _exact(text: str) -> str:
