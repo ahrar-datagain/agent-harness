@@ -215,10 +215,19 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 - lines that somebody typed outside T3 in a session of T3. Claude marks them. Codex does not, so in a
   session that T3 began they are missing.
 
-A message that T3's thread already has, or one of the sessions from which this one was forked, with the same id,
-speaker and words, is not written again. Otherwise it stands twice. A session that T3 ran without a thread is
-left out, and `status` counts it. A thread deleted in T3 does not come back through its session or the helpers
-of that one, also if a file between them is gone. What was written of them before counts as gone, like the thread.
+A message is not written again if it stands with the same id and words in the text of T3's thread of this
+session, or of one from which it was forked. Otherwise it stands twice.
+
+Codex marks what it copied for a helper. In older files it marks everything, also what the helper said. So
+what it marks is left out only if the text of a conversation above has it: with the same id and words, or
+with the same words from before, as long as nothing of the helper's own has come. All else is written.
+
+What a helper of Claude inside T3 remarks between two steps is missing if T3 does not have it. Its brief and
+its report are there.
+
+A session that T3 ran without a thread is left out, and `status` counts it. A thread deleted in T3 does not
+come back through its session or the helpers of that one, also if a file between them is gone. What was
+written of them before counts as gone, like the thread.
 
 ## Forgetting
 

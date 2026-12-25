@@ -72,6 +72,9 @@ class Session:
     parent: str = ""
     forked_from: str = ""
     pieces: list[Piece] = field(default_factory=list[Piece])
+    # The ids of those that Codex marks as taken over from the session above. That alone proves nothing: when Codex brings
+    # the file of a helper into its new form, it marks all of it, also what the helper said.
+    marked: set[str] = field(default_factory=set[str])
     # Lines and whole files that could not be read, and items of a kind this version does not know.
     unread: int = 0
     # Whether T3 wrote any of it.
@@ -309,6 +312,7 @@ class _Codex:
         child = "subagent" in table_of(source)
         self.typist = rules.typist(meta.get("originator"), source, child=child)
         self.start = meta.get("subagent_history_start_ordinal") or 0
+        self.marked = False
         self.session, self.pieces = session, list[Piece]()
         session.folder = session.folder or str(meta.get("cwd") or "")
         self.asked: dict[str, object] = {}
@@ -334,9 +338,7 @@ class _Codex:
         body, at = table_of(line.get("payload")), line.get("timestamp")
         if not isinstance(at, str):
             return
-        if line.get("ordinal", self.start) < self.start:
-            # Copied from the session above.
-            return
+        self.marked = line.get("ordinal", self.start) < self.start
         kind = body.get("type")
         if line.get("type") == "turn_context":
             self.session.agent = f"codex/{line_of(body.get('model'))}"
@@ -356,11 +358,16 @@ class _Codex:
 
     def add(self, origin: str, at: str, who: str, text: str) -> None:
         if text := _trim(text):
-            self.pieces.append(Piece(origin, at, who, text))
+            self.pieces.append(self.noted(Piece(origin, at, who, text)))
 
     def piece(self, at: str, who: str, text: str) -> Piece:
         text = _trim(text)
-        return Piece(f"{at}:{key_of(text)}", at, who, text)
+        return self.noted(Piece(f"{at}:{key_of(text)}", at, who, text))
+
+    def noted(self, piece: Piece) -> Piece:
+        if self.marked:
+            self.session.marked.add(piece.origin)
+        return piece
 
     def item(self, at: str, item: dict[str, Any]) -> None:
         kind, origin = item.get("type"), str(item.get("id"))
