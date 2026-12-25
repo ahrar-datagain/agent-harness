@@ -27,6 +27,12 @@ _LEFT_OUT: Final = re.compile(
 _NAMED: Final = re.compile(
     r"(?:error|warning): ((?:refs|worktrees)/[^:]+): \w+: .*", re.DOTALL
 )
+# What it says of a name that Git can read all the same (`git help fsck` has them as INFO). An alias has no commit itself.
+_ADVICE: Final = re.compile(
+    r"(?:error|warning): (?:HEAD|(?:refs|worktrees)/[^:]+):"
+    r" (?:refMissingNewline|trailingRefContent|symlinkRef|symrefTargetIsNotARef): .*",
+    re.DOTALL,
+)
 _QUOTED: Final = re.compile(r"'(.+)'", re.DOTALL)
 _ASKED: Final = ("refs/heads/", REMOTE, "refs/stash")
 # Git allows none of these in a name (`git check-ref-format`).
@@ -122,6 +128,8 @@ def ways(
 
     def unknown(line: str) -> bool:
         """Whether a sentence is about something that this list needs, and that nobody has named yet."""
+        if _ADVICE.fullmatch(line):
+            return False
         named = _NAMED.fullmatch(line)
         ref = named[1] if named else _about(repo, line)
         if not ref.startswith(("refs", "worktrees/")):

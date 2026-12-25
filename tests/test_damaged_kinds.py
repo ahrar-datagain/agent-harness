@@ -682,3 +682,43 @@ def test_what_git_advises_is_about_no_name(repo: Path) -> None:
     assert not damaged_names.ways(repo, said, ())
     other = damaged_names.ways(repo, [*said, "warning: something else"], ())
     assert [*other] == [REST]
+
+
+def without_line_break(file: Path) -> None:
+    file.write_text(file.read_text().rstrip("\n"))
+
+
+def with_more_behind(file: Path) -> None:
+    file.write_text(file.read_text().rstrip("\n") + " \n\n")
+
+
+def as_a_link(file: Path) -> None:
+    file.unlink(missing_ok=True)
+    file.symlink_to("main")
+
+
+def leads_nowhere(file: Path) -> None:
+    file.unlink(missing_ok=True)
+    file.symlink_to("never")
+
+
+@pytest.mark.parametrize(
+    ("name", "how"),
+    [
+        *((n, h) for n in (SHY, "HEAD") for h in (without_line_break, with_more_behind)),
+        *(("worktrees/w/HEAD", h) for h in (without_line_break, with_more_behind)),
+        *(("refs/heads/also", h) for h in (as_a_link, leads_nowhere)),
+    ],
+)  # fmt: skip
+def test_what_git_reads_all_the_same_is_not_damaged(
+    repo: Path, name: str, how: Callable[[Path], None]
+) -> None:
+    """`git refs verify` has something to say of it. For a `HEAD` that closed every decision in the repository."""
+    git(repo, "worktree", "add", "-q", "--detach", str(repo.parent / "w"), "shy")
+    before = listed(repo)
+    how(repo / ".git" / name)
+    said: list[str] = []
+    parity.read(repo, "refs", "verify", warned=said)
+    assert name in said[0]
+    assert not names(repo)
+    assert {row for row in listed(repo) if "/also " not in row} == before
