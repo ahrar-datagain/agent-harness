@@ -1,0 +1,139 @@
+"""Text from outside: the one place where it is made fit for a line that people and agents read, for a command that
+somebody pastes, and for `--json`.
+
+Somebody else chooses the name of a branch, a file or a machine, the title of a commit or a thread, and all that another
+machine answers. In it can be a line that looks like one of ours, a colour code that hides or paints something, half a
+character on which printing fails, a password, or words that a shell runs. Whoever prints such a text takes one of these
+four. None of them raises, whatever it gets.
+
+The rules for secrets take a moment to load, so only the first text loads them: hooks import this module as well.
+
+`line` is for words, and changes what doesn't fit into a line. `name` is for what somebody has to find again, so nothing
+of it gets lost. `command` gives nothing at all rather than a command that does something else.
+"""
+
+import os
+import re
+import shlex
+from collections.abc import Iterable, Mapping, Sequence
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Final, LiteralString, cast
+
+HIDDEN: Final = "(a name that can hold a secret)"
+MOST: Final = 1000
+"""No name that Git or a file system takes is longer than a few hundred characters. Another machine can send any."""
+
+# A colour, a move of the cursor, a title of the window or a link: with everything that belongs to it.
+_CODE: Final = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]"
+)
+# These end the quotes that stand around a text of ours.
+_QUOTES: Final = str.maketrans('`"', "''")
+
+
+def _spelled(one: str) -> str:
+    """A sign that nobody sees, or on which printing fails, as somebody would type it. Python keeps a byte that is no
+    UTF-8 as half a character."""
+    code = ord(one)
+    if 0xDC80 <= code <= 0xDCFF:
+        return f"\\x{code - 0xDC00:02x}"
+    if one in '`"' or one == " ":
+        return f"\\x{code:02x}"
+    return one.encode("unicode_escape", "surrogatepass").decode("ascii")
+
+
+def _whole(text: str) -> str:
+    """Without half characters. What is left can be printed and written everywhere."""
+    if text.isascii():
+        return text
+    return "".join(_spelled(c) if "\ud800" <= c <= "\udfff" else c for c in text)
+
+
+def _seen(text: str) -> str:
+    """What one sees of a text, on one line. A sign without a shape goes without a gap: a secret that it cuts in two would
+    not be found, and is one again as soon as somebody copies it."""
+    text = _whole(_CODE.sub("", text))
+    if not text.isprintable():
+        text = "".join(" " if c.isspace() else c for c in text)
+        text = "".join(c for c in text if c.isprintable())
+    return " ".join(text.split())
+
+
+def line(text: object, most: int = 300) -> str:
+    """Words of somebody else for a line of ours: a title, a state, what another machine has said. Nothing in them can end
+    the line or the quotes around them. A secret is replaced first, and only then the rest is cut."""
+    return _line("" if text is None else str(text), most)
+
+
+@lru_cache(1 << 14)
+def _line(text: str, most: int) -> str:
+    """The same titles come again at each look."""
+    from harness_core.history_known import Redactor
+
+    said = Redactor()(_seen(text)).translate(_QUOTES)
+    return said if len(said) <= most else said[: most - 1] + "…"
+
+
+def _secret(text: str) -> bool:
+    from harness_core import credential_text
+
+    # In a name nobody writes about passwords, so also what only looks like one counts.
+    return bool(credential_text.find(text) or credential_text.find(_seen(text)))
+
+
+def name(text: str | bytes | Path) -> str:
+    """The name of a branch, a file, a folder or a machine, for a line of ours. It stays as it is, and what nobody would see
+    in it is spelled out: two names that differ never look the same because of that."""
+    text = os.fsdecode(text)
+    if _secret(text):
+        return HIDDEN
+    plain = text.isprintable() and not {*text} & {"`", '"'} and text == text.strip()
+    if not plain:
+        inner = text.strip(" ")
+        before = len(text) - len(text.lstrip(" "))
+        ends = "\\x20" * before, "\\x20" * (len(text) - len(inner) - before)
+        words = (c if c.isprintable() and c not in '`"' else _spelled(c) for c in inner)
+        text = "".join((ends[0], *words, ends[1]))
+    return text if len(text) <= MOST else text[: MOST - 1] + "…"
+
+
+type Given = str | Path | int
+"""What goes into a command. Several words can come as a sequence, each a word of its own."""
+
+
+def command(words: LiteralString, *given: Given | Sequence[Given]) -> str:
+    """A command that somebody can paste as it stands: `command("git -C {} show {}:{}", repo, ref, path)`.
+
+    Its own words are written in the program. Everything else goes through a `{}` and is quoted there. Empty if no quoting
+    makes it safe: there is something in it that nobody sees, a secret, a backtick, which would end the quotes around the
+    command, or a word that would be taken for an option. Whoever gets nothing says it without a command."""
+    own = words.split("{}")
+    if len(own) != len(given) + 1:
+        raise TypeError(f"{len(own) - 1} places for {len(given)} values")
+    said = own[0]
+    for after, one in zip(own[1:], given, strict=True):
+        some = [one] if isinstance(one, (str, Path, int)) else one
+        texts = [str(word) for word in some]
+        begins = not said or said.endswith(" ")
+        for n, text in enumerate(texts):
+            option = text.startswith("-") and (n or begins) and " -- " not in said
+            if option or not text.isprintable() or "`" in text or _secret(text):
+                return ""
+        said += shlex.join(texts) + after
+    return said
+
+
+def data(value: Any) -> Any:
+    """The same value for `--json`: without a secret, and without half characters, which no other program reads. All else
+    stays exact. `json.dumps` writes a line break and a colour code so that a terminal does nothing with them."""
+    from harness_core.history_known import Redactor
+
+    if isinstance(value, str):
+        return Redactor()(_whole(value))
+    if isinstance(value, Mapping):
+        row = cast(Mapping[Any, Any], value)
+        return {data(key): data(one) for key, one in row.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [data(one) for one in cast(Iterable[Any], value)]
+    return data(str(value)) if isinstance(value, Path) else value

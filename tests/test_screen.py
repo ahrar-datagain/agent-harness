@@ -1,0 +1,143 @@
+"""Text from outside on a screen, in a command that somebody pastes, and in `--json`."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from harness_core import screen
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+TOKEN = "ghp_" + "0123456789abcdef" * 2 + "0123"
+RED = "\x1b[31m"
+# What somebody can call a branch, a file or a title, and what no line and no command may do because of it.
+ODD = [
+    "a\nharness work done",
+    "a\r\nb",
+    f"{RED}red\x1b[0m",
+    "\x9b31mred",
+    "\x1b]0;title\x07a",
+    "\x1b]8;;http://x.invalid\x1b\\link",
+    "a\x00b\x7f\x85",
+    "\u202egnp.exe",
+    "a\u200bb\ufeff",
+    "a\u2028b",
+    os.fsdecode(b"bad_\xff.py"),
+    "\ud83d",
+]
+
+
+@pytest.mark.parametrize("text", ODD)
+def test_nothing_odd_reaches_a_line_or_a_command(text: str) -> None:
+    for said in (screen.line(text), screen.name(text)):
+        assert said and said.isprintable()
+        said.encode()
+    assert screen.command("git show {}", text) == ""
+    back = json.loads(json.dumps(screen.data({text: [text]})))
+    ((key, (value,)),) = back.items()
+    assert key == value
+    value.encode()
+
+
+def test_a_line_keeps_the_words_and_ends_no_quotes() -> None:
+    assert screen.line(f" Fix  the\n{RED}red\x1b[0m\tbutton ") == "Fix the red button"
+    assert screen.line('say `x` or "y"') == "say 'x' or 'y'"
+    assert screen.line("Größe 日本 – it's done") == "Größe 日本 – it's done"
+    assert screen.line(None) == "" and screen.line(0) == "0"
+    assert screen.line({"a": 1}) == "{'a': 1}"
+    assert screen.line("x" * 400) == "x" * 299 + "…"
+    assert screen.line("x" * 12, 5) == "xxxx…"
+
+
+def test_two_names_that_differ_do_not_look_the_same() -> None:
+    names = [
+        *("main", "main ", " main", "ma\u200bin", "ma\nin", "ma in", "main\u00a0"),
+        *(os.fsdecode(b"main\xff"), os.fsdecode(b"main\xfe"), "main`", 'main"'),
+    ]
+    assert len({screen.name(one) for one in names}) == len(names)
+    assert screen.name(" main  ") == r"\x20main\x20\x20"
+    assert screen.name(b"bad_\xff.py") == r"bad_\xff.py"
+    assert screen.name("a\n\x1b\u202e") == r"a\n\x1b\u202e"
+    assert screen.name(Path("/a b/it's")) == "/a b/it's"
+    for same in ("feat/a#1", "Größe", "日本", "a'b", "a(edit)", "x=1;touch"):
+        assert screen.name(same) == same
+    assert len(screen.name("x" * 10_000_000)) == screen.MOST
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"fix/{TOKEN}",
+        f"{TOKEN[:10]}{RED}{TOKEN[10:]}",
+        f"{TOKEN[:10]}\u200b{TOKEN[10:]}",
+        f"{TOKEN[:10]}\x00{TOKEN[10:]}",
+    ],
+    ids=["plain", "a colour in it", "a sign without a shape in it", "a zero in it"],
+)
+def test_no_secret_is_shown_whatever_cuts_it_in_two(text: str) -> None:
+    assert screen.name(text) == screen.HIDDEN
+    assert screen.command("git show {}", text) == ""
+    said = screen.line(f"it is {text} there")
+    assert TOKEN[4:10] not in said and TOKEN[10:] not in said and "removed" in said
+    # Also where the cut would go through it, and nobody would know the rest again.
+    for most in range(10, 60, 7):
+        assert "0123" not in screen.line(f"it is {TOKEN}", most)
+
+
+def test_no_secret_goes_into_json() -> None:
+    said = json.dumps(screen.data([{"branch": f"fix/{TOKEN}", TOKEN: (1, None, 2.5)}]))
+    assert TOKEN not in said and "fix/" in said and "[1, null, 2.5]" in said
+    exact = {"a\nb": ["x\ty", True, None, 3], "it's": Path("/a b")}
+    assert screen.data(exact) == exact | {"it's": "/a b"}
+
+
+def paste(text: str, at: Path) -> list[str]:
+    """What a shell makes of it, from another folder."""
+    show = 'git() { for one in "$@"; do printf "%s\\0" "$one"; done; }\n'
+    said = subprocess.run(
+        ["sh", "-c", show + text], cwd=at, capture_output=True, timeout=20, check=True
+    )
+    return said.stdout.decode().split("\0")[:-1]
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        *("refs/heads/a;touch${IFS}X", "a$(touch X)", "a|touch X", "a&touch X"),
+        *("it's", 'a"b', "a b", "a\\b", "!!", "*", "~", "a#b", "$HOME", "", "a>X"),
+    ],
+)
+def test_a_command_does_what_stands_there_and_nothing_else(
+    tmp_path: Path, ref: str
+) -> None:
+    folder = tmp_path / "my proj's $HOME"
+    text = screen.command("git -C {} show {}:{} -- {}", folder, ref, ref, ref)
+    words = ["-C", str(folder), "show", f"{ref}:{ref}", "--", ref]
+    assert paste(text, tmp_path) == words and not [*tmp_path.iterdir()]
+
+
+def test_a_command_with_a_backtick_would_end_its_own_quotes() -> None:
+    assert screen.command("git show {}", "a`touch X`") == ""
+
+
+def test_nobody_puts_an_option_into_a_command() -> None:
+    evil = "--upload-pack=touch${IFS}X"
+    for some in (evil, [evil], ["a", evil]):
+        assert screen.command("git fetch origin {}", some) == ""
+    # Behind the two dashes, and within a word, it is none.
+    assert screen.command("git add -- {}", "-x") == "git add -- -x"
+    assert screen.command("git add -- {}", ["a", "-x"]) == "git add -- a -x"
+    assert screen.command("git push origin HEAD:{}", "-x") == "git push origin HEAD:-x"
+
+
+def test_several_words_and_numbers_go_into_a_command() -> None:
+    said = screen.command("git log -n {} {} --", 3, ["a b", "c"])
+    assert said == "git log -n 3 'a b' c --"
+    # The braces of Git are its own.
+    said = screen.command("git show stash@{0} {}^{commit}", "a")
+    assert said == "git show stash@{0} a^{commit}"
+    with pytest.raises(TypeError, match="1 places for 2 values"):
+        screen.command("git show {}", "a", "b")
