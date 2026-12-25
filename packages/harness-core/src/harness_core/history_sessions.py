@@ -8,12 +8,13 @@ did: Codex once for a file, Claude in every line. T3 has those words, so what ca
 import json
 import os
 import re
-from collections import Counter
+from bisect import bisect_left, insort
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from compression import zstd
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
@@ -72,9 +73,8 @@ class Session:
     parent: str = ""
     forked_from: str = ""
     pieces: list[Piece] = field(default_factory=list[Piece])
-    # The ids of those that Codex marks as taken over from the session above. That alone proves nothing: when Codex brings
-    # the file of a helper into its new form, it marks all of it, also what the helper said.
-    marked: set[str] = field(default_factory=set[str])
+    # When it began. Nothing that was said in another session later can be copied in it.
+    begun: datetime | None = None
     # Lines and whole files that could not be read, and items of a kind this version does not know.
     unread: int = 0
     # Whether T3 wrote any of it.
@@ -271,7 +271,7 @@ def _head(stream: IO[bytes]) -> dict[str, Any]:
     head = table_of(json.loads(stream.readline()))
     if head.get("type") != "session_meta":
         raise ValueError
-    return table_of(head.get("payload"))
+    return {"timestamp": head.get("timestamp"), **table_of(head.get("payload"))}
 
 
 def _rest(
@@ -298,6 +298,8 @@ _CODEX_OUT: Final = frozenset(
     ExitedReviewMode Extension FileChange FunctionCallOutput ImageView McpToolCall Reasoning
     SubAgentActivity WebSearch""".split()
 )
+# Codex writes the forms of one message right after each other. The same words later are another message.
+_TOGETHER: Final = timedelta(minutes=1)
 # Most of a file is command output. Look at the start of a line before reading it whole.
 _ITEM: Final = re.compile(rb'"item":\{"type":"(\w+)"')
 _CODEX_WORDS: Final = (
@@ -333,10 +335,10 @@ class _Codex:
         source: object = meta.get("source")
         child = "subagent" in table_of(source)
         self.typist = rules.typist(meta.get("originator"), source, child=child)
-        self.start = meta.get("subagent_history_start_ordinal") or 0
-        self.marked = False
         self.session, self.pieces = session, list[Piece]()
         session.folder = session.folder or str(meta.get("cwd") or "")
+        with suppress(TypeError, ValueError):
+            session.begun = session.begun or _moment(meta["timestamp"])
         self.asked: dict[str, object] = {}
         # The same words in the form of older versions, and as the model got them.
         self.events: list[Piece] = []
@@ -360,7 +362,8 @@ class _Codex:
         body, at = table_of(line.get("payload")), line.get("timestamp")
         if not isinstance(at, str):
             return
-        self.marked = line.get("ordinal", self.start) < self.start
+        # `subagent_history_start_ordinal` says where a helper's own words begin. When Codex brings an older file into its new
+        # form, it does not know that and puts the number after the last line. So nothing is left out for it.
         kind = body.get("type")
         if line.get("type") == "turn_context":
             self.session.agent = f"codex/{line_of(body.get('model'))}"
@@ -380,16 +383,11 @@ class _Codex:
 
     def add(self, origin: str, at: str, who: str, text: str) -> None:
         if text := _trim(text):
-            self.pieces.append(self.noted(Piece(origin, at, who, text)))
+            self.pieces.append(Piece(origin, at, who, text))
 
     def piece(self, at: str, who: str, text: str) -> Piece:
         text = _trim(text)
-        return self.noted(Piece(f"{at}:{key_of(text)}", at, who, text))
-
-    def noted(self, piece: Piece) -> Piece:
-        if self.marked:
-            self.session.marked.add(piece.origin)
-        return piece
+        return Piece(f"{at}:{key_of(text)}", at, who, text)
 
     def item(self, at: str, item: dict[str, Any]) -> None:
         kind, origin = item.get("type"), str(item.get("id"))
@@ -428,9 +426,31 @@ class _Codex:
 
     def finish(self) -> None:
         for more in (self.events, self.answers):
-            rest = _rest(more, self.pieces, lambda piece: (piece.who, piece.text))
-            self.pieces += [p for p in rest if p.text]
+            self.pieces += [p for p in _only_here(more, self.pieces) if p.text]
         self.session.pieces += self.pieces
+
+
+def _moment(at: str) -> datetime:
+    return datetime.fromisoformat(at).astimezone(UTC)
+
+
+def _only_here(more: Iterable[Piece], taken: Iterable[Piece]) -> list[Piece]:
+    """The pieces of ``more`` that are no other form of one that is ``taken``. Each of those accounts for one."""
+    times: defaultdict[tuple[str, str], list[datetime]] = defaultdict(list)
+    for piece in taken:
+        insort(times[piece.who, piece.text], _moment(piece.at))
+    only: list[Piece] = []
+    for piece in more:
+        at, others = _moment(piece.at), times[piece.who, piece.text]
+        i = bisect_left(others, at)
+        near = min(
+            others[max(i - 1, 0) : i + 1], key=lambda t: abs(t - at), default=None
+        )
+        if near is not None and abs(near - at) <= _TOGETHER:
+            del others[bisect_left(others, near)]
+        else:
+            only.append(piece)
+    return only
 
 
 # --- Claude --------------------------------------------------------------------------------------------------------

@@ -217,12 +217,13 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 - lines that somebody typed outside T3 in a session of T3. Claude marks them. Codex does not, so in a
   session that T3 began they are missing.
 
-A message is not written again if it stands with the same id and words in the text of T3's thread of this
-session, or of one from which it was forked. Otherwise it stands twice.
+What T3's thread of a session already has, with the same id, speaker and words, is not written again.
 
-Codex marks what it copied for a helper. In older files it marks everything, also what the helper said. So
-what it marks is left out only if the text of a conversation above has it: with the same id and words, or
-with the same words from before, as long as nothing of the helper's own has come. All else is written.
+A fork begins with all that the other session had until then. That is left out too, as long as the text of the
+other one has it: with the same id and words, and from before the fork began. From the first message on that is
+not there, everything is written. Codex also marks what it copied for a helper, but in older files it marks
+everything, also what the helper said. So nothing is left out for that mark. In doubt a message stands twice,
+and none is missing.
 
 What a helper of Claude inside T3 remarks between two steps is missing if T3 does not have it. Its brief and
 its report are there.

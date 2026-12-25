@@ -59,7 +59,7 @@ __all__ = ["BUSY", "Going", "Report", "forget", "may_begin_a_list", "write"]
 BUSY: Final = ("history_source_busy", "state_lock_busy")
 # After how many sources the state is stored. It only saves work: what is not noted is read again.
 _NOTED_AT_ONCE: Final = 200
-_NEVER: Final = datetime.max.replace(tzinfo=UTC)
+_LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
 
 
 @dataclass(slots=True)
@@ -176,16 +176,16 @@ def _tidy(config: Settings, days: Days) -> None:
 
 @dataclass(slots=True)
 class _Job:
-    """One source to read. ``threads`` are T3's live threads for a session, and ``above`` the keys of all texts that can
-    hold a piece of it under the same id."""
+    """One source to read. ``threads`` are T3's live threads for a session, ``above`` the keys of their texts, and ``forked``
+    those of all texts from which a fork can have what it begins with."""
 
     name: str
     rev: str
     source: Source | None = None
     threads: list[str] = field(default_factory=list[str])
     above: set[str] = field(default_factory=set[str])
-    # The keys of its pieces that Codex marks as taken over.
-    marked: set[str] = field(default_factory=set[str])
+    forked: set[str] = field(default_factory=set[str])
+    begun: datetime | None = None
     # A session that T3 ran and has no thread for. Nothing of it is written.
     alone: bool = False
 
@@ -428,32 +428,20 @@ class _Run:
                 # It has just begun. The next run knows whose helper it is before it writes a word of it.
                 continue
             job.alone = session.by_t3 and not job.threads
-            job.marked = set(map(key_of, session.marked))
-            job.above = self._stands_above(job)
+            job.above = {key_of(name) for name in job.threads}
+            job.begun = session.begun
+            # The one it was forked from can be a fork itself, and T3 can have the words of each.
+            fork = state.forks.get(job.key)
+            while fork and fork not in job.forked:
+                job.forked |= {fork, *state.links.get(fork, [])}
+                fork = state.forks.get(fork)
             yield job, session.said(job.source, self.days.zone, job.threads)
-
-    def _stands_above(self, job: _Job) -> set[str]:
-        """T3's threads of a session, and the one it was forked from, which can be a fork itself. What Codex marks can also be
-        from the one that a helper works for. T3 can have the words of each."""
-        state = self.state
-
-        def over(key: str) -> list[str]:
-            forks = [state.forks[key]] if key in state.forks else []
-            return forks + (state.helpers.get(key, []) if job.marked else [])
-
-        found: set[str] = set()
-        look_at = [*map(key_of, job.threads), *over(job.key)]
-        while look_at:
-            if (key := look_at.pop()) not in found:
-                found.add(key)
-                look_at += [*state.links.get(key, []), *over(key)]
-        return found
 
     # --- writing --------------------------------------------------------------------------------------------------------
 
     def _write(self, job: _Job, raw: Said) -> None:
         state, key, said = self.state, job.key, self._clean(raw)
-        if job.above and said.entries:
+        if job.above | job.forked and said.entries:
             said.entries = self._own(job, said.entries)
         try:
             # What somebody brought back, or this run has just learned, can still stand in the files. It is a note in what
@@ -475,27 +463,31 @@ class _Run:
             self._save()
 
     def _own(self, job: _Job, entries: Sequence[Entry]) -> list[Entry]:
-        """Those that do not stand in the texts above: T3's thread of a session, the session it was forked from, or the one
-        it works for. The same id with the same words is the same message, also under another name: what somebody typed
-        above looks like a brief in a helper's file."""
-        ids: set[tuple[str, str]] = set()
-        first: dict[str, datetime] = {}
-        texts = (self.files.get(key, {}) for key in job.above)
-        for path in (path for files in texts for path in files.values()):
-            with suppress(Damaged):
-                for e in self._clean(self.days.read(path)).entries:
-                    key, _, words = same(e)
-                    ids.add((key, words))
-                    first[words] = min(e.at, first.get(words, e.at))
+        """What nothing proves to stand in another text already.
+
+        T3 has the pieces of its own thread under the same id. A fork begins with all that the other one had until then, and
+        only there the same id and words are the same message: Codex can number them in each file from the first one on. Who
+        said it does not count, because in a helper's file what somebody typed above looks like a brief."""
+        told = set(map(same, self._texts(job.above)))
+        had: dict[tuple[str, str], datetime] = {}
+        for e in self._texts(job.forked):
+            key, _, words = same(e)
+            had[key, words] = min(e.at, had.get((key, words), e.at))
+        # The text knows whole seconds.
+        begun = job.begun.replace(microsecond=0) if job.begun else _LONG_AGO
         own: list[Entry] = []
         for e in sorted(entries, key=lambda e: e.at):
             key, _, words = same(e)
-            # Codex gives a new id to what it copies for a helper. Such a copy was said above before, and stands before
-            # anything of the helper's own.
-            copied = key in job.marked and not own and first.get(words, _NEVER) <= e.at
-            if (key, words) not in ids and not copied:
+            copied = not own and had.get((key, words), begun) < begun
+            if not copied and same(e) not in told:
                 own.append(e)
         return own
+
+    def _texts(self, keys: Iterable[str]) -> Iterator[Entry]:
+        """What stands in the text of these sources now."""
+        for path in chain.from_iterable(self.files.get(k, {}).values() for k in keys):
+            with suppress(Damaged):
+                yield from self._clean(self.days.read(path)).entries
 
     def _gone(self) -> None:
         """A source that is no more: its text stays and says so. If somebody removed files of it, nobody can write them
