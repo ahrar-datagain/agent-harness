@@ -1,6 +1,7 @@
 """What a person gives once is used by its name, by whoever may, and is never shown."""
 
 import base64
+import inspect
 import json
 import os
 import re
@@ -698,10 +699,12 @@ def test_the_command(
     assert "The vault is empty." in capfd.readouterr().out
 
 
-def test_every_refusal_has_words() -> None:
+def test_every_command_is_carried_out_and_every_refusal_has_words() -> None:
+    from harness_cli.vault import SAYS, _do, parser  # pyright: ignore[reportPrivateUsage]  # fmt: skip
 
-    from harness_cli.vault import SAYS
-
+    asks = [line for line in inspect.getsource(_do).splitlines() if "args.do" in line]
+    known = next(one.choices for one in parser()._actions if one.dest == "do")
+    assert known and {*known} == {*re.findall(r'"([a-z-]+)"', "".join(asks))}
     folder = Path(str(vault.__file__)).parent
     source = "".join(one.read_text() for one in folder.glob("vault*.py"))
     codes = {f"vault_{code}" for code in re.findall(r'\bno\(\s*"(\w+)"', source)}

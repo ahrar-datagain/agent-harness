@@ -415,7 +415,7 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "worked":
         vault.worked(conf, args.name, args.ok == "yes")
         print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
-    else:
+    elif args.do == "uses":
         machines_: list[str] = []
         if args.machine:
             rows, machines_ = vault.used_on(conf, args.machine)
@@ -432,6 +432,8 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
                 print(f"No machine called {args.machine} has used anything. These have: {', '.join(machines_)}.")  # fmt: skip
             elif not rows:
                 print("Nothing has been used.")
+    else:
+        raise AssertionError(f"nobody does {args.do}")
     return 0
 
 
