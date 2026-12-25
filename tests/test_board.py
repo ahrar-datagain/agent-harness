@@ -408,8 +408,10 @@ def test_what_is_out_stands_there_whatever_its_thread_does_next(
     piece = described(writer)
     tip = piece.commits()
     piece.run("say", "Done", "--ready")
+    piece.run("say", "It waits for its version")
     goes_out(shown, tip)
-    assert shown.far() == {"Orders": board.OUT}
+    # That word was about what is out now. Nobody has begun anything else, so nothing is missing.
+    assert shown.far() == {"Orders": board.OUT} and not shown.look().more
     shown.run("publish")
     later(600)
     piece.run("say", "I begin with the second part")
