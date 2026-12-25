@@ -28,5 +28,6 @@ CREATE INDEX orchestration_v2_projection_subagents_thread_idx ON orchestration_v
 CREATE INDEX orchestration_v2_projection_turn_items_failed_error_idx ON orchestration_v2_projection_turn_items( thread_id, run_id, node_id, updated_at DESC, ordinal DESC, turn_item_id DESC ) WHERE type = 'error' AND status = 'failed';
 CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx ON orchestration_v2_projection_turn_items(node_id, ordinal);
 CREATE INDEX orchestration_v2_projection_turn_items_recovery_idx ON orchestration_v2_projection_turn_items(thread_id) WHERE type IN ('command_execution', 'dynamic_tool', 'subagent') AND status IN ('pending', 'running', 'waiting');
+CREATE INDEX orchestration_v2_projection_turn_items_run_ordinal_idx ON orchestration_v2_projection_turn_items(run_id, ordinal);
 CREATE INDEX orchestration_v2_projection_turn_items_thread_ordinal_idx ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id);
 CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx ON orchestration_v2_projection_turn_items(thread_id, type, status);
