@@ -3,8 +3,12 @@
 The settings stay on this machine. What another machine gives to runs is in its own `[room]`.
 """
 
+import fcntl
+import hashlib
+import os
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Mapping
 from contextlib import suppress
@@ -32,6 +36,7 @@ NO_VAULT: Final = "no_vault"  # The vault of this machine gives nothing to it an
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 _ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY, NO_VAULT}
 _WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
+_ALONE: Final = "-oControlPath=none"
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (
     "ssh",
@@ -44,7 +49,7 @@ _SSH: Final = (
     "-oForwardX11=no",
     "-oClearAllForwardings=yes",
     "-oPermitLocalCommand=no",
-    "-oControlPath=none",
+    _ALONE,
     "--",
 )
 
@@ -185,6 +190,29 @@ def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], repo: Path) -> b
 def reach(row: Mapping[str, Any]) -> Machine:
     there, shell = (row["python"], row["uv"], row["folder"]), row.get(SHELL, "")
     return Machine((*_SSH, row["ssh"]), *there, shell=shell)
+
+
+def kept(machine: Machine) -> Machine:
+    """The same machine over one connection that stays open for two minutes after its last use. A new one takes 1.7 seconds
+    between our machines, and 5 to the one at home.
+
+    A server takes ten at a time over one connection. For the eleventh, and wherever this doesn't work, ssh opens a new one
+    by itself. So it is never an error."""
+    place = Path(f"/run/user/{os.getuid()}")
+    if _ALONE not in machine.reach or not place.is_dir():
+        return machine
+    place /= "harness-ssh"
+    place.mkdir(mode=0o700, exist_ok=True)
+    name = hashlib.sha256("\0".join(machine.reach).encode()).hexdigest()[:16]
+    over = tuple(f"-oControlPath={place / name}" if one == _ALONE else one for one in machine.reach)  # fmt: skip
+    at = over.index("--")
+    quiet: Mapping[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}  # fmt: skip
+    with (place / f"{name}.lock").open("w") as lock, suppress(OSError, subprocess.TimeoutExpired):  # fmt: skip
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=5, **quiet):
+            start = ("-oControlMaster=yes", "-oControlPersist=120", "-fN")
+            subprocess.call([*over[:at], *start, *over[at:]], timeout=20, **quiet)
+    return replace(machine, reach=over)
 
 
 def for_checkout(

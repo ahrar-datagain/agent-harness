@@ -40,7 +40,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from harness_core import content, disk_said, fs, parts, paths, results, tools
+from harness_core import content, disk_said, fs, parts, paths, results, tools, workplace
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 from harness_core.room import Room
@@ -119,6 +119,7 @@ CODE: Final = (
     "tools",
     "trip",
     "user_timer",
+    "workplace",
 )
 
 # All that is said through a shell there. Everything a caller typed goes through the line, as data. The new folder
@@ -385,6 +386,37 @@ def look(
         if kind != b"r" or type(view["obstacle"]) is not str:
             raise ValueError
     return view
+
+
+def bring(
+    repo: Path, commit: str, machine: Machine, project: str, stop: Stop | None = None
+) -> int:
+    """Take the files of a commit into the store of that machine, straight from here, and say how many bytes that took.
+
+    Only what is not there yet travels. Two may do that at once, also for the same commit. If the store there is damaged,
+    it is filled anew, once. Raises `Gone` if the other end does not answer."""
+    outside()
+    stop = stop or Stop()
+    tree, reason = content.tree_of(repo, commit), ""
+    for again in (False, True):
+        with _connected(machine, stop, prints=2) as line:
+            job = {"store": [project, commit, tree], "again": again}
+            line.send(b"j", json.dumps(job | {"silence": SILENCE_S}).encode())
+            with _understood():
+                there = json.loads(line.receive(_REPLY_S)[1])
+            sent = 0
+            if not there["has"]:
+                with closing(workplace.packed(repo, tree, there["known"])) as blocks:
+                    for block in blocks:
+                        line.send(b"c", block)
+                        sent += len(block)
+            if not line.last(b"c", stop):
+                raise Gone("cancelled")
+            with _understood():
+                reason = json.loads(line.receive(_PREPARE_S)[1])["reason"]
+        if not reason:
+            return sent
+    raise HarnessError("workplace_not_brought", detail={"reason": reason})
 
 
 def travel(
@@ -658,6 +690,9 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
             # A Mac gives nothing to runs, and its disk can be full all the same.
             full = disk_said.told(paths.resolve(), keep=False)
             return {"unreachable": error.code, "obstacle": error.code, "disk": full}
+    if job.get("store"):
+        kept.set()  # Whoever brings something waits for no result of a command.
+        return _stored(line, own, job)
     trouble, stop = list[str](), Stop()
     turn: parts.Turn | None = None
     if job["shared"]:
@@ -724,6 +759,28 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         # It has run. What cannot be read afterwards takes the proof away, and not the fact.
         done = replace(done, looked=False)
     return {"outcome": done.to_dict(), **more}
+
+
+def _stored(line: Line, own: Path, job: Mapping[str, Any]) -> dict[str, Any]:
+    """Say what is there, take the rest, and say what was wrong with it, if anything was."""
+    (project, commit, tree), root = job["store"], workplace.ROOT.expanduser()
+    try:
+        if job["again"]:
+            workplace.forget_store(root, project)
+        has = workplace.has(root, project, commit, tree)
+        known = [] if has else workplace.known(root, project)
+        line.send(b"s", json.dumps({"has": has, "known": known}).encode())
+        with (own / "pack").open("w+b") as stream:
+            while block := line.receive()[1]:
+                stream.write(block)
+            stream.seek(0)
+            if not has:
+                workplace.put(root, project, commit, tree, stream)
+    except HarnessError as error:
+        return {"reason": error.code}
+    except OSError as error:
+        return {"reason": type(error).__name__}
+    return {"reason": ""}
 
 
 def _run(
