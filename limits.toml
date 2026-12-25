@@ -2,12 +2,12 @@
 # work: the size of that day, plus what is ordered, plus 60 KB for repairs. The message of that commit lists the orders,
 # one line each: `piece: 40 KB`. Test files, `docs/` and AGENTS.md get no room.
 [KB]
-"**" = 20614
+"**" = 11116
 [bytes]
 "AGENTS.md" = 8000
 [files]
-"**/test_*.py" = 341
-"docs/**" = 50
+"**/test_*.py" = 76
+"docs/**" = 48
 
 # What is switched off, and the last day of that, three days after it was entered at the latest. Then it is on or gone.
 # `NAME = { why = "…", entered = 2026-01-01, until = 2026-01-04 }`. What a person has decided has the day of the decision, and no end.
