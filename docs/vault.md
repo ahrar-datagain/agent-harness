@@ -164,6 +164,11 @@ take = ["card", "chat"]                      # what goes in by itself. Without t
 stands, on the keeper or on the machine of the agent. With `--users`, `--never` and `--take` the command writes these
 lines on every machine. Only a person at a terminal can let somebody in that way.
 
+**Look whether `never` holds:** one hook of the harness takes the file of a card away. `harness doctor` says for each agent
+in `never` of this machine whether that hook runs, and otherwise that the agent CAN READ what is typed there. Codex runs it
+only after a person has approved it, and after a new version perhaps once more. No line about it means that no agent stands
+in `never` here.
+
 If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
 hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over
 at the next contact, before anything else. `harness vault` shows the list as this machine has last seen it, and says of

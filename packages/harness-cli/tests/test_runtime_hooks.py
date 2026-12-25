@@ -977,3 +977,91 @@ def test_a_switch_that_was_cut_off_is_said_and_the_command_finishes_it(
     assert harness_cli.main(argv) == 0
     assert {"handed-Stop", "handed-StopFailure"} < {*_entries(file)}
     assert _handed(_repair(capsys, "--fix")[0])["claude"]["state"] == "ok"
+
+
+# --- who is to get no value out of a card --------------------------------------------------------------------------------
+
+CARD = "waiting-v1-PostToolUse"
+
+
+def _never(text: str = "never = ['codex']") -> None:
+    config = paths.resolve()
+    config.ensure_config_dir(config.vault_toml.parent)
+    config.vault_toml.write_text(text)
+    config.vault_toml.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("day", "state", "said"),
+    [
+        ("all is well", "ok", "Codex gets no value out of a card that it opens."),
+        ("not approved", "you", "nobody has approved the hook for it"),
+        ("switched off", "you", "a person has switched off the hook for it"),
+        ("all switched off", "you", "it runs no hooks at all"),
+        ("not seen", "you", "it doesn't see the hook for it"),
+        ("no answer", "unknown", "it didn't say whether the hook for it is approved"),
+        ("from before the vault", "you", "an older one that doesn't run after each card"),
+        ("an old version", "you", "one that doesn't know the vault yet"),
+        ("edited", "you", "the hook for it was edited"),
+        ("never set up", "you", "the hook for it is not set up"),
+    ],
+)  # fmt: skip
+def test_who_is_to_get_no_value_and_can_read_a_card_is_named(
+    home: Path,
+    says: Codex,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    day: str,
+    state: str,
+    said: str,
+) -> None:
+    """The fixed rule is that Codex gets no password. A hook of the version before was approved and ran, not after a card."""
+    file = home / ".codex/hooks.json"
+    file.parent.mkdir()
+    _never()
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        if day == "from before the vault":
+            patched.setattr(waiting, "CARD", waiting.SENDS[0])
+        if day != "never set up":
+            harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    if day == "not approved":
+        says.trust[CARD] = "untrusted"
+    elif day == "switched off":
+        says.off.add(CARD)
+    elif day == "all switched off":
+        says.said = {"hooks": [], "disabled": True}
+    elif day == "not seen":
+        says.unseen.add(CARD)
+    elif day == "no answer":
+        says.said = TimeoutError()
+    elif day == "an old version":
+        next((home / "first/lib").glob("*/site-packages/harness_core/vault_take.py")).unlink()  # fmt: skip
+    elif day == "edited":
+        file.write_text(file.read_text().replace("request_secret", "request"))
+    before = file.read_bytes() if file.exists() else b""
+    row = _repair(capsys, "--fix")[0]["vault.never.codex"]
+    assert row["state"] == state and said in row["message"], row
+    # It counts, whoever has to put it right.
+    assert not row["note"] and ("CAN READ" in row["message"]) == (state == "you")
+    assert ("Type no password there" in row["next"]) == (state == "you")
+    assert (file.read_bytes() if file.exists() else b"") == before
+    assert len(says.asked) <= 1
+
+
+def test_only_who_is_named_in_never_is_asked_about(
+    everywhere: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    def rows(text: str) -> dict[str, str]:
+        _never(text)
+        found = _repair(capsys)[0]
+        return {code: row["state"] for code, row in found.items() if "vault" in code}
+
+    assert rows("take = []") == {}
+    all_ = {f"vault.never.{name}": "ok" for name in everywhere}
+    assert rows(f"never = {[*everywhere]}") == all_
+    assert rows("never = 'codex'") == {"vault.never": "you"}
+    settings_ = everywhere["claude"]
+    raw = json.loads(settings_.read_text())
+    settings_.write_text(json.dumps(raw | {"disableAllHooks": True}))
+    assert rows("never = ['claude']") == {"vault.never.claude": "you"}

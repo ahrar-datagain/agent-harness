@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import os
+import re
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -13,7 +14,8 @@ from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
-from harness_core import handed, paths, radar, scale, waiting
+from harness_core import handed, paths, radar, scale, vault_rules, waiting
+from harness_core.errors import HarnessError
 from harness_core.guard import codex, settings
 
 from . import hooks
@@ -686,6 +688,60 @@ def _runtime_check(
         ), changed
 
 
+def _card_stays(
+    config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
+) -> str | None:
+    """Why the file of a card is not taken away from the agent that opened it. Empty if it is, None if nobody can say."""
+    acp, event = target.provider == "antigravity", "PostToolUse"
+    root = config.state / "waiting"
+    wanted = entry("waiting", event, root, target.provider == "codex", acp)
+    try:
+        change = settings.plan(target.path, root / event, registration=wanted)
+    except PROBLEMS:
+        return "the hook for it was edited, or its file can't be read"
+    if not change.existing:
+        return "the hook for it is not set up"
+    if not _starts(change.existing, "vault_take"):
+        return "the hook for it starts a version that is gone, or one that doesn't know the vault yet"
+    matcher = _group(change, wanted).get("matcher", ".*")
+    named = [f"mcp__t3-code__{tool}" for tool in (waiting.CARD, waiting.CALLS)]
+    if not all(re.search(matcher, name) for name in named):
+        return "the hook for it is an older one that doesn't run after each card"
+    if change.disabled:
+        return "all hooks are switched off"
+    if target.provider not in ASKS_A_PERSON:
+        return ""
+    codex_says = says()
+    if codex_says.rows is None:
+        return None
+    if codex_says.off or codex_says.why:
+        return "it runs no hooks at all"
+    if (row := codex_says.rows.get(_place(change, wanted))) is None:
+        return "it doesn't see the hook for it"
+    if row[0]:
+        return "nobody has approved the hook for it"
+    return "" if row[1] else "a person has switched off the hook for it"
+
+
+def _cards(
+    config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
+) -> Check:
+    """Whether an agent in `never` of vault.toml really gets no value out of a card that it opens. A person has said so, and
+    only one hook sees to it. So this counts, also where only a person can put it right."""
+    check = partial(Check, "agents", f"vault.never.{target.provider}")
+    why, name = _card_stays(config, target, says), target.name
+    if why == "":
+        return check("ok", f"{name} gets no value out of a card that it opens.")
+    add = f'"$HOME/.local/bin/harness" radar hooks add --agent {target.provider}'
+    if target.provider in ASKS_A_PERSON:
+        add += ", then approve them in Codex under /hooks"
+    if why is None:
+        text = f"Nobody knows whether {name} can read what a person types into a card that it opens: it didn't say whether the hook for it is approved."  # fmt: skip
+        return check("unknown", text, "See it in Codex under /hooks.")
+    text = f"{name} CAN READ what a person types into a card that it opens, although it is to get no value (never in vault.toml): {why}."  # fmt: skip
+    return check("you", text, f"Type no password there until this is put right. Run {add}.")  # fmt: skip
+
+
 def inspect_runtime_hooks(
     config: paths.HarnessPaths, *, repair: bool = False
 ) -> tuple[list[Check], list[str]]:
@@ -707,11 +763,10 @@ def inspect_runtime_hooks(
                 "Check the configured provider directories.",
             )
         ], []
+    # Asked at most once for each home, and only if something of ours stands there.
+    ask = cache(partial(_ask_codex, config))
+    homes = [one for one in homes if one.provider != "antigravity" or one.name.startswith("T3 Antigravity ")]  # fmt: skip
     for target in homes:
-        if target.provider == "antigravity" and not target.name.startswith(
-            "T3 Antigravity "
-        ):
-            continue
         if not os.path.lexists(target.path):
             continue
         try:
@@ -729,8 +784,7 @@ def inspect_runtime_hooks(
                 )
             )
             continue
-        # Asked at most once for each home, and only if something of ours stands there.
-        says = cache(partial(_ask_codex, config, target.path.parent))
+        says = partial(ask, target.path.parent)
         for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
                 continue
@@ -744,4 +798,13 @@ def inspect_runtime_hooks(
                 changes.append(
                     f"Re-registered {target.name} {family} hooks with the installed runtime."
                 )
+    try:
+        never = vault_rules.lists(config)["never"]
+    except HarnessError:
+        text = "Nobody knows which agents are to get no value: vault.toml can't be read, or has something in it that isn't known."  # fmt: skip
+        checks.append(Check("agents", "vault.never", "you", text, f"Correct {config.vault_toml}."))  # fmt: skip
+        never = ()
+    for target in homes:
+        if target.provider in never:
+            checks.append(_cards(config, target, partial(ask, target.path.parent)))
     return checks, changes
