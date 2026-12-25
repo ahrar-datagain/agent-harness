@@ -183,7 +183,9 @@ for a moment would else meet everybody. The number comes from 1,111 commits on t
 files than that, and between two looks lies much less than a commit.
 
 **What is published is nobody's open change**, on all machines as soon as one of them knows it. The lines are `live` and
-`qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote.
+`qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote. Only the
+parents of the commits decide what a line has. Git goes by their dates as well, and after a clock that was behind it calls
+some published commits open.
 
 **What a branch began from is not its own**, whoever made it. Work that is finished and not published yet, and whose
 thread is settled, belongs to nobody here.

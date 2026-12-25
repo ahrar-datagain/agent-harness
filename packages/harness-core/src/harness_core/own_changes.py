@@ -32,7 +32,7 @@ type Diffs = dict[Path, tuple[list[Any], dict[str, tuple[Any, dict[str, str]]]]]
 """What Git has said of the open files of each checkout, for whoever asks again: for which commit and which rules, and by
 file for which `sign`."""
 
-READER: Final = "2"
+READER: Final = "3"
 """What a commit says depends on these rules. Raise it with them."""
 COPIES_S: Final = 90 * 86_400
 """How far back a commit on a published line is recognised as a copy."""
@@ -305,6 +305,8 @@ def commits(
     """What is on these branches and on no published line, each commit before its parents.
 
     If somebody knows what it was `before` for other branches, with the same published lines, Git says only what is new."""
+    from harness_core import parity
+
     if not tips:
         return {}
     known = known or {}
@@ -312,6 +314,11 @@ def commits(
     new: dict[str, Commit] = {}
     if not {*tips} <= {*known, *before}:
         new = _read(repo, "--topo-order", data=lines([*sorted(tips), *without]))
+        # After a clock that was behind Git names what is published or known all the same.
+        new = {oid: commit for oid, commit in new.items() if oid not in known}
+        above = {oid: commit.parents for oid, commit in new.items()}
+        for oid in parity.overlooked(repo, above, published):
+            del new[oid]
     if not before:
         return new
     # No new one is the parent of one that was known, so each is still before its parents.
@@ -337,7 +344,8 @@ def copies(repo: Path, published: Collection[str], now: float) -> set[str]:
     raw = ask(
         repo,
         *("log", "--stdin", "--no-merges", "--no-show-signature"),
-        *(f"--since=@{int(now - COPIES_S)}", "--format=%an%x00%at%x00%s"),
+        # As a filter: one commit with an old date hides nothing that is below it.
+        *(f"--since-as-filter=@{int(now - COPIES_S)}", "--format=%an%x00%at%x00%s"),
         data=lines(sorted(published)),
     )
     rows = (line.split("\0", 2) for line in raw.splitlines() if line.count("\0") >= 2)

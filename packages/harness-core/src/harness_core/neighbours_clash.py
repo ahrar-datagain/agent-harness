@@ -210,10 +210,9 @@ class History:
         self.bit: dict[str, int] = {}
         self.has: dict[str, int] = {}
         asked = "--topo-order", "--reverse", "--parents", f"--max-count={COMMITS}"
-        since = f"--since={own_changes.COPIES_S} seconds ago"
-        rows = own_changes.ask(repo, "rev-list", *asked, since, *sorted(set(heads)))
+        rows = own_changes.ask(repo, "rev-list", *asked, *sorted(set(heads)))
         for one, *of in map(str.split, rows.splitlines()):
-            # The parents come first. One that does not is too old, and what is below it does not matter.
+            # The parents come first. One that does not is one too many, and what is below it does not matter.
             for parent in of:
                 self._add(parent, [])
             self._add(one, of)
