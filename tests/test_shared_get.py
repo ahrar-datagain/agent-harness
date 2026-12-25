@@ -941,6 +941,9 @@ def test_no_text_of_somebody_else_reaches_the_screen_as_it_is(
         assert all(line.isprintable() for line in out.splitlines()), repr(out)
         assert TOKEN not in out and "`rm" not in out and "github secret" in out
         assert "\nRun" not in out and "\nred" not in out
+        # No command is made of an address that has more in it than one can have.
+        assert "t3_thread_send(" not in out
+        assert bool(more) or out.count("its address can't be read") == 2
 
 
 def test_a_secret_in_a_name_or_a_subject_here_is_not_shown_either(
