@@ -167,7 +167,7 @@ def listed(repo: Path, *below: str, decides: bool = False) -> Listed:
     raw = parity.read(repo, "for-each-ref", form, *below, warned=warned)
     rows = (row.partition(" ") for row in os.fsdecode(raw).splitlines())
     found = damaged_names.standing({ref: oid for oid, _, ref in rows}, warned)
-    ways = damaged_names.ways(repo, warned, found, decides=decides)
+    ways = damaged_names.ways(repo, warned, found, decides=decides, asked=below)
     rest = ways.pop(damaged_names.REST, None)
     here = {*own_changes.here(repo, {*found.values()})}
     good = {ref: oid for ref, oid in found.items() if oid in here}
@@ -292,6 +292,15 @@ def plain(said: object) -> str:
 
     # First the whole of it. A secret that is cut in two is not known any more.
     return threads.one_line(Redactor()(threads.one_line(said, 10_000)), 300)
+
+
+def plainly(said: object) -> object:
+    """The same for every text in it, however deep. The keys are ours."""
+    if isinstance(said, dict):
+        return {k: plainly(v) for k, v in cast(dict[str, object], said).items()}
+    if isinstance(said, list):
+        return [plainly(one) for one in cast(list[object], said)]
+    return plain(said) if isinstance(said, str) else said
 
 
 _ENDS: Final = {

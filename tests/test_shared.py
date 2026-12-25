@@ -508,15 +508,16 @@ def test_a_damaged_name_is_said_and_holds_up_no_other_one(
     assert "Git can't read 1 there" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("name", ["heads/fix/one", "harness/open/shop-1a2b"])
 def test_nothing_is_taken_for_deleted_while_git_cannot_read_all_names(
-    world: World, capsys: pytest.CaptureFixture[str]
+    world: World, capsys: pytest.CaptureFixture[str], name: str
 ) -> None:
     """Of a folder that nobody may open Git says nothing at all."""
     a, b = world.a, world.b
-    b.git("branch", "fix/one", b.commit("one"))
+    b.git("update-ref", f"refs/{name}", b.commit("one"))
     world.send()
     kept = a.names()
-    folder = b.repo / ".git/refs/heads/fix"
+    folder = (b.repo / ".git/refs" / name).parent
     folder.chmod(0)
     try:
         new = b.commit("two")

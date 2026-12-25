@@ -2,6 +2,7 @@
 
 Whoever commits on one of our machines need not send it to anybody. Within about a minute it is on the machine that is the
 place for all, in the root checkout of the same project. Nobody packs a bundle, and "commit X is ready" is a whole hand-in.
+Whoever wants it on another machine types [its number](neighbours.md#a-commit-from-another-machine---get), and it comes.
 
 **It never stops a commit, a push or a turn, and nobody waits for it.** If the place is away, the commits go later.
 

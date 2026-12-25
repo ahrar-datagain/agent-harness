@@ -34,7 +34,7 @@ from harness_core.move_there import (
 _OLD_NOTE: Final = ".t3-move"
 _KEPT_INDEX: Final = "harness-move-index"
 _MARK: Final = "harness-move"
-_HALF: Final = {
+HALF: Final = {
     "MERGE_HEAD": "a merge",
     "CHERRY_PICK_HEAD": "a cherry-pick",
     "REVERT_HEAD": "a revert",
@@ -133,7 +133,7 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
         raise No(NO_FOLDER)
     inside = _git_folder(repo)
     if half := next(
-        (what for name, what in _HALF.items() if (inside / name).exists()), ""
+        (what for name, what in HALF.items() if (inside / name).exists()), ""
     ):
         raise No(f"{repo.name} is in the middle of {half}. Finish it or end it first.")
     commit = run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
@@ -350,6 +350,8 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
         "refs/tags/",
         "refs/stash",
         "refs/t3",
+        "refs/harness/",  # Snapshots of open work, and what somebody has fetched.
+        "refs/shared/",  # What other machines have sent (docs/commits.md).
         AREA,
         KEPT,  # Brought for some thread by an earlier move.
     )

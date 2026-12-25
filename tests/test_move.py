@@ -1631,6 +1631,10 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
     # Two of them have the name of its branch. Other work of the project holds the others, and that is no warning.
     for name in "fix-it_saved", "fix/it", "fix/it2", "other":
         git(web, "update-ref", f"refs/keep/{name}", kept)
+    # What other machines have sent, or somebody has fetched, is no work of this thread, whatever its branch is called.
+    for area in "refs/shared/big/heads", "refs/harness/open":
+        sent = git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", area)
+        git(web, "update-ref", f"{area}/fix/it", sent)
     _submodule(world, web)
     (web / ".env").write_text("KEY=1")
     (web / "client_secret.json").write_text("{}")

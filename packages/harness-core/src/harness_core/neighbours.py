@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager, suppress
@@ -132,8 +133,14 @@ def since(seconds: float) -> str:
     return f"{minutes // 60} h" if minutes < 2880 else f"{minutes // 1440} days"
 
 
+ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
+"""An environment or a thread of T3. Whatever else somebody has written there could end the command that is made of it."""
+
+
 def send(machine: str, thread: str) -> str:
     """How to write to a thread, in the form that T3's own tool takes."""
+    if not (ADDRESS.fullmatch(machine) and ADDRESS.fullmatch(thread)):
+        return "its address can't be read"
     return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}")`'
 
 

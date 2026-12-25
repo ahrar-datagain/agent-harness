@@ -65,7 +65,7 @@ nobody waits for an answer.
 | `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
 | `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
-| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit): where it was made and lies, who handed it in, which landing brought it |
+| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit), here and at the shared place: where it was made and lies, who handed it in, which landing brought it. With `--get` [it comes here](#a-commit-from-another-machine---get) |
 | `harness brief` | The other machines in one line, and what is not settled yet |
 
 ## Whose is this commit: `harness radar who --commit`
@@ -125,6 +125,53 @@ to say it named the wrong item on some ordinary day.
   doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward".
 - Commits of a range of which the same is known stand together. A long range begins with those of which the store says
   something, and every part says how much it leaves out. `--json` has all of it.
+
+### A commit from another machine: `--get`
+
+Where a machine is [the shared place](commits.md) for the commits of all, the command asks there too. So the number
+of a commit is enough, on whichever machine it was made, and a short one works:
+
+```
+harness radar who --commit 3a18edd95c5e --get
+
+On nucleus, where the commits of all machines lie:
+3a18edd  25 Dec 07:40  Writer  Sort the slots by time
+    From agents-1: branch 't3/slots'. Thread “The slots”, running: `t3_thread_send(threadId="…", environmentId="…")`.
+It came here just now, whole, under refs/harness/got/3a18edd95c5e…. No branch and no file has changed. Look at it with:
+    git -C /home/me/project show 3a18edd95c5e
+    git -C /home/me/project log 3a18edd95c5e
+    git -C /home/me/project diff origin/main...3a18edd95c5e
+```
+
+| What to type after `--commit` | What it is |
+| --- | --- |
+| `3a18edd95c5e` | This commit, wherever it was made |
+| `agents-1:t3/slots` | A branch by its machine, as it is at the shared place now |
+| `agents-1:refs/harness/open/shop-1a2b3c4d` | The newest snapshot of what is open in that folder there and not committed yet |
+
+Several go in one command. A range is refused with `--get`: its last commit brings the others.
+
+- **Without `--get` it only says whose it is,** and whether it is here. With it, a commit comes here with all commits
+  before it and all their files. A name keeps it, because [Git can lose one without](git-packs.md). A later commit of the
+  same line takes the place of that name. To let one go: `git update-ref -d refs/harness/got/COMMIT`.
+- **"Whole" means that Git here has found every object** of that very commit and of all commits before it. If something is
+  missing, all of it comes once more. If that doesn't help, nothing is kept and the command says so. In a shallow clone
+  nothing is ever called whole.
+- **What it doesn't bring:** the content of a submodule and of files in Git LFS. Of a submodule ask for its own commit.
+- **"Open work of the folder"** is a snapshot. Its message says what is not in it. **"As it was until"** is what a branch
+  had before a rebase or an amend.
+- **If the shared place doesn't answer,** the command says why, lists what is known here, and ends with 1. The same if it
+  couldn't look into something there. It asks for 30 seconds at most.
+- **If a few digits begin one commit here and another one there,** it takes neither and asks for more digits.
+
+**The place decides who gets what, and never the question.** It hands out what a name there holds that is meant for others:
+branches, open work, what a branch had before, and what is published. What only T3's own snapshots, a tag or the stash hold
+is not there for anybody, also not by its number.
+
+| Who asks | What it gets |
+| --- | --- |
+| A machine in `[machines]` of the place | All that, if the machine that made it lets it go on to that one ([who may have what](commits.md)) |
+| A machine in `[helpers]`, or one that the place doesn't know | Branches of this harness's own repository, and no word on who works there |
 
 On 613 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
 into. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again

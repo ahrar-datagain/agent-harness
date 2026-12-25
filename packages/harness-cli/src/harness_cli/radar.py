@@ -174,13 +174,18 @@ def run_radar(argv: Sequence[str]) -> int:
         "--commit",
         nargs="+",
         default=[],
-        help="Where these commits were made, on which branches they lie, who handed them in and which landing brought them. A range works too, such as origin/main..abc1234.",
+        help="Where these commits were made, on which branches they lie, who handed them in and which landing brought them. A range works too, such as origin/main..abc1234, and MACHINE:BRANCH for a branch of another machine.",
     )
     who_p.add_argument(
         "--work",
         default="",
         metavar="ITEM",
         help="With --commit: the item that asks. Its own lines are marked.",
+    )
+    who_p.add_argument(
+        "--get",
+        action="store_true",
+        help="With --commit: bring these commits here from the shared place, whole and each under a name of its own. No branch and no file changes.",
     )
 
     claim = sub.add_parser(
@@ -428,22 +433,37 @@ def run_radar(argv: Sequence[str]) -> int:
             )
         return 0
 
-    if action == "who" and (opts.commit or opts.work):
-        from harness_core import who_has
+    if action == "who" and (opts.commit or opts.work or opts.get):
+        from harness_core import shared_get, who_has
 
         if opts.paths or not opts.commit:
             cli.error("--commit takes commits alone, and --work goes with it")
+        words = shared_get.words_of(config, opts.commit)
+        if opts.get and any(".." in word for word in words):
+            cli.error("--get takes no range. The last commit of it brings the others")
         try:
-            found = who_has.listing(config, ws, opts.commit, opts.work)
+            found = who_has.listing(config, ws, words, opts.work)
         except HarnessError as exc:
             if exc.code != "work_item_not_found":
                 raise
             cli.error(f"there is no item {opts.work!r} in this workspace")
+        there = shared_get.ask(config, ws, found, words, opts.get)
+        found["there"] = there
+        open_ = bool(found["unread"] or found["shut"])
+        if there:
+            known = {word for repo in there["repos"] for word in repo["ends"]}
+            known |= {*(there["got"] or ())}
+            found["unknown"] = [one for one in found["unknown"] if one not in known]
+            open_ |= bool(there["why"] or there["unread"] or there["shut"])
         if as_json:
             print(json.dumps({"workspace": str(ws), **found}))
         else:
-            print("\n".join(who_has.lines_of(found)))
-        return 1 if found["unknown"] or found["unread"] or found["shut"] else 0
+            lines = who_has.lines_of(found)
+            print("\n".join(lines + (shared_get.lines_of(there, ws) if there else [])))
+        missing = (
+            found["unknown"] or opts.get and not (there and {*words} <= {*there["got"]})
+        )
+        return 1 if missing or open_ else 0
 
     # who <path...> lookup mode
     who_paths = list(getattr(opts, "paths", ()) or ())

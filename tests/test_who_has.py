@@ -1063,7 +1063,7 @@ def test_a_workspace_without_items_says_what_git_knows(
     day.git(day.root, "checkout", "-q", "--detach")
     assert run(day, "--commit", commit) == 0
     assert timeless(capsys.readouterr().out.splitlines()) == [
-        f"{commit[:7]}  TIME  Writer  ends?[2J here",
+        f"{commit[:7]}  TIME  Writer  ends[2J here",
         "    Made on 'b1'. On 'b1'.",
         f"    {NOTHING_MORE.format('the branches and the author')}",
     ]
@@ -1187,6 +1187,18 @@ def test_an_item_is_named_where_it_handed_in_and_not_beside_that(
             one["repo"]: [row["kind"] for row in one["blocks"][0]["said"]]
             for one in found
         } == {"repo-alpha": [], "repo-beta": ["hand-in", "landing"]}, folder
+
+
+def test_who_asks_about_one_repository_hears_nothing_of_the_one_beside_it(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ws = tmp_path / "shared"
+    days = two(config, ws)
+    commit = days["beta"].head(days["beta"].root)
+    (days["alpha"].root / ".git/HEAD").unlink()
+    assert "repo-alpha" in str(who_has.listing(config, ws, [commit])["shut"])
+    found = who_has.listing(config, ws, [commit], only={"repo-beta"})
+    assert found["repos"][0]["ends"] and "alpha" not in str(found)
 
 
 def test_a_commit_is_looked_for_in_every_repository(
