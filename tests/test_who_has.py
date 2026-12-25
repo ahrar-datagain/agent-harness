@@ -28,6 +28,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    receipts,
     who_has,
     work,
 )
@@ -1197,8 +1198,34 @@ def test_who_asks_about_one_repository_hears_nothing_of_the_one_beside_it(
     commit = days["beta"].head(days["beta"].root)
     (days["alpha"].root / ".git/HEAD").unlink()
     assert "repo-alpha" in str(who_has.listing(config, ws, [commit])["shut"])
-    found = who_has.listing(config, ws, [commit], only={"repo-beta"})
+    found = who_has.listing(config, ws, [commit], only={"repo-beta": ()})
     assert found["repos"][0]["ends"] and "alpha" not in str(found)
+
+
+def test_a_list_for_somebody_else_is_made_of_the_names_that_are_meant_for_them(
+    config: paths.HarnessPaths, day: Day
+) -> None:
+    """Whatever else has the commit is not in it: no branch, no tag, no folder, no log, and nothing that Git can't read."""
+    # Git's log of a branch stays when the branch can't be read any more, and says what was made there.
+    day.git(day.root, "checkout", "-q", "-b", "secret-2")
+    commit = day.commit(day.root, "for all")
+    day.git(day.root, "checkout", "-q", "main")
+    for name in "heads/secret", "tags/secret", "remotes/other/secret", "t3/secret":
+        day.git(day.root, "update-ref", f"refs/{name}", commit)
+    day.git(day.root, "branch", "seen", commit)
+    folder = str(day.root.parent / "secret")
+    day.git(day.root, "worktree", "add", "-q", "--detach", folder, commit)
+    for name in "heads/secret-2", "tags/secret-2":
+        (day.root / ".git/refs" / name).write_text("no commit\n")
+    key = receipts.canonical_repo_key(day.root, day.root)
+    both = [commit, "0" * 12]
+    found = who_has.listing(config, day.root, both)
+    assert found["repos"][0]["blocks"][0]["made_on"] == "secret-2"
+    for meant, on in (["refs/heads/seen"], ["seen"]), ([], []):
+        found = who_has.listing(config, day.root, both, only={key: meant})
+        assert "secret" not in str(found), found
+        [block] = found["repos"][0]["blocks"]
+        assert (block["on"], block["under"], block["made_on"]) == (on, "", "")
 
 
 def test_a_commit_is_looked_for_in_every_repository(

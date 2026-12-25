@@ -193,15 +193,21 @@ class _Git:
     said here, and whatever is asked about them is asked with their bits.
     """
 
-    def __init__(self, repo: Path, setting: str, others: Collection[str]) -> None:
-        self.repo, self.cut = repo, parity.history_cut(repo)
+    def __init__(
+        self,
+        repo: Path,
+        setting: str,
+        others: Collection[str],
+        meant: Collection[str] | None,
+    ) -> None:
+        self.repo, self.cut, self.meant = repo, parity.history_cut(repo), meant
         # People decide by this list. So it also looks for what Git leaves out without a word.
         self.broken: dict[str, parity.Way] = {}
         refs, upstreams = parity.ref_inventory(repo, broken=self.broken, decides=True)
         self.branches = {
             ref: tip
             for ref, tip in refs.items()
-            if ref.startswith((_HEADS, parity.REMOTE))
+            if ref.startswith((_HEADS, parity.REMOTE)) and self.may(ref)
         }
         self.folders = parity.worktrees(repo)
         self.root = self.folders[0].get("branch", "")
@@ -228,6 +234,10 @@ class _Git:
             ),
         )
 
+    def may(self, ref: str) -> bool:
+        """Whether whoever reads the list may hear of this name."""
+        return self.meant is None or ref in self.meant
+
     def holds(self, tip: str, bits: int) -> bool:
         """Whether it has a commit with these bits. It has none that anybody knows of if Git does not have it."""
         return bool(self.bit.get(tip, 0) & bits)
@@ -244,9 +254,12 @@ class _Git:
         return ref if taken else short
 
 
-def _left_out(repo: Path, broken: Mapping[str, parity.Way]) -> dict[str, None]:
-    """What Git leaves out of its lists. It can have any commit."""
-    return {f"a name in {repo.name} ({way})": None for way in broken.values()}
+def _left_out(
+    repo: Path, broken: Mapping[str, parity.Way], meant: Collection[str] | None
+) -> dict[str, None]:
+    """What Git leaves out of its lists. It can have any commit. Each way out names what is damaged, so nobody else reads it."""
+    ways = broken.values() if meant is None else ()
+    return {f"a name in {repo.name} ({way})": None for way in ways}
 
 
 def _names(
@@ -267,15 +280,15 @@ def _names(
     rows = (row.partition(" ") for row in os.fsdecode(raw).split("\n")[:-1])
     listed = damaged_names.standing({ref: tip for tip, _, ref in rows}, warned)
     broken = damaged_names.ways(git.repo, warned, listed)
-    unread |= _left_out(git.repo, broken)
+    unread |= _left_out(git.repo, broken, git.meant)
     rows = [
         (1 + ref.startswith("refs/t3/"), ref, tip)
         for ref, tip in listed.items()
-        if not ref.startswith((_HEADS, parity.REMOTE))
+        if not ref.startswith((_HEADS, parity.REMOTE)) and git.may(ref)
     ]
     rows += [
         (0, f"HEAD in {one['worktree']}", one["HEAD"])
-        for one in git.folders
+        for one in (git.folders if git.meant is None else ())
         if "detached" in one and one["worktree"] not in git.broken
     ]
     rows.sort()
@@ -316,7 +329,7 @@ def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
     made: dict[str, str] = {}
     # The log of a branch that Git cannot read is still there.
     for ref in (*git.branches, *filter(damaged_names.shown, git.broken)):
-        if not ref.startswith(_HEADS):
+        if not ref.startswith(_HEADS) or not git.may(ref):
             continue
         try:
             moves = parity.ref_moves(git.repo, ref)
@@ -494,13 +507,15 @@ def listing(
     ws: Path,
     words: Sequence[str],
     asks: str = "",
-    only: Collection[str] = (),
+    only: Mapping[str, Collection[str]] | None = None,
 ) -> Row:
     """What Git and the store say of these commits, by repository.
 
     A word is a commit, or a range as `git log` takes it. `asks` is the item for which
-    somebody wants to know. Its own lines are marked, so nobody is sent back to it. With `only` no other repository of the
-    workspace is looked into, or named.
+    somebody wants to know. Its own lines are marked, so nobody is sent back to it.
+
+    A list for another machine is made with `only`: the repositories that it may hear of, each with the names that are meant
+    for it. Nothing else is looked into, or named. That Git can't read a name is then for the caller to say.
     """
     # A quoted list of commits is one word with a line for each.
     words = [
@@ -510,7 +525,7 @@ def listing(
     ]
     root = radar.canonical_workspace(ws)
     repos = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
-    repos = {name: repo for name, repo in repos.items() if not only or name in only}
+    repos = {n: repo for n, repo in repos.items() if only is None or n in only}
     # In a worktree HEAD is what is checked out there.
     typed = {receipts.canonical_repo_key(r, ws): r for r in parity.members(ws)}
     unread, shut = dict[str, None](), list[str]()
@@ -533,13 +548,14 @@ def listing(
     policy = parity.policy(root)
     found, known = list[Row](), set[str]()
     for name, repo in repos.items():
+        meant = None if only is None else only[name]
         try:
             warned = list[str]()
             asked = _asked(typed.get(name, repo), words, warned)
             broken = damaged_names.ways(repo, warned, ())
             # Beside that it says here for example that a word can be two names.
             broken.pop(damaged_names.REST, None)
-            unread |= _left_out(repo, broken)
+            unread |= _left_out(repo, broken, meant)
             if not asked:
                 continue
             known |= {one.word for one in asked}
@@ -549,10 +565,10 @@ def listing(
             store = _store(name, items, landings.settled(repo, records).landed[::-1])
             ends = {end for one in asked for end in (one.low, one.high) if end}
             setting = parity.line_override(policy, repo.name)
-            git = _Git(repo, setting, ends | store.tips())
+            git = _Git(repo, setting, ends | store.tips(), meant)
             if git.cut:
                 unread[f"the older history of {name} (a shallow clone)"] = None
-            unread |= _left_out(repo, git.broken)
+            unread |= _left_out(repo, git.broken, meant)
             unread |= {
                 f"the commit of {git.name(ref)!r} in {name}": None
                 for ref, tip in git.branches.items()
@@ -571,7 +587,7 @@ def listing(
             parity.ref_inventory(repo, broken=broken, decides=True)
         except HarnessError as exc:
             shut.append(_unanswered(name, repo, exc))
-        unread |= _left_out(repo, broken)
+        unread |= _left_out(repo, broken, None if only is None else only[name])
     return {
         **{"repos": found, "asks": asks, "unread": [*unread], "shut": shut},
         "unknown": unknown,

@@ -152,8 +152,9 @@ It came here just now, whole, under refs/harness/got/3a18edd95c5e…. No branch 
 Several go in one command. A range is refused with `--get`: its last commit brings the others.
 
 - **Without `--get` it only says whose it is,** and whether it is here. With it, a commit comes here with all commits
-  before it and all their files. A name keeps it, because [Git can lose one without](git-packs.md). A later commit of the
-  same line takes the place of that name. To let one go: `git update-ref -d refs/harness/got/COMMIT`.
+  before it and all their files. A name keeps it, because [Git can lose one without](git-packs.md). It gets none where a
+  branch or a tag here, or the published line, has it. A later commit of the same line takes the place of that name. To let
+  one go: `git update-ref -d refs/harness/got/COMMIT`. If the line breaks off after some of several, those are kept.
 - **"Whole" means that Git here has found every object** of that very commit and of all commits before it. If something is
   missing, all of it comes once more. If that doesn't help, nothing is kept and the command says so. In a shallow clone
   nothing is ever called whole.

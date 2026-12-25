@@ -13,7 +13,7 @@ Git here has found every object of it and of all that lies before it (`_whole`).
 
 import subprocess
 import threading
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final, cast
@@ -44,6 +44,13 @@ GOT: Final = "refs/harness/got/"
 """The names of what came here. They are not in `shared.GOES`, so nobody sends them on, and nothing goes round in circles."""
 NEW: Final = "refs/harness/getting/"
 """The same while it comes. If this is cut off, the next time takes the place of what is left."""
+_STAY: Final = (
+    *("refs/heads/", "refs/tags/", GOT),
+    # The shared place throws nothing away that a branch ever had.
+    *(f"{shared.AREA}/*/{shared.HEADS}/**", f"{shared.AREA}/*/{shared.BEFORE}/**"),
+)
+"""The names that keep a commit, with the published line. Every other one goes by itself: T3 deletes its own, the open work of
+a folder gets a new one every few minutes, a branch of a remote goes when it is gone there, and `NEW` with the next transfer."""
 _BLOCK: Final = ("commits", "made_on", "on", "under", "said", "sent", "more_sent")
 ANSWER_S: Final = 30.0
 """How long an answer may take, from the first knock on. An ordinary one takes three or four seconds."""
@@ -113,7 +120,8 @@ def ask(
             return None
         asks = _Asks(ws, words)
         if get:
-            got |= {word: row for word in words if (row := _have(asks, word))}
+            for word in words:
+                _have(asks, word, got)
     except HarnessError as exc:
         why = f"host.toml here is wrong ({exc.code}), and says which machine it is"
         return {**found, "name": "The shared place", "why": why}
@@ -150,13 +158,12 @@ def ask(
                     break
                 at, ends = left[0]
                 name: str = at["repo"]
-                came = _brought(
-                    config, line, asks.repos[name], at, ends, anew=name in tried
-                )
-                got |= came
-                if len(left) == 1 and len(came) == len(ends):
+                anew = name in tried
+                _bring(config, line, asks.repos[name], at, ends, got, anew=anew)
+                whole = ends.keys() <= got.keys()
+                if len(left) == 1 and whole:
                     break
-                if len(came) < len(ends) and name in tried:
+                if not whole and anew:
                     raise shared.No("what came is not whole, so it was not kept")
                 tried.add(name)
     except shared.No as no:
@@ -167,32 +174,37 @@ def ask(
     return found
 
 
-def _brought(
+def _bring(
     config: paths.HarnessPaths,
     line: subprocess.Popen[bytes],
     repo: Path,
     at: Row,
     ends: dict[str, str],
+    got: dict[str, Row],
     *,
     anew: bool,
-) -> dict[str, Row]:
-    """Those of these commits that are here now, whole. One at a time brings something into a repository."""
+) -> None:
+    """Add to `got` those of these commits that are here now, whole, also if the line breaks off after some of them. One at a
+    time brings something into a repository."""
     lock = shared.file(config, f"got-{digest(str(parity.store(repo)))}.lock")
     files.ensure_private_dir(lock.parent, base=config.state)
     with files.exclusive_lock(lock, timeout_s=LIMIT_S):
         # Somebody else can have brought them in the meantime.
-        here = {word: _held(repo, commit) for word, commit in ends.items()}
-        got = {word: row for word, row in here.items() if row}
+        _keep(repo, ends, got)
         left = {word: commit for word, commit in ends.items() if word not in got}
         if not left:
-            return got
+            return
         try:
-            return got | _fetch(line, repo, at, left, anew=anew)
+            _fetch(line, repo, at, {*left.values()}, anew=anew)
         except shared.No:
             # Git can stumble over what is missing here. Everything anew is much, so nothing else is a reason for that.
             if anew or _whole(repo, "--all"):
                 raise
-            return got
+        finally:
+            _keep(repo, left, got, came=True)
+            # Only one at a time is here, so every other name of this kind is left of one that was cut off.
+            old = _names(repo, NEW).items()
+            shared_git.update(repo, [f"delete {ref} {oid}" for ref, oid in old])
 
 
 @contextmanager
@@ -343,9 +355,8 @@ def _left(
             )
         name, commit = have[0]["repo"], _end(have[0], word)
         # harness: allow-loop-io the few commits that somebody has typed
-        if row := _held(asks.repos[name], commit):
-            got[word] = row
-        else:
+        _keep(asks.repos[name], {word: commit}, got)
+        if word not in got:
             left.setdefault(name, (have[0], {}))[1][word] = commit
     return [*left.values()]
 
@@ -384,34 +395,51 @@ def _whole(repo: Path, commit: str) -> bool:
     return not _git(repo, *how).returncode
 
 
-def _have(asks: _Asks, word: str) -> Row | None:
-    """The commit if it is here already."""
+def _have(asks: _Asks, word: str, got: dict[str, Row]) -> None:
+    """Add the commit to `got` if it is here already."""
     if len({known[word] for known in asks.here.values() if word in known}) > 1:
         raise shared.No(f"more than one repository here has a commit {word}")
     for name, known in asks.here.items():
         # harness: allow-loop-io only the repository that has it is asked further
-        if word in known and (row := _held(asks.repos[name], known[word])):
-            return row
-    return None
+        if word in known and word not in got:
+            _keep(asks.repos[name], {word: known[word]}, got)
 
 
-def _held(repo: Path, commit: str) -> Row | None:
-    """The commit if it is whole here. One that no name holds gets one, before Git throws it away."""
-    if not _whole(repo, commit):
-        return None
-    held = _git(repo, "for-each-ref", "--count=1", f"--contains={commit}")
-    ref = "" if held.stdout else GOT + commit
-    if ref:
-        shared_git.update(repo, [f"update {ref} {commit}"])
-    return _row(repo, commit, ref, came=False)
-
-
-def _row(repo: Path, commit: str, ref: str, *, came: bool) -> Row:
+def _keep(
+    repo: Path, ends: Mapping[str, str], got: dict[str, Row], *, came: bool = False
+) -> None:
+    """Add to `got` those of these commits that are whole here. One that no name keeps gets one, before Git throws it away."""
+    whole = {commit for commit in ends.values() if _whole(repo, commit)}
+    if not whole:
+        return
     line = ""
     with suppress(HarnessError, OSError, ValueError):
         line = who_has.published(repo)
-    row = {"folder": str(repo), "commit": commit, "name": ref, "came": came}
-    return {**row, "look": _ways(repo, commit, line or "HEAD")}
+    stay = (*_STAY, *([f"refs/remotes/{line}"] if line else []))
+    for commit in whole:
+        asked = ("for-each-ref", "--count=1", f"--contains={commit}", *stay)
+        # harness: allow-loop-io the few commits that somebody has typed
+        if not _git(repo, *asked).stdout:
+            # So one name stays for each line of work, however often somebody asks for its newest.
+            old = _names(repo, GOT, f"--merged={commit}").items()
+            orders = [f"delete {ref} {oid}" for ref, oid in old]
+            shared_git.update(repo, [f"update {GOT}{commit} {commit}", *orders])
+    about = {"folder": str(repo), "name": "", "came": came}
+    rows = {
+        commit: {
+            **about,
+            "commit": commit,
+            "look": _ways(repo, commit, line or "HEAD"),
+        }
+        for commit in whole
+    }
+    got |= {word: rows[commit] for word, commit in ends.items() if commit in rows}
+    # One of them can have another one in its history, also one from before. Then one name keeps both.
+    names = _names(repo, GOT)
+    for row in got.values():
+        if row["folder"] == str(repo):
+            name = GOT + row["commit"]
+            row["name"] = name if name in names else ""
 
 
 def _ways(repo: Path, commit: str, line: str) -> list[str]:
@@ -433,12 +461,17 @@ def _ways(repo: Path, commit: str, line: str) -> list[str]:
 
 
 def _fetch(
-    line: subprocess.Popen[bytes], repo: Path, at: Row, ends: Row, *, anew: bool
-) -> dict[str, Row]:
-    """Git here takes the commits from Git at the other end, on the line that is open. Returns those that are whole."""
+    line: subprocess.Popen[bytes],
+    repo: Path,
+    at: Row,
+    commits: Iterable[str],
+    *,
+    anew: bool,
+) -> None:
+    """Git here takes the commits from Git at the other end, on the line that is open."""
     assert line.stdin and line.stdout
     # Under a name that says that nobody has looked at it yet. A name of what is here is only given to what is whole.
-    first = {NEW + commit: commit for commit in ends.values()}
+    first = {NEW + commit: commit for commit in commits}
     shared.say(line.stdin.fileno(), {"store": at["store"]})
     fds = (line.stdout.fileno(), line.stdin.fileno())
     try:
@@ -449,24 +482,6 @@ def _fetch(
                 raise shared.No(f"{lost} {lost.way}") from None
         # Git says in it what the other end has said to it.
         raise shared.No(screen.line(no, 600)) from None
-    whole = [commit for commit in first.values() if _whole(repo, commit)]
-    # Only one at a time is here, so every other name of this kind is left of one that was cut off.
-    orders = [f"update {GOT}{commit} {commit}" for commit in whole]
-    orders += [f"delete {ref} {oid}" for ref, oid in _names(repo, NEW).items()]
-    shared_git.update(repo, orders)
-    for commit in whole:
-        # harness: allow-loop-io the few commits that somebody has typed
-        old = _names(repo, GOT, f"--merged={commit}")
-        old.pop(GOT + commit, None)
-        # So one name stays for each line of work, however often somebody asks for its newest.
-        shared_git.update(repo, [f"delete {ref} {oid}" for ref, oid in old.items()])
-    # One of them can have another one in its history. Then one name keeps both.
-    stay = _names(repo, GOT)
-    rows = {
-        one: _row(repo, one, GOT + one if GOT + one in stay else "", came=True)
-        for one in whole
-    }
-    return {word: rows[commit] for word, commit in ends.items() if commit in rows}
 
 
 def _names(repo: Path, area: str, *more: str) -> dict[str, str]:

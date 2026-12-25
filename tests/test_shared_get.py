@@ -23,6 +23,7 @@ from harness_core import (
     shared_git,
     shared_give,
     trip,
+    who_has,
     work,
 )
 
@@ -206,7 +207,7 @@ def test_it_comes_here_whole_and_nothing_else_changes(
     # A second time it is here, and the place is asked only who made it.
     assert world.who(commit, "--get") == 0
     again = capsys.readouterr().out
-    assert "It is here already, whole. No branch" in again
+    assert f"It is here already, whole, under {ref}. No branch" in again
     # Who made it stands right below, so nobody is sent to look for that.
     assert "From two: branch 'beta'." in again and "knows no more" not in again
     # The next one of the same line takes the place of this one.
@@ -216,6 +217,15 @@ def test_it_comes_here_whole_and_nothing_else_changes(
     assert world.who(newer, "--get") == 0
     held = world.one.git("for-each-ref", "--format=%(objectname)", shared_get.GOT)
     assert held == newer
+    # Asked for together, each is only said to be under a name that is there.
+    _edit(at)
+    newest = world.two.commits(at, "and by size")
+    world.sent(newest, "refs/shared/two/heads/beta")
+    capsys.readouterr()
+    assert world.who(newer, newest, "--get") == 0
+    out = capsys.readouterr().out
+    assert f"{newer[:12]} is here already, whole. No branch" in out
+    assert f"came here just now, whole, under refs/harness/got/{newest}." in out
 
 
 def test_from_one_machine_over_the_place_to_another(
@@ -482,7 +492,7 @@ def test_several_come_at_once_and_a_branch_by_its_machine(
         )
     # Once more: what the name stands for is here, and nothing comes a second time.
     assert world.who("two:beta", "--get") == 0
-    assert "It is here already, whole." in capsys.readouterr().out
+    assert "It is here already, whole, under" in capsys.readouterr().out
     # One of them is unknown. The other one comes all the same, and the command says that something is missing.
     _edit(at)
     third = world.two.commits(at, "a third")
@@ -656,6 +666,32 @@ def test_what_a_machine_keeps_from_another_one_does_not_go_there(world: World) -
     assert not said["repos"] and "is not for one" in said["shut"][0]
 
 
+def test_no_name_that_is_not_meant_for_a_machine_is_in_its_answer(world: World) -> None:
+    """`one` may have the commit, by its own branch. Other names have it too, and `one` hears of none of them."""
+    at, commit = beta(world)
+    _edit(at)
+    later = world.two.commits(at, "goes on")
+    git, root = world.place.git, world.place.root
+    git("update-ref", "-d", "refs/shared/two/heads/beta")
+    world.sent(later, "refs/shared/two/heads/for-a-client")
+    world.sent(later, "refs/shared/two/open/for-a-client-0a1b2c3d")
+    world.sent(commit, "refs/shared/one/heads/mine")
+    git("update-ref", "refs/t3/for-a-client", later)
+    git("worktree", "add", "-q", "--detach", str(root.parent / "for-a-client"), later)
+    shared.keep(world.place.config, "others.json", {f"{root}\ntwo": ["place"]})
+    for word in commit, f"{commit}..{commit}", "0" * 12:
+        said = asked(world, {"w": word})
+        assert "for-a-client" not in json.dumps(said), said
+    said = asked(world, {"w": commit})["repos"][0]
+    assert [x["rest"] for x in said["blocks"][0]["sent"]] == ["mine"]
+    # Nor of one that Git can't read there. That something is missing is said, and not what.
+    (root / ".git/refs/shared/two/heads/for-a-client").write_text("no commit\n")
+    for word in commit, "0" * 12:
+        said = asked(world, {"w": word})
+        assert "for-a-client" not in json.dumps(said), said
+        assert "1 name(s) in project that Git can't read" in str(said["unread"])
+
+
 def test_the_place_leaves_a_secret_the_first_time(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -814,6 +850,127 @@ def test_another_commit_than_the_one_asked_for_is_not_taken(
     assert "is about something else" in out and "whole" not in out
     assert picture(world.one) == before
     assert not world.one.git("for-each-ref", "refs/harness")
+
+
+def three(world: World) -> list[str]:
+    """Commits on lines of their own, so that none has another one in its history."""
+    tree, found = world.two.git("rev-parse", "main^{tree}"), list[str]()
+    for name in "first", "second", "third":
+        found.append(
+            world.two.git("commit-tree", tree, "-p", "main", "-m", f"the {name} one")
+        )
+        world.sent(found[-1], f"refs/shared/two/heads/{name}")
+    return found
+
+
+def test_what_came_before_the_line_broke_is_kept_under_its_name(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    beta(world)
+    first, second, third = three(world)
+    fetch = shared_git.fetch
+
+    def breaks(
+        repo: Path,
+        source: int,
+        sink: int,
+        names: dict[str, str],
+        *more: Any,
+        **how: Any,
+    ) -> None:
+        some = {ref: oid for ref, oid in names.items() if oid == first}
+        fetch(repo, source, sink, some, *more, **how)
+        raise shared.Later("the line broke off")
+
+    git = world.one.git
+    world.patch.setattr(shared_git, "fetch", breaks)
+    assert world.who(first, second, "--get") == 1
+    out = capsys.readouterr().out
+    assert "the line broke off" in out and f"under refs/harness/got/{first}." in out
+    assert not git("for-each-ref", "refs/harness/getting")
+    world.patch.setattr(shared_git, "fetch", fetch)
+    # Whatever is asked for afterwards, each of them stays.
+    for number in first, third, second:
+        assert world.who(number, "--get") == 0
+    held = git("for-each-ref", "--format=%(objectname)", shared_get.GOT).split()
+    assert {*held} == {first, second, third}
+
+
+@pytest.mark.parametrize(
+    ("name", "stays"),
+    [
+        ("refs/harness/getting/x", False),
+        ("refs/harness/open/shop-1a2b", False),
+        ("refs/harness/landing/x", False),
+        ("refs/shared/two/open/shop-1a2b", False),
+        ("refs/shared/two/heads/a/x", True),
+        ("refs/shared/two/before/heads/x/20261225T010203Z-0123456789ab", True),
+        ("refs/t3/checkpoints/x", False),
+        ("refs/stash", False),
+        ("refs/heads/x", True),
+        ("refs/tags/x", True),
+        ("refs/remotes/origin/main", True),
+        ("refs/remotes/origin/x", False),
+    ],
+)
+def test_only_a_name_that_stays_keeps_a_commit(
+    world: World, name: str, stays: bool
+) -> None:
+    """The others go by themselves, and Git throws away what no name has."""
+    beta(world)
+    git = world.one.git
+    first = three(world)[0]
+    git("fetch", "-q", str(world.two.root), first)
+    git("update-ref", name, first)
+    assert world.who(first, "--get") == 0
+    got = git("for-each-ref", "--format=%(objectname)", shared_get.GOT)
+    assert got == ("" if stays else first)
+    if not stays:
+        git("update-ref", "-d", name)
+        assert git("for-each-ref", f"--contains={first}")
+
+
+def test_no_published_line_is_not_any_line_of_a_server(world: World) -> None:
+    beta(world)
+    git = world.one.git
+    first = three(world)[0]
+    git("fetch", "-q", str(world.two.root), first)
+    git("update-ref", "refs/remotes/origin/x", first)
+    world.patch.setattr(who_has, "published", "".format)
+    assert world.who(first, "--get") == 0
+    assert git("for-each-ref", "--format=%(objectname)", shared_get.GOT) == first
+
+
+def test_of_a_workspace_with_two_repositories_each_gets_its_own(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One command, one line to the place for each of them, and each commit lies under a name in its own one."""
+    one, place = world.one, world.place
+    api = one.root.parent / "api"
+    one.git("init", "-q", "-b", "main", str(api))
+    one.git("commit", "-q", "--allow-empty", "-m", "another first one", at=api)
+    one.git("clone", "-q", str(api), str(place.root.parent / "api"))
+    made: dict[Path, str] = {}
+    for name in "project", "api":
+        at = place.root.parent / name
+        how = ("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"new in {name}")
+        made[one.root.parent / name] = commit = place.git(*how, at=at)
+        place.git("update-ref", "refs/heads/new", commit, at=at)
+    for machine in one, place:
+        where = str(machine.root.parent)
+        machine.sql("UPDATE projection_projects SET workspace_root = ?", where)
+    one.here()
+    asks = ["radar", "who", "--workspace", str(one.root.parent), "--get", "--commit"]
+    assert harness_cli.main([*asks, *made.values()]) == 0
+    out = capsys.readouterr().out
+    for repo, commit in made.items():
+        ref = shared_get.GOT + commit
+        assert f"{commit[:12]} came here just now, whole, under {ref}." in out
+        assert f"git -C {repo} show {commit[:12]}" in out
+        assert one.git("for-each-ref", "--format=%(refname)", at=repo).count(ref) == 1
+        got = one.git("for-each-ref", "--format=%(refname)", shared_get.GOT, at=repo)
+        assert got == ref
+    assert world.lines == 2
 
 
 def missing(world: World, what: str) -> tuple[Path, str]:

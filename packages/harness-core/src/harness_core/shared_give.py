@@ -147,13 +147,14 @@ def _answer(
             # harness: allow-loop-io a few questions for each repository of that workspace
             meant[repo] = _meant(config, repo, who)
             ends = _chosen(config, repo, asked.words, meant[repo], found["many"])
-            if ends.keys() != asked.words.keys():
-                # Then a name that Git leaves out can have it, and nobody may take the silence for a no.
+            if who or ends.keys() != asked.words.keys():
+                # A name that Git leaves out can have it too, and nobody may take the silence for a no.
                 found["unread"] += _lost(repo)
             if not ends:
                 continue
             key = receipts.canonical_repo_key(repo, ws)
-            listed = who_has.listing(config, ws, [*ends.values()], only={key})
+            only = {key: meant[repo]}
+            listed = who_has.listing(config, ws, [*ends.values()], only=only)
             for one in listed["repos"]:
                 one |= {"repo": name, "ends": ends, "store": len(offers)}
                 listings.append((repo, one))
