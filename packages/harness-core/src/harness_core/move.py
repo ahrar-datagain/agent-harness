@@ -1441,10 +1441,12 @@ def settle(
             why = str(going.get("lastError") or answer)
             with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
                 move_t3.clear(record["thread"], str(going.get("handoffId")))
-        _return(config, record)
-        record["why"] = why
-        if record["stage"] != "back":
-            save(config, record, "stayed")
+        if record["stage"] != "stayed":
+            # Of one that is over nothing is left. What is set aside for this thread belongs to a later move of it.
+            _return(config, record)
+            record["why"] = why
+            if record["stage"] != "back":
+                save(config, record, "stayed")
     if record.get("off"):
         raise CalledOff("The move was called off.")
     raise No(f"The thread stays here, and everything is as before. {why}".strip())
@@ -1790,6 +1792,12 @@ def finish(config: paths.HarnessPaths, move: str) -> Record:
         record = record_of(config, move)
         if record["stage"] == "asked" and files.lock_is_held(_hands(config, move)):
             raise Taken("This thread is already being moved.")
+        latest = [r for r in records(config) if r["thread"] == record["thread"]][-1]
+        if record["stage"] == "stayed" and latest["move"] != move:
+            raise No(
+                "This move is over, and the thread stayed here then. A later one counts: "
+                f"harness move finish {latest['move']}"
+            )
         return settle(config, record)
 
 
