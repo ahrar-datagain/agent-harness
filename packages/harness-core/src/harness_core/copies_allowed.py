@@ -219,10 +219,24 @@ def _like_a_key(value: str) -> bool:
         return True
     # In a name made of words a capital stands only here and there.
     parts = ([_kind(one) for one in part] for part in _RUN.findall(value))
-    return any(_turns(kinds) * 3 >= len(kinds) for kinds in parts)
+    if any(_turns(kinds) * 3 >= len(kinds) for kinds in parts):
+        return True
+    # A key can also have `-` and `_` in it, and be cut into short pieces by them. Then one of these is made of no words.
+    for part in _BETWEEN_DOTS.findall(value):
+        pieces = [one for one in _PIECES.split(part) if one]
+        if sum(map(len, pieces)) >= 10 and any(
+            len(one) > 3 and not _MADE_OF_WORDS.fullmatch(one) for one in pieces
+        ):
+            return True
+    return False
 
 
 _RUN: Final = re.compile(r"[A-Za-z0-9]{12,}")
+_BETWEEN_DOTS: Final = re.compile(r"[\w-]+")
+_PIECES: Final = re.compile(r"[_-]+")
+_MADE_OF_WORDS: Final = re.compile(
+    r"(?:[A-Z]?[a-z]{2,}+|[A-Z]++(?![a-z])|[A-Z]+(?=[A-Z][a-z])|\d++)++"
+)
 
 
 def _turns(these: Sequence[object]) -> int:
@@ -271,78 +285,96 @@ def _perhaps(text: str, program: bool) -> bool:
 
 # --- sql --------------------------------------------------------------------------------------------------------------
 
-# What is no statement: comments, texts, and the bodies of functions between two dollar signs.
+# What is no statement: comments, texts, names in signs, and what begins the body of a function. What MySQL writes as
+# `/*! … */` is no comment for it. One without an end goes as far as the file.
 _ASIDE: Final = re.compile(
-    r"--[^\n]*|/\*.*?\*/|(?<!\w)e'(?:[^'\\]|\\.|'')*'|(?P<text>'(?:[^']|'')*')|\"(?:[^\"]|\"\")*\"|(?P<body>\$(?P<tag>\w*)\$.*?\$(?P=tag)\$)",
+    r"--[^\n]*|/\*(?!!).*?(?:\*/|\Z)|(?<!\w)e'(?:[^'\\]|\\.|'')*'|(?P<text>'(?:[^']|'')*')"
+    r"|\"(?P<name>(?:[^\"]|\"\")*)\"|`(?P<called>[^`]*)`|(?P<body>\$\w*\$)",
     re.S | re.I,
 )
-# Its body can stand between single signs too, or right behind it.
-_PROGRAM: Final = re.compile(
-    r"\bcreate\b(?:(?!\btrigger\b)[^;])*?\b(?:function|procedure)\b", re.I
+# With one sign too few or too many, texts and statements change places from there on.
+_CHANGED_PLACES: Final = re.compile(
+    r"[;\n]\s*(?:copy|create|insert|merge|replace|select|update)\b", re.I
 )
+_VALUE_HERE: Final = "\0"
+_NAME_HERE: Final = " q "
+_A_NAME: Final = re.compile(r"[^\W\d]\w*")
+_SQL_ENDS: Final = re.compile(r";|^[ \t]*go[ \t]*$", re.I | re.M)
 _DEFINES: Final = re.compile(
-    r"\s*(?:alter|analyze|begin|comment|commit|create|drop|end|grant|reindex|reset|revoke|set|start|vacuum)\b",
+    r"\s*(?:(?:alter|analyze|comment|create|drop|grant|reindex|reset|revoke|set|vacuum)\b"
+    r"|(?:begin|commit|end|start)\b[\w\s,]*\Z)",
     re.I,
 )
-# What brings rows along in one of these: a list of them, a table made from a question, and a command of psql. A partition
-# is `for values`, and that is a bound.
-_ROWS: Final = re.compile(
-    r"(?<!\bfor )\bvalues\b|\btable\b.*\bas\s*\(?\s*(?:execute|select|table|values|with)\b|\\",
-    re.I | re.S,
+_WORDS: Final = re.compile(
+    rf"""(?P<new>\b(?:alter|create)\b)
+    |\b(?:(?P<table>table)|(?P<shows>event|rule|trigger|view)|(?P<runs>function|macro|package|procedure)
+      |(?P<policy>policy)|(?P<other>aggregate|database|domain|extension|index|role|schema|sequence|server|type|user))\b
+    |(?P<grants>\b(?:grant|revoke)\b[\w\s,()]{{0,500}}?\bon\b)
+    |(?P<asks>\bselect\b)
+    |(?P<bound>\bfor\s+values\b)
+    |(?P<fills>\\|\bvalues\b|\b(?:insert|merge|replace)\s+into\b
+      |\bupdate\s+[\w\[\]]+(?:\s*\.\s*[\w\[\]]+)*(?:\s+(?:as\s+)?\w+)?\s+set\b)
+    |(?P<copies>\bas\b[\s(]*(?:execute|table|with)\b)
+    |(?P<value>{_VALUE_HERE}|(?<![\w.])(?![01](?![\w.]))\d)""",
+    re.I | re.X,
 )
 
 
 def only_defines(text: str) -> bool:
-    """Whether every statement is known to define something and to bring no rows along. A body between dollar signs is a
-    program. Whoever wants to know what it holds would have to understand all of it, so such a file stays out."""
-    body = False
+    """Whether every statement is known to define something and to bring no rows along.
+
+    Nobody here understands all of SQL, and what is in doubt stays out. So a file with the body of a function does, and one
+    whose texts do not end where they should. A view, a rule or a trigger goes in only without a value of its own, because
+    nothing else tells `select 'kim', 7` from a condition."""
+    doubt = False
 
     def plain(found: re.Match[str]) -> str:
-        nonlocal body
-        # Whether a stroke before the sign ends a text or not is another thing in each database.
-        doubt = "\\'" in (found["text"] or "")
-        body = body or doubt or found["body"] is not None
-        return " '' " if found[0][-1] == "'" and found[0][0] in "'eE" else " "
+        nonlocal doubt
+        its, name = found[0], found["name"] or found["called"]
+        if name:
+            doubt |= ";" in name or "\n" in name
+            # Some databases take it for a text if nothing has this name.
+            return _NAME_HERE if _A_NAME.fullmatch(name) else _VALUE_HERE
+        if its[-1] == "'" and its[0] in "'eE":
+            # Whether a stroke before the sign ends a text or not is another thing in each database.
+            doubt |= its[0] == "'" and "\\'" in its or bool(_CHANGED_PLACES.search(its))
+            # Behind the text of `'the user's name'` a word goes on.
+            doubt |= text[found.end() : found.end() + 1].isalnum()
+            return _VALUE_HERE
+        begun = its[0] == "/" and its[-2:] != "*/"
+        doubt |= begun or found["body"] is not None
+        return " "
 
     rest = _ASIDE.sub(plain, text)
-    return not (body or _PROGRAM.search(rest)) and all(
-        _DEFINES.match(one) and not (_ROWS.search(one) or _made_of_rows(one))
-        for one in rest.split(";")
+    if doubt or any(one in rest for one in "'\"`"):
+        return False
+    return all(
+        _DEFINES.match(one) and not _brings_rows(one)
+        for one in _SQL_ENDS.split(rest)
         if one.strip()
     )
 
 
-_VIEW: Final = re.compile(r"\b(?:view|rule)\b", re.I)
-# A value that is written there is a text, of which only its signs are left, or a number.
-_QUESTION: Final = re.compile(
-    r"[()]|\b(?:select|from(?!\s+dual\b))\b|''|(?<![\w.])\d", re.I
-)
-
-
-def _made_of_rows(statement: str) -> bool:
-    """Whether a view or a rule has a `select` that asks no table and has values of its own: `select 'kim', 7`."""
-    if not _VIEW.search(statement):
-        return False
-    # Of each pair of brackets that is open: whether it has a `select`, whether that one asks a table, and has a value.
-    open_ = [[False, False, False]]
-    for found in _QUESTION.finditer(statement):
-        select, asks, value = open_[-1]
-        match found[0].lower():
-            case "(":
-                open_.append([False, False, False])
-            case ")":
-                if select and value and not asks:
+def _brings_rows(statement: str) -> bool:
+    """Whether a statement has rows of its own or takes them from somewhere, or is a program that nobody reads here."""
+    what, asked = "", False
+    for found in _WORDS.finditer(statement):
+        match kind := found.lastgroup:
+            case "new":
+                what, asked = "new", False
+            case "table" | "shows" | "runs" | "policy" | "other" if what == "new":
+                # Only the first of these words says what is made. Those behind it can be names.
+                if kind == "runs":
                     return True
-                open_.pop()
-                open_ = open_ or [[False, False, False]]
-                # What is handed over in a call is a value of the `select` around it.
-                open_[-1][2] |= value and not select
-            case "select":
-                if select and value and not asks:
-                    return True
-                open_[-1] = [True, False, False]
-            case "from":
-                open_[-1][1] = True
+                what = kind
+            case "asks" | "copies" if what == "table":
+                return True
+            case "asks":
+                asked = True
+            case "fills":
+                return True
+            case "value" if what == "shows" or asked and what != "policy":
+                return True
             case _:
-                open_[-1][2] = True
-    return any(select and value and not asks for select, asks, value in open_)
+                pass
+    return False

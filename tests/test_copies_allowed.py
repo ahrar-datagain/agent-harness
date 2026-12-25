@@ -108,6 +108,11 @@ def test_a_path_that_holds_a_secret_stays_out() -> None:
         ('{"val": "Ab3Cd4Ef5Gh6"}', True),
         ('{"tok": "v1.AbCdEfGhIjKlMnOpQrStUvWxYz"}', True),
         ('{"tok": "v1.kQxWvTbNmZpLrHsD"}', True),
+        # Cut into short pieces by its own signs.
+        ('{"tok": "v1.hjibpwXgq_AKWBlS"}', True),
+        ('{"tok": "aXbqpLwRtk.QmZpwyTrgx.pWqkRtyLmn"}', True),
+        ('{"font": "OpenSans-Regular", "b": "Open-Sans-Bold"}', False),
+        ('{"size": "heading-h1-bold", "b": "spacing.2xs.mobile"}', False),
         ('{"red": "{color.backgroundPrimaryHover.default}"}', False),
         ('{"size": "space.2xL.value"}', False),
         ('{"is": "component.buttonPrimaryBackgroundColorHover.value"}', False),
@@ -272,10 +277,20 @@ def test_the_search_for_rows_grows_with_the_text_and_no_faster() -> None:
         "view ",
         "(select 1 from ",
         ")",
+        "/* ",
+        "$a$ $b$ ",
+        "'",
+        "`",
+        "create ",
+        "create table ",
+        "update a . b ",
+        "as  ",
+        "\n",
     ):
         begin = time.process_time()
-        text = f"create view v as {one * (290_000 // len(one))}"
-        copies_allowed.content(text.encode(), "sql")
+        for before in ("create view v as ", "begin ", "create table t as "):
+            text = before + one * (290_000 // len(one))
+            copies_allowed.content(text.encode(), "sql")
         assert time.process_time() - begin < 3, one
 
 
@@ -304,7 +319,101 @@ def test_the_search_for_rows_grows_with_the_text_and_no_faster() -> None:
         ("CREATE VIEW v AS WITH x AS (SELECT 'kim' AS a) SELECT a FROM x;", False),
         ("CREATE VIEW v AS SELECT 'row 1' FROM dual;", False),
         ("CREATE RULE r AS ON UPDATE TO a DO ALSO INSERT INTO b SELECT 'x';", False),
-        ("CREATE VIEW v AS SELECT a, 'x' AS b FROM c WHERE d > 5;", True),
+        # Nobody tells a value in a condition from one in a row. So any keeps it out, except 0 and 1.
+        ("CREATE VIEW v AS SELECT a, 'x' AS b FROM c;", False),
+        ("CREATE VIEW v AS SELECT a FROM c WHERE d > 5;", False),
+        ("CREATE VIEW v AS SELECT coalesce(a, 0) FROM c WHERE d = 1 LIMIT 1;", True),
+        ("CREATE VIEW v AS SELECT 10;", False),
+        ("CREATE VIEW v AS SELECT 1.5;", False),
+        ("CREATE VIEW v AS SELECT a FROM unnest(ARRAY['kim', 'jo']) a;", False),
+        (
+            "CREATE VIEW v AS SELECT * FROM jsonb_to_recordset('[{}]') AS x(a int);",
+            False,
+        ),
+        ("CREATE VIEW v AS SELECT * FROM b, string_to_table('kim,jo', ',');", False),
+        ("CREATE VIEW v AS SELECT * FROM generate_series(1, 7);", False),
+        ("CREATE VIEW v AS SELECT 'kim' FROM sys.dual;", False),
+        ("CREATE VIEW v AS SELECT 'kim' FROM \"dual\";", False),
+        ("ALTER VIEW v AS SELECT 'kim';", False),
+        ("CREATE VIEW v AS SELECT $$kim$$ FROM b;", False),
+        ('CREATE VIEW "v" AS SELECT "a"."b" FROM "c" AS "a";', True),
+        ("CREATE VIEW `v` AS SELECT `a`.`b` FROM `c` AS `a`;", True),
+        # Some databases take a name that nothing has for a text.
+        ('CREATE VIEW v AS SELECT "Kim Doe", "123-45";', False),
+        ("COMMENT ON VIEW v IS 'x'; DROP VIEW v; ALTER VIEW v RENAME TO w;", True),
+        ("GRANT SELECT ON a TO 'kim'@'h'; REVOKE ALL ON VIEW v FROM b;", True),
+        # What stands behind the word that says what is made can be a name.
+        ("CREATE TYPE event AS ENUM ('a'); CREATE TABLE rule (a int DEFAULT 7);", True),
+        ("CREATE INDEX i ON event (a) WHERE b = 'x';", True),
+        # A rule and a trigger can hold a program.
+        ("CREATE RULE r AS ON INSERT TO a DO ALSO UPDATE b SET c = d;", False),
+        ("CREATE RULE r AS ON DELETE TO a DO INSTEAD NOTHING;", True),
+        (
+            "CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO b SELECT c FROM d; END;",
+            False,
+        ),
+        (
+            "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE b SET c = 'kim'; END;",
+            False,
+        ),
+        ("CREATE TRIGGER t AFTER INSERT ON a EXECUTE FUNCTION f('kim');", False),
+        ("BEGIN UPDATE b SET c = 'kim'; END;", False),
+        ("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY; END;", True),
+        (
+            "CREATE TABLE a (b int REFERENCES c ON UPDATE SET NULL ON DELETE SET NULL);",
+            True,
+        ),
+        (
+            "CREATE TABLE a (b int REFERENCES c ON UPDATE CASCADE ON DELETE SET NULL);",
+            True,
+        ),
+        ("CREATE PACKAGE p AS a varchar2(9) := 'kim';", False),
+        # A table made from a question, also without the word between them.
+        ("CREATE TABLE a SELECT 'kim', '123';", False),
+        ("CREATE TABLE a AS TABLE b;", False),
+        ("CREATE TABLE a AS EXECUTE b('kim');", False),
+        ('CREATE TABLE "a" SELECT "kim";', False),
+        ("GRANT SELECT ON TABLE a TO b;", True),
+        # Some have no sign between two statements.
+        ("DROP TABLE a\nGO\nUPDATE b SET c = 'kim'\nGO\n", False),
+        ("DROP TABLE a\nGO\nEXEC b 'kim'\nGO\n", False),
+        ("BEGIN EXEC b 'kim'; END;", False),
+        ("DROP TABLE a\nUPDATE dbo.[b] SET c = 'kim'", False),
+        ("CREATE INDEX i ON a (b)\nINSERT INTO c SELECT 'kim' FROM d", False),
+        ("DROP TABLE a\nSELECT 'kim' AS b INTO c", False),
+        ("CREATE INDEX i ON a (b)\nSELECT 'kim' AS b INTO c", False),
+        ("GRANT SELECT ON a TO b\nSELECT 'kim' AS b INTO c", False),
+        ("CREATE TYPE a AS ENUM ('b')\nSELECT 'kim' AS b INTO c", False),
+        ("GRANT SELECT (a, b), UPDATE ON c TO 'kim'@'h';", True),
+        ("CREATE TABLE a (b int)\nGO\nCREATE INDEX i ON a (b)\nGO\n", True),
+        # One sign too few or too many, and everything behind it changes places.
+        (
+            "COMMENT ON TABLE a IS 'user's table';\nINSERT INTO b VALUES ('kim', '12');",
+            False,
+        ),
+        (
+            "COMMENT ON TABLE a IS 'the users' table';\nINSERT INTO b VALUES ('O'Neil');",
+            False,
+        ),
+        (
+            "CREATE TABLE a (b text DEFAULT 'it's');\nINSERT INTO b VALUES ('kim', '12');",
+            False,
+        ),
+        ("COMMENT ON TABLE a IS 'users' ';\nCREATE VIEW v AS SELECT 'kim' ' '", False),
+        (
+            "COMMENT ON TABLE a IS 'the users' table';\nINSERT INTO b VALUES ('+49 1' ');",
+            False,
+        ),
+        ("COMMENT ON TABLE a IS 'user's';\nCALL f('kim', 'jo's');", False),
+        ("CREATE VIEW v AS SELECT 'kim, jo, bo", False),
+        ('CREATE VIEW v AS SELECT "kim, jo, bo', False),
+        ('ALTER TABLE "a RENAME TO b;\nALTER TABLE " ADD c int;', False),
+        ("CREATE TABLE a (b int); /* INSERT INTO a VALUES ('kim')", False),
+        ("CREATE TABLE a (b int); /*/ INSERT INTO a VALUES ('kim')", False),
+        ("/* a */ CREATE TABLE a (b int); /**/", True),
+        # For the database that writes it this is no comment.
+        ("/*!50001 CREATE VIEW v AS SELECT 'kim' */;", False),
+        ("COMMENT ON TABLE a IS 'one; two, and\nthe user''s';", True),
         ("CREATE VIEW v AS SELECT now() AS a, current_user AS b;", True),
         (
             "CREATE MATERIALIZED VIEW v AS SELECT a.b FROM a JOIN (SELECT c FROM d) e ON true;",

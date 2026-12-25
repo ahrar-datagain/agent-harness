@@ -2430,6 +2430,77 @@ def test_a_table_of_something_gone_that_lost_its_end_is_named(
                 assert text(root, its).startswith("NOT COMPLETE") == cut, n
 
 
+@pytest.mark.parametrize(
+    ("knows", "after", "new_rule"),
+    [(one, b"commit\t", False) for one in ("both", "no commits", "no week", "one")]
+    + [(one, b"files\t", False) for one in ("both", "no commits", "no week")]
+    + [(one, b"commit\t", True) for one in ("both", "no commits", "one")]
+    + [(one, b"files\t", True) for one in ("both", "no commits")],
+)
+def test_a_week_that_lost_a_state_says_so_whatever_the_list_knew(
+    repo: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    knows: str,
+    after: bytes,
+    new_rule: bool,
+) -> None:
+    """After a run that was cut off, or one of an earlier version, only the table says which states there were."""
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    base = repo("rev-parse", "HEAD")
+    for name in ("older", "newer"):
+        repo.commit(f"{name}.py", f"{name} = 1\n")
+        repo("update-ref", f"refs/keep/{name}", "HEAD")
+        repo("reset", "-q", "--hard", base)
+    gone = repo("rev-parse", "refs/keep/older")[:12]
+    root, state = copied()
+    ((week, its),) = state["repos"]["~/work/shop"]["old"].items()
+    old = state["repos"]["~/work/shop"]["old"]
+    if knows == "no commits":
+        del old[week]["commits"]
+    elif knows == "no week":
+        del old[week]
+    elif knows == "one":
+        old[week]["commits"].remove(gone)
+    (root / "state.json").write_text(json.dumps(state))
+    # The second one in the table has lost its name, or it is gone and the first one has lost its files.
+    at = root / f"{its['text']}.files"
+    raw = at.read_bytes()
+    end = raw.rindex(after) if after == b"commit\t" else raw.index(after) + 10
+    at.write_bytes(raw[:end])
+    repo("update-ref", "-d", "refs/keep/older")
+    said = f"lost 1 older state: {gone}" if knows == "both" else copies_text.CUT_OFF
+    if new_rule:
+        # After an update the copy is made anew before anybody looks at a table.
+        words(monkeypatch, "another")
+    for _ in range(3):
+        root, state = copied()
+        assert state["repos"]["~/work/shop"]["old"][week]["states"] == 1
+        assert any(said in one for one in missing(root))
+        listed = (root / "LIST.txt").read_text()
+        assert "Of the old states that projects keep 1 file needs a look." in listed
+
+
+def test_a_week_that_lost_a_state_that_is_still_there_has_lost_nothing(
+    repo: Repo,
+) -> None:
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    base = repo("rev-parse", "HEAD")
+    for name in ("one", "two"):
+        repo.commit(f"{name}.py", f"{name} = 1\n")
+        repo("update-ref", f"refs/keep/{name}", "HEAD")
+        repo("reset", "-q", "--hard", base)
+    root, state = copied()
+    (its,) = state["repos"]["~/work/shop"]["old"].values()
+    at = root / f"{its['text']}.files"
+    raw = at.read_bytes()
+    second = raw.index(b"form\t", 10)
+    for end in (0, 3, second + 7, raw.index(b"commit\t", second), len(raw) - 1):
+        at.write_bytes(raw[:end])
+        root, state = copied()
+        (its,) = state["repos"]["~/work/shop"]["old"].values()
+        assert at.read_bytes() == raw and not its["lacks"], end
+
+
 @pytest.mark.parametrize("how", ["closed", "folder"])
 def test_a_table_that_cannot_be_read_ends_no_run(
     repo: Repo, t3: T3, monkeypatch: pytest.MonkeyPatch, how: str

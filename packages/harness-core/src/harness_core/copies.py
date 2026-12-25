@@ -756,33 +756,41 @@ class _Repo:
             for piece, found in self.weeks.get(week, ())
         ]
         now = {one.about["commit"] for one in states}
-        raw = files.read_bytes(self.store.root / f"{text}.files") or b""
+        was: Row = self.before.get("old", {}).get(week, {})
+        raw = files.read_bytes(self.store.root / f"{text}.files")
+        found = copies_text.tables(raw or b"")
         # Of a table that has lost its end the last one can be without a commit. Then it says nothing at all.
-        before = [one for one in copies_text.tables(raw) if one.about.get("commit")]
-        before = [one for one in before if one.about["commit"] not in now]
+        named = {one.about["commit"]: one for one in found if one.about.get("commit")}
+        before = [one for commit, one in named.items() if commit not in now]
         states += before
+        states.sort(key=lambda one: (-int(one.about.get("when", 0)), one.about["name"]))
+        # The list knows them too, so nobody takes a table that has lost some for a whole one.
+        has = [one.about["commit"][:12] for one in states]
+        lost = [one for one in was.get("commits", []) if one not in {*has}]
+        cut = bool(was.get("cut"))
+        if raw is not None and not copies_text.whole(found):
+            # If the list does not know what was there, or a state without a name is neither one that is here now nor one that
+            # the list misses, something else is lost. From then on the list remembers that.
+            nameless = len(named) < len(found) and now <= {*named} and not lost
+            cut |= "commits" not in was or nameless
         if not states:
             # Somebody took its table away. The list says so.
             return self.before["old"][week]
-        states.sort(key=lambda one: (-int(one.about.get("when", 0)), one.about["name"]))
         earlier = {one.about["commit"] for one in before}
         said = copies_text.states(self.name, week, states, earlier)
         self.store.put(f"{text}.txt", _bytes(said))
         self.store.put(
             f"{text}.files", b"\n".join(copies_text.table(*one) for one in states)
         )
-        # The list knows them too, so nobody takes a table that has lost some for a whole one.
-        has = [one.about["commit"][:12] for one in states]
-        was = self.before.get("old", {}).get(week, {}).get("commits", [])
-        lost = [one for one in was if one not in {*has}]
         plain = [copies_text.lost(lost)] if lost else []
-        if before and not copies_text.whole(before):
+        if cut or before and not copies_text.whole(before):
             plain.append(copies_text.CUT_OFF)
         return {
             "text": text,
             "states": len(states),
             "earlier": len(earlier),
             "commits": has + lost,
+            "cut": cut,
             "lacks": self._lacks((one for _, found in states for one in found), *plain),
         }
 

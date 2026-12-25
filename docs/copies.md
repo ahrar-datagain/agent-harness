@@ -98,8 +98,10 @@ not copied.
 | Anywhere | never pictures, `pdf`, office files, archives, recordings, fonts and dumps |
 
 What stays out is named. The full lists of endings are in `copies_allowed.py`. An `sql` file goes in only if every statement in it
-defines something and brings no rows along. Whoever else takes unfinished work along asks the same rule, and reads an open file
-only with `open_file.py`.
+defines something and brings no rows along. What is in doubt stays out: the body of a function, texts that do not end where
+they should, and a view, a rule or a trigger with any value of its own but 0 and 1.
+
+Whoever else takes unfinished work along asks the same rule, and reads an open file only with `open_file.py`.
 
 Every version of a file goes through the same questions, whether it is open, staged, committed or what stood there before: first its
 name, then its size, and only then what is in it. The lines that changed are worked out from what came through there. So a deleted
