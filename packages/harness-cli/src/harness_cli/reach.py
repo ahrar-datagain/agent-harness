@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from harness_core import calm_git, parity, radar, reach, screen
+from harness_core import calm_git, parity, radar, reach, screen, seams
 from harness_core.errors import HarnessError
 
 _LITTLE_USE = (
@@ -133,6 +133,71 @@ def _data(found: reach.Reach, top: int, loose: int) -> dict[str, Any]:
     }
 
 
+def _lists(files: Sequence[Path]) -> list[str]:
+    found: list[str] = []
+    for path in files:
+        try:
+            found.append(path.read_text())
+        except (OSError, UnicodeDecodeError) as exc:
+            why = exc.strerror if isinstance(exc, OSError) else "it is no text"
+            raise ValueError(f"{screen.name(path)} can't be read: {why}") from None
+    return found
+
+
+def _seams_data(found: seams.Seams) -> dict[str, Any]:
+    def row(one: seams.Shared | seams.Use) -> dict[str, Any]:
+        said = one._asdict()
+        return {
+            key: _exact(value) if isinstance(value, str) else value
+            for key, value in said.items()
+        }
+
+    return {
+        "start": found.start,
+        "end": found.end,
+        "start_is_in_end": not found.apart,
+        "needed": found.needed,
+        "why": found.why,
+        "pieces": [one._asdict() for one in found.parts],
+        "in_no_list": found.loose,
+        "solved_in_a_merge": found.solved,
+        "begun_with_unknown": found.unknown,
+        "pairs": [
+            {
+                "a": one.a.name,
+                "b": one.b.name,
+                "files": [row(some) for some in one.files],
+                "uses": [row(some) for some in one.uses],
+                "near": one.near,
+                "names": one.names,
+            }
+            for one in found.pairs
+        ],
+        "order": seams.text(found) if found.needed else "",
+    }
+
+
+def _seams(repo: Path, start: str, end: str, files: Sequence[Path], data: bool) -> int:
+    """The order for whoever reads where the pieces of a version meet. It starts nobody."""
+    try:
+        found = seams.look(repo, start, end, _lists(files))
+    except HarnessError as exc:
+        if exc.code not in seams.HINTS:
+            raise
+        print(seams.HINTS[exc.code].format_map(exc.detail), file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if data:
+        print(json.dumps(screen.data(_seams_data(found))))
+    elif found.needed:
+        print(seams.text(found), end="")
+    else:
+        print(f"Nothing to read: {found.why}")
+    return 0
+
+
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="harness reach", description=__doc__, allow_abbrev=False
@@ -153,6 +218,14 @@ def run(argv: Sequence[str]) -> int:
         metavar="N",
         help=f"how many are shown, {reach.SHOWN} without it",
     )
+    parser.add_argument(
+        "--pieces",
+        type=Path,
+        action="append",
+        metavar="FILE",
+        help="print the order for a reader of the places where the pieces of a version meet. BASE is the last version whose seams "
+        "were read, TIP the version, and the file says which commits belong to which piece. Once for each version in between",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.top is not None and args.top < 1:
@@ -162,6 +235,14 @@ def run(argv: Sequence[str]) -> int:
         base, dots, tip = args.range.partition("..")
         if dots and tip.startswith("."):
             parser.error("two dots, as in BASE..TIP")
+        if args.pieces:
+            if args.top is not None:
+                parser.error("--top is not for --pieces")
+            if not base or not tip:
+                parser.error(
+                    "--pieces needs both: the last version whose seams were read, and this one, as in BASE..TIP"
+                )
+            return _seams(repo, base, tip, args.pieces, args.json)
         tip = tip or "HEAD"
         found = reach.look(repo, base or _start(repo), tip)
         # A branch without a commit has none.

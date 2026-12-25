@@ -13,7 +13,7 @@ import math
 import os
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -149,8 +149,13 @@ class Reach(NamedTuple):
     """All that have something rare in common, the likeliest first."""
 
 
+def is_program(path: str) -> bool:
+    """Tests as well, and what a program has made."""
+    return path.rpartition(".")[2].lower() in _CODE
+
+
 def is_code(path: str) -> bool:
-    return path.rpartition(".")[2].lower() in _CODE and not _TEST.search(path)
+    return is_program(path) and not _TEST.search(path)
 
 
 def _is_python(path: str) -> bool:
@@ -305,7 +310,7 @@ def _commit(repo: Path, said: str) -> str:
     raise HarnessError("reach_commit_unknown")
 
 
-def _texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, str]]:
+def texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, str]]:
     """The text of each of these files, one after the other. One question to Git for all of them."""
     asked = "".join(f"{blob}\n" for _, blob in blobs).encode()
     raw = calm_git.look(repo, "cat-file", "--batch", data=asked) if blobs else b""
@@ -320,13 +325,15 @@ def _texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, 
         at = head + size + 2
 
 
-def _all_files(repo: Path, tip: str) -> list[tuple[str, str]]:
+def programs(
+    repo: Path, tip: str, counts: Callable[[str], bool] = is_code
+) -> list[tuple[str, str]]:
     """Each program file of this commit with its blob."""
     found: list[tuple[str, str]] = []
     for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", tip).split(b"\0"):
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
-        if row and is_code(path):
+        if row and counts(path):
             mode, _, blob, size = said.decode().split()
             if mode.startswith("100") and int(size) <= LARGEST:
                 found.append((path, blob))
@@ -343,7 +350,9 @@ class _Change(NamedTuple):
     """The lines before and after it. Where one side has none, its last line is before its first."""
 
 
-def _changes(repo: Path, base: str, tip: str) -> list[_Change]:
+def _changes(
+    repo: Path, base: str, tip: str, counts: Callable[[str], bool]
+) -> list[_Change]:
     # Only programs, so that nobody waits for the difference of a large file of data. A renamed file is still the same.
     plain = ("-r", "-z", "--raw", "--no-abbrev", "-p", "-U0", "-M", "--no-color")
     only = [f":(icase)*.{ending}" for ending in _CODE]
@@ -365,13 +374,13 @@ def _changes(repo: Path, base: str, tip: str) -> list[_Change]:
             for m, blob in ((old_mode, old), (mode, new))
         )
         # What was a test, or no program, is new as a whole.
-        moved_in = was != name and not is_code(os.fsdecode(was))
+        moved_in = was != name and not counts(os.fsdecode(was))
         one = os.fsdecode(name), "" if moved_in else old, new, moved_in
         files += [one] * (1 + (kind[0] == "T"))
     found: dict[str, _Change] = {}
     parts = re.split(rb"^diff --git .*$", patch, flags=re.M)[1:]
     for (path, old, new, moved_in), part in zip(files, parts, strict=True):
-        if not is_code(path):
+        if not counts(path):
             continue
         one = found.setdefault(path, _Change(path, old, new, []))
         if moved_in:
@@ -400,11 +409,14 @@ def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
     return any(a <= d and c <= b for a, b in some for c, d in others)
 
 
-def changed(repo: Path, base: str, tip: str) -> Changed:
-    """The places in which one of the changed lines lies. Of lines that are only gone it is the place that had them."""
-    changes = _changes(repo, base, tip)
+def changed(
+    repo: Path, base: str, tip: str, counts: Callable[[str], bool] = is_code
+) -> Changed:
+    """The places in which one of the changed lines lies. Of lines that are only gone it is the place that had them.
+    `counts` says which files are looked at."""
+    changes = _changes(repo, base, tip, counts)
     sides = [
-        dict(_texts(repo, [one for one in some if one[1]]))
+        dict(texts(repo, [one for one in some if one[1]]))
         for some in (
             [(one.path, one.old) for one in changes],
             [(one.path, one.new) for one in changes],
@@ -580,10 +592,10 @@ def look(repo: Path, base: str, tip: str) -> Reach:
     work = changed(repo, base, tip)
     if not work.places:
         return Reach(base, tip, count, [], 0, 0, [], [])
-    files = _all_files(repo, tip)
+    files = programs(repo, tip)
     places = {
         (path, one.name): one
-        for path, text in _texts(repo, files)
+        for path, text in texts(repo, files)
         for one, _ in read(path, text).places
     }
     own = list(work.places.values())
