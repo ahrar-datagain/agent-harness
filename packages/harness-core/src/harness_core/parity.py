@@ -560,7 +560,7 @@ def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
     return [ref for ref in asked if ref in having]
 
 
-# With more of the lowest commits it is quicker to read the whole history once than to compare each with all others.
+# With more than these it is quicker to read the whole history once than to compare each with all others.
 _FEW: Final = 16
 
 
@@ -591,7 +591,7 @@ def overlooked(
         whole = read(repo, "rev-list", "--stdin", data=lines([*without]))
         return above.keys() & {*whole.decode("ascii").split()}
 
-    if len(low) <= _FEW:
+    if len(low) + len(without) <= _FEW:
         with suppress(HarnessError):
             if none():
                 return set()
@@ -618,6 +618,20 @@ def outside(
     return above
 
 
+def ahead_behind(repo: Path, one: str, other: str) -> tuple[int, int]:
+    """How many commits the first has that the other lacks, and the other way round. If there are none, that is one read."""
+    how = ("rev-list", "--left-right", "--parents", f"{one}...{other}", "--")
+    sides: dict[str, dict[str, list[str]]] = {"<": {}, ">": {}}
+    for row in read(repo, *how).decode("ascii").splitlines():
+        commit, *parents = row[1:].split()
+        sides[row[0]][commit] = parents
+    ahead, behind = sides.values()
+    return (
+        len(ahead) - len(overlooked(repo, ahead, [other])),
+        len(behind) - len(overlooked(repo, behind, [one])),
+    )
+
+
 def reached(
     repo: Path,
     head: str,
@@ -625,7 +639,7 @@ def reached(
     *,
     trees: dict[str, str] | None = None,
 ) -> set[str]:
-    """Which commits the pinned head holds, in two reads regardless of source count.
+    """Which commits the pinned head holds, in as many reads for one as for all.
 
     A dropped candidate cannot answer for its peers. Keep missing objects out
     of rev-list, and let callers distinguish them by their absent tree.
@@ -655,12 +669,7 @@ def reached(
             raise HarnessError("parity_scan_failed")
         known[commit] = oid(tree.removeprefix("tree "))
     wanted = set(known).intersection(commits)
-    outside = read(
-        repo, "rev-list", "--stdin", data=lines([*sorted(wanted), "^" + head])
-    )
-    wanted.difference_update(
-        oid(value) for value in outside.decode("ascii").splitlines()
-    )
+    wanted -= outside(repo, sorted(wanted), [head]).keys()
     if trees is not None:
         trees.update(known)
     return wanted
@@ -1227,17 +1236,7 @@ def _scan(
             if not head.strip("0"):
                 issue("head_unknown", status)
             else:
-                ahead, behind = map(
-                    int,
-                    read(
-                        repo,
-                        "rev-list",
-                        "--left-right",
-                        "--count",
-                        head + "..." + base,
-                        "--",
-                    ).split(),
-                )
+                ahead, behind = ahead_behind(repo, head, base)
                 result.update(ahead=ahead, behind=behind)
                 if ahead:
                     issue(
@@ -1363,9 +1362,7 @@ def _scan(
             here_behind = (
                 result["behind"]
                 if own is root
-                else int(
-                    read(repo, "rev-list", "--count", own["HEAD"] + ".." + base, "--")
-                )
+                else len(outside(repo, [base], [own["HEAD"]]))
             )
         result["here"] = own and {
             "branch": own.get("branch", "").removeprefix("refs/heads/") or None,

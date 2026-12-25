@@ -70,6 +70,30 @@ def test_what_a_branch_has_and_the_line_lacks(day: Day, behind: int) -> None:
     assert parity.outside(day.root, [tip], [line]) == {tip: [mine, line], mine: [old]}
     assert parity.outside(day.root, [old, line], [line, tip]) == {}
     assert parity.outside(day.root, [line], [tip]) == {}
+    assert parity.reached(day.root, line, {old, mine, tip}) == {old}
+
+
+@BEHIND
+def test_a_checkout_lacks_and_has_more_only_what_it_really_does(
+    day: Day, behind: int
+) -> None:
+    _, line, tip = merged(day, behind)
+    there = day.folder("b2")
+
+    def told() -> tuple[int, int, int]:
+        """How far the root is ahead of the line and behind it, and how far this folder is behind."""
+        row = parity.leftovers_snapshot(day.config, there)["repos"][0]
+        return row["ahead"], row["behind"], row["here"]["behind"]
+
+    day.git(day.root, "merge", "-q", "--ff-only", "b1")
+    assert told() == (2, 0, 0)
+    day.publish(tip)
+    assert told() == (0, 0, 2)
+    day.git(day.root, "checkout", "-qB", "main", line)
+    assert told() == (0, 2, 2)
+    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
+        assert parity.ahead_behind(day.root, line, line) == (0, 0)
+    assert runs.call_count == 1
 
 
 @BEHIND
@@ -125,6 +149,11 @@ def test_a_thousand_branches_take_as_many_questions_as_one(
     with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
         assert parity.outside(day.root, published, [line]) == {}
     assert runs.call_count == 1
+    with patch.object(parity, "read", wraps=parity.read) as asked:
+        assert len(parity.outside(day.root, [line], tips)) == 9
+    # To compare each with all others takes Git much longer than to read a history, if there are a thousand.
+    last = "merge-base" if number == 1 else "rev-list"
+    assert [call.args[1] for call in asked.call_args_list] == ["rev-list", last]
 
 
 def forget(day: Day, commit: str) -> None:
@@ -228,6 +257,8 @@ def test_in_any_history_with_any_dates_the_parents_alone_decide(day: Day) -> Non
         given = [ids[one] for one in tips], [ids[one] for one in without]
         found = parity.outside(day.root, *given)
         assert found.keys() == right
+        two = (len(has(last[:1]) - has(last[1:2])), len(has(last[1:2]) - has(last[:1])))
+        assert parity.ahead_behind(day.root, *(ids[one] for one in last[:2])) == two
         place = {commit: n for n, commit in enumerate(found)}
         assert all(place[c] < place.get(p, 99) for c, up in found.items() for p in up)
     print("Histories in which Git was wrong by itself:", wrong)

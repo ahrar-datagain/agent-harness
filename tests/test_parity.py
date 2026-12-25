@@ -734,7 +734,7 @@ def add_topics(repo: Path, start: str, first: int, end: int) -> None:
     git(repo, "fast-import", "--quiet", data=records)
 
 
-def test_reached_distinguishes_missing_from_unpublished_in_two_reads(
+def test_reached_distinguishes_missing_from_unpublished_in_as_many_reads_for_all(
     tmp_path: Path,
 ) -> None:
     from harness_core.errors import HarnessError
@@ -748,14 +748,15 @@ def test_reached_distinguishes_missing_from_unpublished_in_two_reads(
     ).splitlines()
     missing = "f" * len(head)
     counts: dict[int, int] = {}
-    for commits in ([old], [old, missing, *topics]):
+    for commits in ([old], [old, missing, topics[0]], [old, missing, *topics]):
         trees: dict[str, str] = {}
         with patch("subprocess.Popen", wraps=subprocess.Popen) as runs:
             assert parity.reached(repo, head, commits, trees=trees) == {old}
         counts[len(commits)] = runs.call_count
         assert set(trees) == {head, *commits} - {missing}
         assert trees[old] == git(repo, "rev-parse", old + "^{tree}")
-    assert counts == {1: 2, 1000: 2}
+    # One more where something is not published: whether Git has overlooked that it is.
+    assert counts == {1: 2, 3: 3, 1000: 3}
     print("Git calls by candidate count", counts)
     with pytest.raises(HarnessError, match="parity_scan_failed"):
         parity.reached(repo, missing, [old])

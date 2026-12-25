@@ -30,6 +30,10 @@ for example `api root behind=1`. If a line is named but the checkout
 cannot be compared with it, the brief says `behind unknown`. With no
 line, the brief omits that phrase. JSON reports `upstream_behind: null`
 in both cases. A measured zero stays zero in JSON.
+What a branch or the line lacks goes by the parents of the commits, never by
+their dates. `git log A..B` goes by the dates. So after a machine whose clock
+was behind has made commits, it can name some that `A` has, and the numbers
+here are lower.
 A task folder that holds some of a workspace's repositories
 is told about those. `harness radar` counts the files of the other checkouts
 in one line, `Other checkouts`. `parity_unowned_dirty` is one finding for

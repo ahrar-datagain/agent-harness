@@ -2436,7 +2436,8 @@ def test_the_cost_of_the_list_does_not_grow(
 ) -> None:
     """Two more for six branches with six commits each than for one with one.
 
-    That is the second batch, for the single commits. The batches double in size, as long
+    One of them asks whether Git has overlooked that a source is there as it was. The two
+    more are the second batch, for the single commits. The batches double in size, as long
     as there is time for it. A slow machine splits into more and smaller ones, and that is
     wanted: a batch that is cut off answers for none of its branches. Each branch that is
     reached gets the same answer. So the clock stands still here, or this would count how
@@ -2468,7 +2469,7 @@ def test_the_cost_of_the_list_does_not_grow(
         assert len([r for r in rows if r.command]) == len(rows)
         counts.append(started.call_count)
     print("Git processes for the list of landed branches", counts)
-    assert counts[0] <= 6 and counts[1] <= 8
+    assert counts[0] <= 7 and counts[1] <= 9
 
 
 @pytest.mark.parametrize("when", ["as the close begins", "inside its write", "silent"])

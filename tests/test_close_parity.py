@@ -2263,7 +2263,7 @@ def test_history_cost_follows_unshared_work(
 
     def measured(repo: Path, *args: str, **kwargs: Any) -> bytes:
         data = read(repo, *args, **kwargs)
-        if args[0] == "rev-list" and "--parents" in args:
+        if args[0] == "rev-list":
             walks.append(len(data.splitlines()))
         return data
 
@@ -2291,8 +2291,10 @@ def test_history_cost_follows_unshared_work(
                 )
                 assert not projected["ok"] and tip in str(projected["issues"])
             counts[common, size] = runs.call_count
-    # Each close reads its own work, and nothing of a branch that has none of that.
-    assert walks == [1, 0, 1000, 0] * 2 and len(set(counts.values())) == 1
+    # Each close reads its own work, first to see whether the line has it. It reads nothing of
+    # what both have, and nothing of a branch that has none of that work.
+    own = [read for size in (1, 1000) for read in (0, size, size, 0)]
+    assert walks == own * 2 and len(set(counts.values())) == 1
     print(
         "Source Git calls by shared and unshared counts", counts, "commits read", walks
     )
