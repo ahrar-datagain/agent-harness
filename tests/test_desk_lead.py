@@ -182,6 +182,50 @@ def test_a_dont_is_named_to_whoever_releases_and_not_only_to_the_lead(
     assert "[don't]" not in capsys.readouterr().out, "only one answer for a program"
 
 
+def test_if_nobody_can_say_who_leads_every_open_dont_is_named(
+    lead: Desk, writer: Desk, tmp_path: Any
+) -> None:
+    writer.say("--dont", "Don't release before the walk")
+    state = lead.on.config.state
+    lead.on.thread("other", own=False)
+    lead.on.look()
+    assert desk.donts(state, "mcp:other", tmp_path) == []
+    lead.on.sql("DROP INDEX orchestration_v2_projection_messages_latest_user_idx")
+    said = str(desk.donts(state, "mcp:other", tmp_path))
+    assert "Don't release before the walk" in said
+
+
+def test_an_agent_that_has_moved_still_hears_the_donts_of_its_lead(
+    lead: Desk, writer: Desk, another: Callable[[str], Machine], tmp_path: Any
+) -> None:
+    two = another("two")
+    launched(lead.on, "helper", "CHECK: puts versions together", "mcp:alpha")
+    Desk(lead.on, "helper", lead.cap).say("I put it together")
+    writer.say("--dont", "Don't release before the walk")
+    two.thread("delta", own=False)
+    gone: dict[str, Any] = {"handoff": {"state": "departed", "environmentId": two.id, "threadId": "mcp:delta"}}  # fmt: skip
+    lead.on.thread("helper", own=False, **gone)
+    lead.on.look()
+    two.look()
+    two.meets(lead.on)
+    two.here()
+    said = str(desk.donts(two.config.state, "mcp:delta", tmp_path))
+    assert "Don't release before the walk" in said
+
+
+def test_whoever_led_until_now_hears_once_that_somebody_else_does(
+    lead: Desk, writer: Desk, capsys: pytest.CaptureFixture[str]
+) -> None:
+    writer.say("Half done")
+    lead.on.thread("next", own=False)
+    lead.on.look()
+    Desk(lead.on, "next", capsys).run("take-over", "mcp:alpha")
+    said = lead.reads()
+    assert "Thread mcp:next leads in your place now" in said
+    assert "`harness desk take-over mcp:next`" in said
+    assert lead.reads(begins=True) == ""
+
+
 # ---- The rest that the reader found -------------------------------------------------------------------------------------
 
 

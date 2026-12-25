@@ -51,12 +51,8 @@ def _branch() -> tuple[str, str]:
 
 
 def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Address]:
-    title, lead = desk.about(mine)
-    lead = given or desk.last_lead(state, mine[1]) or lead
-    if not lead:
-        # T3 forgets who gave a thread its work when it moves. What the thread has said before still names them.
-        lines, asks = desk.world(state, mine[0]).said_by(mine)
-        lead = max(((x.when, x.lead) for x in (*lines, *asks)), default=(0, None))[1]
+    title, lead = desk.lead_of(state, desk.world(state, mine[0]), mine)
+    lead = given or lead
     if not lead:
         raise desk.No(
             "desk_no_lead",
@@ -174,8 +170,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     new = [line for line in lines if world.mark(line.key).seen < line.at]
     desk.seen(state, mine, new, [x for x in asks if world.mark(x.id).seen < x.at], now)
     if (heir := world.now(mine)) != mine:
-        other = f" --at {heir[0]}" if heir[0] != mine[0] else ""
-        out.append(f"Thread {heir[1]} leads in your place now. To lead again yourself: `harness desk take-over {heir[1]}{other}`.")  # fmt: skip
+        out.append(desk.heir_of(mine, heir))
     my_lines, my_asks = world.said_by(mine)
     my_asks = [ask for ask in my_asks if world.open(ask)]
     if my_asks or my_lines:

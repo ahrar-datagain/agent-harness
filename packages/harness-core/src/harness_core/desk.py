@@ -639,6 +639,8 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
             "INSERT OR REPLACE INTO desk_heirs VALUES(?, ?, ?)",
             ("\t".join(old), "\t".join(mine), now),
         )
+        # Whoever leads again can be told anew that somebody else does.
+        db.execute("DELETE FROM desk_told WHERE thread = ? AND what LIKE 'heir:%'", (mine[1],))  # fmt: skip
 
 
 # ---- What is shown ------------------------------------------------------------------------------------------------------
@@ -664,16 +666,29 @@ def message(world_: World, to: Address, text: str) -> str:
     return f'`t3_thread_send({there}threadId="{to[1]}", mode="auto", message={json.dumps(text, ensure_ascii=False)})`'
 
 
-def _above(world_: World, thread: str) -> set[Address]:
-    """This thread, and whoever has given it its work, up to the first that a person has begun."""
+def lead_of(state: Path, world_: World, mine: Address) -> tuple[str, Address | None]:
+    """What a thread of this machine is called, and who its lead is: whom it has written to last, or who began it."""
+    title, lead = about(mine)
+    lead = last_lead(state, mine[1]) or lead
+    if not lead:
+        # T3 forgets who gave a thread its work when it moves. What the thread has said before still names them.
+        lines, asks = world_.said_by(mine)
+        lead = max(((x.when, x.lead) for x in (*lines, *asks)), default=(0, None))[1]
+    return title, lead
+
+
+def _above(state: Path, world_: World, thread: str) -> set[Address] | None:
+    """This thread, and whoever has given it its work, up to the first that a person has begun. None, if T3 can't say it."""
     found, who = set[Address](), (world_.here, thread)
-    with suppress(No):
+    try:
         # harness: allow-loop-io a few steps up, and only on this machine
         while thread and (who := world_.now(who)) not in found:
             found.add(who)
-            if who[0] != world_.here or not (up := about(who)[1]):
+            if who[0] != world_.here or not (up := lead_of(state, world_, who)[1]):
                 break
             who = up
+    except No:
+        return None
     return found
 
 
@@ -706,11 +721,13 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
         ]
     said = [ask for ask in found.asks if ask.kind == DONT and found.open(ask)]
     if said:
-        desks, repos = _above(found, thread), _works_in(root or Path.cwd())
+        desks, repos = _above(state, found, thread), _works_in(root or Path.cwd())
         said = [
             ask
             for ask in said
-            if found.now(ask.lead) in desks
+            # Rather one too many than one that is missing without a word.
+            if desks is None
+            or found.now(ask.lead) in desks
             or repos & {*found.repos.get(found.now(ask.sender), ())}
         ]
     told = [
@@ -853,11 +870,29 @@ def last_lead(state: Path, thread: str) -> Address | None:
     return neighbours.address(row[0]) if row else None
 
 
+def heir_of(mine: Address, heir: Address) -> str:
+    other = f" --at {heir[0]}" if heir[0] != mine[0] else ""
+    return f"Thread {heir[1]} leads in your place now. To lead again yourself: `harness desk take-over {heir[1]}{other}`."
+
+
+def _led(state: Path, mine: Address, heir: Address, now: float, room: int) -> str:
+    """Whoever has led until now hears it once. It may have been a mistake."""
+    said, name = heir_of(mine, heir), f"heir:{heir[1]}"
+    with migration_view.opened(store(state)) as db:
+        ask = "SELECT 1 FROM desk_told WHERE thread = ? AND what = ?"
+        if len(said) >= room or (db and db.execute(ask, (mine[1], name)).fetchone()):
+            return ""
+    _tell(state, mine[1], [name], now)
+    return said
+
+
 def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
     """What a thread reads between two steps, as a lead and as somebody who has one."""
     if not (here := threads.machine()):
         return ""
     found, mine = world(state, here), (here, thread)
+    if (heir := found.now(mine)) != mine:
+        return _led(state, mine, heir, now, room)
     out = _for_lead(state, found, mine, now, begins, room)
     left = room - sum(len(text) + 1 for text in out)
     out += _for_sender(state, found, mine, now, left)
