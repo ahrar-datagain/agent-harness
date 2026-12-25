@@ -223,10 +223,17 @@ def _typed(v: Server, conf: paths.HarnessPaths, said: Row, by: Who, at: str) -> 
     return name
 
 
+def _what_lies(conf: paths.HarnessPaths) -> list[list[Row]]:
+    store = [_rows(conf, "vault", f"SELECT * FROM {one}") for one in ("entries", "given")]  # fmt: skip
+    return [*store, _rows(conf, "here", "SELECT row FROM later")]
+
+
 def delete(conf: paths.HarnessPaths) -> tuple[Over, bool]:
-    """Everything that held a value here: the store, the copies, and what waited. Says whether it is gone."""
+    """Everything that held a value here: the store, the copies, and what waited. Says whether it is gone. A thread from before
+    can still run the older hook, and write something while the rest is compared. Then it stays for one more time."""
+    before = _what_lies(conf)
     done = bring(conf)
-    if done.lost or done.brought:
+    if done.lost or done.brought or _what_lies(conf) != before:
         return done, False
     for file in there(conf):
         creds.shred(file, root=_folder(conf))

@@ -28,6 +28,7 @@ from harness_core import (
     vault,
     vault_ask,
     vault_origin,
+    vault_over,
     vault_rules,
     vault_server,
 )
@@ -844,8 +845,8 @@ def _sealed(conf: paths.HarnessPaths, box: str, values: dict[str, dict[str, Any]
 
 
 def test_what_was_given_before_there_was_a_server_comes_over_once(
-    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
-) -> None:
+    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:  # fmt: skip
     conf.ensure_state_dir(conf.state / "vault")
     now, project = int(time.time()), vault.who(conf).project
     ids = {n: f"{now:010x}{str(n) * 24}" for n in range(1, 6)}
@@ -869,7 +870,7 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
         row = json.dumps([typed_, ["claude", "beta", "one", project], AT])
         db.execute("INSERT INTO later(what, row) VALUES('take', ?)", (row,))
     # Each installation does it by itself, and says what is in the way.
-    signs_in = vault_rules.sign_in_file(conf)
+    signs_in, bring = vault_rules.sign_in_file(conf), vault_over.bring
     away = signs_in.rename(conf.state / "away")
     with pytest.raises(HarnessError, match="vault_nowhere"):
         always._given(conf)  # pyright: ignore[reportPrivateUsage]
@@ -902,6 +903,11 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
         db.commit()
     assert harness(["vault", "come-over", "--then-delete"]) == 3 and file.exists()
     assert "Came over just now: shop." in capfd.readouterr().out
+    # An older hook writes something in the middle of it.
+    with closing(sqlite3.connect(file)) as db, monkeypatch.context() as patch:
+        late = "UPDATE given SET at = 8"
+        patch.setattr(vault_over, "bring", lambda _: (bring(conf), db.executescript(late))[0])  # fmt: skip
+        assert harness(["vault", "come-over", "--then-delete"]) == 3 and file.exists()
     assert harness(["vault", "come-over", "--then-delete"]) == 0
     assert "Nothing of a value lies on this machine" in capfd.readouterr().out
     assert sorted(row["name"] for row in vault.entries(conf)) == ["mail-key", "shop"]
