@@ -25,7 +25,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -33,6 +33,7 @@ from harness_cli import move as command
 from harness_cli import review_hooks, workflow
 from harness_core import (
     credential_text,
+    desk,
     files,
     locks,
     migration_view,
@@ -182,6 +183,15 @@ class World:
             db.execute(
                 "CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT, kind TEXT, status TEXT)"
             )
+            # What only the desk of a lead reads of it.
+            db.executescript(
+                "ALTER TABLE orchestration_v2_projection_messages ADD updated_at TEXT;"
+                "ALTER TABLE orchestration_v2_projection_runs ADD ordinal INTEGER;"
+                "CREATE INDEX orchestration_v2_projection_messages_latest_user_idx"
+                " ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC) WHERE role = 'user';"
+                "CREATE INDEX orchestration_v2_projection_runs_thread_ordinal_idx"
+                " ON orchestration_v2_projection_runs(thread_id, ordinal);"
+            )
         world = self
 
         class Line(_Line):
@@ -284,12 +294,13 @@ class World:
             )
         self.ask(
             self.here,
-            "INSERT INTO orchestration_v2_projection_messages(message_id, run_id, thread_id, role, created_at, payload_json,"
-            " streaming) VALUES(?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO orchestration_v2_projection_messages(message_id, run_id, thread_id, role, created_at, updated_at,"
+            " payload_json, streaming) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
             f"m{self.count}",
             f"r{self.count}",
             thread,
             role,
+            at,
             at,
             json.dumps({"text": text} | more),
         )
@@ -3110,6 +3121,57 @@ def test_a_lead_that_makes_its_helper_ready_for_a_click_hears_where_it_went(
     move.bring_to_an_end(world.config)
     ((to, news),) = _sent(world)
     assert to == "lead" and "https://app.t3.codes/threads/env-b/" in news
+
+
+def _noted(world: World) -> dict[str, tuple[str, str]]:
+    """Who gave the threads of this machine their work, as the desk of a lead reads it here."""
+    found = desk.world(world.config.state, "env-a").led
+    return {thread: lead for (_, thread), lead in found.items()}
+
+
+def _launched(world: World) -> None:
+    """A thread that stands by itself. Who began it stands nowhere but in its first message."""
+    world.say("t1", "Do it", "user", createdBy="agent", senderThreadId="lead")
+
+
+def test_who_gave_a_thread_its_work_is_noted_before_t3_is_asked(world: World) -> None:
+    world.thread(world.project("shop", "api"))
+    _launched(world)
+    then = list[dict[str, tuple[str, str]]]()
+    world.before = lambda: then.append(_noted(world))
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    assert then == [{"t1": ("env-a", "lead")}]
+    assert not any("could not be noted" in one for one in _left(world))
+
+
+def test_who_gave_a_thread_its_work_is_noted_before_a_person_can_click(
+    world: World,
+) -> None:
+    _commit_all(world.thread(world.project("shop", "api")) / "api")
+    _launched(world)
+    assert command.run(["thread", "--thread", "t1", "--to", "b", "--card"]) == 0
+    assert _noted(world) == {"t1": ("env-a", "lead")}
+
+
+@pytest.mark.parametrize("what", ["T3", "the store"])
+def test_a_thread_moves_although_nobody_can_note_who_gave_it_its_work(
+    world: World, capsys: pytest.CaptureFixture[str], what: str
+) -> None:
+    world.thread(world.project("shop", "api"))
+    _launched(world)
+    if what == "T3":
+        sql = "DROP INDEX orchestration_v2_projection_messages_latest_user_idx"
+        world.ask("a", sql)
+    else:
+        (world.config.state / "desk").write_text("somebody's own\n")
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    assert world.row("a", "t1")["handoff"]["state"] == "departed"
+    (said,) = [one for one in _left(world) if "could not be noted" in one]
+    assert f"- {said}" in capsys.readouterr().out.splitlines()
+
+
+def _left(world: World) -> list[str]:
+    return cast(list[str], move.records(world.config)[-1]["left"])
 
 
 def test_a_lead_whose_command_was_cut_off_hears_where_its_helper_went(

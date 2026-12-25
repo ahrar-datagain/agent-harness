@@ -118,6 +118,9 @@ here. At the end stands who is where, and why somebody stayed. Your own thread g
 | The lead | One message for all of its helpers that went together: title, old number and new address of each. If the lead gave the command itself, it reads the same in the output. From then on `task_status` and `task_cancel` don't reach them, and `t3_thread_send` does |
 | The helper | That it stands by itself now, who its lead is and at which address, and that T3 no longer reports for it. So it writes to its lead itself once it is finished |
 
+**Who gave a thread its work** is noted on this machine before it goes, for every thread and also with `--card`. T3 keeps
+nothing of that after a move. So [the desk](desk.md) of its lead still knows it.
+
 A helper that still works goes at the end of its turn, so its lead gets the result first, as always. A lead that has moved is
 told where it is now, and the helper hears that address. If the lead can't be reached, the helper goes all the same. The
 command says that the lead was not told, and `harness move` tries again for a day. The same if the lead has just asked a

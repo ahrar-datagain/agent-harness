@@ -33,6 +33,7 @@ from typing import Any, Final, cast
 
 from harness_core import (
     credential_text,
+    desk,
     files,
     host,
     locks,
@@ -1044,6 +1045,7 @@ def send(
                 f"{record['machine']} has {record['free'] >> 30} GB left, and this needs {needs / SPARE:.1f} GB "
                 "and one to spare."
             )
+        _led(config, record)
         note = _note(record, here(config))
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
@@ -1055,6 +1057,18 @@ def send(
         save(config, record, "sent")
     finally:
         _sweep(config, record)
+
+
+def _led(config: paths.HarnessPaths, record: Record) -> None:
+    """Note who gave the thread its work, for the desk of that lead. Once it has gone, T3 keeps nothing of that here, and
+    over there it says that a person began it. A person's click comes at any time, and nobody hears of it before, so this is
+    done as soon as the thread can go."""
+    try:
+        desk.remember(config.state, [record["thread"]], time.time())
+    except _FAILS as error:
+        record["left"].append(
+            f"who gave it its work could not be noted ({reason(error)}), so `harness desk` may not know it after the move"
+        )
 
 
 def _sweep(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
