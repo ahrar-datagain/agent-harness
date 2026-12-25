@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import clash_left, paths, radar, sensors
+from harness_core import clash_left, landings, paths, radar, sensors
 from harness_core.leak import repository
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -43,6 +43,8 @@ def commit(repo: Path, files: dict[str, str | bytes]) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in [one for one in os.environ if one.startswith("GIT_")]:
         monkeypatch.delenv(name)
+    # Whether this version has the candidate switched on or not.
+    monkeypatch.setattr(landings, "CANDIDATE_READY", True)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
