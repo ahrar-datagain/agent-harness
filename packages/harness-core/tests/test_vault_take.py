@@ -335,8 +335,8 @@ def test_the_file_goes_also_while_the_server_is_silent_or_slow(
     the_vault.off, the_vault.slow = False, 0.3
     monkeypatch.setattr(vault_take, "WAIT_S", 0.1)
     said = one("Second-Invented-2", agent="codex", label="Key of the map")
-    assert "on its way" in said and "at a later step" not in said and not at.exists()
-    # The hook has not waited for the name, so a thread that can be told hears it at a later step.
+    assert "only once `harness vault` shows it" in said and "ask the person" in said
+    assert "at a later step" not in said and not at.exists()
     monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
     assert "at a later step" in one("Third-Invented-3", label="Key of the sea")
     assert '"key-of-the-sea"' in told(conf)

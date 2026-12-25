@@ -341,7 +341,7 @@ def test_whoever_only_says_what_it_is_gives_no_new_value(
         assert entry.fields["password"] == VALUE
 
 
-def test_a_late_yes_does_not_bring_back_what_is_broken(
+def test_a_late_word_changes_nothing_for_the_value_that_is_there(
     conf: paths.HarnessPaths,
 ) -> None:
     give(conf)
@@ -349,6 +349,13 @@ def test_a_late_yes_does_not_bring_back_what_is_broken(
         with vault.using(conf, "shop-admin", what="quick") as quick:
             quick.worked(False)
         slow.worked(True)
+    with refused("vault_broken"), vault.using(conf, "shop-admin", what="next"):
+        pass
+    # Nor does a no for the one before, after the one that is there was refused as well.
+    give(conf, fields=typed("Second-Invented-2"))
+    with vault.using(conf, "shop-admin", what="quick") as quick:
+        quick.worked(False)
+    slow.worked(False)
     with refused("vault_broken"), vault.using(conf, "shop-admin", what="next"):
         pass
 
@@ -587,7 +594,18 @@ def test_who_is_cut_off_or_beaten_to_it_leaves_it_whole(
         vault.sort(conf, "shop-admin", "shop")
     monkeypatch.setattr(vault_ask.Server, "gone", gone)
     assert len(vault.entries(conf)) == 2
+    # And a new password under the older name, given while it was going, is not taken away with it.
+    look, once = vault_ask.Server.look, [True]
+
+    def given(self: Any, name: str) -> Any:
+        if once and once.pop():
+            give(conf, fields=typed("Quick-Invented-3"))
+        return look(self, name)
+
+    monkeypatch.setattr(vault_ask.Server, "look", given)
     vault.sort(conf, "shop-admin", "shop")
+    with vault.using(conf, "shop", what="x") as entry:
+        assert entry.fields["password"] == "Quick-Invented-3"
     assert [row["name"] for row in vault.entries(conf)] == ["shop"]
     # Somebody has changed it between the look and the word.
     put, first = vault_ask.Server.put, [True]
@@ -612,6 +630,16 @@ def test_what_somebody_put_in_by_hand_is_for_nobody(
     for ask in (vault.read, vault.back, vault.take_out, give):
         with refused("vault_by_hand"):
             ask(conf, "by-hand")
+    # A password that a person changes there is a new one, and the no for the one before does not count for it.
+    give(conf)
+    with vault.using(conf, "shop-admin", what="x") as entry:
+        entry.worked(False)
+    with vault_ask.Server(conf, ME) as v:
+        held = v.get("shop-admin", why="said: look")
+        body = {"options": {"cas": 1}, "data": typed("Hand-Invented-5") | {"_about": held.about}}  # fmt: skip
+        v._ask("POST", "vault/data/open/shop-admin", body, why="said: by hand")  # pyright: ignore[reportPrivateUsage]
+    with vault.using(conf, "shop-admin", what="x") as entry:
+        assert entry.fields["password"] == "Hand-Invented-5"
     # And a card with that name takes none away.
     got = vault.take(conf, "By hand", what="x", fields={"key": "Typed-Invented-2"})
     assert got["name"] == "by-hand-2"

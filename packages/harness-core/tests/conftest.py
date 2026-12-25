@@ -4,6 +4,7 @@ import atexit
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -190,7 +191,7 @@ class Vault:
             if where == "vault/data/log/mark":
                 return 200, {"data": {"data": {"key": self.mark}}}
             got = self._forward(method, path, head, body) if self.real else self._kv(method, where, name, asked, body)  # fmt: skip
-            use = method == "GET" and where.startswith("vault/data/open/") and not who["for"].startswith("said: ")  # fmt: skip
+            use = method == "GET" and where.startswith("vault/data/open/") and name != "_out"  # fmt: skip
             if use and got[0] == 200:
                 more = {"name": name, "machine": token.partition(" ")[2], "at": time.time()}  # fmt: skip
                 self.uses.insert(0, who | more)
@@ -246,20 +247,21 @@ class Vault:
         folder = Path(tempfile.mkdtemp(prefix="bao-", dir=folder.parent.parent))
         (folder / "raft").mkdir()
         (folder / "key").write_text(secrets.token_hex(32))
-        port = self.http.server_port + 1 if self.http.server_port < 65000 else 20001
+        with socket.create_server(("127.0.0.1", 0)) as one, socket.create_server(("127.0.0.1", 0)) as two:  # fmt: skip
+            port, cluster = one.getsockname()[1], two.getsockname()[1]
         (folder / "c.hcl").write_text(
             f'''storage "raft" {{ path = "{folder}/raft" node_id = "n" }}
-listener "tcp" {{ address = "127.0.0.1:{port}" cluster_address = "127.0.0.1:{port + 1}" tls_disable = true }}
+listener "tcp" {{ address = "127.0.0.1:{port}" cluster_address = "127.0.0.1:{cluster}" tls_disable = true }}
 seal "static" {{ current_key_id = "k" current_key = "file://{folder}/key" }}
 api_addr = "http://127.0.0.1:{port}"
-cluster_addr = "http://127.0.0.1:{port + 1}"
+cluster_addr = "http://127.0.0.1:{cluster}"
 '''
         )
         with (folder / "log").open("wb") as out:
             program = subprocess.Popen([bao, "server", f"-config={folder}/c.hcl"], stdout=out, stderr=out, start_new_session=True)  # fmt: skip
         atexit.register(program.kill)
         self.real, self.root = (program, port), ""
-        for _ in range(100):
+        for _ in range(300):
             try:
                 status, said = self._forward("PUT", "/v1/sys/init", {}, {"recovery_shares": 1, "recovery_threshold": 1})  # fmt: skip
             except OSError:

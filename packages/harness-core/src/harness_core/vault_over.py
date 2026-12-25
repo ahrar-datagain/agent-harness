@@ -1,7 +1,11 @@
 """What lay in our own store goes to the server, once, on each machine that has something. Goes itself with the next version.
 
 `bring` can run as often as somebody likes: each value has a number that goes along, and what is there already is only
-compared. What somebody has taken out there since then does not come back. `delete` first brings and compares everything once more, and takes nothing away unless all of it is there.
+compared. What is not there is brought, also if it came over before: the server can be another one, or have come back from an
+older copy. Only what the server itself has written down as taken out since then stays out (`vault_ask.Server.out`).
+
+`delete` looks at all of it once more. It takes something away only if every value was there already or is on that list. If
+anything had to come over first, it names it and leaves everything as it is.
 """
 
 import hashlib
@@ -19,7 +23,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import creds, files, paths, vault_list
 from harness_core.errors import HarnessError
-from harness_core.vault_ask import SAID, Held, Server
+from harness_core.vault_ask import SAID, Clash, Held, Server
 from harness_core.vault_rules import Row, Who, no, who
 
 _ID: Final = re.compile(r"[0-9a-f]{24}")
@@ -34,6 +38,8 @@ class Over(NamedTuple):
     """What a person had typed here and the vault had not taken yet."""
     lost: list[str]
     """What can't be opened here any more. It has to be given anew."""
+    brought: list[str]
+    """What was not there until now."""
 
 
 def _folder(conf: paths.HarnessPaths) -> Path:
@@ -86,28 +92,71 @@ def _plain(body: bytes, key: bytes) -> bytes:
 
 
 def bring(conf: paths.HarnessPaths) -> Over:
-    me, now, others, lost = who(conf), int(time.time()), dict[str, str](), list[str]()
+    me, now, over = who(conf), int(time.time()), Over(0, {}, 0, [], [])
     entries = _rows(conf, "vault", "SELECT * FROM entries ORDER BY name")
     given = _rows(conf, "vault", "SELECT * FROM given ORDER BY until = 0, until, n")
     sites = {row["name"]: row for row in _rows(conf, "vault", "SELECT * FROM sites")}
     values = _opened(conf, "values")
-    known = {row["id"] for row in _rows(conf, "here", "SELECT id FROM over_there")}
+    before = {row["id"]: row for row in _rows(conf, "here", "SELECT * FROM came")}
+    n = typed = 0
     with Server(conf, me) as v:
         for entry in entries:
             all_ = [row for row in given if row["name"] == entry["name"] and not 0 < row["until"] <= now]  # fmt: skip
             good = [row for row in all_ if row["id"] in values]
-            if not good or good[-1]["until"]:
-                lost.append(entry["name"])
+            if len(good) < len(all_) or not good or good[-1]["until"]:
+                over.lost.append(entry["name"])
+            if not good:
                 continue
             old = [_held(v, entry, row, sites.get(entry["name"], {}), values[row["id"]]) for row in good]  # fmt: skip
-            once = good[-1]["id"] in known
-            # harness: allow-loop-io each entry is written and compared by itself
-            name = vault_list.changed(v, lambda old=old, once=once: _entry(v, old, good[-1], once))  # fmt: skip
+            came = before.get(good[-1]["id"])
+            name = came["name"] if came else entry["name"]
+            n += 1
+            if _is_there(v, name, [one.values for one in old]) or _is_out(v, came):
+                pass
+            else:
+                # harness: allow-loop-io each entry is written and compared by itself
+                name = vault_list.changed(v, lambda old=old: _entry(v, old))
+                over.brought.append(entry["name"])
+                if good[-1]["broken_at"]:
+                    vault_list.refused(v, name, old[-1].about["id"])
+                _came(conf, good[-1]["id"], name)
             if name != entry["name"]:
-                others[entry["name"]] = name
-            _brought(conf, good[-1]["id"])
-        typed = [_typed(v, conf, *one) for one in _waiting(conf, known)]
-    return Over(len(entries) - len(lost), others, len(typed), lost)
+                over.others[entry["name"]] = name
+        for id_, said, by, at in _waiting(conf):
+            came = before.get(id_)
+            if said is None:
+                over.lost.append(f"typed-{id_[-6:]}")
+                continue
+            typed += 1
+            if came and (_is_there(v, came["name"], [said["fields"]]) or _is_out(v, came)):  # fmt: skip
+                continue
+            name = _typed(v, conf, said, by, at)
+            over.brought.append(name)
+            _came(conf, id_, name)
+    return over._replace(entries=n, typed=typed)
+
+
+def _is_there(v: Server, name: str, all_: list[Row]) -> bool:
+    """Whether each of these values lies there under this name, also as an older one, or under the name that it has now. The
+    fields can be called something else by now, so only what is in them counts."""
+    held = next((one for one in v.all() if one.about and name in (one.name, *one.about["was"])), None)  # fmt: skip
+    if held is None:
+        return False
+    left = [{*one.values()} for one in all_]
+    for n in range(held.version, 0, -1):
+        # harness: allow-loop-io the server keeps twenty, and mostly the first one is it
+        there_ = {*v.get(held.name, why=_LOOK, version=n).values.values()}
+        left = [one for one in left if not one <= there_]
+        if not left or not there_:
+            break
+    return not left
+
+
+def _is_out(v: Server, came: Row | None) -> bool:
+    """Whether somebody has taken it out there since it came over. The clocks of two machines can differ a little."""
+    return came is not None and any(
+        came["name"] in one["names"] and one["at"] > came["at"] - 300 for one in v.out()
+    )
 
 
 def _held(v: Server, entry: Row, row: Row, site: Row, values: Row) -> Held:
@@ -121,79 +170,69 @@ def _held(v: Server, entry: Row, row: Row, site: Row, values: Row) -> Held:
         **{"fields": fields, "pages": [page, *more] if page else [], "shut": [], "was": []},
         **{"trusts": bool(site.get("trusts")), "id": own, "at": row["at"], "chat": bool(row["chat"])},
         "by": [row["agent"], row["thread"], row["machine"]],
-        "mark": vault_list.mark(v, values, shown),
+        "mark": v.mark(values, shown),
     }  # fmt: skip
     return Held(entry["name"], 0, about, values, {})
 
 
-def _brought(conf: paths.HarnessPaths, id_: str) -> None:
-    file = _folder(conf) / "here.sqlite3"
-    with closing(files.open_sqlite(file, write=True, timeout=20)) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS over_there(id TEXT PRIMARY KEY) STRICT")
-        db.execute("INSERT OR IGNORE INTO over_there VALUES(?)", (id_,))
+def _came(conf: paths.HarnessPaths, id_: str, name: str) -> None:
+    """Written down only once it is there and compared."""
+    with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:  # fmt: skip
+        db.execute("CREATE TABLE IF NOT EXISTS came(id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) STRICT")  # fmt: skip
+        db.execute("INSERT OR REPLACE INTO came VALUES(?, ?, ?)", (id_, name, int(time.time())))  # fmt: skip
         db.commit()
 
 
-def _entry(v: Server, old: list[Held], row: Row, once: bool) -> str:
+def _entry(v: Server, old: list[Held]) -> str:
     """Under its name, or with a number behind it if that is somebody else's. The older value goes first. Then each is read
     again and compared."""
-    all_, new = v.all(), old[-1]
-    ours = [one for one in all_ if one.about and one.about["id"] == new.about["id"]]
-    if ours:
-        name = ours[0].name
-    elif once:
-        # Taken out since, or it has another value by now.
-        return new.name
-    else:
-        taken = {one.name for one in all_ if not (one.about and one.about["id"] in {it.about["id"] for it in old})}  # fmt: skip
-        name = vault_list.free(taken, new.name)
-        for one in old:
-            there_ = v.get(name, why=_LOOK)
-            if there_.about.get("id") == one.about["id"]:
-                continue
-            v.put(one._replace(name=name, version=there_.version))
-            if v.get(name, why=_LOOK).values != one.values:
-                raise no("not_over", name=name)
-    now = v.get(name, why=_LOOK)
-    if now.about["id"] == new.about["id"] and now.values != new.values:
+    ours = {one.about["id"] for one in old}
+    all_ = v.all()
+    taken = {one.name for one in all_ if not (one.about and one.about["id"] in ours)}
+    name = vault_list.free(taken, old[0].name)
+    for one in old:
+        now = v.get(name, why=_LOOK)
+        if now.version and now.about.get("id") not in ours:
+            # Another machine brings its own at the same moment, and has taken this name since we looked.
+            raise Clash
+        if now.about.get("id") != one.about["id"]:
+            v.put(one._replace(name=name, version=now.version))
+    if not _is_there(v, name, [one.values for one in old]):
         raise no("not_over", name=name)
-    if row["broken_at"]:
-        v.say(name, {"broken": new.about["id"]})
     return name
 
 
-def _waiting(conf: paths.HarnessPaths, known: set[str]) -> Iterable[tuple[str, Row, Who, str]]:  # fmt: skip
+def _waiting(conf: paths.HarnessPaths) -> Iterable[tuple[str, Row | None, Who, str]]:
+    """What a person had typed here while nobody took it. Without anything if it can't be opened any more."""
     values = _opened(conf, "copies")
     for row in _rows(conf, "here", "SELECT row FROM later WHERE what = 'take' ORDER BY id"):  # fmt: skip
         id_, by, at = cast(list[Any], json.loads(row["row"]))[:3]
-        if id_ in values and id_ not in known:
-            yield id_, values[id_], Who(*by), at
+        yield id_, values.get(id_), Who(*by), at
 
 
-def _typed(v: Server, conf: paths.HarnessPaths, id_: str, said: Row, by: Who, at: str) -> str:  # fmt: skip
+def _typed(v: Server, conf: paths.HarnessPaths, said: Row, by: Who, at: str) -> str:
     said = said | {"named": said.get("named", not at)}
     name = vault_list.changed(v, lambda: vault_list.take(v, by, said, trusts=False))["name"]  # fmt: skip
     if at:
         with closing(files.open_sqlite(_folder(conf) / "here.sqlite3", write=True, timeout=20)) as db:  # fmt: skip
             db.execute("INSERT OR IGNORE INTO typed VALUES(?, ?, ?)", (by.thread, at, name))  # fmt: skip
             db.commit()
-    _brought(conf, id_)
     return name
 
 
-def delete(conf: paths.HarnessPaths) -> Over:
-    """Everything that held a value here: the store, the copies, and what waited."""
+def delete(conf: paths.HarnessPaths) -> tuple[Over, bool]:
+    """Everything that held a value here: the store, the copies, and what waited. Says whether it is gone."""
     done = bring(conf)
-    if done.lost:
-        raise no("not_over", name=done.lost[0])
+    if done.lost or done.brought:
+        return done, False
     for file in there(conf):
         creds.shred(file, root=_folder(conf))
     here = _folder(conf) / "here.sqlite3"
     if here.exists():
         with closing(files.open_sqlite(here, write=True, timeout=20)) as db:
             db.execute("PRAGMA secure_delete=ON")
-            for table in ("later", "copies", "copy_for", "seen", "over_there"):
+            for table in ("later", "copies", "copy_for", "seen", "came"):
                 # harness: allow-loop-io five tables, once in the life of a machine
                 db.execute(f"DROP TABLE IF EXISTS {table}")
             db.commit()
-    return done
+    return done, True

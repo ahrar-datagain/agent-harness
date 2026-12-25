@@ -8,11 +8,13 @@ be typed. Both are written at once and only if nobody else was faster (`Clash`).
 same words stand in the entry's metadata once more (`Held.notes`), so that a list opens no value.
 """
 
+import hmac
 import ipaddress
 import json
+import secrets
 import ssl
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Final, NamedTuple, Self, cast
 from urllib.parse import quote, urlencode, urlsplit
@@ -27,6 +29,12 @@ START_S: Final = 4.0
 SAID: Final = "said: "
 """So begins what a request is for if nobody uses the value: it is looked at to change something."""
 ABOUT: Final = "_about"
+BROKEN: Final = "broken."
+"""So begins a line of the metadata for a value that a site has refused, with the time behind it."""
+_BROKEN_MOST: Final = 10
+_OUT: Final = "_out"
+"""Here lies what was taken out. No entry can be called that."""
+_OUT_MOST: Final = 1000
 _NOTE: Final = 512
 """So many bytes the server takes for one line of metadata."""
 _TEXTS: Final = ("kind", "what", "id", "mark")
@@ -55,8 +63,9 @@ class Held(NamedTuple):
 
     @property
     def broken(self) -> bool:
-        """The word is about one value. So it can come late and spoils no newer one."""
-        return bool(self.about) and self.notes.get("broken") == self.about["id"]
+        """Each word is about one value, and each value has a line of its own for it. So one can come late, for an older value,
+        and changes nothing for the one that is there."""
+        return bool(self.about) and f"{BROKEN}{self.about['id']}" in self.notes
 
     @property
     def worked_at(self) -> int:
@@ -203,7 +212,7 @@ class Server:
         """Every entry without its values, in one request."""
         said = self._ask("LIST", "vault/detailed-metadata/open/", why=f"{SAID}list")
         info = cast(dict[str, Row], said["data"].get("key_info") or {}) if said else {}
-        return [self._held(name, info[name]) for name in sorted(info)]
+        return [self._held(name, info[name]) for name in sorted(info) if name != _OUT]
 
     def _held(self, name: str, info: Row) -> Held:
         version = int(info["current_version"])
@@ -214,11 +223,26 @@ class Server:
             return Held(name, version, {}, {}, notes)
         if notes.get("of") == str(version):
             return Held(name, version, _about(notes), {}, notes)
-        # Whoever wrote the value was cut off before the metadata.
+        # Whoever wrote the value was cut off before the metadata, or a person has changed it in the server's own page.
         held = self.get(name, why=f"{SAID}look")
         if held.about:
+            shown = [one for one, hidden in held.about["fields"].items() if not hidden]
+            if (mark := self.mark(held.values, shown)) != held.about["mark"]:
+                # There a new password keeps the number of the one before, and would count as refused with it.
+                held = held._replace(about=held.about | {"id": secrets.token_hex(12), "mark": mark})  # fmt: skip
+                self.put(held)
+                return held._replace(version=version + 1, values={})
             self._note(held)
         return held._replace(values={})
+
+    def mark(self, values: Mapping[str, str], shown: Collection[str]) -> str:
+        """The same for the same hidden values, and of no use to anybody without the key that the server has for it. What is
+        hidden is never the same as something that everybody may read."""
+        hidden = [value for one, value in values.items() if one not in shown]
+        said = json.dumps([bool(hidden), *sorted(hidden or values.values())])
+        if not (key := self.log("mark").get("key")):
+            raise no("not_set_up")
+        return hmac.new(bytes.fromhex(str(key)), said.encode(), "sha256").hexdigest()
 
     def put(self, held: Held) -> None:
         """A new version, if nobody was faster than ``held.version``. If the answer gets lost, it is looked whether it is
@@ -240,8 +264,10 @@ class Server:
 
     def _note(self, held: Held) -> None:
         new: dict[str, str | None] = {**_notes(held.about), "of": str(held.version)}
-        # What there was of an older one goes. The two words about a value stay, they name the one that they mean.
-        new |= dict.fromkeys(held.notes.keys() - new.keys() - {"broken", "worked"})
+        # What there was of an older one goes. The words about a value stay, they name the one that they mean.
+        broken = [one for one in held.notes if one.startswith(BROKEN)]
+        newest = sorted(broken, key=lambda one: held.notes[one], reverse=True)
+        new |= dict.fromkeys(held.notes.keys() - new.keys() - {"worked", *newest[:_BROKEN_MOST]})  # fmt: skip
         self.say(held.name, new)
 
     def say(self, name: str, notes: Mapping[str, str | None]) -> bool:
@@ -253,6 +279,20 @@ class Server:
     def gone(self, name: str) -> None:
         """With every version."""
         self._ask("DELETE", f"vault/metadata/open/{quote(name)}", why=f"{SAID}taken out")  # fmt: skip
+
+    def note_out(self, names: list[str]) -> None:
+        """Written down before something is taken out, because after that nobody can tell it from what was never there."""
+        now = self.get(_OUT, why=f"{SAID}look")
+        rows = [{"names": names, "at": int(time.time()), "by": [*self._me[:3]]}, *self._outs(now)]  # fmt: skip
+        body = {"options": {"cas": now.version}, "data": {"out": rows[:_OUT_MOST]}}
+        self._ask("POST", f"vault/data/open/{_OUT}", body, why=f"{SAID}taken out")
+
+    def out(self) -> list[Row]:
+        """What was taken out, the newest first: under which names, when and by whom."""
+        return self._outs(self.get(_OUT, why=f"{SAID}look"))
+
+    def _outs(self, held: Held) -> list[Row]:
+        return cast(list[Row], cast(Row, held.values).get("out") or [])
 
     # ---- What the server has beside them ---------------------------------------------------------------------------------
 
@@ -279,7 +319,7 @@ def _notes(about: Row) -> dict[str, str | None]:
 def _about(notes: Mapping[str, str]) -> Row:
     about: Row = {}
     for key in notes:
-        if "." in key or key in ("of", "broken", "worked"):
+        if "." in key or key in ("of", "worked"):
             continue
         text, n = notes[key], 1
         while more := notes.get(f"{key}.{n}"):

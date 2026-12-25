@@ -11,8 +11,6 @@ same for the same hidden value; ``at``, ``by`` and ``chat``, when, by whom and w
 ``was``, the names that it had before.
 """
 
-import hashlib
-import hmac
 import ipaddress
 import json
 import re
@@ -26,7 +24,7 @@ from urllib.parse import urlsplit
 
 from harness_core import vault_rules
 from harness_core.errors import HarnessError
-from harness_core.vault_ask import SAID, Clash, Held, Server
+from harness_core.vault_ask import BROKEN, SAID, Clash, Held, Server
 from harness_core.vault_rules import FIELD, KINDS, PERSON, Row, Who, no
 
 SHORT: Final = 4
@@ -190,14 +188,15 @@ def _page(held: Held) -> str:
     return held.about["pages"][0] if held.about["pages"] else ""
 
 
-def mark(v: Server, values: Mapping[str, str], shown: Collection[str]) -> str:
-    """The same for the same hidden values, and of no use to anybody without the key that the server has for it. What is hidden
-    is never the same as something that everybody may read."""
-    hidden = _hidden(values, shown)
-    said = json.dumps([bool(hidden), *sorted(hidden or values.values())])
-    if not (key := v.log("mark").get("key")):
-        raise no("not_set_up")
-    return hmac.new(bytes.fromhex(str(key)), said.encode(), hashlib.sha256).hexdigest()
+def refused(v: Server, name: str, id_: str) -> bool:
+    return v.say(name, {f"{BROKEN}{id_}": str(int(time.time()))})
+
+
+def _leave(v: Server, held: Held) -> None:
+    """Take away the name of before, unless somebody has given something new under it in this very moment."""
+    if v.look(held.name).version != held.version:
+        raise Clash
+    v.gone(held.name)
 
 
 def _given(
@@ -229,13 +228,13 @@ def _given(
         **{"fields": one.fields, "pages": pages, "trusts": bool(of and of.about["trusts"])},
         "shut": [it for it in cast(list[str], of.about["shut"] if of else []) if it not in map(origin, pages)],
         "id": secrets.token_hex(12) if before is None or other else before.about["id"],
-        **{"mark": mark(v, one.values, one.shown), **now, "chat": bool(said["chat"])},
+        **{"mark": v.mark(one.values, one.shown), **now, "chat": bool(said["chat"])},
         "was": [*dict.fromkeys(it for it in was if it != old.name)][-_WAS:],
     }  # fmt: skip
     v.put(old._replace(values=one.values, about=about))
     if before and before.broken and (other or before.name != old.name):
         # A value that a site has refused stays refused until somebody gives another one.
-        v.say(old.name, {"broken": about["id"]})
+        refused(v, old.name, about["id"])
     return {"name": old.name, "new": not old.about, "closes": closes}
 
 
@@ -400,7 +399,7 @@ def take(v: Server, me: Who, said: Row, *, trusts: bool) -> Row:
     said, one = loose(said)
     base, same, all_ = (
         _slug(str(said["label"])),
-        mark(v, one.values, one.shown),
+        v.mark(one.values, one.shown),
         v.all(),
     )
     ours = [held for held in all_ if held.about]
@@ -439,7 +438,9 @@ def sort(v: Server, me: Who, said: Row) -> Row:
         raise no("by_hand")
     if old.about and to != name and old.about["id"] == row.about["id"]:
         # The same command was cut off before it had taken away the older name.
-        v.gone(name)
+        if row.broken:
+            refused(v, to, row.about["id"])
+        _leave(v, row)
         return {"name": to, "new": False, "closes": True}
     fields = cast(dict[str, bool], row.about["fields"])
     hidden = [one for one, is_hidden in fields.items() if is_hidden]
@@ -469,7 +470,7 @@ def sort(v: Server, me: Who, said: Row) -> Row:
         new = _unsaid(row, me, new)
     done = _given(v, me, new, old, row, other=other)
     if to != name:
-        v.gone(name)
+        _leave(v, row)
         done["closes"] = True
     return done
 
@@ -565,8 +566,8 @@ def facts(v: Server, me: Who, name: str) -> dict[str, str]:
 def worked(v: Server, name: str, id_: str, ok: bool) -> None:
     """Of the value that was used. Somebody may have given another one meanwhile. And only a new one repairs it: a yes that
     comes after a no is from a use that began before."""
-    note = {"worked": f"{id_} {int(time.time())}"} if ok else {"broken": id_}
-    if not v.say(name, note):
+    now = {"worked": f"{id_} {int(time.time())}"}
+    if not (v.say(name, now) if ok else refused(v, name, id_)):
         raise no("unknown")
 
 
@@ -578,6 +579,7 @@ def take_out(v: Server, me: Who, name: str) -> None:
             raise no("by_hand")
     else:
         _looked(v, me, held, change=True)
+    v.note_out([name, *held.about.get("was", [])])
     v.gone(name)
 
 
@@ -608,7 +610,8 @@ def back(v: Server, me: Who, name: str) -> Row:
 
 
 def _uses(v: Server) -> list[Row]:
-    """The newest first, out of the server's own log. It brings the last minutes a little later."""
+    """Every reading of a value, the newest first, out of the server's own log. It brings the last minutes a little later. One
+    that begins with `SAID` was only looked at to change something, and is no use."""
     return cast(list[Row], v.log("uses").get("uses") or [])
 
 
@@ -616,6 +619,8 @@ def entries(v: Server, me: Who) -> tuple[list[Row], int]:
     """What this project may have, and how many more there are. A person at a terminal sees all of it."""
     all_, used = [one for one in v.all() if one.about], dict[str, list[Row]]()
     for one in _uses(v):
+        if one["for"].startswith(SAID):
+            continue
         used.setdefault(one["name"], []).append(one)
     rows: list[Row] = []
     for held in all_:
@@ -637,10 +642,12 @@ def entries(v: Server, me: Who) -> tuple[list[Row], int]:
 
 
 def uses(v: Server, name: str, machine: str, most: int) -> tuple[list[Row], list[str]]:
-    """The newest first. Of a machine each name once, for the day on which it is stolen. If it has used nothing, the names of
-    those that have."""
+    """The newest first. Of a machine each name once, also if it was only looked at there, for the day on which it is stolen. If
+    it has read nothing, the names of those that have."""
     all_ = _uses(v)
     rows = [one for one in all_ if name in ("", one["name"]) and machine in ("", one["machine"])]  # fmt: skip
+    if not machine:
+        rows = [one for one in rows if not one["for"].startswith(SAID)]
     if machine:
         once: dict[str, Row] = {}
         for one in rows:

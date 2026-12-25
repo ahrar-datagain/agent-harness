@@ -25,6 +25,7 @@ from harness_core import (
     paths,
     sign_in,
     vault,
+    vault_ask,
     vault_origin,
     vault_rules,
     vault_server,
@@ -855,9 +856,14 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
         vault.back(conf, "shop")
     # What somebody takes out there does not come back with the next time.
     vault.take_out(conf, "bad")
+    # But the server can have come back from an older copy. Then what is missing comes once more, and nothing goes here.
+    with vault_ask.Server(conf, vault.who(conf)) as v:
+        v.gone("shop")
     with closing(sqlite3.connect(file)) as db:
         db.execute("DELETE FROM entries WHERE name = 'gone'")
         db.commit()
+    assert harness(["vault", "come-over", "--then-delete"]) == 3 and file.exists()
+    assert "Came over just now: shop." in capfd.readouterr().out
     assert harness(["vault", "come-over", "--then-delete"]) == 0
     assert "Nothing of a value lies on this machine" in capfd.readouterr().out
     assert sorted(row["name"] for row in vault.entries(conf)) == ["mail-key", "shop"]

@@ -265,7 +265,12 @@ def card(
             hears = "You hear its name at a later step, and `harness vault` shows it."
             if not os.environ.get("T3CODE_THREAD_ID"):
                 hears = "`harness vault` shows its name then."
-            return f"What was typed into this card is on its way into the vault. {hears} {said['gone']}".strip()
+            # If the server doesn't answer at all, nothing is kept, and not everybody can be told that later.
+            by = "ask the person once more" if said["gone"] else "give it by hand, from the file of this card"  # fmt: skip
+            return (
+                f"What was typed into this card is on its way into the vault, and it is there only once `harness vault` shows it. {hears}"
+                f" If it doesn't within a minute, {by}: `harness vault give` {said['gone']}"
+            ).strip()
     except OSError, HarnessError:
         return said["gone"]
     return out.decode(errors="replace").strip() or said["gone"]

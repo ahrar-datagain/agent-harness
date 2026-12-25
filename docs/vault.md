@@ -118,10 +118,9 @@ In a thread of T3, with the harness's hooks:
   The agent hears the name at once. A field that the card shows openly may be read, and the card's address becomes the
   page. If the vault has the same value already for the same page or under the same label, it stays one entry. The same
   password for two services stays two. If it is clearly a new value for an account that is there, it becomes that one's.
-- **A password or key in a message: not yet.** The part that reads messages is there, and nothing calls it so far. Until
-  then an agent passes it on as below. Later it goes in as well, if there is no doubt that it is one, and none about where
-  it begins and ends: `password: VALUE` at the end of a line or before a blank, a value between quotes, or a key whose
-  shape is known. The agent hears the name at its next step, and tells the person once that the value still stands in that message.
+- **A password or key in a message** goes in as well, if there is no doubt that it is one, and none about where it begins
+  and ends: `password: VALUE` at the end of a line or before a blank, a value between quotes, or a key whose shape is
+  known. The agent hears the name at its next step, and tells the person once that the value still stands in that message.
   A wrong password is worse than none, so a comma, a bracket or a full stop directly behind it is enough to leave it to
   the agent. It hears that there may be one, reads the message and passes it on as below.
 - **What no hook has named** an agent passes on itself: T3's `request_secret` with the text as its `value` and
@@ -227,9 +226,13 @@ at the end of the table. The server writes down every question with the machine 
 ## What was given before there was a server
 
 Until 25 December 2026 the harness had a sealed store of its own. `harness vault come-over` on each machine brings what lies
-there to the server and compares every value. You can repeat it: nothing comes twice, and what somebody has taken out since then
-does not come back. `harness vault come-over --then-delete` does the same once more, and takes that store away if all of it is
-there. The list of uses from before does not come along.
+there to the server and compares every value. You can repeat it: nothing comes twice. What somebody has taken out with
+`harness vault take-out` since then does not come back, because the server has that written down. Whatever else is missing there
+comes once more.
+
+`harness vault come-over --then-delete` looks at all of it again, and takes that store away only if every value was there already.
+If one had to come over first, or can't be opened, it names it and leaves everything. The list of uses from before does not come
+along.
 
 `harness creds` is something else: what is put there directly, on one machine, for 90 days. It has a store and a key of its
 own, so it can neither list nor run nor delete anything of the vault.
@@ -262,7 +265,7 @@ harness vault up --copies NAME --key NAME --back     # the machine is gone: the 
 - **What the server can't tell apart:** two agents on the same machine. Which project may have what is checked by the harness there.
 - **What it looks like inside:** `vault/data/open/NAME` has one key for each field, and `_about` says what the entry is, for whom,
   and where its password may be typed. The same words stand in its metadata, where the list reads them without opening a value.
-  Something that you put in by hand has no `_about`, so the harness gives it to nobody. `vault_ask.py` knows the server,
-  `vault_list.py` the rules.
+  Something that you put in by hand has no `_about`, so the harness gives it to nobody. A password that you change there
+  counts as a new one. `vault_ask.py` knows the server, `vault_list.py` the rules.
 - **Without encryption** the harness speaks only to the machine itself or to an address of Tailscale. Any other server needs
   `https://`, and `"ca"` in the sign-in file if its certificate is one of your own.

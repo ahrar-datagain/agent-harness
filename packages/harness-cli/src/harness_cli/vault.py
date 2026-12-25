@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import paths, vault, vault_list, vault_rules, vault_server, vault_take
+from harness_core import paths, vault, vault_list, vault_rules, vault_take
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import one_line
@@ -260,7 +260,7 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
 def _signed_in(conf: paths.HarnessPaths, name: str) -> None:
     """Whoever takes something back hears where a session can still lie. Only that machine itself can end it."""
     if there := vault.signed_in(conf, name):
-        print(f"Signed in with it lately: {', '.join(there)}. A session there ends at the next `harness vault sign-in {name}`, or when the site ends it.")  # fmt: skip
+        print(f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there ends at the next `harness vault sign-in {name}`, or when the site ends it.")  # fmt: skip
 
 
 def _site(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
@@ -349,7 +349,7 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         vault.take_out(conf, args.name)
         print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")  # fmt: skip
         if there:
-            print(f"Signed in with it lately: {', '.join(there)}. A session there stays until the site ends it, or somebody signs in with this name.")  # fmt: skip
+            print(f"Signed in with it lately: {', '.join(there)}. The last five minutes can be missing. A session there stays until the site ends it, or somebody signs in with this name.")  # fmt: skip
     elif args.do == "back":
         done = vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
@@ -364,32 +364,21 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "come-over":
         from harness_core import vault_over
 
-        over = (vault_over.delete if args.then_delete else vault_over.bring)(conf)
+        over, gone = vault_over.delete(conf) if args.then_delete else (vault_over.bring(conf), False)  # fmt: skip
         typed = f" and {over.typed} typed here that had waited" * bool(over.typed)
         print(f"{_count(over.entries)} of this machine{typed}: in the vault on the server, and compared.")  # fmt: skip
         for old, new in over.others.items():
             print(f"  {old} is {new} there, because the name was taken.")
         for name in over.lost:
             print(f"  {name} can't be opened here any more. It has to be given anew.")
-        left = vault_over.there(conf)
-        print(f"Nothing is taken away here yet: {len(left)} files. `harness vault come-over --then-delete` does it." if left else "Nothing of a value lies on this machine.")  # fmt: skip
-        return 3 if over.lost else 0
-    elif args.do == "up":
-        bad = False
-        for line in vault_server.up(
-            conf, args.copies, args.key, args.let_in, back=args.back
-        ):
-            print(line, flush=True)
-            bad |= "DID NOT" in line
-        return 3 if bad else 0
-    elif args.do == "shut-out":
-        vault_server.shut_out(conf, args.name)
-        print(f"{args.name} gets nothing from the vault any more. What it has read before has to be changed: `harness vault uses --machine {args.name}`.")  # fmt: skip
-    elif args.do == "owner":
-        vault_server.owner(conf, args.name, as_typed(Path(args.file).read_text()))
-        print(f"{args.name} can sign in to the page of the vault, with the method `userpass`.")  # fmt: skip
-    elif args.do == "tend":
-        vault_server.tend(conf)
+        if over.brought:
+            print(f"  Came over just now: {', '.join(over.brought)}.")
+        if left := vault_over.there(conf):
+            why = " One more time once a copy of the server is safe." * bool(args.then_delete and over.brought)  # fmt: skip
+            print(f"NOTHING IS TAKEN AWAY here yet: {len(left)} files.{why or ' `harness vault come-over --then-delete` does it.'}")  # fmt: skip
+        else:
+            print("Nothing of a value lies on this machine.")
+        return 3 if over.lost or (args.then_delete and not gone) else 0
     elif args.do == "worked":
         vault.worked(conf, args.name, args.ok == "yes")
         print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
@@ -404,7 +393,8 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         else:
             for row in rows:
                 by = f"{one_line(row['agent'])} on {one_line(row['machine'])}, {one_line(row['project'])}"  # fmt: skip
-                print(f"{_ago(row['at'], now)}: {row['name']}, {one_line(row['for'], 200)}, by {by}")  # fmt: skip
+                what = "only looked at" if row["for"].startswith("said: ") else one_line(row["for"], 200)  # fmt: skip
+                print(f"{_ago(row['at'], now)}: {row['name']}, {what}, by {by}")  # fmt: skip
             if machines_:
                 print(f"No machine called {args.machine} has used anything. These have: {', '.join(machines_)}.")  # fmt: skip
             elif not rows:
