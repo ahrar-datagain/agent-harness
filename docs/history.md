@@ -42,10 +42,10 @@ that, `harness history nightly --apply` keeps the text up to date.
 
 ## How agents come upon it
 
-Where the nightly run is switched on, every session begins with one line: that there is such a text, up
+Where there are settings, every session begins with one line: that there is such a text, up
 to which night, and the command to search it. A [lead's hand-off](coordination.md) carries the same line,
 and the [shared rules](shared-rules.md) tell agents who see it to look there before they ask a
-person again. Without the nightly run nothing is said, and nothing to an agent that
+person again. Without settings nothing is said, and nothing to an agent that
 [`readers`](#set-it-up) leaves out.
 
 ## What lies in the folder
@@ -129,7 +129,7 @@ the list of known secrets is lost, or if T3 stores its messages in another shape
 
 The timer belongs to the systemd of this user. It has the lowest priority and a limit of two hours. If T3
 is busy, the run ends with status 75 and is tried again after 20 minutes, three times. With another
-scheduler, call `harness history write` once a night. The line at session start then stays away.
+scheduler, such as launchd on a Mac, call `harness history write` once a night. The line at session start is there too.
 
 ## What the text may hold
 

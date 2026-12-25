@@ -2,7 +2,7 @@
 
 `health` is the one answer. It needs no timer, so it also notices a timer that is off and a machine that was.
 
-Where the nightly run is switched on, every session begins with one line (`line`): that there is such a text, up to which
+Where the daily text has settings, every session begins with one line (`line`): that there is such a text, up to which
 night, and how to search it. Agents come upon it that way without a person who tells them. The same line says when no night
 went well, and from the second one on it asks the session to tell its user. It holds times, counts and reasons, never a
 title or a word of any text. Nothing is sent to anybody.
@@ -152,16 +152,12 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
 
 
 def line(*, now: datetime | None = None) -> str:
-    """One line for the start of every session and for a hand-off, or nothing where no nightly run is switched on or the
-    text is not for whoever asks. Settings that cannot be read are said."""
-    try:
-        if not _NIGHTLY.present():
+    """One line for the start of every session and for a hand-off, or nothing where there are no settings or the text is
+    not for whoever asks. Settings that cannot be read are said. What starts the nightly run does not matter: on a Mac
+    it is not systemd."""
+    with suppress(HarnessError):
+        if not settings().may_read():
             return ""
-        with suppress(HarnessError):
-            if not settings().may_read():
-                return ""
-    except HarnessError, OSError:
-        return ""
     found = health(now)
     if found.state == "off":
         return ""

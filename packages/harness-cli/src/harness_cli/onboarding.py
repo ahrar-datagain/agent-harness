@@ -340,6 +340,9 @@ def _history_checks() -> list[Check]:
         if found.state in ("good", "running", "stopped")
         else "Run harness history status.",
     )
+    # On a Mac something else starts the nightly run. If it does not come, the text itself says so.
+    if sys.platform == "darwin":
+        return [text]
     try:
         timer = history_night.timer()
     except HarnessError as exc:
