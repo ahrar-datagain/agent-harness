@@ -1,11 +1,7 @@
-"""What new work needs on the machine where it is to start: the commit it begins from, and the files that its task names.
+"""Send the files named in a task and prepare its starting commit.
 
-Whoever gives the work opens a line and says what is needed, and the other end answers what is lacking there. The files go
-over that line. For each repository that lacks its commit there is one more, because Git hands it over until the line ends.
-
-Nobody's branch or folder changes. The commit gets a name of its own there, `refs/harness/start/…`, for a day: by then the
-new thread has a branch on it. A file that is there with something else in it is never written over, unless it came from here
-and nobody has touched it since."""
+New threads use a temporary ref for a day. T3 chooses the base for helpers, so check it before sending files.
+Never overwrite a different file unless it came from here and nobody has touched it since."""
 
 import io
 import os
@@ -27,13 +23,15 @@ from harness_core import (
     migration_view,
     neighbours,
     own_changes,
+    parity,
     paths,
+    places_files,
     shared,
     shared_git,
     threads,
 )
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import OID
+from harness_core.leak.repository import OID, git, within
 from harness_core.places_files import (
     AREAS,
     LARGEST,
@@ -50,6 +48,8 @@ from harness_core.trip import Machine
 type Row = dict[str, Any]
 
 VERSION: Final = 1
+HELPER: Final = 2
+"""Older receivers must refuse a helper. They would take its files without checking where T3 starts it."""
 COMMAND: Final = "places-there"
 START: Final = "refs/harness/start/"
 DAY_S: Final = 86_400
@@ -92,6 +92,8 @@ def go(
             shared.say(sink, said)
             answer = _heard(name, line)
             silent.cancel()
+            if asked.get("v") == HELPER and not answer.get("same"):
+                raise No(f"{name}: it could not confirm the helper's starting commit")
             # Before anything is there: with a password in one of them nothing goes.
             raw = _packed([goods[int(n)] for n in answer["wants"]])
             bring = partial(_bring, config, name, way, asked, stores, limit)
@@ -193,7 +195,7 @@ def serve(argv: Sequence[str]) -> int:
     except No as no:
         shared.say(1, shared.refusal(no))
         return 1
-    except (HarnessError, OSError, ValueError, KeyError, TypeError) as exc:
+    except (Stays, HarnessError, OSError, ValueError, KeyError, TypeError) as exc:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
         shared.say(1, shared.refusal(No(f"it could not be done there ({why})")))
         return 1
@@ -209,19 +211,118 @@ def repositories(config: paths.HarnessPaths, folder: Path) -> dict[str, Path]:
             else {}
         )
     found: dict[str, Path] = {}
-    for repo, git in own_changes.around(folder):
+    for repo, store in own_changes.around(folder):
         # One that can't be read is missing, and whoever needs it hears that.
         with suppress(HarnessError, OSError):
-            if id_ := known.get(str(git)) or own_changes.identity(repo):
+            if id_ := known.get(str(store)) or own_changes.identity(repo):
                 found.setdefault(id_, repo)
     return found
+
+
+def resolve_ref(repo: Path, ref: str) -> str:
+    args = ("rev-parse", "--verify", "--quiet", "--end-of-options")
+    return git(repo, *args, f"{ref}^{{commit}}", missing=True).decode().strip()
+
+
+def for_helper(
+    folder: Path, repos: Mapping[str, Path], checkout: Path, branch: str
+) -> Row:
+    """A local helper starts on its parent's commit. In a plain project folder T3 takes the parent's branch
+    in each selected repository, falling back to its default branch. Stay here if the selection is unclear."""
+    layout, start = dict[str, str](), dict[str, str]()
+    root = folder.resolve()
+    for id_, repo in repos.items():
+        relative = repo.relative_to(root)
+        at = checkout / relative
+        if not (at / ".git").exists() or not parity.store(at).samefile(
+            parity.store(repo)
+        ):
+            raise Stays("the parent has a different selection of repositories")
+        head = resolve_ref(at, "HEAD")
+        if relative.parts:
+            local = _sibling(repo, branch)
+            if checkout != folder and head != local:
+                raise Stays("the parent's branch and checkout disagree")
+            head = local
+        layout[id_] = str(relative)
+        start[id_] = head
+    return {"v": HELPER, "layout": layout, "start": start, "branch": ""}
+
+
+def _sibling(repo: Path, branch: str) -> str:
+    """T3's local choice in a project containing several repositories."""
+    wanted = branch.removeprefix("refs/heads/").removeprefix("origin/")
+    default = _default(repo, "origin")
+    for name in (wanted, default):
+        if name and name != "HEAD":
+            for prefix in ("refs/heads/", "refs/remotes/origin/"):
+                if oid := resolve_ref(repo, prefix + name):
+                    return oid
+    return resolve_ref(repo, "HEAD")
+
+
+def _default(repo: Path, remote: str) -> str:
+    prefix = f"refs/remotes/{remote}/"
+    ref = git(
+        repo,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--symbolic-full-name",
+        prefix + "HEAD",
+        missing=True,
+    )
+    name = os.fsdecode(ref).strip().removeprefix(prefix)
+    return "" if name == "HEAD" else name
+
+
+def _remote_start(repo: Path, sibling: bool) -> str:
+    """RemoteDelegation always asks T3 to fetch the default branch. Check its live tip without moving any ref.
+    With no remote, a project uses HEAD. Sibling repositories follow origin's default even without a remote."""
+    remotes = own_changes.ask(repo, "remote").splitlines()
+    primary = "origin" if sibling or "origin" in remotes else next(iter(remotes), "")
+    branch = _default(repo, primary) if primary else ""
+    if not remotes:
+        if sibling and branch:
+            return _sibling(repo, branch)
+        return resolve_ref(repo, "HEAD")
+    remote = primary
+    if not branch or sibling:
+        # Without a remote default T3 tries the checked-out branch. Local branches may track a different name.
+        branch = (
+            branch or own_changes.ask(repo, "symbolic-ref", "--short", "HEAD").strip()
+        )
+        ref = f"refs/heads/{branch}"
+        refs = own_changes.ask(
+            repo,
+            "for-each-ref",
+            "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)",
+            ref,
+        )
+        remote = "origin"
+        for row in refs.splitlines():
+            name, upstream, target = row.split("\t")
+            if name == ref and upstream in remotes and target.startswith("refs/heads/"):
+                remote, branch = upstream, target.removeprefix("refs/heads/")
+    if remote not in remotes:
+        return _sibling(repo, branch)
+    ref = f"refs/heads/{branch}"
+    tip = own_changes.ask(repo, "ls-remote", "--refs", "--", remote, ref)
+    return next(
+        (
+            oid
+            for oid, name in (line.split("\t") for line in tip.splitlines())
+            if name == ref
+        ),
+        "",
+    )
 
 
 def _asked(
     config: paths.HarnessPaths, asked: Row
 ) -> tuple[dict[str, Path], dict[str, str], str]:
     """The repositories of the project here, the commit to begin from in each, and what it is to be called."""
-    if asked.get("v") != VERSION:
+    if asked.get("v") not in (VERSION, HELPER):
         raise No("its harness has another version")
     folder = dict(threads.for_work()[0]).get(str(asked["project"]))
     if not folder or not os.path.isdir(folder):
@@ -235,6 +336,19 @@ def _asked(
         raise No("it names no commit")
     if start.keys() - repos.keys():
         raise No("a repository of the project is not there")
+    if asked["v"] == HELPER:
+        if not places_files.rules(config).take:
+            raise No("it takes no agents of others")
+        root = Path(folder).resolve()
+        layout = {id_: str(repo.relative_to(root)) for id_, repo in repos.items()}
+        if not start or start.keys() != repos.keys() or layout != asked["layout"]:
+            raise No("the project has a different set of repositories")
+        with within(ANSWER_S):
+            for id_, repo in repos.items():
+                if _remote_start(repo, repo != root) != start[id_]:
+                    raise No(
+                        f"the helper would start from a different commit in {repo.name}"
+                    )
     return repos, start, START + name
 
 
@@ -248,6 +362,10 @@ def _brought(config: paths.HarnessPaths, asked: Row) -> Row:
 
 def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     repos, start, name = _asked(config, asked)
+    helper = asked["v"] == HELPER
+    if helper:
+        # T3 makes this checkout from its own default. A temporary ref here would have no effect.
+        start = {}
     branch = str(asked["branch"])
     if branch and any(_has(repos[id_], branch) for id_ in start):
         raise No(f"there is a branch {shared.plain(branch)} already")
@@ -264,7 +382,7 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     lacks = [
         id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])
     ]
-    shared.say(1, {"lacks": lacks, "wants": wants, "home": str(home)})
+    shared.say(1, {"lacks": lacks, "wants": wants, "home": str(home), "same": helper})
     size = shared.hear(0).get("size")
     for id_, oid in start.items():
         _begin(repos[id_], name, oid)

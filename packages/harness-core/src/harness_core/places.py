@@ -1,10 +1,4 @@
-"""Where a new thread of an agent starts: the harness puts it on the machine that is best for it, and says so in one line.
-
-T3 shares out only what a person opens in the app. What an agent opens began on the machine of that agent, and so almost
-half of all threads were on one machine. The answer comes as a change of the call before it goes out.
-
-Whoever names a machine means it. A thread without a checkout of its own is to work in this very folder, so it stays as well.
-And whenever something is missing, unclear or too slow, the call goes out as the agent has written it."""
+"""Where a new thread or helper starts. A named machine, a shared checkout or any doubt leaves the call as written."""
 
 import json
 import os
@@ -23,13 +17,13 @@ from harness_core import (
     neighbours,
     neighbours_list,
     neighbours_place,
-    own_changes,
     paths,
     places_files,
     places_trip,
     shared,
     threads,
 )
+from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 from harness_core.neighbours_list import World
 from harness_core.places_files import Stays
@@ -37,8 +31,9 @@ from harness_core.places_files import Stays
 type Row = dict[str, Any]
 
 LAUNCH: Final = "t3_thread_launch"
+DELEGATE: Final = "delegate_task"
 EVENTS: Final = ("PreToolUse",)
-MATCHER: Final = f"^mcp__t3-code__{LAUNCH}$"
+MATCHER: Final = f"^mcp__t3-code__({LAUNCH}|{DELEGATE})$"
 LIMIT_S: Final = 15
 """How long the call may be held up. Mostly it takes about two seconds, and T3 needs longer than that to begin a thread."""
 TRIP_S: Final = 11.0
@@ -71,37 +66,51 @@ _BOUND: Final = (
 def decide(
     config: paths.HarnessPaths, payload: Row, thread: str, now: float
 ) -> Row | None:
-    """The changed call and the line for the agent, in the form that a hook gives back. None: it goes out as it is."""
+    """The changed call and an explanation, or None to leave it alone."""
     given: object = payload.get("tool_input")
-    if not str(payload.get("tool_name", "")).endswith(LAUNCH) or not isinstance(
-        given, dict
-    ):
+    tool = str(payload.get("tool_name", "")).removeprefix("mcp__t3-code__")
+    if tool not in (LAUNCH, DELEGATE) or not isinstance(given, dict):
         return None
     call = cast(Row, given)
     asked = str(call.get("clientRequestId") or "")
-    plan: object = call.get("workspaceStrategy")
-    if call.get("environmentId") or any(call.get(key) for key in _BOUND):
+    if "environmentId" in call or any(call.get(key) for key in _BOUND):
         return None
-    strategy = cast(Row, plan) if isinstance(plan, dict) else {}
-    if strategy.get("type") != "worktree" or strategy.get("repositories"):
+    helper = tool == DELEGATE
+    plan: object = call.get("target", {}) if helper else call.get("workspaceStrategy")
+    if not isinstance(plan, dict):
         return None
+    strategy = cast(Row, plan)
+    if helper:
+        if call.get("isolation") != "worktree" or "environmentId" in strategy:
+            return None
+        if not isinstance(call.get("task"), str) or not call["task"].strip():
+            return None
+    elif strategy.get("type") != "worktree" or strategy.get("repositories"):
+        return None
+    request: Row = {"thread": thread, "tool": tool, "asked": asked}
     row: Row
     try:
         with neighbours.opened(config.state) as db:
             if not db:
                 return None
             kept = migration_view.kept(db, "here", "placed")
+            placed: list[Row] = kept.get("placed", [])
+            if one := _previous(placed, request):
+                return _answer(call, one)
             here: str = kept["here"]["id"]
             all_, _ = neighbours_list.world(db, here)
+            parent = all_.people[here, thread] if helper else None
+            if (
+                parent
+                and (cwd := payload.get("cwd"))
+                and not Path(cwd).resolve().is_relative_to(parent["folder"])
+            ):
+                raise Stays("the parent has changed its checkout")
             lines = "SELECT id, name FROM lines WHERE id <> '' AND problem = ''"
             ways: dict[str, str] = dict(db.execute(lines))
-        placed: list[Row] = kept.get("placed", [])
-        for one in placed:
-            # The same call once more. On another machine it would begin a second thread.
-            if asked and (one["thread"], one["asked"]) == (thread, asked):
-                again = call | one["change"]
-                return _answer(again, one["line"]) if one["change"] else None
-        row = _place(config, call, strategy, thread, here, all_, ways, placed, now)
+        row = _place(
+            config, call, strategy, thread, here, all_, ways, placed, now, parent
+        )
     except (Stays, shared.No) as no:
         row = {"to": "", "why": str(no)}
     except (
@@ -118,21 +127,42 @@ def decide(
             if isinstance(exc, HarnessError)
             else threads.one_line(repr(exc)),
         }
-    empty: Row = {"at": now, "thread": thread, "asked": asked, "change": {}, "line": ""}
+    empty: Row = {"at": now, **request, "change": {}, "line": ""}
     row = empty | row
     with suppress(*neighbours.broken(), HarnessError, OSError):
-        _note(config, row, now)
-    return _answer(call | row["change"], row["line"]) if row["to"] else None
+        row = _note(config, row, now)
+    return _answer(call, row)
 
 
-def _answer(call: Row, line: str) -> Row:
-    said = {"hookEventName": EVENTS[0], "updatedInput": call, "additionalContext": line}
+def _answer(call: Row, row: Row) -> Row | None:
+    if not row["change"]:
+        return None
+    said = {
+        "hookEventName": EVENTS[0],
+        "updatedInput": call | row["change"],
+        "additionalContext": row["line"],
+    }
     return {"hookSpecificOutput": said}
 
 
-def _note(config: paths.HarnessPaths, row: Row, now: float) -> None:
+def _previous(placed: Collection[Row], request: Row) -> Row | None:
+    """A retry on another machine would start a second task. Older entries are all launches."""
+    if request["asked"]:
+        for one in placed:
+            if one.get("tool", LAUNCH) == request["tool"] and (
+                one["thread"],
+                one["asked"],
+            ) == (request["thread"], request["asked"]):
+                return one
+    return None
+
+
+def _note(config: paths.HarnessPaths, row: Row, now: float) -> Row:
     with neighbours.writing(config.state, 1) as db:
         was: list[Row] = migration_view.kept(db, "placed").get("placed", [])
+        # A concurrent retry may have decided while we were away. Only one decision counts.
+        if previous := _previous(was, row):
+            return previous
         # Only a call that can come once more needs its change again, and that comes soon.
         young: list[Row] = []
         for one in was:
@@ -140,6 +170,7 @@ def _note(config: paths.HarnessPaths, row: Row, now: float) -> None:
                 again = one["asked"] and now - one["at"] < AGAIN_S
                 young.append(one if again else {**one, "change": {}})
         neighbours_list.keep(db, now, placed=[*young, row][-KEPT:])
+        return row
 
 
 # --- which machine ----------------------------------------------------------------------------------------------------
@@ -177,6 +208,26 @@ def loads(
     }, runs
 
 
+def _helper_model(target: Row, parent: Row) -> Row:
+    """T3 inherits the instance and model separately. A different instance needs a model of its own."""
+    own = parent.get("instanceId")
+    instance = target.get("providerInstanceId")
+    if driver := target.get("driverKind"):
+        kinds = Catalog().instances
+        matches = [key for key, kind in kinds.items() if kind == driver]
+        if not instance:
+            instance = (
+                own if own in matches else matches[0] if len(matches) == 1 else None
+            )
+        if instance not in matches:
+            raise Stays("it is unclear which provider should run the helper")
+    instance = instance or own
+    name = target.get("model") or (parent.get("model") if instance == own else None)
+    if not instance or not name:
+        raise Stays("the helper has no known provider and model")
+    return {"instanceId": instance, "model": name}
+
+
 def _place(
     config: paths.HarnessPaths,
     call: Row,
@@ -187,23 +238,32 @@ def _place(
     ways: Mapping[str, str],
     placed: Collection[Row],
     now: float,
+    parent: Row | None,
 ) -> Row:
     rules = places_files.rules(config)
     own, model = threads.about(thread)
-    wanted = str(call.get("projectId") or own)
+    wanted = str((strategy if parent else call).get("projectId") or own)
+    if parent and wanted != own:
+        raise Stays("the helper names a different project")
     mine = next(
         (one for one in all_.offers[here]["projects"] if one["id"] == wanted), None
     )
     folder = dict(threads.for_work()[0]).get(wanted)
     if not mine or not mine["repos"] or not folder:
         raise Stays("nobody knows here which project it is for")
-    model = cast(Row, call.get("modelSelection") or model)
+    model = (
+        _helper_model(strategy, model)
+        if parent
+        else cast(Row, call.get("modelSelection") or model)
+    )
     instance, name = str(model.get("instanceId", "")), str(model.get("model", ""))
     if not instance:
         raise Stays("nobody knows here with which model it works")
     ids = {*mine["repos"]}
     load, runs = loads(all_, placed, now)
     repos = places_trip.repositories(config, Path(folder))
+    if parent and (repos.keys() != ids or len(ids) != len(mine["repos"])):
+        raise Stays("the repositories of the parent are unclear")
 
     def worth(id_: str) -> float:
         tight = _used(all_.offers[id_], instance, name, now) >= TIGHT
@@ -224,6 +284,8 @@ def _place(
             return "it is not reached from here"
         project = neighbours_place.project_of(said, ids)
         its = project["repos"] if project else ()
+        if parent and sorted(its) != sorted(ids):
+            return "it has a different set of repositories"
         goes = [repo for one, repo in repos.items() if one in its]
         if not all(machines.may_have(config, ways[id_], repo) for repo in goes):
             return "by the settings here it gets nothing of this project"
@@ -260,41 +322,77 @@ def _place(
         raise Stays(f"no other machine has more room for it ({'; '.join(said)})")
     project = neighbours_place.project_of(all_.offers[best], ids)
     assert project, "a machine without it is not among them"
-    text = str(call.get("message") or "")
+    field = "task" if parent else "message"
+    text = str(call.get(field) or "")
+    checkout = Path(parent["folder"]) if parent else None
     parcel = places_files.named(
-        text, Path(folder), repos.values(), Path.home(), rules.shut
+        text,
+        Path(folder),
+        repos.values(),
+        Path.home(),
+        rules.shut,
+        checkout=checkout,
     )
-    ref, origin = str(strategy.get("baseRef") or ""), strategy.get("startFromOrigin")
-    asked: Row = {
-        **{"project": project["id"], "key": places_trip.key(now)},
-        "branch": str(strategy.get("branch") or ""),
-        "start": {
+    asked: Row = {"project": project["id"], "key": places_trip.key(now)}
+    ref = str(strategy.get("baseRef") or "")
+    if parent and checkout:
+        asked |= places_trip.for_helper(Path(folder), repos, checkout, parent["branch"])
+    else:
+        origin = strategy.get("startFromOrigin")
+        asked["branch"] = str(strategy.get("branch") or "")
+        asked["start"] = {
             id_: _commit(repo, ref, origin is not False)
             for id_, repo in repos.items()
             if id_ in project["repos"]
-        },
-    }
+        }
     way = machines.reach(machines.load(config)[ways[best]])
     came = places_trip.go(config, ways[best], way, asked, repos, parcel, TRIP_S)
-    begin = {"baseRef": came["base"], "startFromOrigin": False}
-    change: Row = {
-        **{"environmentId": best, "projectId": project["id"], "modelSelection": model},
-        "workspaceStrategy": strategy | begin,
-    }
+    destination = {"environmentId": best, "projectId": project["id"]}
+    change: Row
+    if parent:
+        # T3 owns the task, its Lineage entry and its completion on the parent. Keep the original tool.
+        change = {"target": strategy | destination}
+    else:
+        begin = {"baseRef": came["base"], "startFromOrigin": False}
+        change = {
+            **destination,
+            "modelSelection": model,
+            "workspaceStrategy": strategy | begin,
+        }
     if text:
-        change["message"] = places_files.there(text, parcel, str(came["home"]))
-    line = _line(all_, here, best, runs, ref, bool(parcel.files or parcel.own))
+        change[field] = places_files.there(text, parcel, str(came["home"]))
+    line = _line(
+        all_,
+        here,
+        best,
+        runs,
+        ref,
+        bool(parcel.files or parcel.own),
+        helper=bool(parent),
+    )
     return {"to": best, "why": "", "change": change, "line": line}
 
 
 def _line(
-    all_: World, here: str, to: str, runs: Counter[str], ref: str, files_: bool
+    all_: World,
+    here: str,
+    to: str,
+    runs: Counter[str],
+    ref: str,
+    files_: bool,
+    *,
+    helper: bool,
 ) -> str:
     def said(id_: str) -> str:
         many = f"{runs[id_]} agent{'s' * (runs[id_] != 1)}"
         return f"{many} on {all_.offers[id_]['cores']} cores"
 
     name = all_.machines[to][0]
+    if helper:
+        return (
+            f"The helper goes to {name} ({said(to)} there, {said(here)} here)"
+            f"{' with the files your task names' * files_}. T3 returns its answer here. Keep its taskId for status or cancellation."
+        )
     return (
         f"The harness has put this thread on {name}, because it has more room: {said(to)} there, {said(here)} here."
         f" It starts from the same commit as here ({ref or 'the main line'})"
@@ -312,27 +410,14 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
     tried = [ref] if ref else []
     if origin:
         far = f"refs/remotes/origin/{branch}" if branch else "refs/remotes/origin/HEAD"
-        if branch and _one(repo, far):
+        if branch and places_trip.resolve_ref(repo, far):
             _fetch(repo, branch)
         tried = [far, *tried]
     # T3 begins in a repository without this branch from what is checked out there.
     for one in (*tried, "HEAD"):
-        if said := _one(repo, one):
+        if said := places_trip.resolve_ref(repo, one):
             return said
     raise Stays(f"{repo.name} has no commit yet")
-
-
-def _one(repo: Path, ref: str) -> str:
-    with suppress(HarnessError):
-        return own_changes.ask(
-            repo,
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            f"{ref}^{{commit}}",
-        ).strip()
-    return ""
 
 
 def _fetch(repo: Path, branch: str) -> None:

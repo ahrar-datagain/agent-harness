@@ -213,9 +213,16 @@ What is left unpublished on the branch of a settled thread is not in it.
 
 ### A new thread goes to the machine with the most room
 
-**Nobody asks for it.** When an agent of Claude opens a thread with `t3_thread_launch` and names no machine, the harness changes the call
-before it goes out: the machine, the project there, and the commit to begin from. The agent reads one line about where it went and why.
-T3 itself shares out only what a person opens in the app.
+When a Claude agent opens a thread with `t3_thread_launch` or asks for a helper with `delegate_task`, the harness looks for a
+machine with room. The agent reads one line about where the work went and why. An explicit choice of machine always stands.
+
+**A helper needs its own checkout** (`isolation: "worktree"`). If the caller left out `target.environmentId`, the harness can
+fill in that field and `target.projectId`. T3 still owns the task. The parent sees the helper in Lineage and receives its answer
+or failure. Use the original `taskId` here for `task_status` or `task_cancel`. A waiting call still waits as requested.
+
+T3 starts a remote helper from the other project's default branch. Before sending the files, the harness checks that this
+would give it the same commit as a local helper in each repository. A different or unknown start keeps it here. The branch
+can still move between this check and T3's fetch. A new thread can name an exact starting commit.
 
 | It goes to | It stays where it is called |
 | --- | --- |
@@ -225,7 +232,7 @@ T3 itself shares out only what a person opens in the app.
 
 **What it needs goes along**, over ssh and mostly within a second:
 
-- The commit that it would begin from here. There it is called `refs/harness/start/…` for a day.
+- For a new thread, the commit that it would begin from here. There it is called `refs/harness/start/…` for a day.
 - The files outside of the repositories that the message names, such as a brief in `/dev/shm` or in the home folder, to the same place.
   If the home folder has another name there, the message is changed to fit. A file that is there with something else in it is never
   written over: then the thread stays. Only the rules and tools of the project and of the home folder may differ, and there each machine

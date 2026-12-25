@@ -210,6 +210,8 @@ def named(
     repos: Collection[Path],
     home: Path,
     shut: Mapping[Path, Sequence[str]] = {},
+    *,
+    checkout: Path | None = None,
 ) -> Parcel:
     """What a task names, for a project in `folder` with these repositories. Raises `Stays` if something of it can't be taken
     along, or never leaves this machine."""
@@ -218,6 +220,10 @@ def named(
     files, own = dict[str, Path](), dict[str, Path]()
     folders, paths = dict[str, None](), dict[str, str]()
     words = _words(_HOME.sub("~", text))
+    if checkout and str(folder) in trees:
+        # A helper's task often names a file in the top of the checkout without a directory.
+        bare = re.findall(r"(?<![\w/.-])[\w-]+\.[\w.-]*\w(?![\w/-])", text)
+        words.extend(bare)
     closed = {_number(one): open_ for one, open_ in shut.items()}
     # Whoever works in such a folder writes a path as it is in there.
     inner = [
@@ -248,8 +254,13 @@ def named(
         if far and not word.startswith("~"):
             paths[word] = name
         if hit := next((one for one in trees if _inside(at, [one])), ""):
-            if at != hit and os.path.lexists(at):
-                asked.setdefault(Path(hit), []).append(os.path.relpath(at, hit))
+            if at != hit:
+                relative = os.path.relpath(at, hit)
+                current = Path(hit)
+                if checkout and checkout != folder:
+                    current = checkout / current.relative_to(folder.resolve())
+                # A deletion also counts, even when the path is already gone.
+                asked.setdefault(current, []).append(relative)
             continue
         if "/.t3/worktrees/" in f"{at}/ {real}/":
             raise Stays(f"it names somebody's worktree ({word[-80:]})")

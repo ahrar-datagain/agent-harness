@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import signal
 import sqlite3
@@ -694,9 +695,10 @@ def test_no_t3_no_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert neighbours.render(neighbours.overview(config.state, [], 0.0), 0.0) == []
 
 
-def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
+@pytest.fixture
+def room_elsewhere(
     one: Machine, another: Callable[[str], Machine], monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> Machine:
     two, now = another("two"), datetime.now(UTC).isoformat()
     model = {"instanceId": "claudeAgent", "model": "claude-opus-5-6"}
     one_model: dict[str, Any] = {
@@ -737,6 +739,14 @@ def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
         return dict(rows) if table == "machines" else {}
 
     monkeypatch.setattr(machines, "load", load)
+    return two
+
+
+def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
+    one: Machine, room_elsewhere: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two, load = room_elsewhere, machines.load
+    model = {"instanceId": "claudeAgent", "model": "claude-opus-5-6"}
     one.git("commit", "-q", "--allow-empty", "-m", "only here")
     brief = one.home / "notes/BRIEF.md"
     brief.parent.mkdir()
@@ -803,3 +813,82 @@ def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
         one.meets(two)
         monkeypatch.setattr(machines, "load", load)
         assert bool(opens(message="All is in the commit")) == goes, busy
+
+
+def test_a_helper_keeps_its_parent_and_needs_the_same_start(
+    one: Machine, room_elsewhere: Machine
+) -> None:
+    two = room_elsewhere
+    brief = one.home / "notes/BRIEF.md"
+    brief.parent.mkdir()
+    brief.write_text("the brief")
+    there = two.home / "notes/BRIEF.md"
+    target = dict(providerInstanceId="codex", model="gpt-5", options={"effort": "high"})
+    call = dict(
+        isolation="worktree",
+        task=f"Read {brief}.",
+        target=target,
+        mode="wait",
+        timeoutMs=4000,
+        role="review",
+    )
+    tool = "mcp__t3-code__delegate_task"
+
+    def decide(**more: Any) -> dict[str, Any]:
+        payload = {"tool_name": tool, "tool_input": {**call, **more}}
+        said = places.decide(one.config, payload, "mcp:lead", time.time())
+        return said["hookSpecificOutput"] if said else {}
+
+    assert not decide(isolation="shared")
+    assert not decide(target={"environmentId": one.id})
+    assert not decide(target={"projectId": "another"})
+    assert not decide(target={"providerInstanceId": "absent", "model": "other"})
+    rule = two.config.host_toml
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    rule.write_text("[places]\ntake = false\n")
+    assert not decide()
+    rule.unlink()
+    (brief.parent / ".env.local").write_text("A=1")
+    assert not decide(task=f"Read {brief.parent}.")
+    assert not there.exists()
+    parent = one.home / ".t3/worktrees/project/lead"
+    one.edits(parent, "found = 0", "found = 5")
+    assert not decide(task="Review app.py")
+    assert not decide(task=f"Review {one.root}/app.py")
+    one.edits(parent, "found = 5", "found = 0")
+    assert decide(
+        target={"driverKind": "codex", "model": "gpt-5"}, task="Review app.py"
+    )
+    # The main checkout has moved on. The parent's own checkout still matches the other machine.
+    one.git("commit", "-q", "--allow-empty", "-m", "only here")
+    result = decide(clientRequestId="first")
+    assert result["updatedInput"] == {
+        **call,
+        "task": f"Read {there}.",
+        "clientRequestId": "first",
+        "target": {**target, "environmentId": two.id, "projectId": "project"},
+    }
+    assert "taskId" in result["additionalContext"] and there.read_text() == "the brief"
+    assert re.fullmatch(places.MATCHER, tool)
+    assert not re.fullmatch(places.MATCHER, "mcp__t3-code__task_status")
+    assert "environmentId" not in target
+    # T3 will fetch the default branch anew. Even stale tracking refs must not send the brief.
+    two.git("remote", "add", "origin", str(one.root))
+    two.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    two.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    brief.write_text("changed")
+    assert not decide()
+    assert there.read_text() == "the brief"
+    assert decide(clientRequestId="first") == result
+    # The same default check must accept a live branch at the parent's commit.
+    two.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/lead")
+    two.git("update-ref", "refs/remotes/origin/lead", "HEAD")
+    assert decide(task="Review app.py")
+    two.git("remote", "remove", "origin")
+    assert decide(target={})["updatedInput"]["target"] == {
+        "environmentId": two.id,
+        "projectId": "project",
+    }
+    assert there.read_text() == "changed"
+    one.git("commit", "-q", "--allow-empty", "-m", "new work", at=parent)
+    assert not decide()
