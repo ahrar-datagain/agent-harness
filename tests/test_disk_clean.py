@@ -470,7 +470,7 @@ def test_the_keep_file_counts_until_its_day(temp: Temp) -> None:
         f"# words\npath {temp.runs}/pytest-1/data {today} ann what lies in it\n"
         f"path  {temp.runs}/pytest-2/ soon ann no day\n"
         f"path {temp.runs}/pytest-3 2020-01-01 ann it is over\n"
-        f"port 5432 {today} ann\n\npath {temp.runs}/pytest-4",
+        f"port 5432 {today} ann\n\npath\t{temp.runs}/pytest-4\t{today}",
     )
     said = temp.found()
     assert {name for name, why in said.items() if why} == {

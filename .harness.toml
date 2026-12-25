@@ -44,6 +44,13 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/who_hears.py" = ["tests/test_who_hears.py", "tests/test_who_hears_t3.py"]
 "packages/harness-cli/src/harness_cli/readings.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/readings.py" = ["tests/test_readings.py"]
+"packages/harness-cli/src/harness_cli/disk.py" = ["tests/test_disk.py", "tests/test_disk_clean.py"]
+"packages/harness-core/src/harness_core/disk.py" = ["tests/test_disk.py", "tests/test_disk_clean.py"]
+"packages/harness-core/src/harness_core/disk_clean.py" = ["tests/test_disk_clean.py"]
+"packages/harness-core/src/harness_core/disk_cleaners.py" = ["tests/test_disk.py", "tests/test_disk_clean.py"]
+"packages/harness-core/src/harness_core/disk_look.py" = ["tests/test_disk.py", "tests/test_disk_clean.py"]
+"packages/harness-core/src/harness_core/disk_night.py" = ["tests/test_disk.py", "tests/test_disk_clean.py"]
+"packages/harness-core/src/harness_core/disk_said.py" = ["tests/test_disk.py"]
 "packages/harness-core/src/harness_core/usual.py" = ["tests/test_usual.py"]
 "packages/harness-core/src/harness_core/stopped.py" = ["tests/test_desk_outside.py", "tests/test_desk_nights.py"]
 "packages/harness-cli/src/harness_cli/words.py" = ["tests/test_words.py"]
@@ -221,7 +228,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/move_there.py" = ["tests/test_move.py", "tests/test_words.py"]
 "packages/harness-cli/src/harness_cli/move.py" = ["tests/test_move.py"]
 "packages/harness-core/src/harness_core/user_timer.py" = [
-  "tests/test_history_night.py",
+  "tests/test_history_night.py", "tests/test_disk.py",
 ]
 "packages/harness-core/src/harness_core/installation.py" = [
   "tests/test_handoff_intervals.py", "packages/harness-core/tests/skills/test_bundle.py",

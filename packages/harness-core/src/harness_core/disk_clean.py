@@ -308,7 +308,7 @@ def _kept(config: paths.HarnessPaths, now: float) -> list[str]:
         return []
     found: list[str] = []
     for number, row in enumerate(rows, 1):
-        kind, _, rest = row.strip().partition(" ")
+        kind, rest = [*row.split(None, 1), "", ""][:2]
         if not kind or kind.startswith("#"):
             continue
         rest = rest.strip()
@@ -448,11 +448,10 @@ def _alone(temp: Path) -> Generator[None]:
     """One at a time. The lock is on the folder itself, as systemd does it, because on a full disk no new file can be made."""
     fd = os.open(temp, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise HarnessError("disk_clean_at_work") from None
-    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HarnessError("disk_clean_at_work") from None
         yield
     finally:
         os.close(fd)
