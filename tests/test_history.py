@@ -1041,7 +1041,7 @@ def test_an_interrupted_first_run_can_be_repeated(
     real = partial(files.atomic_write, durable=False)
 
     def fails(path: Path, data: bytes) -> bool:
-        if "/10/" in str(path):
+        if "/10/" in str(path.relative_to(host.root)):
             raise HarnessError("file_no_space")
         return real(path, data)
 
