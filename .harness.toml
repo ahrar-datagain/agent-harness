@@ -144,7 +144,7 @@ effort = "xhigh"
   "tests/test_landing_batches.py", "tests/test_radar_actor_ids.py", "tests/test_harness_v2.py",
 ]
 "packages/harness-core/src/harness_core/telemetry.py" = [
-  "tests/test_close_parity.py", "tests/test_handoff_intervals.py",
+  "tests/test_close_parity.py", "tests/test_handoff_intervals.py", "tests/test_usual.py",
 ]
 "packages/harness-core/src/harness_core/ui_proof.py" = [
   "tests/test_ui_policy.py", "tests/test_ui_visual_proof.py", "tests/test_harness_v33.py", "tests/test_landing_environments.py",

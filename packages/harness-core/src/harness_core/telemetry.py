@@ -28,7 +28,8 @@ MAX_ROWS: Final = 50_000
 _PRUNE_STRIDE: Final = 250
 TOOK: Final = "took"
 """How long something took (`usual`). There are few of them, and what a hook counts at every step would push them out within
-days. So only their age ends them."""
+days. So they have a limit of their own, and neither kind takes room from the other."""
+MAX_TOOK: Final = 5_000
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS events(
@@ -95,20 +96,21 @@ def open_db(
         conn.close()
 
 
+def _only(conn: sqlite3.Connection, those: str, there: int, most: int) -> int:
+    """Take the oldest of `those` away until there are only so many."""
+    if there <= most:
+        return 0
+    ask = f"DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind {those} ? ORDER BY id ASC LIMIT ?)"
+    return conn.execute(ask, (TOOK, there - most)).rowcount
+
+
 def _prune_conn(conn: sqlite3.Connection, *, now: int) -> int:
     cutoff = now - RETENTION_DAYS * 86_400
-    cur1 = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
-    removed = cur1.rowcount
-    row = conn.execute("SELECT COUNT(*) FROM events").fetchone()
-    total = int(row[0]) if row else 0
-    if total > MAX_ROWS:
-        excess = total - MAX_ROWS
-        cur2 = conn.execute(
-            "DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind != ? ORDER BY id ASC LIMIT ?)",
-            (TOOK, excess),
-        )
-        removed += cur2.rowcount
-    return removed
+    removed = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
+    ask = "SELECT COUNT(*), COUNT(*) FILTER (WHERE kind = ?) FROM events"
+    total, took = conn.execute(ask, (TOOK,)).fetchone()
+    removed += _only(conn, "!=", total - took, MAX_ROWS)
+    return removed + _only(conn, "=", took, MAX_TOOK)
 
 
 def prune(config: paths.HarnessPaths, *, now: int | None = None) -> int:

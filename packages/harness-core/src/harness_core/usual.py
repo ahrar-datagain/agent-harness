@@ -7,8 +7,8 @@ It lies beside the other counts of this machine (`telemetry`) and is kept for 30
 Only work that has finished says how long it takes: one that was stopped or has failed was over sooner, or later, for
 another reason."""
 
-import math
 import sqlite3
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -20,6 +20,8 @@ LEAST: Final = 5
 """Fewer ends than this say nothing."""
 LAST: Final = 50
 """So many of the last ones count. What a check took before it was made faster doesn't help."""
+LONGEST: Final = 30 * 86_400
+"""Nothing takes longer than its record is kept, so more seconds than this are a mistake."""
 
 ASK: Final = """
     SELECT duration_ms / 1000 FROM events INDEXED BY events_kind_ts
@@ -50,7 +52,9 @@ def took(
     """Something has ended. If the store can't be written it is lost, like every count, and nobody hears of it.
 
     It waits up to two seconds for somebody else who writes. So a command calls it at its end, and no hook does."""
-    if math.isfinite(seconds) and seconds >= 0:
+    if not 0 <= seconds <= LONGEST:
+        return
+    with suppress(HarnessError, OSError):
         telemetry.record(
             *(config, _project(workspace, config), actor, telemetry.TOOK),
             ok=finished,
@@ -61,9 +65,10 @@ def took(
 
 
 def _project(workspace: Path, config: paths.HarnessPaths) -> Path:
-    """The same for each repository of a project, and for each of their checkouts."""
+    """The same for each repository of a project, and for each of their checkouts, also for one that lies elsewhere."""
     try:
-        return radar.resolve_workspace(workspace, config=config)
+        main = radar.canonical_workspace(workspace)
+        return radar.resolve_workspace(main, config=config)
     except HarnessError, OSError:
         return workspace
 
@@ -96,7 +101,7 @@ def usual(
 
 def _long(seconds: float) -> str:
     """As exact as somebody needs who waits for it."""
-    if seconds < 60:
+    if round(seconds) < 60:
         return f"{round(seconds)} s"
     minutes = round(seconds / 60)
     return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
