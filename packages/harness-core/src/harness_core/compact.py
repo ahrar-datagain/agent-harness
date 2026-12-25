@@ -1,6 +1,7 @@
 """Compaction checkpoints and boundary advice for Claude Code.
 
-Never ends a turn, never blocks a compaction and never sends anything anywhere. Output holds only fixed text,
+Never ends a turn, never blocks a compaction and sends nothing anywhere, but for the numbers that a new ticket's command has
+printed: Colophon is asked which of them is new. Output holds only fixed text,
 counts, a commit id, a time and the number of a ticket: no payload text and no paths."""
 
 import hashlib
@@ -51,10 +52,7 @@ KEEP = (
     "file paths touched, decisions and their reasons, failing checks and errors, and commands to re-run. "
     "Drop tool output that was already acted on and superseded drafts."
 )
-OPENS = re.compile(r"(?:^|[\s;&|(/])colophon\s+issue\s+create\b")
-# What it prints: the number alone in its line, or an object that begins with it. And what Colophon's own tool answers.
-NEW = re.compile(r'^(?:\{\s*"key":\s*")?([A-Z][A-Z0-9]{1,15}-[1-9]\d*)(?:"|\s*$)', re.M)
-MADE = re.compile(r'\\*"key\\*":\s*\\*"([A-Z][A-Z0-9]{1,15}-[1-9]\d*)\\*"')
+OPENS = re.compile(r"\bcolophon\b.*\bissue\s+create\b", re.S)
 DONE = {"task": "finished a task", "commit": "made a commit"}
 
 
@@ -558,14 +556,40 @@ def roots_from(installed: str) -> list[Path]:
     return found
 
 
-def opened(data: dict[str, Any]) -> str:
-    """What to do about a ticket that this step has just opened: now somebody still knows what it is about."""
-    answer, asked = data.get("tool_response"), str(_dict(data.get("tool_input")).get("command"))  # fmt: skip
-    own = str(data.get("tool_name")).endswith("__create_issues")
-    found = MADE.findall(json.dumps(answer)) if own else NEW.findall(str(_dict(answer).get("stdout"))) if OPENS.search(asked) else []  # fmt: skip
-    keys = [*dict.fromkeys(found)][:5]
-    said = f"Open now: {', '.join(keys)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(keys)}` shows which, makes it a line there and closes it."  # fmt: skip
-    return said if keys else ""
+def _opens(command: object) -> bool:
+    """Whether a command really runs `colophon issue create`, and doesn't only speak of it."""
+    if not isinstance(command, str) or not OPENS.search(command):
+        return False
+    try:
+        calls = [shell._unwrap(args, None)[0] for args, _ in shell._scan(command)[0]]  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+    except shell.Unreadable, ValueError, IndexError, RecursionError:
+        return False
+    return any(argv and os.path.basename(argv[0]) == "colophon" and "issue create" in " ".join(argv) for argv in calls)  # fmt: skip
+
+
+def opened(data: dict[str, Any], now: float) -> str:
+    """What to do about a ticket that this step has just opened: now somebody still knows what it is about.
+
+    Which number that is, says Colophon: of those in the answer the ones that were opened during this call. When in doubt
+    nothing is said."""
+    answer, spent = data.get("tool_response"), _count(data.get("duration_ms"))
+    if data.get("tool_name") == "Bash" and _opens(_dict(data.get("tool_input")).get("command")):  # fmt: skip
+        answer = _dict(answer).get("stdout")
+    elif not str(data.get("tool_name")).endswith("__create_issues"):
+        return ""
+    from harness_core import colophon_tickets
+
+    text = answer if isinstance(answer, str) else json.dumps(answer)
+    keys = [*dict.fromkeys(colophon_tickets.ISSUE_KEY_RE.findall(text))][-50:]
+    if not keys or spent is None:
+        return ""
+    try:
+        rows = colophon_tickets.call(["issue", "list", f"key in ({', '.join(keys)})", "--limit", "50", "--json"], timeout=3)  # fmt: skip
+        new = [row["key"] for row in rows if (_time(row["created_at"]) or 0) >= now - spent / 1000 - LATE_S]  # fmt: skip
+    except HarnessError, LookupError, TypeError, ValueError:
+        return ""
+    said = f"Open now: {', '.join(new)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(new)}` shows which, makes it a line there and closes it."  # fmt: skip
+    return said if new else ""
 
 
 def hook() -> None:
@@ -598,8 +622,10 @@ def hook() -> None:
         # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
         from harness_core import neighbours
 
+        # First what may take long. What the others have said counts as told, and nobody would read it.
+        new = opened(_dict(data), datetime.now(UTC).timestamp())
         others = neighbours.at_event(_dict(data), Path(sys.argv[3]).parent)
-        if said := "\n\n".join(filter(None, (opened(_dict(data)), others))):
+        if said := "\n\n".join(filter(None, (new, others))):
             known = _dict(_dict(reply).get("hookSpecificOutput")).get(
                 "additionalContext"
             )

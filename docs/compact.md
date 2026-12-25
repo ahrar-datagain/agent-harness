@@ -5,8 +5,9 @@ threshold, often in the middle of a task. `harness compact` makes every
 compaction keep and restore working state, and tells the agent when a
 finished task or a commit at large context is a good point to compact.
 
-It never ends a turn, never blocks a compaction and never sends anything to
-another process. Claude Code's own auto-compaction stays the safety net.
+It never ends a turn and never blocks a compaction. It sends nothing anywhere, but
+for one question to Colophon after a new ticket: [which number is new](work-tickets.md#what-was-found-harness-work-add).
+Claude Code's own auto-compaction stays the safety net.
 Scheduling a compaction at a logical point belongs to the host that owns the
 conversation (for example a T3 Code client sending a bare `/compact` between
 turns), not to this hook.

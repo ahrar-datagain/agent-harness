@@ -13,6 +13,8 @@ import stat
 import subprocess
 import sys
 import time
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,7 @@ import pytest
 
 import harness_cli
 from harness_cli import compact
-from harness_core import colophon_tickets, paths, radar, work
+from harness_core import colophon_tickets, paths, pieces, radar, work
 from harness_core.errors import HarnessError
 
 FAKE_SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
@@ -693,7 +695,7 @@ def test_two_starts_of_the_same_work_at_once_make_one_ticket(
 
 COLOPHON = '''#!{python}
 """Keeps tickets in a file, two to a page, and refuses what the real one refuses."""
-import json, sys
+import json, re, sys
 from pathlib import Path
 at = Path(__file__).with_name("tickets.json")
 all_ = json.loads(at.read_text())
@@ -705,14 +707,21 @@ def page(rows, name, **more):
     start = int(opt("--cursor", "0"))
     return {{name: rows[start:start + 2], "next": str(start + 2) if start + 2 < len(rows) else None, **more}}
 def view(row):
-    return {{**row, "work": {{"todo_count": len(row["items"])}},
+    count = lambda kind: sum(i["kind"] == kind for i in row["items"])
+    return {{"comments": {{"items": [], "total": 0}}, "links": {{"items": [], "total": 0}}, "evidence": [],
+            "context_summary": {{"artifact_count": 0, "artifacts_visible": True}},
+            **{{k: v for k, v in row.items() if k not in ("items", "fails", "busy", "said")}},
+            "work": {{"todo_count": count("todo"), "criterion_count": count("criterion"), "missing_definition": True}},
             "transitions": [dict(name=n, outcome=o) for n, o in (("Live", "completed"), ("Won't do", "cancelled"))]}}
 row = next((r for r in all_ if r["key"] == args[2]), None)
 opened = [r for r in all_ if r["status_category"] != "done"]
+if row and row.get("fails") == args[1]: no("Zebra has no right to do this.")
 match args[:2]:
     case ["project", "export"]:
         out({{"issue_types": [dict(id="subject", name="Subject", level=1), dict(id="piece", name="Piece", level=0)]}})
-    case ["issue", "list"]: out([view(r) for r in opened])
+    case ["issue", "list"]:
+        field, _, keys = args[2].partition(" in ")
+        out([view(r) for r in all_ if r[field] in re.findall(r"[\\w-]+", keys)] if keys else [view(r) for r in opened])
     case ["issue", "view"]: out(view(row))
     case ["issue", "move"]:
         if str(row["version"]) != opt("--if-version"): no("The issue changed.")
@@ -722,13 +731,15 @@ match args[:2]:
         out(page([dict(i, key=r["key"]) for r in opened for i in r["items"] if i["state"] == "open"], "todos"))
     case ["work", "list"]:
         said = page(row["items"], "items", issue_version=row["version"])
-        if row.pop("busy", None):
-            row["items"].append(dict(id="another", kind="todo", title="From somebody else", state="open"))
+        if busy := row.pop("busy", None):
+            row["items"].insert(0, busy)
             row["version"] += 1
         out(said)
     case ["work", "update"]:
         if str(row["version"]) != opt("--if-version"): no("The issue changed.")
-        row["items"] += [dict(state="open") | new for new in json.load(sys.stdin)]
+        for new in json.load(sys.stdin):
+            old = next((i for i in row["items"] if i["id"] == new["id"]), None)
+            old.update(new) if old else row["items"].append(dict(state="open") | new)
         row["version"] += 1
         out({{"issue_version": row["version"]}})
 no("unknown " + " ".join(args))
@@ -746,19 +757,22 @@ class Shop:
         patch.setenv("HARNESS_COLOPHON_BIN", str(program))
         patch.chdir(base)
         self.at.write_text("[]")
-        self.ticket("Paying a bill", kind="subject")
+        self.ticket("Paying a bill", type="subject", parent=None)
 
     @property
     def tickets(self) -> dict[str, dict[str, Any]]:
         return {row["key"]: row for row in json.loads(self.at.read_text())}
 
-    def ticket(self, title: str, *lines: str, kind: str = "piece", **more: Any) -> str:
+    def ticket(self, title: str, *lines: str, **more: Any) -> str:
         rows = [*self.tickets.values()]
         key = f"EX-{len(rows) + 1}"
         items = [dict(id=f"{n}-{key}", kind="todo", title=one, state="open") for n, one in enumerate(lines)]  # fmt: skip
-        new = dict(key=key, type=kind, summary=title, parent="EX-1" if kind == "piece" else None, status_category="todo", version=1, items=items)  # fmt: skip
+        new = dict(key=key, project="EX", type="piece", summary=title, parent="EX-1", status_category="todo", version=1, items=items)  # fmt: skip
         self.at.write_text(json.dumps([*rows, new | more]))
         return key
+
+    def change(self, key: str, **more: Any) -> None:
+        self.at.write_text(json.dumps([row | (more if row["key"] == key else {}) for row in self.tickets.values()]))  # fmt: skip
 
     def lines(self, key: str) -> list[str]:
         return [item["title"] for item in self.tickets[key]["items"]]
@@ -780,92 +794,150 @@ def shop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capture
 def test_a_finding_goes_into_the_ticket_that_somebody_chose(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
     """The day behind it: 868 of 1,062 commands opened one ticket for one finding, and nobody found its place again."""
     totals = shop.ticket("Totals of a bill", "The rounding of a total is off by a cent")
-    login = shop.ticket("Signing in", "The code by mail comes twice", busy=True)
+    # Another agent files the same into it between two pages.
+    same = pieces.line("EX-3", "The code by mail is too short.")
+    login = shop.ticket("Signing in", "The code by mail comes twice", "A", "B", busy=same | {"state": "open"})  # fmt: skip
     for n in range(9):
         shop.ticket(f"Something with a total, number {n}")
     file = tmp_path / "found.md"
     file.write_text("# Read by somebody\n\nIt holds.\n\n- The total of a bill has a rounding of its own on paper.\n  See `totals.py`.\n\n  Also for credits.\n- The code by mail is too short.\n")  # fmt: skip
     before = shop.tickets
-    first, second = shop.add(str(file), "--project", "EX").split("\n2. ")
+    first, second = shop.add(str(file), "--project", "ex").split("\n2. ")
     assert totals in first.splitlines()[1] and login in second.splitlines()[1]
     assert first.count("  EX-") == 8 and "EX-1 " not in first
     assert "It holds." in second and shop.tickets == before, "it is named, and nothing is filed by itself"  # fmt: skip
 
     assert "In no ticket yet: 2. The code" in shop.add(str(file), "--to", f"1={totals}")
     again = shop.add(str(file), "--to", f"1={totals}", f"2={login}")
-    assert "there already (open)" in again
+    assert again.count("there already (open)") == 2
     assert shop.lines(totals)[1:] == ["The total of a bill has a rounding of its own on paper."]  # fmt: skip
     assert "Also for credits." in shop.tickets[totals]["items"][1]["note"]
-    assert shop.lines(login)[1:] == ["From somebody else", "The code by mail is too short."]  # fmt: skip
+    assert shop.lines(login) == ["The code by mail is too short.", "The code by mail comes twice", "A", "B"]  # fmt: skip
 
 
-def test_a_ticket_too_many_becomes_a_line(shop: Shop) -> None:
+def test_a_ticket_too_many_becomes_a_line_once(shop: Shop) -> None:
     piece = shop.ticket("Totals of a bill", "Credits")
-    small = shop.ticket("A bill is off by a cent")
+    default = dict(id="x", kind="criterion", title="Read", state="open", origin="type:piece")  # fmt: skip
+    small = shop.ticket("A bill is off by a cent", items=[default], priority="low", fails="move")  # fmt: skip
     assert piece in shop.add("--from", small)
-    for no_line in (small, piece, "EX-1"):
-        assert "can't become a line" in shop.add("--from", no_line, "--to", small, ok=False)  # fmt: skip
-    shop.add("--from", small, "--to", piece)
-    shop.add("--from", small, "--to", piece)
-    assert shop.lines(piece) == ["Credits", f"A bill is off by a cent. · {small}"]
+    said = json.loads(shop.add("--from", small, "--to", piece, "--json", ok=False))
+    assert said["done"] == [f"{piece} has {small}"] and said["failed"] == f"{small} is closed"  # fmt: skip
+    # Somebody adds to it before the second try.
+    shop.change(small, fails="", description="Only for credits.", version=2)
+    for _ in range(2):
+        shop.add("--from", small, "--to", piece)
+    assert shop.lines(piece) == ["Credits", f"A bill is off by a cent · {small}"]
+    note = shop.tickets[piece]["items"][1]["note"]
+    assert "Only for credits." in note and 'priority: "low"' in note
     assert shop.tickets[small]["said"] == ["Won't do", f"It is a line of {piece} now."]
 
 
-def test_without_colophon_the_command_prints_itself(shop: Shop) -> None:
-    shop.patch.setenv("HARNESS_COLOPHON_BIN", "/nonexistent/x")
-    said = shop.add("--text", "A cent is lost", "--to", "EX-2", ok=False)
-    assert "harness work add --text 'A cent is lost' --to EX-2" in said
+@pytest.mark.parametrize(
+    ("more", "why"),
+    [
+        ({"comments": {"items": [{"body": "It is worse"}], "total": 1}}, "comments"),
+        ({"context_summary": {"artifact_count": 0, "artifacts_visible": False}}, "context_summary"),
+        ({"links": None}, "links"),
+        ({"items": [{"id": "x", "kind": "criterion", "title": "Paper too", "state": "open"}]}, "a list of its own"),
+        ({"status_category": "in_progress"}, "work that has begun"),
+        ({"assignee": {"person": {"id": "2"}}, "reporter": {"person": {"id": "1"}}}, "assignee"),
+        ({"something_new": ["x"]}, "something_new"),
+        ({"type": "subject"}, "a subject"),
+    ],
+)  # fmt: skip
+def test_only_what_is_nothing_but_its_text_is_closed(shop: Shop, more: dict[str, Any], why: str) -> None:  # fmt: skip
+    piece, small = shop.ticket("Totals of a bill"), shop.ticket("A cent is lost", **more)  # fmt: skip
+    before = shop.tickets
+    said = shop.add("--from", small, "--to", piece, ok=False)
+    assert f"{small}: it " in said and why in said and shop.tickets == before
 
 
-def test_a_finding_is_a_heading_with_its_weight(shop: Shop, tmp_path: Path) -> None:
-    """So write the readers of a real project, with their evidence as a list below it."""
-    piece = shop.ticket("Totals of a bill")
-    file = tmp_path / "VERDICT.md"
-    file.write_text("""# Verdict
-- **Verdict:** FIX (1 HIGH, 1 LOW)
-## Findings (HIGH / LOW)
-### R-1 · HIGH · A total is off by a cent
-- **Where:** `totals.py`
-
-```
-# run it
-```
-1. Open the bill.
-### Asked and right
-- The upload is whole.
-## Small ones
-- **LOW** `paper.py`: the margin is too small
-  on the second page
-""")
-    said = shop.add(str(file), "--to", piece, "--json")
-    assert json.loads(said)["to"] == {"1": piece, "2": piece}
-    first, second = shop.tickets[piece]["items"]
-    assert first["title"].startswith("R-1 · HIGH") and "Open the bill." in first["note"]
-    assert second["title"].endswith("on the second page")
-    assert "Left out: The upload is whole." in shop.add(str(file), "--to", piece)
-
-
-def test_nothing_goes_out_if_one_finding_holds_a_secret(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
-    piece = shop.ticket("Totals of a bill")
+def test_what_can_not_go_in_is_refused_before_anything_is_written(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
+    piece, above = shop.ticket("Totals of a bill"), shop.ticket("Has one below it")
+    shop.ticket("Below", parent=above)
+    closed = shop.ticket("Long gone", status_category="done")
     file = tmp_path / "found.md"
-    file.write_text("- A cent is lost\n- It prints ghp_" + "a1B2" * 9 + "\n")
-    assert "finding-2" in shop.add(str(file), "--to", piece, ok=False)
-    assert not shop.lines(piece)
+    file.write_text("\ufeff- A cent is lost\n- It prints ghp_" + "a1B2" * 9 + "\n")
+    before = shop.tickets
+    for why, *args in (
+        ("finding-2", str(file), "--to", f"1={piece}"),
+        ("tickets below it", "--from", above, "--to", piece),
+        ("is closed", "--text", "A cent is lost", "--to", closed),
+        ("a subject", "--text", "A cent is lost", "--to", "EX-1"),
+        ("isn't there", "--text", "A cent is lost", "--to", "EX-99"),
+        ("has two tickets", "--text", "A cent is lost", "--to", f"1={piece}", above),
+        ("no number of a ticket", "--from", "../somebody/secret", "--to", piece),
+        ("no finding", "--text", "  ", "--to", piece),
+    ):
+        said = shop.add(*args, ok=False)
+        assert why in said and "Nothing is written." in said and "ghp_" not in said
+    assert shop.tickets == before
+    file.write_text("| ghp_" + "a1B2" * 9 + " |\n\n- A cent is lost\n")
+    assert "ghp_" not in shop.add(str(file), "--to", piece) + shop.add(str(file), "--project", "EX", "--json")  # fmt: skip
+
+
+def test_whoever_is_stopped_hears_what_is_written_and_what_is_not(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
+    one, two, three = (shop.ticket(name) for name in ("Totals", "Paper", "Mail"))
+    shop.change(two, fails="update")
+    file = tmp_path / "found.md"
+    file.write_text("- A cent is lost\n- The margin is small\n- It comes twice\n")
+    said = shop.add(str(file), "--to", f"1={one}", f"2={two}", f"3={three}", ok=False)
+    assert said.startswith(f"{one} has finding 1.\n") and f"Not begun: {three} has finding 3." in said  # fmt: skip
+    assert f"This failed, or nobody knows: {two} has finding 2. Zebra" in said
+    assert f"harness work add {file} --to 1={one}" in said
+    assert shop.lines(one) == ["A cent is lost"] and not shop.lines(three)
+
+    shop.patch.setenv("HARNESS_COLOPHON_BIN", "/nonexistent/x")
+    said = shop.add("--text", "A cent is lost", "--to", one, ok=False)
+    assert "Nothing is written." in said and "harness work add --text 'A cent" in said
+
+
+LONG = "### 4. MEDIUM — The handler forgets to look whether the same payment has come twice from one customer"
+REPORTS: list[tuple[str, list[str], list[str]]] = [
+    # A block of code is no list and no heading, and a heading goes on until the next one of its level.
+    ("## R-1 HIGH: A cent\n#### Where\n```sh\n## sum\n- a\n```\nIt grows.\n## Right\n- Paper", ["R-1 HIGH: A cent Where ```sh ## sum - a ``` It grows."], ["Right Paper"]),
+    # What stands below another one is one of its own, however deep it is.
+    ("### HIGH: First\nBad.\n\n- **LOW** Second\n  on a line\n- Backend\n  - **LOW** Third", ["HIGH: First Bad. Backend", "LOW** Second on a line", "LOW** Third"], []),
+    ("## Findings (HIGH / LOW)\n### HIGH\n1. A cent\n   - where\n2. A bill\n### HIGH: Bug\n### LOW\nNothing.", ["A cent where", "A bill", "HIGH: Bug"], ["Findings (HIGH / LOW)", "HIGH", "LOW Nothing."]),
+    (f"# HIGH: Top\nIt is.\n{LONG}\n", ["HIGH: Top It is.", LONG[4:]], []),
+    ("### 1. A cent is lost\n- **Severity:** CRITICAL\n- **File:** `totals.py`\n### 2. Fine\n- Paper", ["1. A cent is lost **Severity:** CRITICAL **File:** `totals.py`"], ["2. Fine Paper"]),
+    ("### HIGH: A cent\n- **Severity: HIGH**\n- **File:** x", ["HIGH: A cent **Severity: HIGH** **File:** x"], []),
+    ("## Findings\n1. A cent\n   - Severity: HIGH\n2. A bill\n   - Severity: LOW", ["A cent Severity: HIGH", "A bill Severity: LOW"], ["Findings"]),
+    ("## Findings\n- Severity: HIGH, a cent\n- Severity: LOW, a bill", ["Severity: HIGH, a cent", "Severity: LOW, a bill"], ["Findings"]),
+    # A block of code may begin in an entry, and one that never ends is named.
+    ("- ```sh\n  - x\n  ```\n### HIGH: Next\n```\n### LOW: Two", ["HIGH: Next ``` ### LOW: Two"], ["```sh - x ```", "The block of code in line 5 never ends, so all below it belongs to it."]),
+    # Who only speaks of a weight has found nothing, and a table is no text.
+    ("- **Verdict:** FIX (1 HIGH)\n- No LOW ones\n- **R-2 (LOW)** Margin", ["R-2 (LOW)** Margin"], ["**Verdict:** FIX (1 HIGH)", "No LOW ones"]),
+    ("## Table\n\n| 1 | HIGH | A cent |\n| - | - | - |\n", [], ["Table", "| 1 | HIGH | A cent | | - | - | - |"]),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("text", "found", "rest"), REPORTS)
+def test_a_report_is_read_by_its_headings_and_lists(text: str, found: list[str], rest: list[str]) -> None:  # fmt: skip
+    got = pieces.findings(text)
+    assert [one.removeprefix("**") for one in got[0]] == found and got[1] == rest
+    words, all_ = re.compile(r"[A-Za-z]\w*"), " ".join([*got[0], *got[1]])
+    assert not Counter(words.findall(text)) - Counter(words.findall(all_)), "no word is lost"  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("tool", "how", "answer", "new"),
     [
-        ("Bash", "colophon issue create --json", {"stdout": '{\n  "key": "EX-91",\n  "parent": "EX-2",\n  "description": "Like EX-3"\n}\n'}, "EX-91"),
-        ("Bash", "for i in 1 2; do /x/colophon issue create; done", {"stdout": "EX-91\nEX-92\nEX-3 waits for EX-2\n"}, "EX-91 EX-92"),
-        ("Bash", "colophon issue view EX-91", {"stdout": "EX-91\n"}, ""),
-        ("mcp__colophon__create_issues", "", [{"type": "text", "text": '{"issues":[{"key":"EX-91","parent":"EX-2"},{"key":"EX-92"}]}'}], "EX-91 EX-92"),
+        ("Bash", "colophon --workspace w issue create --json | head -4", {"stdout": '{\n  "id": "x",\n  "key": "EX-2",\n  "parent": "EX-1"'}, "EX-2"),
+        ("Bash", "colophon issue view EX-1; for i in 1 2; do /x/colophon issue create; done", {"stdout": "EX-1  Old\nUTF-8\nEX-2\nEX-3\n"}, "EX-2 EX-3"),
+        ("Bash", "# like colophon issue create\necho 'colophon issue create'; colophon issue view EX-2", {"stdout": "EX-2\n"}, ""),
+        ("Bash", "colophon issue view EX-1 --json && colophon issue create", {"stdout": '{\n  "key": "EX-1"\n}\n'}, ""),
+        ("mcp__colophon__create_issues", "", [{"type": "text", "text": '{"issues":[{"key":"EX-2","parent":"EX-1"}]}'}], "EX-2"),
     ],
 )  # fmt: skip
-def test_the_first_ticket_too_many_is_spoken_of_at_once(tmp_path: Path, tool: str, how: str, answer: Any, new: str) -> None:  # fmt: skip
+def test_the_first_ticket_too_many_is_spoken_of_at_once(shop: Shop, tmp_path: Path, tool: str, how: str, answer: Any, new: str) -> None:  # fmt: skip
     """It is the whole command as it is installed, because another hook never sees what a shell has done."""
+    now = datetime.now(UTC)
+    shop.change("EX-1", created_at=(now - timedelta(hours=1)).isoformat())
+    for title in ("A cent is lost", "Another one"):
+        shop.ticket(title, created_at=now.isoformat())
     entry = compact.entry("PostToolUse", tmp_path / "compact", compact.DEFAULTS, tmp_path).entry  # fmt: skip
     assert re.match(entry["matcher"], tool)
-    data = dict(hook_event_name="PostToolUse", tool_name=tool, session_id="a", cwd=str(tmp_path), tool_input={"command": how}, tool_response=answer)  # fmt: skip
+    data = dict(hook_event_name="PostToolUse", tool_name=tool, session_id="a", cwd=str(tmp_path), tool_input={"command": how}, tool_response=answer, duration_ms=900)  # fmt: skip
     ran = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], input=json.dumps(data), capture_output=True, text=True, timeout=30)  # fmt: skip
     assert f"`harness work add --from {new}`" in ran.stdout if new else not ran.stdout

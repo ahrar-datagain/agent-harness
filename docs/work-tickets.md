@@ -402,22 +402,29 @@ harness work add --text "One finding" --to EX-12
 harness work add --from EX-91 --to EX-12          a ticket that was one too many becomes a line and is closed
 ```
 
-- **A finding is a heading or an entry of a list that says its weight:** `### HIGH: A total is off by a cent`, with all the
-  evidence below it, or `- **LOW** The margin is too small`. The weights are CRITICAL, HIGH, MEDIUM and LOW. A file without any
-  weight gives each entry of its list, or each paragraph. Tables are not read. Whatever is left out is named.
+- **A finding is a heading or an entry of a list that says its weight:** `### HIGH: A total is off by a cent`, or
+  `- **LOW** The margin is too small`. It goes on until the next one of the same or a higher level, or until one below it that has
+  a weight of its own. So all the evidence stays with it, blocks of code too. The weights are CRITICAL, HIGH, MEDIUM and LOW, in
+  capitals. `### HIGH` alone gives its weight to what stands directly below.
+- A file without any weight gives each entry of its list, or each paragraph. Tables are not read. Whatever is left out is named.
 - So a reader says in the heading what is wrong, gives every finding its weight, also the small ones, and writes nothing twice.
 - The order comes from the words only. On 506 real tickets the right one was among the eight for 84%, and for 75% where they had
   no names yet. If none of the eight fits, `--to` takes any other open ticket. Only if there is none, open a new one.
 - The first sentence becomes the line, and the whole text is kept as its note. The same words in the same ticket are the same
   line, so a second try files nothing twice and names what is there already.
-- A ticket that becomes a line keeps its number at the end of that line (`· EX-91`), and is closed as "won't do" with a comment
-  that says where it went. One that has a list or tickets of its own is refused.
-- A finding with a secret or with the path of a home folder is refused with its number, and then nothing of the file goes out.
-- If Colophon can't be reached or refuses, the command says so and prints itself for later. There is no queue.
+- **All is checked before anything is written.** One finding with a secret or with the path of a home folder stops the whole file.
+  So does a ticket that is closed, isn't there or is a subject, and a finding with two tickets.
+- **A ticket becomes a line only if it is nothing but its text.** Its priority, labels and dates go into the note. If it has
+  comments, links, a list, tickets below it or anything else, if somebody has begun, or if a part can't be read, it is refused and
+  the reason named. The line has its number at the end (`· EX-91`), and the ticket is closed as "won't do" with a comment that says
+  where it went. Of 1,783 open tickets of a real project 960 are nothing but their text.
+- If Colophon stops in the middle, the command says what is written, where it stopped and what it hasn't begun. The same command
+  goes on from there. There is no queue.
 
 After `colophon issue create`, and after `create_issues` of Colophon's MCP server, a hook tells Claude which number is new, and
-that `--from` with it puts the ticket where it belongs. It is the one of `harness compact`, because no other runs after each shell
-command. It only informs. Codex is not told, and neither is anybody whose script prints the number in words of its own.
+that `--from` with it puts the ticket where it belongs. It asks Colophon which number in the answer was opened during that call, and
+says nothing if it isn't sure. It is the hook of `harness compact`, because no other runs after each shell command. It only informs.
+Codex is not told, and neither is anybody whose command doesn't print the number.
 
 ## Two builds side by side
 
