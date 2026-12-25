@@ -27,7 +27,7 @@ import pytest
 
 from harness_cli import compact as compact_cli
 from harness_cli import review_hooks
-from harness_core import paths, radar, scale, telemetry, verify
+from harness_core import compact, paths, radar, scale, telemetry, verify
 from harness_core.guard import settings
 from harness_core.processes import finish_group
 
@@ -827,3 +827,34 @@ def test_invalid_policy_in_session_context(tmp_path: Path, provider: str) -> Non
     assert "key=review.cross_provider_review" in text and "reason=expected_bool" in text
     assert 1 <= len(text.splitlines()) <= 2
     assert all(word in text for word in ("landing", "consult", "UI", "work done"))
+
+
+@pytest.mark.parametrize(
+    ("mine", "counts"),
+    [
+        ("git commit -q --allow-empty -m 'Totals are right' && git log -1", True),
+        ("git commit -qm 'Nothing is staged' || true", False),
+    ],
+)
+def test_a_quiet_commit_counts_and_that_of_somebody_else_does_not(
+    tmp_path: Path, mine: str, counts: bool
+) -> None:
+    """The day behind it: of 733 real commits none was counted, because agents write `git commit -q`."""
+    repo, sid = tmp_path / "shop", "11111111-1111-1111-1111-111111111111"
+    _init_git(repo)
+
+    def run(command: str) -> str:
+        done = subprocess.run(["bash", "-c", command], cwd=repo, check=True, capture_output=True)  # fmt: skip
+        return done.stdout.decode()
+
+    run(mine)
+    own = run("git rev-parse HEAD")[:12]
+    run("git commit -q --allow-empty -m 'By somebody else'")
+    data = {
+        **{"hook_event_name": "PostToolUse", "session_id": sid, "cwd": str(repo)},
+        **{"tool_name": "Bash", "tool_input": {"command": mine}, "duration_ms": 900},
+        "tool_response": {"stdout": "", "stderr": "", "interrupted": False},
+    }
+    compact.handle("PostToolUse", data, tmp_path / "compact", 10_000, 10_000, [])
+    kept = [one.read_text() for one in (tmp_path / "compact").rglob("*.json")]
+    assert [own in one for one in kept] == ([True] if counts else [])
