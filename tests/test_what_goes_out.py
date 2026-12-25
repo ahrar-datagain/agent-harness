@@ -163,6 +163,19 @@ def test_nobody_can_put_a_commit_below_what_is_published(day: Day, how: str) -> 
     assert scanned(day, line, tip) == {bad[:12]}
 
 
+@pytest.mark.parametrize(
+    "ask",
+    ["rev-list HEAD", "merge-base HEAD HEAD", "for-each-ref --contains HEAD", "status"],
+)
+def test_git_says_nothing_beside_its_answer_where_all_is_well(
+    day: Day, ask: str
+) -> None:
+    """Whoever reads that takes a line there for something that is wrong."""
+    said: list[str] = []
+    repository.git(day.root, *ask.split(), warned=said)
+    assert said == []
+
+
 @pytest.mark.parametrize("number", [1, 1_000])
 def test_only_a_finding_asks_git_one_question_more(day: Day, number: int) -> None:
     line = tip = day.head(day.root)

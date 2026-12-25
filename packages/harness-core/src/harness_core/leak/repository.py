@@ -38,7 +38,8 @@ def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """
     return dict(os.environ if env is None else env) | {
         "GIT_NO_REPLACE_OBJECTS": "1",
-        "GIT_GRAFT_FILE": os.devnull,
+        # Nothing can be there. If there is a file, even an empty one, Git says each time that such files are deprecated.
+        "GIT_GRAFT_FILE": os.path.join(os.devnull, "none"),
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_TERMINAL_PROMPT": "0",
     }
