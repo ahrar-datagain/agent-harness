@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shlex
 import shutil
 import socket
@@ -19,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1624,6 +1625,103 @@ def test_what_stays_behind_is_named_before_the_thread_leaves(world: World) -> No
         "web/.env goes along as open work, and such files hold secrets",
         "web/client_secret.json goes along as open work, and such files hold secrets",
     ]
+
+
+def _names(kind: str) -> list[str]:
+    """What the tests of the list itself hold for a secret (`HOLDS`) or not (`SHOWN`), so that a new name counts here too."""
+    known = runpy.run_path(str(Path(__file__).with_name("test_secret_files.py")))
+    return known[kind].split()
+
+
+def _put(folder: Path, names: Iterable[str]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (folder / name).write_text("nothing in it tells")
+
+
+def _lies(folder: Path) -> set[str]:
+    return {one.name for one in folder.iterdir()} if folder.is_dir() else set()
+
+
+def test_no_file_that_holds_secrets_by_its_name_goes_or_stays_in_silence(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    holds, shown = _names("HOLDS"), _names("SHOWN")
+    folder = world.thread(world.project("shop", "api", "web"))
+    notes, web = world.home() / "notes", folder / "web"
+    (web / ".gitignore").write_text("/hidden/*\n!/hidden/.gitignore\n")
+    places = notes, folder / "beside", web / "open", web / "hidden"
+    for one in places:
+        _put(one, holds + shown)
+    _from_afar(world)
+    words = ["thread", "--thread", "t1", "--to", "b", "--notes", str(notes)]
+    assert command.run(words) == 0
+    out = capsys.readouterr().out
+    record = move.records(world.config)[-1]
+    there = Path(record["arrived"]["folder"])
+    why = "such files hold secrets"
+    assert record["kept"] == {
+        **{str(at / one): why for at in places[:2] for one in holds},
+        **{str(web / "hidden" / one): f"Git ignores it, and {why}" for one in holds},
+    }
+    assert {one for one in record["left"] if "open work" in one} == {
+        f"web/open/{one} goes along as open work, and {why}" for one in holds
+    }
+    for path, reason in record["kept"].items():
+        assert f"- stays here: {path} ({reason})\n" in out
+    for one in record["left"]:
+        assert f"- {one}\n" in out
+    assert "has to be brought over, by the thread or by a person" in out
+    assert _lies(there / "beside") == {*shown} == _lies(world.home("b") / "notes")
+    assert _lies(there / "web/open") == {*holds, *shown}
+    assert not (there / "web/hidden").exists()
+    # The thread hears the first ones, and where all of them are.
+    world.use("b")
+    told = _session(world, there)
+    assert f"{next(iter(record['kept']))} ({why})" in told
+    assert f"and {3 * len(holds) - 10} more, all in " in told
+    assert "has to be brought over, by you or by a person." in told
+
+
+def test_what_git_ignores_is_named_on_both_sides(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = world.thread(world.project("shop", "api", "web"))
+    web = folder / "web"
+    (web / ".gitignore").write_text(".env\nnode_modules\ndata*\n*.log\n")
+    # The settings of a person don't hide anything.
+    git(web, "config", "status.showUntrackedFiles", "no")
+    _put(web, [".env", "large.log"])
+    _put(web / "new/deeper", [".env"])
+    for one in "node_modules/a", "data", "data2", "data3", "data4", "sub/data5":
+        _put(web / one, ["id_rsa"])
+    (web / "sub/.env").symlink_to("/nowhere")
+    _from_afar(world)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    record = move.records(world.config)[-1]
+    why = "Git ignores it, and such files hold secrets"
+    names = ".env", "new/deeper/.env", "sub/.env"
+    assert record["kept"] == {str(web / one): why for one in names}
+    where = record["note"]["from"]
+    # What can be made again stands last.
+    line = f"web: 6 folder(s) that Git ignores stay on {where} and were not looked into: data, data2, data3, data4, sub/data5 …"
+    assert record["unseen"] == [line]
+    assert f"- {line}\n" in capsys.readouterr().out
+    world.use("b")
+    there = Path(record["arrived"]["folder"])
+    told = _session(world, there)
+    assert f"{line}." in told and all(f"{web / one} ({why})" in told for one in names)
+    assert not list(there.rglob("id_rsa")) and not list(there.rglob(".env"))
+    assert (web / "data/id_rsa").exists() and (web / ".env").exists()
+
+
+def test_a_project_leaves_every_such_file_here_and_lists_it(world: World) -> None:
+    root, holds, shown = _new_project(world), _names("HOLDS"), _names("SHOWN")
+    _put(root / "api/open", holds + shown)
+    told = move_projects.carry(world.config, root, "b")
+    listed = {one for one in told["stays"] if one.startswith("api/open/")}
+    assert listed == {f"api/open/{one}" for one in holds}
+    assert _lies(world.home("b") / "Documents/new/api/open") == {*shown}
 
 
 def test_a_place_in_a_row_is_no_name_of_a_thread(world: World) -> None:

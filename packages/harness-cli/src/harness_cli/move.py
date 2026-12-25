@@ -290,7 +290,11 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
     said += [
         f"stays here: {one[0]} ({one[1]})" for one in record.get("kept", {}).items()
     ]
-    for key in ("items", "left", "stashes", "used", "newer"):
+    if record.get("kept"):
+        said.append(
+            "whatever is needed there of the files that stay here has to be brought over, by the thread or by a person"
+        )
+    for key in ("unseen", "items", "left", "stashes", "used", "newer"):
         said += record.get(key, [])
     if record.get("untold"):
         again = ". The next `harness move` tries again"

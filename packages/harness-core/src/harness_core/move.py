@@ -727,6 +727,15 @@ def look(
         for said in move_code.each(partial(move_code.stashes, where=here(config)), rows)
         for one in said
     ]
+    ignored = move_code.each(partial(move_code.ignored, where=here(config)), rows)
+    record["unseen"] = list[str]()
+    for row, (alone, said) in zip(rows, ignored, strict=True):
+        record["unseen"] += said
+        record["kept"] |= {
+            str(Path(row["path"], one)): "Git ignores it, and such files hold secrets"
+            for one in alone
+            if secret_files.by_path(one)
+        }
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))
     there = ask(
@@ -977,6 +986,7 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "old": record["old"],
         "notes": record["noted"],
         "stashes": record["stashes"],
+        "unseen": record.get("unseen", []),
         "items": record["items"],
         "kept": record["kept"],
         "last": record["last"],

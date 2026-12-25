@@ -281,6 +281,30 @@ def stashes(row: Mapping[str, Any], where: str) -> list[str]:
     return said
 
 
+def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
+    """The files that Git ignores, and a line about the folders that it ignores as a whole. Those can be large, so nobody
+    looks into them, and the ones that can't be made again are named first."""
+    look = ("--porcelain", "-z", "--no-renames", "--untracked-files=normal")
+    rows = run_git(
+        Path(row["path"]),
+        *("status", *look, "--ignored=matching", "--ignore-submodules=all"),
+        env={"GIT_OPTIONAL_LOCKS": "0"},
+    )
+    found = [one[3:] for one in rows.split("\0") if one.startswith("!! ")]
+    files = [one for one in found if not one.endswith("/")]
+    folders = sorted(
+        (one[:-1] for one in found if one.endswith("/")),
+        key=lambda one: (one.rpartition("/")[2] in CACHES, one),
+    )
+    if not folders:
+        return files, []
+    more = " …" if len(folders) > _SHOWN else ""
+    return files, [
+        f"{row['name']}: {len(folders)} folder(s) that Git ignores stay on {where} and were not looked into: "
+        f"{', '.join(folders[:_SHOWN])}{more}"
+    ]
+
+
 def _spelled(name: str) -> str:
     """A name without its signs. No name in Git has a colon, and people write another sign for a slash."""
     return f"-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}-"

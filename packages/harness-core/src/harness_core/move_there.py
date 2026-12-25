@@ -839,6 +839,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "repos": repos,
             "laid": _lay_notes(note, stage, folder),
             "stashes": note.get("stashes", []),
+            "unseen": note.get("unseen", []),
             "items": note.get("items", []),
             "kept": note.get("kept", {}),
             "last": note.get("last", ""),
@@ -1282,8 +1283,10 @@ def hello(told: Mapping[str, Any]) -> str:
         if rest > 0:
             named[_NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
         more.append(
-            f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}."
+            f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}. Whatever you need of "
+            "them has to be brought over, by you or by a person."
         )
+    more += [f"{one}." for one in told.get("unseen", [])]
     more += [f"{one}." for one in old_paths(told["paths"])]
     lists = " ".join(more)
     if len(lists) > _LISTS:
