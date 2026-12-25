@@ -58,7 +58,6 @@ from harness_core import (
     routes,
     sensors,
     telemetry,
-    ticket_marks,
     ui_proof,
     verify,
     work,
@@ -2645,7 +2644,6 @@ def land_branch(
     ruleset: leak.Ruleset | None = None,
     range_check: Callable[[Repository, str], list[leak.Hit]] | None = None,
     begun: Callable[[Move], object] | None = None,
-    older: ticket_marks.MoreComments | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree.
 
@@ -2672,10 +2670,6 @@ def land_branch(
     if state["doubt"]:
         return _result(state, "BLOCKED", state["doubt"] + ".")
 
-    on_ticket = functools.cache(
-        functools.partial(work.look_for, config, ws, older=older)
-    )
-
     def judged(commit: str) -> dict[str, Any]:
         """Whether the item could be closed by this commit, before any deployment."""
         decision = work.evaluate_completion_decision(
@@ -2694,9 +2688,6 @@ def land_branch(
             expected_deployment_id=expected_deployment_id,
             allow_cross_thread=True,
         )
-        if decision["ok"]:
-            looked = on_ticket(str(decision["work_id"]))
-            work.hold_for_ticket(config, decision, *looked)
         return decision
 
     target_ref = into_ref or state["line"] or locks.resolve_default_base_ref(repo)

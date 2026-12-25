@@ -4,23 +4,21 @@
 
 | State | It means |
 | --- | --- |
-| `CERTIFIED` | The close decision passed, every required criterion rests on machine evidence, and an independent judge passed the item's files on that exact tree. Where the close rests on a walkthrough, that walkthrough shows the commit of every repository judged running. |
+| `CERTIFIED` | The close decision passed, a walkthrough of the item was required and accepted, it shows the commit of every repository judged running, and an independent judge passed it. |
 | `VERIFIED, not certified: <reason>` | The close decision passed and a part of that is missing. Each missing part is one line with the command that supplies it. |
 | `CLOSED-UNVERIFIED` | The decision did not pass and the item was closed anyway with `--unverified-close --reason ...`. |
 
 A certified close says one thing more: `deployment_shown`, with the commits the walkthrough saw
-running, or `deployment_not_checked`. The second is every close that rests on a code review. It says
-that the code was proved and reviewed, and not that it is deployed anywhere. With `--json` it is
+running, or `deployment_not_checked`. With `--json` it is
 `decision.certification.basis.deployment.shown`.
 
 A flag such as `--require-walkthrough` or `--require-evaluator` decides only whether a missing part
 stops the close. It never makes a part hold.
 
-An item can be closed again, and everything is asked again. New proof or a review can certify it then. A
+An item can be closed again, and everything is asked again. A new walkthrough or a review can certify it then. A
 close that is refused leaves it closed as it was. Where the item is certified and the same files are
 judged, the certificate stays, and `certificate_kept` names what this close could not show any more, such
-as a folder that was tidied up. New proof, a new contract or a waiver takes the certificate when it is
-recorded, and `--unverified-close` takes it where the close is refused.
+as a folder that was tidied up. `--unverified-close` takes the certificate where the close is refused.
 
 **What is recorded against certified work takes its certificate in the same step**: a rejected code
 review, walkthrough or visual proof, and a failed run. It is taken from every item that was closed on that
@@ -123,16 +121,14 @@ for example because its file is damaged: the close names the branch and what bri
 
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item
-without a contract is handed in without that decision, unless a flag asks for it: a rejection that
-stands is then named at the close, which always decides.
+is handed in without that decision, unless a flag asks for it: a rejection that stands is then named at
+the close, which always decides.
 
 The commit that names each of those trees is the landed commit, the one the item was handed in or
 landed with, or the commit checked out in a repository with nothing uncommitted. A repository that is
 judged as it lies with uncommitted changes has a tree and no commit.
 
-A folder that is no Git repository has no tree a change would show in. Only an entry made by hand
-proves a criterion of an item there, it still counts after the files change, and the item is
-verified at most.
+A folder that is no Git repository has no tree a change would show in. An item there is verified at most.
 
 **The close is written for the version of the item that was judged.** When another command changes the
 item in that time, the close does nothing and says so (`work_item_changed`). Right before the write
@@ -141,38 +137,11 @@ evidence lead to something else by then, the close does nothing either (`close_c
 new pass or run that leaves the decision as it was changes nothing. Git and the store share no lock,
 so a moment stays open between that reading and the write. In a checkout with 50,000 files that second
 reading took about one second, with 100 files a tenth of one. The close keeps in the item's history
-what it was written for: the trees, commits and lines, the evaluation and the proof of each criterion.
+what it was written for: the trees, commits and lines, and the evaluation.
 A hand-in is written only for the version of the item it was judged as. The ticket call and the
 release of claims come after the write. The call waits in the item's queue until it went through, so
 `harness work sync` sends it when the command is cut off. When Colophon refuses it, the item is put
 back as it was.
-
-## A ticket whose contract another item has
-
-A contract and its proof lie on one machine. An item that somebody starts for the same ticket on another machine has
-neither, and nothing in it would keep it from closing the ticket. So the ticket itself says which item has its contract.
-
-**The first contract of an item leaves a comment on its ticket:** the number of the item and the number that T3 gave the
-machine. It holds no text of the contract and no name of the machine. Without Colophon it waits in the item's queue.
-Open items with a contract from before get theirs with the next `harness work sync`.
-
-| Then | What happens |
-| --- | --- |
-| `harness work start --ticket KEY` for another item, on any machine | Refused, `work_contract_elsewhere`, with the machine that has the contract. Nothing is started |
-| `harness work done`, `harness work land` and `harness land --work` for another item | Refused, `contract_elsewhere`. `--unverified-close` closes the item and leaves the ticket where it is |
-| The other work is given up | `harness work start --ticket KEY --take-over` says so on the ticket. From then on the other item is the one that is refused |
-| The item with the contract closes, whatever the close is worth | Its comment ends the mark. What is started for the ticket after that is new work |
-
-**When nobody can look, there are two cases:**
-- **The ticket is reached, and its comments can't be read to the end:** the close is refused, `ticket_comments_unread`.
-- **Colophon can't be reached:** the close goes on as ever and is not certified, `contracts_not_looked_for`. Its message
-  waits, and `harness work sync` looks before it sends it. If another item has the contract by then, nothing is sent, the
-  ticket stays as it is, and the waiting line names the machine.
-
-What this can't see: a contract that was made without Colophon and whose comment still waits on its machine, and items of
-an older version, which leaves no mark and doesn't look for one. The ticket is believed: a comment that somebody writes in
-exactly the form of a mark counts as one, and one in the form of a close ends the mark of the item it names. What a note
-quotes counts as neither.
 
 ## A required walkthrough and a deployment
 
@@ -248,107 +217,48 @@ deployed is said to be so with `<repository> = []` in `[land.environments.<name>
 review certifies an item in a workspace that requires no walkthrough and no deployment exactly as
 before: none of this applies to it.
 
-## Which run counts as proof
+## The lines of a close
 
-A criterion that rests on a verification receipt is judged from what that run recorded: the tree
-it ran on and the tests and runner it read, against today's settings. What lies in the checkout at
-the time of the close is not compared with what lay there during the run.
+Names of files that are no part of the item are for the screen of the command that ran. The context pack, the hand-off, a
+hand-in and a landing's report carry none, so nothing that is packed, handed on or stored names a file the item never
+touched.
 
-| The run | At the close |
-| --- | --- |
-| ran its tests on exactly the tree being closed | counts, and can certify |
-| ran while something it could read was in no commit or could not be read: another file of the checkout, or the settings that choose its tests (`proof_surroundings_local`) | counts toward the close; the close is verified at most |
-| was recorded by a build from before runs said which tree and tests they read (`proof_identity_missing`) | no proof; the line asks for a new run |
-| ran no test | meets a criterion that asks for none, as an entry made by hand does (`proof_by_hand`): verified at most. It never meets a `test` criterion |
-| was followed by a failed run on the same tree that was given one of the same files, whatever the settings were then | no proof; only a newer run is. A failed run of several repositories whose trees an older build did not keep counts as one on the same tree |
-| anything else the proof check refuses (the codes are in [mapped-verification.md](mapped-verification.md)) | no proof |
+A line that names a command names one the item takes as the person finds it, and the command says which item it is for, so
+it does not act on another open item of the same caller:
 
-"Followed" is the order in which the store recorded the runs, never the clock. A folder counts as
-every file under it. For runs over several repositories each is compared by its own tree: a failure
-in one that has changed since cancels nothing.
-
-**The runs of an item cover its files together.** The runs that its `test` and `api_calc` criteria
-rest on have to have been given every file of the item between them. A close is refused while one is
-left out (`files_not_tested`). The line names the files, the command that runs them all, and says
-whether anything else keeps the item open. `harness work verify <ID> --files <some of them>` says the
-same at once. It is one more line and no refusal where a criterion is waived, or where the runs prove
-`manual` criteria only: then the close says already that a person vouched for a part of it.
-
-A run is proof of single files in a repository. For an item that names a folder, or a file in no
-repository, nothing shows that everything there was tested, so it is verified at most
-(`proof_not_by_file`).
-
-Which tree a receipt has to be for depends on the command, as above. `harness work verify`,
-`harness work prove --receipt` and `harness work done` attach and judge proof against the checkout
-as it lies, so somebody else's uncommitted file in the same repository stops them: the line says
-how many such paths there are, and their names are printed on the same screen and recorded nowhere.
-`harness work land --sha <commit>` and a landing by branch judge the commit's tree and read nothing
-from that repository's checkout, so a run that was attached while it was clean still counts after
-another agent's file appears there.
-
-Those names are for the screen of the command that ran. `harness work done` and `harness work
-land` print them, and with `--json` carry them in `decision.verification_proof`: that is the output
-of the command the person ran. The context pack, the hand-off, a hand-in and a landing's report
-carry the same key empty, so nothing that is packed, handed on or stored names a file the item
-never touched. A refused `harness work verify` or `harness work prove --receipt` says them in its
-one sentence and in no error detail.
-
-A line that names a command names one the item takes as the person finds it, and the command says
-which item it is for, so it does not act on another open item of the same caller:
-
-- An open item is verified in place (`harness work verify <ID> --no-cache`). One that names no files
-  is given them in the same command (`--files=<paths>`), which records them on the item. That command
-  attaches its run to `test` criteria. A `manual` or `api_calc` criterion that rests on a run is given
-  the new one by a second command (`harness work prove <ID> --criterion=<CODE> --receipt <its receipt>`).
-- A closed item takes no `work verify`: its files are verified on their own and that receipt is
-  attached (`harness verify --no-cache --work <ID>`, then `harness work prove <ID>
-  --criterion=<CODE> --receipt <its receipt>`).
+- An open item is checked in place (`harness work verify <ID> --no-cache`). One that names no files is given them in the
+  same command (`--files=<paths>`), which records them on the item. A closed item takes no `work verify`: its files are
+  checked on their own (`harness verify --no-cache --work <ID>`).
 - A command about a whole item names the item and not its files, of which there can be a thousand.
-  `harness verify --work <ID>` runs all of them, for any item, and records nothing on it.
-  `harness consult --work-id <ID>` gives all of them to the reviewer.
-- A criterion's code is said as the contract has it, one `--criterion` for each. `--ac` takes a list, and
-  splits a code that has a comma in it.
-- A run is proof of single files. Where the item names a folder, the command says `<files under
-  sub>`: name each file you changed there. `harness verify --work` refuses an item with a folder that
-  no given file lies under.
-- The lines of a close are for the item as that close leaves it: closed where it passed, or where
-  `--unverified-close` closed it anyway, and as it was where it was refused. An unverified close says
-  what was not verified.
-- A line that says to close the item, or to close it again, repeats the close that was asked for: the
-  same action, commit and repository, `--transition`, `--env`, the `--expected-` and `--require-`
-  options, `--keep-resources` and `--allow-cross-thread`. A shorter command would ask for another close:
-  it could release claims the first one kept, or ask for no evaluator. A `--note` or `--reason` that was
-  given is named without its text (`--note ...`). A close by a commit that is still to be made leaves the
-  expected revisions open (`--expected-frontend-sha <revision>`).
+  `harness verify --work <ID>` runs all of them, for any item, and records nothing on it. It refuses an item with a folder
+  that no given file lies under. `harness consult --work-id <ID>` gives all of them to the reviewer.
+- The lines of a close are for the item as that close leaves it: closed where it passed, or where `--unverified-close`
+  closed it anyway, and as it was where it was refused. An unverified close says what was not verified.
+- A line that says to close the item, or to close it again, repeats the close that was asked for: the same action, commit
+  and repository, `--transition`, `--env`, the `--expected-` and `--require-` options, `--keep-resources` and
+  `--allow-cross-thread`. A shorter command would ask for another close: it could release claims the first one kept, or ask
+  for no evaluator. A `--note` or `--reason` that was given is named without its text (`--note ...`). A close by a commit
+  that is still to be made leaves the expected revisions open (`--expected-frontend-sha <revision>`).
 - Where the person asked about another workspace than the one they are in, each command is printed with
   `--workspace=<folder>`. A reason that is stored has no folder in it.
-- A close by commit judges that commit, whatever is checked out. A new run sees only what is checked
-  out, so the line for one names the commit to have there first.
-- New proof, a new contract or a waiver is taken on a closed item too. It takes the certification away,
-  because that is worked out when an item is closed. The answer says so and names the close as it was
-  asked for. The item's history keeps every certificate that went, and what took it
-  (`certification_gone`).
-- Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where
-  it takes that option. Without it the command would be refused.
+- Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where it takes that option.
+  Without it the command would be refused.
 
 ## Who is independent of an item
 
 There are two levels, and every check uses the same one read of the item to decide them.
 
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
-  owner, whoever wrote a contract for it, asked for `harness work verify` (also where the run came
-  from the cache), recorded proof for it, made a run it rests on, or handed it in. **Whoever only ran
-  the checks has none**: a reviewer can run `harness verify --work <ID> --no-cache` to see for
+  owner, whoever asked for `harness work verify` (also where the run came from the cache), made a run it
+  rests on, or handed it in. **Whoever only ran the checks has none**: a reviewer can run `harness verify --work <ID> --no-cache` to see for
   themselves. A hand-in and a landing look at such a run and record nobody for it, and
-  `harness work verify` attaches the item's own run before somebody else's where both count. Only a
-  thread without a hand can waive a criterion or approve a weaker contract. A waiver keeps every ID
-  its approver was known by, and stops counting once one of them has a hand in the item. Whether that is so could not be told of an ID that cannot be read, so nobody
+  `harness work verify` attaches the item's own run before somebody else's where both count. An ID that cannot be read could be anybody's, so nobody
   with such an ID asks for a review (`work_caller_unidentified`) or passes one
   (`review_caller_unidentified`). A rejection is taken from anybody.
 - **An independent judge of the item.** No hand in it, and its model family is known and is not the
   family of the item's owner, of whoever handed it in, or of the author of the walkthrough or
   screenshots being judged. Only the pass of such a judge clears a rejection for the item or counts as
-  its evaluation. Writing a contract or verifying bars a thread by its IDs and not by its family.
+  its evaluation. Verifying bars a thread by its IDs and not by its family.
 
 A pass is recorded for a tree, not for an item, so one pass can count for one item and not for
 another on the same tree. A reviewer on another thread of the owner's own model family is not an
@@ -357,7 +267,7 @@ independent judge of that owner's item.
 `harness consult <paths>` asks the same question before it sends a code review out. The review is for
 the item named with `--work-id`, or for the caller's open item. A caller with several open items means
 the one whose files the paths cover, or else the one they have a part of. Where that is none of them
-or more than one, the command says so, the brief carries no item's contract, and nothing is said about
+or more than one, the command says so, the brief names no item, and nothing is said about
 an evaluation. An item that is named, by `--work-id` or by its walkthrough, is asked about with its
 own files where no path is given, and so is the newest open item with `--mode evaluate`. The
 walkthrough sent for that evaluation is the newest one of the trees a close would judge, with every
@@ -443,11 +353,11 @@ not help and is not suggested.
 ## Items made before producers were recorded
 
 An item made by a build that did not record producers is judged by what its store says: its owner
-and the host named on the item, and its contract authors. Where that host belongs to one vendor the
+and the host named on the item. Where that host belongs to one vendor the
 family is known and the item is judged like any other. When another thread takes such an item
 over, its stored owner is first written down as a producer, so the earlier owner stays barred.
 
-- A walkthrough of such an item still proves its criterion. A pass it was given before a reviewer's
+- A walkthrough of such an item still counts. A pass it was given before a reviewer's
   identity was recorded is nobody's evaluation, so the item closes as verified.
 - To certify it where a walkthrough is required, capture a new walkthrough and ask for its
   evaluation: `harness ui walkthrough --work <ID> --url <url> --flow <flow.json>`, then
@@ -462,9 +372,8 @@ over, its stored owner is first written down as a producer, so the earlier owner
    current build records who made it and gets the full rule.
 2. That older build recorded who made a verification receipt, a walkthrough or a screenshot: the
    thread and the provider, without the model. The current build does not read that yet. When such
-   evidence is used as proof for an item, the item gets a producer record that names nobody. So the
-   author of that evidence is not barred by it, and can still approve a waiver for the item or
-   evaluate it, unless it had another hand in the item. Evidence made on the current build names its
+   evidence is used for an item, the item gets a producer record that names nobody. So the
+   author of that evidence is not barred by it, and can still evaluate the item, unless it had another hand in the item. Evidence made on the current build names its
    author, and that author is barred under every ID.
 
 ## An older version on the same store
@@ -483,7 +392,7 @@ decision, the store itself holds every program to a rule, whatever its version:
 - **Where the settings require a deployment, an item is closed as done or landed only by a version that
   asks for it.** The first command of this version that acts on an item marks the workspace, also when
   it is refused: `harness land --apply --work`, and each `harness work` command that starts, checks,
-  hands in, closes, proves, waives or sends something, or changes a contract. What only looks leaves no
+  hands in, closes or sends something. What only looks leaves no
   mark. An older version's `harness work done` then ends with
   `error code=internal_error class=IntegrityError` and the item stays open. It writes last, so by then
   it has sent its ticket call and released the claims: the ticket can say Done while the item is open.

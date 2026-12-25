@@ -62,8 +62,8 @@ flowchart LR
 
 1. **Look first.** `harness work place "Totals in the export" --files app/export.py` says who already changes
    that file, which machine has room, and prints the finished call to start a thread. It starts nothing itself.
-2. **Start.** `harness work start` makes a work item and its ticket. `harness work spec` writes down what has to
-   be true at the end, before anybody writes code.
+2. **Start.** `harness work start` makes a work item and its ticket. What has to be true at the end stands on the
+   ticket, before anybody writes code.
 3. **Write.** The writer usually works in a Git worktree, a second folder of the same repository with a branch of its
    own. Nobody shares files that are half done.
 4. **Check.** `harness verify app/export.py` runs only the checks that belong to the changed files. The result is
@@ -204,9 +204,7 @@ and never keep an agent from working.
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
 | `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
 | `harness work start` | One work item, bound to its ticket, its thread and its branch. Works without a connection too, and catches up later |
-| `harness work spec` | What has to be true at the end, as numbered promises. Changing them later leaves a trace |
-| `harness work prove` · `waive` | Evidence for one promise · a written exception that ends by itself |
-| `harness work context` | For an agent that is new to the task: promises, affected routes, data shapes, callers and tests in one packet |
+| `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet |
 | `harness work submit` | Hands in an exact commit and its checks |
 | `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
 | `harness work handoff` | A short packet so that a new session goes on where this one stops |

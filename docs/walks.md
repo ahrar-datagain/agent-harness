@@ -13,8 +13,7 @@ when the walk is finished and 3 when it is not. `--json` gives the same as data.
 
 `harness ui status --receipt walk-SUBJECT` shows the last result again and when it was proven. It does not repeat which
 files may be deleted, because they can have changed since. For a list that holds now, run the same command again: it
-sends nothing when nothing changed. An item points to a walk with
-`harness work prove ITEM --ac CODE --manual --note "walk-SUBJECT"`. That is for `manual` criteria only.
+sends nothing when nothing changed. An item points to a walk with `harness work submit ITEM --note "walk-SUBJECT"`.
 
 ## One address per subject
 

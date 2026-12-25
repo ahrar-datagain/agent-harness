@@ -1304,7 +1304,6 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             expected_deployment_id=opts.expected_deployment_id,
             range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
             begun=moves.append,
-            older=_older_comments,
         )
         if elsewhere := _judged_elsewhere(args_list, opts, report):
             report["reasons"].extend(elsewhere)
@@ -2137,7 +2136,6 @@ def _run_work(
                 ticket_key=opts.ticket,
                 new_ticket=opts.new_ticket,
                 take_over=opts.take_over,
-                older=_older_comments,
                 allow_cross_thread=opts.allow_cross_thread,
                 ruleset=ruleset,
             ),
@@ -2182,7 +2180,6 @@ def _run_work(
                 fields=colophon_tickets.parse_field_pairs(opts.field or ()),
                 offline=opts.offline,
                 take_over=opts.take_over,
-                older=_older_comments,
                 ruleset=ruleset,
             ),
         )

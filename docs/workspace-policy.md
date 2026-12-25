@@ -69,8 +69,8 @@ repository too:
 | A reserved migration number | seen, and closed by whoever has it |
 | An open work item about one of its files, or without files | shown, with the command to go on |
 
-A work item stays in the folder it was started for, because its files, contract
-and proof are named from there. Go on with it there:
+A work item stays in the folder it was started for, because its files
+are named from there. Go on with it there:
 `harness work --workspace=FOLDER status`. A project with several repositories
 was always a workspace of its own, so it sees only the claims.
 
