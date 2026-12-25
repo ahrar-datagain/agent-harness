@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import listener, listener_service, paths
+from harness_core import listener, listener_cost, listener_service, paths
 from harness_core.guard import settings
 
 from . import compact, hooks, review_hooks
@@ -104,7 +104,7 @@ def check(config: paths.HarnessPaths, home: hooks.Destination, repair: bool) -> 
         text = [f"does not ask it at {', '.join(new)}"] * bool(new)
         text += [f"still starts {', '.join(old)}"] * bool(old)
         return say("fix", f"{home.name} {' and '.join(text)}.", fix)
-    return say("ok", listener.said(config.state) or "The listener answers.")
+    return say("ok", listener_cost.said(config.state) or "The listener answers.")
 
 
 def follow() -> None:
@@ -122,8 +122,8 @@ def _show(config: paths.HarnessPaths) -> int:
         print(f"The listener answers. This release runs since {since}.")
     else:
         print("The listener does not answer. Agents go on without it: harness skills install brings it back.")  # fmt: skip
-    rows = [*listener.cost(config.state).values()][-24:]
-    print(listener.said(config.state) or "No agent has asked it yet.")
+    rows = [*listener_cost.cost(config.state).values()][-24:]
+    print(listener_cost.said(config.state) or "No agent has asked it yet.")
     parts: dict[str, list[float]] = {}
     for row in rows:
         for name, counts in row["parts"].items():
@@ -147,6 +147,6 @@ def run(argv: Sequence[str]) -> int:
     if args.json:
         at = listener.address(config.state)
         its = listener.answers(at) if at else None
-        print(json.dumps({"schema": 1, "listener": its, "hours": listener.cost(config.state)}))  # fmt: skip
+        print(json.dumps({"schema": 1, "listener": its, "hours": listener_cost.cost(config.state)}))  # fmt: skip
         return 0 if its else 1
     return _show(config)

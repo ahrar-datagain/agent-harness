@@ -1,5 +1,6 @@
 """What an agent waits for, at the start of a session and after each step: as little work as possible, and never without an answer."""
 
+import ctypes
 import http.client
 import json
 import os
@@ -17,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from harness_core import (
+    leftovers,
     listener,
     migration_map,
     migration_view,
@@ -366,3 +368,58 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
     # What was still to be said has come along, and the settings still name the right place.
     assert ask("", who="late")[1] == "kept late"
     assert listener.address(state) == at
+
+
+AGENT = """
+import os, subprocess, sys
+tags = {**os.environ, "CLAUDE_CODE_SESSION_ID": "mine", "CLAUDE_PID": str(os.getpid())}
+command = {**tags, "CLAUDE_CODE_EXECPATH": "/there"}
+def shell(text, env):
+    return subprocess.Popen(["bash", "-c", text], env=env, start_new_session=True, stdout=subprocess.DEVNULL)
+shell("sleep 6001 & setsid sleep 6002 &", command).wait()
+shell("sleep 6003 &", {**tags, "CLAUDE_PROJECT_DIR": "/project"}).wait()
+runs = subprocess.Popen(
+    ["bash", "-c", "(sleep 6004 &); read"], env=command, start_new_session=True, stdin=subprocess.PIPE)
+print("ready", flush=True)
+sys.stdin.readline()
+runs.communicate(b"\\n")
+print("ended", flush=True)
+sys.stdin.readline()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Only Linux says who has adopted whom."
+)
+def test_only_what_an_ended_command_has_left_is_stopped() -> None:
+    """A hook may leave something running, and so may a command that still goes on in the background. Of another session nothing
+    is named at all."""
+    adopts = 36  # PR_SET_CHILD_SUBREAPER, so that this test stands where the manager of the user does
+    prctl = ctypes.CDLL(None).prctl
+    assert prctl(adopts, 1, 0, 0, 0) == 0
+    agent = subprocess.Popen([sys.executable, "-c", AGENT], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # fmt: skip
+    assert agent.stdin and agent.stdout
+
+    def left(session: str = "mine") -> set[str]:
+        leftovers._others.clear()  # pyright: ignore[reportPrivateUsage]
+        found = leftovers.found(session, [os.getpid()])
+        return {Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1].decode() for pid in found}  # fmt: skip
+
+    try:
+        assert agent.stdout.readline() == "ready\n"
+        until = time.monotonic() + 5
+        while left() != {"6001"} and time.monotonic() < until:
+            time.sleep(0.02)
+        # 6002 has left its command behind. As long as another one runs, nobody knows whose it is.
+        assert left() == {"6001"} and not left("theirs")
+        agent.stdin.write("\n")
+        agent.stdin.flush()
+        assert agent.stdout.readline() == "ended\n"
+        assert left() == {"6001", "6002", "6004"} and not left("theirs")
+    finally:
+        mine = [pid for pid in leftovers._children(os.getpid()) if pid != agent.pid]  # pyright: ignore[reportPrivateUsage]
+        for pid in mine:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        agent.communicate("\n", timeout=10)
+        prctl(adopts, 0, 0, 0, 0)

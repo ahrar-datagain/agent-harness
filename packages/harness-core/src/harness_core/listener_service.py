@@ -37,7 +37,8 @@ def unit() -> str:
         f"{_MARK}\n[Unit]\nDescription=Harness: answers the hooks of all agents here\n"
         "StartLimitIntervalSec=0\n\n[Service]\n"
         f"ExecStart={user_timer.quoted(_program())} listener stay\n{user_timer.environment()}"
-        "Restart=always\nRestartSec=1\nKillMode=process\n"
+        "Restart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=30\n"
+        "KillMode=process\nLimitNOFILE=65536\n"
         "CPUWeight=1000\nMemoryMax=4G\n\n"
         "[Install]\nWantedBy=default.target\n"
     )

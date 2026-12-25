@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import disk_said, files, host, listener, paths
+from harness_core import disk_said, files, host, listener_cost, paths
 from harness_core.errors import HarnessError
 from harness_core.run_service import (
     GIB,
@@ -248,7 +248,7 @@ def paused(config: paths.HarnessPaths) -> bool:
 def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
-    full = {"disk": disk_said.told(config, keep=False), "checks": listener.said(config.state)}  # fmt: skip
+    full = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state)}  # fmt: skip
     try:
         return Room(config).view(size) | full
     except HarnessError as error:

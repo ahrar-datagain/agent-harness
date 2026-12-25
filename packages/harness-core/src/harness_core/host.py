@@ -13,6 +13,7 @@ from harness_core.errors import HarnessError
 # and passing over it would mean that its settings do not hold, without a word.
 PARTS: Final = (
     "helpers",
+    "listener",
     "machines",
     # Of an older version. Model versions are followed on every machine now, and a file that still has it stays valid.
     "model_versions",

@@ -28,6 +28,24 @@ no entry in any settings, no approval, and the next release has it on every mach
 - An event other than a step needs a line in `LIMITS` and one in `EVENTS` (`harness_cli/listener.py`). What it takes the place of goes
   into `GONE`, and disappears with the same installation. **Never return a text at the end of a turn:** the turn would go on.
 
+## What only one machine wants
+
+`host.toml` can switch on two parts. Without these lines there is nothing of them:
+
+```toml
+[listener]
+# The time after each step, in this zone.
+clock = "Asia/Kolkata"
+# What stops programs that a command has left running after it ended.
+leftovers = ["/usr/bin/python3", "~/tools/clean.py", "left"]
+```
+
+The listener only finds what was left: it looks at the few programs that the manager of this user has adopted, and takes those that
+carry the session of this agent and come from a command. What a hook or a tool server has started is never named, nor what has a
+unit of its own, nor what may belong to a command that still runs in the background. The program gets
+`{"pids": [[number, start]], "scope": …, "session": …, "agent": …}` and decides itself what has to stay. What it prints is
+said to the agent. An older harness calls the whole file invalid if it finds `[listener]` there, so write it once the machine has this version.
+
 ## What it costs can't grow unseen
 
 Each part's processor time is measured, together with the programs that it starts, and added up by the hour

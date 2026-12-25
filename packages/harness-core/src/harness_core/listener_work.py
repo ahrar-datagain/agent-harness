@@ -21,6 +21,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
+from zoneinfo import ZoneInfo
 
 type Row = dict[str, Any]
 
@@ -97,13 +98,56 @@ def _tickets(ask: Ask) -> str:
     return "\n\n".join(filter(None, (compact.opened(call, now) for call in calls(ask))))
 
 
+_own: tuple[tuple[int, int], Row] = ((0, 0), {})
+
+
+def _set(ask: Ask) -> Row:
+    """`[listener]` of host.toml: what only this machine wants. It is read again when the file has changed."""
+    global _own
+    from harness_core import host, paths
+
+    config = paths.resolve()
+    try:
+        info = config.host_toml.stat()
+    except FileNotFoundError:
+        return {}
+    if _own[0] != (now := (info.st_mtime_ns, info.st_size)):
+        found: object = host.settings(config).get("listener")
+        _own = now, cast(Row, found) if isinstance(found, dict) else {}
+    return _own[1]
+
+
+def _leftovers(ask: Ask) -> str:
+    """What the commands of this step have left running. Another program of this machine stops it."""
+    from harness_core import host, leftovers, paths
+
+    program: object = _set(ask).get("leftovers")
+    if not isinstance(program, list) or not any(call.get("tool_name") == "Bash" for call in calls(ask)):  # fmt: skip
+        return ""
+    config = paths.resolve()
+    argv = [str(host.place(config, one)) if str(one).startswith("~/") else str(one) for one in cast(list[str], program)]  # fmt: skip
+    named = (ask.payload.get("session_id"), ask.payload.get("agent_id"))
+    session, agent = (one if isinstance(one, str) else "" for one in named)
+    return leftovers.after_step(session, agent, argv)
+
+
+def _clock(ask: Ask) -> str:
+    """The time, once after each step, in the zone that this machine names."""
+    if not isinstance(zone := _set(ask).get("clock"), str):
+        return ""
+    now = datetime.now(ZoneInfo(zone))
+    utc = now.astimezone(UTC)
+    day = "" if utc.date() == now.date() else f"{utc:%Y-%m-%d} "
+    return f"now {now:%H:%M:%S %Z %Y-%m-%d} ({day}{utc:%H:%M:%S}Z)"
+
+
 def _dear(ask: Ask) -> str:
     """Once an hour: whether our own checks have become expensive. One line on one desk, at most once a day."""
-    from harness_core import listener, who_hears
+    from harness_core import listener_cost, who_hears
 
-    rows = [*listener.cost(ask.state).items()][-2:-1]
-    told = listener.folder(ask.state) / "told"
-    ms, _, steps = listener.per_step([row for _, row in rows])
+    rows = [*listener_cost.cost(ask.state).items()][-2:-1]
+    told = listener_cost.folder(ask.state) / "told"
+    ms, _, steps = listener_cost.per_step([row for _, row in rows])
     if steps < FEW:
         return ""
     if ms <= DEAR_MS:
@@ -127,6 +171,8 @@ PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] =
         ("others", _others),
         ("compact", _point),
         ("tickets", _tickets),
+        ("leftovers", _leftovers),
+        ("clock", _clock),
     ),
     "Hour": (("dear", _dear),),
 }
