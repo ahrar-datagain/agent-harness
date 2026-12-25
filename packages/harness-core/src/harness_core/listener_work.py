@@ -267,8 +267,9 @@ def _dear(ask: Ask) -> str:
 PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
     "PreToolUse": (("places", _places),),
     "PostToolBatch": (
-        ("waiting", _waiting),
+        # Costs nothing, and a busy step would lose it otherwise.
         ("clock", _clock),
+        ("waiting", _waiting),
         ("commands", _commands),
         ("sent", _sent),
         ("same file", _same),
@@ -280,8 +281,8 @@ PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] =
         ("notices", _notices),
     ),
     "UserPromptSubmit": (
-        ("waiting", _waiting),
         ("clock", _clock),
+        ("waiting", _waiting),
         ("commands", _commands),
         ("scale", _slow),
         ("migrations", _migrations),

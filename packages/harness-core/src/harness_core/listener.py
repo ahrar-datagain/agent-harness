@@ -61,7 +61,7 @@ LIMITS: Final[Mapping[str, Limit]] = {
     STEP: Limit(),
     "PreToolUse": Limit(soon=14, waits=15, hard=20, tools=places.MATCHER),
     "UserPromptSubmit": Limit(soon=0.02, waits=1),
-    # Whoever waits for this thread reads its last words right after.
+    # The last words are kept after the answer. Whoever waits for them hears of them a moment later.
     "Stop": Limit(waits=4),
     "StopFailure": Limit(waits=4),
     # Nobody waits for these. They are done after the answer.
