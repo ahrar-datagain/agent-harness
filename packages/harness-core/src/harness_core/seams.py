@@ -877,8 +877,8 @@ def text(found: Seams) -> str:
         "Take 15 to 25 minutes for it.",
         "",
         f"The range is `{start}..{end}` (`git log --reverse {start}..{end}`) in the repository `{screen.name(found.repo)}`. Change nothing "
-        "there and check nothing out: `git show`, `git diff` and `git grep` are enough. Its AGENTS.md or CLAUDE.md says what each file "
-        "is for.",
+        "there and check nothing out: `git show`, `git diff` and `git grep` are enough. What a file is for stands in its AGENTS.md or "
+        "CLAUDE.md, or at the top of the file.",
     ]
     if found.apart:
         said.append(
