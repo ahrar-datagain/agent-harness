@@ -230,7 +230,7 @@ def _from_card(said: Row, done: list[Row]) -> str:
     more: Row = {"shown": shown, "page": said["url"], "chat": said["chat"]}
     got = vault.take(conf, label, what=what, fields=values, safe=here, **more)
     done.append(got)
-    text = _told(got, me.agent)
+    text = _told(got, me.agent, rules.keeper)
     if said["chat"] and got["state"] in ("new", "renewed", "later"):
         text += f" {_STANDS}"
     if got["never"]:
@@ -239,7 +239,7 @@ def _from_card(said: Row, done: list[Row]) -> str:
     return text
 
 
-def _told(done: Row, agent: str) -> str:
+def _told(done: Row, agent: str, keeper: str = "") -> str:
     name, state, may = done["name"], done["state"], done["may"]
     if state == "later":
         return (
@@ -258,9 +258,11 @@ def _told(done: Row, agent: str) -> str:
     if state == "renewed":
         return f'"{name}" in the vault has this value now. The older one stays for a week. {use}'
     sort = f'`harness vault sort {name} NAME --kind KIND --for "WHAT"`'
+    # Without a keeper it lies only here. This one can be the keeper of others, and does not know that.
+    where = "and machine" if keeper else "on this machine and on each one that asks this one"  # fmt: skip
     return (
-        f'What was typed there is in the vault as "{name}", for every thread and machine, so nobody has to ask for it'
-        f" again. {use}" + (f" Say what it is: {sort}." if may else "")
+        f'What was typed there is in the vault as "{name}", for every thread {where}, so nobody has to ask for it again'
+        f" there. {use}" + (f" Say what it is: {sort}." if may else "")
     )
 
 

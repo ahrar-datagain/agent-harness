@@ -554,6 +554,19 @@ def there(
     return there
 
 
+def test_it_says_on_which_machines_it_is(
+    conf: paths.HarnessPaths, request: pytest.FixtureRequest
+) -> None:
+    said = one()
+    assert (
+        "for every thread on this machine and on each one that asks this one," in said
+    )
+    assert "every thread and machine" not in said
+    request.getfixturevalue("there")
+    said = one("Second-Invented-2", label="Key of the map")
+    assert "for every thread and machine," in said and "on this machine" not in said
+
+
 def test_what_the_keeper_cannot_take_now_stays_here(
     conf: paths.HarnessPaths,
     there: Path,
