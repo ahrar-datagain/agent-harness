@@ -520,6 +520,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/guard/decision.py" = ["packages/harness-core/tests/guard/test_decision.py"]
 "packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-core/tests/guard/test_hook.py"]
 "packages/harness-core/src/harness_core/guard/settings.py" = ["packages/harness-core/tests/guard/test_settings.py"]
+"packages/harness-core/src/harness_core/guard/codex.py" = ["packages/harness-core/tests/guard/test_codex_copy.py", "packages/harness-cli/tests/test_runtime_hooks.py"]
 "packages/harness-core/src/harness_core/leak/ac.py" = ["packages/harness-core/tests/leak/test_leak_perf.py"]
 "packages/harness-core/src/harness_core/leak/archive.py" = ["packages/harness-core/tests/leak/test_leak_scanners.py"]
 "packages/harness-core/src/harness_core/leak/builtins.py" = ["packages/harness-core/tests/leak/test_leak_patterns.py"]
