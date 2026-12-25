@@ -25,7 +25,7 @@ import time
 import tomllib
 import unicodedata
 import uuid
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,6 +90,11 @@ _TABLES: Final = """
     CREATE INDEX IF NOT EXISTS given_mark ON given(mark);
     CREATE INDEX IF NOT EXISTS given_page ON given(page) WHERE page != '';
 """
+LATER: Final = 2000
+"""How many of these lines go over at once."""
+PAGE: Final = 50
+"""How many entries."""
+MOVE_S: Final = 120.0
 RETRY_S: Final = 3600
 """How long something waits here after the keeper has refused it. Each try is a way to another machine and back."""
 _HERE: Final = """
@@ -143,6 +148,10 @@ def settings(conf: paths.HarnessPaths) -> Settings:
         said: Row = tomllib.loads((host.read(conf.vault_toml) or b"").decode())
     except HarnessError, ValueError:
         raise _no("settings", key="the file") from None
+    return checked(conf, said)
+
+
+def checked(conf: paths.HarnessPaths, said: Row) -> Settings:
     if unknown := said.keys() - {"keeper", *_LISTS}:
         raise _no("settings", key=min(unknown))
     keeper = said.get("keeper", "")
@@ -341,8 +350,27 @@ def _give(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         return _given(conf, db, me, _renewed(conf, old, me, said) if old else said)
 
 
-def _given(conf: paths.HarnessPaths, db: sqlite3.Connection, me: Who, said: Row) -> Row:
-    name, kind = str(said["name"]), str(said["kind"])
+class Whole(NamedTuple):
+    """What may be kept, looked at once."""
+
+    values: dict[str, str]
+    shown: set[str]
+    what: str
+    page: str
+
+    @property
+    def fields(self) -> str:
+        return json.dumps({one: one not in self.shown for one in sorted(self.values)})
+
+    @property
+    def says(self) -> set[str]:
+        """What may be read beside something hidden, such as the user."""
+        some = len(self.shown) < len(self.values)
+        return {self.values[one] for one in self.shown if some}
+
+
+def _whole(said: Row) -> Whole:
+    kind = str(said["kind"])
     values, shown = cast(dict[str, str], said["fields"]), {*said["shown"]}
     if kind not in KINDS:
         raise _no("kind")
@@ -367,25 +395,37 @@ def _given(conf: paths.HarnessPaths, db: sqlite3.Connection, me: Who, said: Row)
         raise _no("what")
     if any(value in what or value in page for value in _hidden(values, shown)):
         raise _no("value_in_words")
-    projects = sorted({*said["projects"]} or {me.project})
-    # A number never comes back, also when the name was taken out meanwhile.
+    return Whole(values, shown, what, page)
+
+
+def _next(db: sqlite3.Connection, name: str) -> int:
+    """A number never comes back, also when the name was taken out meanwhile."""
     most = "SELECT max(n) FROM (SELECT n FROM given WHERE name = ?1 UNION ALL SELECT n FROM uses WHERE name = ?1)"
-    n = db.execute(most, (name,)).fetchone()[0]
-    n, now = (n or 0) + 1, int(time.time())
-    _kept(conf, name, n, values)
-    fields = json.dumps({one: one not in shown for one in sorted(values)})
-    mark = _mark(conf, values, shown)
+    return (db.execute(most, (name,)).fetchone()[0] or 0) + 1
+
+
+_NOTE_GIVEN: Final = """
+    INSERT INTO given(name, n, page, fields, mark, at, agent, thread, machine, chat, broken_at, until)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _given(conf: paths.HarnessPaths, db: sqlite3.Connection, me: Who, said: Row) -> Row:
+    name, one, now = str(said["name"]), _whole(said), int(time.time())
+    n, projects = _next(db, name), sorted({*said["projects"]} or {me.project})
+    _kept(conf, name, n, one.values)
+    mark = _mark(conf, one.values, one.shown)
     older = db.execute(
         "UPDATE given SET until = ? WHERE name = ? AND until = 0", (now + OLDER_S, name)
     )
+    chat = int(bool(said["chat"]))
     db.execute(
-        """INSERT INTO given(name, n, page, fields, at, agent, thread, machine, chat, mark)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (name, n, page, fields, now, *me[:3], int(bool(said["chat"])), mark),
+        _NOTE_GIVEN,
+        (name, n, one.page, one.fields, mark, now, *me[:3], chat, 0, 0),
     )
     db.execute(
         "INSERT OR REPLACE INTO entries VALUES(?, ?, ?, ?, ?)",
-        (name, kind, what, json.dumps(projects), n),
+        (name, said["kind"], one.what, json.dumps(projects), n),
     )
     return {"name": name, "new": not older.rowcount}
 
@@ -425,6 +465,26 @@ def _says(conf: paths.HarnessPaths, row: sqlite3.Row) -> set[str]:
     return {values[one] for one in open_}
 
 
+def _alike(
+    conf: paths.HarnessPaths, row: sqlite3.Row, page: str, says: Collection[str]
+) -> bool:
+    """Of two with the same hidden value: whether nothing says that they are two accounts, or one on two sites."""
+    if row["page"] and page and row["page"] != page:
+        return False
+    return not says or {*says} <= _says(conf, row)
+
+
+def _free(db: sqlite3.Connection, name: str) -> str:
+    """This name, or with a number behind it if somebody else has it."""
+    like = "SELECT name FROM entries WHERE name = ? OR name GLOB ?"
+    found = db.execute(like, (name, name[:50] + "*")).fetchall()
+    taken, free, count = {row["name"] for row in found}, name, 2
+    while free in taken:
+        tail, count = f"-{count}", count + 1
+        free = name[: 60 - len(tail)].rstrip("-.") + tail
+    return free
+
+
 def _same_account(
     conf: paths.HarnessPaths, db: sqlite3.Connection, me: Who, name: str, said: Row
 ) -> sqlite3.Row | None:
@@ -462,8 +522,12 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         _tidy(conf, db)
         says = {values[one] for one in shown if len(shown) < len(values)}
         for row in db.execute(_ONE + " WHERE g.mark = ?", (mark,)).fetchall():
-            # Two accounts can have the same password, so nothing that may be read says otherwise.
-            if _mine(row, me) and (not says or says <= _says(conf, row)):
+            if _mine(row, me) and _alike(conf, row, said["page"], says):
+                page = (
+                    "UPDATE given SET page = ? WHERE name = ? AND n = ? AND page = ''"
+                )
+                # harness: allow-loop-io once, and then it returns
+                db.execute(page, (said["page"], row["name"], row["n"]))
                 state = "broken" if row["broken_at"] else "known"
                 return {"name": row["name"], "state": state}
         if old := _same_account(conf, db, me, base, said):
@@ -471,11 +535,7 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             new = said | kept | {"name": old["name"]}
             _given(conf, db, me, _renewed(conf, old, me, new))
             return {"name": old["name"], "state": "renewed"}
-        like = "SELECT name FROM entries WHERE name = ? OR name GLOB ?"
-        taken = {row["name"] for row in db.execute(like, (base, base + "-*"))}
-        name, count = base, 2
-        while name in taken:
-            name, count = f"{base}-{count}", count + 1
+        name = _free(db, base)
         _given(conf, db, me, said | {"name": name, "projects": []})
     return {"name": name, "state": "new"}
 
@@ -562,7 +622,7 @@ def _later(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         # Of the value that was used. Somebody may have given another one meanwhile. And only a new one repairs it: a yes
         # that comes after a no is from a use that began before.
         db.executemany(
-            "UPDATE given SET broken_at = ? WHERE (name, n) = (SELECT name, n FROM uses WHERE ref = ?)",
+            "UPDATE given SET broken_at = ? WHERE broken_at = 0 AND (name, n) = (SELECT name, n FROM uses WHERE ref = ?)",
             broken,
         )
     return {}
@@ -657,7 +717,75 @@ def _uses(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
     return {"uses": [dict(row) for row in rows], "machines": others}
 
 
+def _hello(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """Which vault this is, whatever the others call its machine, and whether it is one that itself asks another."""
+    with _db(conf) as db:
+        count = db.execute("SELECT count(*) FROM entries").fetchone()[0]
+        id_ = _mark(conf, {"id": "vault"}, ())[:16]
+    return {"id": id_, "keeper": settings(conf).keeper, "entries": count}
+
+
+def hello(conf: paths.HarnessPaths) -> Row:
+    me = who(conf)
+    _may(conf, me, "hello")
+    return _hello(conf, me, {})
+
+
+def _move(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """What another machine has kept until now. Each entry has an answer of its own: under which name and numbers it is
+    here, or why not. Nothing that is here is changed by it, except that a value that did not work there is broken."""
+    done: dict[str, Row] = {}
+    with _db(conf) as db:
+        for one in cast(list[Row], said["entries"]):
+            # harness: allow-loop-io a page of what one machine hands over once
+            db.execute("SAVEPOINT one")
+            try:
+                done[one["name"]] = _moved(conf, db, one)
+            except HarnessError as exc:
+                # harness: allow-loop-io as above
+                db.execute("ROLLBACK TO one")
+                done[one["name"]] = {"no": exc.code}
+    return {"names": done}
+
+
+def _moved(conf: paths.HarnessPaths, db: sqlite3.Connection, one: Row) -> Row:
+    values = cast(list[Row], one["values"])
+    if not NAME.fullmatch(one["name"]):
+        raise _no("name")
+    all_ = [(value, _whole(one | value)) for value in values]
+    now, whole = next(pair for pair in all_ if not pair[0]["until"])
+    bound, projects = KINDS[one["kind"]].bound, {*one["projects"]}
+    # Also an older value of an entry: then the machine that hands it over is behind.
+    known = """SELECT g.*, e.kind, e.projects FROM given g JOIN entries e ON e.name = g.name WHERE g.mark = ?
+                ORDER BY g.until > 0, g.name"""
+    mark = _mark(conf, whole.values, whole.shown)
+    for row in db.execute(known, (mark,)).fetchall():
+        narrow = KINDS[row["kind"]].bound
+        if narrow and not (bound and projects <= {*json.loads(row["projects"])}):
+            continue
+        if _alike(conf, row, whole.page, whole.says):
+            if now["broken_at"]:
+                broken = "UPDATE given SET broken_at = ? WHERE name = ? AND n = ? AND broken_at = 0"
+                # harness: allow-loop-io once, and then it returns
+                db.execute(broken, (now["broken_at"], row["name"], row["n"]))
+            return {"name": row["name"], "n": {str(now["n"]): row["n"]}}
+    name, numbers, rows = _free(db, one["name"]), dict[str, int](), list[Row | Any]()
+    for n, (value, it) in enumerate(all_, _next(db, name)):
+        # harness: allow-loop-io this value and the one before it
+        _kept(conf, name, n, it.values)
+        mark = _mark(conf, it.values, it.shown)
+        rest = (value["at"], *value["by"], value["chat"])
+        rows.append((name, n, it.page, it.fields, mark, *rest, value["broken_at"], value["until"]))  # fmt: skip
+        numbers[str(value["n"])] = n
+    db.executemany(_NOTE_GIVEN, rows)
+    entry = (name, one["kind"], whole.what, json.dumps(sorted(projects)))
+    db.execute("INSERT INTO entries VALUES(?, ?, ?, ?, ?)", (*entry, numbers[str(now["n"])]))  # fmt: skip
+    return {"name": name, "n": numbers}
+
+
 _DO: Final = {
+    "hello": _hello,
+    "move": _move,
     "give": _give,
     "take": _take,
     "sort": _sort,
@@ -684,7 +812,7 @@ def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
     if do not in ("open", "read"):
         try:
             _hand_over(conf, me, keeper)
-            return _far(conf, me, keeper, do, said)
+            return far(conf, me, keeper, do, said)
         finally:
             if do not in ("list", "uses"):
                 # It is another one now, or none, also if the answer got lost.
@@ -692,7 +820,7 @@ def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
                 _forget(conf, str(said.get("to", "")))
     try:
         _hand_over(conf, me, keeper)
-        got = _far(conf, me, keeper, do, said)
+        got = far(conf, me, keeper, do, said)
     except HarnessError as exc:
         if exc.code != "vault_keeper_silent":
             _forget(conf, name)
@@ -763,27 +891,29 @@ def _put_by(conf: paths.HarnessPaths, what: str, row: Sequence[Any]) -> None:
         db.execute(add, (what, json.dumps(row)))
 
 
-def _hand_over(conf: paths.HarnessPaths, me: Who, keeper: str) -> None:
+def _hand_over(conf: paths.HarnessPaths, me: Who, keeper: str) -> bool:
     """In the order in which it happened, and before anything else is asked: a value that did not work here is not given
-    out again. If the keeper is silent, that is said, and so nobody has to wait for it twice."""
+    out again. If the keeper is silent, that is said, and so nobody has to wait for it twice. Says whether there may be
+    more."""
     if not (conf.state / "vault" / "here.sqlite3").exists():
-        return
+        return False
     with _db(conf, "here", _HERE) as db:
-        rows = db.execute("SELECT * FROM later ORDER BY id LIMIT 500").fetchall()
+        some = "SELECT * FROM later ORDER BY id LIMIT ?"
+        rows = db.execute(some, (LATER,)).fetchall()
     if not rows:
-        return
+        return False
     said: Row = {"used": [], "worked": [], "take": []}
     for row in rows:
         said[row["what"]].append(json.loads(row["row"]))
     takes = cast(list[list[Any]], said.pop("take"))
     if said["used"] or said["worked"]:
         try:
-            _far(conf, me, keeper, "later", said)
+            far(conf, me, keeper, "later", said)
         except HarnessError as exc:
             if exc.code == "vault_keeper_silent":
                 raise
             # Whoever may not use the vault cannot hand anything over either. The next one does.
-            return
+            return False
     with _db(conf, "here", _HERE) as db:
         over = "DELETE FROM later WHERE id <= ? AND what != 'take'"
         db.execute(over, (rows[-1]["id"],))
@@ -791,6 +921,7 @@ def _hand_over(conf: paths.HarnessPaths, me: Who, keeper: str) -> None:
     for take in takes:
         if len(take) == 3 or take[4] <= time.time():
             _handed(conf, keeper, *take[:3])
+    return len(rows) == LATER
 
 
 def _handed(
@@ -805,7 +936,7 @@ def _handed(
             raise
     else:
         try:
-            name = _far(conf, giver, keeper, "take", said)["name"]
+            name = far(conf, giver, keeper, "take", said)["name"]
         except HarnessError as exc:
             if exc.code == "vault_keeper_silent":
                 raise
@@ -832,7 +963,14 @@ def held(conf: paths.HarnessPaths) -> list[str]:
     return [str(take[3]) for take in takes if len(take) > 3]
 
 
-def _far(conf: paths.HarnessPaths, me: Who, keeper: str, do: str, said: Row) -> Row:
+def far(
+    conf: paths.HarnessPaths,
+    me: Who,
+    keeper: str,
+    do: str,
+    said: Row,
+    limit: float = ANSWER_S,
+) -> Row:
     there = machines.reach(machines.load(conf)[keeper])
     data = json.dumps({"v": PROTOCOL, "do": do, "who": me, "said": said}).encode()
     if there.shell:
@@ -845,7 +983,7 @@ def _far(conf: paths.HarnessPaths, me: Who, keeper: str, do: str, said: Row) -> 
         start_new_session=True,
     ) as process:
         try:
-            out, _ = process.communicate(data, ANSWER_S)
+            out, _ = process.communicate(data, limit)
         except subprocess.TimeoutExpired:
             raise _no("keeper_silent", machine=keeper) from None
         finally:
@@ -859,15 +997,139 @@ def _far(conf: paths.HarnessPaths, me: Who, keeper: str, do: str, said: Row) -> 
     raise _no("keeper_old" if old else "keeper_silent", machine=keeper)
 
 
+# When a keeper is set, what this machine has kept until then goes there. It leaves here only when the keeper has said
+# under which name it has it, so the same once more goes on where it was cut off.
+
+
+def left(conf: paths.HarnessPaths) -> int:
+    """How many entries still lie here although another machine keeps the vault."""
+    if not settings(conf).keeper or not (conf.state / "vault/vault.sqlite3").exists():
+        return 0
+    with _db(conf) as db:
+        return db.execute("SELECT count(*) FROM entries").fetchone()[0]
+
+
+def hand_in(conf: paths.HarnessPaths, me: Who, keeper: str) -> Row:
+    """All that lies here. Says how many entries, which have ``other`` names there, and which ``stay`` and why."""
+    names: dict[str, str] = {}
+    stay: dict[str, str] = {}
+    if not (conf.state / "vault" / "vault.sqlite3").exists():
+        return {"entries": 0, "other": {}, "stay": {}}
+    after = ""
+    while rows := _some(conf, after):
+        after = rows[-1]["name"]
+        good = [one for one in rows if one["values"]]
+        stay |= {one["name"]: "vault_value_lost" for one in rows if not one["values"]}
+        # harness: allow-loop-io a page of them each time
+        got = far(conf, me, keeper, "move", {"entries": good}, MOVE_S)["names"]
+        stay |= {name: to["no"] for name, to in got.items() if "no" in to}
+        there = {name: to for name, to in got.items() if "no" not in to}
+        # harness: allow-loop-io as above
+        _gone_over(conf, there)
+        names |= {name: to["name"] for name, to in there.items()}
+    _gone_over(conf, {})
+    while _hand_over(conf, me, keeper):
+        pass
+    other = {name: to for name, to in names.items() if name != to}
+    with _db(conf, "here", _HERE) as db:
+        new = "coalesce(json_extract(?, '$.\"' || name || '\"'), name)"
+        db.execute(f"UPDATE OR IGNORE typed SET name = {new}", (json.dumps(other),))
+    return {"entries": len(names), "other": other, "stay": stay}
+
+
+def _some(conf: paths.HarnessPaths, after: str) -> list[Row]:
+    """The next entries by their names, each with its values, the oldest first. Without any if the present one is lost."""
+    with _db(conf) as db:
+        _tidy(conf, db)
+        next_ = "SELECT name FROM entries WHERE name > ? ORDER BY name LIMIT ?"
+        rows = db.execute(
+            f"""SELECT e.kind, e.what, e.projects, g.* FROM entries e JOIN given g ON g.name = e.name
+                 WHERE e.name IN ({next_}) ORDER BY g.name, g.n""",
+            (after, PAGE),
+        ).fetchall()
+    found: dict[str, Row] = {}
+    lost: set[str] = set()
+    for row in rows:
+        new = {"name": row["name"], "kind": row["kind"], "what": row["what"]}
+        more: Row = {"projects": json.loads(row["projects"]), "values": []}
+        one = found.setdefault(row["name"], new | more)
+        try:
+            # harness: allow-loop-io each value is sealed by itself
+            fields = _read(conf, row["name"], row["n"])
+        except HarnessError:
+            lost |= {row["name"]} if not row["until"] else set()
+            continue
+        hidden = cast(dict[str, bool], json.loads(row["fields"]))
+        told = {one: row[one] for one in ("n", "page", "at", "chat", "broken_at", "until")}  # fmt: skip
+        by = [row["agent"], row["thread"], row["machine"]]
+        shown = [one for one, is_hidden in hidden.items() if not is_hidden]
+        one["values"].append(told | {"by": by, "fields": fields, "shown": shown})
+    for name in lost:
+        found[name]["values"] = []
+    return [*found.values()]
+
+
+def _gone_over(conf: paths.HarnessPaths, there: Mapping[str, Row]) -> None:
+    """Of these the keeper has said that it has them. Their uses go the usual way, and wait here until then. Without any:
+    the uses of what was taken out long ago, and every sealed value that no list names any more."""
+    add = "INSERT INTO later(what, row) VALUES(?, ?)"
+    with _db(conf) as db, _db(conf, "here", _HERE) as here:
+        for name, to in there.items():
+            # harness: allow-loop-io a page of what goes over once
+            rows = db.execute("SELECT * FROM uses WHERE name = ? ORDER BY id", (name,))
+            # harness: allow-loop-io a page of what goes over once
+            here.executemany(add, _lines(rows, to["name"], to["n"]))
+        if not there:
+            rows = db.execute(
+                "SELECT * FROM uses WHERE name NOT IN (SELECT name FROM entries) ORDER BY id"
+            )
+            here.executemany(add, _lines(rows, "", {}))
+            db.execute("DELETE FROM uses WHERE name NOT IN (SELECT name FROM entries)")
+        gone = json.dumps([*there])
+        for table in ("uses", "given", "entries"):
+            # harness: allow-loop-io three tables
+            db.execute(f"DELETE FROM {table} WHERE name IN (SELECT value FROM json_each(?))", (gone,))  # fmt: skip
+        listed = {_key(name, n) for name, n in db.execute("SELECT name, n FROM given")}
+    if there:
+        return
+    for one in creds.list_all(conf)["credentials"]:
+        key = str(one["name"])
+        if key.startswith("vault:") and key not in listed | {_key("marks", 0)}:
+            # harness: allow-loop-io what is left of a hand-over
+            creds.delete(conf, key)
+
+
+def _lines(
+    rows: Iterable[sqlite3.Row], name: str, numbers: Mapping[str, int]
+) -> Iterable[tuple[str, str]]:
+    """Uses, with the names and the numbers of the keeper. Of a value that it does not have, the number is 0."""
+    for row in rows:
+        n = numbers.get(str(row["n"]), 0)
+        who_ = [row["agent"], row["thread"], row["machine"], row["project"]]
+        used = [row["ref"], name or row["name"], n, row["at"], *who_, row["what"]]
+        yield "used", json.dumps(used)
+        if row["worked"] is not None:
+            yield "worked", json.dumps([row["ref"], row["worked"]])
+
+
 def answer() -> int:
     """What another machine asks this one, which keeps the vault. Nothing but the answer goes out, and only here."""
     try:
         asked = json.load(sys.stdin.buffer)
-        if asked["v"] != PROTOCOL or asked["do"] not in _DO:
+        do = str(asked["do"])
+        if asked["v"] != PROTOCOL or do not in (*_DO, "keeper"):
             raise _no("keeper_old")
         conf, me = paths.resolve(), Who(*(str(one) for one in asked["who"]))
-        _may(conf, me, str(asked["do"]))
-        said: Row = {"yes": _DO[asked["do"]](conf, me, asked["said"])}
+        _may(conf, me, do)
+        if do not in ("hello", "keeper") and (keeper := settings(conf).keeper):
+            # What lies here is not the vault any more, and nobody would hear of it.
+            raise _no("moved", machine=keeper)
+        if do == "keeper":
+            from harness_core import vault_keeper
+
+            said: Row = {"yes": vault_keeper.set_here(conf, me, asked["said"])}
+        else:
+            said = {"yes": _DO[do](conf, me, asked["said"])}
     except HarnessError as exc:
         said = {"no": exc.code, "detail": dict(exc.detail)}
     except OSError, sqlite3.Error, ValueError, KeyError, TypeError:

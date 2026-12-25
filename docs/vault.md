@@ -78,20 +78,39 @@ What each kind allows stands in one place, `KINDS` in `vault.py`.
 
 ## One vault for several machines
 
-Without a setting the vault is on the machine where it is used, and nothing else is needed. With several machines one
-keeps it, and the others ask it over ssh. In `vault.toml` on each of the others, in the harness's folder for settings
-(`~/.config/agent-harness`), with a name from `[machines]` of `host.toml`:
+Without a setting each machine has a vault of its own, and nothing else is needed. With several machines one of them keeps
+it for all, and the others ask it over ssh. One command sets that, on any of them:
+
+```bash
+harness vault keeper NAME                    # NAME as it stands in [machines] of host.toml
+harness vault keeper NAME --never codex      # the same, and these get no value at all
+harness vault keeper                         # how it stands, on every machine
+```
+
+It goes to every machine in [`[machines]`](room.md#allow-a-machine), sets the keeper there, and **hands over what that
+machine has kept until then**: with the older values of the last week, the list of uses, and whether something did not
+work. For each machine it says what it has done, or why not. Then repair that and type the same again. It goes on where it
+was cut off, and nothing leaves a machine before the keeper has it.
+
+- **A name that the keeper has already** for something else gets a number behind it, and the command says so. Nothing that
+  the keeper has is replaced.
+- **Each machine has to know the keeper by the same name** in its own `host.toml`. The command compares whether the name
+  leads to the same vault everywhere.
+- **A machine with an older harness is passed over.** Until it is renewed and the command is typed again, it has no vault.
+- **To move the vault from one keeper to another** is not built yet. The command refuses that.
+
+What it writes is `vault.toml` in the harness's folder for settings (`~/.config/agent-harness`). You can also change it by
+hand:
 
 ```toml
-keeper = "NAME"
+keeper = "NAME"                              # not on the keeper itself
 users = ["claude", "antigravity", "shell"]   # who may use it. Without this line: claude and shell
 never = ["codex"]                            # who gets no value at all: the file of its own cards goes, too
 take = ["card", "chat"]                      # what goes in by itself. Without this line: both. [] for nothing
 ```
 
-**The keeper's own `users` decide.** `codex` is not in the list unless you put it there.
-
-An older harness passes over this file. Until it is renewed, its machine has no vault.
+**The keeper's own `users` decide.** `codex` is not in the list unless you put it there. With `--users`, `--never` and
+`--take` the command writes these lines on every machine. Only a person at a terminal can let somebody in that way.
 
 If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
 hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over

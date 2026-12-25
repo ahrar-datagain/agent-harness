@@ -1,0 +1,258 @@
+"""One command lets one machine keep the vault for all, and nothing that another one has kept until then is lost."""
+
+import json
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_cli import main
+from harness_core import actor, creds, paths, vault, vault_keeper
+from harness_core.errors import HarnessError
+
+FIRST, SECOND, THIRD = "First-Invented-1", "Second-Invented-2", "Third-Invented-3"
+type Machines = Callable[[str], paths.HarnessPaths]
+
+_SSH = """#!/bin/sh
+while [ "$1" != "--" ]; do shift; done
+at={root}/$2
+echo "$2" >> {root}/trips
+[ -e $at/off ] && exit 255
+[ -e $at/old ] && exit 2
+cd $at/shop && export XDG_CONFIG_HOME=$at/config XDG_STATE_HOME=$at/state PYTHONPATH={src}
+if [ -e $at/cut ]; then {ask} | tee $at/said | grep -q names && rm $at/cut && exit 255; cat $at/said; exit 0; fi
+exec {ask}
+"""
+
+
+@pytest.fixture
+def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
+    """Three of them, `here`, `one` and `keeper`, each with its own folders, and a program in the place of ssh. With `off`
+    in its folder one is silent, with `old` its harness knows no vault, and with `cut` the answer to a hand-over is lost."""
+    for key in actor.AGENT_ENVIRONMENT:
+        monkeypatch.delenv(key, raising=False)
+
+    def at(name: str) -> paths.HarnessPaths:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / name / "config"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / name / "state"))
+        return paths.resolve()
+
+    ask = f"{sys.executable} -B -c 'from harness_core import vault; vault.answer()'"
+    src = ":".join(p for p in sys.path if p)
+    (tmp_path / "bin").mkdir()
+    ssh = tmp_path / "bin/ssh"
+    ssh.write_text(_SSH.format(root=tmp_path, src=src, ask=ask))
+    ssh.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
+    for name, knows in (("keeper", ""), ("one", "keeper"), ("here", "keeper one")):
+        (tmp_path / name / "shop").mkdir(parents=True)
+        conf = at(name)
+        conf.ensure_config_dir(conf.host_toml.parent)
+        conf.host_toml.write_text("".join(map(row, knows.split())))
+    monkeypatch.chdir(tmp_path / "here/shop")
+    return at
+
+
+def row(name: str, leads_to: str = "") -> str:
+    return f"[machines.{name}]\nssh = '{leads_to or name}'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
+
+
+def give(conf: paths.HarnessPaths, name: str, password: str, **more: Any) -> None:
+    said: dict[str, Any] = {"kind": "test-account", "what": "the test shop"}
+    fields = {"user": more.pop("user", "admin"), "password": password}
+    vault.give(conf, name, fields=fields, shown=["user"], **said | more)
+
+
+def tried(conf: paths.HarnessPaths, name: str, ok: bool) -> str:
+    with vault.using(conf, name, what="sign-in") as entry:
+        entry.worked(ok)
+        return entry.fields["password"]
+
+
+def lies(conf: paths.HarnessPaths) -> list[str]:
+    all_ = [one["name"] for one in creds.list_all(conf)["credentials"]]
+    return sorted(one for one in all_ if one != "vault:marks:0")
+
+
+def refused(code: str) -> Any:
+    return pytest.raises(HarnessError, match=rf"error code={code}\b")
+
+
+def test_one_command_sets_every_machine_and_brings_what_each_has_kept(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    keeper, one, here = machines("keeper"), machines("one"), machines("here")
+    give(keeper, "shop-admin", FIRST)
+    # Renewed once, and used.
+    give(here, "mail", FIRST, page="https://mail.example/login")
+    give(here, "mail", SECOND)
+    assert tried(here, "mail", True) == SECOND
+    # The same name and another account, and the same account under another name.
+    give(here, "shop-admin", SECOND, user="clerk")
+    give(here, "the-shop", FIRST)
+    vault.give(one, "map", kind="service-key", what="maps", fields={"key": THIRD}, projects=["shop"])  # fmt: skip
+    with vault.using(one, "map", what="look") as entry:
+        entry.worked(False)
+    give(one, "gone", THIRD)
+    tried(one, "gone", True)
+    vault.take_out(one, "gone")
+
+    assert main(["vault", "keeper", "keeper", "--never", "codex"]) == 0
+    said = capfd.readouterr().out
+    assert "keeper: keeps the vault." in said
+    assert "this machine: asks keeper now. 3 entries went there." in said
+    assert "one: asks keeper now. 1 entry went there." in said
+    assert "shop-admin is shop-admin-2 there." in said
+    assert "the-shop is shop-admin there." in said
+    assert not any(value in said for value in (FIRST, SECOND, THIRD))
+
+    all_ = {row["name"]: row for row in vault.entries(here)}
+    assert [*all_] == ["mail", "map", "shop-admin", "shop-admin-2"]
+    assert all_["map"]["broken_at"] and all_["map"]["projects"] == ["shop"]
+    assert all_["mail"]["worked_at"] and all_["mail"]["page"] == "https://mail.example/login"  # fmt: skip
+    assert tried(here, "shop-admin", True) == FIRST
+    assert tried(here, "shop-admin-2", True) == SECOND
+    with refused("vault_broken"), vault.using(here, "map", what="look"):
+        pass
+    # The value before this one came along, and the list of uses, also of what is gone.
+    vault.back(here, "mail")
+    assert tried(here, "mail", True) == FIRST
+    whats = {(row["name"], row["what"]) for row in vault.uses(here)}
+    assert {("mail", "sign-in"), ("map", "look"), ("gone", "taken out")} <= whats
+    # Nothing is left behind but the copies that this machine may have, and each has its own settings.
+    assert lies(one) == [] and vault.left(here) == 0
+    assert all(name.startswith("vault-copy:") for name in lies(here))
+    assert vault.settings(one).keeper == vault.settings(here).keeper == "keeper"
+    assert vault.settings(keeper).keeper == ""
+    assert {vault.settings(at).never for at in (keeper, one, here)} == {("codex",)}
+    # Once more changes nothing.
+    assert main(["vault", "keeper", "keeper"]) == 0
+    assert capfd.readouterr().out.count("no entries went there") == 2
+    assert len(vault.entries(here)) == 4
+
+
+def test_a_hand_over_that_is_cut_off_goes_on_with_the_same_command(
+    machines: Machines, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = machines("here")
+    monkeypatch.setattr(vault, "PAGE", 2)
+    names = [f"shop-{n}" for n in range(5)]
+    for n, name in enumerate(names):
+        give(here, name, f"Invented-Value-{n}", user=name)
+        tried(here, name, True)
+    # The keeper has the first two, and this machine never hears of it.
+    (tmp_path / "keeper/cut").touch()
+    with refused("vault_keeper_silent"):
+        vault_keeper.everywhere(here, "keeper", {}, only_here=True)
+    assert vault.left(here) == 5
+    done = vault_keeper.everywhere(here, "keeper", {}, only_here=True)
+    assert done == {"here": {"entries": 5, "other": {}, "stay": {}}}
+    rows = vault.entries(here)
+    assert [row["name"] for row in rows] == names
+    assert [(row["n"], row["uses"]) for row in rows] == [(1, 1)] * 5
+    assert vault.left(here) == 0 and lies(here) == []
+
+
+def test_what_cannot_go_stays_and_is_said(
+    machines: Machines, capfd: pytest.CaptureFixture[str]
+) -> None:
+    here = machines("here")
+    give(here, "lost", FIRST)
+    give(here, "mail", SECOND)
+    creds.delete(here, "vault:lost:1")
+    assert main(["vault", "keeper", "keeper", "--here"]) == 3
+    said = capfd.readouterr().out
+    assert "1 entry went there" in said and "lost stays: The list has it" in said
+    assert main(["vault"]) == 0
+    assert "1 entry of this machine from before" in capfd.readouterr().out
+
+
+def test_each_machine_says_why_it_is_not_set(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def run() -> str:
+        assert main(["vault", "keeper", "keeper"]) == 3
+        return capfd.readouterr().out
+
+    one, here = machines("one"), machines("here")
+    (tmp_path / "one/off").touch()
+    assert "one: not set. It did not answer." in run()
+    assert vault.settings(here).keeper == "keeper"
+    (tmp_path / "one/off").rename(tmp_path / "one/old")
+    assert "one: not set. Its harness is older." in run()
+    (tmp_path / "one/old").unlink()
+    one.host_toml.unlink()
+    assert "one: not set. host.toml has no [machines.keeper] there." in run()
+    # The same name leads to another machine from there.
+    one.host_toml.write_text(row("keeper", "here"))
+    assert "one: not set. From there, keeper leads to another" in run()
+    one.host_toml.write_text(row("keeper") + row("two", "keeper"))
+    one.vault_toml.write_text("keeper = 'two'\n")
+    assert "one: not set. It asks two already." in run()
+    assert "no" not in vault_keeper.look(here)["one"]
+
+
+def test_nothing_changes_if_the_keeper_itself_will_not_do(
+    machines: Machines, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keeper, here = machines("keeper"), machines("here")
+    give(here, "mail", FIRST)
+
+    def tries(code: str, name: str = "keeper", **lists: list[str]) -> None:
+        with refused(code):
+            vault_keeper.everywhere(here, name, lists)
+        assert not here.vault_toml.exists() and vault.left(here) == 0
+        assert len(vault.entries(here)) == 1
+
+    tries("vault_keeper_unknown", "nowhere")
+    (tmp_path / "keeper/off").touch()
+    tries("vault_keeper_silent")
+    (tmp_path / "keeper/off").unlink()
+    tries("vault_settings", users=["cloude"])
+    keeper.host_toml.write_text(row("two"))
+    keeper.vault_toml.write_text("keeper = 'two'\n")
+    tries("vault_keeper_has_one")
+    keeper.vault_toml.unlink()
+    # An agent lets nobody in, and one that is not let in does nothing.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    tries("vault_let_in", users=["claude", "shell", "antigravity"])
+    monkeypatch.delenv("CLAUDECODE")
+    monkeypatch.setenv("CODEX_THREAD_ID", "x")
+    with refused("vault_not_for_you"):
+        vault_keeper.everywhere(here, "keeper", {})
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    vault_keeper.everywhere(here, "keeper", {"users": ["claude", "shell", "antigravity"]})  # fmt: skip
+    assert "antigravity" in vault.settings(keeper).users
+
+
+def test_whoever_asks_a_machine_that_is_no_keeper_any_more_hears_it(
+    machines: Machines, capfd: pytest.CaptureFixture[str]
+) -> None:
+    one, here = machines("one"), machines("here")
+    here.vault_toml.write_text("keeper = 'one'\n")
+    one.vault_toml.write_text("keeper = 'keeper'\n")
+    assert main(["vault"]) == 3
+    assert "asks keeper itself" in capfd.readouterr().err
+
+
+def test_how_it_stands(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    one, here = machines("one"), machines("here")
+    give(here, "mail", FIRST)
+    give(one, "map", SECOND)
+    one.vault_toml.write_text("keeper = 'keeper'\n")
+    assert main(["vault", "keeper"]) == 0
+    said = capfd.readouterr().out.splitlines()
+    assert said == [
+        "this machine: keeps a vault itself, with 1 entry.",
+        "keeper: keeps a vault itself, with no entries.",
+        "one: asks keeper. 1 entry still there: `harness vault keeper keeper` hands over.",
+    ]
+    assert main(["vault", "--json", "keeper"]) == 0
+    assert json.loads(capfd.readouterr().out.splitlines()[-1])["one"]["entries"] == 1
+    assert main(["vault", "keeper", "--never", "codex"]) == 3
+    # Two looks, and each has asked every machine once.
+    assert sorted((tmp_path / "trips").read_text().split()) == ["keeper"] * 2 + ["one"] * 2  # fmt: skip
