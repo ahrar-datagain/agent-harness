@@ -1474,6 +1474,8 @@ def test_what_comes_between_the_look_and_the_click_goes_along(
         lead.clear("a", "t0")
     [record] = move.bring_to_an_end(lead.config)
     assert (record["stage"], record["words"]) == ("done", "")
+    # Whoever could look has nothing to say.
+    assert bool(record["unread"]) == tidy
     lead.use("b")
     said = words.beside(lead.config.state, record["there"], time.time(), True, 9000)
     assert "Ship it tonight" in said and "What about the invoice?" in said
@@ -1549,11 +1551,11 @@ def test_whoever_moves_it_hears_of_the_time_in_which_nobody_could_look(
     assert move.read_back("t1", lambda: pytest.fail("It is deleted")) is None
     [record] = move.bring_to_an_end(lead.config)
     assert (record["stage"], record["words"]) == ("done", "")
-    assert command.run([]) == 0
-    said = " ".join(capsys.readouterr().out.split())
-    assert re.search(
-        r"nobody could look .* between \d.* and \d\d:\d\d, because", said
-    ), said
+    for asked in ([], ["finish", record["move"]]):
+        assert command.run(asked) == 0
+        said = " ".join(capsys.readouterr().out.split())
+        times = r"nobody could look .* between \d.* and \d\d:\d\d, because"
+        assert re.search(times, said), said
     lead.use("b")
     said = words.beside(lead.config.state, record["there"], time.time(), True, 9000)
     assert "Make it blue" in said and "no longer has" not in said
