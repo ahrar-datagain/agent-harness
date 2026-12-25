@@ -80,6 +80,8 @@ class Match:
     commit: str = ""
     # That commit is a merge that has kept what one of its sides had taken out.
     brought_back: bool = False
+    # The same commit found it in another file, where somebody can have approved it.
+    moved: bool = False
 
 
 class Evidence:

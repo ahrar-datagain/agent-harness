@@ -155,13 +155,17 @@ class Review:
                 if m.value and m.source not in incomplete:
                     old_values[m.source, m.path].add((m.hit.pattern_id, m.value))
 
-            def within(refs: list[BlobRef]) -> set[tuple[str, str]]:
-                paths = ((ref.sha, records.token("path", ref.path)) for ref in refs)
-                return {value for path in paths for value in old_values.get(path, ())}
+            def files(refs: list[BlobRef]) -> dict[str, set[tuple[str, str]]]:
+                """What was in each file, by its path."""
+                found = defaultdict[str, set[tuple[str, str]]](set)
+                for ref in refs:
+                    path = records.token("path", ref.path)
+                    found[path] |= old_values.get((ref.sha, path), set())
+                return found
 
-            known = {commit: within(changes[commit].before) for commit in required}
+            known = {commit: files(changes[commit].before) for commit in required}
             also = {
-                commit: [within(refs) for refs in changes[commit].also]
+                commit: [files(refs) for refs in changes[commit].also]
                 for commit in required
             }
             findings: list[Match] = []
@@ -172,12 +176,18 @@ class Review:
                     continue
                 value = match.hit.pattern_id, match.value
                 for commit in reversed(affected):
-                    if value not in known[commit] and all(
-                        value in had for had in also[commit]
+                    was = known[commit]
+                    if value not in was[match.path] and all(
+                        value in had[match.path] for had in also[commit]
                     ):
                         back = bool(also[commit])
                         findings.append(
-                            replace(match, commit=commit[:12], brought_back=back)
+                            replace(
+                                match,
+                                commit=commit[:12],
+                                brought_back=back,
+                                moved=any(value in values for values in was.values()),
+                            )
                         )
                         break
             return findings

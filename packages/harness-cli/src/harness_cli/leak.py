@@ -415,6 +415,8 @@ def _show(
                 hint += " " + WORD_HINT
         elif hit.pattern_id.startswith("binary.") and not strict:
             hint = "This file may contain private data. Remove it or check its contents before approving."
+        if m.moved:
+            hint += " The same text is now in another file, and an approval holds for one file only."
         back = " (a merge that brought it back)" if m.brought_back else ""
         locator = (
             f"commit {m.commit}{back}  "

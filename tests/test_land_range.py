@@ -572,3 +572,73 @@ def test_a_key_that_a_release_took_out_is_not_brought_back(
     day.git(there, "merge", "-q", "--no-ff", "-s", "ours", "--no-edit", "release")
     bad = day.head(there)
     assert [m.commit for m in pushed(day, [bad], before)] == [bad[:12]]
+
+
+@pytest.mark.parametrize("how", ["all of it", "a part", "only another name"])
+def test_a_key_that_goes_into_another_file_is_found(day: Day, how: str) -> None:
+    """The line takes the key out of the file it knows. Git merges both without a word."""
+    there, line = cleaned(day)
+    if how == "only another name":
+        day.git(there, "mv", "settings", "more")
+    else:
+        (there / "settings").write_text("key=\n")
+        (there / "more").write_text(f"key={KEY}\n" + "port=1\n" * (how == "a part"))
+    day.git(there, "add", "-A")
+    day.git(there, "commit", "-qm", "split")
+    split = day.head(there)
+    tip = day.commit(there, "later")
+    assert [(m.commit, m.hit.path) for m in pushed(day, [tip])] == [
+        (split[:12], "more")
+    ]
+    report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
+    assert report["verdict"] == "BLOCKED" and day.head(day.root) == line
+    # If it was published there all the same, the remote has it on that branch, but still not on the line.
+    assert pushed(day, [bad_merge(day, there)], tip) == []
+    report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
+    assert report["verdict"] == "BLOCKED" and day.head(day.root) == line
+
+
+def test_what_a_branch_has_moved_and_published_was_not_brought_back(day: Day) -> None:
+    """Somebody approved the key in its new file. The line took it out of the old one, and changed both."""
+
+    def both(folder: Path, settings: str, more: str) -> str:
+        (folder / "more").write_text(more)
+        day.git(folder, "add", "more")
+        return write(day, folder, settings)
+
+    day.publish(both(day.root, text("0", KEY, "0"), text("0", "-", "0")))
+    there = day.folder("b1")
+    below = both(there, text("mine", "-", "0"), text("0", KEY, "0"))
+    day.git(day.root, "update-ref", "refs/remotes/origin/b1", below)
+    day.publish(both(day.root, text("0", "-", "0"), text("0", "-", "theirs")))
+    day.git(there, "merge", "-q", "--no-edit", "main")
+    assert (there / "more").read_text() == text("0", KEY, "theirs")
+    assert pushed(day, [day.head(there)]) == []
+
+
+def test_an_approval_holds_for_the_file_it_was_given_for(
+    day: Day, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whoever changes a file may not take what is approved in there along into another one, and is told why."""
+    why = (
+        "The same text is now in another file, and an approval holds for one file only."
+    )
+
+    def said(*words: str) -> str:
+        assert harness_cli.main(["leak", "scan", *words]) == 3
+        out = capsys.readouterr().out
+        assert "settings" not in out and out.count("token.github") == 1
+        return out
+
+    line = write(day, day.root, f"key={KEY}\n")
+    day.publish(line)
+    there = day.folder("b1")
+    monkeypatch.chdir(there)
+    (there / "readme").write_text(f"key={KEY}\n")
+    day.git(there, "add", "readme")
+    assert why not in said("--staged")
+    (there / "settings").write_text(f"key={KEY}\nport=1\n")
+    day.git(there, "add", "settings")
+    assert why in said("--staged")
+    day.git(there, "commit", "-qm", "both")
+    assert why in said("--range", f"{line}..b1")

@@ -213,8 +213,10 @@ are checked in the source commits. A merge can also keep what one of its
 sides had taken out. No commit shows that as a change, so the check compares
 each merge with what both sides go on from. It names the merge if the value is
 still there at the end of the push. One more commit that takes it out is
-enough. `harness land` does the same. A value already in the old side
-of the same change is allowed. A first push to a known remote uses its
+enough. `harness land` does the same. A value that was in the same file before
+the change is allowed. In another file it counts as new, also if the file only
+got another name: an approval holds for one file. A first push to a known
+remote uses its
 tracking refs to narrow the history only if Git fetches from the same
 place it pushes to. An HTTPS and SSH address can name the same place.
 Each push address is remembered separately. Once a remote has used

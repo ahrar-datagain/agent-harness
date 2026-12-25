@@ -172,12 +172,15 @@ def test_select_and_redact(repo: Repo) -> None:
 def test_only_new_in_this_commit(repo: Repo) -> None:
     repo.add("old", key())
     repo.commit()
-    repo.git("rm", "-q", "old")
-    repo.add("new", "a\n" + key())
+    repo.add("old", "a\n" + key())
     repo.cli("scan", "--staged")
     repo.commit()
     repo.cli("scan", "--range", "HEAD~1..HEAD")
     repo.cli("scan", "--tree", ok=3)
+    repo.git("mv", "old", "new")
+    out = repo.cli("scan", "--staged", ok=3)
+    assert "new:2:" in out and "The same text is now in another file" in out
+    repo.commit()
     repo.add("new", key() + "\n" + key(2))
     out = repo.cli("scan", "--staged", ok=3)
     assert "new:2:" in out and "new:1:" not in out
