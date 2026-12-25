@@ -12,7 +12,6 @@ import hashlib
 import sqlite3
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from math import inf
 from typing import Any, Final, NamedTuple
 
@@ -90,7 +89,6 @@ class Look:
     # Why nothing is judged now. A person's word still counts.
     stopped: dict[str, Any] | None = None
     evidence: dict[Of, Evidence] = field(default_factory=dict[Of, Evidence])
-    older: bool = False  # there are runs from before a record that began this week
 
     @property
     def due(self) -> list[Change]:
@@ -321,9 +319,6 @@ def _add_for_texts(look: Look, db: sqlite3.Connection) -> None:
         if not (look.of(key, m).clean and look.of(key, m).finished)
     ]
     version_evidence.unmarked(db, look.evidence, waits)
-    if now - (began := look.record.began or now) < WEEK:
-        before = "SELECT EXISTS(SELECT 1 FROM runs WHERE completed_at<?)"
-        look.older = bool(db.execute(before, (began,)).fetchone()[0])
 
 
 def view(snapshot: Catalog, *, failed: str | None = None, wait: float = 2) -> Look:
@@ -702,12 +697,6 @@ def unread(look: Look) -> list[str]:
 def waiting(look: Look) -> list[str]:
     """What a session start says about what holds now: what is wrong, and what is on trial."""
     said = look.record.notes()
-    began, lines = look.record.began, look.record.lines.values()
-    if look.older and began and not any(line.words for line in lines):
-        day = f"{datetime.fromtimestamp(began, UTC):%d %B}".lstrip("0")
-        said.append(
-            f"The record of the model versions on this machine began on {day}, and there are runs from before. If there was a record before, what people decided in it is gone. Tell your user."
-        )
     said += unread(look)
     trials: list[str] = []
     for key, line in look.lines():

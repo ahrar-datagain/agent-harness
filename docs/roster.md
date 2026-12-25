@@ -256,9 +256,8 @@ disk and at the rights of its folder. If it is damaged, move the folder away to 
 
 **There is no copy.** What our runs show comes back by itself with the next look. What is
 lost with the file is what people decided, and each trial that was running: a version that
-has finished a run counts as one that was at work here before. A session start says for a
-week that the record began on that day, if there are runs from before it and nobody has
-decided anything since.
+has finished a run counts as one that was at work here before. Nobody is told: a record
+that was lost looks the same as one that is new.
 
 An older harness on the same machine does not know this record and takes the
 newest version. The program is replaced in place at an install, so every new
