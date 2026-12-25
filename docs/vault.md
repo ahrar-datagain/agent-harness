@@ -79,7 +79,9 @@ harness vault sort chat-password shop-admin --kind test-account --for "the shop'
 ```
 
 No card is ever turned back. T3 deletes its own file of a card after a while, and until then the agent that opened the
-card can use it. For an agent in `never` the file goes as soon as the value is sealed.
+card can use it. An agent in `never` can't: the file goes as soon as the value is sealed, and also if nothing is kept,
+such as a code that passes, a value that the vault refuses, or without `card` in `take`. Then somebody else has to do that
+step.
 
 What is typed is sealed on this machine first, and then goes to the keeper. If that one is silent or cannot take it,
 it is tried again, and `harness vault` says so until it has worked.

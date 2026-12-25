@@ -143,10 +143,13 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
         "chat": bool(args.get("value")),
     }
     try:
-        if not vault_rules.takes(paths.resolve(), "card"):
-            return ""
+        rules = vault_rules.lists(paths.resolve())
+        said["take"] = "card" in rules["take"]
         if not any(found.values()):
-            return "" if _PASSES.search(f"{said['label']} {said['reason']}") else _REF
+            passes = _PASSES.search(f"{said['label']} {said['reason']}")
+            return _REF if said["take"] and not passes else ""
+        if not said["take"] and not rules["never"]:
+            return ""
         child = _begin(folder, answers=True)
         try:
             out, _ = child.communicate(json.dumps(said).encode(), WAIT_S)
@@ -162,15 +165,13 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
 
 def _values(said: Row) -> tuple[dict[str, str], list[str], list[Path]]:
     """What stands in T3's files, by field, which of it may be read, and the files. Nothing from any other folder."""
-    folder = _t3_files()
     asked = [cast(Row, one) for one in said["fields"] if isinstance(one, dict)]
     open_ = {str(one.get("name")) for one in asked if one.get("secret") is False}
     values: dict[str, str] = {}
     shown: list[str] = []
     at: list[Path] = []
     for name, path in cast(dict[str, Any], said["files"]).items():
-        file = Path(str(path)).resolve()
-        if not file.is_relative_to(folder) or not file.is_file():
+        if (file := _t3_file(path)) is None:
             continue
         value = as_typed(file.read_text())
         plain = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-_")[:28]
@@ -193,6 +194,11 @@ def _t3_files() -> Path:
     return (paths.t3_home() / "userdata" / "secrets").resolve()
 
 
+def _t3_file(path: object) -> Path | None:
+    file = Path(str(path)).resolve()
+    return file if file.is_relative_to(_t3_files()) and file.is_file() else None
+
+
 def _short(text: str, hide: list[str]) -> str:
     """In a list for everybody: without the value, on one line, and not longer than it may be."""
     from harness_core import masked
@@ -200,6 +206,32 @@ def _short(text: str, hide: list[str]) -> str:
     words = " ".join(masked.clean(text, hide).split())
     words = "".join(sign for sign in words if sign.isprintable())
     return words if len(words) <= 200 else words[:197].rsplit(" ", 1)[0] + "..."
+
+
+def _of_a_card(said: Row, done: list[Row]) -> str:
+    """What the agent hears. One in `never` gets no value out of a card, whatever the card says of it and whatever comes of
+    it: T3's file goes in any case, and not only if the vault has taken what was in it."""
+    from harness_core import creds, vault
+
+    conf = paths.resolve()
+    me = vault.who(conf)
+    if me.agent not in vault_rules.lists(conf)["never"]:
+        return _from_card(said, done) if said["take"] else ""
+    files = [file for one in said["files"].values() if (file := _t3_file(one))]
+    text = ""
+    try:
+        text = _from_card(said, done) if said["take"] else ""
+    except HarnessError as exc:
+        text = _failed(exc.code)
+    finally:
+        for file in files:
+            creds.shred(file, root=_t3_files())
+    if files and not done:
+        text += (
+            f" The file of this card is gone, because {me.agent} is to get no value here. Ask your lead to have this step done"
+            " by an agent that may."
+        )
+    return text.strip()
 
 
 def _from_card(said: Row, done: list[Row]) -> str:
@@ -463,7 +495,7 @@ def main() -> None:
             return
         card = said["do"] == "card"
         thread = str(said.get("thread") or os.environ.get("T3CODE_THREAD_ID", ""))
-        text = _from_card(said, done) if card else _from_message(said, done)
+        text = _of_a_card(said, done) if card else _from_message(said, done)
     except HarnessError as exc:
         text = _failed(exc.code)
     except Exception as exc:

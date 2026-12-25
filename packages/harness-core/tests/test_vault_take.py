@@ -264,6 +264,35 @@ def test_whoever_gets_no_value_loses_the_file_of_its_card_and_others_do_not(
     assert len(vault.entries(conf)) == 2
 
 
+@pytest.mark.parametrize(
+    ("rules", "value", "asked"),
+    [
+        ("", VALUE, {"label": "One-time code"}),
+        ("", VALUE, {"reason": "The sudo password, used only once"}),
+        ("", "abc", {}),
+        ("take = []", VALUE, {}),
+        ("keeper = 'nobody-knows-it'", VALUE, {}),
+    ],
+)
+def test_whoever_gets_no_value_gets_none_from_a_card_that_nobody_keeps(
+    conf: paths.HarnessPaths,
+    monkeypatch: pytest.MonkeyPatch,
+    rules: str,
+    value: str,
+    asked: dict[str, str],
+) -> None:
+    """A day that would have come: the fixed rule is that Codex gets no password, and "used only once" was enough for it."""
+    settings(conf, f"never = ['codex']\n{rules}\n")
+    at = paths.t3_home() / "userdata/secrets/files/a1"
+    # Nobody else loses anything.
+    one(value, **asked)
+    assert at.exists()
+    be_codex(monkeypatch)
+    said = one(value, **asked)
+    assert not at.exists() and value not in said
+    assert "codex is to get no value here. Ask your lead" in said
+
+
 def be_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CLAUDECODE")
     monkeypatch.setenv("CODEX_THREAD_ID", "x")

@@ -303,8 +303,13 @@ def _said(conf: paths.HarnessPaths) -> Row:
 
 
 def takes(conf: paths.HarnessPaths, what: str) -> bool:
-    """Whether this goes in by itself. The least that a hook has to know."""
-    return what in _lists(_said(conf))["take"]
+    """Whether this goes in by itself."""
+    return what in lists(conf)["take"]
+
+
+def lists(conf: paths.HarnessPaths) -> dict[str, tuple[str, ...]]:
+    """`users`, `never` and `take`, without a look at the machines. The least that a hook has to know."""
+    return _lists(_said(conf))
 
 
 def settings(conf: paths.HarnessPaths) -> Settings:
