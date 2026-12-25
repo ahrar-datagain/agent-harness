@@ -181,6 +181,21 @@ def test_two_threads_may_meet_a_folder_that_was_made_anew(tmp_path: Path) -> Non
     assert code == 0, said
 
 
+def test_folders_may_stand_in_each_other_by_the_thousand(tmp_path: Path) -> None:
+    """Some tests make such folders. If one is left over, the next run meets it when it clears up."""
+    body = """import conftest, shutil
+    monkeypatch.chdir(tmp_path)
+    for _ in range(1200):
+        os.mkdir("d")
+        os.chdir("d")
+    conftest._folders_seen.clear()
+    Path("file").touch()
+    os.chdir(tmp_path)
+    shutil.rmtree("d")"""
+    code, said, _ = _guarded(tmp_path, body)
+    assert code == 0, said
+
+
 @pytest.mark.parametrize("known_by", ["HOME", "XDG_CONFIG_HOME", "a relative one", "the password database"])  # fmt: skip
 def test_a_run_during_which_the_settings_here_change_is_red(
     tmp_path: Path, known_by: str

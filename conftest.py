@@ -144,39 +144,46 @@ def _leads_to(path: str, left: list[None]) -> str:
     Almost every file is opened in a folder that was looked at before, so folders are remembered. A test or a program
     that it has started can put a link in the place of one at any time. So each time it is asked whether the path still
     leads to that folder, and whether that folder still stands where it was."""
-    if not path:
-        return ""
-    if (known := _folders_seen.get(path)) is not None:
+    # Folders can stand in each other by the thousand, so only a link starts this anew.
+    folder, names = "", list[str]()
+    while path:
+        if (known := _folders_seen.get(path)) is not None:
+            try:
+                if _which(stat(path)) == known[1:] == _which(lstat(known[0])):
+                    folder = known[0]
+                    break
+            except OSError:
+                pass
+            # Another thread can have found the same.
+            _folders_seen.pop(path, None)
+        path, _, name = path.rpartition("/")
+        names.append(name)
+    while names:
+        name = names.pop()
+        path += f"/{name}"
+        if name in ("", "."):
+            continue
+        above = folder
+        if name == "..":
+            folder = above.rpartition("/")[0]
+            continue
+        folder = f"{above}/{name}"
         try:
-            if _which(stat(path)) == known[1:] == _which(lstat(known[0])):
-                return known[0]
-        except OSError:
-            pass
-        # Another thread can have found the same.
-        _folders_seen.pop(path, None)
-    above, _, name = path.rpartition("/")
-    folder = _leads_to(above, left)
-    if name in ("", "."):
-        return folder
-    if name == "..":
-        return folder.rpartition("/")[0]
-    real = f"{folder}/{name}"
-    try:
-        info = lstat(real)
-        if S_ISLNK(info.st_mode):
-            if not left:
-                return real  # a circle, which the call refuses as well
-            left.pop()
-            target = readlink(real)
-            return _leads_to(
-                target if target.startswith("/") else f"{folder}/{target}", left
-            )
-    except OSError, ValueError:
-        return real  # it does not exist, or not yet
-    # What stands behind the number of an open file changes from one moment to the next.
-    if S_ISDIR(info.st_mode) and not real.startswith("/proc/"):
-        _folders_seen[path] = (real, *_which(info))
-    return real
+            info = lstat(folder)
+            if S_ISLNK(info.st_mode):
+                # Without any left it is a circle, which the call refuses as well.
+                if left:
+                    left.pop()
+                    target = readlink(folder)
+                    folder = _leads_to(
+                        target if target.startswith("/") else f"{above}/{target}", left
+                    )
+            # What stands behind the number of an open file changes from one moment to the next.
+            elif S_ISDIR(info.st_mode) and not folder.startswith("/proc/"):
+                _folders_seen[path] = (folder, *_which(info))
+        except OSError, ValueError:
+            pass  # it does not exist, or not yet
+    return folder
 
 
 def _refuse(name: str, how: str = "") -> None:
