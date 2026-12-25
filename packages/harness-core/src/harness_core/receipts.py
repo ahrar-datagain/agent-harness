@@ -521,7 +521,7 @@ def _files_digest(workspace: Path, sorted_targets: Sequence[str]) -> str:
     h = hashlib.sha256()
     for rel in sorted_targets:
         full = ws / rel
-        h.update(rel.encode("utf-8"))
+        h.update(os.fsencode(rel))
         h.update(b"\0")
         try:
             if full.is_file() and not full.is_symlink():

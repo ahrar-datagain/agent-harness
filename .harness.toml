@@ -487,6 +487,7 @@ effort = "xhigh"
   "tests/test_opening_at_once.py",
   "packages/harness-core/tests/decisions/test_primitives.py",
   "tests/test_reading_without_writing.py",
+  "tests/test_odd_file_names.py",
 ]
 "packages/harness-core/src/harness_core/guard/decision.py" = ["packages/harness-core/tests/guard/test_decision.py"]
 "packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-core/tests/guard/test_hook.py"]
@@ -538,6 +539,7 @@ effort = "xhigh"
   "tests/test_which_workspace.py",
   "tests/test_workspace_members.py",
   "tests/test_broken_member.py",
+  "tests/test_odd_file_names.py",
 ]
 "packages/harness-core/src/harness_core/read_budget.py" = [
   "packages/harness-cli/tests/test_session_budget.py",

@@ -754,6 +754,17 @@ def may_write(path: Path) -> bool:
     )
 
 
+def stored_text(raw: bytes) -> str:
+    """Text as a store of ours has it. The name of a file that is not UTF-8 comes with half characters. SQLite takes those
+    out of JSON as they are, but Python would refuse the whole answer. What is really damaged stays an error of the store."""
+    import sqlite3
+
+    try:
+        return raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        raise sqlite3.OperationalError("a text in the store is damaged") from None
+
+
 def open_sqlite(
     path: Path,
     *,
@@ -774,9 +785,11 @@ def open_sqlite(
     import sqlite3
 
     def connect(name: str) -> sqlite3.Connection:
-        return sqlite3.connect(
+        db = sqlite3.connect(
             name, uri=True, timeout=timeout, isolation_level=isolation_level
         )
+        db.text_factory = stored_text
+        return db
 
     if write:
         return connect(path.as_uri() + "?mode=rwc")

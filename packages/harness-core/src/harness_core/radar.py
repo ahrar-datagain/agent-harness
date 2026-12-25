@@ -2647,7 +2647,7 @@ def land_check(
     if coverage is not None:
         actionable_failures = coverage.failures + actionable_failures
     actionable_failures = missing_errors + actionable_failures
-    safe_git_add = "git add -- " + " ".join(targets) if targets else ""
+    safe_git_add = shlex.join(["git", "add", "--", *targets]) if targets else ""
     if targets and not (submitting and strict and not ok):
         telemetry.record(
             config,
