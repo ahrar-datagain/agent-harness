@@ -1968,6 +1968,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
         lines.append(
             f"{repo['repo']} local branches absent on remote: {repo['local_branches_absent_remote'] if repo['local_branches_absent_remote'] is not None else 'unknown'}"
         )
+        # It closes nothing. A newer Git can say something that matters all the same, so somebody has to see it.
+        lines.extend(f"{repo['repo']}: {one}" for one in repo.get("remarks", [])[:3])
     for issue in inventory.get("issues", []):
         lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
     lines.extend(f"MISSING COMMIT {one}" for one in data.get("lost_commits", []))

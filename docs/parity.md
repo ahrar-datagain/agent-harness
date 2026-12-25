@@ -62,9 +62,11 @@ and none of its commands repairs it while that file is there. The scan names it
 says how it comes back:
 
 - **Mostly with one command.** It keeps the file as `.git/damaged-…` and takes
-  the branch from Git's log, or fetches the line again. If the server does not
-  answer, it puts the damaged file back, so that nobody takes the line for one
-  that is not here. If only the right to read the file is missing, it is a
+  the branch from Git's log, or fetches the line again. If a step fails, for
+  example because the server does not answer or has the branch no more, it puts
+  the damaged file back, so that nobody takes the line for one that is not here.
+  Two people can run the same command, also after somebody has gone on working:
+  whoever finds the branch healthy changes nothing. If only the right to read the file is missing, it is a
   `chmod`. A second file such as `main 2`, which a copying program has made, gets
   a name that Git allows if it has a commit.
 - **Without a command where one could lose work:** if Git's log does not say
@@ -73,8 +75,9 @@ says how it comes back:
   branch has any more.
 - **In Git's list of all names, a name can have only zeros.** Git shows it like
   a healthy one, and `git refs verify` finds nothing. The harness takes it for a
-  name that Git cannot read. No fetch works while a branch of the server stands
-  like that, so the command first asks the server whether it has the branch.
+  name that Git cannot read. No fetch works while a branch stands like that, so
+  one of the server also goes back to where it stood by Git's log. The next
+  fetch moves it on.
 - A name that can hold a secret is not shown. `git refs verify` names it.
 
 The workspace is not ready while there is such a branch. A landing, a close, a
@@ -83,11 +86,21 @@ as its line, or as the branch that the root is on. None of them goes on with
 another line in its place.
 
 **Of some damage Git says nothing**: a folder of branches that nobody may open, or
-a damaged table of all names. Then nobody knows which branches are missing, and
-no landing, close, clean-up, hand-over or migration number goes ahead
-(`parity_names_unreadable`). `git refs verify` can say more. The harness asks it
-itself, once for each repository. That takes a few milliseconds, and up to 0.4
-seconds with 35,000 names. Hooks don't ask it.
+a damaged table of all names. Then nobody knows which branches are missing
+(`parity_names_unreadable`). A landing or a close goes on if every branch that it
+needs is there. A clean-up, a hand-over and a migration number wait.
+`git refs verify` can say more. The harness asks it itself, once for each
+repository, and a second time if something is wrong. That takes a few
+milliseconds, and up to 0.4 seconds with 35,000 names. Hooks don't ask it.
+
+**A sentence of Git that the harness does not know closes nothing.** Most are
+about something else, for example a file such as `.git/ORIG_HEAD`. `harness
+radar` shows it. Only a migration number waits until somebody has looked, because
+one that is given twice is with other people before anybody sees it.
+
+Two things are known and not covered, with no real case so far: a folder below
+`.git/worktrees` that nobody may open, of which Git says nothing at all, and the
+branch that a repository with Git's `reftable` format is on.
 
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. An old claim without checkout

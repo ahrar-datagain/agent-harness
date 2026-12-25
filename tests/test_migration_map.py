@@ -987,7 +987,7 @@ def test_a_branch_that_git_cannot_read_can_have_any_number(
     DAMAGE[how](file)
     refused = ask(world, world.repo, "me")
     assert not refused["ok"], refused
-    way = f"Git cannot read the branch shy: `mv {file} {world.repo}/.git/damaged-heads-shy && "
+    way = f"Git cannot read the branch shy: `git -C {world.repo} rev-parse --verify --quiet 'refs/heads/shy^{{commit}}' || {{ mv {file} {world.repo}/.git/damaged-heads%2Fshy && "  # fmt: skip
     if how == "closed":
         said = "Git cannot read the branch shy, because nobody may read its file"
         way = f"{said}: `chmod u+r {file}`"
@@ -1073,10 +1073,11 @@ def test_the_line_that_git_cannot_read_is_not_taken_for_one_that_is_not_here(
     file = world.repo / ".git/refs/remotes/origin/main"
     stood = file.read_text().strip()
     file.write_bytes(b"")
-    kept = world.repo / ".git/damaged-remotes-origin-main"
+    kept, git = world.repo / ".git/damaged-remotes%2Forigin%2Fmain", f"git -C {world.repo}"  # fmt: skip
+    line = "refs/remotes/origin/main"
     way = (
-        f"Git cannot read origin/main: `mv {file} {kept} && git -C {world.repo} update-ref"
-        f" refs/remotes/origin/main {stood}` brings it back"
+        f"Git cannot read origin/main: `{git} rev-parse --verify --quiet '{line}^{{commit}}' || {{ mv {file} {kept} &&"
+        f" {{ {git} update-ref {line} {stood} {'0' * 40} || {{ mv {kept} {file}; false; }}; }}; }}` brings it back"
     )
     assert ask(world, world.repo, "me")["next"] == f"not clear, {way}"
     (world.repo / ".harness.toml").unlink()

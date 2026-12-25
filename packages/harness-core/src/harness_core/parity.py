@@ -882,11 +882,13 @@ def ref_inventory(
     *,
     broken: dict[str, Way] | None = None,
     decides: bool = False,
+    remarks: list[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Read only direct local refs. Symbolic aliases such as origin/HEAD never count.
 
     `broken` gets each name that Git leaves out because it cannot read it, with what to do (`damaged_names.ways`). It is
-    not the same as one that is not there. Whoever `decides` something by that says so."""
+    not the same as one that is not there. Whoever `decides` something by that says so. `remarks` gets what Git says and
+    we do not know, which closes nothing."""
     warned: list[str] | None = None
     if inventory is None:
         warned = None if broken is None else []
@@ -899,16 +901,20 @@ def ref_inventory(
             refs[ref] = oid(raw)
             upstreams[ref] = up
     if broken is not None and warned is not None:
-        broken |= _damaged(repo, warned, refs, decides)
+        broken |= _damaged(repo, warned, refs, decides, remarks)
     return refs, upstreams
 
 
 def _damaged(
-    repo: Path, warned: list[str], refs: Mapping[str, str], decides: bool
+    repo: Path,
+    warned: list[str],
+    refs: Mapping[str, str],
+    decides: bool,
+    remarks: list[str] | None,
 ) -> dict[str, Way]:
     from harness_core import damaged_names
 
-    found = damaged_names.ways(repo, warned, refs, decides=decides)
+    found = damaged_names.ways(repo, warned, refs, decides=decides, remarks=remarks)
     return {
         r: way for r, way in found.items() if not re.fullmatch(REMOTE + ".+/HEAD", r)
     }
@@ -1006,6 +1012,7 @@ class RefState(NamedTuple):
     upstreams: dict[str, str]
     trees: list[dict[str, str]]
     broken: dict[str, Way]
+    remarks: list[str]
 
 
 def read_refs(
@@ -1023,8 +1030,9 @@ def read_refs(
     refs, upstreams = ref_inventory(repo, raw)
     trees = worktrees(repo)
     broken = damaged_names.headless(trees)
-    broken |= _damaged(repo, warned, refs, decides or unit is not None)
-    return RefState(raw, refs, upstreams, trees, broken)
+    remarks: list[str] = []
+    broken |= _damaged(repo, warned, refs, decides or unit is not None, remarks)
+    return RefState(raw, refs, upstreams, trees, broken, remarks)
 
 
 @dataclass(frozen=True)
@@ -1231,8 +1239,17 @@ def _in_the_way(
     from harness_core.damaged_names import REST, shown
 
     named = unit.dependencies(repo, name, trees, refs) if unit and broken else None
-    names, folders = named or (set[str](), set[str]())
-    own = {REST, line, *names, *folders} if unit else broken.keys()
+    own: Collection[str | None] = broken.keys()
+    if named is not None:
+        names, folders = named
+        own = {line, *names, *folders}
+        # What nobody sees can only be one that is missing. Most repositories have no stash, and Git takes a branch before
+        # a line that is called the same.
+        spare = {
+            REMOTE + ref.removeprefix("refs/heads/") for ref in names & refs.keys()
+        }
+        if {line, *names} - {*refs, *spare, "refs/stash"}:
+            own.add(REST)
     look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
     # Who knows no name of it can rely on nothing that is missing.
     codes = {line: "line_missing", REST: "names_unreadable"}
@@ -1346,8 +1363,10 @@ def _scan(
         "worktrees": [],
         # How each branch comes back that Git cannot read, by its name.
         "damaged": {},
-        # Where there can be more than anybody sees.
+        # Where there can be more than anybody sees, and it matters here.
         "doubt": "",
+        # What Git says and we do not know. It closes nothing.
+        "remarks": [],
         "issues": [],
     }
 
@@ -1378,9 +1397,8 @@ def _scan(
     try:
         checked_checkout(repo, main=repo)
         # A hook only shows, and has no time.
-        inventory, refs, upstreams, trees, broken = read_refs(
-            repo, unit, decides=not advisory
-        )
+        state = read_refs(repo, unit, decides=not advisory)
+        inventory, refs, upstreams, trees, broken, result["remarks"] = state
         root = trees[0]
         branch = root.get("branch", "")
         head = root.get("HEAD", "")
@@ -1409,7 +1427,8 @@ def _scan(
         for told in _in_the_way(repo, name, line, unit, trees, refs, broken):
             issue(*told[:3], message=told[3])
             result["damaged"][told[2][0]] = told[4]
-        result["doubt"] = str(broken.get("", ""))
+            if told[0] == "names_unreadable":
+                result["doubt"] = told[4]
         base = refs.get(line or "")
         result.update(line=line or None, line_source=source, line_oid=base)
         if line in broken:

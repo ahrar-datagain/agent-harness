@@ -976,10 +976,15 @@ def read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str = "") -> li
 
 def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
     """The branches and lines, and what nobody can read of them: such a branch can have any number, and so can a checkout
-    that is on none. What is in a stash never counts."""
+    that is on none. What is in a stash never counts.
+
+    A number that is given twice goes to other people before anybody sees it. So here, and nowhere else, also a sentence
+    of Git counts that nobody knows."""
     broken: dict[str, parity.Way] = {}
-    refs, _ = parity.ref_inventory(repo, broken=broken, decides=True)
-    return refs, [str(way) for ref, way in broken.items() if ref != "refs/stash"]
+    remarks: list[str] = []
+    refs, _ = parity.ref_inventory(repo, broken=broken, decides=True, remarks=remarks)
+    shut = [str(way) for ref, way in broken.items() if ref != "refs/stash"]
+    return refs, shut + remarks
 
 
 def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[Row]:

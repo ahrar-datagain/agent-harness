@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 from collections.abc import Container, Iterable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Final
 
@@ -18,6 +19,9 @@ from harness_core.parity import REMOTE, Way
 
 REST: Final = ""
 """The key of a doubt that has no name. While there is one, nobody knows that a name that is missing is not there."""
+_MANY: Final = "*"
+_NOBODY_KNOWS: Final = "?"
+"""What a sentence of Git can be about instead of one name. Neither can be a name in Git."""
 
 _KINDS: Final = ("error: ", "warning: ", "fatal: ")
 _LEFT_OUT: Final = re.compile(
@@ -107,61 +111,95 @@ def standing(refs: Mapping[str, str], warned: list[str]) -> dict[str, str]:
 
 
 def ways(
-    repo: Path, warned: Iterable[str], listed: Container[str], *, decides: bool = False
+    repo: Path,
+    warned: Iterable[str],
+    listed: Container[str],
+    *,
+    decides: bool = False,
+    remarks: list[str] | None = None,
 ) -> dict[str, Way]:
     """What nobody can rely on among the names of a repository, each with the way back.
 
     `listed` are the names that Git has listed, and `warned` is what it said beside them. A checkout whose own `HEAD` is
-    damaged stands under its folder. What has no name stands under `REST`.
+    damaged stands under its folder. Where more than one name can be missing, that stands under `REST`.
 
-    `decides` is for whoever decides something by what is there or not. It is one question more."""
+    `decides` is for whoever decides something by what is there or not. It is one question more. A sentence that we do not
+    know closes nothing, because most of them are about something else. `remarks` gets those."""
     found: dict[str, Way] = {}
-    rest: list[str] = []
+    rest, unknown = False, list[str]()
     for line in _whole(warned):
         about = _LEFT_OUT.fullmatch(line)
+        if not about:
+            unknown.append(line)
+            continue
         # A name that was cut or changed on the way can be that of a healthy one.
-        odd = about is not None and about[1] != "broken ref"
-        if about and about[2] not in listed and odd is bool(_ODD.search(about[2])):
+        odd = about[1] != "broken ref"
+        if about[2] not in listed and odd is bool(_ODD.search(about[2])):
             found[about[2]] = _way_back(repo, about[2], listed)
         else:
-            rest.append(line)
-
-    def unknown(line: str) -> bool:
-        """Whether a sentence is about something that this list needs, and that nobody has named yet."""
-        if _ADVICE.fullmatch(line):
-            return False
-        named = _NAMED.fullmatch(line)
-        ref = named[1] if named else _about(repo, line)
-        if not ref.startswith(("refs", "worktrees/")):
-            return True
-        if ref in listed or ref in found:
-            return False
-        if ref.startswith("worktrees/"):
-            if ref.endswith("/HEAD"):
+            rest = True
+    if decides:
+        said = {line: _means(repo, line, listed, found) for line in _verified(repo)}
+        if told := {line: ref for line, ref in said.items() if ref}:
+            # Somebody can have moved a branch just then. A Git that gives up the second time takes nothing back.
+            again = _verified(repo)
+            told = {k: ref for k, ref in told.items() if k in again or again == [""]}
+        for line, ref in told.items():
+            if ref == _NOBODY_KNOWS:
+                unknown.append(line)
+            elif ref == _MANY:
+                rest = True
+            elif ref.startswith("worktrees/"):
                 folder, way = _checkout(repo, ref)
                 found[folder] = way
-            return False
-        if not ref.startswith(_ASKED):
-            # Of another kind. A folder can have those that are asked for in it.
-            return any(one.startswith(ref) for one in _ASKED)
-        if named:
-            found[ref] = _way_back(repo, ref, listed)
-        return not named
-
-    if decides:
-        if new := [line for line in _verified(repo) if unknown(line)]:
-            # Somebody can have moved a branch just then.
-            rest += {*new} & {*_verified(repo)}
+            else:
+                found[ref] = _way_back(repo, ref, listed)
         tables = parity.store(repo) / "reftable/tables.list"
-        if tables.parent.is_dir() and not (tables.is_file() and tables.stat().st_size):
-            # Git calls this one healthy, and has no name any more.
-            rest.append("")
-    if rest and {*rest} - _always(repo):
+        # Git calls this one healthy, and has no name any more.
+        rest |= tables.parent.is_dir() and not (
+            tables.is_file() and tables.stat().st_size
+        )
+    if rest:
         said = (
             "Git cannot read every branch here, and nobody knows which ones are missing"
         )
         found[REST] = Way(f"{said}: `{_look(repo)}` can say more")
+    if unknown and remarks is not None:
+        always = _always(repo)
+        remarks += [_remark(line) for line in unknown if line not in always]
     return found
+
+
+def _means(repo: Path, line: str, listed: Container[str], found: Container[str]) -> str:
+    """What is missing by a sentence of Git's check: a name, `_MANY`, or `_NOBODY_KNOWS`. Empty if it is nothing of what
+    is asked for here, or known already."""
+    if _ADVICE.fullmatch(line):
+        return ""
+    if not line or line.startswith("fatal: "):
+        # It gave up on the way.
+        return _MANY
+    named = _NAMED.fullmatch(line)
+    ref = named[1] if named else _about(repo, line)
+    if ref in listed or ref in found:
+        return ""
+    if ref.startswith("worktrees/"):
+        return ref if ref.endswith("/HEAD") else ""
+    if ref.startswith(_ASKED):
+        # It names a file that it cannot read, or a folder with any number of them.
+        return ref if named else _MANY
+    if ref.startswith("refs"):
+        # Of another kind. A folder can have those that are asked for in it.
+        return _MANY if any(one.startswith(ref) for one in _ASKED) else ""
+    if line.startswith("error: ") and "packed-refs" in line:
+        return _MANY
+    return _NOBODY_KNOWS
+
+
+def _remark(line: str) -> str:
+    """What Git has said, for people. Not where it can hold a secret, or a sign that nobody sees."""
+    if not line.isprintable() or credential_text.find(line):
+        return "Git says something that the harness does not know, and that is not shown here"
+    return f"Git says something that the harness does not know: {line[:300]}"
 
 
 def _checkout(repo: Path, name: str) -> tuple[str, Way]:
@@ -223,10 +261,18 @@ def _packed(repo: Path, ref: str) -> str:
     return ""
 
 
+def _tip(repo: Path, ref: str) -> str:
+    """The commit of a name whose file Git can read. Empty where there is none."""
+    with suppress(OSError):
+        return _content(parity.store(repo) / ref)
+    return _packed(repo, ref).strip("0")
+
+
 def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
     """As long as its file is there, no command of Git repairs or removes a name. So the file goes first, and is kept.
 
-    No way loses a commit, or puts a name back to an older one, without saying so."""
+    No way loses a commit, or puts a name back to an older one, without saying so. Two people can run the same one, or one
+    person twice: whoever finds the name healthy changes nothing. If a step fails, all is as it was."""
     name, look = shown(ref), _look(repo)
     if not name:
         return Way(
@@ -237,7 +283,9 @@ def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
     what = f"Git cannot read {'the branch ' if head else ''}{name}"
     store, git = parity.store(repo), ["git", "-C", str(repo)]
     file = store / ref
-    kept = store / f"damaged-{ref.removeprefix('refs/').replace('/', '-')}"
+    # Two names never share a file there.
+    said = ref.removeprefix("refs/").replace("%", "%25").replace("/", "%2F")
+    kept = store / f"damaged-{said}"
     aside = shlex.join(["mv", str(file), str(kept)])
     try:
         commit = _content(file)
@@ -256,28 +304,39 @@ def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
             return Way(said, aside, "puts it aside")
         new = re.sub(r"[^\w-]+|_+", "-", name, flags=re.ASCII).strip("-")
         new = f"refs/heads/{new or 'found'}-{commit[:7]}"
-        make = shlex.join([*git, "update-ref", new, commit])
-        return Way(f"{said}. It has commit {commit[:12]}", f"{make} && {aside}", f"keeps that as {shown(new)}")  # fmt: skip
+        said += f". It has commit {commit[:12]}"
+        if new in listed and _tip(repo, new) == commit:
+            return Way(f"{said}, and so has {shown(new)}", aside, "puts it aside")
+        make = shlex.join([*git, "update-ref", new, commit, "0" * len(commit)])
+        return Way(said, f"{make} && {aside}", f"keeps that as {shown(new)}")
     if commit:
         # It has one now. Somebody was just writing it, or Git has another reason.
         return Way(f"{what}: `{look}` says why")
+    below = _packed(repo, ref)
     if remote := _remote(repo, ref):
-        fetch = ["fetch", remote]
-        if ref == f"{REMOTE}{remote}/HEAD":
-            fetch = ["remote", "set-head", remote, "--auto"]
-        back = shlex.join(["mv", str(kept), str(file)])
-        # Without an answer from there the line would be one that is not here, or an older one.
-        return Way(
-            what,
-            f"{aside} && {{ {shlex.join([*git, *fetch])} || {{ {back}; false; }}; }}",
-        )
-    if last := parity.stood(repo, ref):
-        return Way(what, f"{aside} && {shlex.join([*git, 'update-ref', ref, last])}")
-    said = f"{what}, and Git's log does not say where it stood"
-    if (below := _packed(repo, ref)).strip("0"):
-        said += f". Without {file} it goes back to {below[:12]}, which can be an older commit"
-    fsck = shlex.join([*git, "fsck"])
-    return Way(f"{said}. Before you move that file away, look with `{fsck}` for commits that no branch has any more")  # fmt: skip
+        back = [*git, "remote", "set-head", remote, "--auto"]
+        if ref != f"{REMOTE}{remote}/HEAD":
+            # Only this one. A fetch of all goes well too where the server has it no more, and an older one would count.
+            theirs = "refs/heads/" + ref.removeprefix(f"{REMOTE}{remote}/")
+            back = [*git, "fetch", remote, f"+{theirs}:{ref}"]
+    elif last := parity.stood(repo, ref):
+        # Where it stands without its file. Git refuses if it is another place by then.
+        back = [*git, "update-ref", ref, last, below or "0" * len(last)]
+    else:
+        said = f"{what}, and Git's log does not say where it stood"
+        if below.strip("0"):
+            said += f". Without {file} it goes back to {below[:12]}, which can be an older commit"
+        fsck = shlex.join([*git, "fsck"])
+        return Way(f"{said}. Before you move that file away, look with `{fsck}` for commits that no branch has any more")  # fmt: skip
+    # One with only zeros is a name for Git, and no commit.
+    healthy = shlex.join(
+        [*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
+    )
+    undo = shlex.join(["mv", str(kept), str(file)])
+    return Way(
+        what,
+        f"{healthy} || {{ {aside} && {{ {shlex.join(back)} || {{ {undo}; false; }}; }}; }}",
+    )
 
 
 def _remote(repo: Path, ref: str) -> str:
@@ -290,21 +349,18 @@ def _remote(repo: Path, ref: str) -> str:
 
 
 def _on_nothing(repo: Path, ref: str, what: str) -> Way:
-    """A name without a file of its own. In the list of all names it can stand on nothing."""
+    """A name without a file of its own. In the list of all names it can stand on nothing.
+
+    As long as one does, no fetch works. So also one of a server goes back to where it stood, and the next fetch moves it.
+    Git refuses that as soon as the name stands on something."""
     git = ["git", "-C", str(repo)]
     below = _packed(repo, ref)
     if not below or below.strip("0"):
         return Way(f"{what}: `{_look(repo)}` says why")
-    if remote := _remote(repo, ref):
-        # As long as it stands there no fetch works. So it goes once the server has answered that it has that branch.
-        branch = "refs/heads/" + ref.removeprefix(f"{REMOTE}{remote}/")
-        steps = (
-            [*git, "ls-remote", "--exit-code", remote, branch],
-            [*git, "update-ref", "-d", ref],
-            [*git, "fetch", remote],
-        )
-        return Way(what, " && ".join(map(shlex.join, steps)))
     if last := parity.stood(repo, ref):
-        return Way(what, shlex.join([*git, "update-ref", ref, last]))
+        return Way(what, shlex.join([*git, "update-ref", ref, last, below]))
+    if remote := _remote(repo, ref):
+        asks = [*git, "ls-remote", remote, "refs/heads/" + ref.removeprefix(f"{REMOTE}{remote}/")]  # fmt: skip
+        return Way(f"{what}, and Git's log does not say where it stood: `{shlex.join(asks)}` says where the server has it")  # fmt: skip
     fsck = shlex.join([*git, "fsck"])
     return Way(f"{what}, and Git's log does not say where it stood: look with `{fsck}` for commits that no branch has any more")  # fmt: skip

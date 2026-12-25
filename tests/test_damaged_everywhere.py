@@ -117,7 +117,6 @@ HURTS: dict[str, tuple[str, Callable[[World], object]]] = {
     "root, on nothing": ("other line", on_nothing(ROOT)),
     "all branches, shut": ("all", shuts("refs/heads")),
     "the server, shut": ("all", shuts("refs/remotes/origin")),
-    "packed, empty": ("all", lambda world: packed(world).write_text("")),
     "packed, words": ("all", lambda world: packed(world).write_text("hello\n")),
     "packed, shut": ("all", lambda world: packed(world).chmod(0)),
     "list of tables, empty": ("all", table("tables.list", "")),

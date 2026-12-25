@@ -736,8 +736,9 @@ def test_a_branch_that_git_leaves_out_is_named_and_its_log_still_counts(
     assert any(line.startswith("    Made on 'b1'.") for line in out)
     assert out[-1].startswith(
         "Nobody can look into this, so something can be missing above: a name in repo"
-        f" (Git cannot read the branch {damaged}: `mv {file} "
+        f" (Git cannot read the branch {damaged}: `git -C {day.root} rev-parse "
     )
+    assert f" mv {file} " in out[-1]
     assert out[-1].count("Git cannot read") == 1
     # By the command that it names the list is whole again.
     subprocess.run(out[-1].split("`")[1], shell=True, check=True, capture_output=True)
@@ -757,9 +758,8 @@ def test_whoever_asks_by_a_name_that_git_cannot_read_is_told_that(
     for word in ("b1", "main..b1"):
         assert run(day, "--commit", word) == 1
         said = capsys.readouterr().out
-        assert (
-            said.startswith("Nobody can look into this") and "branch b1: `mv " in said
-        )
+        assert said.startswith("Nobody can look into this")
+        assert "branch b1: `git -C " in said
         assert f"Git knows no commit {word!r} here" in said
 
 

@@ -9,7 +9,14 @@ from typing import Any
 
 import pytest
 
-from harness_core import damaged_names, land, landings, own_changes, parity
+from harness_core import (
+    damaged_names,
+    land,
+    landings,
+    migration_map,
+    own_changes,
+    parity,
+)
 from harness_core.damaged_names import REST
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
@@ -108,7 +115,7 @@ def test_a_damaged_name_comes_back_as_it_was(
         assert "because nobody may read its file" in found[1].said
     else:
         # What was there is kept.
-        assert found[1].then.startswith(f"mv {repo}/.git/{ref} {repo}/.git/damaged-")
+        assert f"|| {{ mv {repo}/.git/{ref} {repo}/.git/damaged-" in found[1].then
     # Git's own check says no more than that.
     assert names(repo) == ({} if ref.endswith("/HEAD") else dict([found]))
     assert runs(found[1]) == 0
@@ -143,6 +150,9 @@ def test_a_name_that_stands_on_nothing_is_like_one_that_git_leaves_out(
     repo: Path, ref: str
 ) -> None:
     git(repo, "symbolic-ref", "refs/heads/alias", ref)
+    stood = git(repo, "rev-parse", ref)
+    for tip in ("shy~1", stood):
+        git(repo, "update-ref", "--create-reflog", ref, tip)
     before = listed(repo)
     on_nothing(repo, ref)
     # An alias of it is all right again as soon as the name itself is.
@@ -150,12 +160,8 @@ def test_a_name_that_stands_on_nothing_is_like_one_that_git_leaves_out(
     assert found[0] == ref and found[1].does == "brings it back"
     refs, _ = parity.ref_inventory(repo)
     assert ref not in refs and refs.keys() >= {"refs/heads/main"}
-    if ref == LINE:
-        # Nothing is lost while the server does not answer.
-        (repo.parent / "server").rename(repo.parent / "away")
-        assert runs(found[1]) != 0
-        assert names(repo) == dict([found])
-        (repo.parent / "away").rename(repo.parent / "server")
+    # As long as it stands there no fetch works, so it goes back to where it stood, and nobody asks the server.
+    (repo.parent / "server").rename(repo.parent / "away")
     assert runs(found[1]) == 0
     assert listed(repo) == before and not names(repo)
 
@@ -171,12 +177,17 @@ def test_a_line_that_stands_on_nothing_counts_from_its_log(repo: Path) -> None:
         own_changes.published(repo, [LINE], ())
 
 
-def test_a_name_that_stands_on_nothing_and_of_which_no_log_speaks(repo: Path) -> None:
-    on_nothing(repo, SHY)
-    (repo / ".git/logs" / SHY).unlink()
-    way = names(repo)[SHY]
+@pytest.mark.parametrize(
+    ("ref", "look"), [(SHY, "fsck"), (LINE, "ls-remote origin refs/heads/main")]
+)
+def test_a_name_that_stands_on_nothing_and_of_which_no_log_speaks(
+    repo: Path, ref: str, look: str
+) -> None:
+    on_nothing(repo, ref)
+    (repo / ".git/logs" / ref).unlink(missing_ok=True)
+    way = names(repo)[ref]
     assert not way.then
-    assert "Git's log does not say where it stood" in way.said and "fsck" in way.said
+    assert "Git's log does not say where it stood" in way.said and look in way.said
 
 
 @pytest.mark.parametrize("remote", ["team/origin", "team"])
@@ -188,7 +199,7 @@ def test_the_name_of_a_remote_can_have_a_slash(repo: Path, remote: str) -> None:
     git(repo, "update-ref", ref, LINE)
     empty(repo / ".git" / ref)
     way = names(repo)[ref]
-    assert f" fetch {remote} || " in way.then
+    assert f" fetch {remote} +refs/heads/main:{ref} || " in way.then
     assert runs(way) == 0 and not names(repo)
 
 
@@ -217,6 +228,84 @@ def test_no_way_puts_a_branch_back_to_an_older_commit_without_a_word(
     assert not way.then and "Git's log does not say where it stood" in way.said
     assert (f"it goes back to {old[:12]}, which can be an older" in way.said) is packed
     assert f"`git -C {repo} fsck`" in way.said
+
+
+def test_whoever_runs_it_after_somebody_else_loses_nothing(repo: Path) -> None:
+    """Two people see the same line. The first one goes on working before the second one runs it."""
+    for ref in (SHY, LINE, "refs/heads/new"):
+        git(repo, "update-ref", "--create-reflog", ref, "shy")
+        empty(repo / ".git" / ref)
+        way = names(repo)[ref]
+        assert runs(way) == 0
+        git(repo, "switch", "-q", "--detach", ref)
+        newer = commit(repo, "a.py", f"A = '{ref}'")
+        git(repo, "update-ref", ref, newer)
+        before = listed(repo)
+        assert runs(way) == 0
+        assert listed(repo) == before and git(repo, "rev-parse", ref) == newer
+
+
+def test_whoever_runs_it_after_somebody_else_has_given_it_another_commit(
+    repo: Path,
+) -> None:
+    on_nothing(repo, SHY)
+    way = names(repo)[SHY]
+    git(repo, "update-ref", SHY, "main")
+    assert runs(way) != 0
+    assert git(repo, "rev-parse", SHY) == git(repo, "rev-parse", "main")
+
+
+def test_a_step_that_fails_leaves_all_as_it_was(repo: Path) -> None:
+    """The log names a commit that is gone, and below the file the name has an older one."""
+    log = repo / ".git/logs" / SHY
+    last = git(repo, "rev-parse", "shy")
+    log.write_text(log.read_text().replace(last, "12" * 20))
+    empty(repo / ".git" / SHY)
+    found = names(repo)
+    assert runs(found[SHY]) != 0
+    assert names(repo) == found and (repo / ".git" / SHY).read_bytes() == b""
+
+
+def test_a_line_that_the_server_has_no_more_does_not_go_back_to_an_older_commit(
+    repo: Path,
+) -> None:
+    server = repo.parent / "server"
+    git(server, "branch", "old")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "pack-refs", "--all")
+    git(server, "switch", "-q", "old")
+    commit(server, "a.py", "A = 9")
+    git(repo, "fetch", "-q", "origin")
+    git(server, "switch", "-q", "main")
+    git(server, "branch", "-D", "old")
+    ref = "refs/remotes/origin/old"
+    empty(repo / ".git" / ref)
+    found = names(repo)
+    assert runs(found[ref]) != 0 and names(repo) == found
+
+
+def test_two_names_on_nothing_come_back_one_after_the_other(repo: Path) -> None:
+    line = git(repo, "rev-parse", LINE)
+    for tip in ("shy", line):
+        git(repo, "update-ref", "--create-reflog", LINE, tip)
+    before = listed(repo)
+    on_nothing(repo, SHY)
+    packed = repo / ".git/packed-refs"
+    packed.write_text(packed.read_text().replace(f"{line} {LINE}", f"{'0' * 40} {LINE}"))  # fmt: skip
+    found = names(repo)
+    assert {*found} == {SHY, LINE}
+    assert runs(found[LINE]) == 0 and {*names(repo)} == {SHY}
+    assert runs(found[SHY]) == 0 and listed(repo) == before
+
+
+def test_what_is_kept_of_two_names_lies_in_two_files(repo: Path) -> None:
+    for name in ("a/b", "a-b", "a%2Fb"):
+        git(repo, "branch", name)
+        (repo / ".git/refs/heads" / name).write_text(name)
+    for way in names(repo).values():
+        assert runs(way) == 0
+    kept = sorted(one.read_text() for one in (repo / ".git").glob("damaged-*"))
+    assert kept == ["a%2Fb", "a-b", "a/b"]
 
 
 # ---- What a name looks like ---------------------------------------------------------------------------------------------
@@ -279,22 +368,15 @@ def bad_line(repo: Path) -> None:
     )
 
 
-def no_packed(repo: Path) -> None:
-    empty(repo / ".git/packed-refs")
-
-
 def shut_folder(repo: Path) -> None:
     shut(repo / ".git/refs/heads/sub")
 
 
-@pytest.mark.parametrize("hurt", [shut_folder, no_packed])
 def test_what_git_leaves_out_without_a_word_is_a_doubt_for_whoever_decides(
-    repo: Path, hurt: Callable[[Path], None]
+    repo: Path,
 ) -> None:
-    git(repo, "branch", "other")
-    git(repo, "pack-refs", "--all")
     git(repo, "branch", "sub/two")
-    hurt(repo)
+    shut_folder(repo)
     assert not names(repo, decides=False)
     found = names(repo)
     assert [*found] == [REST]
@@ -416,15 +498,56 @@ def test_a_damaged_table_of_names_is_a_doubt(
 # ---- The words of Git -----------------------------------------------------------------------------------------------------
 
 
-def test_words_of_git_that_nobody_knows_are_a_doubt(repo: Path) -> None:
+def without_line_end(repo: Path) -> None:
+    (repo / ".git/ORIG_HEAD").write_text(git(repo, "rev-parse", "main"))
+
+
+def another_word(repo: Path) -> None:
+    (repo / ".git/ORIG_HEAD").write_text("garbage\n")
+
+
+def no_packed(repo: Path) -> None:
+    empty(repo / ".git/packed-refs")
+
+
+@pytest.mark.parametrize("strange", [without_line_end, another_word, no_packed])
+def test_a_sentence_of_git_that_nobody_knows_is_shown_and_closes_nothing(
+    repo: Path, strange: Callable[[Path], None]
+) -> None:
+    """Of a file beside the names that closed every landing in the repository."""
+    git(repo, "update-ref", "refs/heads/shy", "shy", "shy")
+    strange(repo)
+    assert not names(repo)
+    said: list[str] = []
+    refs, _ = parity.ref_inventory(repo, broken={}, decides=True, remarks=said)
+    assert "refs/heads/shy" in refs
+    (one,) = said
+    assert one.startswith("Git says something that the harness does not know: ")
+    assert "ORIG_HEAD" in one or "packed-refs" in one
+    # Only a number that would be given twice waits for somebody to look.
+    assert migration_map._names(repo)[1] == said  # pyright: ignore[reportPrivateUsage]
+
+
+def test_what_a_newer_git_says_in_other_words_leads_to_the_name_all_the_same(
+    repo: Path,
+) -> None:
     empty(repo / ".git" / SHY)
-    warned = ["warning: skipping broken ref refs/heads/shy"]
-    assert [*damaged_names.ways(repo, warned, {"refs/heads/main"})] == [REST]
+    warned, said = ["warning: skipping broken ref refs/heads/shy"], list[str]()
+    there = {"refs/heads/main", LINE, "refs/heads/sub/one"}
+    assert not damaged_names.ways(repo, warned, there, remarks=said)
+    assert said == [
+        f"Git says something that the harness does not know: {warned[0]}",
+    ]
     # Whoever decides asks for more, and gets the name.
-    found = damaged_names.ways(
-        repo, warned, {"refs/heads/main", LINE, "refs/heads/sub/one"}, decides=True
-    )
-    assert {*found} == {REST, SHY}
+    assert [*damaged_names.ways(repo, warned, there, decides=True)] == [SHY]
+
+
+def test_no_secret_in_a_sentence_that_nobody_knows_is_shown(repo: Path) -> None:
+    said: list[str] = []
+    for one in (SECRET, "refs/heads/a\x1b[2Jb"):
+        warned = [f"warning: skipping broken ref {one}"]
+        damaged_names.ways(repo, warned, (), remarks=said)
+    assert len(said) == 2 and all("is not shown here" in one for one in said)
 
 
 def test_what_git_says_whatever_it_is_asked_is_no_doubt(
@@ -482,7 +605,6 @@ def verify_says(
         "warning: error opening directory '.git/refs/heads': Permission denied",
         "error: cannot read ref file '.git/refs/heads/gone': No such file or directory",
         "error: unable to open '.git/packed-refs': Permission denied",
-        "error: something that nobody knows",
     ],
 )
 def test_a_branch_that_moves_meanwhile_is_no_doubt(
@@ -494,6 +616,35 @@ def test_a_branch_that_moves_meanwhile_is_no_doubt(
     # What it says again is one.
     verify_says(monkeypatch, line)
     assert [*names(repo)] == [REST]
+
+
+def test_a_name_that_is_whole_again_at_the_second_look_is_no_doubt(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    line = "error: refs/heads/gone: badRefContent: "
+    with monkeypatch.context() as patch:
+        verify_says(patch, line, 1)
+        assert not names(repo)
+    verify_says(monkeypatch, line)
+    assert [*names(repo)] == ["refs/heads/gone"]
+
+
+def test_a_git_that_gives_up_the_second_time_takes_nothing_back(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shut_folder(repo)
+    real, asked = parity.read, list[int]()
+
+    def gives_up(at: Path, *args: str, **named: Any) -> bytes:
+        if args[:2] == ("refs", "verify"):
+            asked.append(1)
+            if len(asked) == 2:
+                raise HarnessError("leak_git_failed")
+        return real(at, *args, **named)
+
+    monkeypatch.setattr(parity, "read", gives_up)
+    assert [*names(repo)] == [REST] and len(asked) == 2
+    (repo / ".git/refs/heads/sub").chmod(0o700)
 
 
 def test_a_slow_git_is_no_damaged_one(
@@ -680,8 +831,9 @@ def test_a_folder_that_is_called_like_a_part_of_a_name_hides_nothing(
 def test_what_git_advises_is_about_no_name(repo: Path) -> None:
     said = ["hint: Support for grafts is deprecated", "hint:", "hint: Turn this off"]
     assert not damaged_names.ways(repo, said, ())
-    other = damaged_names.ways(repo, [*said, "warning: something else"], ())
-    assert [*other] == [REST]
+    other: list[str] = []
+    damaged_names.ways(repo, [*said, "warning: something else"], (), remarks=other)
+    assert [one.rpartition(": warning: ")[2] for one in other] == ["something else"]
 
 
 def without_line_break(file: Path) -> None:

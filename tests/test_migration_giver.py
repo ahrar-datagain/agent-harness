@@ -1085,7 +1085,7 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     file = b.repo / ".git/refs/heads/shy"
     file.write_bytes(b"")
     said = ask(b, b.repo, "y")
-    why = f"not clear, Git cannot read the branch shy: `mv {file} "
+    why = f"not clear, Git cannot read the branch shy: `git -C {b.repo} rev-parse "
     assert not said["ok"] and said["next"].startswith(why)
     assert b.map()["next"].startswith(why) and not pair.slots()
     # A person who gives one hears the same, and the other machine is not even asked.
@@ -1098,7 +1098,7 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     a.branch("coy")
     (a.repo / ".git/refs/heads/coy").write_bytes(b"")
     said = ask(b, b.repo, "y")
-    why = "giver says: not clear, Git cannot read the branch coy: `mv "
+    why = "giver says: not clear, Git cannot read the branch coy: `git -C "
     assert not said["ok"] and said["next"].startswith(why)
     refused = give(b, "lead", "1158 = me")
     # What `next` says after that is how to go on without one.
@@ -1137,7 +1137,7 @@ def test_a_folder_that_only_a_damaged_branch_has_is_not_called_missing(
     hurt = {"file": b"", "commit": b"1" * 40 + b"\n"}
     if damage in hurt:
         (refs / "shy").write_bytes(hurt[damage])
-        why = {"file": "Git cannot read the branch team/shy: `mv "}
+        why = {"file": "Git cannot read the branch team/shy: `git -C "}
         why |= {"commit": "app: the commit of refs/heads/team/shy (111111111111) is"}
     else:
         refs.chmod(0)
