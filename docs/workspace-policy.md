@@ -92,7 +92,7 @@ Until then:
 
 - **Whatever decides or writes by a setting stops** with
   `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
-  `land`, `consult`, `candidate`, `gc --fix`, `ui capture` and
+  `land`, `consult`, `gc --fix`, `ui capture` and
   `ui walkthrough`, `migration next` and `give`, `work start`, `verify`,
   `submit`, `land` and `done`.
   `work start` stops with `--project` too, because an item started in doubt

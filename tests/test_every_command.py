@@ -41,7 +41,6 @@ STEPS: Final[dict[str, list[_Step]]] = {
     ],
     "migration": [("status", 0, "no folder of migrations here")],
     "doctor": [("", 3, "checkout")],
-    "candidate": [("status", 0, "No units accepted.")],
     "desk": [("", 3, "The desk belongs to threads of T3")],
     "handed": [("", 3, "The desk belongs to threads of T3")],
     "ui": [

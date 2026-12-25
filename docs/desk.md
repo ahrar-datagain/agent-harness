@@ -54,7 +54,7 @@ Between two steps you read by yourself what is new:
 What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
 dealt with. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
-**`harness land`, `harness work land` and `harness candidate` name an open don't and go on.** Nothing is blocked. If it can't
+**`harness land` and `harness work land` name an open don't and go on.** Nothing is blocked. If it can't
 be read whether there is one, they say that. It doesn't have to be your own desk: they name what lies with you or with a lead
 above you, and what anybody has said who works in the same repository. So whoever puts versions together hears it too, and a
 person at a shell.

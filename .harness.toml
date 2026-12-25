@@ -78,7 +78,6 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/board_send.py" = ["tests/test_board.py"]
 "packages/harness-core/src/harness_core/board_timer.py" = ["tests/test_board.py"]
 "packages/harness-core/src/harness_core/calm_git.py" = ["tests/test_calm_git.py"]
-"packages/harness-core/src/harness_core/candidate.py" = ["tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/clash_left.py" = ["tests/test_clash_left.py"]
 "packages/harness-core/src/harness_core/colophon_tickets.py" = ["tests/test_work_ticket_fields.py"]
 "packages/harness-core/src/harness_core/consult.py" = ["tests/test_harness_v3.py", "tests/test_review_independence.py"]

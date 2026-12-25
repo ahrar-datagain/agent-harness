@@ -81,7 +81,7 @@ says how it comes back:
 - A name that can hold a secret is not shown. `git refs verify` names it.
 
 The workspace is not ready while there is such a branch. A landing, a close, a
-hand-in or a release candidate stops only where it depends on it: as its source,
+hand-in stops only where it depends on it: as its source,
 as its line, or as the branch that the root is on. None of them goes on with
 another line in its place.
 
@@ -153,8 +153,7 @@ inherit the entire workspace's unpublished work.
 
 A submission saves its commit in each repository. A later hand-in replaces the
 previous result, even if a new uncommitted fix means there is no commit to save.
-An applied landing or a published candidate can identify the commit that took the
-source's place. A candidate prepared only for testing does not count.
+An applied landing can identify the commit that took the source's place.
 
 `harness work done` judges those results together. Another person's later commit
 or edit, even in the same file, does not hold a published result open. If the line

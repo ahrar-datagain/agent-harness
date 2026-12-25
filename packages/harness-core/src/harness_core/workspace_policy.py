@@ -45,6 +45,7 @@ TABLES = frozenset(
         "handoff",
         "verify",
         "memory",
+        # Of a command that is gone. A project that still has it must not lose all its other settings.
         "candidate",
         "migrations",
         "neighbours",
@@ -681,10 +682,6 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import handoff_interval
 
             handoff_interval.validate_handoff(doc["handoff"])
-        if "candidate" in doc:
-            from harness_core import candidate_results
-
-            candidate_results.validate(doc["candidate"])
         if "migrations" in doc:
             from harness_core import migration_map
 
