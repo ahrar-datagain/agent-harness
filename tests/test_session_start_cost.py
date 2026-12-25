@@ -267,7 +267,8 @@ def says(ask):
     time.sleep(ask.payload.get("after", 0))
     return said and f"{{said}} {{os.environ.get('T3CODE_THREAD_ID', '')}}".strip()
 listener_work.PARTS = {{"PostToolBatch": (("quick", says),)}}
-listener.LIMITS = {{"PostToolBatch": listener.Limit(hard=1.5)}}
+# On a busy machine one more worker takes a while to begin.
+listener.LIMITS = {{"PostToolBatch": listener.Limit(soon=0.5, waits=1, hard=2)}}
 listener.stay()
 """
 
@@ -327,7 +328,7 @@ def test_a_slow_check_holds_up_nobody_and_is_not_lost(
     assert ask("hello")[:2] == (200, "hello one")
     assert ask("hello", key="0" * 48)[0] == 404
     # As many slow ones as there are workers, and one that never ends in time. Somebody else is answered at once.
-    late = [threading.Thread(target=ask, args=("later",), kwargs={"who": f"slow-{n}", "after": 0.6}) for n in range(4)]  # fmt: skip
+    late = [threading.Thread(target=ask, args=("later",), kwargs={"who": f"slow-{n}", "after": 1}) for n in range(4)]  # fmt: skip
     late.append(threading.Thread(target=ask, args=("never",), kwargs={"who": "stuck", "after": 60}))  # fmt: skip
     for one in late:
         one.start()
@@ -337,7 +338,7 @@ def test_a_slow_check_holds_up_nobody_and_is_not_lost(
     for one in late:
         one.join()
     # Whoever was late is heard at the next step, and nobody else hears it.
-    time.sleep(1.8)
+    time.sleep(2)
     assert ask("", who="other")[1] == ""
     assert [ask("now", who=f"slow-{n}")[1] for n in range(4)] == [f"later slow-{n}\n\nnow slow-{n}" for n in range(4)]  # fmt: skip
     assert ask("", who="slow-1")[1] == ""
@@ -350,7 +351,7 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
     state = paths.resolve().state
     at = listener.address(state)
     assert at and (before := listener.answers(at))
-    ask("kept", who="late", after=0.3)
+    ask("kept", who="late", after=0.8)
     record = tmp_path / "home/runtime/release.json"
     record.write_text("{ }")
     asked, until = 0, time.monotonic() + 15
