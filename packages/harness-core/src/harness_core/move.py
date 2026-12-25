@@ -736,20 +736,11 @@ def look(
     record["unseen"] = list[str]()
     for row, (alone, said) in zip(rows, ignored, strict=True):
         record["unseen"] += said
-        record["kept"] |= {
-            printable(
-                f"{row['path']}/{one}"
-            ): "Git ignores it, and such files hold secrets"
-            for one in alone
-            if secret_files.by_path(one)
-        }
+        secret = [one for one in alone if secret_files.by_path(one)]
+        _stay(record, row, secret, "Git ignores it, and such files hold secrets")
+    why = "Git was told not to look at it, so the version that Git knows went there"
     for row, changed in zip(rows, move_code.each(move_code.unshown, rows), strict=True):
-        record["kept"] |= {
-            printable(
-                f"{row['path']}/{one}"
-            ): "Git was told not to look at it, so the version that Git knows went there"
-            for one in changed
-        }
+        _stay(record, row, changed, why)
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))
     there = ask(
@@ -902,6 +893,19 @@ def _environments() -> list[dict[str, Any]]:
         return move_t3.environments()
     except move_t3.Changed as error:
         raise No(f"{error}.") from None
+
+
+def _stay(
+    record: Record, row: Mapping[str, Any], names: Iterable[str], why: str
+) -> None:
+    """Files of a repository that do not come along. What the search for secrets has said of one counts first. And one that
+    somebody has named with `--notes` does come along, if that search has not held it back."""
+    noted = [Path(os.path.realpath(one)) for one in record["noted"]]
+    for name in names:
+        path = Path(row["path"]) / name
+        real = Path(os.path.realpath(path.parent)) / path.name
+        if not any(real.is_relative_to(one) for one in noted):
+            record["kept"].setdefault(printable(str(path)), why)
 
 
 def _searched(record: Record, folder: Path) -> list[str]:

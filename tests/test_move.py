@@ -1817,6 +1817,38 @@ def test_a_change_that_git_was_told_not_to_show_is_named_on_both_sides(
     assert (lies / names[0]).read_text() == "as in the commit\n"
 
 
+def test_a_file_that_somebody_names_comes_along_although_git_does_not_show_it(
+    world: World,
+) -> None:
+    """The command has said that it stays, and so it is asked for by its name. With a secret in it, it stays all the same."""
+    project = world.project("solo")
+    for name in "local.toml", "key.toml":
+        (project / name).write_text("as in the commit\n")
+    git(project, "add", "--all")
+    git(project, "commit", "-qm", "settings")
+    folder = world.thread(project)
+    git(folder, "update-index", "--skip-worktree", "local.toml", "key.toml")
+    (folder / "local.toml").write_text("only for this machine\n")
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    (folder / "key.toml").write_text(secret)
+    _from_afar(world)
+    named = [
+        word for x in ("local", "key") for word in ("--notes", f"{folder}/{x}.toml")
+    ]
+    assert command.run(["thread", "--thread", "t1", "--to", "b", *named]) == 0
+    record = move.records(world.config)[-1]
+    assert record["kept"] == {
+        f"{folder}/key.toml": "may hold a secret: github secret in line 1"
+    }
+    world.use("b")
+    (laid,) = record["laid"]
+    assert laid["other"] == 1
+    [mine] = [one for one in Path(laid["beside"]).rglob("*") if one.is_file()]
+    assert mine.read_text() == "only for this machine\n"
+    told = _session(world, Path(record["arrived"]["folder"]))
+    assert laid["beside"] in told and secret not in told
+
+
 def test_no_name_breaks_a_line_or_an_output(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
