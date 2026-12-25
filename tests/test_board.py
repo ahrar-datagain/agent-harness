@@ -212,6 +212,11 @@ def test_ready_without_a_reader_waits_and_one_that_nobody_has_to_read_goes_on(
     assert shown.far() == {"Orders": board.READ}
 
 
+@pytest.mark.parametrize(("unit", "name"), [("THE BOARD", "The board"), ("orders", "Orders"), ("Fix for T3", "Fix for T3"), ("T3 AND US", "T3 and us"), ("iOS app", "iOS app")])  # fmt: skip
+def test_a_unit_gets_a_name_as_people_write_it(unit: str, name: str) -> None:
+    assert board.nice(unit) == name
+
+
 def test_what_nobody_has_described_is_only_counted(
     writer: Writer, shown: Board
 ) -> None:

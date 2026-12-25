@@ -508,12 +508,12 @@ def _parts(state: Path, config: paths.HarnessPaths, world: World, now: float) ->
 
 
 def nice(unit: str) -> str:
-    """The name of a unit as people write it. Whoever writes all of it in capitals means none of them."""
-    if unit != unit.upper():
-        return unit
-    words = [word if any(map(str.isdigit, word)) else word.lower() for word in unit.split()]  # fmt: skip
-    said = " ".join(words)
-    return said[:1].upper() + said[1:]
+    """The name of a unit as people write it. Whoever writes all of it in capitals means none of them, and the lists of the
+    versions have small letters only."""
+    if unit == unit.upper():
+        words = [word if any(map(str.isdigit, word)) else word.lower() for word in unit.split()]  # fmt: skip
+        unit = " ".join(words)
+    return unit[:1].upper() + unit[1:] if unit[:1].islower() and unit.lower() == unit else unit  # fmt: skip
 
 
 def _installed(chosen: Settings, config: paths.HarnessPaths) -> tuple[str, float, Path]:
