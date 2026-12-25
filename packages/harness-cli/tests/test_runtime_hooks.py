@@ -440,6 +440,12 @@ def test_waiting_entries_without_the_radar_are_looked_at_as_well(
     row = rows["hooks.waiting.codex.runtime"]
     assert "AfterStep, PostToolUse no longer starts." in row["message"]
     assert not row["note"]
+    # One that stands under another event than it should is not a family that was never set up.
+    hooks = json.loads(approved.read_text())["hooks"]
+    ours = [g for groups in hooks.values() for g in groups if "agent-harness-waiting" in json.dumps(g)]  # fmt: skip
+    approved.write_text(json.dumps({"hooks": {"Stop": ours[:1]}}))
+    row = _repair(capsys, "--fix")[0]["hooks.waiting.codex.runtime"]
+    assert "unexpected registration location" in row["message"] and not row["note"]
 
 
 @pytest.mark.parametrize(

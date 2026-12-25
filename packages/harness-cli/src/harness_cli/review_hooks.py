@@ -460,7 +460,9 @@ def _runtime_check(
 
         plans = {ev: plan(ev) for ev in events}
         absent = not any(c.existing or c.planned_stage for c in plans.values())
-        if absent and family != "waiting":
+        # Only the waiting messages can be new where the radar is. An entry of theirs somewhere else is no new one.
+        astray = marker_name("waiting").encode() in (plans[events[0]].before or b"")
+        if absent and (family != "waiting" or astray):
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
