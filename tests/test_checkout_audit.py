@@ -189,6 +189,29 @@ def test_merges_and_hidden_work_stay_visible(checkout: Path) -> None:
     assert result["comparison"]["local_merges"] == [merge]
 
 
+@pytest.mark.parametrize("how", ["empty", "a folder that nobody may open"])
+def test_a_branch_that_git_leaves_out_is_a_gap(checkout: Path, how: str) -> None:
+    """Whoever cleans up afterwards was told that nothing lies only here."""
+    base = commit("a")
+    command("update-ref", TARGET, base)
+    command("switch", "-qc", "sub/shy")
+    only = commit("only here")
+    command("switch", "-q", "trunk")
+    result = audit()
+    assert result["absent_from_cached_remotes"] == [only]
+    assert not result["gaps"] and not result["unreadable"]
+    folder = Path(".git/refs/heads/sub")
+    if how == "empty":
+        (folder / "shy").write_text("")
+        says = ["sub/shy"]
+    else:
+        folder.chmod(0)
+        says = ["?"]
+    result = audit()
+    folder.chmod(0o700)
+    assert result["gaps"] == ["unreadable_names"] and result["unreadable"] == says
+
+
 def test_nul_delimited_conflict(checkout: Path) -> None:
     base = commit("a")
     command("update-ref", TARGET, base)

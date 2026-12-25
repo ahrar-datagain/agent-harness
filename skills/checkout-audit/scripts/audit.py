@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from harness_core import damaged_names, parity
     from harness_core.errors import HarnessError
     from harness_core.leak.repository import Repository, lines, oid, overlooked
     from harness_core.project import local_git
@@ -202,6 +203,11 @@ def inspect_checkout(
         gaps.append("hidden_index_paths")
     if operations:
         gaps.append("operation_in_progress")
+    # Git leaves these out of its list. What they have can be nowhere else.
+    broken: dict[str, parity.Way] = {}
+    parity.ref_inventory(repo.root, broken=broken, decides=True)
+    if broken:
+        gaps.append("unreadable_names")
     stashes: list[bytes] = []
     if "refs/stash" in tips:
         stashes = local_git(
@@ -214,6 +220,7 @@ def inspect_checkout(
         "head": head if head != "(initial)" else None,
         "branches": branches,
         "upstreams": upstreams,
+        "unreadable": [damaged_names.shown(ref) or "?" for ref in broken],
         "cached_remotes": remotes,
         "target": target,
         "cached_tip": remotes.get(target) if target else None,

@@ -41,14 +41,14 @@
         "sha256": "698a88d84aa435216753a39c7b6fca9f266a3340c9e3c3a774c797136696346f"
       },
       {
-        "bytes": 3696,
+        "bytes": 4097,
         "path": "references/git.md",
-        "sha256": "516fb94346c17cc46870c9d2ed72fe97b21e8e02c50bcc6df9d2808c6bafccf3"
+        "sha256": "3f60fc204ac11b7c6b9490d4d804be465b9914c677ff106c3117526e728f17ed"
       },
       {
-        "bytes": 10238,
+        "bytes": 10599,
         "path": "scripts/audit.py",
-        "sha256": "7be6e2e5b6965578b3f736b4567c28921e3d22d3ac0651719eeffa4d0c031d58"
+        "sha256": "b3de9eea0cec4cfcbce85c363a8b78a84146e056445f23b7de04bd4b37678325"
       }
     ],
     "council": [
