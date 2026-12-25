@@ -215,6 +215,8 @@ def _same(title: str, brought: str) -> bool:
 
 def candidates(found: World, mine: Address, now: float) -> list[Turn]:
     """Threads that this one has begun, that have ended a turn since it wrote to them, and of which it has not read that."""
+    if not found.turns or not who_hears.may_lead(found.board, mine):
+        return []
     since_ = max(found.since, now - handed.OLD_S)
     return [
         turn

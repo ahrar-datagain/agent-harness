@@ -82,6 +82,8 @@ class _Known:
     )
     # Whom a thread has named itself, and who gave it its work.
     leads: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    # Direct leads, earlier named leads and successors. Escalation can only reach one of these.
+    desks: set[Address] = field(default_factory=set[Address])
     # When it was heard first that somebody is there. A list from before doesn't have them.
     came: dict[Address, float] = field(default_factory=dict[Address, float])
     # The newest state of a line or a question that somebody has read by name.
@@ -133,8 +135,16 @@ def _known(world: World) -> _Known:
         name, _, by = what.partition(".")
         if by:
             found.read[name] = max(found.read.get(name, 0), mark.seen)
+    found.desks.update(_now(world, lead) for lead in world.led.values())
+    found.desks.update(_now(world, one.lead) for one in (*world.lines, *world.asks))
+    found.desks.update(_now(world, new) for _, _, new in world.heirs)
     world.known = found
     return found
+
+
+def may_lead(world: World, mine: Address) -> bool:
+    """Rule out unrelated threads before routing each line or finished turn. Only full routing can say yes."""
+    return _now(world, mine) in _known(world).desks
 
 
 def whose(world: World, x: Address, at: float | None = None) -> Address:

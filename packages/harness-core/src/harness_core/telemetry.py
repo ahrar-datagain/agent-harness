@@ -65,33 +65,32 @@ def open_db(
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    conn = files.open_sqlite(path, write=write, timeout=timeout, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    try:
-        if write:
-            conn.execute("PRAGMA synchronous=OFF")
-            ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if ver < 1:
-                files.share_sqlite(conn)
-                conn.executescript(_DDL)
-                conn.execute("PRAGMA user_version=1")
+    # A listener reuses the connection but ends the transaction for every answer.
+    with files.connection(path, timeout, write=write) as conn:
+        conn.row_factory = sqlite3.Row
+        try:
+            if write:
+                conn.execute("PRAGMA synchronous=OFF")
+                ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                if ver < 1:
+                    files.share_sqlite(conn)
+                    conn.executescript(_DDL)
+                    conn.execute("PRAGMA user_version=1")
+                    try:
+                        os.chmod(path, 0o600)
+                    except OSError:
+                        pass
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if write:
+                conn.execute("COMMIT")
+        except BaseException:
+            if write:
                 try:
-                    os.chmod(path, 0o600)
-                except OSError:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
                     pass
-            conn.execute("BEGIN IMMEDIATE")
-        yield conn
-        if write:
-            conn.execute("COMMIT")
-    except BaseException:
-        if write:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-        raise
-    finally:
-        conn.close()
+            raise
 
 
 def _only(conn: sqlite3.Connection, those: str, there: int, most: int) -> int:

@@ -579,7 +579,16 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.heard[to, neighbours.address(sender)] = when
 
 
-_parts: dict[str, tuple[bytes, Row]] = {}
+type Reports = dict[str, tuple[bytes, Row]]
+_parts: Reports = {}
+
+
+def decoded(previous: Reports, current: Reports, machine: str, packed: bytes) -> Row:
+    """Decode each unchanged machine report once. Keep only the machines in the latest snapshot."""
+    old = previous.get(machine)
+    data = old[1] if old and old[0] == packed else json.loads(zlib.decompress(packed))
+    current[machine] = packed, data
+    return data
 
 
 def _others(found: World, db: sqlite3.Connection | None) -> None:
@@ -592,15 +601,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
         found.told[machine] = name, at
         # One that is damaged takes nothing from the others.
         try:
-            # A changed local desk need not decode every unchanged remote report.
-            old = _parts.get(machine)
-            data = (
-                old[1]
-                if old and old[0] == packed
-                else json.loads(zlib.decompress(packed))
-            )
-            _part(found, machine, at, data)
-            current[machine] = packed, data
+            _part(found, machine, at, decoded(_parts, current, machine, packed))
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
             found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"  # fmt: skip
@@ -1269,6 +1270,10 @@ def _for_lead(
     done: _Shown,
 ) -> list[str]:
     """New questions at the next step. New lines at the beginning of a turn, and then every ten minutes at most."""
+    from harness_core import who_hears
+
+    if not who_hears.may_lead(found, lead):
+        return []
     lines, asks = found.of(lead)
     unread = [ask for ask in asks if not found.read(ask, lead)]
     fresh = [line for line in lines if not found.read(line, lead)]

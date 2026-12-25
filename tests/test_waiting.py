@@ -24,11 +24,13 @@ from tests.test_neighbours import one as one
 from harness_cli import review_hooks
 from harness_core import (
     files,
+    inbox,
     listener_cpu,
     neighbours,
     neighbours_list,
     radar,
     t3_runs,
+    telemetry,
     waiting,
 )
 
@@ -159,11 +161,31 @@ def test_queue_before_other_notices(
     with files.reuse_readers():
         assert not waiting.at_event("PostToolBatch", BATCH, one.config.state, later)
         assert not checks and later.pop()() == "later"
+        assert not waiting.at_event("PostToolBatch", BATCH, one.config.state, later)
+        assert not later
         queue.put("urgent")
         assert "urgent" in waiting.at_event(
             "UserPromptSubmit", BATCH, one.config.state, later
         )
         assert len(checks) == 1 and later.pop()() == "later"
+
+
+def test_one_warm_writer_keeps_distinct_committed_counts(one: Machine) -> None:
+    one.here()
+    payload = {"session_id": "one", "cwd": str(one.root)}
+    inbox.record_texts(payload, [("clock", 1)])
+    with (
+        files.reuse_readers(),
+        patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connects,
+    ):
+        for session in ("one", "two", "one"):
+            inbox.record_texts({**payload, "session_id": session}, [("clock", 2)])
+        assert connects.call_count == 1
+        with closing(sqlite3.connect(telemetry.db_path(one.config))) as other:
+            rows = other.execute(
+                "SELECT count(*),sum(count) FROM events WHERE kind='hook_text' GROUP BY thread_id"
+            )
+            assert sorted(rows) == [(1, 2), (3, 5)]
 
 
 def test_a_warm_worker_sees_commits_and_replacements(

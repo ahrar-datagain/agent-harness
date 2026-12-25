@@ -304,12 +304,13 @@ def reading(state: Path) -> Generator[sqlite3.Connection | None]:
         yield db if db and db.execute(ask).fetchone() else None
 
 
-def _jobs(state: Path) -> list[Row]:
+def _jobs(state: Path, *, running: bool = False) -> list[Row]:
     with reading(state) as db:
         if db is None:
             return []
         db.row_factory = sqlite3.Row
-        rows = [dict(row) for row in db.execute("SELECT * FROM handed_jobs")]
+        ask = "SELECT * FROM handed_jobs" + (" WHERE ended = 0" if running else "")
+        rows = [dict(row) for row in db.execute(ask)]
     for row in rows:
         row |= {"waits": 0.0, "why": ""} if row["ended"] else _room(_folder(state, row["id"]))  # fmt: skip
     return rows
@@ -352,8 +353,13 @@ def everywhere(state: Path, now: float) -> list[Row]:
     return sorted(rows, key=lambda row: -max(row["begun"], row["ended"]))[:MOST]
 
 
+_parts: desk.Reports = {}
+
+
 def world(state: Path, here: str, now: float, board: desk.World | None = None) -> World:
     """What runs and what has ended, on all machines. What others have said went through the door of the list."""
+    global _parts
+    current: desk.Reports = {}
     found = World(board or desk.world(state, here))
 
     def add(machine: str, row: Row, shift: float) -> None:
@@ -375,7 +381,7 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
                 for machine, at, packed in db.execute(ask, (PART,)).fetchall():
                     # One that is damaged takes nothing from the others.
                     with suppress(*neighbours.broken(), zlib.error, LookupError, TypeError, AttributeError):  # fmt: skip
-                        said: Row = json.loads(zlib.decompress(packed))
+                        said = desk.decoded(_parts, current, machine, packed)
                         shift = at - said["made"]
                         for row in said.get("jobs", ()) if machine != here else ():
                             add(machine, row, shift)
@@ -383,6 +389,7 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
                         # Its own are read from the store.
                         for id_, thread in said.get("read", ()) if machine != here else ():  # fmt: skip
                             found.read[id_].add((machine, thread))
+    _parts = current
     jobs, out, home, read, found.unreached = _own(state)
     _reads(found, read)
     found.since = found.noted.get(BEGAN, now)
@@ -751,8 +758,7 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
     """Take in what has ended here, and find what is gone without a word. Returns how many there were.
 
     Without `asks` the service manager is left alone: a hook has half a second for everything."""
-    jobs = _jobs(state)
-    still = [job for job in jobs if not job["ended"]]
+    still = _jobs(state, running=True)
     if not still:
         return 0
     old = asks and any(now - job["begun"] > FRESH_S and job["boot"] for job in still)

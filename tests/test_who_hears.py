@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import desk, who_hears
+from harness_core import desk, handed, handed_turns, who_hears
 from harness_core.desk import NOBODY, Ask, Line, Mark, World
 from harness_core.threads import Address
 from harness_core.who_hears import LATER, OWNER, STEP, UNKNOWN, WAKE, Hears
@@ -98,6 +98,19 @@ def test_b1_after_one_or_more_moves_also_back_to_the_first_machine(last: Address
 def test_b2_whoever_has_taken_over() -> None:
     found = world(led={X: L}, heirs=[(100.0, L, N)])
     assert who_hears.leads(found, X) == who_hears.whose(found, L) == N
+
+
+def test_only_a_possible_lead_needs_to_route_finished_turns() -> None:
+    board = world(
+        led={X: L}, moves={L: FAR}, heirs=[(100.0, FAR, N)], states={N: "running"}
+    )
+    turn = handed.Turn(X, "unit", NOW - 5, NOW - 1, "finished", "", "", 1)
+    found = handed.World(board, turns=[turn])
+    assert handed_turns.candidates(found, N, NOW) == [turn]
+    assert not who_hears.may_lead(board, K)
+    assert not handed_turns.candidates(found, K, NOW)
+    assert who_hears.may_lead(world(lines=[line(X, P)]), P)
+    assert who_hears.may_lead(world(asks=[ask(X, B)]), B)
 
 
 @pytest.mark.parametrize("named", [L, FAR])

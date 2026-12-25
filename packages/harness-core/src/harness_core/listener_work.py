@@ -359,6 +359,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     )
     told: list[tuple[str, str]] = []
     for name, part in PARTS.get(head["event"], ()):
+        if part is _notices and not ask.later:
+            continue
         began, said = _spent(), cast("str | Row", "")
         try:
             said = part(ask)
