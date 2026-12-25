@@ -238,7 +238,7 @@ class World:
     done: set[Address] = field(default_factory=set[Address])
     # Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known.
     led: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # When that was noted, of the threads of this machine.
+    # When that was noted.
     noted: dict[Address, float] = field(default_factory=dict[Address, float])
     # The same thread at another address. `moved` has whoever took over as well.
     moves: dict[Address, Address] = field(default_factory=dict[Address, Address])
@@ -364,7 +364,7 @@ def _own(state: Path, now: float) -> Row:
             found["heirs"] = [[*row] for row in heirs]
         if db.execute(_LED).fetchone():
             led = db.execute("SELECT thread, lead, at FROM desk_led")
-            found["led"] = {id_: (lead, when) for id_, lead, when in led}
+            found["led"] = {id_: [lead, when] for id_, lead, when in led}
     return found
 
 
@@ -381,7 +381,7 @@ def everywhere(
     return {
         "lines": sorted(said["lines"], key=lambda row: -row["at"])[:MOST],
         "asks": sorted(asks, key=lambda row: -row["at"])[:MOST],
-        "led": {id_: lead for id_, (lead, _) in said["led"].items() if id_ in names},
+        "led": {id_: both for id_, both in said["led"].items() if id_ in names},
         "left": dict(left),
         # First those of questions, which are six letters. An answer that is missing elsewhere opens its question again.
         "marks": dict(
@@ -390,7 +390,7 @@ def everywhere(
                 key=lambda one: (len(one[0].partition(".")[0]) != 6, -one[1][3]),
             )[: 4 * MOST]
         ),
-        "heirs": said["heirs"][:MOST],
+        "heirs": sorted(said["heirs"], key=lambda row: -row[2])[:MOST],
     }
 
 
@@ -428,8 +428,9 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
             found.done.add((machine, id_))
     found.machines[machine] = said["trouble"]
     found.listed[machine] = at
-    for old, lead in said.get("desk", {}).get("led", {}).items():
+    for old, (lead, when) in said.get("desk", {}).get("led", {}).items():
         found.led[machine, old] = neighbours.address(lead) if lead else NOBODY
+        found.noted[machine, old] = when + shift
     for old, when in said.get("desk", {}).get("left", {}).items():
         found.left[machine, old] = when + shift
     if machine != found.here:
@@ -542,20 +543,27 @@ CAME: Final = "thread:import:"
 """So T3 calls a thread that has come from another machine."""
 
 
-def remember(state: Path, names: Collection[str], now: float) -> None:
-    """Note who gave these threads of this machine their work, as long as T3 can say it."""
+def remember(state: Path, names: Collection[str], now: float) -> bool:
+    """Note who gave these threads of this machine their work, as long as T3 can say it, and who did so for those. True if
+    there was anything new."""
     with migration_view.opened(store(state)) as db:
         ask = "SELECT thread FROM desk_led"
         there = db is not None and db.execute(_LED).fetchone()
         known = {row[0] for row in db.execute(ask)} if db and there else set[str]()
-    if not (new := {*names} - known):
-        return
-    if leads := {name: lead for name, (_, lead) in begun(new).items() if lead}:
+    here, leads, new = threads.machine(), dict[str, Address](), {*names} - known
+    # harness: allow-loop-io one question for each step up, of which there are two or three
+    while new:
+        found = {name: lead for name, (_, lead) in begun(new).items() if lead}
+        known |= new
+        leads |= found
+        new = {thread for machine, thread in found.values() if machine == here} - known
+    if leads:
         with writing(state) as db:
             rows = [(name, "\t".join(x) if x != NOBODY else "", now) for name, x in leads.items()]  # fmt: skip
             db.executemany("INSERT OR IGNORE INTO desk_led VALUES(?, ?, ?)", rows)
             # A thread may be open for months. What is older than any of them says nothing any more.
             db.execute("DELETE FROM desk_led WHERE at < ?", (now - 4 * PAST_S,))
+    return bool(leads)
 
 
 def above(state: Path, here: str, names: Collection[str]) -> set[str]:

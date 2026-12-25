@@ -671,13 +671,14 @@ class _Look:
             more["waits"] = waiting.everywhere(state)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which messages wait in T3's queue")
-        names = [one.id for one in seen.threads]
+        led = {*(one.id for one in seen.threads), *seen.moved}
         try:
-            desk.remember(state, names, now)
+            led = desk.above(state, seen.machine, led)
+            if desk.remember(state, led, now):
+                led = desk.above(state, seen.machine, led)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not note who gave the threads their work")
         try:
-            led = desk.above(state, seen.machine, [*names, *seen.moved])
             more["desk"] = desk.everywhere(state, now, led, seen.left)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what lies on the desks of the leads")

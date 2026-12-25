@@ -42,7 +42,7 @@ ITSELF: Final = "itself"
 RESTS: Final = frozenset(("completed", "interrupted", "new"))
 """How T3 calls the last turn of a thread that rests. One that has just moved has had no turn at its new place."""
 ROOM_S: Final = 120
-"""A list that is so little younger than a move may not have the thread yet."""
+"""The list of another machine that is so little younger than a move may not have the thread yet."""
 HOUR_S: Final = 3600
 """So long somebody can be deaf, or a machine silent, before somebody else hears of it."""
 OLD_S: Final = 86_400
@@ -99,25 +99,30 @@ def _known(world: World) -> _Known:
     if world.known is not None:
         return cast(_Known, world.known)
     found = _Known()
-    for old in world.moves:
+
+    def there(who: Address, when: float) -> None:
+        """Only this address counts, and the first time. A line that somebody writes now makes nobody new."""
+        if when:
+            found.came[who] = min(found.came.get(who, when), when)
+
+    for old, new in world.moves.items():
+        there(new, world.left.get(old, 0))
         if (now := _now(world, old)) != old:
             found.olds[now].append(old)
-            found.came[now] = max(found.came.get(now, 0), world.left.get(old, 0))
     for when, old, new in sorted(world.heirs):
+        there(new, when)
         # Both sides may have moved, before or after it was said.
         old, new = _now(world, old), _now(world, new)
         if old != new:
             # Whoever leads again is nobody's predecessor any more.
             found.heirs.pop(new, None)
             found.heirs[old] = when, new
-            found.came[new] = max(found.came.get(new, 0), when)
     for old, lead in world.led.items():
         now = _now(world, old)
         # After a move it may look as if a person had begun it.
         if found.leads.get(now, NOBODY) == NOBODY:
             found.leads[now] = lead
-        up = _now(world, lead)
-        found.came[up] = max(found.came.get(up, 0), world.noted.get(old, 0))
+        there(lead, world.noted.get(old, 0))
     named: dict[Address, float] = {}
     # What was only seen of a thread names whoever was thought to lead it.
     said = [*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)]
@@ -125,8 +130,7 @@ def _known(world: World) -> _Known:
         now = _now(world, one.sender)
         if one.lead != NOBODY and one.when >= named.get(now, one.when):
             named[now], found.leads[now] = one.when, one.lead
-            up = _now(world, one.lead)
-            found.came[up] = max(found.came.get(up, 0), one.when)
+        there(one.lead, one.when)
     for what, mark in world.marks.items():
         name, _, by = what.partition(".")
         if by:
@@ -165,12 +169,13 @@ def before(world: World, me: Address) -> list[Address]:
 
 def _above(world: World, who: Address, at: float | None) -> Address | None:
     """Whoever leads this one now. `NOBODY` if that is the owner, and None if it isn't known. If somebody has taken over from
-    their own lead, it is whoever led that one."""
+    their own lead, it is whoever led that one. `at` belongs to the first of them. Whoever leads that one leads it now."""
     leads_ = _known(world).leads
     seen = {who}
     while (lead := leads_.get(who)) and lead != NOBODY:
         if (up := whose(world, lead, at)) not in seen:
             return up
+        at = None
         if (who := _now(world, lead)) in seen:
             return NOBODY
         seen.add(who)
@@ -194,7 +199,8 @@ def _stands(world: World, who: Address) -> tuple[str, str]:
     state = world.states.get(who)
     if state is None:
         came = _known(world).came.get(who, 0)
-        if came and world.listed.get(machine, world.at) < came + ROOM_S:
+        room = 0 if machine == world.here else ROOM_S
+        if came and world.listed.get(machine, world.at) < came + room:
             return UNKNOWN, "It is new there, and its machine hasn't said yet how it is"
         return "", SETTLED
     if state == "cancelled":
@@ -232,8 +238,11 @@ def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address
     units: Counter[Address] = Counter()
     last: dict[Address, float] = {}
     for (sender, _), line in newest.items():
-        if world.mark(line.key).over < line.at and _shares(world, x, sender):
-            lead = whose(world, line.lead)
+        if line.lead == NOBODY or world.mark(line.key).over >= line.at:
+            continue
+        lead = whose(world, line.lead)
+        # Where somebody worked who is settled isn't known any more. Then it goes by their lead.
+        if _shares(world, x, sender if sender in world.states else lead):
             units[lead] += 1
             last[lead] = max(last.get(lead, 0), line.when)
     heirs = [whose(world, new) for _, _, new in sorted(world.heirs, reverse=True)]
@@ -246,7 +255,7 @@ def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address
 _NOT_KNOWN: Final = "Nobody knows who gave this thread its work"
 
 
-def _up(world: World, who: Address | None, at: float | None, me: Address | None, waited: float) -> Hears:  # fmt: skip
+def _up(world: World, who: Address | None, me: Address | None, waited: float) -> Hears:  # fmt: skip
     """The way up from here to the first one who can hear it."""
     unsure, seen, passed = "", set[Address](), list[tuple[Address, str]]()
     while who != NOBODY:
@@ -268,7 +277,7 @@ def _up(world: World, who: Address | None, at: float | None, me: Address | None,
             return Hears(who, how, f"{unsure}{why}", passed)
         passed.append((who, why))
         unsure = unsure and f"{_NOT_KNOWN}. "
-        who = _above(world, who, at)
+        who = _above(world, who, None)
     by_hand = any(why == CANCELLED for _, why in passed)
     return Hears(
         None,
@@ -287,7 +296,7 @@ def hears(world: World, lead: Address, at: float | None = None, x: Address | Non
     hears news of themselves. `waited` is how long nobody has heard it yet."""
     me = _now(world, x) if x else None
     who = whose(world, lead, at) if lead != NOBODY else NOBODY
-    return _up(world, who, at, me, waited)
+    return _up(world, who, me, waited)
 
 
 def of(world: World, x: Address, at: float | None = None, waited: float = 0) -> Hears:  # fmt: skip
@@ -296,7 +305,7 @@ def of(world: World, x: Address, at: float | None = None, waited: float = 0) -> 
     lead = _known(world).leads.get(me)
     if lead and lead != NOBODY:
         return hears(world, lead, at, me, waited)
-    return _up(world, lead, at, me, waited)
+    return _up(world, lead, me, waited)
 
 
 def reach(world: World, x: Address) -> Hears:
@@ -314,15 +323,18 @@ def reach(world: World, x: Address) -> Hears:
     return Hears(who, UNKNOWN, why, [])
 
 
-def rings(world: World, found: Hears, kind: str, x: Address, waited: float) -> bool:
-    """Whether this machine tells the owner on their phone now. `waited` is how long it has been like this: since there is news,
-    or since it was tried first to wake somebody or to know how they are."""
-    if kind not in RINGS or found.how in (STEP, LATER) or waited >= OLD_S:
+def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited: float | None = None) -> bool:  # fmt: skip
+    """Whether this machine tells the owner on their phone now. `age` is how old the news is. `waited` is how long it has been
+    tried to wake somebody or to know how they are, if that began later."""
+    if kind not in RINGS or found.how in (STEP, LATER) or age >= OLD_S:
         return False
     # Only the machine of a lead knows that it can't be woken. All else is said by the machine of the thread.
     by = found.whom if found.how == WAKE and found.whom else _now(world, x)
-    after = found.after if found.how == OWNER else HOUR_S
-    return by[0] == world.here and waited >= after
+    if found.how == OWNER:
+        due = age >= found.after
+    else:
+        due = (age if waited is None else waited) >= HOUR_S
+    return due and by[0] == world.here
 
 
 def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
@@ -432,6 +444,8 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         move_t3.t3("thread", "send", whom[1], "-", text=text, seconds=ANSWER_S)
         claimed(state, whom[1], "woke", new, now)
         desk.note(state, [_woke(key, whom) for key in new], now)
+        # They may move at any moment, and the other machine must not wake them again.
+        desk.spread(state, now)
         return True
     return False
 

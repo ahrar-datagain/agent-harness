@@ -347,6 +347,45 @@ def test_c19_who_is_newer_than_the_list_is_not_settled(how: str) -> None:
     assert [*who_hears.of(after, X).passed] == [(FAR, "settled")]
 
 
+def test_c19_whoever_is_known_for_long_is_settled_though_somebody_writes_to_them_now() -> None:  # fmt: skip
+    """What counts is when it was heard first that they are there, or each line would make them new again."""
+    lines = [line(X, FAR, 5000), line(K, FAR, 9000)]
+    more: dict[str, Any] = {"led": {X: FAR, K: FAR}, "noted": {X: 5000.0, K: 9000.0}}
+    for about in (
+        {"lines": lines},
+        more,
+        {"heirs": [(5000.0, L, FAR)], "lines": lines},
+    ):
+        found = world(listed={"m2": 8900.0}, **about)
+        assert who_hears.hears(found, FAR).passed == [(FAR, "settled")]
+
+
+def test_c19_what_was_written_to_the_old_address_says_nothing_about_the_new_one() -> None:  # fmt: skip
+    found = world(
+        led={X: L},
+        lines=[line(X, L, 100)],
+        **{"moves": {L: FAR}, "left": {L: 5000.0}, "listed": {"m2": 4900.0}},
+    )
+    assert heard(who_hears.of(found, X)) == (FAR, UNKNOWN)
+
+
+def test_c19_the_list_of_this_machine_is_exact_when_t3_was_just_asked() -> None:
+    """Its writer has said something to a lead that was settled hours ago."""
+    found = world(lines=[line(X, L, NOW - 1)], led={L: B}, states={B: "running"}, listed={"m1": NOW})  # fmt: skip
+    assert heard(who_hears.of(found, X)) == (B, STEP)
+
+
+@pytest.mark.parametrize("first", [{}, {L: "failed"}])
+def test_c6_above_the_first_lead_it_goes_to_whoever_leads_now(first: dict[Address, str]) -> None:  # fmt: skip
+    """When something was handed out says whose it is. Who leads that one now has nothing to do with it."""
+    found = world(
+        led={X: L, L: B},
+        heirs=[(200.0, B, P)],
+        states={B: "completed", P: "running"} | first,
+    )
+    assert heard(who_hears.of(found, X, 300.0, waited=HOUR)) == (P, STEP)
+
+
 def test_c18_a_way_up_that_is_a_circle_ends_at_the_owner() -> None:
     found = who_hears.of(world(led={X: L, L: K, K: L}), X)
     assert heard(found) == (None, OWNER)
@@ -470,6 +509,16 @@ def test_d3_the_next_one_there_hears_it_and_not_whoever_led_the_one_who_is_gone(
     assert not who_hears.of(found, X).passed
 
 
+def test_d2_a_unit_whose_writer_is_settled_counts_where_its_lead_works() -> None:
+    """A child of T3 that said it is ready is gone from the list at once."""
+    states = dict.fromkeys((X, N, P), "running")
+    repos = {X: ["r1"], N: ["r1"], P: ["r2"]}
+    found = world(repos=repos, states=states, lines=[line(K, N, 50), line(B, P, 90)])
+    assert who_hears.of(found, X).whom == N
+    nobody = world(repos=repos, states=states, lines=[line(X, NOBODY)])
+    assert who_hears.of(nobody, X).whom is None
+
+
 # ---- F: when the owner's phone rings ------------------------------------------------------------------------------------
 
 
@@ -523,6 +572,18 @@ def test_f9_nobody_is_rung_for_what_is_older_than_a_day(how: str) -> None:
     lead = None if how == OWNER else L
     assert rings(how, desk.WORD, 24 * HOUR - 1, lead=lead)
     assert not rings(how, desk.WORD, 24 * HOUR, lead=lead)
+
+
+@pytest.mark.parametrize("how", [WAKE, UNKNOWN])
+def test_f3_f4_the_hour_begins_when_it_was_tried_first(how: str) -> None:
+    """They had worked for an hour, and rest for a minute."""
+
+    def now(age: float, waited: float) -> bool:
+        to = Hears(L, how, "", [])
+        return who_hears.rings(world(), to, desk.WORD, X, age, waited)
+
+    assert not now(HOUR + 60, 60) and now(2 * HOUR, HOUR)
+    assert not now(25 * HOUR, HOUR), "it is older than a day"
 
 
 @pytest.mark.parametrize("kind", CAN_NOT_WAIT)

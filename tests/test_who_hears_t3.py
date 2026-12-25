@@ -174,12 +174,17 @@ def test_h7_what_t3_did_not_take_is_tried_again_after_a_while(
     assert wakes(lead.on) and len(t3.calls()) == 2
 
 
-def test_h8_h9_the_first_line_is_up_to_whoever_asks_and_the_time_is_known(lead: Desk, t3: Program) -> None:  # fmt: skip
+def test_h8_h9_the_first_line_is_up_to_whoever_asks_and_the_time_is_known(
+    lead: Desk, t3: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spread: list[object] = []
+    monkeypatch.setattr(desk, "spread", lambda state, _: spread.append(state))  # pyright: ignore
     lead.on.runs("alpha", "completed")
     lead.on.look()
     assert who_hears.woken(lead.on.config.state, (lead.on.id, ME)) == 0
     assert wakes(lead.on, head="What you handed out has come back:")
     assert "|-|What you handed out has come back:\nThis is a." in t3.calls()[0]
+    assert lead.on.config.state in spread, "or a move right after it wakes them again"
     assert time.time() - who_hears.woken(lead.on.config.state, (lead.on.id, ME)) < 60
 
 
@@ -277,6 +282,47 @@ def test_whoever_is_above_a_lead_that_is_settled_is_known_on_other_machines(
     ids = [(lead.on.id, f"mcp:{name}") for name in ("epsilon", "beta")]
     assert found.passed == [(id_, "settled") for id_ in ids]
     assert (lead.on.id, "mcp:delta") not in seen(two).led
+
+
+def test_who_is_above_a_lead_that_was_settled_before_anybody_looked(
+    lead: Desk, writer: Desk, another: Callable[[str], Machine]
+) -> None:
+    """T3 still has it. Of each one above, on this machine and for threads of another one."""
+    two = another("two")
+    launched(two, "gamma", "STOCK: counts", "mcp:epsilon", lead.on.id)
+    launched(lead.on, "epsilon", "STOCK, all of it", "mcp:beta")
+    launched(lead.on, "delta", "ORDERS, a part", "mcp:beta")
+    for name in ("beta", "epsilon"):
+        lead.on.thread(name, own=False, settledOverride="settled")
+    two.look()
+    lead.on.look()
+    assert who_hears.leads(seen(lead.on), (lead.on.id, "mcp:beta")) == (lead.on.id, ME)
+    lead.on.meets(two)
+    lead.on.look()
+    for on in (lead.on, two):
+        lead.on.meets(two)
+        assert who_hears.leads(seen(on), (lead.on.id, "mcp:epsilon")) == (lead.on.id, "mcp:beta")  # fmt: skip
+
+
+def test_a_thread_that_has_left_before_anybody_looked_keeps_what_t3_still_says(
+    lead: Desk, another: Callable[[str], Machine]
+) -> None:
+    two, by = another("two"), {"environmentId": "environment-one", "threadId": ME}
+    gone = {"state": "departed", "environmentId": two.id, "threadId": "thread:import:5"}
+    lead.on.thread("five", own=False, delegatedFrom=by, handoff=gone)
+    lead.on.look()
+    assert who_hears.leads(seen(lead.on), (two.id, "thread:import:5")) == ("environment-one", ME)  # fmt: skip
+
+
+def test_when_somebody_was_heard_of_first_is_known_on_all_machines(
+    lead: Desk, writer: Desk, another: Callable[[str], Machine]
+) -> None:
+    lead.on.look()
+    two = another("two")
+    two.look()
+    two.meets(lead.on)
+    x = lead.on.id, "mcp:beta"
+    assert abs(seen(two).noted[x] - seen(lead.on).noted[x]) < 5
 
 
 def test_a_person_a_move_and_what_nobody_knows_are_told_apart(lead: Desk, another: Callable[[str], Machine]) -> None:  # fmt: skip

@@ -94,7 +94,7 @@ leads(world, x, at=None)                 -> address | None
 before(world, me)                        -> [address]  # in whose place I lead
 same(world, a, b)                        -> bool       # one thread before and after a move
 has_read(world, news, whom)              -> bool
-rings(world, hears, kind, x, waited)     -> bool       # whether this machine rings the owner's phone now
+rings(world, hears, kind, x, age, waited=age) -> bool  # whether this machine rings the owner's phone now
 fresh(world)                             -> bool       # the states of this machine anew from T3, 20 ms
 wake(state, world, whom, {key: line}, now, head=...) -> bool
 woken(state, whom)                       -> float
@@ -105,7 +105,9 @@ Hears(whom, how, why, passed, after)     # whom: None is the owner. passed: who 
 Only `fresh`, `wake` and `woken` look at T3 or into the store. A hook may ask all others for many threads at once.
 
 `at` is when the thing was begun or handed out, by the clock here. **It is never the time of the news.** Leave it out for all that
-a thread says: that always goes to whoever leads now. `waited` is how long nobody has heard it.
+a thread says: that always goes to whoever leads now. It decides only whose the thing is. Above that one, it is always whoever
+leads now. `waited` is how long nobody has heard it. For `rings`, `age` is how old the news is, and `waited` since when it was
+tried to wake somebody or to know how they are.
 
 ### Who leads X
 
@@ -140,7 +142,7 @@ The first that is known counts.
 | C14 | not known, and nobody leads there | the owner | `owner` |
 | C15–C17 | its machine is silent for 30 minutes, its T3 can't be read, or its state is unknown here | L. Never taken for settled | `unknown` |
 | C18 | the way up goes in a circle | the owner | `owner` |
-| C19 | isn't in the list of its machine, and the list is older than its move, its take-over or its first thread | L | `unknown` |
+| C19 | isn't in the list of its machine, and the list is older than its move, its take-over, its first thread or the first line to it | L | `unknown` |
 
 **Where X works** goes by repository, on all machines, and by project if X works in none. D1: the last one who took over a desk, if
 something of this place is on it. D2: whoever has the most open units there, then who got a line last. Then the last one who took

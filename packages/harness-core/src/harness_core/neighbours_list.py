@@ -319,24 +319,22 @@ def _desk(said: Any) -> Row:
         old, new, at = both
         return [_addresses(old), _addresses(new), _time(at)]
 
+    def led(both: Any) -> tuple[str, list[Any]]:
+        what, (lead, at) = both
+        # Nobody, if a person has begun it.
+        return _id(what), [_addresses(lead) if lead != "" else "", _time(at)]
+
+    def left(both: Any) -> tuple[str, float]:
+        return _id(both[0]), _time(both[1])
+
     with suppress(*ODD):
         return {
             "lines": _those(said["lines"], line),
             "asks": _those(said["asks"], ask),
             "marks": dict(_those([*said["marks"].items()], mark)),
             "heirs": _those(said.get("heirs", []), heir),
-            # Nobody, if a person has begun it.
-            "led": dict(
-                _those(
-                    [*said.get("led", {}).items()],
-                    lambda x: (_id(x[0]), _addresses(x[1]) if x[1] != "" else ""),
-                )
-            ),
-            "left": dict(
-                _those(
-                    [*said.get("left", {}).items()], lambda x: (_id(x[0]), _time(x[1]))
-                )
-            ),
+            "led": dict(_those([*said.get("led", {}).items()], led)),
+            "left": dict(_those([*said.get("left", {}).items()], left)),
         }
     return {}
 
