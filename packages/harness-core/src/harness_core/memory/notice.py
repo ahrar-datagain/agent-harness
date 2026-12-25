@@ -28,25 +28,34 @@ def hint(config: paths.HarnessPaths, workspace: Path) -> str:
     try:
         given = _given(config, workspace, stores.caller())
         # Every session waits for this. It counts names and shows none, so the quick look at them is enough.
-        count = sum(
-            len(_listing(store, notes.credential_word).notes) for store in given
-        )
+        counts = [
+            (store.origin, len(_listing(store, notes.credential_word).notes))
+            for store in given
+        ]
     except HarnessError as exc:
         if exc.code.startswith("workspace_policy"):
             return "Notes warning · " + render(exc)
         return ""  # `find` says what is wrong, to whoever asks
     except OSError:
         return ""
-    return HINT.format(count=f"{count:,}") if count else ""
+    if not (count := sum(number for _, number in counts)):
+        return ""
+    copied = [
+        f" {number:,} of them are for all machines, from {origin.name}."
+        for origin, number in counts
+        if origin and number
+    ]
+    return HINT.format(count=f"{count:,}") + "".join(copied)
 
 
 def _given(
     config: paths.HarnessPaths, workspace: Path, provider: str
 ) -> list[stores.Store]:
-    """The folders of notes that are there and that this caller gets, the machine-wide one too."""
+    """The folders of notes that are there and that this caller gets, the machine-wide ones too."""
     found = [
         *stores.project_stores(config, workspace),
         stores.machine_store(config),
+        stores.copy_store(config),
     ]
     return [s for s in found if s.present and stores.may_read(s, provider)]
 

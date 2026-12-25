@@ -19,9 +19,10 @@ import os
 import shlex
 import stat
 import sys
+import time
 from collections.abc import Generator, Sequence
 from pathlib import Path
-from typing import Any, BinaryIO, Final
+from typing import TYPE_CHECKING, Any, BinaryIO, Final
 
 from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
@@ -36,6 +37,9 @@ from harness_core.memory import (
     stores,
     write,
 )
+
+if TYPE_CHECKING:
+    from harness_core import shared
 
 LIMIT_MAX: Final = 50
 MANY: Final = 3_000
@@ -72,15 +76,22 @@ _HINTS: Final = {
     ),
     "memory_store_unclear": "Nobody gets these notes, and nothing is written there.",
     "memory_note_has_credential": (
-        "The note holds a token-shaped value on the line given. Take the value out and say where it is kept instead."
+        "The note holds a token-shaped value at the place given. Take the value out and say where it is kept instead."
     ),
     "memory_private_list_required": (
         "A machine-wide note must pass the leak scan with the private list, and there is no list to scan with "
-        "({where})."
+        "({where}). On other machines than the one that keeps the notes of all, that one has to be set: docs/memory.md."
+    ),
+    "memory_note_stays": (
+        "A line of the note looks like a credential, so the note would go to no other machine. It was not sent. Take the "
+        "line out and say where the value is kept instead."
+    ),
+    "memory_note_elsewhere": (
+        "This is a copy of a note that another machine keeps for all. Retire it there. From here a new note can take over "
+        "from it: harness memory add --scope machine --replaces NOTE"
     ),
     "memory_note_not_shareable": (
-        "The note does not pass the leak scan with the private list at the line given (line 0 is its name), so it "
-        "cannot be machine-wide. Record it in the project, or take the finding out."
+        "The note does not pass the leak scan with the private list at the place given, so it cannot be machine-wide. Record it in the project, or take the finding out."
     ),
     "memory_name_reserved": "That name is the index file's. Choose another.",
     "memory_name_credential": "A note whose name suggests credentials is never opened again. Choose another name.",
@@ -142,6 +153,10 @@ class Reach:
     @functools.cached_property
     def machine(self) -> stores.Store:
         return stores.machine_store(self.config, self.rules)
+
+    @functools.cached_property
+    def copy(self) -> stores.Store:
+        return stores.copy_store(self.config, self.rules)
 
     def reasons(self) -> list[tuple[str, str, str]]:
         """What is not given, why, and what would open it."""
@@ -222,6 +237,23 @@ def _hinted(config: paths.HarnessPaths) -> Generator[None]:
         if hint := _HINTS.get(exc.code):
             print("memory: " + hint.format(where=config.leak_denylist), file=sys.stderr)
         raise
+
+
+def _since(at: float) -> str:
+    from harness_core import neighbours
+
+    return neighbours.since(time.time() - at)
+
+
+def _copied(origin: stores.Origin | None) -> str:
+    """What has to be known of notes that are kept on another machine and could not be asked for."""
+    if not origin or not origin.why:
+        return ""
+    known = f"for {_since(origin.at)}" if origin.at else "ever"
+    return (
+        f"{origin.name} keeps the notes of all machines, and has given none {known}: {origin.why}. What it has said since "
+        "is not in this answer"
+    )
 
 
 def _day(ns: int) -> str:
@@ -361,6 +393,9 @@ def _item(
     }
     text = f"{seen.note.name}: {seen.note.description}"
     wide = "  (machine-wide)" if seen.store.scope == "machine" else ""
+    if origin := seen.store.origin:
+        wide = f"  (machine-wide, from {origin.name}, {_since(origin.at)} ago)"
+        item |= {"from": origin.name, "asked_at": origin.at, "number": seen.sha}
     lines = [
         f"{seen.note.type}  {_day(seen.at)}  {seen.path}{wide}",
         *([f"{standing}: {said}" if standing == "old" else said] if said else []),
@@ -394,6 +429,13 @@ def _looked(reach: Reach, args: argparse.Namespace) -> list[ask.Folder]:
                 if screen.no_list
                 else f"memory: {out[-1].withheld} machine-wide note(s) withheld: "
                 "they do not pass the leak scan with the private list",
+                file=sys.stderr,
+            )
+        out.append(ask.look(reach.config, reach.copy))
+        if (odd := out[-1].withheld) and (origin := reach.copy.origin):
+            print(
+                f"memory: {odd} note(s) in {reach.copy.folder} are not as they came from {origin.name}, and are not given. "
+                "The next visit there brings them back.",
                 file=sys.stderr,
             )
     return out
@@ -441,6 +483,8 @@ def _said_about(
         )
     if not all(f.steady for f in looked):
         out.append(_CHANGING)
+    if args.scope != "project" and (behind := _copied(reach.copy.origin)):
+        out.append(behind)
     # Only where that search answers: the daily text is set up here and is for whoever asks. No other command loads this.
     from harness_core import history_state
 
@@ -526,6 +570,7 @@ def _describe(folder: ask.Folder) -> dict[str, Any]:
     types = [one.note.type for one in seen if one.current]
     return {
         "scope": store.scope,
+        "from": store.origin and dataclasses.asdict(store.origin),
         "folder": str(store.folder),
         "present": store.present,
         "notes": len(seen),
@@ -583,6 +628,9 @@ def _count(folder: Path) -> int:
 
 def _store_lines(info: dict[str, Any]) -> list[str]:
     title = "machine-wide notes" if info["scope"] == "machine" else "project notes"
+    origin: dict[str, Any] | None = info["from"]
+    if origin:
+        title += f" from {origin['name']}"
     head = f"{title}: {info['folder']}"
     if not info["present"]:
         return [head + ": no notes folder"]
@@ -604,9 +652,9 @@ def _store_lines(info: dict[str, Any]) -> list[str]:
             "  WARNING: the notes were being changed all the while, so these numbers are not exact"
         )
     if info["withheld"]:
-        out.append(
-            f"  withheld, because they do not pass the leak scan with the private list: {info['withheld']}"
-        )
+        why = "are not as they came" if origin else "do not pass the leak scan"
+        why += "" if origin else " with the private list"
+        out.append(f"  withheld, because they {why}: {info['withheld']}")
     if info["not_searched"]:
         out.append(
             f"  over the size limit, so found by name and description only: {info['not_searched']}"
@@ -643,17 +691,42 @@ def _store_lines(info: dict[str, Any]) -> list[str]:
     return out
 
 
+def _place(config: paths.HarnessPaths) -> shared.Place | None:
+    """The machine that keeps the notes of all. It is loaded only for whoever needs it."""
+    from harness_core import shared
+
+    return shared.place(config)
+
+
+def _known(copy: stores.Store) -> bool:
+    return bool(copy.origin and copy.origin.name)
+
+
+def _reached(config: paths.HarnessPaths) -> tuple[list[tuple[str, str]], int]:
+    """On the machine that keeps the notes of all: which others have them. Nothing anywhere else."""
+    place = _place(config)
+    if not place or not place.here:
+        return [], 0
+    from harness_core import shared_notes
+
+    return shared_notes.reached(config)
+
+
 def _status(args: argparse.Namespace) -> int:
     reach = _reach()
     screen = sharing.Screen(reach.config)
     described = [_describe(ask.look(reach.config, store)) for store in reach.given]
     described.append(_describe(ask.look(reach.config, reach.machine, screen=screen)))
+    copy, (reached, stay) = reach.copy, _reached(reach.config)
+    copied = _describe(ask.look(reach.config, copy)) if _known(copy) else None
     if args.json:
         document = {
             "provider": reach.provider,
             "project": reach.project(),
             "stores": described[:-1],
             "machine": described[-1],
+            "copy": copied,
+            "reached": dict(reached),
             "policy": described[-1]["policy"],
         }
         print(json.dumps(sharing.values(document), indent=1))
@@ -671,6 +744,18 @@ def _status(args: argparse.Namespace) -> int:
         readers = policy.in_words(rules["project_readers"])
         if info["scope"] == "project":
             lines.append(f"  for {readers}; old after {rules['old_after_days']} days")
+    if stay:
+        lines.append(
+            f"  {stay} note(s) stay here and go to no other machine: a line in them looks like a credential, or they are "
+            "withheld here too"
+        )
+    lines += [f"  {name} {what}" for name, what in reached]
+    if copied and copy.origin:
+        lines += _store_lines(copied) if copy.present else []
+        when = f"{_since(copy.origin.at)} ago" if copy.origin.at else "never"
+        lines.append(f"  asked {copy.origin.name} successfully: {when}")
+        lines += [f"  WARNING: {said}"] if (said := _copied(copy.origin)) else []
+        described.append(copied)
     total = sum(info["notes"] for info in described)
     if total >= MANY:
         lines.append(
@@ -744,6 +829,8 @@ def _add(args: argparse.Namespace) -> int:
     with _hinted(config):
         body = _body(reach, args.body_file, target.rules.max_note_bytes)
         draft = write.Draft(args.name, args.description, args.type, body)
+        if machine and (place := _place(config)) and not place.here:
+            return _send(args, reach, place, draft)
         if machine:
             config.ensure_state_dir(target.folder)
             target = stores.machine_store(config, reach.rules)
@@ -792,11 +879,59 @@ def _add(args: argparse.Namespace) -> int:
     return code
 
 
+def _send(
+    args: argparse.Namespace, reach: Reach, place: shared.Place, draft: write.Draft
+) -> int:
+    """Record a machine-wide note on the machine that keeps them for all. Only that one can screen it."""
+    from harness_core import shared, shared_notes
+
+    write.ready(draft, reach.rules)
+    try:
+        said = shared_notes.send(reach.config, place, draft, args.replaces)
+    except shared.No as no:
+        print(
+            f"memory: {place.name} keeps the notes of all machines, and has not said that it took this one: {no}. Run the "
+            "same command again later. Nothing is recorded twice.",
+            file=sys.stderr,
+        )
+        raise HarnessError("memory_place_no_answer") from None
+    path = stores.copy_folder(reach.config) / said["name"]
+    old, again = said["replaced"], said["again"]
+    code = 0
+    if args.replaces and not old and not again:
+        code = 1 if said["confirmed"] else os.EX_TEMPFAIL
+    if args.json:
+        document = {
+            **{"path": str(path), "scope": "machine", "from": place.name},
+            **{"replaced": old or None, "again": again},
+            **{"confirmed": said["confirmed"], "beside": said["beside"]},
+        }
+        print(json.dumps(sharing.values(document), indent=1))
+        return code
+    first = "was recorded already" if again else "recorded"
+    lines = [
+        f"{first}: {path}  (machine-wide, kept on {place.name})",
+        "The other machines get it within 5 minutes where an agent works, else when the next one starts there.",
+    ]
+    if old:
+        lines.append(f"replaced: {old}. It is no longer given as current anywhere")
+    if beside := said["beside"]:
+        lines.append(
+            f"note: {', '.join(beside)} had already taken over from it. All of them are current"
+        )
+    if code == os.EX_TEMPFAIL:
+        lines.append(f"whether it replaced the old note is not known: {_CHANGING}")
+    elif code:
+        lines.append("not replaced: one of the two was changed in the same moment")
+    print("\n".join(map(sharing.line, lines)))
+    return code
+
+
 def _named(reach: Reach, given: str) -> tuple[stores.Store, str]:
     """The one note that somebody named, of those that the caller gets."""
     here: list[tuple[stores.Store, str]] = []
     why = "no_such_note"
-    for store in (*reach.given, reach.machine):
+    for store in (*reach.given, reach.machine, reach.copy):
         if store.present:
             try:
                 here.append((store, retire.inside(reach.config, store, given)[0]))
@@ -807,6 +942,8 @@ def _named(reach: Reach, given: str) -> tuple[stores.Store, str]:
         raise HarnessError("memory_note_ambiguous", detail={"count": len(here)})
     if not here:
         raise HarnessError("memory_note_not_found", detail={"reason": why})
+    if origin := here[0][0].origin:
+        raise HarnessError("memory_note_elsewhere", detail={"machine": origin.name})
     return here[0]
 
 

@@ -577,7 +577,7 @@ def test_add_refuses_loudly_and_writes_nothing(
     assert code == 1 and not out
     assert (
         "code=memory_note_has_credential" in err
-        and "line=10" in err
+        and "in=body line=1 " in err
         and "pattern=token.dsn" in err
     )
     assert "Take the value out" in err and secret not in err

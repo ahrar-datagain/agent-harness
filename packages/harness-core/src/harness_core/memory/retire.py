@@ -112,7 +112,8 @@ def inside(
     if store.scope == "machine":
         text = file.data.decode("utf-8", errors="replace")
         note = notes.read(text, file=path.name).note
-        if not (file.whole and sharing.Screen(config).passes(rel, file.data, note)):
+        screen = sharing.screen(config, store)
+        if not (file.whole and screen.passes(rel, file.data, note)):
             raise refuse("no_such_note")
     return rel, file
 

@@ -29,7 +29,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, cast
+from typing import Any, Final, cast
 
 from harness_core import actor, files, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
@@ -60,6 +60,17 @@ _UNSAFE: Final = {
 
 
 @dataclass(frozen=True)
+class Origin:
+    """The machine that keeps the machine-wide notes of all, as far as this one has heard from it."""
+
+    name: str
+    at: float
+    """When it has said last which notes hold. 0: never."""
+    why: str = ""
+    """Why it has said nothing since."""
+
+
+@dataclass(frozen=True)
 class Store:
     scope: str
     """``project`` or ``machine``."""
@@ -79,6 +90,8 @@ class Store:
     gives away: neither what is in it, nor where its main checkout is."""
     base: Path | None = None
     """No name on the way from here down to ``folder`` may be a link. Without it only ``folder`` itself may not."""
+    origin: Origin | None = None
+    """The other machine whose notes these are. What is here is a copy, and nobody changes it here."""
 
     @property
     def why(self) -> str:
@@ -349,6 +362,36 @@ def machine_store(
             opened is not None,
             rules=policy or MemoryPolicy(),
             base=config.state,
+        )
+
+
+def copied(config: paths.HarnessPaths) -> dict[str, Any]:
+    """What the other machine has said about the notes of which a copy lies here (`shared_notes`). Nothing, if that cannot
+    be read: the next visit writes it anew."""
+    with contextlib.suppress(OSError, HarnessError):
+        said: object = files.read_state(copy_folder(config).parent / "said.json")
+        if isinstance(said, dict):
+            return cast(dict[str, Any], said)
+    return {}
+
+
+def copy_folder(config: paths.HarnessPaths) -> Path:
+    return config.memory_dir / "machine" / "copy" / "notes"
+
+
+def copy_store(config: paths.HarnessPaths, policy: MemoryPolicy | None = None) -> Store:
+    """The machine-wide notes that another machine keeps for all."""
+    said, folder = copied(config), copy_folder(config)
+    with files.open_dir_below(folder, base=config.state) as opened:
+        return Store(
+            "machine",
+            folder,
+            opened is not None and bool(said.get("at")),
+            rules=policy or MemoryPolicy(),
+            base=config.state,
+            origin=Origin(
+                str(said.get("from", "")), said.get("at", 0), str(said.get("why", ""))
+            ),
         )
 
 

@@ -141,7 +141,10 @@ def test_a_token_shaped_value_is_refused_and_a_credential_sentence_is_only_repor
     with pytest.raises(HarnessError) as caught:
         write.add(config, store, draft(body=f"first\nConnect with {dsn}\n"))
     assert code_of(caught) == "memory_note_has_credential"
-    assert caught.value.detail == {"line": 11, "pattern": "token.dsn", "count": 1}
+    assert caught.value.detail == {
+        **{"in": "body", "line": 2},
+        **{"pattern": "token.dsn", "count": 1},
+    }
     assert not list(store.folder.iterdir())
     said = write.add(
         config,
@@ -416,7 +419,10 @@ def test_a_machine_wide_note_must_pass_the_leak_scan_with_the_private_list(
     with pytest.raises(HarnessError) as caught:
         write.add(config, target, draft(body="As Zorblatt Industries does.\n"))
     assert code_of(caught) == "memory_note_not_shareable"
-    assert caught.value.detail == {"line": 10, "pattern": "denylist:L1", "count": 1}
+    assert caught.value.detail == {
+        **{"in": "body", "line": 1},
+        **{"pattern": "denylist:L1", "count": 1},
+    }
     with pytest.raises(HarnessError) as caught:
         write.add(config, target, draft("zorblatt-industries"))
     assert code_of(caught) == "memory_note_not_shareable"

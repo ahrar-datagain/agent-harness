@@ -89,7 +89,7 @@ class Folder:
     unread: int = 0
     """Notes that this user may not open, or that kept changing."""
     withheld: int = 0
-    """Machine-wide notes that do not pass the leak scan with the private list now."""
+    """Machine-wide notes that do not pass the leak scan with the private list now. Of a copy: that are not as they came."""
 
     @property
     def unreadable(self) -> int:
@@ -151,7 +151,7 @@ def look(
     config: paths.HarnessPaths,
     store: stores.Store,
     *,
-    screen: sharing.Screen | None = None,
+    screen: sharing.Screen | sharing.Vouched | None = None,
     run: str = "",
 ) -> Folder:
     """Read every note of a store, as one moment shows it.
@@ -163,6 +163,7 @@ def look(
         return Folder(store)
     most, found = store.rules.max_note_bytes, Folder(store, steady=False)
     files: dict[str, folders.File | None] = {}
+    screen = screen or sharing.screen(config, store)
     with folders.opened(store) as top:
         for _ in range(TRIES):
             files.clear()
@@ -178,7 +179,6 @@ def look(
             found.steady = found.listing == folders.listing(top)
             if found.steady:
                 break
-    screen = screen or sharing.Screen(config)
     for rel, file in files.items():
         if file is None:
             found.unread += 1

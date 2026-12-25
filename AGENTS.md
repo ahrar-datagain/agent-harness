@@ -62,7 +62,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/consult.py` — Cross-provider architecture-grounded & multimodal review/second-opinion router
 - `packages/harness-core/src/harness_core/sensors.py` — Fast architectural AST/static sensors (`arch.*`)
 - `packages/harness-core/src/harness_core/telemetry.py` — Bounded local telemetry & scoreboard (`harness stats`)
-- `packages/harness-core/src/harness_core/memory/` — Notes found by asking: whose they are and who reads them (`stores.py`), one look at them and which still hold (`ask.py`), what may leave (`sharing.py`)
+- `packages/harness-core/src/harness_core/memory/` — Notes found by asking: whose they are and who reads them (`stores.py`), one look at them and which still hold (`ask.py`), what may leave (`sharing.py`); `shared_notes.py` brings the machine-wide ones to [all machines](docs/memory.md#on-all-machines)
 - `packages/harness-core/src/harness_core/tasks.py` — Lightweight Beads-style task graph (`harness task`)
 - `packages/harness-core/src/harness_core/evals_api.py` — Failure-to-eval calibration & capture (`harness eval`)
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse

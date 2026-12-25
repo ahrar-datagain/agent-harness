@@ -13,14 +13,14 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
-from harness_core.memory import ask, notes, retire, sharing, stores
+from harness_core.memory import ask, notes, policy, retire, sharing, stores
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NOT_TEXT: Final = frozenset(
@@ -94,11 +94,19 @@ def render(draft: Draft, *, now_ns: int, supersedes: str = "") -> str:
     return "\n".join(lines) + "\n" + (f"\n{body}\n" if body else "")
 
 
-def _acceptable(
-    config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str
-) -> None:
-    """Refuse a note that is too large, holds a token, or may not be machine-wide."""
-    data, limit = text.encode("utf-8"), store.rules.max_note_bytes
+def _place(draft: Draft, text: str, line: int) -> dict[str, int | str]:
+    """A line of the file, as whoever writes the note knows it: they have seen the body and never the file. Line 0 is the
+    file's name."""
+    head = text.index("\n---\n") + len("\n---\n")
+    above = text.count("\n", 0, head) + 1
+    if line <= above:
+        return {"in": {0: "name", 2: "name", 3: "description"}.get(line, "head")}
+    blank = len(draft.body) - len(draft.body.lstrip("\r\n"))
+    return {"in": "body", "line": line - above + draft.body.count("\n", 0, blank)}
+
+
+def _fits(draft: Draft, text: str, rules: policy.MemoryPolicy) -> bytes:
+    data, limit = text.encode("utf-8"), rules.max_note_bytes
     if len(data) > limit:
         raise _refuse("memory_note_too_large", bytes=len(data), max=limit)
     shapes = notes.token_shape_hits(text)
@@ -106,10 +114,18 @@ def _acceptable(
         first = shapes[0]
         raise _refuse(
             "memory_note_has_credential",
-            line=first.line,
+            **_place(draft, text, first.line),
             pattern=first.pattern_id,
             count=len(shapes),
         )
+    return data
+
+
+def _acceptable(
+    config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str
+) -> None:
+    """Refuse a note that is too large, holds a token, or may not be machine-wide."""
+    data = _fits(draft, text, store.rules)
     if store.scope != "machine":
         return
     screen = sharing.rules(config)
@@ -117,13 +133,44 @@ def _acceptable(
         raise _refuse("memory_private_list_required")
     found = sharing.hits(screen, f"{draft.name}.md", data)
     if found:
-        # Line 0 is the file name; the note's own lines are counted from 1.
         raise _refuse(
             "memory_note_not_shareable",
-            line=found[0].line - 1,
+            **_place(draft, text, found[0].line - 1),
             pattern=found[0].pattern_id,
             count=len(found),
         )
+
+
+def ready(draft: Draft, rules: policy.MemoryPolicy) -> None:
+    """Refuse here what the machine that keeps the notes of all would not give to anybody: so a secret never leaves this
+    machine."""
+    check(draft)
+    text = render(draft, now_ns=0)
+    _fits(draft, text, rules)
+    if notes.read(text, file=f"{draft.name}.md").hidden:
+        # One that is only seen with name and description side by side has no line of its own.
+        first = min(notes.visible(text)[1], default=3)
+        raise _refuse("memory_note_stays", **_place(draft, text, first))
+
+
+def recorded(
+    config: paths.HarnessPaths, store: stores.Store, draft: Draft, replaces: str
+) -> bool:
+    """Whether the note of this name is this very draft. Then somebody has asked twice, because no answer came."""
+    try:
+        rel, file = retire.inside(config, store, draft.name)
+        old = retire.inside(config, store, replaces)[0] if replaces else ""
+    except HarnessError:
+        return False
+    text = file.data.decode("utf-8", errors="replace")
+    stamp = re.search(r"^  modified: (\S+)$", text, re.MULTILINE)
+    said = notes.read(text, file=rel).supersedes
+    if not stamp or said.partition(" ")[2] != old:
+        return False
+    then = datetime.fromisoformat(stamp[1])
+    since = then - datetime.fromtimestamp(0, UTC)
+    now_ns = since // timedelta(microseconds=1) * 1000
+    return render(draft, now_ns=now_ns, supersedes=said) == text
 
 
 def add(

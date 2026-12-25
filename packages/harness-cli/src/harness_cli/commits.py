@@ -1,6 +1,6 @@
 """harness commits: every commit goes to one place by itself. Here a person sees whether it does.
 
-`take`, `give` and `secret` are typed by nobody. Another machine of the same owner starts them there over ssh."""
+`take`, `give`, `notes` and `secret` are typed by nobody. Another machine of the same owner starts them there over ssh."""
 
 import argparse
 import json
@@ -147,6 +147,10 @@ def run(argv: Sequence[str]) -> int:
         return shared_take.take(config)
     if [*argv] == ["give"]:
         return shared_give.give(config)
+    if [*argv] == ["notes"]:
+        from harness_core import shared_notes
+
+        return shared_notes.give(config)
     if [*argv] == ["secret"]:
         return shared.hold(config)
     if [*argv] == ["stay"]:
