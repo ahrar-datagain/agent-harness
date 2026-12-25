@@ -12,6 +12,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -202,16 +203,22 @@ def kept(machine: Machine) -> Machine:
     if _ALONE not in machine.reach or not place.is_dir():
         return machine
     place /= "harness-ssh"
-    place.mkdir(mode=0o700, exist_ok=True)
     name = hashlib.sha256("\0".join(machine.reach).encode()).hexdigest()[:16]
     over = tuple(f"-oControlPath={place / name}" if one == _ALONE else one for one in machine.reach)  # fmt: skip
     at = over.index("--")
     quiet: Mapping[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}  # fmt: skip
-    with (place / f"{name}.lock").open("w") as lock, suppress(OSError, subprocess.TimeoutExpired):  # fmt: skip
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=5, **quiet):
-            start = ("-oControlMaster=yes", "-oControlPersist=120", "-fN")
-            subprocess.call([*over[:at], *start, *over[at:]], timeout=20, **quiet)
+    try:
+        place.mkdir(mode=0o700, exist_ok=True)
+        with (place / f"{name}.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=5, **quiet):
+                start = ("-oControlMaster=yes", "-oControlPersist=120", "-fN")
+                if subprocess.call(
+                    [*over[:at], *start, *over[at:]], timeout=20, **quiet
+                ):
+                    return machine
+    except OSError, subprocess.TimeoutExpired:
+        return machine
     return replace(machine, reach=over)
 
 

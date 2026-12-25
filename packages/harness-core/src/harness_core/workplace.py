@@ -1,13 +1,11 @@
-"""Folders in which a check can start at once: the files of a commit, its packages, and what Python has compiled before.
+"""Folders in which a check can start at once with the files of a commit and its packages.
 
 Each machine keeps a few places for each project and kind. A place has the same path every time, and one run has it at a
-time. From run to run only what differs is written. What a run has left is removed, but for what is safe to keep:
-
-- packages, as long as every file that decides about them is the same, and nobody has changed them,
-- `__pycache__`, as long as the source file has not been touched since.
+time. From run to run only what differs is written. A place keeps its own packages for as long as their inputs and
+the installed files are unchanged.
 
 **A place that could be wrong is made new and not used**: its holder was ended, or it could not be tidied up. With
-`cold` nothing of an earlier run is used but the installed Python packages. That is for a release.
+`cold` the folder and packages are always fresh.
 
 The files come from a store of this machine (`put`), to which only what is new travels (`bring`). No commit goes along,
 so no name, no address and no history. A store is for one day. After two more it is removed.
@@ -23,20 +21,27 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Final
+from typing import IO, TYPE_CHECKING, Any, Final
 
 from harness_core import content
 from harness_core.errors import HarnessError
+from harness_core.files import read_state
+from harness_core.paths import safe_name
+from harness_core.processes import finish_group
+
+if TYPE_CHECKING:
+    from harness_core.run_service import Stop
+    from harness_core.trip import Machine
 
 ROOT: Final = Path("~/harness-places")
 _DAY_S: Final = 86_400
 _STORE_DAYS: Final = 2
 _PLACE_DAYS: Final = 2
-_PACKAGE_DAYS: Final = 14
 _TOLD: Final = 40  # So many of the last trees are named to whoever wants to bring one.
 _BASES: Final = 9  # A changed file is written against these. Git looks at no more.
 _BUILD_S: Final = 1500
@@ -76,6 +81,17 @@ class Place:
 
 
 # --- the store ------------------------------------------------------------------------------------------------------
+
+
+def bring(
+    repo: Path, commit: str, machine: Machine, project: str, stop: Stop | None = None
+) -> int:
+    """Send a commit to the chosen machine before taking a place. Return the number of pack bytes sent."""
+    # Only the sender has the machine settings. The receiver gets a small part of the harness.
+    from harness_core import machines, trip
+
+    safe_name(project, what="project")
+    return trip.bring(repo, commit, machines.kept(machine), project, stop)
 
 
 def _git(
@@ -118,6 +134,7 @@ def _lock(path: Path, how: int) -> Generator[bool]:
 
 def _today(root: Path, project: str) -> Path:
     """What the store of today and its lock are called, without their endings."""
+    safe_name(project, what="project")
     return root / "stores" / project / time.strftime("%Y-%m-%d", time.gmtime())
 
 
@@ -131,20 +148,23 @@ def _stores(root: Path, project: str) -> list[Path]:
     return []
 
 
-def _rows(store: Path) -> list[list[str]]:
-    """A commit and its tree in each row, the newest last."""
-    try:
-        rows = [line.split() for line in (store / "known").read_text().splitlines()]
-    except FileNotFoundError:
-        return []
-    return [row for row in rows if len(row) == 2]
+def _ref(commit: str) -> str:
+    return "refs/trees/" + safe_name(commit, what="commit")
 
 
 def known(root: Path, project: str) -> list[str]:
-    """The last trees that are in the store of today, the newest last. Whoever brings a new one leaves out what is in them."""
-    today = _today(root, project).with_suffix(".git")
-    trees = dict.fromkeys(tree for _, tree in reversed(_rows(today)))
-    return [*trees][:_TOLD][::-1]
+    """A bounded tail of hints. The actual names of queued commits are Git refs, independent of these hints."""
+    log = _today(root, project).with_suffix(".git") / "known"
+    try:
+        with log.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - _TOLD * 65))
+            return [
+                row.decode()
+                for row in stream.read().splitlines()
+                if len(row) in (40, 64)
+            ][-_TOLD:]
+    except FileNotFoundError:
+        return []
 
 
 def packed(repo: Path, tree: str, there: Iterable[str]) -> Generator[bytes]:
@@ -184,19 +204,23 @@ def put(root: Path, project: str, commit: str, tree: str, pack: IO[bytes]) -> No
     """Take what has been brought into the store of today, and prove that nothing of the tree is missing.
 
     Two may do that at once: Git gives an object its name only when it is whole."""
+    ref = _ref(commit)
     day = _today(root, project)
     store = day.with_suffix(".git")
     with _lock(day.with_suffix(".lock"), fcntl.LOCK_SH):
         if not (store / "HEAD").exists():
             new = Path(tempfile.mkdtemp(prefix="new-", dir=store.parent))
-            _git(new, "init", "-q", "--bare", "--template=")
-            # It can be filled again at any time, so nobody waits for the disk.
-            _git(new, "config", "core.fsync", "none")
-            _git(new, "config", "gc.auto", "0")
             try:
+                _git(new, "init", "-q", "--bare", "--template=")
+                _git(new, "config", "core.fsync", "none")
+                _git(new, "config", "gc.auto", "0")
                 new.rename(store)
             except OSError:
-                shutil.rmtree(new)  # Somebody else was first.
+                if not (store / "HEAD").exists():
+                    raise
+            finally:
+                if new.exists():
+                    shutil.rmtree(new)
         # By its number: Git goes on where the file stands, and Python may have read ahead.
         os.lseek(pack.fileno(), 0, os.SEEK_SET)
         if int.from_bytes(os.pread(pack.fileno(), 4, 8)) > 2000:
@@ -204,25 +228,23 @@ def put(root: Path, project: str, commit: str, tree: str, pack: IO[bytes]) -> No
         else:
             _git(store, "unpack-objects", "-q", source=pack)
         _git(store, "rev-list", "--objects", "--quiet", tree)
-        with open(store / "known", "a") as rows:
-            rows.write(f"{commit} {tree}\n")
+        _git(store, "update-ref", ref, tree)
+        with (store / "known").open("a") as rows:
+            rows.write(f"{tree}\n")
 
 
 def has(root: Path, project: str, commit: str, tree: str) -> bool:
-    """Whether it was brought today already. It stays for two more days."""
-    today = _stores(root, project)[:1]
-    return any(
-        [commit, tree] in _rows(store)
-        for store in today
-        if store == _today(root, project).with_suffix(".git")
-    )
-
-
-def forget_store(root: Path, project: str) -> None:
-    """Something in the store of today is wrong. The next one who brings something fills a new one."""
-    day = _today(root, project)
-    with _lock(day.with_suffix(".lock"), fcntl.LOCK_EX):
-        _away(root, day.with_suffix(".git"))
+    """A ref alone does not prove that the objects it names are still present."""
+    today = _today(root, project).with_suffix(".git")
+    if not today.is_dir():
+        return False
+    try:
+        if _git(today, "rev-parse", "--verify", _ref(commit)).strip() != tree.encode():
+            return False
+        _git(today, "rev-list", "--objects", "--quiet", tree)
+    except HarnessError:
+        return False
+    return True
 
 
 # --- tidying up -----------------------------------------------------------------------------------------------------
@@ -235,7 +257,7 @@ def _away(root: Path, path: Path) -> None:
         return
     old = root / "old"
     old.mkdir(parents=True, exist_ok=True)
-    path.rename(Path(tempfile.mkdtemp(dir=old)) / path.name)
+    path.rename(old / uuid.uuid4().hex)
 
 
 def _remove(path: Path) -> None:
@@ -251,106 +273,96 @@ def _remove(path: Path) -> None:
                 act(name)
 
     shutil.rmtree(path, onexc=let_in)
+    if path.exists():
+        raise HarnessError("workplace_not_clean")
 
 
-def _swept(top: Path, files: Files, keep: frozenset[str]) -> None:
-    """Remove whatever is neither in the commit nor kept. What a file has in it is Git's to look at."""
+def _swept(top: Path, files: Files) -> None:
+    """Nothing untracked survives, except installed packages beside their manifest."""
     folders = {b""}
     for name in files:
         while (name := os.path.dirname(name)) not in folders:
             folders.add(name)
+    node = bool({b"pnpm-lock.yaml", b"package-lock.json"} & files.keys())
     left = [b""]
     while left:
         base = left.pop()
         here = os.path.join(os.fsencode(top), base)
         with os.scandir(here) as entries:
-            for entry in list(entries):
+            for entry in entries:
                 name = os.path.join(base, entry.name)
-                inside = entry.is_dir(follow_symlinks=False)
-                if inside and name in folders:
-                    if (
-                        stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode) & 0o700
-                        != 0o700
+                if entry.is_dir(follow_symlinks=False):
+                    if name in folders:
+                        if (
+                            stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode)
+                            != 0o755
+                        ):
+                            os.chmod(entry.path, 0o755)
+                        left.append(name)
+                    elif not (
+                        node
+                        and entry.name == b"node_modules"
+                        and os.path.join(base, b"package.json") in files
                     ):
-                        os.chmod(entry.path, 0o755)
-                    left.append(name)
-                elif inside and os.fsdecode(entry.name) in keep:
-                    if entry.name == os.fsencode(_CACHE):
-                        _compiled(Path(os.fsdecode(entry.path)), base, files)
-                elif inside:
-                    _remove(Path(os.fsdecode(entry.path)))
+                        _remove(Path(os.fsdecode(entry.path)))
                 elif name not in files:
                     os.unlink(entry.path)
-
-
-def _compiled(cache: Path, base: bytes, files: Files) -> None:
-    """Python believes a compiled file by the second and the size of its source. Two versions can have both. So only one
-    stays that was written after its source was last touched, which no program can pretend."""
-    for one in list(os.scandir(cache)):
-        source = one.name.split(".", 1)[0] + ".py"
-        try:
-            fresh = (
-                os.path.join(base, os.fsencode(source)) in files
-                and one.is_file(follow_symlinks=False)
-                and os.lstat(cache.parent / source).st_ctime_ns
-                < one.stat(follow_symlinks=False).st_mtime_ns
-            )
-        except FileNotFoundError:
-            fresh = False
-        if not fresh and one.is_dir(follow_symlinks=False):
-            _remove(Path(one.path))
-        elif not fresh:
-            os.unlink(one.path)
+                elif entry.is_file(follow_symlinks=False):
+                    mode = 0o755 if files[name][0] == b"100755" else 0o644
+                    if stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode) != mode:
+                        os.chmod(entry.path, mode)
 
 
 def _tidy(root: Path) -> None:
     """Remove what nobody has used for days, and what was taken out of the way. Nobody waits for it."""
     now = time.time()
-    with suppress(FileNotFoundError):
-        for one in (root / "old").iterdir():
-            _remove(one)
     with _lock(root / "tidy.lock", fcntl.LOCK_EX | fcntl.LOCK_NB) as mine:
-        marker = root / "tidied"
-        if not mine or (marker.exists() and now - marker.stat().st_mtime < 3600):
+        if not mine:
             return
-        marker.touch()
-        # By its name, and not by the time of its folder: that one doesn't move when something is stored deeper in it.
-        first = time.strftime("%Y-%m-%d", time.gmtime(now - _STORE_DAYS * _DAY_S))
-        for lock in root.glob("stores/*/*.lock"):
-            if lock.stem < first:
+        marker = root / "tidied"
+        if not marker.exists() or now - marker.stat().st_mtime > 3600:
+            first = time.strftime("%Y-%m-%d", time.gmtime(now - _STORE_DAYS * _DAY_S))
+            for lock in root.glob("stores/*/*.lock"):
+                if lock.stem < first:
+                    with _lock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB) as free:
+                        if free:
+                            _away(root, lock.with_suffix(".git"))
+                            lock.unlink()
+            for lock in root.glob("places/*/*/*.lock"):
                 with _lock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB) as free:
                     if free:
-                        _away(root, lock.with_suffix(".git"))
-                        lock.unlink()
-        for lock in root.glob("places/*/*.lock"):
-            said = lock.with_suffix(".json")
-            if said.exists() and now - said.stat().st_mtime > _PLACE_DAYS * _DAY_S:
-                with _lock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB) as free:
-                    if free:
-                        _all_away(root, lock.with_suffix(""))
-        for done in root.glob("packages/*/.complete"):
-            if now - done.stat().st_mtime > _PACKAGE_DAYS * _DAY_S:
-                with _lock(
-                    done.parent.with_suffix(".lock"), fcntl.LOCK_EX | fcntl.LOCK_NB
-                ) as free:
-                    if free:
-                        _away(root, done.parent)
-        # What a run left that was ended. A command has its temporary files for a day at most.
-        for one in (
-            *root.glob("tmp/*"),
-            *root.glob("cold/*"),
-            *root.glob("stores/*/new-*"),
-        ):
-            if now - one.stat().st_mtime > _DAY_S:
-                _away(root, one)
-    with suppress(FileNotFoundError):
-        for one in (root / "old").iterdir():
-            _remove(one)
+                        said = lock.with_suffix(".json")
+                        touched = (said if said.exists() else lock).stat().st_mtime
+                        if now - touched > _PLACE_DAYS * _DAY_S:
+                            _all_away(root, lock.with_suffix(""))
+            for one in root.glob("cold/*"):
+                if now - one.stat().st_mtime > _DAY_S:
+                    with _lock(one / "lock", fcntl.LOCK_EX | fcntl.LOCK_NB) as free:
+                        if free:
+                            _away(root, one)
+            for one in root.glob("stores/*/new-*"):
+                if now - one.stat().st_mtime > _DAY_S:
+                    _away(root, one)
+            marker.touch()
+        for one in root.glob("old/*"):
+            if one.is_dir():
+                _remove(one)
+            else:
+                one.unlink()
 
 
 def _all_away(root: Path, place: Path) -> None:
     """A place with all that is kept beside it, but for its lock."""
-    for end in ("", ".env", ".bin", ".index", ".json"):
+    for end in (
+        "",
+        ".env",
+        ".bin",
+        ".index",
+        ".index.lock",
+        ".json",
+        ".json.new",
+        ".tmp",
+    ):
         _away(root, place.with_name(place.name + end))
 
 
@@ -376,17 +388,20 @@ def _call(argv: Sequence[str | Path], folder: Path, env: Mapping[str, str]) -> N
     tool = Path(argv[0]).name
     with tempfile.TemporaryFile() as said:
         try:
-            done = subprocess.run(
+            with subprocess.Popen(
                 argv,
                 cwd=folder,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=said,
                 stderr=said,
-                timeout=_BUILD_S,
-                check=False,
+                start_new_session=True,
                 umask=0o022,
-            ).returncode
+            ) as child:
+                try:
+                    done = child.wait(timeout=_BUILD_S)
+                finally:
+                    finish_group(child)
         except OSError, subprocess.TimeoutExpired:
             done = -1
         if done:
@@ -403,64 +418,56 @@ def _python(
     root: Path, top: Path, files: Files, version: str, said: dict[str, Any], own: Path
 ) -> dict[str, str]:
     """The packages of Python, as `.venv` at the top of the project."""
-    env, uv = {**os.environ, "UV_PYTHON_DOWNLOADS": "automatic"}, _uv()
-    if b"uv.lock" in files:
-        # The project itself is installed there by its path. So each place has its own, and uv changes only what differs.
-        made, key = own, _key(files, _PYTHON)
-        if said.get("python") != key or not made.exists():
-            said["python"] = ""
+    env = {**os.environ, "UV_PYTHON_DOWNLOADS": "automatic", "UV_LINK_MODE": "copy"}
+    uv = _uv()
+    key = _key(files, _PYTHON, version, uv)
+    if (
+        said.get("python") != key
+        or not own.is_dir()
+        or _seen([own], python=True) != said.get("installed")
+    ):
+        _away(root, own)
+        choose = (
+            ["--python", version] if version and b".python-version" not in files else []
+        )
+        if b"uv.lock" in files:
             _call(
-                [uv, "sync", "--locked", "--quiet"],
+                [uv, "sync", "--locked", "--quiet", *choose],
                 top,
-                env | {"UV_PROJECT_ENVIRONMENT": str(made)},
+                env | {"UV_PROJECT_ENVIRONMENT": str(own)},
             )
-            said["python"] = key
-    else:
-        wanted = next(
-            name
-            for name in ("requirements-test.txt", "requirements.txt")
-            if name.encode() in files
-        )
-        bound = "constraints/api.txt"
-        more = (
-            ["-c", bound]
-            if wanted == "requirements.txt" and bound.encode() in files
-            else []
-        )
-        made = root / "packages" / f"py-{_key(files, _PYTHON, version)}"
-        with _lock(made.with_suffix(".lock"), fcntl.LOCK_EX):
-            if not (made / ".complete").exists():
-                _away(root, made)
-                _call(
-                    [
-                        uv,
-                        "venv",
-                        "-q",
-                        "--seed",
-                        *(["--python", version] if version else []),
-                        made,
-                    ],
-                    top,
-                    env,
-                )
-                _call(
-                    [
-                        uv,
-                        "pip",
-                        "install",
-                        "-q",
-                        "--python",
-                        made / "bin/python",
-                        "-r",
-                        wanted,
-                        *more,
-                    ],
-                    top,
-                    env,
-                )
-            (made / ".complete").touch()
-    (top / ".venv").symlink_to(made)
-    return {"VIRTUAL_ENV": str(made), "PATH": f"{made}/bin"}
+        else:
+            wanted = (
+                "requirements-test.txt"
+                if b"requirements-test.txt" in files
+                else "requirements.txt"
+            )
+            bound = "constraints/api.txt"
+            more = (
+                ["-c", bound]
+                if wanted == "requirements.txt" and bound.encode() in files
+                else []
+            )
+            _call([uv, "venv", "-q", "--seed", *choose, own], top, env)
+            _call(
+                [
+                    uv,
+                    "pip",
+                    "install",
+                    "-q",
+                    "--python",
+                    own / "bin/python",
+                    "-r",
+                    wanted,
+                    *more,
+                ],
+                top,
+                env,
+            )
+        said["installed"] = _seen([own], python=True)
+        said["python"] = key
+    (top / ".venv").symlink_to(own)
+    return {"VIRTUAL_ENV": str(own), "PATH": f"{own}/bin"}
 
 
 def _modules(top: Path, files: Files) -> list[Path]:
@@ -473,24 +480,31 @@ def _modules(top: Path, files: Files) -> list[Path]:
     return [top / row / _MODULES for row in rows if (top / row / _MODULES).is_dir()]
 
 
-def _seen(folders: Iterable[Path]) -> str:
-    """One word for how all packages look from outside: names, sizes, times. 84,000 entries take 0.3 seconds."""
+def _seen(folders: Iterable[Path], *, python: bool = False) -> str:
+    """Check each installation before reuse. ctime changes even when a command puts the old mtime back."""
     told = hashlib.sha256()
     for folder in folders:
-        for name in _IN_MODULES:
-            if (folder / name).exists():
-                _remove(folder / name)
+        if not python:
+            for name in _IN_MODULES:
+                cache = folder / name
+                if cache.is_symlink() or cache.is_file():
+                    cache.unlink()
+                elif cache.is_dir():
+                    _remove(cache)
         left, rows = [str(folder)], list[str]()
         while left:
             with os.scandir(left.pop()) as entries:
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
+                        if python and entry.name == _CACHE:
+                            _remove(Path(entry.path))
+                            continue
                         left.append(entry.path)
-                        rows.append(entry.path)
+                        rows.append(f"{entry.path} {entry.stat().st_mode}")
                     else:
                         info = entry.stat(follow_symlinks=False)
                         rows.append(
-                            f"{entry.path} {info.st_mode} {info.st_size} {info.st_mtime_ns}"
+                            f"{entry.path} {info.st_mode} {info.st_size} {info.st_ctime_ns}"
                         )
         told.update("\n".join(sorted(rows)).encode(errors="surrogateescape"))
     return told.hexdigest()
@@ -520,10 +534,17 @@ def _node(top: Path, files: Files, said: dict[str, Any], own: Path) -> dict[str,
         (own / "pnpm").chmod(0o755)
         path, argv = (
             str(own),
-            ["node", str(tool), "install", "--frozen-lockfile", "--prefer-offline"],
+            [
+                "node",
+                str(tool),
+                "install",
+                "--frozen-lockfile",
+                "--prefer-offline",
+                "--package-import-method=copy",
+            ],
         )
     key = _key(files, _NODE, os.path.realpath(node), str(os.stat(node).st_mtime_ns))
-    if said.get("node") != key:
+    if said.get("node") != key or _seen(_modules(top, files)) != said.get("modules"):
         said["node"] = ""
         for folder in _modules(top, files):
             _remove(folder)
@@ -537,10 +558,10 @@ def _node(top: Path, files: Files, said: dict[str, Any], own: Path) -> dict[str,
 
 
 def _find(root: Path, project: str, commit: str) -> tuple[Path, str]:
+    ref = _ref(commit)
     for store in _stores(root, project):
-        for one, tree in reversed(_rows(store)):
-            if one == commit:
-                return store, tree
+        with suppress(HarnessError):
+            return store, _git(store, "rev-parse", "--verify", ref).decode().strip()
     raise HarnessError("workplace_no_commit")
 
 
@@ -587,10 +608,12 @@ def take(
     The commit has to be in the store (`bring`). `python` is the version for a project that names none. If all kept places
     are in use, or with `cold`, the run gets a fresh folder, and that is removed at the end.
     """
-    root = (root or ROOT).expanduser()
+    safe_name(project, what="project")
+    safe_name(kind, what="kind")
+    root = (root or ROOT).expanduser().absolute()
     since = time.monotonic()
     store, tree = _find(root, project, commit)
-    had = None if cold else _free(root / "places" / f"{project}-{kind}")
+    had = None if cold else _free(root / "places" / project / kind)
     if had is None:
         (root / "cold").mkdir(parents=True, exist_ok=True)
         fresh = Path(tempfile.mkdtemp(prefix=f"{kind}-", dir=root / "cold"))
@@ -599,26 +622,31 @@ def take(
         own = fresh / "src"
     else:
         lock, own = had
-    said = dict[str, Any]()
-    with suppress(FileNotFoundError, ValueError):
-        said = json.loads(own.with_name(f"{own.name}.json").read_text())
-    if said.get("busy", True) or not own.is_dir():
-        _all_away(root, own)  # Its holder was ended in the middle, or it is new.
-        said = {}
-    warm = bool(said)
-    temp: Path | None = None
-    keep = frozenset({_CACHE, _MODULES})
+    temp = own.with_name(f"{own.name}.tmp")
     index = own.with_name(f"{own.name}.index")
-    files: Files = {}
     good = False
+    files: Files = {}
+    said = dict[str, Any]()
     try:
+        with suppress(HarnessError):
+            previous = read_state(own.with_name(f"{own.name}.json"))
+            if (
+                isinstance(previous, dict)
+                and previous.get("busy") is False
+                and own.is_dir()
+                and not own.is_symlink()
+            ):
+                said = previous
+        if not said:
+            _all_away(root, own)
+        warm = bool(said)
         _note(own, said | {"busy": True})
         own.mkdir(exist_ok=True)
         own.chmod(0o755)
         with _lock(store.with_suffix(".lock"), fcntl.LOCK_SH):
             files = content.listing(store, tree)
             _written(store, tree, own, index)
-        _swept(own, files, keep)
+        _swept(own, files)
         files_ms = round((time.monotonic() - since) * 1000)
         since = time.monotonic()
         env = {"TZ": "UTC", "CI": "true"}
@@ -634,14 +662,8 @@ def take(
                 "PATH"
             ):
                 paths.append(path)
-        (root / "tmp").mkdir(exist_ok=True)
-        if had is None:
-            temp = Path(tempfile.mkdtemp(dir=root / "tmp"))
-        else:
-            # By the name of the place: so what a run left that was ended is gone with the next one.
-            temp = root / "tmp" / f"{own.parent.name}-{own.name}"
-            _away(root, temp)
-            temp.mkdir(mode=0o700)
+        _away(root, temp)
+        temp.mkdir(mode=0o700)
         env |= {
             "TMPDIR": str(temp),
             "PATH": os.pathsep.join([*paths, os.environ.get("PATH", os.defpath)]),
@@ -654,12 +676,12 @@ def take(
         good = not place.wrong
     finally:
         try:
-            if temp is not None:
-                _away(root, temp)
+            _away(root, temp)
             if had is None:
                 _away(root, own.parent)
             elif good:
-                _back(own, files, said, keep)
+                _swept(own, files)
+                _note(own, said | {"busy": False})
             else:
                 _all_away(root, own)
         except HarnessError, OSError:
@@ -669,11 +691,3 @@ def take(
             os.close(lock)
         with suppress(HarnessError, OSError):
             _tidy(root)
-
-
-def _back(own: Path, files: Files, said: dict[str, Any], keep: frozenset[str]) -> None:
-    """Tidy up after a run, while the place is still ours, and look whether the packages are as they were."""
-    _swept(own, files, keep)
-    if said.get("node") and _seen(_modules(own, files)) != said["modules"]:
-        said["node"] = ""
-    _note(own, said | {"busy": False})

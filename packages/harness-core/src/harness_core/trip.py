@@ -397,23 +397,46 @@ def bring(
     it is filled anew, once. Raises `Gone` if the other end does not answer."""
     outside()
     stop = stop or Stop()
+    paths.safe_name(project, what="project")
+    if content.commit_of(repo, commit) != commit:
+        raise HarnessError("workplace_commit_required")
     tree, reason = content.tree_of(repo, commit), ""
+    sent = 0
     for again in (False, True):
+        if stop.is_set():
+            raise Gone("cancelled")
         with _connected(machine, stop, prints=2) as line:
             job = {"store": [project, commit, tree], "again": again}
             line.send(b"j", json.dumps(job | {"silence": SILENCE_S}).encode())
+            kind, answer = line.receive(_REPLY_S)
             with _understood():
-                there = json.loads(line.receive(_REPLY_S)[1])
-            sent = 0
+                there = json.loads(answer)
+                if kind == b"r":
+                    raise HarnessError(
+                        "workplace_not_brought", detail={"reason": there["reason"]}
+                    )
+                if (
+                    kind != b"s"
+                    or type(there["has"]) is not bool
+                    or not isinstance(there["known"], list)
+                ):
+                    raise ValueError
             if not there["has"]:
                 with closing(workplace.packed(repo, tree, there["known"])) as blocks:
                     for block in blocks:
+                        if stop.is_set():
+                            raise Gone("cancelled")
                         line.send(b"c", block)
                         sent += len(block)
             if not line.last(b"c", stop):
                 raise Gone("cancelled")
+            kind, answer = line.receive(_PREPARE_S)
             with _understood():
-                reason = json.loads(line.receive(_PREPARE_S)[1])["reason"]
+                reason = json.loads(answer)["reason"]
+                if kind != b"r" or type(reason) is not str:
+                    raise ValueError
+            with suppress(Gone):
+                line.receive(_LEAVE_S)
         if not reason:
             return sent
     raise HarnessError("workplace_not_brought", detail={"reason": reason})
@@ -765,13 +788,17 @@ def _stored(line: Line, own: Path, job: Mapping[str, Any]) -> dict[str, Any]:
     """Say what is there, take the rest, and say what was wrong with it, if anything was."""
     (project, commit, tree), root = job["store"], workplace.ROOT.expanduser()
     try:
-        if job["again"]:
-            workplace.forget_store(root, project)
-        has = workplace.has(root, project, commit, tree)
-        known = [] if has else workplace.known(root, project)
+        # Retry with every object. Never discard the names that other queued runs depend on.
+        has = not job["again"] and workplace.has(root, project, commit, tree)
+        known = [] if has or job["again"] else workplace.known(root, project)
         line.send(b"s", json.dumps({"has": has, "known": known}).encode())
         with (own / "pack").open("w+b") as stream:
-            while block := line.receive()[1]:
+            while True:
+                kind, block = line.receive(_PREPARE_S)
+                if kind != b"c":
+                    raise Gone("not_understood")
+                if not block:
+                    break
                 stream.write(block)
             stream.flush()
             if not has:
