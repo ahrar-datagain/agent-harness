@@ -22,6 +22,7 @@ _PRIMARY_COMMANDS = {
 _UTILITY_COMMANDS = {
     "candidate": ("harness_cli.candidate", "run"),
     "desk": ("harness_cli.desk", "run"),
+    "handed": ("harness_cli.handed", "run"),
     "ui": ("harness_cli.workflow", "run_ui"),
     "consult": ("harness_cli.workflow", "run_consult"),
     "roster": ("harness_cli.roster", "run"),
@@ -72,6 +73,7 @@ _COMPAT_COMMANDS = {
 # Nobody types these. Another machine of the same owner starts them over ssh.
 _BETWEEN_MACHINES = {
     "neighbours": ("harness_core.neighbours_meet", "serve"),
+    "handed-there": ("harness_core.handed", "serve"),
 }
 
 _COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
@@ -96,6 +98,7 @@ def _usage() -> str:
         f"Utilities & inspection:\n"
         f"  candidate   Prepare the accepted work together and show the exact test and release commits\n"
         f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close), and who reads what is ready (plan, stop), and what became of the words of the owner (open, note)\n"
+        f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
         f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
         f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"

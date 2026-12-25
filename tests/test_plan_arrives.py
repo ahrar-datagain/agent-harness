@@ -426,11 +426,12 @@ def test_after_an_update_each_machine_is_met_soon(
 
 
 FIELDS = """
-asked asks at attempt base began board branch busy covered date desk disk file finished folder found full
-heard heirs holds id joined keys kind lacks last lead led left lines linked links loose marks meanwhile memory
-model more moved name of offer old over own parent people plans project projects providers published pulls
-reader readings reads ready repo repos resets round server since state stops target text thread threads ticket
-tip title to trouble unchecked unit unread until url waits who whose why words
+asked asks at attempt base began begun board branch busy code covered date desk disk ended file finished
+folder found full giver heard heirs holds how id jobs joined keys kind lacks last lead led left lines linked
+links loose marks meanwhile memory model more moved name of offer old over own parent people plans project
+projects providers published pulls read reader readings reads ready repo repos resets result round said server
+since state stops target text thread threads ticket tip title to trouble turns unchecked unit unread until url
+waited waits who whose why words wrote
 """
 
 
@@ -452,7 +453,7 @@ def test_a_new_field_raises_the_door() -> None:
         if isinstance(one, ast.Constant) and isinstance(one.value, str)
     }
     fields = sorted(word for word in words if re.fullmatch(r"[a-z_]{2,20}", word))
-    assert (neighbours_list.DOOR, fields) == (2, FIELDS.split())
+    assert (neighbours_list.DOOR, fields) == (3, FIELDS.split())
 
 
 # ---- What a writer is told ----------------------------------------------------------------------------------------------

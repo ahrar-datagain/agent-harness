@@ -83,7 +83,7 @@ class Seen:
         monkeypatch.setattr(room.Room, "__init__", lambda *_: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
         monkeypatch.setattr(room.Room, "run", self.run)
 
-    def run(self, asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+    def run(self, asked: Ask, *, stop: Stop, tell: Any, begun: Any) -> Outcome:
         self.asked = asked
         for reason in ("in_line", "in_line", "measuring", "cores_taken"):
             tell(reason)
@@ -199,9 +199,9 @@ def test_a_report_begins_with_the_question_and_ends_with_the_answer(
     monkeypatch.setattr("harness_cli.room._now", lambda: times[-1])
     seen = Seen(monkeypatch, Outcome("finished", 0, ended=True))
 
-    def later(_: object, asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+    def later(_: object, asked: Ask, *, stop: Stop, tell: Any, begun: Any) -> Outcome:
         times.append("answered")
-        return seen.run(asked, stop=stop, tell=tell)
+        return seen.run(asked, stop=stop, tell=tell, begun=begun)
 
     monkeypatch.setattr(room.Room, "run", later)
     argv = ["run", "--limit", "9s", "--report", str(home / "r"), "--", "x"]
@@ -266,7 +266,9 @@ def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
     """The signal comes while this very thread holds a lock that whoever says stop has to take."""
     seen: list[bool] = []
 
-    def run(_self: object, _asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+    def run(
+        _self: object, _asked: Ask, *, stop: Stop, tell: Any, begun: Any
+    ) -> Outcome:
         event: Any = stop._event  # pyright: ignore[reportPrivateUsage]
         turn: Any = stop._turn  # pyright: ignore[reportPrivateUsage]
         with event._cond if which == "the event" else turn:

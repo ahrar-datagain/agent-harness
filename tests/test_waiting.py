@@ -274,7 +274,8 @@ def test_two_hooks_at_the_same_moment_show_it_once(one: Machine, queue: Queue) -
 
     def goes() -> None:
         ready.wait()
-        said.append(waiting._look(one.config.state, ME, 9000, time.time(), True, True))  # pyright: ignore[reportPrivateUsage]
+        look = waiting._look  # pyright: ignore[reportPrivateUsage]
+        said.append(look(one.config.state, ME, 9000, time.time(), True, True, []))
 
     many = [threading.Thread(target=goes) for _ in range(8)]
     [t.start() for t in many]

@@ -450,6 +450,10 @@ or compaction. `harness doctor --fix` re-registers those families for Claude Cod
 and Antigravity, by its ownership receipts. An absent family stays off, only the
 waiting messages come with Radar. A changed or unowned entry requires inspection.
 
+**[The end of a turn](handed-out.md#the-hook-at-the-end-of-a-turn) stays off** until a person
+runs `harness handed hooks add`. Until then doctor says `[you] (waits for a person)` with "is not
+switched on yet", counts it as nothing, and repairs nothing there.
+
 **What a person has approved in Codex no repair rewrites.** Codex runs an entry
 only after somebody has approved it, and asks again once a word in it has
 changed. So where an entry differs from what the new version would write, doctor

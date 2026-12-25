@@ -210,11 +210,11 @@ class Change:
 
 
 def _handlers(group: dict[str, files.JSON], event: str, container: str) -> files.JSON:
-    # Recognize the old grouped ACP form as well. A valid ownership receipt is
-    # still required before either form may be updated or removed.
+    # Only what belongs to a tool has a group with a matcher there. Recognize the old grouped ACP form as well. A valid
+    # ownership receipt is still required before either form may be updated or removed.
     if (
         container != "hooks"
-        and event in ("SessionStart", "PreInvocation")
+        and event not in ("PreToolUse", "PostToolUse")
         and "hooks" not in group
     ):
         return [group]

@@ -617,9 +617,10 @@ def _answer(
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
     # Where nobody works just now, a lead may rest that somebody waits for. Whoever has come waits no longer.
-    from harness_core import stopped
+    from harness_core import handed, stopped
 
     stopped.tells(state, time.time())
+    handed.at_look(state)
     return True
 
 

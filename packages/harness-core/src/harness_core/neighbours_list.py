@@ -27,12 +27,14 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 2
+DOOR: Final = 3
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
 door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is
 from a time when nobody counted."""
+HANDED: Final = "handed"
+"""The same as `handed.PART`, which a hook need not load for this."""
 REPOSITORY: Final = "repo:"
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
@@ -398,6 +400,58 @@ def _readings(said: Any) -> Row:
     return {}
 
 
+def plain_jobs(said: Any) -> list[Row]:
+    """What runs on a machine because somebody has handed it out, and how it ended. See `handed`."""
+
+    def job(row: Row) -> Row:
+        from harness_core.handed import HOW, ID, KINDS
+
+        if row["kind"] not in KINDS or row["how"] not in ("", *HOW):
+            raise ValueError("no such kind")
+        if not ID.fullmatch(row["id"]):
+            raise ValueError("no ID")
+        code = row["code"]
+        if code is not None and (type(code) is not int or not -255 <= code <= 255):
+            raise ValueError("no exit code")
+        return {
+            **{"id": str(row["id"]), "giver": _addresses(row["giver"])},
+            **{"kind": str(row["kind"]), "how": str(row["how"]), "code": code},
+            **{"name": _texts(160)(row["name"]), "said": _texts(400)(row["said"])},
+            **{"result": _texts(400)(row["result"]), "why": _texts(200)(row["why"])},
+            **{"waited": _time(row["waited"]), "waits": _time(row["waits"])},
+            **{"begun": _time(row["begun"]), "ended": _time(row["ended"])},
+        }
+
+    with suppress(*ODD):
+        return _those(said, job)
+    return []
+
+
+def _pair(both: Any) -> list[str]:
+    what, who = _list(both, _id)
+    return [what, who]
+
+
+def plain_turns(said: Any) -> list[Row]:
+    """How the last turn of each thread stands that somebody has begun. See `handed_turns`."""
+
+    def turn(row: Row) -> Row:
+        from harness_core.handed_turns import HOW
+
+        if row["how"] not in HOW:
+            raise ValueError("no such end")
+        return {
+            "thread": _id(row["thread"]),
+            **{"unit": _texts(160)(row["unit"]), "said": _texts(400)(row["said"])},
+            **{"title": _texts(200)(row["title"]), "how": str(row["how"])},
+            **{"wrote": _time(row["wrote"]), "ended": _time(row["ended"])},
+        }
+
+    with suppress(*ODD):
+        return _those(said, turn)
+    return []
+
+
 def _words(said: Any) -> Row:
     """How much of what the owner has said is open in a thread. Numbers and what the project is called. See `words`."""
 
@@ -464,6 +518,12 @@ def plain(name: str, said: Row) -> Row:
                 **{"id": _id(said["id"]), "name": _texts(80)(said["name"])},
                 "people": _table(said["people"], _addresses, _person),
                 "published": _ids(said["published"]),
+            }
+        if name == HANDED:
+            return {
+                "jobs": plain_jobs(said.get("jobs", [])),
+                "turns": plain_turns(said.get("turns", [])),
+                "read": _those(said.get("read", []), _pair),
             }
         if name == THREADS:
             return {
@@ -784,6 +844,8 @@ def _world(
     all_ = World({**machines})
     repos: list[tuple[str, float, Row]] = []
     for machine, name, _, shift, said in rows:
+        if name == HANDED:
+            continue
         if name != THREADS:
             repos += [(machine, shift, said)] if said.get("id") else []
             continue

@@ -1362,8 +1362,8 @@ def onboard(
 
 def line(item: Check) -> str:
     note = " (optional)" if item.note and item.state != "ok" else ""
-    if note and item.state == "you" and item.code.endswith(".codex.runtime"):
-        # It holds up nothing here, but something is missing until somebody has approved it.
+    if note and item.state == "you" and item.code.startswith("hooks.") and (item.code.endswith(".codex.runtime") or item.code.startswith("hooks.handed.")):  # fmt: skip
+        # It holds up nothing here, but something is missing until somebody has approved it or switched it on.
         note = " (waits for a person)"
     return f"[{item.state}]{note} {item.message} {item.next}".rstrip()
 

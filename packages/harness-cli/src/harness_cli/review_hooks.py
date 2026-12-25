@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
-from harness_core import paths, radar, scale, waiting
+from harness_core import handed, paths, radar, scale, waiting
 from harness_core.guard import codex, settings
 
 from . import hooks
@@ -21,13 +21,14 @@ from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
 from .probes import Check
 
-Feature = Literal["scale", "ux", "radar", "waiting"]
+Feature = Literal["scale", "ux", "radar", "waiting", "handed"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
     "ux": "harness_core.ux.hooks",
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
+    "handed": "harness_core.handed",
 }
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
@@ -149,6 +150,8 @@ def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str
         if is_codex:
             return waiting.CODEX_EVENTS
         return waiting.ACP_EVENTS if acp else waiting.EVENTS
+    if feature == "handed":
+        return handed.OTHER_EVENTS if acp or is_codex else handed.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
     events = scale.ACP_EVENTS if acp else scale.EVENTS
@@ -215,7 +218,7 @@ def for_home(
         return True
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print(
-            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar') else ''} show."
+            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar', 'handed') else ''} show."
         )
         return False
     if not is_codex:
@@ -355,6 +358,8 @@ UNHEARD: Final[Mapping[tuple[str, str], str]] = {
 }
 """What does not reach an agent without this entry."""
 ENDS: Final = ("radar", "SessionEnd")
+LATER: Final = "Whoever began a thread hears ten minutes later that its turn has ended, and without its last words."  # fmt: skip
+"""What is lost without `handed`. It tells the agent itself nothing, so this is no line of `UNHEARD`."""
 _TRUST: Final = {"trusted": "", "managed": "", "untrusted": "new", "modified": "new"}
 
 
@@ -395,6 +400,8 @@ def _unheard(family: str, events: Sequence[str]) -> str:
     out = f" So Codex doesn't hear {', or '.join(said)}." if said else ""
     if any((family, ev) == ENDS for ev in events):
         out += " What a session has claimed stays claimed after its end."
+    if family == "handed" and events:
+        out += f" {LATER}"
     return out
 
 
@@ -528,7 +535,7 @@ def _until_then(
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
-    family: Literal["radar", "scale", "compact", "waiting"],
+    family: Literal["radar", "scale", "compact", "waiting", "handed"],
     repair: bool,
     says: Callable[[], _Codex],
 ) -> tuple[Check, bool]:
@@ -541,13 +548,28 @@ def _runtime_check(
     name = f"{label} {family}"
     cli = '"$HOME/.local/bin/harness" '
     # The waiting messages come and go with the radar.
-    command = cli + ("radar hooks" if family in ("radar", "waiting") else family)
+    of = {"waiting": "radar hooks", "radar": "radar hooks", "handed": "handed hooks"}
+    command = cli + of.get(family, family)
     fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
     show = command + " show --agent " + binary
     changed = False
+
+    def off() -> tuple[Check, bool]:
+        """`handed` runs at the end of every turn of every agent. So only its own command switches it on. The radar does not
+        bring it along, and a repair leaves it off."""
+        step = f"Whoever wants it runs {command} add --agent {binary}"
+        if binary in ASKS_A_PERSON:
+            step += ", then approves it in Codex under /hooks"
+        text = f"{name} is not switched on yet. {LATER}"
+        return Check("agents", code, "you", text, step + ". No repair does that.", note=True), False  # fmt: skip
+
     try:
         runtime = installed_runtime(config.home, family)
     except (OSError, ValueError) as error:
+        if family == "handed" and marker_name(family) not in path.read_text(
+            encoding="utf-8-sig"
+        ):
+            return off()
         reason = str(error) if isinstance(error, ValueError) else "launcher_missing"
         return Check(
             "agents",
@@ -578,8 +600,12 @@ def _runtime_check(
 
         plans = {ev: plan(ev) for ev in events}
         absent = not any(c.existing or c.planned_stage for c in plans.values())
-        # Only the waiting messages can be new where the radar is. An entry of theirs somewhere else is no new one.
-        astray = marker_name("waiting").encode() in (plans[events[0]].before or b"")
+        # Only these can be new where the radar is. An entry of theirs somewhere else is no new one.
+        astray = family in ("waiting", "handed") and marker_name(family).encode() in (
+            plans[events[0]].before or b""
+        )
+        if absent and family == "handed" and not astray:
+            return off()
         if absent and (family != "waiting" or astray):
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
@@ -692,11 +718,11 @@ def inspect_runtime_hooks(
             continue
         # Asked at most once for each home, and only if something of ours stands there.
         says = cache(partial(_ask_codex, config, target.path.parent))
-        for family in ("radar", "waiting", "scale", "compact"):
+        for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
                 continue
-            # The waiting messages belong where the radar is. Without it, entries of theirs can be left.
-            shown = ("radar", family) if family == "waiting" else (family,)
+            # These belong where the radar is. Without it, entries of theirs can be left.
+            shown = ("radar", family) if family in ("waiting", "handed") else (family,)
             if not any(
                 f"agent-harness-{one}-" in text
                 or f"from harness_core.{one} import hook" in text

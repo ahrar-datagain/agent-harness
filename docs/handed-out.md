@@ -1,0 +1,124 @@
+# What is handed out comes back by itself
+
+**Whoever starts something that goes on elsewhere hears when it has ended. Nobody goes and looks.** In 33 hours on 24 and
+25 December 2026 a lead looked by hand about 575 times, and two times in three there was nothing new yet. About 190 commands
+had been started so that they go on elsewhere, and fewer than ten of them could come back.
+
+```sh
+harness handed run --on MACHINE --name check --limit 40m -- bash check.sh     # it goes on there when you are gone
+harness handed run -- 'npm ci && npm test'                                    # here. One text in quotes is run by bash as it is
+harness handed                                                                # what is out, and what has come back
+harness handed show check                                                     # the end of what it has printed, also from there
+harness handed stop check                                                     # ends it
+```
+
+A command takes the place of `ssh MACHINE 'nohup …'`, `systemd-run` and of every loop that waits for a file. Whoever
+starts something in that way reads once that this command exists. MACHINE is a name in `host.toml`. Then you read, between two steps:
+
+```
+What you handed out has come back (`harness handed` has all of it):
+- check on MACHINE FAILED (exit 1) after 18 min [3f9a1c]. Its last line: "3 of 912 tests failed". More: `harness handed show 3f9a1c`.
+```
+
+- **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
+  by one message. What ends within two minutes after that comes with the next one.
+- `--result FILE` names a file that is to be there at the end, and the line says whether it is.
+- `--by 15m` says after how long it should be through. If it isn't, you read once how it stands. **Without it, that goes by the
+  record,** if you give the work a name: once five commands of the same `--name` have finished in this project, the next one is
+  late after half as long again as nine of ten took. The answer to `run` says so. Waiting for room doesn't count.
+- `--limit` is 2 h if you don't name one. So nothing is left running without an end.
+- **Name the work itself, and nothing that starts it elsewhere.** `docker run -d` or `swctl run` end at once. What a command
+  leaves running in the background is ended with it. Then it isn't called finished, and the line names what it was.
+- For heavy work: `harness handed run -- harness run --limit 20m --cores 4 -- COMMAND`. `harness run` waits for
+  [room](room.md) and lives only as long as whoever called it. So it gets a caller that stays.
+
+**A script that is started in another way** says its end itself, on the machine where it was announced:
+
+```sh
+harness handed begin "night check"                                  # by whoever hands it out
+harness handed end "night check" --code $? --said "2 of 90 failed"  # by the script
+```
+
+**What waits for its place is said to wait.** If the command is a `harness run`, it neither runs nor is it late until it has
+[room](room.md): "has waited for room for 20 min and does not run yet: too few cores are idle". You read that once after ten
+minutes, and at the end how much of the time was waiting. It doesn't count for `--by`.
+
+## Threads
+
+**A thread that you began says its end itself.** Nobody enters anything: T3 knows who began a thread and who has written to
+it. If it ends its turn and has neither written to you nor put a line on [your desk](desk.md) since your last message, you
+read once:
+
+```
+- ORDERS on MACHINE has ended its turn, 2 min ago, without a word to you. Its last words: "The page is there: PAGE.md, 40 lines."
+```
+
+- **Its last words come along,** so there is no need to open the thread. `harness handed` shows how each of your threads
+  stands.
+- Whoever has written or said something to its lead is not told on. A message to anybody else, such as whoever checks its
+  commit, is no word to the lead. Nor is one told on whose command still runs in the background, and T3 tells of its own
+  children itself. A thread that has failed lies on [the desk](desk.md) as stuck.
+- **Only whoever leads the thread is told,** once for each of their messages. So two that write to each other never wake each
+  other. If that one is settled, was stopped by hand, or has stopped with an error for an hour, it is whoever is above, and the
+  line says why. [Who hears of a thread](desk.md#who-hears-of-a-thread) has all of it. Of a thread that a person has begun nobody
+  is told: T3 shows it.
+- **Without any hook it works too:** what T3 has written down counts, ten minutes later and without the last words.
+
+### The hook at the end of a turn
+
+Each provider can call a hook when a turn ends, also if T3 is silent. Then you read it after a minute and a half, with the last
+words, and the line says why it has ended: "its account has no room left", "its account is signed out".
+
+**It is off until a person switches it on,** on each machine and for each provider, because it runs after every turn of every
+agent:
+
+```sh
+harness handed hooks add --agent claude     # or codex, antigravity
+harness handed hooks status                 # which of them are there
+harness handed hooks remove --agent claude
+```
+
+The radar doesn't bring it along. `harness doctor` says that it is not switched on yet, and `harness doctor --fix` leaves it so.
+Once it is on, a repair keeps it up like all others. In Codex a person approves the entry as well, under `/hooks`.
+
+| Provider | Hook | What it says |
+| --- | --- | --- |
+| Claude | `Stop`, and `StopFailure` for an error | Last words, what still runs in the background, limit or sign-in. Tried with the real program |
+| Codex | `Stop` | Last words |
+| Antigravity | `Stop` | The reason, the error, and whether all is quiet |
+
+An agent that was killed calls no hook. T3 writes that down as a rule, and otherwise the thread stands in the list with the
+time of your last message.
+
+## Where the end of a command comes from
+
+| Source | What it does |
+| --- | --- |
+| The work itself | A command is a service of the user's systemd. That one runs a last line however it ended, and the line first writes a file and then tells it. No process waits meanwhile |
+| The exchange | [The one that all machines have](neighbours.md) brings it to whoever handed it out. Between two machines at rest it took 4 seconds |
+| A clock at whoever handed it out | As long as something is out, that machine asks every ten minutes, also directly over SSH. So it also holds if the other machine can't reach this one, if nobody works anywhere, or if T3 is broken there |
+
+**Nothing of it needs T3, except to wake a thread that rests.** If T3 does not answer then, the end stays unread, it is tried
+again after ten minutes, and it is read at the next turn in any case.
+
+## The days it has to hold
+
+| Day | What you read |
+| --- | --- |
+| It was killed, ran out of memory or of time | Just that. Only exit code 0 is ever called "finished" |
+| The machine was restarted | "is GONE, and nobody knows how it ended" |
+| The connection breaks while it is started | "Nobody knows whether it began", until that machine is heard. It is never started twice |
+| A machine is off or can't be reached | "nobody knows. It was last heard 20 min ago, and then it was running". Never "still running". After half an hour you read that once by yourself, with all that you have out there |
+| Your own machine was asleep | Nothing. Only a visit that has failed half an hour after the last word says that another one can't be reached |
+| Its last line looks like a password | That it does, and the line stays there. What a command was given goes nowhere either, so choose a name |
+| Whoever handed it out has moved | The end follows them, and what they have read already doesn't come again. That something takes too long is only said on the machine where it was handed out |
+| Whoever handed it out is settled, was stopped, or is a child of T3 that is done | Nobody wakes them for the end of a command, and nobody else asked for it. They read it if they go on |
+| Whoever handed it out waits for a person | They read it at their next step. T3 would take a message for the answer |
+| Somebody else leads in their place (`harness desk take-over`) | That one hears of all that was out by then, commands and threads. What the first one starts later is its own. What had come back to the first one in the last day is one line: "12 ended earlier … and that went to whoever led until now", with the names. Nobody is woken for it. The same holds for whoever is above |
+| A Mac | It has no systemd, so nothing can be handed to it, and that is said. It can hand out. Its clock is a shell that sleeps, which is gone after a restart until somebody works there again |
+| The day of the update | An older harness leaves this part of the list alone and doesn't hand it on. Its own list then names "1 parts of what it says cannot be read here" until it is updated. `--on` such a machine is refused with "too old" |
+
+## What it doesn't do
+
+It starts nothing because something has ended, repeats nothing and judges nothing: "finished" only means exit code 0. Ends are
+kept for 14 days with what was printed, in `~/.local/state/agent-harness/handed/` of the machine where it ran.

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -122,11 +123,12 @@ def test_repair_does_not_enrol_other_profiles(
     hook_install(home, "second")
     config = paths.resolve()
     checks, changes = review_hooks.inspect_runtime_hooks(config)
-    # The radar, and the waiting messages that come and go with it.
-    assert not changes and [check.state for check in checks] == ["fix", "fix"]
-    assert all(check.next.endswith("doctor --fix") for check in checks)
+    # The radar, the waiting messages that come and go with it, and what a person switches on.
+    assert not changes and [check.state for check in checks] == ["fix", "fix", "you"]
+    assert all(check.next.endswith("doctor --fix") for check in checks[:2])
     checks, changes = review_hooks.inspect_runtime_hooks(config, repair=True)
-    assert len(changes) == 2 and [check.state for check in checks] == ["ok", "ok"]
+    assert len(changes) == 2
+    assert [check.state for check in checks] == ["ok", "ok", "you"] and checks[2].note
     assert not (second / "hooks.json").exists()
     contents = (first / "hooks.json").read_bytes()
     assert b"PreToolUse" not in contents and b"/second/bin/python" in contents
@@ -406,6 +408,7 @@ def test_the_days_on_which_a_repair_leaves_the_file_of_codex(
         (["radar", "hooks"], 1, "radar", "SessionStart"),
         (["radar", "hooks"], 2, "waiting", "AfterStep"),
         (["radar", "hooks"], 3, "waiting", "PostToolUse"),
+        (["handed", "hooks"], 1, "handed", "Stop"),
     ],
 )
 def test_a_change_that_was_cut_off_is_said_and_the_command_that_is_named_finishes_it(
@@ -724,3 +727,174 @@ def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(
     rows, changes = _repair(capsys, "--fix")
     assert rows["hooks.scale.claude.runtime"]["state"] == "ok" and changes
     assert json.loads(file.read_text())["theirs"] == 1
+
+
+# --- the end of a turn, which a person switches on -----------------------------------------------------------------------
+
+BEFORE = {
+    "claude": """radar-PostToolUse radar-SessionEnd radar-SessionStart scale-PostToolUse scale-SessionStart
+        scale-UserPromptSubmit waiting-PostToolBatch waiting-PostToolUse""",
+    "codex": """radar-PostToolUse radar-SessionEnd radar-SessionStart scale-PostToolUse scale-SessionStart
+        scale-UserPromptSubmit waiting-AfterStep waiting-PostToolUse""",
+    "antigravity": """radar-PostToolUse radar-PreInvocation radar-SessionStart scale-PostToolUse scale-PreInvocation
+        scale-SessionStart waiting-PostToolUse""",
+}
+"""What the version before this one registers. Written out, so that nobody adds to it by accident."""
+
+
+@pytest.fixture
+def everywhere(
+    home: Path, monkeypatch: pytest.MonkeyPatch, says: Codex
+) -> dict[str, Path]:
+    """All three providers with the entries of the version before, beside one of somebody else."""
+    profile = home / ".t3/userdata/providers/antigravity/one/config"
+    profile.mkdir(parents=True)
+    (home / ".codex").mkdir()
+    files = {
+        "claude": home / ".claude/settings.json",
+        "codex": home / ".codex/hooks.json",
+        "antigravity": profile / "hooks.json",
+    }
+    other = {"hooks": [{"type": "command", "command": "other Stop", "timeout": 5}]}
+    for name in ("claude", "codex"):
+        files[name].write_text(json.dumps({"hooks": {"Stop": [other]}}))
+    monkeypatch.setattr(codex, "listing", _nothing)
+    for family in (["radar", "hooks"], ["scale"]):
+        for agent in files:
+            harness_cli.main([*family, "add", "--agent", agent])
+    return files
+
+
+def _entries(file: Path) -> list[str]:
+    found = re.findall(r"# agent-harness-(\w+)-v1-(\w+)", file.read_text())
+    return sorted("-".join(one) for one in found)
+
+
+def _handed(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {code.split(".")[2]: row for code, row in rows.items() if code.startswith("hooks.handed.")}  # fmt: skip
+
+
+def test_no_repair_switches_on_what_runs_at_the_end_of_every_turn(
+    home: Path,
+    everywhere: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+    hook_install: Callable[[Path, str], Path],
+) -> None:
+    """Whoever updates runs `doctor --fix`, and that would have brought `Stop` to every agent on the machine at once."""
+    assert {name: _entries(file) for name, file in everywhere.items()} == {
+        name: sorted(text.split()) for name, text in BEFORE.items()
+    }
+    before = {name: (file.read_bytes(), file.stat().st_ino) for name, file in everywhere.items()}  # fmt: skip
+    for flags in ([], ["--fix"], ["--fix"]):
+        rows, changes = _repair(capsys, *flags)
+        assert not changes
+        for name, row in _handed(rows).items():
+            assert (row["state"], row["note"]) == ("you", True)
+            assert "handed is not switched on yet." in row["message"]
+            assert f"handed hooks add --agent {name}" in row["next"]
+            assert ("/hooks" in row["next"]) == (name == "codex")
+            assert onboarding.line(probes.Check(**row)).startswith("[you] (waits for a person) ")  # fmt: skip
+        assert _handed(rows).keys() == everywhere.keys()
+        others = [row["state"] for code, row in rows.items() if code.startswith("hooks.") and "handed" not in code]  # fmt: skip
+        assert {*others} == {"ok"}
+        assert before == {name: (file.read_bytes(), file.stat().st_ino) for name, file in everywhere.items()}  # fmt: skip
+    # The next version lies in another folder. A repair names that one in the entries that are there, and nothing else.
+    hook_install(home, "second")
+    _, changes = _repair(capsys, "--fix")
+    assert changes and not any("handed" in change for change in changes)
+    for name, file in everywhere.items():
+        first = before[name][0].decode()
+        new = first if name == "codex" else first.replace(f"{home}/first/", f"{home}/second/")  # fmt: skip
+        assert file.read_text() == new, name
+
+
+def test_it_costs_doctor_nothing_that_it_is_off(
+    home: Path, everywhere: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Neither the exit code nor another message about what is really wrong."""
+    with patch.object(onboarding, "inspect", return_value=onboarding.Inspection()):
+        assert harness_cli.main(["doctor"]) == 0
+    capsys.readouterr()
+    next((home / "first").rglob("harness_core/handed.py")).unlink()
+    rows = _handed(_repair(capsys)[0])
+    assert all("not switched on yet" in row["message"] for row in rows.values()), rows
+    # Where nobody has the radar, nobody hears of it at all.
+    for agent in everywhere:
+        for family in (["radar", "hooks"], ["scale"]):
+            harness_cli.main([*family, "remove", "--agent", agent])
+    assert not _handed(_repair(capsys)[0])
+
+
+def test_only_its_own_command_switches_it_on_and_off(
+    home: Path,
+    everywhere: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+    hook_install: Callable[[Path, str], Path],
+) -> None:
+    before = {name: json.loads(file.read_text()) for name, file in everywhere.items()}
+    for name, file in everywhere.items():
+        was = file.read_bytes()
+        harness_cli.main(["handed", "hooks", "add", "--agent", name, "--dry-run"])
+        harness_cli.main(["handed", "hooks", "show", "--agent", name])
+        assert file.read_bytes() == was
+        harness_cli.main(["handed", "hooks", "add", "--agent", name])
+        new = {*_entries(file)} - {*BEFORE[name].split()}
+        assert new == {"handed-Stop"} | ({"handed-StopFailure"} if name == "claude" else set())  # fmt: skip
+        assert len(_entries(file)) == len(BEFORE[name].split()) + len(new)
+    for name in ("claude", "codex"):
+        # What somebody else has there stays first, and Codex goes by the place.
+        there = json.loads(everywhere[name].read_text())["hooks"]["Stop"]
+        assert there[0] == before[name]["hooks"]["Stop"][0] and len(there) == 2
+    [ends] = json.loads(everywhere["antigravity"].read_text())["agent-harness-handed-v1-Stop"]["Stop"]  # fmt: skip
+    assert ends["type"] == "command" and "matcher" not in ends, "it belongs to no tool"
+    rows = _handed(_repair(capsys, "--fix")[0])
+    assert {row["state"] for row in rows.values()} == {"ok"}, rows
+    # From now on it is repaired like all others, and in Codex a person does that.
+    hook_install(home, "second")
+    rows, changes = _repair(capsys, "--fix")
+    assert sum("handed" in change for change in changes) == 2
+    assert _handed(rows)["codex"]["state"] == "you"
+    assert "handed hooks add --agent codex" in _handed(rows)["codex"]["next"]
+    # The radar takes away only its own.
+    harness_cli.main(["radar", "hooks", "remove", "--agent", "claude"])
+    assert {"handed-Stop", "handed-StopFailure"} < {*_entries(everywhere["claude"])}
+    assert _handed(_repair(capsys)[0])["claude"]["state"] == "ok"
+    harness_cli.main(["radar", "hooks", "add", "--agent", "claude"])
+    for name in everywhere:
+        harness_cli.main(["handed", "hooks", "remove", "--agent", name])
+        assert _entries(everywhere[name]) == sorted(BEFORE[name].split())
+    said = _handed(_repair(capsys)[0])
+    assert all("not switched on yet" in row["message"] for row in said.values())
+
+
+def test_codex_says_what_is_lost_until_a_person_has_approved_it(
+    everywhere: dict[str, Path], says: Codex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness_cli.main(["handed", "hooks", "add", "--agent", "codex"])
+    says.trust["handed-v1-Stop"] = "untrusted"
+    row = _handed(_repair(capsys)[0])["codex"]
+    assert row["state"] == "you" and row["note"]
+    assert row["message"].endswith(
+        "Not approved in Codex yet: Stop. Whoever began a thread hears ten minutes later that its turn has ended, and without "
+        "its last words."
+    )
+
+
+def test_a_switch_that_was_cut_off_is_said_and_finished(
+    everywhere: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Somebody has asked for it, and the machine went off in the middle. That is no switch that nobody has touched."""
+
+    def cut(*_: object, **__: object) -> None:
+        raise RuntimeError("cut off")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(swap, "move_at", cut)
+        assert harness_cli.main(["handed", "hooks", "add", "--agent", "claude"]) != 0
+    assert "handed" not in everywhere["claude"].read_text()
+    row = _handed(_repair(capsys)[0])["claude"]
+    assert row["state"] == "fix" and not row["note"], row
+    assert _handed(_repair(capsys, "--fix")[0])["claude"]["state"] == "ok"
+    assert {"handed-Stop", "handed-StopFailure"} < {*_entries(everywhere["claude"])}

@@ -22,6 +22,7 @@ from harness_core import (
     content,
     durations,
     files,
+    handed,
     parts,
     paths,
     room,
@@ -116,7 +117,7 @@ def _seconds(text: str) -> float:
     return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
 
 
-def _limit(text: str) -> float:
+def limit(text: str) -> float:
     if not (value := _seconds(text)):
         raise argparse.ArgumentTypeError("a run needs some time")
     return value
@@ -185,7 +186,7 @@ def _parser() -> argparse.ArgumentParser:
         "70 anything else. A command can return these too, so read --report to be sure.",
         allow_abbrev=False,
     )
-    parser.add_argument("--limit", type=_limit, required=True, metavar="TIME")
+    parser.add_argument("--limit", type=limit, required=True, metavar="TIME")
     parser.add_argument("--cores", type=_cores, default=1)
     parser.add_argument("--memory", type=_memory, default=2 * GIB, metavar="GB")
     parser.add_argument("--disk", type=_bytes, default=GIB, metavar="GB")
@@ -306,10 +307,17 @@ def run(argv: Sequence[str]) -> int:
     }
     last = ""
 
+    def begun() -> None:
+        handed.room("")
+
     def tell(reason: str) -> None:
         nonlocal last
+        if reason == "content":
+            # The other machine has a place for it and asks for the files.
+            begun()
         if reason != last and reason in _WHY:
             _say(f"waiting: {_WHY[reason]}")
+            handed.room(_WHY[reason])
             if not last:
                 _say(
                     f"it waits up to {args.wait / 60:.3g} min (--wait). `harness machines` shows who has room"
@@ -325,7 +333,9 @@ def run(argv: Sequence[str]) -> int:
             step = Step("command", command, here, dict(os.environ))
             work = Work(step, args.limit)
             ask = Ask(work, here, size, args.purpose, args.wait, args.label)
-            done = room.Room(paths.resolve()).run(ask, stop=stop, tell=tell)
+            done = room.Room(paths.resolve()).run(
+                ask, stop=stop, tell=tell, begun=begun
+            )
     except HarnessError as error:
         _report(args.report, since, {"outcome": "refused", "reason": error.code})
         roots = None
@@ -339,6 +349,7 @@ def run(argv: Sequence[str]) -> int:
             _say(said)
         return REFUSED
     finally:
+        handed.room("", over=True)
         for number, handler in before.items():
             signal.signal(number, handler)
     proof = "tests" if args.tests else "exit_code"

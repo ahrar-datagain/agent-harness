@@ -404,6 +404,12 @@ def _readings(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     return readings.between(state, me, now, begins, room)
 
 
+def _handed(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import handed
+
+    return handed.between(state, me, now, begins, room)
+
+
 def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     from harness_core import words
 
@@ -415,15 +421,16 @@ BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     _words,
     _readings,
     _desk,
+    _handed,
 )
 """What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
 state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as
 shown only what it returns. One that fails takes nothing from the others."""
 
 
-def _look(
-    state: Path, me: str, room: int, now: float, always: bool, first: bool
-) -> str:
+def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str]) -> str:  # fmt: skip
+    """What waits for this thread. What the others of `BESIDE` say goes into `told`: it counts as read there by then, so it is
+    said also if something goes wrong here after that. What waits is only noted here at the end, and comes again."""
     began = time.monotonic()
     before, _ = _looked(state, me)
     if not first and 0 <= now - before < EVERY_S:
@@ -481,11 +488,11 @@ def _look(
                     # A machine with much to do. Nothing counts as shown that was not asked for, so a later step has it.
                     break
                 with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
-                    left = room - sum(len(text) + 2 for text in [*said, *out])
+                    left = room - sum(len(text) + 2 for text in [*said, *out, *told])
                     if left > 0 and (text := tell(state, me, now, first, left)):
-                        out.append(text)
+                        told.append(text)
         except migration_view.Late:
-            # The time is over in one of them. What stands above is whole, and nobody is to lose it for that.
+            # The time was up in one of them. What the others have said counts as read there, so it is said.
             pass
     return "\n\n".join([*said, *out])
 
@@ -519,7 +526,37 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     always = event in ("PostToolBatch", "PreInvocation", STEP)
     begins = event == "UserPromptSubmit" or payload.get("invocationNum") == 0
     room = ROOM["claude" if event == "PostToolBatch" else ""]
-    return _in_time(lambda: _look(state, me, room, time.time(), always, begins))
+
+    def said() -> str:
+        mine, told = "", list[str]()
+        try:
+            mine = _look(state, me, room, time.time(), always, begins, told)
+            told.append(_started(payload, state, me))
+        except Exception, migration_view.Late:
+            # Both count as read by now. Whatever goes wrong after that must not take them along.
+            if not mine and not told:
+                raise
+        return "\n\n".join(filter(None, [mine, *told]))
+
+    return _in_time(said)
+
+
+_ELSEWHERE: Final = re.compile(r"\b(swctl run --name|nohup|setsid|systemd-run)\s")
+
+
+def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
+    """Whether a shell command has just started something that goes on without whoever started it. It is said once."""
+    calls: object = payload.get("tool_calls") or [payload]
+    for call in cast(list[object], calls) if isinstance(calls, list) else ():
+        _, args = _asked(cast(Row, call)) if isinstance(call, dict) else ("", {})
+        command = args.get("command")
+        if isinstance(command, list):
+            command = " ".join(map(str, cast(list[object], command)))
+        if isinstance(command, str) and _ELSEWHERE.search(command):
+            from harness_core import handed
+
+            return handed.hint(state, me, time.time()) if "harness handed" not in command else ""  # fmt: skip
+    return ""
 
 
 # ---- Whoever has sent one -----------------------------------------------------------------------------------------------

@@ -25,6 +25,8 @@ from harness_core import (
     desk,
     disk_said,
     files,
+    handed,
+    handed_turns,
     migration_view,
     neighbours,
     neighbours_clash,
@@ -45,6 +47,7 @@ from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
     DOOR,
     GOES_ON,
+    HANDED,
     REPOSITORY,
     SAME_S,
     SETTINGS,
@@ -694,6 +697,19 @@ class _Look:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what lies on the desks of the leads")
+        out: Row = {}
+        try:
+            out["jobs"] = handed.everywhere(state, now)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what was handed out")
+        try:
+            out["turns"] = handed_turns.everywhere(state, seen.threads, heard, now)
+        except OSError, ValueError, sqlite3.Error, HarnessError:
+            broken.add("could not read how the turns of threads have ended")
+        try:
+            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now)  # fmt: skip
+        except OSError, ValueError, sqlite3.Error, HarnessError:
+            broken.add("could not read which ends the threads have read")
         try:
             readings.look_all(state, now)
             more["readings"] = readings.everywhere(state, now)
@@ -715,7 +731,7 @@ class _Look:
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
-            news = _say_all(db, work, repos, short, heard, cannot_, more)
+            news = _say_all(db, work, repos, short, heard, cannot_, more, out)
             here = {"id": seen.machine}
             keep(
                 db, now, here=here, heard=heard, repos=short, failed=self.failed, due=[]
@@ -796,6 +812,9 @@ class _Look:
             "unread": [],
             "whose": [],
         }
+        out: list[Row] | None = None
+        with suppress(OSError, sqlite3.Error, HarnessError):
+            out = handed.everywhere(self.config.state, self.now)
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
@@ -805,6 +824,9 @@ class _Look:
             # A full disk is one reason why T3 cannot be read. Then no session begins there that would hear of it.
             full = disk_said.alarm(self.config, self.now, alone=True)
             said = {THREADS: {**last, "trouble": seen.trouble, "full": full}}
+            if out is not None:
+                # A command says its end without T3.
+                said[HANDED] = own(db, seen.machine).get(HANDED, (0, {}))[1] | {"jobs": out}  # fmt: skip
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
             if news:
@@ -1015,6 +1037,7 @@ def _say_all(
     heard: Row,
     unread: Sequence[tuple[str, str]],
     more: Row,
+    out: Row,
 ) -> bool:
     """Put what was read into parts. True if one has changed that others should know soon."""
     here, now = work.seen.machine, work.now
@@ -1026,7 +1049,9 @@ def _say_all(
         last = before.get(names[git], (0, {}))[1]
         new[names[git]] = work.part(git, repo, last.get("people", {}))
     # A part that is no more is said to be empty, so that nobody keeps the last one.
-    new |= {name: {} for name in before.keys() - {*names.values(), THREADS}}
+    new |= {name: {} for name in before.keys() - {*names.values(), THREADS, HANDED}}
+    # What could not be read stays as it was known last.
+    new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
 
     def about(t: threads.Thread) -> Row:
@@ -1063,12 +1088,13 @@ def _say_all(
         id_: {k: v for k, v in row.items() if k not in ("state", "last")}
         for id_, row in rows.items()
     }
-    # That a disk is too full is news. How many GB are left is not.
+    # That a disk is too full is news. How many GB are left is not. The same goes for what somebody has read.
     full = bool(said.get("full"))
-    mark = digest({**said, "threads": calm, "offer": {}, "full": full})
-    news = bool(changed - {THREADS}) or mark != migration_view.kept(db, "mark").get(
-        "mark"
-    )
+    quiet: Row = {**new[HANDED], "read": [], "made": 0}
+    mark = digest({**said, "threads": calm, "offer": {}, "full": full, HANDED: quiet})
+    news = bool(changed - {THREADS, HANDED}) or mark != migration_view.kept(
+        db, "mark"
+    ).get("mark")
     keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})
     return news
 
@@ -1130,6 +1156,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
                 memory.git = compare_here(state)
                 # Another machine may have brought that somebody has stopped.
                 stopped.tells(state, time.time())
+                handed.at_look(state)
                 cost = time.thread_time() - before
                 compared += cost
                 next_ = time.monotonic() + ALONE * cost
@@ -1144,6 +1171,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
                     stopped.tells(state, time.time())
+                    handed.at_look(state)
                     last = time.monotonic()
                 if asked or not teller.due():
                     teller.go()
