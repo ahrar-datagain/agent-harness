@@ -19,6 +19,7 @@ from tests.test_waiting import queue as queue
 import harness_cli
 from harness_cli import readings as command
 from harness_core import (
+    pieces,
     readings,
 )
 
@@ -235,6 +236,22 @@ def test_ready_is_answered_with_the_one_call_and_the_verdict_comes_from_t3(
     assert "read: GO by gemini-4-neon" in lead.reads(begins=True)
     found = read(named.on, tip)
     assert found and found.ok and found.state == "go" and found.open == 0
+
+
+def test_what_a_reader_is_told_to_write_can_be_filed_as_it_is(named: Writer) -> None:
+    named.commits()
+    told = named.ready()["call"]["arguments"]["task"]
+    assert readings.FORM in told
+    docs = Path(__file__).parents[1] / "docs"
+    assert readings.FORM in (docs / "work-tickets.md").read_text()
+    id_, tip = "7c41e90b", "5" * 40
+    block = readings.BLOCK.format(id=id_, tip=tip).rpartition("## Verdict")
+    answer = f"### HIGH: The sum is wrong\nIt counts twice.\n\n## LATER\n- LOW: A word\n\n{block[1]}{block[2]}"
+    found, _, wrong = pieces.findings(answer)
+    assert found == ["HIGH: The sum is wrong It counts twice.", "LOW: A word"]
+    assert not wrong
+    said = readings.verdict(answer, id_, tip)
+    assert said.state == readings.FIX and len(said.found) == 2
 
 
 def test_go_counts_for_no_other_commit(named: Writer) -> None:

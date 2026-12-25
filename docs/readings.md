@@ -39,12 +39,19 @@ along, because nobody can tell for sure that somebody has read it.
 
 ## The verdict
 
-A reader ends its answer with this block. Everything else is for people.
+A reader ends its answer with this block.
 
+````
+## Verdict
 ```
 VERDICT 7c41e90b FIX 571691153009419ecc7b31ce8df050ac5783c07c
 HIGH orders.py:12 · the sum is wrong · every order with two lines
 ```
+````
+
+Everything above it is for people. The brief says how each finding is written there, so that
+[`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. The brief of
+`harness consult` says the same.
 
 For each CRITICAL and HIGH it names the day on which that really happens. What has no such day holds nothing up. Whoever names
 one that is open has not said GO, whatever the word before it is.

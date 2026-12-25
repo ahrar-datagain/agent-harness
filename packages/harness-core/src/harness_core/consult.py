@@ -33,6 +33,7 @@ from harness_core import (
     paths,
     processes,
     radar,
+    readings,
     receipts,
     t3_runs,
     telemetry,
@@ -1620,6 +1621,10 @@ def build_consult_packet(
     _add_line(
         "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
     )
+    if not is_second_opinion:
+        _add_line("")
+        _add_line("## How You Write a Finding")
+        _add_line(f"{readings.FORMED} {readings.FORM}")
 
     arch_docs = cast(list[str], review_ctx["architecture_docs"])
     if arch_docs:
