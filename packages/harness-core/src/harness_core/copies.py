@@ -504,7 +504,7 @@ class _Repo:
         work: Work,
         settings: Settings,
         titles: Mapping[str, str],
-        before: Mapping[str, Row],
+        before: Row,
     ) -> None:
         self.store, self.name, self.work = store, name, work
         self.settings, self.titles, self.before = settings, titles, before
@@ -545,7 +545,8 @@ class _Repo:
             for pair, rows in copies_pieces.changes(repo, pieces):
                 for piece in pieces[pair]:
                     self._piece(piece, rows)
-            old = {week: self._week(week) for week in sorted(self.weeks)}
+            old: Row = self.before.get("old", {})
+            old = {week: self._week(week) for week in sorted({*self.weeks, *old})}
             self._write()
         return {
             "pieces": self.pieces,
@@ -678,7 +679,7 @@ class _Repo:
         text = row["text"]
         self.pieces[text] = row
         self.store.put(f"{text}.files", table)
-        if self.before.get(text, {}).get("sign") == row["sign"]:
+        if self.before.get("pieces", {}).get(text, {}).get("sign") == row["sign"]:
             if (self.store.root / f"{text}.txt").is_file():
                 return
         self.jobs.append(_Job(text, said, changes))
@@ -714,28 +715,42 @@ class _Repo:
         }
 
     def _week(self, week: str) -> Row:
+        """The old states of a week. One that is not there any more stays with the others, as everything that is gone does."""
         text = f"old/{self.place}/{week}"
-        states = sorted(self.weeks[week], key=lambda one: (-one[0].when, one[0].name))
-        said = copies_text.states(self.name, week, self.work.commits, states)
-        tables = [
-            copies_text.table(
-                self.about
-                | {
-                    "kind": OLD,
-                    "name": copies_text.quoted(copies_allowed.safe(piece.name)),
-                    "commit": piece.tip,
-                    "tree": self.work.commits[piece.tip].tree,
-                    "base": piece.base,
-                    "line": piece.stands if piece.stands in self.lines else "",
-                },
-                found,
-            )
-            for piece, found in states
+        states = [
+            copies_text.Table(self._about_old(piece), found)
+            for piece, found in self.weeks.get(week, ())
         ]
+        now = {one.about["commit"] for one in states}
+        before = copies_text.tables(_bytes_at(self.store.root / f"{text}.files"))
+        before = [one for one in before if one.about["commit"] not in now]
+        states += before
+        if not states:
+            # Somebody took its table away. The list says so.
+            return self.before["old"][week]
+        states.sort(key=lambda one: (-int(one.about.get("when", 0)), one.about["name"]))
+        earlier = {one.about["commit"] for one in before}
+        said = copies_text.states(self.name, week, states, earlier)
         self.store.put(f"{text}.txt", _bytes(said))
-        self.store.put(f"{text}.files", b"\n".join(tables))
+        self.store.put(
+            f"{text}.files", b"\n".join(copies_text.table(*one) for one in states)
+        )
         lacks = self._lacks(one for _, found in states for one in found)
-        return {"text": text, "states": len(states), "lacks": lacks}
+        its = {"text": text, "states": len(states), "earlier": len(earlier)}
+        return its | {"lacks": lacks}
+
+    def _about_old(self, piece: Piece) -> dict[str, str]:
+        tip = self.work.commits[piece.tip]
+        return self.about | {
+            "kind": OLD,
+            "name": copies_text.quoted(copies_allowed.safe(piece.name)),
+            "commit": piece.tip,
+            "tree": tip.tree,
+            "base": piece.base,
+            "line": piece.stands if piece.stands in self.lines else "",
+            "when": str(int(piece.when)),
+            "subject": copies_text.line(tip.said.partition("\n")[0]),
+        }
 
     # --- files that are in no commit ---
 
@@ -1006,7 +1021,7 @@ def _one(
         before.get("told", {}) if told is None else told,
     )
     work = copies_pieces.read(main, lasting, settings.old, known, mine, tips)
-    found = _Repo(store, name, work, settings, titles, was).run()
+    found = _Repo(store, name, work, settings, titles, before).run()
     now = time.time()
     gone = {key: one | {"since": now} for key, one in was.items()} | gone
     gone = {key: one for key, one in gone.items() if key not in found["pieces"]}
@@ -1016,9 +1031,8 @@ def _one(
         "at": now,
         **found,
         "gone": gone,
-        # What is gone can stand on a common line that nobody needs any more, and an old state can be gone too.
+        # What is gone can stand on a common line that nobody needs any more.
         "below": {key: one for key, one in lines.items() if key not in found["lines"]},
-        "old": before.get("old", {}) | found["old"],
         "server": {line: [*stand] for line, stand in work.server.items()},
         "asked": known.lines,
         "told": known.told,

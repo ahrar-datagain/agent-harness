@@ -5,7 +5,7 @@ import itertools
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from textwrap import wrap
 from typing import Any, Final, NamedTuple
 
@@ -36,7 +36,6 @@ from harness_core.copies_pieces import (
     UNDER,
     UNTRACKED,
     Commit,
-    Piece,
 )
 
 type Row = dict[str, Any]
@@ -127,6 +126,28 @@ def _row(one: File) -> str:
 def rows(raw: bytes) -> list[File]:
     """The files of a table, or of several that stand one below the other."""
     return [one for row in _lines(raw) if (one := _file(row))]
+
+
+class Table(NamedTuple):
+    """One table: what stands above its files, and the files."""
+
+    about: dict[str, str]
+    files: list[File]
+
+
+def tables(raw: bytes) -> list[Table]:
+    """The tables of a file. Those of the old states of one week stand one below the other."""
+    found: list[Table] = []
+    for row in _lines(raw):
+        key, _, value = row.partition("\t")
+        if key == "form":
+            found.append(Table({}, []))
+        if row and found:
+            if one := _file(row):
+                found[-1].files.append(one)
+            else:
+                found[-1].about[key] = value
+    return found
 
 
 def with_rows(raw: bytes, new: Callable[[File], File]) -> bytes:
@@ -407,21 +428,19 @@ def common(
     return text + _part(_LEFT, left) + _part(_MAY, may)
 
 
+_EARLIER: Final = "only from an earlier run"
+
+
 def states(
-    name: str,
-    week: str,
-    found: Mapping[str, Commit],
-    these: Iterable[tuple[Piece, Sequence[File]]],
+    name: str, week: str, these: Iterable[Table], earlier: Collection[str]
 ) -> str:
-    """The old states of one week."""
+    """The old states of one week. `earlier` are the commits of those that are not there any more."""
     text = f"Old states of {name}, week {week}, the newest first.\n"
     text += f"{week}.files says which file goes where, for one after the other.\n"
-    for piece, kept in these:
-        first = line(found[piece.tip].said.partition("\n")[0])
-        text += (
-            f"\n{moment(piece.when)}  {quoted(safe(piece.name))}  {piece.tip[:12]}\n"
-        )
-        text += f"    {first}\n    {many(len(kept), 'file')}\n"
+    for about, kept in these:
+        text += f"\n{moment(int(about.get('when', 0)))}  {about['name']}  {about['commit'][:12]}"
+        text += f"  {_EARLIER}\n" if about["commit"] in earlier else "\n"
+        text += f"    {about.get('subject', '')}\n    {many(len(kept), 'file')}\n"
         text += "".join(
             f"    Not in the copy, or not as it is: {one}\n" for one in missing(kept)
         )
@@ -609,9 +628,10 @@ def _old(repos: Mapping[str, Row]) -> str:
     text = ""
     for name, repo in repos.items():
         for week, one in sorted(repo["old"].items(), reverse=True):
-            said = (
-                f"{name}, {week}: {many(one['states'], 'state')} -> {one['text']}.txt"
-            )
+            said = f"{name}, {week}: {many(one['states'], 'state')}"
+            if one.get("earlier"):
+                said += f", {one['earlier']} of them {_EARLIER}"
+            said += f" -> {one['text']}.txt"
             text += "  " + "  ".join(filter(None, (said, _lacks(one["lacks"])))) + "\n"
     return text and f"\n\nOLD STATES THAT A PROJECT KEEPS\n\n{text}"
 

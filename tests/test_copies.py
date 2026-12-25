@@ -2230,6 +2230,79 @@ def test_what_only_something_gone_needs_comes_along_under_its_new_name(
             assert said in stored
 
 
+def test_an_old_state_that_is_gone_stays_beside_the_others_of_its_week(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    base = repo("rev-parse", "HEAD")
+    commits: dict[str, str] = {}
+    for n, name in enumerate(("one", "two", "NEWSECRET")):
+        commits[name] = repo.commit(f"{n}.py", f"state_{n} = 1\n")
+        repo("update-ref", f"refs/keep/{name}", "HEAD")
+        repo("reset", "-q", "--hard", base)
+    repo.commit("a.zip", "1\n")
+    repo("update-ref", "refs/keep/zip", "HEAD")
+    repo("reset", "-q", "--hard", base)
+
+    root = copies.folder(paths.resolve())
+
+    def week(states: int, earlier: int) -> str:
+        _, state = copied()
+        ((key, its),) = state["repos"]["~/work/shop"]["old"].items()
+        assert (its["states"], its["earlier"]) == (states, earlier)
+        assert its["lacks"] == {"archive*": 1}
+        raw = (root / f"{its['text']}.files").read_bytes()
+        assert len(copies_text.rows(raw)) == states
+        stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+        assert all(f"state_{n} = 1".encode() in stored for n in range(3))
+        some = f", {earlier} of them only from an earlier run" if earlier else ""
+        said = f"~/work/shop, {key}: {states} states{some} -> {its['text']}.txt"
+        assert said in (root / "LIST.txt").read_text()
+        said = text(root, its)
+        # The newest first, whether they are there or not.
+        at = [said.index(commits[name][:12]) for name in commits]
+        assert at == sorted(at, reverse=True)
+        return said
+
+    assert "earlier" not in week(4, 0)
+    repo("update-ref", "-d", "refs/keep/one")
+    # The same name for something else.
+    repo.commit("three.py", "three = 1\n")
+    repo("update-ref", "refs/keep/two", "HEAD")
+    repo("reset", "-q", "--hard", base)
+    for rule in ("", "another"):
+        if rule:
+            words(monkeypatch, rule)
+        for _ in range(2):
+            said = week(5, 2)
+            for n, name in enumerate(("one", "two")):
+                (its,) = re.findall(
+                    rf"\n(.*  {commits[name][:12]}.*)\n    (.*)\n", said
+                )
+                assert its[0].endswith("  only from an earlier run"), name
+                assert its[1] == f"change {n}.py"
+            assert said.count("only from an earlier run") == 2
+            if rule:
+                nowhere(root)
+    # Also without any of them.
+    for name in ("two", "NEWSECRET", "zip"):
+        repo("update-ref", "-d", f"refs/keep/{name}")
+    assert week(5, 5).count("only from an earlier run") == 5
+    # One that comes back is one of today again.
+    repo("update-ref", "refs/keep/back", commits["one"])
+    assert week(5, 4).count("only from an earlier run") == 4
+    # Somebody took the table of a week away of which nothing is there any more.
+    repo("update-ref", "-d", "refs/keep/back")
+    week(5, 5)
+    (at,) = root.glob("old/**/*.files")
+    at.unlink()
+    for _ in range(2):
+        _, state = copied()
+        ((_, its),) = state["repos"]["~/work/shop"]["old"].items()
+        assert its["states"] == 5
+        assert missing(root)[1].startswith(f"  somebody took {at.relative_to(root)}")
+
+
 @pytest.mark.parametrize("first", [True, False])
 def test_what_a_run_that_was_cut_off_has_left_does_not_come_along(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, first: bool

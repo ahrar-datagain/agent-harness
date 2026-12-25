@@ -43,7 +43,7 @@ lines that changed. It says at the top whether it is complete.
 | --- | --- |
 | `pieces/` | a text (`.txt`) for each piece, and a table (`.files`) that says which file goes where |
 | `lines/` | the same for commits that five or more branches share and that the server lacks. They are written down once |
-| `old/` | old states that a project keeps under a name, one text and one table for each week |
+| `old/` | old states that a project keeps under a name, one text and one table for each week. One that is no longer there stays, and says so |
 | `files/` | each version of a file once and whole. Its name is Git's number of the content |
 | `lists/` | the list of each day |
 
