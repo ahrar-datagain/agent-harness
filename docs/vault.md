@@ -266,6 +266,8 @@ harness vault up --copies NAME --key NAME --back     # the machine is gone: the 
 - **`up` looks at all machines before it changes anything.** If there is no vault here, but another machine has the key or copies of
   one, it does nothing and says where they lie. Else the new key would take the place of the old one, and no copy could be opened
   any more. It never writes over another vault's key.
+- **There is never a second one.** Beside the copies stands since when there is the vault that they belong to. If it was brought back
+  elsewhere and the old machine comes up again, the old vault sees that within minutes, sends no copy and stops itself.
 - **You hear of it without looking:** if the vault wasn't looked after for an hour, or if no copy has arrived for a day, whoever leads
   the harness has it on their desk until it works again. As long as the disk of your home is full, that can't be written either.
 - **What the server can't tell apart:** two agents on the same machine. Which project may have what is checked by the harness there.

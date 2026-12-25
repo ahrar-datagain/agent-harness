@@ -337,11 +337,15 @@ class Lies(NamedTuple):
     """A hash of the file with the key. Empty if there is none."""
     way: Way | None
     copies: list[str]
+    whose: tuple[int, str] = (0, "")
+    """Since when there is the vault that the copies belong to, and on which machine. If one is brought back while the machine of the
+    old one is only gone for some hours, there are two. The one that began later counts."""
 
 
 _LOOK: Final = f"""echo "key $(openssl dgst -sha256 2>/dev/null <{_KEY} | sed 's/.* //')"
 printf 'way %s\\n' "$(cat {_SIGN_IN} 2>/dev/null)"
-for one in {_COPIED}/*.snap; do [ ! -e "$one" ] || echo "copy ${{one##*/}}"; done"""
+for one in {_COPIED}/*.snap; do [ ! -e "$one" ] || echo "copy ${{one##*/}}"; done
+echo "whose $(cat {_COPIED}/whose 2>/dev/null)\""""
 
 
 def _look(conf: paths.HarnessPaths, name: str) -> Lies | None:
@@ -350,8 +354,10 @@ def _look(conf: paths.HarnessPaths, name: str) -> Lies | None:
         said = [line.partition(" ") for line in _on(conf, name, _LOOK).splitlines()]
     except HarnessError:
         return None
-    rows = {key: [rest for one, _, rest in said if one == key] for key in ("key", "way", "copy")}  # fmt: skip
-    return Lies("".join(rows["key"]), _way("".join(rows["way"])), rows["copy"])
+    rows = {key: [rest for one, _, rest in said if one == key] for key in ("key", "way", "copy", "whose")}  # fmt: skip
+    since, _, on = "".join(rows["whose"]).partition(" ")
+    whose = (int(since), on) if since.isdigit() else (0, "")
+    return Lies("".join(rows["key"]), _way("".join(rows["way"])), rows["copy"], whose)  # fmt: skip
 
 
 def may_go_on(ours: str, back: bool, copies: str, key: str, lying: Mapping[str, Lies | None]) -> None:  # fmt: skip
@@ -401,6 +407,12 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         lying = {one: said.result() for one, said in asked.items()}
     ours = _key(kept) if (kept.at / "ready").exists() else b""
     may_go_on(_hash(ours), back, copies, key, lying)
+    there = [lying.get(one) for one in (copies, before.get("copies", ""))]
+    begun, on = max((one.whose for one in there if one), default=(0, ""))
+    since = before.get("since", begun if on == me else 0)
+    if ours and begun > since:
+        raise no("server_older", machine=on)
+    since = since if ours else max(int(time.time()), begun + 1)
     if ours and before:
         try:
             # What it holds now is safe before anything changes, and stays beside the copies of another version of the server.
@@ -435,7 +447,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     else:
         _role(here, token, "_tend")
     files.ensure_private_dir(mine.parent)
-    files.atomic_write(mine, json.dumps({**before, "copies": copies, "key": key}).encode())  # fmt: skip
+    files.atomic_write(mine, json.dumps({**before, "copies": copies, "key": key, "since": since}).encode())  # fmt: skip
     if key:
         if (there := lying[key]) and there.key != _hash(ours):
             _put(conf, key, _KEY, ours)
@@ -679,16 +691,23 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False, before: str = "") -> N
         raise no("server_no_server")
     kept = _kept(conf)
     log = kept.at / "log/audit.log"
-    # Before anything is written at home. If that disk is full, the log alone would go on growing in the space of the vault.
-    if log.exists() and log.stat().st_size > LOG_MOST:
-        kept.do("systemctl", *([] if kept.root else ["--user"]), "reload", UNIT)
+    ctl, on = ["systemctl", *([] if kept.root else ["--user"])], ""
     # The timer and somebody who sets it up again can come at the same moment.
     lock = conf.ensure_state_dir(conf.state / "vault") / "tend.lock"
     with files.exclusive_lock(lock, timeout_s=300):
         try:
+            # Before anything is written at home. If that disk is full, the log alone would go on growing in the space of the vault.
+            if log.exists() and log.stat().st_size > LOG_MOST:
+                kept.do(*ctl, "reload", UNIT)
+            said = cast(Row, files.read_state(mine, default={}))
+            there = _look(conf, said["copies"]) if said["copies"] else None
+            if there and there.whose[0] > said.get("since", 0):
+                on = there.whose[1]
+                kept.do(*ctl, "disable", "--now", UNIT)
+                raise no("server_older", machine=on)
             _tend(conf, mine, log, copy, before)
         finally:
-            _heard(conf, mine)
+            _heard(conf, mine, on)
 
 
 def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: str) -> None:  # fmt: skip
@@ -714,19 +733,29 @@ def _tend(conf: paths.HarnessPaths, mine: Path, log: Path, copy: bool, before: s
     data = call(here, "GET", "sys/storage/raft/snapshot", None, token, 300)
     gzip.decompress(data)
     name = time.strftime("%Y%m%d", time.gmtime(now)) + f"-before-{before}" * bool(before)  # fmt: skip
-    rest = f"cd {_COPIED} && ls *.snap | sort -r | tail -n +{COPIES + 1} | while read -r one; do rm -- \"$one\"; done"  # fmt: skip
+    rest = f"cd {_COPIED} && ls *.snap | sort -r | tail -n +{COPIES + 1} | while read -r one; do rm -- \"$one\"; done; echo '{said.get('since', 0)} {neighbours.name_here(conf.state) or 'here'}' >whose"  # fmt: skip
     _put(conf, said["copies"], f"{_COPIED}/{name}.snap", data, rest)
     _write(here, token, "copy", last["metadata"]["version"], {"at": now, "on": said["copies"]})  # fmt: skip
     files.atomic_write(mine, json.dumps({**said, "due": False, "copied": now}).encode())
 
 
-def _heard(conf: paths.HarnessPaths, mine: Path) -> None:
+def _heard(conf: paths.HarnessPaths, mine: Path, on: str) -> None:
     """Whoever leads the harness hears of it without looking, also if the server is what fails. So it goes by this file alone:
-    when it was last looked after, and when the last copy arrived."""
+    when it was last looked after, and when the last copy arrived. ``on``: where a later vault is."""
     now, why = time.time(), ""
     said = cast(Row, files.read_state(mine, default={}))
     at = neighbours.name_here(conf.state) or os.uname().nodename
-    if now - mine.stat().st_mtime > SILENT_S:
+    if on:
+        way = None
+        with suppress(OSError):
+            way = _way(vault_rules.sign_in_file(conf).read_text())
+        if way and not way.address.startswith("http://127."):
+            # The agents here ask the other one by now, so there is nothing left to do.
+            with suppress(HarnessError):
+                Kept(mine, False).do("systemctl", "--user", "disable", "--now", TIMER.timer)  # fmt: skip
+        else:
+            why = f"The vault is on {on} now. The one on {at} is older and has stopped itself, so nobody on {at} gets a password. On {on}, `harness vault up` gives {at} its sign-in."
+    elif now - mine.stat().st_mtime > SILENT_S:
         why = f"The vault on {at} has not answered for an hour, or could not be looked after. Maybe nobody gets a password. On {at}, `harness vault tend` says why."
     elif now - said.get("copied", 0) > 86_400 + SILENT_S:
         why = f"For more than a day no copy of the vault on {at} has arrived on another machine. On {at}, `harness vault tend` says why."
