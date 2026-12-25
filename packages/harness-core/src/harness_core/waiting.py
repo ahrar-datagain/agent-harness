@@ -29,7 +29,7 @@ ACP_EVENTS: Final = ("PostToolUse",)
 """Antigravity takes no text after a tool. It is kept for the next call of the model, which `scale` brings along."""
 STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
-CODEX_EVENTS: Final = (STEP, "PostToolUse")
+CODEX_EVENTS: Final = ("PostToolUse",)
 SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
 CARD: Final = "request_secret"
 """What a person types into this one goes into the vault (`vault_take`)."""

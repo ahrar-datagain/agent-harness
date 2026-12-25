@@ -17,6 +17,7 @@ from typing import Any, Final, Literal, NamedTuple, cast
 from harness_core import compact as compact_core
 from harness_core import (
     handed,
+    listener,
     paths,
     radar,
     scale,
@@ -43,7 +44,6 @@ _MODULES: dict[Feature, str] = {
     "handed": "harness_core.handed",
 }
 _BESIDE: Final = ("waiting", "handed")
-"""These belong where the radar is, and can be new there."""
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
 writes there. Only a command does that somebody has typed for it."""
@@ -65,6 +65,15 @@ def shut_off(file: Path) -> bool:
 
 def marker_name(feature: Feature) -> str:
     return f"agent-harness-{feature}-v1"
+
+
+def by_listener(file: Path, feature: str) -> bool:
+    """Whether the listener answers for this in these settings. An entry of its own would be a second way for the same."""
+    if feature not in ("radar", "scale", "handed", "compact"):
+        return False
+    with suppress(OSError, ValueError):
+        return f"{listener.MARK}-SessionStart" in file.read_text("utf-8-sig")
+    return False
 
 
 def limit(event: str) -> int:
@@ -208,6 +217,9 @@ def for_home(
 ) -> bool:
     """`approved_stay`: what a person has approved in Codex keeps its words, and Codex isn't asked. Only what isn't there yet
     comes, behind all that is."""
+    if action != "remove" and by_listener(path, feature):
+        print("The listener answers for it, see harness listener. Nothing else is entered here.")  # fmt: skip
+        return True
     root = config.state / feature
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
@@ -409,7 +421,7 @@ LATER: Final = "Whoever began a thread hears ten minutes later that its turn has
 _TRUST: Final = {"trusted": "", "managed": "", "untrusted": "new", "modified": "new"}
 
 
-class _Codex(NamedTuple):
+class CodexHooks(NamedTuple):
     """What Codex itself says of the entries in its file. `rows` is None where nobody knows, and `why` says why it reads none
     of them."""
 
@@ -419,7 +431,7 @@ class _Codex(NamedTuple):
     why: str = ""
 
 
-def _ask_codex(config: paths.HarnessPaths, home: Path) -> _Codex:
+def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
     """Only Codex knows what a person has approved. It is asked about a copy, so nothing there is touched."""
     try:
         said = codex.of_a_copy(home, config.state / "codex-asked", timeout=ANSWER_S)
@@ -436,8 +448,8 @@ def _ask_codex(config: paths.HarnessPaths, home: Path) -> _Codex:
         wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
         wrong += [str(x["message"]) for x in said.get("errors", [])]
     except (*PROBLEMS, KeyError, TypeError, AttributeError):
-        return _Codex()
-    return _Codex(rows, bool(said.get("disabled")), wrong[0] if wrong else "")
+        return CodexHooks()
+    return CodexHooks(rows, bool(said.get("disabled")), wrong[0] if wrong else "")
 
 
 def _unheard(family: str, events: Sequence[str]) -> str:
@@ -451,7 +463,7 @@ def _unheard(family: str, events: Sequence[str]) -> str:
     return out
 
 
-def _place(change: settings.Change, wanted: settings.Registration) -> str:
+def place(change: settings.Change, wanted: settings.Registration) -> str:
     event = "".join(f"_{x.lower()}" if x.isupper() else x for x in wanted.event)
     return f"{event.removeprefix('_')}:{change.slot}:0"
 
@@ -485,7 +497,7 @@ def _for_a_person(
     family: str,
     command: str,
     entries: Mapping[str, tuple[settings.Change, settings.Registration]],
-    says: _Codex,
+    says: CodexHooks,
 ) -> Check:
     """All entries of one family where a person has to approve each: what stands there, whether it runs, and what an agent
     misses if it doesn't. It can wait only for what a person alone can change. What is broken counts."""
@@ -496,7 +508,7 @@ def _for_a_person(
     dead = [ev for ev, (change, wanted) in there.items() if change.existing != wanted.entry["hooks"][0]["command"] and not _starts(change.existing or "", family)]  # fmt: skip
     never_there = not there and not cut
     rows: Mapping[str, tuple[str, bool]] | None = says.rows if there else {}
-    seen = {ev: (rows or {}).get(_place(*pair)) for ev, pair in there.items()}
+    seen = {ev: (rows or {}).get(place(*pair)) for ev, pair in there.items()}
     # All that follows is about those that would start.
     asks = rows is not None and not says.off and not says.why
     unseen = [ev for ev in there if asks and not seen[ev] and ev not in dead]
@@ -583,7 +595,7 @@ def _runtime_check(
     target: hooks.Destination,
     family: Literal["radar", "scale", "compact", "waiting", "handed"],
     repair: bool,
-    says: Callable[[], _Codex],
+    says: Callable[[], CodexHooks],
 ) -> tuple[Check, bool]:
     from . import compact
 
@@ -594,11 +606,7 @@ def _runtime_check(
     name = f"{label} {family}"
     cli = '"$HOME/.local/bin/harness" '
     # The waiting messages come and go with the radar.
-    of = {
-        "waiting": "radar hooks",
-        "radar": "radar hooks",
-        "handed": "handed hooks",
-    }
+    of = {"waiting": "radar hooks", "radar": "radar hooks", "handed": "handed hooks"}
     command = cli + of.get(family, family)
     fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
     show = command + " show --agent " + binary
@@ -763,7 +771,9 @@ def _codex_elsewhere(config: paths.HarnessPaths, looked: Path) -> list[str]:
 
 
 def _card_stays(
-    config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
+    config: paths.HarnessPaths,
+    target: hooks.Destination,
+    says: Callable[[], CodexHooks],
 ) -> str | None:
     """Why the file of a card is not taken away from the agent that opened it. Empty if it is, None if nobody can say."""
     acp, event = target.provider == "antigravity", "PostToolUse"
@@ -792,7 +802,7 @@ def _card_stays(
         return None
     if codex_says.off or codex_says.why:
         return "it runs no hooks at all"
-    if (row := codex_says.rows.get(_place(change, wanted))) is None:
+    if (row := codex_says.rows.get(place(change, wanted))) is None:
         return "it doesn't see the hook for it"
     if row[0]:
         return "nobody has approved the hook for it"
@@ -800,7 +810,9 @@ def _card_stays(
 
 
 def _cards(
-    config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
+    config: paths.HarnessPaths,
+    target: hooks.Destination,
+    says: Callable[[], CodexHooks],
 ) -> Check:
     """Whether an agent in `never` of vault.toml really gets no value out of a card that it opens. A person has said so, and
     only one hook sees to it. So this counts, also where only a person can put it right. Of Codex it says that all is well
@@ -862,7 +874,7 @@ def inspect_runtime_hooks(
             )
         ], []
     # Asked at most once for each home, and only if something of ours stands there.
-    ask = cache(partial(_ask_codex, config))
+    ask = cache(partial(ask_codex, config))
     homes = [one for one in homes if one.provider != "antigravity" or one.name.startswith("T3 Antigravity ")]  # fmt: skip
     for target in homes:
         if not os.path.lexists(target.path):
@@ -887,9 +899,10 @@ def inspect_runtime_hooks(
             if family == "compact" and target.provider != "claude":
                 continue
             if family == "handed" and target.provider == "claude":
-                # That is asked of the listener.
                 continue
-            there = {one for one in ("radar", family) if f"agent-harness-{one}-" in text or f"from harness_core.{one} import hook" in text}  # fmt: skip
+            if family != "waiting" and f"{listener.MARK}-SessionStart" in text:
+                continue
+            there = {one for one in ("radar", "listener", family) if f"agent-harness-{one}-" in text or f"from harness_core.{one} import hook" in text}  # fmt: skip
             # These two belong where the radar is. Without it, entries of theirs can be left.
             if not there or (family not in _BESIDE and family not in there):  # fmt: skip
                 continue
@@ -899,11 +912,12 @@ def inspect_runtime_hooks(
                 changes.append(
                     f"Re-registered {target.name} {family} hooks with the installed runtime."
                 )
-        ours = "agent-harness-" in text and runs_from_installed(config, Path(__file__))
-        if target.provider == "claude" and ours:
-            from . import listener
+        if target.provider != "antigravity" and runs_from_installed(
+            config, Path(__file__)
+        ):
+            from .listener import check as asks
 
-            checks.append(listener.check(config, target, repair))
+            checks.append(asks(config, target, repair, says))
     try:
         never = vault_rules.lists(config)["never"]
     except HarnessError:

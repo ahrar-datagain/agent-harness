@@ -13,7 +13,9 @@ import pytest
 
 import harness_cli
 from harness_cli import always, onboarding, probes, review_hooks
-from harness_core import installation, paths, waiting
+from harness_cli import hooks as agents
+from harness_cli import listener as asks
+from harness_core import installation, listener, listener_service, paths, waiting
 from harness_core.guard import codex, settings
 from harness_core.rules.publish import staging
 from harness_core.skills import swap
@@ -258,8 +260,7 @@ def test_no_repair_rewrites_what_a_person_has_approved(
         assert f"{family} add --agent codex, then approve" in row["next"]
     missing = rows["hooks.waiting.codex.runtime"]
     assert missing["message"] == (
-        "Codex waiting is not set up: AfterStep, PostToolUse. So Codex doesn't hear what the owner says and which messages "
-        "wait, while it works, or why a message that it has sent waits."
+        "Codex waiting is not set up: PostToolUse. So Codex doesn't hear why a message that it has sent waits."
     )
     assert "radar hooks add --agent codex" in missing["next"] and missing["note"]
     # The same without --fix, and the command that is named does change them.
@@ -278,35 +279,86 @@ def test_no_repair_rewrites_what_a_person_has_approved(
     assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
 
 
+def _put(config: paths.HarnessPaths) -> list[str]:
+    """What an installation enters, with a listener that answers. Nothing is started."""
+    config.ensure_state_dir(config.state / "listener")
+    at = json.dumps(listener.Address(20_001, "0" * 48)._asdict())
+    (config.state / "listener/address.json").write_text(at)
+    said = [*always._hooks(config)]  # pyright: ignore[reportPrivateUsage]
+    homes = [one for one in agents.destinations(config) if one.path.parent.is_dir()]
+    return said + [why for home in homes if (why := asks.enter(config, home))]
+
+
 def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
-    home: Path, approved: Path
+    home: Path, approved: Path, says: Codex
 ) -> None:
-    """Codex knows an entry by its place and its words. So what is new comes after all that is there."""
+    """Codex knows an entry by its place and its words. So what is new comes after all that is there, and what was there before goes
+    only once a person has approved the new ones."""
     config, claude = paths.resolve(), home / ".claude/settings.json"
     before = json.loads(approved.read_text())["hooks"]
-    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    new = [f"listener-v1-{event}" for event in listener.ASKS["codex"]]
+    says.trust = dict.fromkeys(new, "untrusted")
+    assert _put(config) == []
     after = json.loads(approved.read_text())["hooks"]
     assert {event: after[event][: len(groups)] for event, groups in before.items()} == before  # fmt: skip
-    # The end of a turn of Claude is asked of the listener.
-    for text, also in ((approved.read_text(), ("handed",)), (claude.read_text(), ())):
-        for one in ("radar", "waiting", "scale", *also):
-            assert f"agent-harness-{one}-" in text
-    assert "agent-harness-compact-" in claude.read_text()
+    text = approved.read_text()
+    assert all(f"agent-harness-{one}\\nexec" in text for one in new)
+    assert text.count("agent-harness-waiting-") == 1
+    # No version and no place of one stands in what a person approves.
+    ours = [one for groups in after.values() for one in groups if "listener-v1" in str(one)]  # fmt: skip
+    assert len(ours) == len(new) and str(home / "first") not in str(ours)
+    words = claude.read_text()
+    assert all(f'"{event}"' in words for event in listener.LIMITS)
+    for feature in ("radar", "scale", "compact", "waiting"):
+        assert f"agent-harness-{feature}-" in words
     there = approved.read_bytes(), claude.read_bytes()
-    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert _put(config) == []
     assert (approved.read_bytes(), claude.read_bytes()) == there
+    # One is still missing, so all that was there before goes on.
+    says.trust = {new[0]: "untrusted"}
+    assert _put(config) == [] and approved.read_bytes() == there[0]
+    with (
+        patch.object(review_hooks, "runs_from_installed", return_value=True),
+        patch.object(listener_service, "up", return_value=True),
+    ):
+        says.asked.clear()
+        checks, _ = review_hooks.inspect_runtime_hooks(config)
+        pending = next(
+            one for one in checks if one.code == "hooks.listener.codex.entries"
+        )
+        assert (
+            pending.state == "you" and pending.note and "PostToolUse" in pending.message
+        )
+        assert len(says.asked) == 1
+    says.trust = {}
+    says.off.add(new[1])
+    assert _put(config) == [] and approved.read_bytes() == there[0]
+    says.off.clear()
+    says.unseen.add(new[2])
+    assert _put(config) == [] and approved.read_bytes() == there[0]
+    says.unseen.clear()
+    # Now they are approved. The old ones leave an empty place, so that no other moves.
+    assert _put(config) == []
+    now = json.loads(approved.read_text())["hooks"]
+    for event, groups in after.items():
+        old = [n for n, one in enumerate(groups) if any(f"agent-harness-{x}-" in str(one) for x in ("radar", "scale"))]  # fmt: skip
+        assert [one for n, one in enumerate(now[event]) if n not in old] == [one for n, one in enumerate(groups) if n not in old]  # fmt: skip
+        assert not [now[event][n] for n in old if now[event][n] != settings.EMPTY]
+    there = approved.read_bytes(), claude.read_bytes()
+    assert _put(config) == []
+    assert (approved.read_bytes(), claude.read_bytes()) == there
+    # The commands from before bring no second way back, and none of them says that something is missing.
+    asks_us = [[*one, who] for one in (["scale"], ["handed", "hooks"]) for who in ("claude", "codex")]  # fmt: skip
+    for *command, who in (*asks_us, ["radar", "hooks", "claude"], ["compact", "claude"]):  # fmt: skip
+        for action in ("add", "status"):
+            assert harness_cli.main([*command, action, "--agent", who]) == 0
+    assert approved.read_bytes() == there[0]
+    assert claude.read_bytes() == there[1]
     # Settings that were copied from another machine have no record here, or an old one. They are the same entries.
-    shutil.rmtree(config.state / "compact")
-    for old in (config.state / "handed").glob("*/registration-*.json"):
+    for old in (config.state / "listener").glob("*/registration-*.json"):
         old.write_text(old.read_text().replace('"digest":"', '"digest":"0'))
-    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert _put(config) == []
     assert (approved.read_bytes(), claude.read_bytes()) == there
-    # Codex keeps the words that a person has approved, also where this version has others.
-    other = approved.read_text().replace("agent-harness-scale-v1", "agent-harness-scale-v1 ", 1)  # fmt: skip
-    approved.write_text(other)
-    said = [*always._hooks(config)]  # pyright: ignore[reportPrivateUsage]
-    assert approved.read_text() == other and len(said) == 1 and "scale" in said[0]
-    approved.write_bytes(there[0])
     # A program that stands behind ours in two lists puts itself there again each time. So ours goes before it, and nothing moves
     # later. One that somebody has put there once keeps its place, and with it the approval.
     book = json.loads(approved.read_text())["hooks"]
@@ -315,11 +367,11 @@ def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
     clean, theirs = ({"hooks": [{"type": "command", "command": one}]} for one in ("python3 /x/clean.py Stop", "sh /x/theirs.sh"))  # fmt: skip
     for others, place in (([theirs, clean], 1), ([clean, theirs], 2)):
         approved.write_text(json.dumps({"hooks": {**book, "Stop": others}}, indent=2))
-        shutil.rmtree(config.state / "handed")
-        assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+        shutil.rmtree(config.state / "listener/Stop")
+        assert _put(config) == []
         after = json.loads(approved.read_text())["hooks"]
         ours = after["Stop"].pop(place)
-        assert after == {**book, "Stop": others} and "agent-harness-handed" in str(ours)
+        assert after == {**book, "Stop": others} and "listener-v1-Stop" in str(ours)
     # Two that only share a last word, or a Python, are two programs. Nobody loses an approval because of that.
     for words in ("sh /x/{}.sh 2>/dev/null", "/usr/bin/python3 -m {} Stop", "{} || /bin/true"):  # fmt: skip
         book = {event: [one for one in groups if "agent-harness" in str(one)] for event, groups in book.items()}  # fmt: skip
@@ -327,13 +379,13 @@ def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
             book[event].append({"hooks": [{"type": "command", "command": words.format(name)}]})  # fmt: skip
         theirs = {"hooks": [{"type": "command", "command": words.format("three")}]}
         approved.write_text(json.dumps({"hooks": {**book, "Stop": [theirs]}}))
-        shutil.rmtree(config.state / "handed")
-        assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+        shutil.rmtree(config.state / "listener")
+        assert _put(config) == []
         assert json.loads(approved.read_text())["hooks"]["Stop"][0] == theirs
     # When Claude sums up is the owner's choice, and one that somebody has made stays.
     assert json.loads(claude.read_text())["autoCompactWindow"] == 700_000
     claude.write_text(claude.read_text().replace("700000", "300000"))
-    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert _put(config) == []
     assert json.loads(claude.read_text())["autoCompactWindow"] == 300_000
     # Whoever has switched off all hooks of an agent hears of no fault, and nothing changes there.
     off = json.dumps({"disableAllHooks": True, "autoCompactWindow": 1})

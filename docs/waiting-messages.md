@@ -30,13 +30,10 @@ have left the queue, T3 lets automatic messages through again.
 | --- | --- | --- |
 | Claude | After each step, once for all calls that ran side by side | none, [the listener](listener.md) brings it |
 | Antigravity | Before each call of the model | none, `scale` brings it along |
-| Codex | After each tool. Hosted ones such as web search start no hook | `PostToolUse` for every tool. **Its user has to trust it once under `/hooks`** |
-
-Until somebody has trusted that entry, Codex reads at the beginning of a turn and after each edit: entries of `scale` that are
-trusted already bring it along.
+| Codex | After each tool. Hosted ones such as web search start no hook | none, the listener brings it, once a person has approved [its entries](listener.md#where-a-hook-has-to-be-a-program) |
 
 - T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between
-  Codex ends the hook with a line of shell after about 1 ms, before Python starts, and Claude starts nothing at all.
+  nothing is started for it.
 - What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
 - One that was sent for a later turn on purpose says so.
 - **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.
@@ -77,7 +74,7 @@ one speaks at the next look, and does not repeat what was shown.
 
 ## The hooks
 
-[Each installation](release-check.md#refresh-installed-hooks) sets them, together with those of the radar. **In Codex** a person
-has to approve them as well, under `/hooks`. `harness doctor` says when they are missing or not approved, and what Codex doesn't
+[Each installation](release-check.md#refresh-installed-hooks) sets them. One of its own has only what comes after a card. **In Codex** a person
+has to approve it as well, under `/hooks`. `harness doctor` says when they are missing or not approved, and what Codex doesn't
 hear until then.
 `HARNESS_RADAR=0` switches them off as well.

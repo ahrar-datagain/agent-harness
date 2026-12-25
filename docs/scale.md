@@ -1,13 +1,9 @@
 # Scale checks and agent hooks
 
-[Scale Architect](../skills/scale-architect/SKILL.md) works on its own.
-[Shared instructions](shared-rules.md), local agent reminders and required
-project checks are separate choices. Installing the skills registers no
-hooks and grants no infrastructure permissions.
+[Scale Architect](../skills/scale-architect/SKILL.md) also works independently of the [shared instructions](shared-rules.md),
+local reminders and project checks.
 
 ## What runs
-
-In Claude the first four of these start no program: [the listener](listener.md) answers them after the prompt and after the step.
 
 | Stage | Trigger | Behavior |
 | --- | --- | --- |
@@ -19,74 +15,23 @@ In Claude the first four of these start no program: [the listener](listener.md) 
 | Review | Explicit evidence checker in review mode | Compare measured work and outcomes against the approved policy. |
 | Release | Explicit evidence checker in release mode | Require the revision, independently pinned report and source files. |
 
-The first five are local reminders from three synchronous hooks. They supply
-context and never approve, deny or run a tool. They do not execute project
-code or read what is in project files. The one for migrations reads the map
-that the harness keeps, and which migrations are newer than that. If the map is
-old, it starts one reader in the background. The reminders cannot see every
-edit. For example, shell redirects, externally generated code and changes on
-another machine need separate review. Token matches can miss indirect effects and can also flag
-safe changes. A prompt needs engineering intent as well as a matching
-topic. A generic review request stays quiet. Each topic can add guidance
-once per native session across prompts and successful edits. A new edit
-still invalidates the previous acknowledgement ticket.
+[The listener](listener.md) checks prompts and successful edits. It uses the migration map and a background reader.
+It cannot see all edits, including shell redirects and external changes. Matches can miss indirect risks or flag safe code.
+Prompts need both engineering intent and a matching topic. A new edit invalidates the prior acknowledgement.
 
 ## The hooks
 
-[Each installation](release-check.md#refresh-installed-hooks) sets them for every agent that has a settings directory here.
-These commands show them and set them again:
-
-```sh
-"$HOME/.local/bin/harness" scale show
-"$HOME/.local/bin/harness" scale status
-"$HOME/.local/bin/harness" scale add
-```
-
-They run the harness interpreter in isolated mode with site packages disabled.
-Keep the installed wheel environment in place. The stable launcher selects the interpreter and module directory.
-
-Use `--agent claude`, `--agent codex` or `--agent antigravity` to select a
-provider. The default covers the existing homes and T3 Antigravity profiles.
-Claude Code uses `CLAUDE_CONFIG_DIR` or `~/.claude` and
-`settings.json`. Codex uses `CODEX_HOME` or `~/.codex` and `hooks.json`.
-The installer appends one group per event and keeps a private ownership
-receipt for each. If interrupted, inspect the reported status and rerun
-the same action. It refuses to overwrite an edited group. Each group is
-committed separately. An interrupted update can leave some groups present.
-
-[Claude Code](https://code.claude.com/docs/en/hooks) must load the user
-settings with hooks enabled. [Codex](https://learn.chatgpt.com/docs/hooks)
-requires user trust. In the intended Codex home, inspect the three
-`agent-harness-scale-v1` entries under `/hooks`. Review their exact command
-and path before trusting each. Start a fresh session. Setup never changes
-trust. A status query asks the Codex app server about this directory, which
-may create its normal startup files. Registration alone cannot prove the
-current session ran the commands. Other providers can follow the shared
-rule and run the offline tools directly.
-
-If another installer reorders an unchanged reminder, `harness scale add`
-can update its local ownership receipt without rewriting the group or any
-other command. A new position may require a new review in Codex. A changed
-group, missing proof of ownership or duplicate marker needs inspection.
+[Installation](release-check.md#refresh-installed-hooks) covers Claude Code, Codex and existing T3 Antigravity profiles.
+Review the [five Codex entries](listener.md#where-a-hook-has-to-be-a-program) and start a new session.
+`harness scale status` reports listener coverage. On older setups use `harness scale show` or `harness scale add`
+with `--agent claude`, `--agent codex` or `--agent antigravity`. Retry interrupted changes with the same command.
+Edited or duplicate groups require inspection.
 
 ### T3 Antigravity
 
-The [ACP client](https://antigravity.google/docs/ide/extensions/acp/)
-uses named groups in `config/hooks.json` inside each existing T3 provider
-profile. The installer leaves standalone homes untouched. It registers
-SessionStart, PostToolUse for file writes and edits, and PreInvocation.
-The [Antigravity hook protocol](https://antigravity.google/docs/hooks/)
-uses a separate payload format. A successful edit queues review topics.
-The client expects command objects directly for SessionStart and
-PreInvocation. Only PostToolUse uses a matcher and nested commands.
-If an older installation reports a missing command, preview with
-`harness scale add --agent antigravity --dry-run` and rerun without
-`--dry-run` to upgrade the owned entries. Start a fresh session.
-The post-edit response always leaves the tool result alone. PreInvocation
-delivers new topics once, or checks the request at invocation zero.
-SessionStart leaves queued topics for PreInvocation. Check the shared rule and
-pending topics explicitly after recovery. See the active client's hooks
-view when available. Status verifies the registered definitions only.
+The [ACP protocol](https://antigravity.google/docs/hooks/) uses direct commands at SessionStart and PreInvocation.
+The PostToolUse matcher covers file writes and edits. Successful edits leave the tool response intact and queue topics
+until PreInvocation. Invocation zero also checks the prompt. Standalone profiles stay untouched.
 
 ## Reminders and privacy
 

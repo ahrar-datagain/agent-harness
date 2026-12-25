@@ -8,20 +8,33 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 | Provider | Event | Work |
 | --- | --- | --- |
-| Claude | `PreToolUse` on `t3_thread_launch` and `delegate_task` | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
+| Codex | `SessionStart` | Brief, migrations and other threads |
+| Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, scale, compaction, tickets, completed commands and leftovers |
-| Claude | `UserPromptSubmit` | Messages, scale and migrations |
-| Claude | `SessionEnd`, `PostCompact` | Release claims or reset advice |
-| Claude | `Stop`, `StopFailure` | Notify the caller. Returning text could prolong the turn |
+| Codex | `PostToolUse` | Messages, conflicts, scale and the local clock |
+| Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Report messages, scale risks and migrations at a prompt. Release claims at the end |
+| Claude | `PostCompact` | Reset advice |
+| Claude and Codex | `Stop`, also Claude `StopFailure` | Notify the caller. Returning text could prolong the turn |
 
-The [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
-Session start and pre-compaction still use commands.
+The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
+
+## Where a hook has to be a program
+
+Claude posts directly for the events above. Codex hooks
+use a Bash client at `listener/ask` in the state folder. The listener installs it from `listener_ask.sh`.
+A missing listener gives an empty answer immediately.
+
+In Codex review the five `agent-harness-listener-v1-` commands under `/hooks`. Each calls
+`/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, one for
+SessionEnd and five for the rest. Releases keep these entries stable. Until all five are approved the old
+commands remain. The next install or `harness doctor --fix` clears their slots without shifting other approvals.
+Start a fresh Codex session.
 
 ## A new check
 
-Register a function in `listener_work.PARTS`. Put urgent answers first.
+Register a function in `listener_work.PARTS` for each relevant provider. Put urgent answers first.
 Use the requesting agent's environment (`PASSES`) and keep per-session state outside the worker.
-New events need a deadline in `listener.LIMITS`. List replaced entries in `harness_cli.listener.GONE`.
+New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List replaced entries in `harness_cli.listener.GONE`.
 A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at the same agent's next step. Stuck workers are replaced after ten seconds.
 
 ## What only one machine wants

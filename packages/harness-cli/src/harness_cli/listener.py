@@ -1,40 +1,50 @@
 """harness listener: the one program that answers the hooks of all agents on this machine, and what our own checks cost.
 
-Every installation puts it there and enters it in the settings of Claude. `stay` is what its service runs."""
+Every installation puts it there and enters it in the settings of every agent. `stay` is what its service runs."""
 
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
-from collections.abc import Iterator, Sequence
-from functools import partial
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final
 
 from harness_core import listener, listener_cost, listener_cpu, listener_service, paths
+from harness_core.errors import HarnessError
 from harness_core.guard import settings
 
 from . import hooks, review_hooks
 from .guard import PROBLEMS
 from .probes import Check
 
-GONE: Final[tuple[tuple[str, str], ...]] = (
-    ("compact", "PostToolUse"),
-    ("compact", "PostCompact"),
-    ("waiting", "PostToolBatch"),
-    ("radar", "PostToolUse"),
-    ("radar", "SessionEnd"),
-    ("scale", "PostToolUse"),
-    ("scale", "UserPromptSubmit"),
-    ("places", "PreToolUse"),
-    ("handed", "Stop"),
-    ("handed", "StopFailure"),
-)
-"""Hooks from before that started a program for the same thing. They go once the listener answers."""
+_RADAR: Final = (("radar", "PostToolUse"), ("radar", "SessionStart"))
+_SCALE: Final = (("scale", "PostToolUse"), ("scale", "SessionStart"))
+_TURN: Final = (("scale", "UserPromptSubmit"), ("radar", "SessionEnd"), ("handed", "Stop"))  # fmt: skip
+GONE: Final[Mapping[str, tuple[tuple[str, str], ...]]] = {
+    "claude": (
+        ("compact", "PostToolUse"),
+        ("compact", "PostCompact"),
+        ("waiting", "PostToolBatch"),
+        ("radar", "PostToolUse"),
+        ("radar", "SessionEnd"),
+        ("scale", "PostToolUse"),
+        ("scale", "UserPromptSubmit"),
+        ("places", "PreToolUse"),
+        ("handed", "Stop"),
+        ("handed", "StopFailure"),
+    ),
+    "codex": (*_RADAR, *_SCALE, *_TURN, ("waiting", "AfterStep")),
+}
+"""Hooks from before that started a program for the same thing. They go once the listener answers, and in Codex once a person has
+approved what takes their place."""
 
 
 def entry(event: str, at: listener.Address) -> settings.Registration:
+    """What Claude asks by itself."""
     heads = {listener.KEY: at.key}
     heads |= {listener.header(name): f"${name}" for name in listener.PASSES}
     handler: dict[str, Any] = {
@@ -50,70 +60,148 @@ def entry(event: str, at: listener.Address) -> settings.Registration:
     return settings.Registration(event, (listener.MARK,), spec)
 
 
-def _old(feature: str, event: str) -> settings.Registration:
+def small(provider: str, event: str, state: Path) -> settings.Registration:
+    """What has to be a program there: a few lines of shell that ask the listener. Nothing in it depends on a version, so a person
+    approves it once."""
+    limit, mark = listener.ASKS[provider][event], f"{listener.MARK}-{event}"
+    argv = ["/bin/bash", str(listener.client(state)), provider, event]
+    handler: dict[str, Any] = {
+        "type": "command",
+        "command": f"# {mark}\nexec {shlex.join(argv)}",
+        "timeout": int(limit.waits),
+    }
+    return settings.Registration(event, (mark,), {"hooks": [handler]})
+
+
+def _old(provider: str, feature: str, event: str) -> settings.Registration:
     """Enough of an entry from before to find it. Whether it is ours says the record of whoever has written it."""
-    marker = f"agent-harness-{feature}-v1-{event}"
-    return settings.Registration(event, (marker,), {"hooks": []})
+    mark = f"agent-harness-{feature}-v1-{event}"
+    native = review_hooks.native(event)
+    return settings.Registration(native, (mark,), {"hooks": []}, mark if provider == "antigravity" else "hooks")  # fmt: skip
 
 
-def enter(config: paths.HarnessPaths, path: Path) -> str:
-    """Have this Claude ask the listener, and take out what started a program for the same. Returns what is wrong, if anything."""
+def _wanted(config: paths.HarnessPaths, provider: str) -> dict[str, settings.Registration]:  # fmt: skip
     at = listener.address(config.state)
-    if not at:
+    asks = {ev: small(provider, ev, config.state) for ev in listener.ASKS[provider]}
+    if provider == "claude" and at:
+        asks |= {ev: entry(ev, at) for ev in listener.LIMITS}
+    return asks
+
+
+def _change(config: paths.HarnessPaths, path: Path, feature: str, event: str, asks: settings.Registration, remove: bool = False) -> settings.Change:  # fmt: skip
+    return settings.plan(path, config.state / feature / event, remove=remove, registration=asks)  # fmt: skip
+
+
+def _save(config: paths.HarnessPaths, change: settings.Change) -> None:
+    if change.before != change.after or change.planned_stage or change.receipt or change.forget:  # fmt: skip
+        config.ensure_state_dir(change.state)
+        change.save()
+
+
+type Approval = Callable[[], review_hooks.CodexHooks]
+
+
+def _not_approved(
+    config: paths.HarnessPaths,
+    path: Path,
+    wanted: Mapping[str, settings.Registration],
+    says: review_hooks.CodexHooks,
+) -> list[str] | None:
+    """Which of the new entries Codex would not run yet. None if it doesn't say so."""
+    if says.rows is None or says.off or says.why:
+        return None
+    places = {ev: review_hooks.place(_change(config, path, "listener", ev, asks), asks) for ev, asks in wanted.items()}  # fmt: skip
+    return [ev for ev, at in places.items() if says.rows.get(at) != ("", True)]
+
+
+def enter(
+    config: paths.HarnessPaths,
+    home: hooks.Destination,
+    approval: Approval | None = None,
+) -> str:
+    """Have this agent ask the listener, and take out what started a program for the same. Returns what is wrong, if anything."""
+    if not listener.address(config.state):
         return "the listener has no address yet"
-    root = config.state / "listener"
-
-    def save(change: settings.Change) -> None:
-        if change.before != change.after or change.planned_stage or change.receipt or change.forget:  # fmt: skip
-            config.ensure_state_dir(change.state)
-            change.save()
-
-    for event in listener.LIMITS:
-        change = settings.plan(path, root / event, registration=entry(event, at))
+    wanted = _wanted(config, home.provider)
+    for event, asks in wanted.items():
+        change = _change(config, home.path, "listener", event, asks)
         if change.disabled or change.status == "moved":
             return "hooks are switched off or were moved there"
-        save(change)
-    for feature, event in GONE:
-        of = config.state / feature / event
-        save(settings.plan(path, of, remove=True, registration=_old(feature, event)))  # fmt: skip
+        if home.provider in review_hooks.ASKS_A_PERSON and change.status == "outdated":
+            return f"{event} differs from the current command. Review it in Codex under /hooks"
+        _save(config, change)
+    if home.provider in review_hooks.ASKS_A_PERSON:
+        # Until a person has approved the new ones the old ones go on, or nothing would be said meanwhile.
+        says = (
+            approval() if approval else review_hooks.ask_codex(config, home.path.parent)
+        )
+        waits = _not_approved(config, home.path, wanted, says)
+        if waits is None:
+            return "it doesn't say which hooks are approved"
+        if waits:
+            return ""
+    for feature, event in GONE[home.provider]:
+        old = _old(home.provider, feature, event)
+        _save(config, _change(config, home.path, feature, event, old, remove=True))
     return ""
 
 
+def _homes(config: paths.HarnessPaths) -> list[hooks.Destination]:
+    """Every agent that is set up here. Claude and Codex use this service."""
+    return [one for one in hooks.destinations(config) if one.provider in GONE]
+
+
 def put(config: paths.HarnessPaths) -> Iterator[str]:
-    """Start the listener, and once it answers enter it in the settings of each Claude here. Says what could not be done."""
+    """Start the listener, and once it answers enter it in the settings of each agent here. Says what could not be done."""
     listener_service.apply()
-    for home in hooks.destinations(config):
-        if home.provider == "claude" and not review_hooks.shut_off(home.path):
-            try:
-                why = enter(config, home.path)
-            except PROBLEMS as exc:
-                why = review_hooks.why(exc)
-            if why:
-                yield f"hooks of {home.name}, listener: {why}"
+    for home in _homes(config):
+        if home.provider == "claude" and review_hooks.shut_off(home.path):
+            continue
+        try:
+            why = enter(config, home)
+        except PROBLEMS as exc:
+            why = review_hooks.why(exc)
+        if why:
+            yield f"hooks of {home.name}, listener: {why}"
 
 
-def check(config: paths.HarnessPaths, home: hooks.Destination, repair: bool) -> Check:
-    """For the doctor: whether somebody answers, and whether this Claude asks there and starts nothing for the same any more."""
-    say = partial(Check, "agents", "hooks.listener.claude")
+def check(
+    config: paths.HarnessPaths,
+    home: hooks.Destination,
+    repair: bool,
+    approval: Approval,
+) -> Check:
+    """For the doctor: whether somebody answers, and whether this agent asks there and starts nothing for the same any more."""
+    say = partial(Check, "agents", f"hooks.listener.{home.provider}.entries")
     fix = '"$HOME/.local/bin/harness" doctor --fix'
-    if review_hooks.shut_off(home.path):
+    if home.provider == "claude" and review_hooks.shut_off(home.path):
         return say("you", f"{home.name} has all hooks switched off.", "Whoever wants them switches them on.")  # fmt: skip
     try:
-        if repair and (wrong := [*put(config)]):
-            return say("you", f"{'. '.join(wrong)}.", "Review these settings.")
+        if repair:
+            listener_service.apply()
+            # A repair can add commands. Read approval for the new positions once.
+            approval = cache(partial(review_hooks.ask_codex, config, home.path.parent))
+            if wrong := enter(config, home, approval):
+                return say("you", f"{home.name} listener: {wrong}.", "Review these settings.")  # fmt: skip
         if not listener_service.up():
             return say("fix", "The listener does not answer, so agents go on without what it tells them.", fix)  # fmt: skip
-        at = listener.address(config.state)
-        root = config.state / "listener"
-        new = [ev for ev in listener.LIMITS if at and settings.plan(home.path, root / ev, registration=entry(ev, at)).status != "current"]  # fmt: skip
-        old = [f"{one} {ev}" for one, ev in GONE if settings.plan(home.path, config.state / one / ev, remove=True, registration=_old(one, ev)).existing]  # fmt: skip
-    except PROBLEMS as exc:
+        wanted = _wanted(config, home.provider)
+        new = [ev for ev, asks in wanted.items() if _change(config, home.path, "listener", ev, asks).status != "current"]  # fmt: skip
+        old = [f"{one} {ev}" for one, ev in GONE[home.provider] if _change(config, home.path, one, ev, _old(home.provider, one, ev), remove=True).existing]  # fmt: skip
+        waits = _not_approved(config, home.path, wanted, approval()) if home.provider in review_hooks.ASKS_A_PERSON and not new else []  # fmt: skip
+    except (*PROBLEMS, HarnessError) as exc:
         return say("you", f"{home.name} listener: {review_hooks.why(exc)}.", "Review these settings.")  # fmt: skip
+    if waits is None:
+        return say("unknown", f"{home.name} doesn't say which hooks are approved.", "See it in Codex under /hooks.", note=True)  # fmt: skip
+    if waits:
+        text = f"{home.name} asks the listener once a person has approved {', '.join(waits)}."
+        text += " Until then it goes on as before." if old else ""
+        return say("you", text, f"Approve them in Codex under /hooks, then run {fix}. No later version changes them.", note=bool(old))  # fmt: skip
     if new or old:
         text = [f"does not ask it at {', '.join(new)}"] * bool(new)
         text += [f"still starts {', '.join(old)}"] * bool(old)
         return say("fix", f"{home.name} {' and '.join(text)}.", fix)
-    return say("ok", listener_cost.said(config.state) or "The listener answers.")
+    return say("ok", home.provider == "claude" and listener_cost.said(config.state) or f"{home.name} asks the listener.")  # fmt: skip
 
 
 def follow() -> None:

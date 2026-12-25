@@ -453,8 +453,10 @@ provider settings, before anybody works on the new build:
 
 | What | Where |
 | --- | --- |
-| Hooks of the radar, the waiting messages, the scale notes and [the end of a turn](handed-out.md#the-hook-at-the-end-of-a-turn) | each agent that is set up here |
-| Hooks that [save the work before a long conversation is shortened](compact.md), and `autoCompactWindow` if it isn't there | Claude Code |
+| [The listener](listener.md) that answers all hooks, and its entries | the machine, and each agent that is set up here |
+| Other session and Antigravity hooks | Claude Code and T3 Antigravity |
+| The hook [after a card](waiting-messages.md#the-hooks) | each agent that is set up here |
+| `autoCompactWindow` if it isn't there | Claude Code |
 | [The disk](disk.md): a reading every hour, and every night a look and the leftovers | Linux |
 | [The daily text](history.md) | Linux |
 | [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
@@ -481,9 +483,8 @@ inspection.
 **What a person has approved in Codex no repair rewrites.** Codex runs an entry
 only after somebody has approved it, and asks again once a word in it has
 changed. So where an entry differs from what the new version would write, doctor
-names it, says how it differs and which command changes it, for example
-`harness scale add --agent codex`. After the command, approve the entries in Codex under
-`/hooks`.
+names it, says how it differs and which command changes it. The [entries that ask the
+listener](listener.md#where-a-hook-has-to-be-a-program) never differ, so they are approved once.
 
 **An entry that stands in the file does not run yet.** So doctor asks Codex once what is
 approved. It asks in a folder of its own, with a copy of `hooks.json` and of what a person
@@ -501,11 +502,8 @@ example what the owner says.
 If somebody takes out an entry of their own before ours, ours moves. The commands above
 follow it, so nothing has to be taken out first.
 
-Run the matching status command for each provider, for example
-`harness radar hooks status --agent codex`, `harness scale status --agent codex`
-or `harness compact status --agent claude`. Confirm that current Codex commands
-and their positions are unchanged. Only the provider can confirm trust.
-Open a fresh session to load changed settings.
+`harness listener` says whether it answers and what a step costs. Running sessions of Claude
+follow changed settings by themselves, those of Codex from their next session on.
 
 Keep the temporary build and test installation separate from this step.
 When doctor reports skill links into a checkout, saved changes to those skills

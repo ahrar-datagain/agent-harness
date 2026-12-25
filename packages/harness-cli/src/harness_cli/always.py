@@ -76,6 +76,8 @@ def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
         if home.provider == "antigravity" and not acp:
             continue
         for feature in _FEATURES:
+            if home.provider == "codex" and feature != "waiting":
+                continue
             try:
                 build = partial(review_hooks.entry, feature)
                 # Another word in an entry of Codex, and a person would have to approve it again. The doctor says what differs,
@@ -225,13 +227,13 @@ def put(config: paths.HarnessPaths, wait_s: float = 120) -> Ended | None:
 
 
 def _put(config: paths.HarnessPaths) -> Ended:
-    asks = [*_listener(config)]
     parts: dict[str, Callable[[], None]] = {
         "Git keeps what is fetched": git_packs.keep,
         "what was given before there was one vault": partial(_given, config),
     }
     # A change that was cut off stops all others in that file, until the one that it belongs to has had its turn.
     hooks_ = [*_hooks(config)] and [*_hooks(config)]
+    asks = [*_listener(config)]
     # Asked only now, because each new entry can have moved another one, and Codex knows them by their place.
     rows = [one for one in review_hooks.inspect_runtime_hooks(config)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip

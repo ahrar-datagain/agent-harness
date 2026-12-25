@@ -75,12 +75,15 @@ def _launchctl(*argv: str) -> bool:
     return done.returncode == 0
 
 
-def up(wait_s: float = 0) -> bool:
-    """Whether it answers, or does so within this time."""
-    state, until = paths.resolve().state, time.monotonic() + wait_s
+def up(wait_s: float = 0, *, install: bool = False) -> bool:
+    """An older listener can answer while handing over. Only register hooks for the release actually serving them."""
+    config, until = paths.resolve(), time.monotonic() + wait_s
     while True:
-        if (at := listener.address(state)) and listener.answers(at):
-            return True
+        if (at := listener.address(config.state)) and (reply := listener.answers(at)):
+            if reply.get("release") == listener.release(config):
+                if install:
+                    listener.prepare_client(config, at)
+                return True
         if time.monotonic() >= until:
             return False
         time.sleep(0.1)
@@ -97,9 +100,14 @@ def apply() -> None:
     there = file.read_bytes() if file.is_file() else b""
     # Written from another terminal, only what is around it differs.
     same = there == wanted or sys.platform != "darwin" and user_timer.lasting({"": there.decode()}) == user_timer.lasting({"": wanted.decode()})  # fmt: skip
-    if same and up():
-        return
-    if sys.platform == "darwin":
+    if (
+        same
+        and (at := listener.address(paths.resolve().state))
+        and listener.answers(at)
+    ):
+        # Wait for the handover below without interrupting the old version.
+        pass
+    elif sys.platform == "darwin":
         if not os.path.samefile(paths.resolve().home, pwd.getpwuid(os.getuid()).pw_dir):
             # On trial, as below. There launchd would put it in the place of the real one.
             raise HarnessError("no_scheduler")
@@ -128,5 +136,5 @@ def apply() -> None:
             raise HarnessError("no_scheduler")
         user_timer.systemctl("enable", UNIT)
         user_timer.systemctl("restart", UNIT)
-    if not up(READY_S):
+    if not up(READY_S, install=True):
         raise HarnessError("listener_silent")

@@ -55,12 +55,16 @@ class Limit(NamedTuple):
     hard: float = 10.0
     # For which tools it is asked. Empty means for all, and before a command nobody may ever have to wait.
     tools: str = ""
+    # Whether anything is ever answered. At the end of a turn a text would make the turn go on.
+    says: bool = False
+    # Whether what came too late for a step before is said here.
+    late: bool = False
 
 
 LIMITS: Final[Mapping[str, Limit]] = {
-    STEP: Limit(),
-    "PreToolUse": Limit(soon=14, waits=15, hard=20, tools=places.MATCHER),
-    "UserPromptSubmit": Limit(soon=0.02, waits=1),
+    "PreToolUse": Limit(soon=14, waits=15, hard=20, tools=places.MATCHER, says=True),
+    STEP: Limit(says=True, late=True),
+    "UserPromptSubmit": Limit(soon=0.02, waits=1, says=True),
     # The last words are kept after the answer. Whoever waits for them hears of them a moment later.
     "Stop": Limit(waits=4),
     "StopFailure": Limit(waits=4),
@@ -69,6 +73,20 @@ LIMITS: Final[Mapping[str, Limit]] = {
     "PostCompact": Limit(soon=0),
 }
 """Each event that Claude asks here about. Only where an agent really needs the answer may it wait for longer."""
+_START: Final = Limit(soon=14, waits=20, hard=20, says=True)
+ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
+    "claude": {},
+    "codex": {
+        "PostToolUse": Limit(waits=5, says=True, late=True),
+        "UserPromptSubmit": Limit(soon=0.02, waits=5, says=True),
+        "SessionStart": _START,
+        "Stop": Limit(waits=5),
+        # Codex gives it one second at most.
+        "SessionEnd": Limit(soon=0, waits=1),
+    },
+}
+"""What is asked through a small program (`listener_ask.sh`), because the provider knows nothing else at this event. In Codex a
+person approves each entry with its time limit, so `waits` never changes there."""
 STUCK_S: Final = 20
 """If the front itself stands still for so long, it ends, and the service begins it anew."""
 WORKERS: Final = 3
@@ -82,8 +100,6 @@ LATE_KEPT_S: Final = 3600
 BODY: Final = 64 << 20
 LOOKS_S: Final = 2.0
 SAVES_S: Final = 60
-SPEAKS: Final = frozenset((STEP, "UserPromptSubmit", "PreToolUse"))
-"""Everywhere else nothing is answered, whatever a part returns: at the end of a turn a text makes the turn go on."""
 PORTS: Final = range(20_000, 32_000)
 """Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
@@ -132,6 +148,8 @@ class Asked:
     """One question of a hook, and what the parts have said to it so far."""
 
     event: str
+    provider: str
+    limit: Limit
     who: tuple[str, str]
     head: bytes
     body: bytes
@@ -158,7 +176,7 @@ class Front:
         self.last = dict[tuple[str, str], float]()
         self.costs = Costs(folder(config.state) / "costs.json")
         self.began = time.time()
-        self.runs = _release(config)
+        self.runs = release(config)
 
     # ---- Workers
 
@@ -193,7 +211,7 @@ class Front:
         finally:
             self.waiting -= 1
         try:
-            async with asyncio.timeout(LIMITS.get(asked.event, Limit()).hard):
+            async with asyncio.timeout(asked.limit.hard):
                 worker.writes.write(asked.head + asked.body)
                 while line := await worker.reads.readline():
                     row: Row = json.loads(line)
@@ -214,11 +232,16 @@ class Front:
                         self.there -= 1
                         worker.writes.close()
                         return
-                    late = "said" in row and asked.answered and asked.event in SPEAKS
+                    late = (
+                        "said" in row
+                        and asked.answered
+                        and asked.limit.says
+                        and asked.event != "PreToolUse"
+                    )
                     self.costs.part(row["part"], row["ms"], late)
                     if "said" not in row:
                         continue
-                    if asked.answered and row["said"] and row["part"] != "clock" and asked.event != "PreToolUse":  # fmt: skip
+                    if late and asked.who[0] and row["said"] and row["part"] != "clock":
                         self.late[asked.who].append((time.time(), row["said"]))
                     elif not asked.answered:
                         asked.texts += [row["said"]] if row["said"] else []
@@ -234,25 +257,33 @@ class Front:
 
     # ---- Questions
 
-    async def answer(self, event: str, env: Mapping[str, str], body: bytes) -> bytes:
+    async def answer(
+        self, event: str, provider: str, env: Mapping[str, str], body: bytes
+    ) -> bytes:
         began = time.monotonic()
-        who = _who(body)
+        session, agent = _who(body)
+        identity = session or env.get("T3CODE_THREAD_ID", "")
+        if identity and provider != "claude":
+            identity = f"{provider}:{identity}"
+        who = (identity, agent)
         since = began - self.last[who] if who in self.last else None
-        soon = LIMITS.get(event, Limit()).soon
-        head = {
-            "event": event,
-            "env": env,
-            "n": len(body),
-            "since": since,
-            "deadline": began + soon,
-        }
-        asked = Asked(event, who, json.dumps(head).encode() + b"\n", body)
+        known = LIMITS if provider == "claude" and event in LIMITS else ASKS.get(provider, {})  # fmt: skip
+        limit = known.get(event, Limit())
+        head = dict(
+            event=event,
+            provider=provider,
+            env=env,
+            n=len(body),
+            since=since,
+            deadline=began + limit.soon,
+        )
+        asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body)  # fmt: skip
         late = True
         if self.waiting < CROWD:
             self.begin(asked)
-            if soon:
+            if limit.soon:
                 with suppress(TimeoutError):
-                    async with asyncio.timeout(soon):
+                    async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
         asked.answered = True
@@ -262,18 +293,17 @@ class Front:
         waits = hour.setdefault("waits", {}).setdefault(event, [0, 0.0])
         waits[0] += 1
         waits[1] += elapsed
-        if event == STEP:
+        if limit.late:
             hour["steps"] += 1
             hour["late"] += late
         self.last[who] = time.monotonic()
         return self.reply(asked)
 
     def reply(self, asked: Asked) -> bytes:
-        if asked.event not in SPEAKS:
-            return b""
         texts, rest = asked.texts, asked.more
-        if asked.event == STEP:
-            # Only here somebody reads it for certain. At the end of a turn a text would make the turn go on.
+        if not asked.limit.says:
+            texts, rest = [], {}
+        if asked.limit.late and asked.who[0]:
             texts = [text for _, text in self.late.pop(asked.who, [])] + texts
             room = LETTERS
             for n, text in enumerate(texts):
@@ -306,7 +336,7 @@ class Front:
                     for name, _, value in (row.partition(":") for row in rows)
                 }
                 size = int(heads.get("content-length") or 0)
-                _, mark, event, *_ = f"{path}//".split("/")
+                _, mark, event, provider, *_ = f"{path}///".split("/")
                 known = secrets.compare_digest(heads.get(KEY.lower(), "").encode(), self.at.key.encode())  # fmt: skip
                 if not known or mark != MARK or not 0 <= size <= BODY:
                     writes.write(_http(b"", "404 Not Found"))
@@ -318,7 +348,7 @@ class Front:
                         env = {
                             one: heads.get(header(one).lower(), "") for one in PASSES
                         }
-                        out = await self.answer(event, env, body)
+                        out = await self.answer(event, provider or "claude", env, body)  # fmt: skip
                     else:
                         # Whoever asks reads the numbers next, so they are of this moment.
                         self.costs.save()
@@ -349,12 +379,12 @@ class Front:
                     self.costs.save()
                 if hour != (hour := time.strftime("%H")) and self.waiting < CROWD:
                     # The hour is full. A worker looks whether somebody has to hear of it.
-                    head = json.dumps({"event": "Hour", "env": {}, "n": 2}).encode()
-                    self.begin(Asked("Hour", ("", ""), head + b"\n", b"{}", answered=True))  # fmt: skip
-            new = _release(self.config)
+                    head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()  # fmt: skip
+                    self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))  # fmt: skip
+            new = release(self.config)
             if new and new != self.runs and now >= tried:
                 await asyncio.sleep(LOOKS_S / 2)
-                if new == _release(self.config) and not await self.change_over():
+                if new == release(self.config) and not await self.change_over():
                     tried = now + 60
 
     def tidy(self) -> None:
@@ -412,6 +442,7 @@ class Front:
     async def stay(self) -> None:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self.ends)
         self.port, self.at = _port(self.config)
+        prepare_client(self.config, self.at)
         self.costs.load()
         file = folder(self.config.state) / "late.json"
         with suppress(OSError, ValueError, HarnessError):
@@ -431,7 +462,8 @@ def _who(body: bytes) -> tuple[str, str]:
     here: a step can have many megabytes."""
     at = body.find(b'"tool_calls"')
     found = dict(reversed(_WHO.findall(body[: at if at > 0 else 4096])))
-    return found.get(b"session_id", b"").decode(), found.get(b"agent_id", b"").decode()
+    whose = found.get(b"session_id") or b""
+    return whose.decode(), found.get(b"agent_id", b"").decode()
 
 
 def _http(body: bytes, status: str = "200 OK") -> bytes:
@@ -446,7 +478,7 @@ def header(name: str) -> str:
     return "X-Harness-" + name.replace("_", "-").title()
 
 
-def _release(config: paths.HarnessPaths) -> str:
+def release(config: paths.HarnessPaths) -> str:
     """Which release is installed: its launcher, and when its record was written. That is the last thing an installer writes."""
     launcher = config.home / ".local/bin/harness"
     try:
@@ -504,6 +536,22 @@ def _port(config: paths.HarnessPaths) -> tuple[socket.socket, Address]:
                 _settings_follow(config)
             return line, new
     raise HarnessError("listener_no_port")
+
+
+def client(state: Path) -> Path:
+    """The small program that asks for a hook which has to be one. An entry of Codex names it, so it never has another place."""
+    return folder(state) / "ask"
+
+
+def prepare_client(config: paths.HarnessPaths, at: Address) -> None:
+    beside = client(config.state)
+    code = Path(__file__).with_name("listener_ask.sh").read_bytes()
+    for path, data in (
+        (beside.with_name("address"), f"{at.port} {at.key}\n".encode()),
+        (beside, code),
+    ):
+        if not path.is_file() or path.read_bytes() != data:
+            files.atomic_write(path, data)
 
 
 def _settings_follow(config: paths.HarnessPaths) -> None:

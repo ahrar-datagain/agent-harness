@@ -1,0 +1,29 @@
+#!/bin/bash
+# The listener writes this client beside its address. Its path in approved commands stays the same across releases.
+LC_ALL=C
+provider=$1 event=$2 wait=1
+nothing() {
+    exit 0
+}
+case $event in
+    SessionStart) wait=15 ;;
+    *) (( BASH_VERSINFO[0] >= 4 )) && wait=0.25 ;;
+esac
+{ read -r port key <"${0%/*}/address" && exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || nothing
+# Bulk read for large results. A socket cannot be reopened on Linux.
+if [[ -S /dev/stdin ]]; then
+    IFS= read -r -d '' body
+else
+    body=$(</dev/stdin)
+fi
+trap '' PIPE
+printf 'POST /agent-harness-listener-v1/%s/%s HTTP/1.1\r\nX-Harness-Key: %s\r\nX-Harness-T3Code-Thread-Id: %s\r\nX-Harness-Harness-Radar: %s\r\nX-Harness-Claude-Config-Dir: %s\r\nX-Harness-T3Code-Home: %s\r\nContent-Length: %d\r\n\r\n%s' \
+    "$event" "$provider" "$key" "$T3CODE_THREAD_ID" "$HARNESS_RADAR" "$CLAUDE_CONFIG_DIR" "$T3CODE_HOME" "${#body}" "$body" >&3 2>/dev/null || nothing
+IFS= read -r -t "$wait" status <&3 || nothing
+[[ $status == *' 200 '* ]] || nothing
+size=0
+while IFS= read -r -t 1 line <&3 && [ "$line" != $'\r' ]; do
+    case $line in Content-Length:*) line=${line%$'\r'} size=${line#*: } ;; esac
+done
+[ "$size" -gt 0 ] && IFS= read -r -t 1 -n "$size" -d '' reply <&3 || nothing
+printf '%s' "$reply"

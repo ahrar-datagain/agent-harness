@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ import pytest
 from harness_core import (
     leftovers,
     listener,
+    listener_service,
     migration_map,
     migration_view,
     parity,
@@ -268,9 +270,12 @@ def says(ask):
     said = ask.payload["say"]
     time.sleep(ask.payload.get("after", 0))
     return said and f"{{said}} {{os.environ.get('T3CODE_THREAD_ID', '')}}".strip()
-listener_work.PARTS = {{"PostToolBatch": (("quick", says),)}}
+tells = ("quick", says),
+listener_work.PARTS = {{"claude": {{"PostToolBatch": tells}}, "codex": {{"Stop": tells, "PostToolUse": tells}}}}
 # On a busy machine one more worker takes a while to begin.
-listener.LIMITS = {{"PostToolBatch": listener.Limit(soon=0.5, waits=1, hard=2)}}
+tells = listener.Limit(soon=0.5, waits=1, hard=2, says=True, late=True)
+listener.LIMITS = {{"PostToolBatch": tells}}
+listener.ASKS = {{"codex": {{"PostToolUse": tells}}}}
 listener.stay()
 """
 
@@ -353,6 +358,7 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
     state = paths.resolve().state
     at = listener.address(state)
     assert at and (before := listener.answers(at))
+    small = listener.client(state).stat().st_ino
     ask("kept", who="late", after=0.8)
     record = tmp_path / "home/runtime/release.json"
     record.write_text("{ }")
@@ -368,6 +374,60 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
     # What was still to be said has come along, and the settings still name the right place.
     assert ask("", who="late")[1] == "kept late"
     assert listener.address(state) == at
+    assert listener.client(state).stat().st_ino == small
+    with patch.object(listener, "answers", return_value=before):
+        assert not listener_service.up()
+    listener.client(state).unlink()
+    assert listener_service.up(install=True) and listener.client(state).is_file()
+
+
+def test_where_an_agent_can_only_start_a_program_a_small_one_asks(
+    ask: Callable[..., tuple[int, str, float]],
+) -> None:
+    """The approved Codex command survives upgrades, bad responses and outages."""
+    state = paths.resolve().state
+    asks = listener.client(state)
+
+    def small(provider: str, event: str, **says: Any) -> tuple[Any, float]:
+        began = time.monotonic()
+        env = {**os.environ, "T3CODE_THREAD_ID": "mine"}
+        done = subprocess.run(["/bin/bash", str(asks), provider, event], input=json.dumps({"session_id": "s", **says}), env=env, capture_output=True, text=True, timeout=10)  # fmt: skip
+        assert (done.returncode, done.stderr) == (0, "")
+        return json.loads(done.stdout) if done.stdout else None, time.monotonic() - began  # fmt: skip
+
+    def codex(text: str) -> dict[str, Any]:
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}  # fmt: skip
+
+    # Any letters and any length, and nothing for whoever has nothing to hear.
+    long = "ä€\n'\"$(x)\\" * 700
+    assert small("codex", "PostToolUse", say=long)[0] == codex(f"{long} mine")
+    assert small("codex", "PostToolUse", say="", output="x" * 3_000_000)[0] is None
+    left, right = socket.socketpair()
+    with left, right:
+        left.sendall(b'{"session_id":"s","say":"socket"}')
+        left.shutdown(socket.SHUT_WR)
+        env = {**os.environ, "T3CODE_THREAD_ID": "mine"}
+        heard = subprocess.check_output(
+            ["/bin/bash", str(asks), "codex", "PostToolUse"],
+            stdin=right.fileno(),
+            env=env,
+            timeout=5,
+        )
+        assert json.loads(heard) == codex("socket mine")
+    assert small("codex", "SessionEnd", say="nobody hears it")[0] is None
+    # Too late for this step, and said with the next one.
+    assert small("codex", "PostToolUse", say="later", after=0.8)[0] is None
+    time.sleep(1)
+    assert small("codex", "PostToolUse", say="now")[0] == codex(
+        "later mine\n\nnow mine"
+    )
+    at = listener.address(state)
+    assert at
+    asks.with_name("address").write_text(f"1 {at.key}\n")
+    heard, took = small("codex", "PostToolUse", say="hello")
+    assert heard is None and took < 1
+    asks.with_name("address").unlink()
+    assert small("codex", "PostToolUse", say="hello")[0] is None
 
 
 AGENT = """

@@ -34,12 +34,13 @@ FRESH_AFTER: Final = 2_000
 LONG_MS: Final = 600_000
 """How far back a step can have begun if this agent has not been heard before."""
 
-_EDITS: Final = frozenset(("Edit", "MultiEdit", "Write"))
+_EDITS: Final = frozenset(("Edit", "MultiEdit", "Write", "apply_patch"))
 _BEHIND: Final = re.compile(r"\bbackground(?:ed)?\b.{0,40}\bID\b", re.S)
 """How Claude says that a command goes on in the background."""
 
 
 class Ask(NamedTuple):
+    provider: str
     event: str
     payload: Row
     state: Path
@@ -54,6 +55,9 @@ class Ask(NamedTuple):
 
 def calls(ask: Ask) -> Iterator[Row]:
     """Each call of a step, in the form in which a hook for a single tool gets it."""
+    if ask.provider == "codex":
+        yield ask.payload
+        return
     rows: object = ask.payload.get("tool_calls")
     around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
     for row in cast(list[object], rows) if isinstance(rows, list) else ():
@@ -96,7 +100,10 @@ def _waiting(ask: Ask) -> str:
     """What the owner and others have said meanwhile, and all else that a thread reads between two steps."""
     from harness_core import waiting
 
-    return waiting.at_event(ask.event, ask.payload, ask.state, ask.later)
+    step = ask.provider == "codex" and ask.event == "PostToolUse"
+    return waiting.at_event(
+        waiting.STEP if step else ask.event, ask.payload, ask.state, ask.later
+    )
 
 
 def _notices(ask: Ask) -> str:
@@ -139,7 +146,7 @@ def _others(ask: Ask) -> str:
     folder of its file, and a shell command with its own folder, because it can have changed anything."""
     from harness_core import neighbours
 
-    if ask.event != "PostToolBatch":
+    if "tool_calls" not in ask.payload:
         return neighbours.at_event(ask.payload, ask.state)
     changed = {str(call["tool_input"].get("file_path")).rpartition("/")[0]: call for call in edits(ask) if isinstance(call.get("tool_input"), dict)}  # fmt: skip
     changed |= {"": call for call in calls(ask) if call.get("tool_name") == "Bash"}
@@ -213,6 +220,27 @@ def _clock(ask: Ask) -> str:
     return f"now {now:%H:%M:%S %Z %Y-%m-%d} ({day}{utc:%H:%M:%S}Z)"
 
 
+def _begins(ask: Ask) -> str:
+    """What a session should know at its start. Git has half of the time, so the rest is said also if it doesn't answer."""
+    from harness_core import installation, paths, radar
+    from harness_core.leak import repository
+
+    with suppress(Exception):
+        # An installer that ended too early has left something out.
+        installation.finish(paths.resolve())
+    with repository.within(radar.START_S / 2):
+        return radar.context(ask.event, ask.payload, ask.state / "radar")
+
+
+def _summary(ask: Ask) -> str | Row:
+    """Before a summary what has to stand in it, after it where the work stood, and then the advice to make one begins anew."""
+    from harness_core import compact
+
+    if (ask.state / "compact/disabled").exists():
+        return ""
+    return compact.handle(ask.event, ask.payload, ask.state / "compact", compact.SOFT, compact.STRIDE, []) or ""  # fmt: skip
+
+
 def _ended(ask: Ask) -> str:
     """Whoever has begun this thread hears that its turn is over, and its last words. It never says anything here."""
     from harness_core import handed_turns, neighbours, waiting
@@ -229,15 +257,6 @@ def _released(ask: Ask) -> str:
     from harness_core import radar
 
     return radar.context(ask.event, ask.payload, ask.state / "radar")
-
-
-def _summed_up(ask: Ask) -> str:
-    """After a summary the advice to make one begins anew."""
-    from harness_core import compact
-
-    if not (ask.state / "compact/disabled").exists():
-        compact.handle(ask.event, ask.payload, ask.state / "compact", compact.SOFT, compact.STRIDE, [])  # fmt: skip
-    return ""
 
 
 def _dear(ask: Ask) -> str:
@@ -264,36 +283,45 @@ def _dear(ask: Ask) -> str:
     return ""
 
 
-PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
-    "PreToolUse": (("places", _places),),
-    "PostToolBatch": (
-        # Costs nothing, and a busy step would lose it otherwise.
-        ("clock", _clock),
-        ("waiting", _waiting),
-        ("commands", _commands),
-        ("sent", _sent),
-        ("same file", _same),
-        ("others", _others),
-        ("scale", _slow),
-        ("compact", _point),
-        ("tickets", _tickets),
-        ("leftovers", _leftovers),
-        ("notices", _notices),
-    ),
-    "UserPromptSubmit": (
-        ("clock", _clock),
-        ("waiting", _waiting),
-        ("commands", _commands),
-        ("scale", _slow),
-        ("migrations", _migrations),
-        ("others", _others),
-        ("notices", _notices),
-    ),
-    "Stop": (("turn ended", _ended),),
-    "StopFailure": (("turn ended", _ended),),
-    "SessionEnd": (("released", _released),),
-    "PostCompact": (("compact", _summed_up),),
-    "Hour": (("dear", _dear),),
+type Part = tuple[str, Callable[[Ask], str | Row]]
+# The clock goes first. A late clock is discarded.
+_NEXT: Final = (("clock", _clock), ("waiting", _waiting))
+_CHANGES: Final = (("same file", _same), ("others", _others), ("scale", _slow))
+_TURN: Final = (
+    ("scale", _slow),
+    ("migrations", _migrations),
+    ("others", _others),
+    ("notices", _notices),
+)
+_BEGIN: Final = (("begins", _begins), ("migrations", _migrations), ("others", _others))
+_END: Final = (("turn ended", _ended),)
+PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
+    "claude": {
+        "PreToolUse": (("places", _places),),
+        "PostToolBatch": (
+            *_NEXT,
+            ("commands", _commands),
+            ("sent", _sent),
+            *_CHANGES,
+            ("compact", _point),
+            ("tickets", _tickets),
+            ("leftovers", _leftovers),
+            ("notices", _notices),
+        ),
+        "UserPromptSubmit": (*_NEXT, ("commands", _commands), *_TURN),
+        "Stop": _END,
+        "StopFailure": _END,
+        "SessionEnd": (("released", _released),),
+        "PostCompact": (("compact", _summary),),
+    },
+    "codex": {
+        "PostToolUse": (*_NEXT, *_CHANGES, ("notices", _notices)),
+        "UserPromptSubmit": (*_NEXT, *_TURN),
+        "SessionStart": _BEGIN,
+        "Stop": _END,
+        "SessionEnd": (("released", _released),),
+    },
+    "": {"Hour": (("dear", _dear),)},
 }
 """What is said at each event, the most important first. A new part goes in here and nowhere else."""
 
@@ -349,8 +377,10 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     payload = cast(Row, said_) if isinstance(said_, dict) else {}
     since = head.get("since")
     spent = LONG_MS if since is None else min(int(since * 1000), LONG_MS)
+    provider, event = head["provider"], head["event"]
     ask = Ask(
-        head["event"],
+        provider,
+        event,
         payload,
         paths.resolve().state,
         spent,
@@ -358,7 +388,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         [],
     )
     told: list[tuple[str, str]] = []
-    for name, part in PARTS.get(head["event"], ()):
+    for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _notices and not ask.later:
             continue
         began, said = _spent(), cast("str | Row", "")
