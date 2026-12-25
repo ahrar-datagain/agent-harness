@@ -721,9 +721,8 @@ intact. For formal local evidence, initialize with both opaque `--tenant`
 and `--project-key` values and supply exact decision version references in
 `--pins`. Missing or superseded evidence holds the task.
 
-Use a single trusted coordinator on the agent host. Other devices can use
-the same host or [authorized private records](work-records.md) for a
-handoff. Never copy a writable database between hosts to choose a leader.
+Use a single trusted coordinator on the agent host. Other devices use the
+same host for a handoff. Never copy a writable database between hosts to choose a leader.
 Session markers and an interactive terminal help prevent mistakes. They
 cannot authenticate a human or defend against someone with the same OS
 account. Tool guards depend on provider coverage and cannot stop a command

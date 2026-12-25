@@ -194,5 +194,4 @@ the remote state first. If the version has not moved and the result is
 still uncertain, retry the same input with the same `--request-id`.
 Never silently repeat a changed write. A successful response gives the
 ticket version, not permission to continue editing. Read it again and
-verify the next participant can see the intended context. Use the
-[private work record](work-records.md) for longer approved material.
+verify the next participant can see the intended context.

@@ -65,7 +65,6 @@ _COMPAT_COMMANDS = {
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.release_check", "run"),
     "decision": ("harness_cli.decision_verify", "run"),
-    "records": ("harness_cli.records", "run"),
     "ux": ("harness_cli.ux", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "guard": ("harness_cli.guard", "run"),

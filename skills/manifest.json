@@ -112,9 +112,9 @@
         "sha256": "c3e60930eead644d4666e0953d83a0a484b0916e63b84efbde62a0a7b9cd1511"
       },
       {
-        "bytes": 3704,
+        "bytes": 3166,
         "path": "references/record.md",
-        "sha256": "377b866bcd0451364a77e68ddc4b1454cd54c94c86ee23598abf4be7f45bcd80"
+        "sha256": "a55de4765b59f2f8780fcc2cacae0b3acd8c25bfbcb056e857d4849467278bf6"
       }
     ],
     "move-thread": [
@@ -333,9 +333,9 @@
         "sha256": "1033cbab3e09710bd8d84fa07cf7d879009abfb4c1eb8a5eb840394a7927c618"
       },
       {
-        "bytes": 8398,
+        "bytes": 8319,
         "path": "references/deliver.md",
-        "sha256": "1861374c2e9e23a7250aa7ed0f72ccbd8b1a25fd0fe28e7444e8e43bca7d68b5"
+        "sha256": "1149f4da4e9c63dc6f4c6382e97ec058ffc980630ab940c5a9af7d0843e81180"
       },
       {
         "bytes": 677,

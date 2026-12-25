@@ -48,8 +48,7 @@ Never substitute a gallery of clips for a full walk.
   according to the approved retention policy. Protect an unmatched original in
   the permitted durable location. Report any hold and the next safe action.
 
-For workspace files, run `harness records asset --id ID --version-id VERSION
---compare FILE`. Pin defects to that version and the exact millisecond range.
+Pin a defect to the exact version of the file and to its millisecond range.
 
 ## Choose the audience
 
