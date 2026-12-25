@@ -406,12 +406,14 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         asked = {one: pool.submit(_look, conf, one if one in known else "") for one in all_}  # fmt: skip
         lying = {one: said.result() for one, said in asked.items()}
     ours = _key(kept) if (kept.at / "ready").exists() else b""
-    may_go_on(_hash(ours), back, copies, key, lying)
     there = [lying.get(one) for one in (copies, before.get("copies", ""))]
     begun, on = max((one.whose for one in there if one), default=(0, ""))
     since = before.get("since", begun if on == me else 0)
-    if ours and begun > since:
+    older = bool(ours) and begun > since
+    if older and not back:
         raise no("server_older", machine=on)
+    ours = b"" if older else ours
+    may_go_on(_hash(ours), back, copies, key, lying)
     since = since if ours else max(int(time.time()), begun + 1)
     if ours and before:
         try:
@@ -425,12 +427,14 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     here = f"http://127.0.0.1:{PORT}"
     if back:
         there = lying[copies]
-        token = yield from _brought(conf, kept, private, key, copies, there.copies if there else [])  # fmt: skip
+        token = yield from _brought(conf, kept, private, key, copies, there.copies if there else [], older)  # fmt: skip
     else:
         if said := _set_up(conf, kept, private, ""):
             yield said
         token = _opened(kept, here)
     kept.do("touch", str(kept.at / "ready"))
+    # Nobody would know of a second place with all values.
+    kept.do("rm", "-rf", *(f"{kept.at}/before{one}" for one in ("/key", "/admin", "")))
     ours = _key(kept)
     yield f"OpenBao {VERSION} runs and is open."
     _inside(here, token)
@@ -498,6 +502,8 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         else "THERE IS NO COPY on another machine: --copies NAME --key NAME."
     )
     yield f"In the browser: http://{private or '127.0.0.1'}:{PORT}/ui"
+    if back:
+        yield "What was given after that copy has to be given again. If another machine had the vault until now: next time first run `harness vault tend` there, so that the newest is in the copy."
 
 
 def _key(kept: Kept) -> bytes:
@@ -509,30 +515,52 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest() if data else ""
 
 
-def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copies: str, names: Collection[str]) -> Generator[str, None, str]:  # fmt: skip
-    """The newest copy that can be opened with this key. One that is damaged or of another vault doesn't stop those before it."""
+# Whoever is cut off here has the older vault as a whole, in its place or in `before`.
+_ASIDE: Final = """set -eu; cd "$0"; rm -rf before.new; mkdir -m 700 before.new; cp -al raft log key admin before.new
+rm -rf before/key before/admin before; mv before.new before; rm ready"""
+_AS_IT_WAS: Final = """set -eu; cd "$0"; [ -d before ] || exit 0; rm -rf raft log key admin
+cp -al before/raft before/log before/key before/admin .; touch ready; rm -rf before/key before/admin before"""
+
+
+def _brought(conf: paths.HarnessPaths, kept: Kept, private: str, key: str, copies: str, names: Collection[str], older: bool) -> Generator[str, None, str]:  # fmt: skip
+    """The newest copy that can be opened with this key. One that is damaged or of another vault doesn't stop those before it. An
+    ``older`` vault that lies here is put aside for so long, and is back in its place if none can be opened."""
+    ctl, timer = ["systemctl", *([] if kept.root else ["--user"])], Kept(kept.at, False)
     here = f"http://127.0.0.1:{PORT}"
     try:
         said = json.loads(_on(conf, key, f"cat {_KEY}"))
         given = f"{said['key']} {said['admin']}\n"
     except ValueError, KeyError, TypeError:
         raise no("server_key_unreadable", machine=key) from None
-    for name in sorted(names, reverse=True):
-        # harness: allow-loop-io fourteen copies at most, and mostly the first one is it
-        copy = base64.b64decode(_on(conf, copies, f"openssl base64 <{_COPIED}/{name}"))
-        _set_up(conf, kept, private, given)
-        token = _opened(kept, here)
-        try:
-            gzip.decompress(copy)
-            call(here, "POST", "sys/storage/raft/snapshot-force", copy, token, 300)
-            token = _opened(kept, here, 20, whole=True)
-        except HarnessError, OSError, EOFError, zlib.error:
-            yield f"The copy {name} is damaged, or can't be opened with the key on {key}."
-            continue
-        yield f"The copy {name} is in it. What came later is not."
-        return token
-    kept.do("systemctl", *([] if kept.root else ["--user"]), "stop", UNIT)
-    raise no("server_no_copy_opens", key=key, copies=copies)
+    with suppress(HarnessError):
+        # It would see a later vault in the middle of this, and stop the server.
+        timer.do("systemctl", "--user", "stop", TIMER.timer, TIMER.service)
+    if older:
+        kept.do(*ctl, "stop", UNIT)
+        kept.do("sh", "-c", _ASIDE, str(kept.at))
+    try:
+        for name in sorted(names, reverse=True):
+            # harness: allow-loop-io fourteen copies at most, and mostly the first one is it
+            copy = base64.b64decode(_on(conf, copies, f"openssl base64 <{_COPIED}/{name}"))  # fmt: skip
+            _set_up(conf, kept, private, given)
+            token = _opened(kept, here)
+            try:
+                gzip.decompress(copy)
+                call(here, "POST", "sys/storage/raft/snapshot-force", copy, token, 300)
+                token = _opened(kept, here, 20, whole=True)
+            except HarnessError, OSError, EOFError, zlib.error:
+                yield f"The copy {name} is damaged, or can't be opened with the key on {key}."
+                continue
+            yield f"The copy {name} is in it. What came later is not."
+            return token
+        raise no("server_no_copy_opens", key=key, copies=copies)
+    except HarnessError:
+        with suppress(HarnessError):
+            kept.do(*ctl, "disable", "--now", UNIT)
+        kept.do("sh", "-c", _AS_IT_WAS, str(kept.at))
+        with suppress(HarnessError):
+            timer.do("systemctl", "--user", "start", TIMER.timer)
+        raise
 
 
 def _private() -> str:
