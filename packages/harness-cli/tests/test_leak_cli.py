@@ -427,6 +427,38 @@ def test_strict_rules_only_committed_allowance(repo: Repo) -> None:
     assert "strict" in repo.cli("scan", "--staged", ok=3)
 
 
+def test_a_key_in_an_allowed_archive_is_named_with_its_commit(repo: Repo) -> None:
+    from zipfile import ZipFile
+
+    _strict_checkout(repo)
+    repo.add("leak-allow-binary", "example.zip fixture\n")
+    repo.commit()
+    with ZipFile(repo.root / "example.zip", "w") as archive:
+        archive.writestr("note.txt", key())
+    repo.git("add", "--", "example.zip")
+    repo.commit()
+    tip = repo.git("rev-parse", "HEAD")[:12]
+    out = repo.cli("scan", "--range", "HEAD~1..HEAD", ok=3)
+    assert f"commit {tip}  token.github at example.zip!note.txt" in out
+
+
+def test_an_archive_that_nobody_can_read_comes_back_with_a_finding(repo: Repo) -> None:
+    _strict_checkout(repo)
+    repo.add("leak-allow-binary", "example.zip fixture\n")
+    (repo.root / "example.zip").write_bytes(b"PK\3\4" + bytes(40))
+    repo.git("add", "--", "example.zip")
+    repo.commit()
+    repo.git("branch", "topic")
+    repo.git("rm", "-q", "example.zip")
+    repo.commit()
+    repo.git("switch", "-q", "topic")
+    repo.add("mine", "mine")
+    repo.commit()
+    repo.git("merge", "-q", "-s", "ours", "--no-edit", "main")
+    out = repo.cli("scan", "--range", "main..topic", ok=3)
+    assert "(a merge that brought it back)  scan." in out and "example.zip" in out
+
+
 def test_file_replaced_with_linked_parent(repo: Repo) -> None:
     (repo.root / "sub").mkdir()
     repo.add("sub/one", "old")

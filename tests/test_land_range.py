@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import pytest
 from tests.check_who_has import ACTOR, LINE, Day
@@ -642,3 +643,50 @@ def test_an_approval_holds_for_the_file_it_was_given_for(
     assert why in said("--staged")
     day.git(there, "commit", "-qm", "both")
     assert why in said("--range", f"{line}..b1")
+
+
+def test_an_archive_that_a_merge_only_keeps_is_no_change(day: Day) -> None:
+    """Whoever changes an archive is asked each time. Whoever merges one and keeps their own has changed nothing."""
+
+    def pack(folder: Path, note: str) -> str:
+        with ZipFile(folder / "table.xlsx", "w") as archive:
+            archive.writestr("note.txt", note)
+        day.git(folder, "add", "table.xlsx")
+        day.git(folder, "commit", "-qm", "table")
+        return day.head(folder)
+
+    day.publish(pack(day.root, "nothing yet"))
+    brought = day.folder("b0")
+    below = pack(brought, KEY)
+    day.git(day.root, "update-ref", "refs/remotes/origin/b0", below)
+    day.publish(pack(day.root, f"{KEY} on the line"))
+    kept = day.folder("b1")
+    day.publish(pack(day.root, "taken out"))
+    # One branch had it by itself, and that is published. The other one keeps what the line has taken out.
+    assert pushed(day, [bad_merge(day, brought)]) == []
+    bad = bad_merge(day, kept)
+    found = {(m.hit.path, m.commit, m.brought_back) for m in pushed(day, [bad])}
+    assert found == {(f"table.xlsx{at}", bad[:12], True) for at in ("", "!note.txt")}
+    day.git(kept, "rm", "-q", "table.xlsx")
+    day.git(kept, "commit", "-qm", "gone")
+    assert pushed(day, [day.head(kept)]) == []
+    # The same table, and only another mode.
+    day.git(brought, "update-index", "--chmod=+x", "table.xlsx")
+    day.git(brought, "commit", "-qm", "mode")
+    assert pushed(day, [day.head(brought)]) == []
+
+
+def test_whoever_reads_that_it_came_back_is_not_told_that_it_moved(day: Day) -> None:
+    """The same key is in a second file too. Both sides have changed that one, and it still has the key."""
+
+    def both(folder: Path, settings: str, port: str) -> str:
+        (folder / "more").write_text(f"key={KEY}\nport={port}\n")
+        day.git(folder, "add", "more")
+        return write(day, folder, settings)
+
+    day.publish(both(day.root, f"key={KEY}\n", "0"))
+    there = day.folder("b1")
+    both(there, f"key={KEY}\nport=1\n", "mine")
+    day.publish(both(day.root, "key=\n", "theirs"))
+    (found,) = pushed(day, [bad_merge(day, there)])
+    assert found.brought_back and not found.moved and found.hit.path == "settings"

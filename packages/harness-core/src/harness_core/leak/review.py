@@ -128,7 +128,7 @@ class Review:
                 commit
                 for m in new
                 if m.value
-                for commit in owners.get((m.source, m.path), ())
+                for commit in owners.get((m.source, m.file), ())
             }
             older = [changes[commit].before for commit in required]
             older += [refs for commit in required for refs in changes[commit].also]
@@ -143,17 +143,11 @@ class Review:
                 evidence=prior,
             )
             old_values: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
-            # Partial reads cannot establish prior exemptions. A present
-            # but unreadable archive must not hide a new finding either.
-            incomplete: set[str] = set()
             for m in prior.matches:
                 if m.hit.pattern_id == "scan.object_missing":
                     raise LeakError("leak_missing_history", rule="G.2")
-                if m.hit.pattern_id.startswith("scan."):
-                    incomplete.add(m.source)
-            for m in prior.matches:
-                if m.value and m.source not in incomplete:
-                    old_values[m.source, m.path].add((m.hit.pattern_id, m.value))
+                if m.value:
+                    old_values[m.source, m.file].add((m.hit.pattern_id, m.value))
 
             def files(refs: list[BlobRef]) -> dict[str, set[tuple[str, str]]]:
                 """What was in each file, by its path."""
@@ -170,15 +164,15 @@ class Review:
             }
             findings: list[Match] = []
             for match in new:
-                affected = owners.get((match.source, match.path))
+                affected = owners.get((match.source, match.file))
                 if not affected:
                     findings.append(match)
                     continue
                 value = match.hit.pattern_id, match.value
                 for commit in reversed(affected):
                     was = known[commit]
-                    if value not in was[match.path] and all(
-                        value in had[match.path] for had in also[commit]
+                    if value not in was[match.file] and all(
+                        value in had[match.file] for had in also[commit]
                     ):
                         back = bool(also[commit])
                         findings.append(
@@ -186,7 +180,8 @@ class Review:
                                 match,
                                 commit=commit[:12],
                                 brought_back=back,
-                                moved=any(value in values for values in was.values()),
+                                moved=not back
+                                and any(value in values for values in was.values()),
                             )
                         )
                         break

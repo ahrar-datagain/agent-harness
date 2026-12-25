@@ -75,6 +75,8 @@ class Match:
 
     hit: Hit
     source: str = field(repr=False)
+    # The file, and the place in there. That is another one only for what lies in an archive.
+    file: str = field(repr=False)
     path: str = field(repr=False)
     value: str = field(repr=False)
     commit: str = ""
