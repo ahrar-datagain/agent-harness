@@ -1,6 +1,8 @@
 """Git in a checkout where somebody works starts nothing that is set up there. With the real Git, and with every program
 that it has a setting for."""
 
+# pyright: reportPrivateUsage=false
+
 import os
 import subprocess
 from collections.abc import Callable
@@ -9,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from harness_core import calm_git
+from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.leak.repository import git as ask
 
@@ -121,7 +124,6 @@ LOOKS = [
     (("show", "HEAD"), {"textconv", "signature"}),
     (("ls-files", "-m"), {"clean", "process", "watcher"}),
     (("hash-object", "f"), {"clean"}),
-    (("archive", "HEAD"), {"smudge", "process"}),
 ]
 
 
@@ -141,6 +143,92 @@ def test_a_look_starts_nothing(
     assert (shop.repo / ".git/index").read_bytes() == index
 
 
+STARTS_IT = [
+    (("--shallow-file", "", "log", "-p", "-n2"), "textconv"),
+    (("--shallow-file=", "log", "-p", "-n2"), ""),
+    (("--git-dir", ".git", "--work-tree", ".", "diff"), "command"),
+    (("--git-dir=.git", "--work-tree=.", "diff"), "command"),
+    (("--no-replace-objects", "diff"), "command"),
+    (("log", "-n1", "--format=%G?"), "signature"),
+    (("for-each-ref", "--format=%(signature)"), "signature"),
+]
+
+
+@pytest.mark.parametrize(("asked", "before"), STARTS_IT)
+def test_whatever_stands_before_the_question(
+    shop: Shop, asked: tuple[str, ...], before: str
+) -> None:
+    def plain() -> None:
+        subprocess.run(["git", *asked], cwd=shop.repo, capture_output=True, timeout=30)
+
+    if not before:
+        # Git itself does not take it like this.
+        with pytest.raises(HarnessError):
+            calm_git.look(shop.repo, *asked)
+        return
+    assert before in shop.started(plain)
+    assert shop.started(lambda: calm_git.look(shop.repo, *asked)) == set()
+
+
+def test_a_question_about_another_repository_asks_what_is_set_up_there(
+    shop: Shop,
+) -> None:
+    other = shop.base / "other"
+    git(shop.base, "init", "-q", "-b", "main", str(other))
+    at = (f"--git-dir={shop.repo}/.git", f"--work-tree={shop.repo}")
+    said = list[bytes]()
+    asked = (*at, "status", "--porcelain")
+    assert not shop.started(lambda: said.append(calm_git.look(other, *asked)))
+    assert said == [b" M d\n M f\n M p\n"]
+
+
+REFUSED = [
+    ("status", "-v"),
+    ("status", "-sv"),
+    ("status", "--verbose"),
+    ("diff", "--submodule=diff"),
+    ("diff", "--submodule"),
+    ("diff", "--ext-diff"),
+    ("log", "-p", "--textconv"),
+    ("log", "-p", "--textc"),
+    ("diff", "--output=x"),
+    ("cat-file", "--textconv", "HEAD:d"),
+    ("cat-file", "--filters", "HEAD:f"),
+    ("blame", "d"),
+    ("grep", "--textconv", "2"),
+    ("verify-commit", "HEAD"),
+    ("commit", "-m", "x"),
+    ("-C", "..", "status"),
+    ("--exec-path=.", "status"),
+    ("--namespace", "x", "log"),
+    ("--git-dir",),
+    (),
+]
+
+
+@pytest.mark.parametrize("asked", REFUSED)
+def test_what_nobody_asks_is_refused(shop: Shop, asked: tuple[str, ...]) -> None:
+    """A question that could start something, and every one that is new here. Not as if Git had no answer."""
+
+    def refused() -> None:
+        with pytest.raises(TypeError, match="calm_git"):
+            calm_git.look(shop.repo, *asked)
+
+    assert shop.started(refused) == set() and not (shop.repo / "x").exists()
+
+
+def test_what_only_looks_like_such_an_option(shop: Shop) -> None:
+    for asked in (
+        ("diff", "--text", "--", "d"),
+        ("diff", "HEAD", "--", "--output=x", "--textconv"),
+        ("rev-list", "--objects", "--filter=blob:none", "HEAD"),
+        ("ls-files", "-v"),
+        ("remote", "-v"),
+        ("log", "-n1", "--output-indicator-new=+"),
+    ):
+        assert not shop.started(lambda: calm_git.look(shop.repo, *asked))  # noqa: B023
+
+
 def test_what_a_look_says_is_right(shop: Shop) -> None:
     said = calm_git.look(shop.repo, "status", "--porcelain").decode().splitlines()
     assert said == [" M d", " M f", " M p"]
@@ -152,6 +240,57 @@ def test_what_a_look_says_is_right(shop: Shop) -> None:
         calm_git.look(shop.repo, "rev-parse", "-q", "--verify", "x", missing=True)
         == b""
     )
+
+
+# One of each kind that `look` lets through.
+ASKED = {
+    "cat-file": ("--batch-check", "--batch-all-objects"),
+    "check-attr": ("-a", "--", "f"),
+    "check-ignore": ("-v", "--non-matching", "f"),
+    "config": ("--list",),
+    "diff": ("--raw",),
+    "diff-files": ("-p",),
+    "diff-index": ("-p", "HEAD"),
+    "diff-tree": ("-p", "HEAD~1", "HEAD"),
+    "for-each-ref": ("--format=%(contents) %(ahead-behind:HEAD)",),
+    "hash-object": ("f",),
+    "init": (),
+    "log": ("-p", "-g"),
+    "ls-files": ("-v", "-m", "-o", "--exclude-standard"),
+    "ls-tree": ("-r", "HEAD"),
+    "merge-base": ("HEAD", "HEAD~1"),
+    "merge-tree": ("--write-tree", "HEAD", "HEAD~1"),
+    "mktree": (),
+    "patch-id": ("--stable",),
+    "reflog": ("show",),
+    "refs": ("list",),
+    "remote": ("-v",),
+    "rev-list": ("--objects", "--format=%G? %s", "HEAD"),
+    "rev-parse": ("HEAD",),
+    "show": ("-p", "HEAD"),
+    "show-ref": (),
+    "status": (),
+    "symbolic-ref": ("refs/x/z", "refs/heads/main"),
+    "update-ref": ("refs/x/y", "HEAD"),
+    "worktree": ("list",),
+}
+
+
+def test_each_question_that_is_let_through_starts_nothing(shop: Shop) -> None:
+    asked = calm_git._FROM_STORE | calm_git._NAMES | calm_git._FROM_FILES
+    assert ASKED.keys() == asked
+    git(shop.repo, "worktree", "add", "-q", "../beside", env={**os.environ})
+    for what, more in ASKED.items():
+        started = shop.started(
+            lambda: calm_git.look(shop.repo, what, *more, missing=True)  # noqa: B023
+        )
+        assert not started, what
+    # Git looks first whether something in there was changed.
+    beside = shop.base / "beside"
+    git(shop.repo, "config", "filter.a.b=c.clean", shop.program("clean", "echo 1"))
+    (beside / "f").write_text("1")
+    remove = ("worktree", "remove", "--", str(beside))
+    assert not shop.started(lambda: calm_git.look(shop.repo, *remove))
 
 
 def test_a_name_is_written_without_a_hook(shop: Shop) -> None:
@@ -198,6 +337,68 @@ def test_a_filter_that_only_a_submodule_names(shop: Shop) -> None:
     # One that is named and not here has nothing to start.
     git(shop.repo, "submodule", "deinit", "-q", "-f", "part")
     assert calm_git.look(shop.repo, *ask_) and calm_git.environment(shop.repo)
+
+
+def test_a_difference_in_a_submodule(shop: Shop) -> None:
+    """Git shows it with a second Git, to which nobody passes on that no program is wanted."""
+    inner = shop.base / "inner"
+    git(shop.base, "init", "-q", "-b", "main", str(inner))
+    (inner / ".gitattributes").write_text("f diff=of-inner\n")
+    (inner / "f").write_text("1")
+    git(inner, "add", ".")
+    git(inner, *WHO, "commit", "-qm", "one")
+    git(shop.repo, *FILE, "submodule", "add", "-q", str(inner), "part")
+    part = shop.repo / "part"
+    git(part, "config", "diff.of-inner.command", shop.program("of-inner"))
+    (part / "f").write_text("2")
+    git(shop.repo, "config", "--unset", "diff.external")
+    git(shop.repo, "config", "diff.submodule", "diff")
+    assert "of-inner" in shop.started(lambda: git(shop.repo, "diff"))
+    for asked in (("diff",), ("log", "-p", "-n1")):
+        assert not shop.started(lambda: calm_git.look(shop.repo, *asked))  # noqa: B023
+
+
+def test_a_broken_submodule_stops_no_look(shop: Shop) -> None:
+    for name in ("one", "two"):
+        inner = shop.base / name
+        git(shop.base, "init", "-q", "-b", "main", str(inner))
+        (inner / ".gitattributes").write_text(f"f filter=of-{name}\n")
+        (inner / "f").write_text("1")
+        git(inner, "add", ".")
+        git(inner, *WHO, "commit", "-qm", "one")
+        git(shop.repo, *FILE, "submodule", "add", "-q", str(inner), name)
+    git(shop.repo / "two", "config", "filter.of-two.clean", shop.program("of-two"))
+    (shop.repo / "two/f").write_text("2")
+    (shop.repo / "one/.git").write_text("gitdir: /nonexistent/broken\n")
+    assert calm_git.environment(shop.repo)
+    asked = ("status", "--porcelain", "--ignore-submodules=all")
+    assert git(shop.repo, *asked) == calm_git.look(shop.repo, *asked).decode().strip()
+    # The one beside it is asked all the same.
+    said = ("diff-files", "--name-only", "--", "two")
+    assert "of-two" in shop.started(lambda: git(shop.repo, *said))
+    env = calm_git.environment(shop.repo)
+    assert not shop.started(lambda: git(shop.repo, *said, env=env))
+
+
+def test_a_submodule_that_gives_no_answer_in_time_is_not_passed_over(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inner = shop.base / "inner"
+    git(shop.base, "init", "-q", "-b", "main", str(inner))
+    git(inner, *WHO, "commit", "-q", "--allow-empty", "-m", "one")
+    git(shop.repo, *FILE, "submodule", "add", "-q", str(inner), "part")
+    real = repository.git
+
+    def slow(repo: Path, *args: str, **more: object) -> bytes:
+        if repo.name == "part":
+            raise HarnessError("leak_git_failed", detail={"reason": "timeout"})
+        return real(repo, *args, **more)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(repository, "git", slow)
+    with pytest.raises(HarnessError):
+        calm_git.look(shop.repo, "status")
+    # Here Git does not go into it.
+    assert calm_git.look(shop.repo, "status", "--ignore-submodules=all")
 
 
 def test_whatever_the_caller_has_in_its_environment(
@@ -254,4 +455,22 @@ def test_only_a_question_about_files_costs_more(
     assert asked == ["log", "for-each-ref", "rev-parse"]
     asked.clear()
     calm_git.look(shop.repo, "status", "--porcelain")
-    assert asked == ["ls-files", "config", "status"]
+    assert asked == ["config", "ls-files", "status"]
+
+
+def test_a_repository_that_borrows_starts_nothing_when_it_fetches(shop: Shop) -> None:
+    borrows = shop.base / "borrows"
+    git(shop.base, "clone", "-q", "--shared", str(shop.repo), str(borrows))
+    git(borrows, "config", "core.alternateRefsCommand", shop.program("borrowed"))
+    calm = calm_git.environment(shop.repo)
+
+    def fetch(env: dict[str, str] | None) -> set[str]:
+        # Only what this side starts. The other one is asked calmly.
+        git(shop.repo, *WHO, "commit", "-q", "--allow-empty", "-m", "more", env=calm)
+        return shop.started(lambda: git(borrows, "fetch", "-q", env=env)) & {"borrowed"}
+
+    assert fetch(None) == {"borrowed"}
+    assert not fetch(calm_git.environment(borrows, files=False))
+    assert git(borrows, "rev-parse", "origin/main") == git(
+        shop.repo, "rev-parse", "HEAD"
+    )

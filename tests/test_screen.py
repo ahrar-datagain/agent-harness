@@ -141,3 +141,51 @@ def test_several_words_and_numbers_go_into_a_command() -> None:
     assert said == "git show stash@{0} a^{commit}"
     with pytest.raises(TypeError, match="1 places for 2 values"):
         screen.command("git show {}", "a", "b")
+
+
+def test_only_our_own_words_end_the_options() -> None:
+    odd = Path("/tmp/Client -- Prod/shop")
+    assert screen.command("git -C {} diff {} HEAD", odd, "--output=/tmp/x") == ""
+    assert screen.command("git -C {} diff {}", odd, ["HEAD", "--output=/tmp/x"]) == ""
+    said = screen.command("git -C {} diff {} -- {}", odd, "HEAD", ["-rf", "b"])
+    assert said == "git -C '/tmp/Client -- Prod/shop' diff HEAD -- -rf b"
+
+
+def test_a_list_is_words_of_their_own_or_no_command() -> None:
+    assert screen.command("harness radar who --commit {}", []) == ""
+    assert screen.command("git show {}:{}", "HEAD", ["a", "b"]) == ""
+    assert screen.command("git show {}:{}", ["a", "b"], "c") == ""
+    assert screen.command("git show {}:{}", ["HEAD"], ["a b"]) == "git show HEAD:'a b'"
+
+
+# What nobody sees between the letters of a key. Whoever copies it from the screen has the whole key.
+@pytest.mark.parametrize(
+    "sign",
+    [
+        "\u200b",
+        "\x1b[31m",
+        "\x00",
+        "\u202e",
+        "\x1b]0;x\x07",
+        "\x1bPx y;\x1b\\",
+        "\udcff",
+    ],
+)
+def test_a_secret_that_is_cut_in_two_is_found(sign: str) -> None:
+    cut = f"use {TOKEN[:12]}{sign}{TOKEN[12:]} there\nand {TOKEN} here"
+    for said in (screen.line(cut), screen.data({"a": [cut]})["a"][0]):
+        assert TOKEN[12:] not in said and TOKEN[:12] not in said
+        assert said.startswith("use ") and said.endswith(" here")
+    assert screen.name(f"fix/{TOKEN[:12]}{sign}{TOKEN[12:]}") == screen.HIDDEN
+    assert screen.command("git show {}", cut) == ""
+
+
+def test_a_byte_beside_a_secret_does_not_hide_it() -> None:
+    text = f"fix/\udcff{TOKEN}"
+    for said in (screen.line(text), screen.data(text), screen.name(text)):
+        assert TOKEN not in said
+
+
+def test_without_a_secret_data_stays_exact() -> None:
+    text = "a\n\tb\u200bc \x1b[31mred\x00 \u202e  d"
+    assert screen.data(text) == text

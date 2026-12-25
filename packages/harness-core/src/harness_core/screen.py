@@ -24,9 +24,9 @@ HIDDEN: Final = "(a name that can hold a secret)"
 MOST: Final = 1000
 """No name that Git or a file system takes is longer than a few hundred characters. Another machine can send any."""
 
-# A colour, a move of the cursor, a title of the window or a link: with everything that belongs to it.
+# A colour, a move of the cursor, a title of the window, a link or a message to the terminal: with all that belongs to it.
 _CODE: Final = re.compile(
-    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]"
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]"
 )
 # These end the quotes that stand around a text of ours.
 _QUOTES: Final = str.maketrans('`"', "''")
@@ -50,14 +50,24 @@ def _whole(text: str) -> str:
     return "".join(_spelled(c) if "\ud800" <= c <= "\udfff" else c for c in text)
 
 
-def _seen(text: str) -> str:
-    """What one sees of a text, on one line. A sign without a shape goes without a gap: a secret that it cuts in two would
-    not be found, and is one again as soon as somebody copies it."""
-    text = _whole(_CODE.sub("", text))
-    if not text.isprintable():
-        text = "".join(" " if c.isspace() else c for c in text)
-        text = "".join(c for c in text if c.isprintable())
-    return " ".join(text.split())
+def _bare(text: str) -> str:
+    """A text without the signs that nobody sees. They leave no gap."""
+    text = _CODE.sub("", text)
+    if text.isprintable():
+        return text
+    return "".join(c for c in text if c.isprintable() or c.isspace())
+
+
+def _without_secrets(text: str) -> str:
+    """Each secret replaced. A sign that nobody sees can cut one in two, and whoever copies it from the screen has it whole
+    again. Then only what one sees is left of the text."""
+    from harness_core.history_known import Redactor
+
+    said = Redactor()(text)
+    bare = _bare(said)
+    if bare == said or (safe := Redactor()(bare)) == bare:
+        return said
+    return safe
 
 
 def line(text: object, most: int = 300) -> str:
@@ -69,9 +79,12 @@ def line(text: object, most: int = 300) -> str:
 @lru_cache(1 << 14)
 def _line(text: str, most: int) -> str:
     """The same titles come again at each look."""
-    from harness_core.history_known import Redactor
-
-    said = Redactor()(_seen(text)).translate(_QUOTES)
+    said = _without_secrets(text)
+    flat = " ".join("".join(" " if c.isspace() else c for c in said).split())
+    if flat != said:
+        said = _without_secrets(_CODE.sub("", flat))
+    # Half characters go last. Spelled out, one ends in a letter, and a secret beside it would look like a longer word.
+    said = "".join(c for c in _whole(said) if c.isprintable()).translate(_QUOTES)
     return said if len(said) <= most else said[: most - 1] + "…"
 
 
@@ -79,7 +92,7 @@ def _secret(text: str) -> bool:
     from harness_core import credential_text
 
     # In a name nobody writes about passwords, so also what only looks like one counts.
-    return bool(credential_text.find(text) or credential_text.find(_seen(text)))
+    return bool(credential_text.find(text) or credential_text.find(_bare(text)))
 
 
 def name(text: str | bytes | Path) -> str:
@@ -107,30 +120,34 @@ def command(words: LiteralString, *given: Given | Sequence[Given]) -> str:
 
     Its own words are written in the program. Everything else goes through a `{}` and is quoted there. Empty if no quoting
     makes it safe: there is something in it that nobody sees, a secret, a backtick, which would end the quotes around the
-    command, or a word that would be taken for an option. Whoever gets nothing says it without a command."""
+    command, a word that would be taken for an option, or no word at all. Whoever gets nothing says it without a command."""
     own = words.split("{}")
     if len(own) != len(given) + 1:
         raise TypeError(f"{len(own) - 1} places for {len(given)} values")
     said = own[0]
+    # Only our own words can say that no option comes any more. A folder can be called `a -- b`.
+    options = " -- " not in said
     for after, one in zip(own[1:], given, strict=True):
         some = [one] if isinstance(one, (str, Path, int)) else one
         texts = [str(word) for word in some]
         begins = not said or said.endswith(" ")
+        # Words of their own need a gap on both sides, and without any the command would be another one.
+        if len(texts) != 1 and not (texts and begins and after[:1] in ("", " ")):
+            return ""
         for n, text in enumerate(texts):
-            option = text.startswith("-") and (n or begins) and " -- " not in said
+            option = text.startswith("-") and (n or begins) and options
             if option or not text.isprintable() or "`" in text or _secret(text):
                 return ""
         said += shlex.join(texts) + after
+        options = options and " -- " not in after
     return said
 
 
 def data(value: Any) -> Any:
     """The same value for `--json`: without a secret, and without half characters, which no other program reads. All else
     stays exact. `json.dumps` writes a line break and a colour code so that a terminal does nothing with them."""
-    from harness_core.history_known import Redactor
-
     if isinstance(value, str):
-        return Redactor()(_whole(value))
+        return _whole(_without_secrets(value))
     if isinstance(value, Mapping):
         row = cast(Mapping[Any, Any], value)
         return {data(key): data(one) for key, one in row.items()}
