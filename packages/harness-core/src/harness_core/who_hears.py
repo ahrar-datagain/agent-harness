@@ -379,9 +379,10 @@ def claim(state: Path, who: str, way: str, keys: Collection[str], now: float) ->
         told = {row[0] for row in db.execute(ask, (who,))}
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):
             return []
+        # Whoever has claimed it a moment ago may have read the clock after this one.
         mine = db.execute(
             """INSERT INTO desk_told VALUES(?1, ?2, ?3) ON CONFLICT(thread, what) DO UPDATE SET at = ?3
-               WHERE NOT (at <= ?3 AND ?3 - at < ?4)""",
+               WHERE abs(?3 - at) >= ?4""",
             (who, f"tried:{way}", now, AGAIN_S),
         )
         return new if mine.rowcount else []

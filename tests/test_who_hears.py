@@ -75,6 +75,15 @@ def test_a1_what_was_only_seen_of_it_names_nobody() -> None:
     assert who_hears.leads(world(led={X: L}, asks=[seen]), X) == L
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_a3_that_a_person_has_moved_it_does_not_make_it_theirs(turned: bool) -> None:
+    """At its new place it may look as if a person had begun it. What was known at the old one counts."""
+    new = "m2", "X"
+    led = [(X, L), (new, NOBODY)]
+    found = world(led=dict(led[::-1] if turned else led), moves={X: new})
+    assert who_hears.leads(found, new) == who_hears.leads(found, X) == L
+
+
 # ---- B: where that one is now, and who leads in its place ---------------------------------------------------------------
 
 
@@ -448,6 +457,17 @@ def test_d2_what_somebody_leads_elsewhere_does_not_count_here() -> None:
     assert who_hears.of(found, X).whom == N, "one each, and theirs came last"
     lines[2] = line(P, N)._replace(when=10)
     assert who_hears.of(world(lines=lines, repos=found.repos, states=found.states), X).whom == L  # fmt: skip
+
+
+def test_d3_the_next_one_there_hears_it_and_not_whoever_led_the_one_who_is_gone() -> None:  # fmt: skip
+    found = world(
+        led={N: B},
+        repos={X: ["r1"], K: ["r1"], P: ["r1"]},
+        states=dict.fromkeys((X, K, P, B, L), "running"),
+        lines=[line(K, N, 200), line(P, L)],
+    )
+    assert heard(who_hears.of(found, X)) == (L, STEP)
+    assert not who_hears.of(found, X).passed
 
 
 # ---- F: when the owner's phone rings ------------------------------------------------------------------------------------

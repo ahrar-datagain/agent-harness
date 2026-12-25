@@ -121,6 +121,17 @@ def test_h4_what_t3_says_now_counts_and_not_the_last_look(
     assert not wakes(lead.on) and not t3.calls()
 
 
+def test_a_child_that_has_got_a_new_task_is_no_longer_done(lead: Desk) -> None:
+    child = {"parentThreadId": ME, "relationshipToParent": "subagent"}
+    lead.on.thread("child", own=False, lineage=child)
+    lead.on.runs("child", "completed")
+    lead.on.look()
+    whom, found = (lead.on.id, "mcp:child"), seen(lead.on)
+    assert who_hears.hears(found, whom).passed == [(whom, "done")]
+    lead.on.runs("child", "running")
+    assert who_hears.fresh(found) and who_hears.reach(found, whom).how == "step"
+
+
 def test_h4_whoever_is_new_here_after_a_move_is_woken(lead: Desk, t3: Program, another: Callable[[str], Machine]) -> None:  # fmt: skip
     """It has had no turn here, and all that it had out before waits for it."""
     moves(another("two"), "alpha", lead.on, "7")
@@ -193,6 +204,18 @@ def test_h10_whoever_moves_after_that_is_not_woken_again(
     assert t3.calls()[1].endswith("More.") and "Now." not in t3.calls()[1]
 
 
+def test_h11_a_look_that_began_a_moment_earlier_sends_no_second_one(lead: Desk, t3: Program) -> None:  # fmt: skip
+    """Whoever has claimed it first may have read the clock last."""
+    state = lead.on.config.state
+    lead.on.here()
+    assert who_hears.claim(state, ME, "woke", ["a"], 1000.0) == ["a"]
+    assert who_hears.claim(state, ME, "woke", ["a"], 999.9) == []
+    assert who_hears.claim(state, ME, "woke", ["a"], 1000.0 + 9 * MIN) == []
+    assert who_hears.claim(state, ME, "woke", ["a"], 1000.0 + 11 * MIN) == ["a"]
+    # Somebody has put the clock back by a day.
+    assert who_hears.claim(state, ME, "woke", ["a"], 1000.0 - 86_400) == ["a"]
+
+
 def test_h11_two_at_the_same_moment_send_one_message(lead: Desk, t3: Program) -> None:
     lead.on.runs("alpha", "completed")
     lead.on.look()
@@ -235,12 +258,13 @@ def test_whoever_is_above_a_lead_that_is_settled_is_known_on_other_machines(
 ) -> None:
     """Of threads that are settled a machine says nothing more, unless somebody still works below them."""
     two = another("two")
-    launched(two, "gamma", "STOCK: counts", "mcp:beta", lead.on.id)
+    launched(two, "gamma", "STOCK: counts", "mcp:epsilon", lead.on.id)
+    launched(lead.on, "epsilon", "STOCK, all of it", "mcp:beta")
     launched(lead.on, "delta", "Something else", ME)
     two.look()
     lead.on.look()
     lead.on.meets(two)
-    for name in ("beta", "delta"):
+    for name in ("beta", "epsilon", "delta"):
         lead.on.thread(name, own=False, settledOverride="settled")
     # Within two minutes it could still be new there.
     later(5 * MIN)
@@ -250,7 +274,8 @@ def test_whoever_is_above_a_lead_that_is_settled_is_known_on_other_machines(
     two.here()
     found = who_hears.of(seen(two), (two.id, "mcp:gamma"))
     assert found.whom == (lead.on.id, ME)
-    assert found.passed == [((lead.on.id, "mcp:beta"), "settled")]
+    ids = [(lead.on.id, f"mcp:{name}") for name in ("epsilon", "beta")]
+    assert found.passed == [(id_, "settled") for id_ in ids]
     assert (lead.on.id, "mcp:delta") not in seen(two).led
 
 
