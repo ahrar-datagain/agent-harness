@@ -12,7 +12,6 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -715,6 +714,13 @@ def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
         t3 = machine.home / ".t3"
         (t3 / "caches").mkdir()
         (t3 / "caches/claudeAgent.json").write_text(json.dumps(about))
+        codex = dict(
+            about,
+            instanceId="codex",
+            driver="codex",
+            models=[dict(one_model, slug="gpt-5")],
+        )
+        (t3 / "caches/codex.json").write_text(json.dumps(codex))
         own = {"providerInstances": {"claudeAgent": {"driver": "claudeAgent"}}}
         (t3 / "userdata/settings.json").write_text(json.dumps(own))
         machine.sql("INSERT INTO peer_environment_links VALUES(?, '')", other.id)
@@ -780,13 +786,12 @@ def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
     said.write_text("[places]\nclosed = true\n")
     assert not opens(message="All is in the commit")
     said.unlink()
-    # Files go along only with a thread on Claude.
+    # The same rules apply to a different provider.
+    other_model = {"instanceId": "codex", "model": "gpt-5"}
     (notes / "list.md").write_text("a list")
-    with monkeypatch.context() as other:
-        kinds = SimpleNamespace(instances={"claudeAgent": "codex"})
-        other.setattr(places, "Catalog", lambda: kinds)
-        assert not opens(message=f"See {notes}/list.md")
-        assert opens(message="All is in the commit")
+    assert opens(message=f"See {notes}/list.md", modelSelection=other_model)
+    assert (two.home / "notes/list.md").read_text() == "a list"
+    assert not opens(message=f"See {notes}/key.txt", modelSelection=other_model)
     # The last choice gets a thread only once nobody else has room.
     two.config.host_toml.parent.mkdir(parents=True, exist_ok=True)
     two.config.host_toml.write_text("[places]\nlast = true\n")

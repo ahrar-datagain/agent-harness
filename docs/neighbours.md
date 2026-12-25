@@ -255,8 +255,8 @@ go to sleep. `not_here` in `[machines.NAME]` holds here too: a project named the
 ```
 
 A thread whose message names something of that stays, also if it names the whole folder or a link that leads in there. The same holds
-for `.env` files and for a file in which a password or a key stands: the line says which file, never what stands in it. And files go
-along only with a thread on Claude. If `[places]` has something in it that can't be understood, nobody goes.
+for `.env` files and for a file in which a password or a key stands. The line says which file without quoting its contents.
+These rules apply to every provider. If `[places]` has something in it that can't be understood, nobody goes.
 
 ## What counts as the same place
 

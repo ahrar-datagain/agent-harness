@@ -30,7 +30,6 @@ from harness_core import (
     shared,
     threads,
 )
-from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 from harness_core.neighbours_list import World
 from harness_core.places_files import Stays
@@ -265,9 +264,6 @@ def _place(
     parcel = places_files.named(
         text, Path(folder), repos.values(), Path.home(), rules.shut
     )
-    beside = [*parcel.files, *parcel.own]
-    if beside and Catalog().instances.get(instance) != "claudeAgent":
-        raise Stays(f"only a thread on Claude takes files along ({beside[0].name})")
     ref, origin = str(strategy.get("baseRef") or ""), strategy.get("startFromOrigin")
     asked: Row = {
         **{"project": project["id"], "key": places_trip.key(now)},
