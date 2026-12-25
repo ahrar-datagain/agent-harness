@@ -39,6 +39,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    screen,
     threads,
 )
 from harness_core.errors import HarnessError
@@ -288,19 +289,7 @@ def hear(fd: int) -> Row:
 
 def plain(said: object) -> str:
     """What another machine has said, as it may stand in a line that people and agents read. A secret is taken out."""
-    from harness_core.history_known import Redactor
-
-    # First the whole of it. A secret that is cut in two is not known any more.
-    return threads.one_line(Redactor()(threads.one_line(said, 10_000)), 300)
-
-
-def plainly(said: object) -> object:
-    """The same for every text in it, however deep. The keys are ours."""
-    if isinstance(said, dict):
-        return {k: plainly(v) for k, v in cast(dict[str, object], said).items()}
-    if isinstance(said, list):
-        return [plainly(one) for one in cast(list[object], said)]
-    return plain(said) if isinstance(said, str) else said
+    return screen.line(said)
 
 
 _ENDS: Final = {

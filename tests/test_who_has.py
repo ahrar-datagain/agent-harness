@@ -357,7 +357,7 @@ def test_no_letter_in_a_name_hides_a_commit(
     monkeypatch.setenv("GIT_AUTHOR_NAME", f"Some{apart}body")
     commit = day.commit(day.folder("b1"), "item", f"one{apart}two")
     [first, branches, _] = day.list(commit)
-    assert first.endswith("  Some?body  one?two")
+    assert first.endswith("  Some body  one two")
     assert branches.strip() == "Made on 'b1'. On 'b1'."
 
 
@@ -1063,7 +1063,7 @@ def test_a_workspace_without_items_says_what_git_knows(
     day.git(day.root, "checkout", "-q", "--detach")
     assert run(day, "--commit", commit) == 0
     assert timeless(capsys.readouterr().out.splitlines()) == [
-        f"{commit[:7]}  TIME  Writer  ends[2J here",
+        f"{commit[:7]}  TIME  Writer  ends here",
         "    Made on 'b1'. On 'b1'.",
         f"    {NOTHING_MORE.format('the branches and the author')}",
     ]

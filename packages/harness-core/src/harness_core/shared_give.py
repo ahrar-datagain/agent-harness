@@ -373,5 +373,5 @@ def _names(
                 *(-row["since"], row["machine"], row["rest"]),
             )
         )
-        block["sent"] = shared.plainly(rows[:_MOST])
+        block["sent"] = rows[:_MOST]
         block["more_sent"] = max(0, len(rows) - _MOST)

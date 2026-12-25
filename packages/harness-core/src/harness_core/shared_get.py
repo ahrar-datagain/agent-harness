@@ -11,7 +11,6 @@ was asked (`_checked`). Its texts are made fit to be read by people (`shared.pla
 Git here has found every object of it and of all that lies before it (`_whole`).
 """
 
-import shlex
 import subprocess
 import threading
 from collections.abc import Generator, Sequence
@@ -27,9 +26,9 @@ from harness_core import (
     paths,
     radar,
     receipts,
+    screen,
     shared,
     shared_git,
-    threads,
     who_has,
 )
 from harness_core.errors import HarnessError
@@ -162,7 +161,7 @@ def ask(
                 tried.add(name)
     except shared.No as no:
         why = str(no).removeprefix(f"{place.name} says: ")
-        found["why"] = threads.one_line(why, 600)
+        found["why"] = why
     except HarnessError as exc:
         found["why"] = f"it could not be done here ({exc.code})"
     return found
@@ -244,7 +243,7 @@ def _ended(line: subprocess.Popen[bytes]) -> str:
     if code == 255 and line.stderr:
         # Then it was ssh itself, and its last line says what is wrong.
         said = line.stderr.read().decode(errors="replace").strip().splitlines()
-        why += f" ({said[-1].strip()})" if said else ""
+        why += f" ({screen.line(said[-1])})" if said else ""
     return why
 
 
@@ -259,7 +258,7 @@ def _checked(said: Row, asks: _Asks) -> Row:
             "repos": repos,
             "many": [w for w in asks.words if w in said["many"]],
         }
-    except KeyError, TypeError, ValueError, AttributeError:
+    except LookupError, TypeError, ValueError, AttributeError, ArithmeticError, OSError:
         raise shared.No(
             "its answer can't be read, or is about something else"
         ) from None
@@ -283,17 +282,19 @@ def _repo(said: Row, asks: _Asks) -> Row:
 
 
 def _block(said: Row) -> Row:
-    """What is known of some commits. Its texts are for people, and its numbers are made here."""
-    texts = cast(Row, shared.plainly({key: said[key] for key in _BLOCK if key in said}))
-    for row in texts["commits"]:
+    """What is known of some commits. Its texts stay as they are, and whoever prints one makes it fit for that."""
+    block = {key: said[key] for key in _BLOCK if key in said}
+    for row in block["commits"]:
         if not OID.fullmatch(row["commit"]):
             raise ValueError
         row |= {"short": row["commit"][: len(row["short"])], "at": int(row["at"])}
-    for row in texts.get("sent", ()):
+    for row in block.get("sent", ()):
         if row["kind"] not in shared.GOES.values():
             raise ValueError
         row |= {key: int(row[key]) for key in ("on_top", "since")}
-    return texts
+    # What can't be shown lacks something.
+    who_has.block_lines(block, "", alone=False)
+    return block
 
 
 def _one_meaning(asks: _Asks, said: Row, place: str, got: dict[str, Row]) -> None:
@@ -418,14 +419,17 @@ def _ways(repo: Path, commit: str, line: str) -> list[str]:
     short = _git(repo, "rev-parse", "--short=12", commit).stdout.strip() or commit
     above = _git(repo, "rev-list", "--parents", "--max-count=1", commit, "--").stdout
     # Of one with two parents Git shows only what is in neither. A snapshot of open work can have two.
-    show = ["show", *["--first-parent"] * (len(above.split()) > 2), short]
-    ways = [show, ["log", short]]
+    if len(above.split()) > 2:
+        ways = [screen.command("git -C {} show --first-parent {}", repo, short)]
+    else:
+        ways = [screen.command("git -C {} show {}", repo, short)]
+    ways.append(screen.command("git -C {} log {}", repo, short))
     if not _git(repo, "merge-base", line, commit).returncode:
-        ways.append(["diff", f"{line}...{short}"])
+        ways.append(screen.command("git -C {} diff {}...{}", repo, line, short))
     elif not _git(repo, "rev-parse", "--verify", f"{line}^{{commit}}").returncode:
         # They have nothing in common, so there is no point from which it began.
-        ways.append(["diff", line, short])
-    return [shlex.join(["git", "-C", str(repo), *way]) for way in ways]
+        ways.append(screen.command("git -C {} diff {} {}", repo, line, short))
+    return [way for way in ways if way]
 
 
 def _fetch(
@@ -439,11 +443,12 @@ def _fetch(
     fds = (line.stdout.fileno(), line.stdin.fileno())
     try:
         shared_git.fetch(repo, *fds, first, LIMIT_S, anew=anew)
-    except shared.No:
+    except shared.No as no:
         with suppress(HarnessError):
             if lost := git_packs.lost(repo):
                 raise shared.No(f"{lost} {lost.way}") from None
-        raise
+        # Git says in it what the other end has said to it.
+        raise shared.No(screen.line(no, 600)) from None
     whole = [commit for commit in first.values() if _whole(repo, commit)]
     # Only one at a time is here, so every other name of this kind is left of one that was cut off.
     orders = [f"update {GOT}{commit} {commit}" for commit in whole]
@@ -485,10 +490,12 @@ def _not_here(found: Row, ws: Path) -> list[str]:
         ]:
             typed = word.rpartition("..")[2]
             lacks[typed if commit.startswith(typed) else commit[:12]] = None
-    asks = ["harness", "radar", "who", "--workspace", str(ws), "--commit", *lacks]
-    way = shlex.join([*asks, "--get"])
-    here = f"Not here yet: {', '.join(lacks)}. To have it here: `{way}`."
-    return [here] if lacks else []
+    if not lacks:
+        return []
+    ask = "harness radar who --workspace {} --commit {} --get"
+    way = screen.command(ask, ws, [*lacks])
+    how = f"To have it here: `{way}`." if way else "With `--get` it comes here."
+    return [f"Not here yet: {', '.join(lacks)}. {how}"]
 
 
 def lines_of(found: Row, ws: Path) -> list[str]:
@@ -536,7 +543,7 @@ def _look(got: Row, alone: bool) -> list[str]:
     what = "It" if alone else got["commit"][:12]
     how = "came here just now, whole" if got["came"] else "is here already, whole"
     under = f", under {got['name']}" if got["name"] else ""
-    return [
-        f"{what} {how}{under}. No branch and no file has changed. Look at it with:",
-        *(f"    {way}" for way in got["look"]),
-    ]
+    said = f"{what} {how}{under}. No branch and no file has changed."
+    if not got["look"]:
+        return [f"{said} It lies in {screen.name(got['folder'])}."]
+    return [f"{said} Look at it with:", *(f"    {way}" for way in got["look"])]

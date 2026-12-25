@@ -33,12 +33,12 @@ from harness_core import (
     paths,
     radar,
     receipts,
+    screen,
     shared,
-    threads,
     work,
 )
 from harness_core.errors import HarnessError
-from harness_core.landed_sources import few, named
+from harness_core.landed_sources import few
 from harness_core.leak.repository import OID, lines
 
 type Row = dict[str, Any]
@@ -578,6 +578,16 @@ def listing(
     }
 
 
+def _name(ref: str) -> str:
+    """The name of a branch or a folder, as it is. Somebody else has chosen it."""
+    said = screen.name(ref)
+    return said if said == screen.HIDDEN else f"'{said}'"
+
+
+def _named(names: Sequence[str]) -> str:
+    return few([_name(one) for one in names])
+
+
 def clock(at: int) -> str:
     then = time.localtime(at)
     this_year = then.tm_year == time.localtime().tm_year
@@ -585,8 +595,9 @@ def clock(at: int) -> str:
 
 
 def _landing(one: Row) -> str:
-    of = f" of {one['branch']!r}" if one["branch"] else ""
-    return one["commit"][:7] + of + (f" for {one['item']}" if one["item"] else "")
+    of = f" of {_name(one['branch'])}" if one["branch"] else ""
+    item = f" for {screen.line(one['item'])}" if one["item"] else ""
+    return one["commit"][:7] + of + item
 
 
 def _sentence(one: Row, asks: str, several: bool) -> str:
@@ -602,11 +613,13 @@ def _sentence(one: Row, asks: str, several: bool) -> str:
                 f", may have brought {it}: nobody knows if {were.lower()} there before"
             )
         # The first one is the published line, or else the root.
-        return said + "." + (f" On {one['on'][0]!r}." if one["on"] else "")
-    said = f"{one['item']}{who}{',' * bool(who)} handed {it} in, {one['state']}"
-    said += f", ticket last seen as {one['ticket']!r}." if one["ticket"] else "."
+        return said + "." + (f" On {_name(one['on'][0])}." if one["on"] else "")
+    item, state = screen.line(one["item"]), screen.line(one["state"])
+    said = f"{item}{who}{',' * bool(who)} handed {it} in, {state}"
+    seen = one["ticket"] and screen.line(one["ticket"])
+    said += f", ticket last seen as '{seen}'." if seen else "."
     if one["there_at_its_start"]:
-        said += f" {were} already there when {one['item']} started."
+        said += f" {were} already there when {item} started."
     if one["again"] is not None:
         since = clock(one["again"])
         said += f" Its last hand-in, from {since}, is not known to have {it}."
@@ -626,15 +639,17 @@ def _others(block: Row, asks: str) -> list[Row]:
 def _sent(one: Row) -> str:
     """One name at the shared place in words: from whom the commit has come, and which thread works there."""
     what = {shared.HEADS: "branch", shared.OPEN: "open work of the folder"}
-    said = f"From {one['machine']}: {what[one['kind']]} {one['rest']!r}"
+    said = (
+        f"From {screen.name(one['machine'])}: {what[one['kind']]} {_name(one['rest'])}"
+    )
     if one["over"]:
         said += f", as it was until {clock(int(one['since']))}"
     if one["on_top"]:
         said += f", {one['on_top']} commit(s) after it"
     for who in one["who"]:
-        title = threads.one_line(who["title"], 80)
+        title, state = screen.line(who["title"], 80), screen.line(who["state"], 40)
         way = neighbours.send(who["machine"], who["thread"])
-        said += f". Thread “{title}”, {who['state']}: {way}" if title else f". {way}"
+        said += f". Thread “{title}”, {state}: {way}" if title else f". {way}"
     return f"{said}."
 
 
@@ -646,15 +661,15 @@ def block_lines(
     name = block["under"]
     it = "them" if len(some) > 1 else "it"
     out = [
-        f"{one['short']}  {clock(one['at'])}  {one['author']}  {one['subject']}"
+        f"{one['short']}  {clock(one['at'])}  {screen.line(one['author'])}  {screen.line(one['subject'])}"
         for one in some[:_COMMITS]
     ]
     if more := some[_COMMITS:]:
         out.append(f"and {len(more)} more, up to {more[-1]['short']}")
-    where = [f"Made on {made!r}."] * bool(made) + [f"On {named(on)}."] * bool(on)
+    where = [f"Made on {_name(made)}."] * bool(made) + [f"On {_named(on)}."] * bool(on)
     # Of a name at the shared place the line below says more.
     told = block.get("sent") and shared.named(name)
-    where += [f"Git has {it} under {name!r}."] * bool(name and not told)
+    where += [f"Git has {it} under {_name(name)}."] * bool(name and not told)
     if where:
         out.append(f"    {' '.join(where)}")
     said, over = block["said"], max(0, len(block["said"]) - _FACTS)
@@ -695,7 +710,7 @@ def lines_of(found: Row) -> list[str]:
     }
     for repo in found["repos"]:
         if len(found["repos"]) > 1:
-            out.append(f"{repo['repo']}:")
+            out.append(f"{screen.name(repo['repo'])}:")
         asks = found["asks"]
         said = [one for one in repo["blocks"] if _others(one, asks)]
         rest = [one for one in repo["blocks"] if not _others(one, asks)]
@@ -703,7 +718,7 @@ def lines_of(found: Row) -> list[str]:
             below = told.issuperset(one["commit"] for one in block["commits"])
             out += block_lines(block, asks, alone=alone, more_below=below)
         if repo["empty"]:
-            out.append(f"There is no commit in {named(repo['empty'])}.")
+            out.append(f"There is no commit in {_named(repo['empty'])}.")
         for n, some in enumerate((said[BLOCKS:], rest[_SILENT:])):
             left[n] += sum(len(one["commits"]) for one in some)
     if any(left):
@@ -717,7 +732,7 @@ def lines_of(found: Row) -> list[str]:
         )
     out += found["shut"]
     if found["unknown"]:
-        names = named(found["unknown"])
+        names = _named(found["unknown"])
         out.append(
             f"Git knows no commit {names} here, or more than one that begins so."
         )

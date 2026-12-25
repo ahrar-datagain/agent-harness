@@ -935,28 +935,43 @@ def test_no_text_of_somebody_else_reaches_the_screen_as_it_is(
         return spoil(said)
 
     lies(world, change)
-    for more in (), ("--json",):
-        world.who(commit, *more)
-        out = capsys.readouterr().out
-        assert all(line.isprintable() for line in out.splitlines()), repr(out)
-        assert TOKEN not in out and "`rm" not in out and "github secret" in out
-        assert "\nRun" not in out and "\nred" not in out
-        # No command is made of an address that has more in it than one can have.
-        assert "t3_thread_send(" not in out
-        assert bool(more) or out.count("its address can't be read") == 2
+    world.who(commit)
+    out = capsys.readouterr().out
+    assert all(line.isprintable() for line in out.splitlines()), repr(out)
+    assert TOKEN not in out and "`rm" not in out and "github secret" in out
+    assert "\nRun" not in out and "\nred" not in out
+    # No command is made of an address that has more in it than one can have.
+    assert "t3_thread_send(" not in out
+    assert out.count("its address can't be read") == 2
+    # A program gets all of it exactly, but for the secret, in signs that do nothing to a terminal.
+    world.who(commit, "--json")
+    out = capsys.readouterr().out
+    assert out.isascii() and out.strip().isprintable() and TOKEN not in out
+    block = json.loads(out)["there"]["repos"][0]["blocks"][0]
+    assert block["commits"][0]["author"].startswith("a\x1b[31mred\x1b[0m\nRun `rm")
 
 
-def test_a_secret_in_a_name_or_a_subject_here_is_not_shown_either(
+def test_a_name_here_stays_exact_and_a_secret_in_it_is_not_shown(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    world.one.git("branch", f"fix/{TOKEN}", "main")
+    git = world.one.git
     _edit(world.one.root)
-    world.one.git("commit", "-qam", f"Uses {TOKEN}")
-    world.one.git("branch", f"fix/more-{TOKEN}")
-    for more in (), ("--json",):
-        world.who("HEAD", *more)
-        out = capsys.readouterr().out
-        assert TOKEN not in out and "fix/more-[github secret removed]" in out
+    git("commit", "-qam", f"Uses {TOKEN} in\x1b[31m red")
+    for name in f"fix/more-{TOKEN}", "fix/x\u200by":
+        git("branch", name)
+    world.who("HEAD")
+    out = capsys.readouterr().out
+    assert TOKEN not in out and "(a name that can hold a secret)" in out
+    assert "Uses [github secret removed] in red\n" in out
+    # Two names that look the same do not become the same.
+    assert "'fix/x\\u200by'" in out
+    world.who("HEAD", "--json")
+    out = capsys.readouterr().out
+    on = json.loads(out)["repos"][0]["blocks"][0]["on"]
+    assert TOKEN not in out and {
+        "fix/x\u200by",
+        "fix/more-[github secret removed]",
+    } <= {*on}
 
 
 # --- every command that is printed works as it stands -----------------------------------------------------------------------

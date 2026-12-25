@@ -434,7 +434,7 @@ def run_radar(argv: Sequence[str]) -> int:
         return 0
 
     if action == "who" and (opts.commit or opts.work or opts.get):
-        from harness_core import shared_get, who_has
+        from harness_core import screen, shared_get, who_has
 
         if opts.paths or not opts.commit:
             cli.error("--commit takes commits alone, and --work goes with it")
@@ -456,7 +456,7 @@ def run_radar(argv: Sequence[str]) -> int:
             found["unknown"] = [one for one in found["unknown"] if one not in known]
             open_ |= bool(there["why"] or there["unread"] or there["shut"])
         if as_json:
-            print(json.dumps({"workspace": str(ws), **found}))
+            print(json.dumps(screen.data({"workspace": str(ws), **found})))
         else:
             lines = who_has.lines_of(found)
             print("\n".join(lines + (shared_get.lines_of(there, ws) if there else [])))
