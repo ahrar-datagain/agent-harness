@@ -55,6 +55,14 @@ seven `=` also stands under a heading. While you solve a clash, the notes after 
 - a clash that was open on the line before, if only the text between its marks changed
 - a clash that was solved wrongly. For that there are only the tests and a reader
 
+## Is all of a piece really in a release?
+
+Right after joining, `git merge-tree --write-tree --merge-base=START RELEASE PIECE` merges the whole change of the piece
+once more. START is the newest published version that PIECE contains. If that prints the same as `git rev-parse
+RELEASE^{tree}`, nothing is missing. Otherwise look: something was taken back or lost in a clash, and `git merge-base
+--is-ancestor` still says yes. It was quiet at all 76 merges of ours without a clash. Days later it is of no use, because
+others change the same lines on purpose.
+
 ## Why the harness doesn't remember answers itself
 
 Measured on 25 December 2026 with 1,904 merges in the two repositories of one project, in three and a half days:
