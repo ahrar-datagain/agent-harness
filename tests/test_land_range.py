@@ -4,11 +4,19 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from tests.check_who_has import ACTOR, LINE, Day
 
 import harness_cli
+from harness_cli import release_check
 from harness_core import land, leak, paths, radar
+from harness_core.leak import repository
+from harness_core.leak.model import Match
+from harness_core.leak.registration import State
+from harness_core.leak.repository import Repository
+from harness_core.leak.review import WorkspaceScan, push_selection
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -278,3 +286,211 @@ def test_crossed_merges_preview_the_actual_incoming_range_and_remedy(
     assert harness_cli.main([*args, "--apply", "--keep"]) == 0
     assert json.loads(capsys.readouterr().out)["applied"]
     assert git(root, "rev-parse", "HEAD") == git(task, "rev-parse", "HEAD")
+
+
+KEY = "gh" + "p_" + "abcXYZ121" * 4
+
+
+@pytest.fixture
+def day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Day:
+    monkeypatch.setenv("T3CODE_THREAD_ID", ACTOR.thread_id)
+    return Day(paths.resolve(), tmp_path)
+
+
+def write(day: Day, folder: Path, text: str) -> str:
+    (folder / "settings").write_text(text)
+    day.git(folder, "add", "settings")
+    day.git(folder, "commit", "-qm", "settings")
+    return day.head(folder)
+
+
+def cleaned(day: Day) -> tuple[Path, str]:
+    """A key is published. Then a branch starts, and after that the line takes the key out."""
+    write(day, day.root, f"key={KEY}\n")
+    there = day.folder("b1")
+    line = write(day, day.root, "key=\n")
+    day.publish(line)
+    return there, line
+
+
+def merge(day: Day, folder: Path, kept: str) -> str:
+    """Both sides changed the file. Whoever merges writes this into it."""
+    with pytest.raises(leak.LeakError):
+        day.git(folder, "merge", "-q", "--no-edit", "main")
+    return write(day, folder, kept)
+
+
+def pushed(day: Day, tips: list[str], previous: str = "0" * 40) -> list[Match]:
+    rows = "".join(
+        f"x {tip} refs/heads/b{n} {previous}\n" for n, tip in enumerate(tips)
+    )
+    repo = Repository.at(day.root)
+    out = push_selection(repo, "origin", rows.encode(), True, State(), shared=True)
+    return WorkspaceScan(day.config).review(repo).inspect(out)
+
+
+def bad_merge(day: Day, there: Path, how: str) -> None:
+    """The line has taken the key out. Whoever merges it keeps the file of the branch all the same."""
+    if how == "-s ours":
+        day.git(there, "merge", "-q", "-s", "ours", "--no-edit", "main")
+        return
+    more = "more=1\n" if how == "own side and more" else ""
+    merge(day, there, f"key={KEY}\nport=1\n{more}")
+
+
+@pytest.mark.parametrize("how", ["-s ours", "own side", "own side and more"])
+@pytest.mark.parametrize("removal", ["the key", "the file"])
+def test_what_a_merge_brings_back_is_found(day: Day, how: str, removal: str) -> None:
+    there, line = cleaned(day)
+    if removal == "the file":
+        day.git(day.root, "rm", "-q", "settings")
+        day.git(day.root, "commit", "-qm", "no settings")
+        day.publish(line := day.head(day.root))
+    if how != "-s ours":
+        write(day, there, f"key={KEY}\nport=1\n")
+    bad_merge(day, there, how)
+    tip = day.commit(there, "later")
+    # Pushed as a new branch, pushed onto the line, and what a release takes along.
+    for found in (pushed(day, [tip]), pushed(day, [tip], line)):
+        assert [(m.commit, m.brought_back, m.hit.path) for m in found] == [
+            (tip[:12], True, "settings")
+        ]
+    rules = leak.Ruleset.local(leak.Denylist.empty())
+    said, _ = release_check.history(Repository.at(day.root), line, tip, rules)
+    assert len(said) == 1 and " at settings:1:" in said[0]
+    report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
+    assert report["verdict"] == "BLOCKED" and report["leak_hits"]
+    assert day.head(day.root) == line
+    # One more commit that takes it out again is enough.
+    write(day, there, "key=\nport=1\n")
+    assert pushed(day, [day.head(there)], line) == []
+    assert land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)["applied"]
+
+
+@pytest.mark.parametrize("before", ["the first merge", "the second merge"])
+def test_a_branch_that_is_published_already_brings_nothing_back_either(
+    day: Day, before: str
+) -> None:
+    """The remote has the key on this branch. It was on the line too, and somebody took it out there."""
+    if before == "the first merge":
+        there, line = cleaned(day)
+        write(day, there, f"key={KEY}\nport=1\n")
+    else:
+        there = day.folder("b1")
+        day.commit(there, "mine")
+        day.publish(write(day, day.root, f"key={KEY}\nport=1\n"))
+        day.git(there, "merge", "-q", "--no-edit", "main")
+        day.publish(line := write(day, day.root, "key=\n"))
+    pushed_before = day.head(there)
+    bad_merge(day, there, "-s ours")
+    # Without the last fetch of the line nobody here knows that the line has it no more.
+    assert pushed(day, [day.head(there)], pushed_before) == []
+    day.git(day.root, "symbolic-ref", "refs/remotes/origin/HEAD", LINE)
+    (found,) = pushed(day, [day.head(there)], pushed_before)
+    assert (found.commit, found.brought_back) == (day.head(there)[:12], True)
+    assert line in day.git(day.root, "rev-list", "b1").split()
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_branch_from_before_a_removal_is_no_reason_to_stop(
+    day: Day, merged: bool
+) -> None:
+    """The next merge keeps the removal."""
+    there, line = cleaned(day)
+    first = tip = day.commit(there, "mine")
+    if merged:
+        day.git(there, "merge", "-q", "--no-edit", "main")
+        tip = day.commit(there, "later")
+        assert pushed(day, [tip], line) == []
+    assert pushed(day, [tip]) == pushed(day, [first, tip]) == []
+    assert land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)["applied"]
+    assert KEY not in (day.root / "settings").read_text()
+
+
+def text(first: str = "", key: str = "", last: str = "") -> str:
+    """Three places in one file, so far from each other that Git merges changes of them by itself."""
+    return ("\n" * 9).join((first, key, last)) + "\n"
+
+
+@pytest.mark.parametrize("whose", ["the line", "the line, again", "a branch below"])
+@pytest.mark.parametrize("both", [False, True], ids=["one side", "both sides"])
+def test_what_is_still_there_was_not_brought_back(
+    day: Day, whose: str, both: bool
+) -> None:
+    """Somebody approved the key on a machine of their own, and published it. `both` changed the file afterwards."""
+    line_has, branch_has = "", ""
+    day.publish(write(day, day.root, text("0", "", "0")))
+    if whose != "a branch below":
+        day.publish(write(day, day.root, text("0", KEY, "0")))
+        line_has = branch_has = KEY
+    there = day.folder("b1")
+    if whose == "the line, again":
+        day.publish(write(day, day.root, text("0", "", "0")))
+        day.commit(there, "first")
+        day.git(there, "merge", "-q", "--no-edit", "main")
+        day.publish(write(day, day.root, text("0", KEY, "0")))
+        branch_has = ""
+    elif whose == "a branch below":
+        branch_has = KEY
+        below = write(day, there, text("0", KEY, "0"))
+        day.git(day.root, "update-ref", "refs/remotes/origin/b1", below)
+    day.commit(there, "mine")
+    day.publish(day.commit(day.root, "after"))
+    if both:
+        write(day, there, text("0", branch_has, "mine"))
+        day.publish(write(day, day.root, text("theirs", line_has, "0")))
+    day.git(there, "merge", "-q", "--no-edit", "main")
+    first, last = ("theirs", "mine") if both else ("0", "0")
+    assert (there / "settings").read_text() == text(first, KEY, last)
+    assert pushed(day, [day.head(there)]) == []
+
+
+def test_a_finding_is_named_by_the_commit_that_made_the_change_if_there_is_one(
+    day: Day, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def said() -> str:
+        words = ["leak", "scan", "--range", f"{line}..{day.head(there)}"]
+        assert harness_cli.main(words) == 3
+        return capsys.readouterr().out
+
+    there, line = cleaned(day)
+    monkeypatch.chdir(there)
+    day.git(there, "merge", "-q", "-s", "ours", "--no-edit", "main")
+    found = "token.github at settings:1:5"
+    named = f"commit {day.head(there)[:12]}"
+    assert f"{named} after a merge that brought it back  {found}" in said()
+    write(day, there, "key=\n")
+    again = write(day, there, f"key={KEY}\n")
+    day.commit(there, "later")
+    assert f"commit {again[:12]}  {found}" in said()
+
+
+def test_only_a_merge_asks_more_and_for_many_branches_as_much_as_for_one(
+    day: Day,
+) -> None:
+    def asked(tips: list[str]) -> tuple[list[str], int]:
+        with patch.object(repository, "git", wraps=repository.git) as calls:
+            found = pushed(day, tips)
+        return [call.args[1] for call in calls.call_args_list], len(found)
+
+    there, _ = cleaned(day)
+    plain, found = asked([day.commit(there, "mine")])
+    assert found == 0 and "merge-base" not in plain and plain.count("rev-list") == 1
+    # A merge of two branches that go on from the same published commit joins nothing that could tell more.
+    other = day.folder("b2", "b1")
+    day.commit(other, "other")
+    day.commit(there, "more")
+    day.git(there, "merge", "-q", "--no-edit", "b2")
+    inner, found = asked([day.head(there)])
+    assert found == 0 and sorted(inner) == sorted([*plain, "rev-parse"])
+    day.git(there, "merge", "-q", "-s", "ours", "--no-edit", "main")
+    bad = day.head(there)
+    many = [
+        day.git(day.root, "commit-tree", f"{bad}^{{tree}}", "-p", bad, "-m", str(n))
+        for n in range(30)
+    ]
+    one = asked(many[:1])
+    more = ["rev-parse", "merge-base", "rev-list", "diff-tree"]
+    assert one[1] == 1 and sorted(one[0]) == sorted([*plain, *more])
+    # The key is one file in all of them, so it is one finding.
+    assert asked(many) == one

@@ -78,6 +78,8 @@ class Match:
     path: str = field(repr=False)
     value: str = field(repr=False)
     commit: str = ""
+    # That commit has it, but none made this change: a merge has kept what the other side had removed.
+    brought_back: bool = False
 
 
 class Evidence:

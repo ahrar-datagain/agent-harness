@@ -94,10 +94,9 @@ class Review:
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
             cache = cache_for(stack) if use_cache else None
-            before: dict[str, list[BlobRef]] = {}
+            changes = selection.changes
             after = list(selection.direct)
-            for commit, change in selection.changes.items():
-                before[commit] = change.before
+            for change in changes.values():
                 after.extend(change.after)
             records = self.state.evidence()
             scan_git(
@@ -114,14 +113,14 @@ class Review:
                 evidence=records,
             )
             new = self.filter(records.matches)
-            if not new or not before:
+            if not new or not changes:
                 return new
 
             # Equal object IDs at different paths or in different commits
             # must be compared to the appropriate set of old versions.
             sources = {m.source for m in new if m.value}
             owners: dict[tuple[str, str], list[str]] = defaultdict(list)
-            for commit, change in selection.changes.items():
+            for commit, change in changes.items():
                 for ref in change.after:
                     if ref.sha in sources:
                         owners[ref.sha, records.token("path", ref.path)].append(commit)
@@ -131,9 +130,9 @@ class Review:
                 if m.value
                 for commit in owners.get((m.source, m.path), ())
             }
-            old = list(
-                dict.fromkeys(ref for commit in required for ref in before[commit])
-            )
+            older = [changes[commit].before for commit in required]
+            older += [changes[commit].once or [] for commit in required]
+            old = list(dict.fromkeys(ref for refs in older for ref in refs))
             prior = self.state.evidence()
             scan_git(
                 self.rules,
@@ -155,21 +154,32 @@ class Review:
             for m in prior.matches:
                 if m.value and m.source not in incomplete:
                     old_values[m.source, m.path].add((m.hit.pattern_id, m.value))
-            known: dict[str, set[tuple[str, str]]] = defaultdict(set)
-            for commit in required:
-                for ref in before[commit]:
-                    known[commit].update(
-                        old_values.get((ref.sha, records.token("path", ref.path)), ())
-                    )
+
+            def within(refs: list[BlobRef]) -> set[tuple[str, str]]:
+                paths = ((ref.sha, records.token("path", ref.path)) for ref in refs)
+                return {value for path in paths for value in old_values.get(path, ())}
+
+            known = {commit: within(changes[commit].before) for commit in required}
+            once = {
+                c: within(refs)
+                for c in required
+                if (refs := changes[c].once) is not None
+            }
             findings: list[Match] = []
             for match in new:
                 affected = owners.get((match.source, match.path))
                 if not affected:
                     findings.append(match)
                     continue
+                value = match.hit.pattern_id, match.value
                 for commit in reversed(affected):
-                    if (match.hit.pattern_id, match.value) not in known[commit]:
-                        findings.append(replace(match, commit=commit[:12]))
+                    back = commit in once
+                    if value not in known[commit] and (
+                        not back or value in once[commit]
+                    ):
+                        findings.append(
+                            replace(match, commit=commit[:12], brought_back=back)
+                        )
                         break
             return findings
 
@@ -350,6 +360,7 @@ def push_selection(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),
         list(dict.fromkeys(refs)),
+        line=f"refs/remotes/{remote}/HEAD",
         tracking=state.exclusions(repo, remote)
         if shared and remote and negative
         else (),
