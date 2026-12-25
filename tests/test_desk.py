@@ -1,0 +1,332 @@
+"""The desk of a lead. The threads, the machines and what they say are invented."""
+
+import json
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from tests.test_neighbours import Machine
+from tests.test_neighbours import another as another
+from tests.test_neighbours import ends as ends
+from tests.test_neighbours import one as one
+from tests.test_waiting import ME, MIN, Queue, step
+from tests.test_waiting import queue as queue
+
+import harness_cli
+from harness_core import desk, neighbours_list, waiting
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+
+class Desk:
+    """One thread at its shell."""
+
+    def __init__(self, on: Machine, name: str, cap: pytest.CaptureFixture[str]) -> None:
+        self.on, self.name, self.cap = on, name, cap
+
+    def run(self, *args: str, ok: bool = True) -> str:
+        self.on.here()
+        self.on.patch.setenv("T3CODE_THREAD_ID", f"mcp:{self.name}")
+        self.on.patch.chdir(self.on.root)
+        self.cap.readouterr()
+        code = harness_cli.main(["desk", *args])
+        self.on.patch.setenv("T3CODE_THREAD_ID", ME)
+        out = self.cap.readouterr().out
+        assert code == (0 if ok else 3), out
+        return out
+
+    def say(self, *args: str) -> str:
+        return self.run("say", *args)
+
+    def reads(self, begins: bool = False, room: int = 9000) -> str:
+        """What this thread is told between two steps."""
+        self.on.here()
+        now = time.time()
+        return desk.between(self.on.config.state, f"mcp:{self.name}", now, begins, room)
+
+
+@pytest.fixture
+def later(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    real, ahead = time.time, [0.0]
+
+    def goes(seconds: float) -> None:
+        ahead[0] += seconds
+        monkeypatch.setattr(time, "time", lambda: real() + ahead[0])
+
+    return goes
+
+
+@pytest.fixture
+def lead(one: Machine, queue: Queue, capsys: pytest.CaptureFixture[str]) -> Desk:
+    return Desk(one, "alpha", capsys)
+
+
+@pytest.fixture
+def writer(one: Machine, queue: Queue, capsys: pytest.CaptureFixture[str]) -> Desk:
+    """Its lead has started it with a first message, and nobody has enrolled anybody."""
+    launched(one, "beta", "ORDERS · the list loads at once", "mcp:alpha")
+    return Desk(one, "beta", capsys)
+
+
+def launched(on: Machine, name: str, title: str, by: str, machine: str = "") -> None:
+    if name != "beta":
+        on.thread(name, own=False)
+    who: dict[str, Any] = {"createdBy": "agent", "senderThreadId": by}
+    if machine:
+        who = {"createdBy": "agent", "linkedSender": {"environmentId": machine, "threadId": by}}  # fmt: skip
+    on.sql(
+        "INSERT INTO orchestration_v2_projection_messages VALUES(?, ?, 'user', ?, ?)",
+        *(f"first-{name}", f"mcp:{name}", "2026-12-25T01:00:00.000Z", json.dumps(who)),
+    )
+    on.sql(
+        "UPDATE orchestration_v2_projection_threads SET title = ? WHERE thread_id = ?",
+        *(title, f"mcp:{name}"),
+    )
+
+
+def ids(said: str) -> list[str]:
+    return re.findall(r"desk (?:close|answer) ([0-9a-f]{6})", said)
+
+
+def test_a_newer_state_takes_the_place_of_the_last_and_what_is_open_stays(
+    lead: Desk, writer: Desk
+) -> None:
+    writer.say("The list is half done")
+    said = writer.say(
+        *("It loads in 0.2 s", "--word", "May the old list go?"),
+        *("--until-then", "I leave it in", "--dont", "Don't release before the walk"),
+    )
+    word, dont = dict.fromkeys(ids(said))
+    writer.say("The walk is through", "--ready", "--unchecked", "the full check")
+    lines = lead.run().splitlines()
+    assert lines[0] == "On your desk: 2 open, 1 lines"
+    assert "ORDERS NEEDS YOUR WORD" in lines[1] and "· until then: I leave it in" in lines[1]  # fmt: skip
+    assert "ORDERS SAYS DON'T" in lines[2] and "before the walk ->" in lines[2]
+    tip = lead.on.git("rev-parse", "HEAD")[:12]
+    assert lines[3] == (
+        f"ready · ORDERS · main {tip} · 0 min ago · The walk is through"
+        " · not checked: the full check"
+    )
+    assert "half done" not in str(lines) and "0.2 s" not in str(lines)
+    writer.run("close", dont)
+    lead.run("answer", word, "Yes, it may go")
+    assert lead.run().splitlines()[0] == "On your desk: 0 open, 1 lines"
+
+
+def test_what_can_wait_comes_at_a_break_and_only_once(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    assert lead.reads() == ""
+    assert "There is nothing to send" in writer.say("Half done")
+    said = lead.reads()
+    assert "from agents and not from your user" in said and "Half done" in said
+    writer.say("Nearly done")
+    assert lead.reads() == "", "not at every step"
+    later(5 * MIN)
+    assert lead.reads() == ""
+    later(6 * MIN)
+    assert "Nearly done" in lead.reads()
+    later(11 * MIN)
+    assert lead.reads() == "", "read once"
+    writer.say("Done", "--ready")
+    assert "ready · ORDERS" in lead.reads(begins=True), "a turn begins with all of it"
+
+
+def test_a_question_is_sent_and_shown_here_only_if_no_message_came(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    said = writer.say("--stuck", "The server is gone")
+    assert 'send it now as well: `t3_thread_send(threadId="mcp:alpha", mode="auto"' in said  # fmt: skip
+    assert lead.reads() == ""
+    later(2 * MIN)
+    assert "ORDERS IS STUCK, 2 min ago: The server is gone" in lead.reads()
+    assert lead.reads() == ""
+    # The second time the message comes, and nothing repeats it.
+    writer.say("--stuck", "The disk is full")
+    lead.on.wrote("alpha", lead.on, "beta", time.time() + 1)
+    lead.on.look(time.time() + 2)
+    later(2 * MIN)
+    assert lead.reads() == ""
+    assert "The disk is full" in lead.run()
+    assert "read" in writer.run() and "not read" not in writer.run()
+
+
+def test_whoever_asked_hears_the_answer_once(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    [id_] = set(ids(writer.say("--word", "Blue?", "--until-then", "I take green")))
+    assert "ORDERS reads it at their next step" in lead.run("answer", id_, "Yes, blue")
+    assert writer.reads() == 'Your lead has answered "Blue?": Yes, blue'
+    assert writer.reads() == ""
+    refused = lead.run("answer", id_, "No, red", ok=False)
+    assert f"is open is called {id_}" in refused
+    # Or the lead writes a message, as always. Whoever asked knows best if that settles it.
+    [id_] = set(ids(writer.say("--word", "Large?", "--until-then", "I take small")))
+    lead.on.wrote("beta", lead.on, "alpha", time.time() + 5)
+    lead.on.look(time.time() + 6)
+    assert f"`harness desk close {id_}`" in writer.reads()
+    assert writer.reads() == "" and "Large?" in lead.run()
+    writer.run("close", id_)
+    assert "Large?" not in lead.run()
+
+
+def test_a_lead_that_rests_is_woken_and_nobody_waits_in_vain(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    said = writer.say("Done", "--ready")
+    assert 'This wakes them: `t3_thread_send(threadId="mcp:alpha", mode="auto"' in said
+    assert "send nothing" in said
+    # It worked when this was said, and has ended without another step.
+    assert writer.reads() == ""
+    later(11 * MIN)
+    assert "Nobody has read your line on ORDERS for 11 min" in writer.reads()
+    assert writer.reads() == ""
+    writer.say("Done, and tried", "--ready")
+    lead.reads(begins=True)
+    later(11 * MIN)
+    assert writer.reads() == ""
+
+
+def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
+    lead: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],
+) -> None:
+    two = another("two")
+    launched(two, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
+    far = Desk(two, "gamma", capsys)
+    said = far.say("Counts fit", "--ready", "--word", "Round?", "--until-then", "I don't")  # fmt: skip
+    assert f'environmentId="{lead.on.id}", threadId="mcp:alpha", mode="auto"' in said
+    [id_] = set(ids(said))
+    lead.on.look()
+    two.look()
+    lead.on.meets(two)
+    later(2 * MIN)
+    said = lead.reads()
+    assert "STOCK NEEDS YOUR WORD" in said and "ready · STOCK" in said
+    lead.run("answer", id_, "Up")
+    lead.on.look(time.time() + 90)
+    lead.on.meets(two)
+    assert far.reads() == 'Your lead has answered "Round?": Up'
+
+
+def test_a_lead_that_has_moved_finds_its_desk_there(
+    lead: Desk,
+    writer: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],  # fmt: skip
+) -> None:
+    two = another("two")
+    two.thread("delta", own=False)
+    writer.say("Done", "--ready", "--dont", "Not before noon")
+    gone: dict[str, Any] = {"handoff": {"state": "departed", "environmentId": two.id, "threadId": "mcp:delta"}}  # fmt: skip
+    lead.on.thread("alpha", own=False, **gone)
+    lead.on.look()
+    two.look()
+    two.meets(lead.on)
+    there = Desk(two, "delta", capsys)
+    said = there.run()
+    assert "ready · ORDERS" in said and "Not before noon" in said
+    lead.on.here()
+    assert f'environmentId="{two.id}", threadId="mcp:delta"' in writer.say("--stuck", "Again")  # fmt: skip
+
+
+def test_a_line_that_is_dealt_with_comes_back_with_the_next_state(
+    lead: Desk, writer: Desk
+) -> None:
+    writer.say("Done", "--ready")
+    writer.say("Pictures too", "--unit", "PICTURES")
+    assert lead.run("take", "ORDERS") == "Dealt with: ORDERS.\n"
+    said = lead.run()
+    assert "PICTURES" in said and "ORDERS" not in said
+    assert "dealt with" in writer.run()
+    writer.say("One more repair", "--ready")
+    assert "One more repair" in lead.run()
+    assert "No line on your desk is called NOBODY" in lead.run("take", "NOBODY", ok=False)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("args", "said"),
+    [
+        (["--word", "Blue?"], "Say what you do until you have the answer"),
+        ([], "Say what holds now"),
+        (["--ready"], "Say in one sentence"),
+        (["x" * 301], "to 300 letters"),
+        (["The password is hunter2-Zebra99!"], "looks like a password"),
+    ],
+)
+def test_what_is_refused_says_what_to_do(
+    writer: Desk, args: list[str], said: str
+) -> None:
+    assert said in writer.run("say", *args, ok=False)
+    assert "nothing of yours is open" in writer.run()
+
+
+def test_a_thread_that_a_person_began_names_its_lead_once(
+    lead: Desk, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lead.on.thread("own", own=False)
+    mine = Desk(lead.on, "own", capsys)
+    assert "name your lead once: --to THREAD" in mine.run("say", "Hello", ok=False)
+    mine.say("Hello", "--to", "mcp:alpha")
+    mine.say("Hello again")
+    assert "Hello again" in lead.run()
+
+
+def test_the_messages_come_first_and_one_that_fails_takes_nothing_from_the_others(
+    one: Machine,
+    queue: Queue,
+    lead: Desk,
+    writer: Desk,
+    monkeypatch: pytest.MonkeyPatch,  # fmt: skip
+) -> None:
+    rooms: list[int] = []
+
+    def fails(*_: object) -> str:
+        raise ValueError
+
+    def words(_s: Path, _t: str, _n: float, _b: bool, room: int) -> str:
+        rooms.append(room)
+        return "open words"
+
+    monkeypatch.setattr(waiting, "BESIDE", (fails, *waiting.BESIDE, words))
+    writer.say("Half done")
+    queue.put("Look at this")
+    said = step(one)
+    assert said.index("Look at this") < said.index("Half done") < said.index("open words")  # fmt: skip
+    assert rooms == [9000 - len(said) + len("open words")]
+
+
+def test_what_does_not_fit_counts_as_unread(lead: Desk, writer: Desk) -> None:
+    for name in ("A", "B", "C"):
+        writer.say("x" * 290, "--unit", name)
+    first = lead.reads(begins=True, room=900)
+    assert first.count("report · ") == 2 and "1 more line: `harness desk`" in first
+    assert len(first) <= 900
+    assert lead.reads(begins=True).count("report · ") == 1
+    assert lead.reads(begins=True) == ""
+
+
+def test_the_calls_can_be_pasted_and_hold_quotes(lead: Desk, writer: Desk) -> None:
+    said = writer.say("--word", 'Is "blue" `right`?', "--until-then", "I wait")
+    call = re.search(r"message=(\".*\")\)`", said)
+    assert call and "Is 'blue' 'right'?" in json.loads(call[1])
+
+
+def test_an_older_or_broken_part_of_another_machine_stops_nothing(
+    lead: Desk, writer: Desk, another: Callable[[str], Machine]
+) -> None:
+    good: dict[str, Any] = {"lines": [], "asks": [], "marks": {}}
+    line: dict[str, Any] = {"thread": "mcp:x", "lead": "m\tmcp:alpha", "unit": "U", "ready": 1}  # fmt: skip
+    line |= {"text": "t", "unchecked": "", "branch": "--upload-pack=x", "tip": "", "file": "", "at": 1.0}  # fmt: skip
+    door = neighbours_list._desk  # pyright: ignore[reportPrivateUsage]
+    assert door(None) == door({}) == door([1]) == {}
+    assert door({**good, "lines": [{"unit": 1}, line]})["lines"] == [{**line, "branch": ""}]  # fmt: skip
+    ask: dict[str, Any] = {"id": "a", "thread": "t", "lead": "l", "kind": "other", "unit": "", "text": "", "meanwhile": "", "at": 1, "over": 0}  # fmt: skip
+    assert door({**good, "asks": [ask]})["asks"] == []

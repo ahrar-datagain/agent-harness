@@ -392,6 +392,18 @@ TAIL: Final = (
 )
 
 
+def _desk(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import desk
+
+    return desk.between(state, me, now, begins, room)
+
+
+BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (_desk,)
+"""What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
+state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as
+shown only what it returns. One that fails takes nothing from the others."""
+
+
 def _look(
     state: Path, me: str, room: int, now: float, always: bool, first: bool
 ) -> str:
@@ -444,6 +456,12 @@ def _look(
             # Last of all. If the time is over before, nothing counts as shown that nobody has read.
             if shown or "shown" in kept:
                 kept["shown"] = shown
+        # In the same twenty seconds, and never two hooks of a thread at the same moment.
+        for tell in BESIDE:
+            with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+                left = room - sum(len(text) + 2 for text in [*said, *out])
+                if left > 0 and (text := tell(state, me, now, first, left)):
+                    out.append(text)
     return "\n\n".join([*said, *out])
 
 

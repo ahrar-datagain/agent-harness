@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import (
+    desk,
     files,
     migration_view,
     neighbours,
@@ -654,6 +655,10 @@ class _Look:
             more["waits"] = waiting.everywhere(state)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which messages wait in T3's queue")
+        try:
+            more["desk"] = desk.everywhere(state, now)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what lies on the desks of the leads")
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:

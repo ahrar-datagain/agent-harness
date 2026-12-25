@@ -1,0 +1,237 @@
+"""`harness desk`: one line for each unit on the desk of its lead, and what cannot wait."""
+
+import argparse
+import json
+import sqlite3
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from harness_core import desk, neighbours, parity, paths, threads
+from harness_core.errors import HarnessError
+from harness_core.threads import Address
+
+_ABOUT = """\
+As an agent:
+  harness desk say "What holds now, in one sentence"            a report, which waits for a break
+  harness desk say "What it does" --ready --unchecked "..."     handed in, with your branch and its commit
+  harness desk say --word "Question?" --until-then "What I do"  your lead's word is needed
+  harness desk say --stuck "Why"                                you can't go on
+  harness desk say --dont "Don't release before ..."            it must not happen yet, or is wrong
+  harness desk close ID                                         it is answered, or no longer holds
+
+A newer line takes the place of the last one of the same unit. What is open stays open.
+
+As a lead:
+  harness desk                      what lies there
+  harness desk answer ID "..."      answers a question, or lifts a don't
+  harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
+"""
+
+
+type Said = tuple[dict[str, Any], list[str]]
+type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
+MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = ()
+"""Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
+thread and the time, they return the answer for `--json` and its lines."""
+
+
+def _branch() -> tuple[str, str]:
+    """The branch of the folder this runs in, and its commit. Neither, where there is no repository."""
+    with suppress(HarnessError, OSError):
+        here = Path.cwd()
+        name = parity.read(here, "branch", "--show-current").decode().strip()
+        return name, parity.read(here, "rev-parse", "HEAD").decode().strip()
+    return "", ""
+
+
+def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Address]:
+    title, lead = desk.about(mine)
+    lead = given or desk.last_lead(state, mine[1]) or lead
+    if not lead:
+        raise desk.No(
+            "desk_no_lead",
+            "Nobody has given this thread its work, so name your lead once: --to THREAD, and --at MACHINE for another machine.",
+        )
+    if lead == mine:
+        raise desk.No("desk_no_lead", "This is your own desk. Name another thread.")
+    return title, lead
+
+
+def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    given = (opts.at or mine[0], opts.to) if opts.to else None
+    title, lead = _lead(state, mine, given)
+    asks: dict[str, tuple[str, str]] = {}
+    then = desk.clean(opts.until_then, "what you do until then") if opts.until_then else ""  # fmt: skip
+    for kind in desk.KINDS:
+        if said := getattr(opts, kind):
+            asks[kind] = desk.clean(said, "it"), "" if kind == desk.DONT else then
+    if desk.WORD in asks and not then:
+        raise desk.No(
+            "desk_until_then",
+            'Say what you do until you have the answer: --until-then "...". Wait only if it can\'t be undone.',
+        )
+    if not opts.text and (opts.ready or opts.unchecked or opts.file):
+        raise desk.No("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
+    if not opts.text and not asks:
+        raise desk.No("desk_empty", 'Say what holds now: harness desk say "..."')
+    unit = desk.clean(opts.unit or desk.unit_of(title) or mine[1], "the unit", 60)
+    text = desk.clean(opts.text, "the line") if opts.text else ""
+    unchecked = desk.clean(opts.unchecked, "what was not checked", 160) if opts.unchecked else ""  # fmt: skip
+    file = desk.clean(opts.file, "the file", 200) if opts.file else ""
+    branch, tip = _branch() if text else ("", "")
+    ids = desk.say(
+        *(state, mine, lead, unit, now),
+        text=text,
+        ready=opts.ready,
+        unchecked=unchecked,
+        branch=branch,
+        tip=tip,
+        file=file,
+        asks=asks,
+    )
+    # The other machines are to know it soon.
+    with suppress(*neighbours.broken()):
+        if neighbours.wants(state, str(Path.home()), now):
+            neighbours.begin()
+    world = desk.world(state, mine[0])
+    to = world.now(lead)
+    rests = desk.state_of(world, to) not in desk.WORKS
+    line = f"{unit}, {'ready' if opts.ready else 'report'}: {text}" if text else ""
+    out: list[str] = []
+    if asks:
+        parts = [
+            f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
+            for id_, (kind, (what, until)) in zip(ids, asks.items(), strict=True)
+        ]
+        call = desk.message(world, to, " ".join([*parts, *([line] if line else [])]))
+        out.append(f"This cannot wait, so send it now as well: {call}")
+        out += [
+            f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`."
+            for id_ in ids
+        ]
+    elif rests:
+        out.append(
+            f"It lies on the desk, and your lead rests. This wakes them: {desk.message(world, to, f'For your desk: {line}')}"
+        )
+        out.append(
+            "If your thread ends now and T3 brings them your last answer, that is enough: send nothing."
+        )
+    else:
+        out.append(
+            "It lies on the desk. Your lead reads it at a break. There is nothing to send."
+        )
+    return {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}, out
+
+
+def _close(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    desk.close(state, mine, opts.id, now)
+    return {"ok": True, "id": opts.id}, ["It is closed."]
+
+
+def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    taken = desk.take(state, desk.world(state, mine[0]), mine, opts.units, now)
+    names = [threads.one_line(line.unit, 60) for line in taken]
+    return {"ok": True, "taken": names}, [f"Dealt with: {', '.join(names)}."]
+
+
+def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    world = desk.world(state, mine[0])
+    lines, asks = world.of(mine)
+    out = [desk.asked(ask, now) for ask in asks]
+    out += [desk.shown(line, now) for line in lines]
+    if out:
+        out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
+    desk.seen(state, lines, asks, now)
+    my_asks = [ask for ask in world.asks if ask.sender == mine and world.open(ask)]
+    my_lines = [line for line in world.lines if line.sender == mine]
+    if my_asks or my_lines:
+        out += ["What your lead has from you:"]
+    for ask in my_asks:
+        read = "read" if world.mark(ask.id).seen >= ask.at else "not read yet"
+        out.append(f"{desk.asked(ask, now, answers=False)} · {read} · {ask.id}")
+    for line in my_lines:
+        mark = world.mark(line.key)
+        read = "read" if mark.seen >= line.at else "not read yet"
+        read = "dealt with" if mark.over >= line.at else read
+        out.append(f"{desk.shown(line, now)} · {read}")
+    found = {
+        "ok": True,
+        "asks": [ask._asdict() for ask in asks],
+        "lines": [{**line._asdict(), "key": line.key} for line in lines],
+        "mine": {
+            "asks": [ask._asdict() for ask in my_asks],
+            "lines": [line._asdict() for line in my_lines],
+        },
+    }
+    return found, out or ["Nothing lies on your desk, and nothing of yours is open."]
+
+
+def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    world = desk.world(state, mine[0])
+    text = desk.clean(opts.text, "the answer")
+    ask = desk.answer(state, world, mine, opts.id, text, now)
+    with suppress(*neighbours.broken()):
+        if neighbours.wants(state, str(Path.home()), now):
+            neighbours.begin()
+    to = world.now(ask.sender)
+    if desk.state_of(world, to) in desk.WORKS:
+        out = f"{ask.unit} reads it at their next step."
+    else:
+        call = desk.message(world, to, f'To "{ask.text}": {text}')
+        out = f"{ask.unit} rests. This brings it to them: {call}"
+    return {"ok": True, "id": ask.id, "to": list(to)}, [out]
+
+
+def run(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness desk",
+        allow_abbrev=False,
+        description="One line for each unit on the desk of its lead, and what cannot wait.",
+        epilog=_ABOUT,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cli.add_argument("--json", action="store_true")
+    sub = cli.add_subparsers(dest="action")
+    say = sub.add_parser("say", allow_abbrev=False, help="tell your lead what holds")
+    say.add_argument("text", nargs="?", default="")
+    say.add_argument("--ready", action="store_true", help="it is handed in")
+    say.add_argument("--unit", default="", help="if not the name of this thread")
+    say.add_argument("--unchecked", default="", metavar="WHAT")
+    say.add_argument("--file", default="", metavar="PATH", help="where more stands")
+    say.add_argument("--word", default="", metavar="QUESTION")
+    say.add_argument("--until-then", default="", metavar="WHAT_I_DO")
+    say.add_argument("--stuck", default="", metavar="WHY")
+    say.add_argument("--dont", default="", metavar="WHAT")
+    say.add_argument("--to", default="", metavar="THREAD", help="your lead, once")
+    say.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
+    close = sub.add_parser("close", allow_abbrev=False, help="take something back")
+    close.add_argument("id")
+    answer = sub.add_parser("answer", allow_abbrev=False, help="answer an agent")
+    answer.add_argument("id")
+    answer.add_argument("text")
+    take = sub.add_parser("take", allow_abbrev=False, help="a line is dealt with")
+    take.add_argument("units", nargs="+", metavar="UNIT")
+    for one in (say, close, answer, take):
+        one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    does: dict[str | None, Does] = {
+        **{None: _shown, "say": _say, "close": _close},
+        **{"answer": _answer, "take": _take},
+    }
+    for add in MORE:
+        does.update(add(sub))
+    opts = cli.parse_args(argv)
+    state, now = paths.resolve().state, time.time()
+    result: dict[str, Any]
+    try:
+        result, out = does[opts.action](opts, state, desk.me(), now)
+    except desk.No as exc:
+        result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]
+    except (OSError, sqlite3.Error, HarnessError) as exc:
+        name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+        said = f"The desk can't be read or written right now ({name}). Write to your lead with `t3_thread_send`."
+        result, out = {"ok": False, "code": "desk_unavailable", "message": said}, [said]
+    print(json.dumps(result) if opts.json else "\n".join(out))
+    return 0 if result["ok"] else 3

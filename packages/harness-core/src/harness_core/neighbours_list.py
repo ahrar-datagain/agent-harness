@@ -286,6 +286,44 @@ def _waits(said: Any) -> Row:
     return {}
 
 
+def _desk(said: Any) -> Row:
+    """What agents have said to their leads, and what the leads have done with it. See `desk`."""
+
+    def line(row: Row) -> Row:
+        return {
+            **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
+            **{key: _texts(160)(row[key]) for key in ("unit", "unchecked")},
+            **{key: _texts(400)(row[key]) for key in ("text", "file")},
+            **{"branch": _ref(row["branch"]), "tip": _id_or_none(row["tip"])},
+            **{"ready": int(bool(row["ready"])), "at": _time(row["at"])},
+        }
+
+    def ask(row: Row) -> Row:
+        from harness_core.desk import KINDS
+
+        if row["kind"] not in KINDS:
+            raise ValueError("no such kind")
+        return {
+            **{"id": _id(row["id"]), "thread": _id(row["thread"])},
+            **{"lead": _addresses(row["lead"]), "kind": str(row["kind"])},
+            "unit": _texts(160)(row["unit"]),
+            **{key: _texts(400)(row[key]) for key in ("text", "meanwhile")},
+            **{"at": _time(row["at"]), "over": _time(row["over"])},
+        }
+
+    def mark(both: Any) -> tuple[str, list[Any]]:
+        what, (seen, over, text_, first) = both
+        return _id(what), [_time(seen), _time(over), _texts(400)(text_), _time(first)]
+
+    with suppress(*ODD):
+        return {
+            "lines": _those(said["lines"], line),
+            "asks": _those(said["asks"], ask),
+            "marks": dict(_those([*said["marks"].items()], mark)),
+        }
+    return {}
+
+
 def _linked(said: Any) -> Row:
     """Which threads belong to a pull request, by its address, and since when it is over."""
 
@@ -342,6 +380,7 @@ def plain(name: str, said: Row) -> Row:
                 "linked": _linked(said.get("linked", {})),
                 "left": _left(said.get("left", {})),
                 "waits": _waits(said.get("waits", {})),
+                "desk": _desk(said.get("desk", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
