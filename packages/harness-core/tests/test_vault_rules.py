@@ -1,27 +1,29 @@
 """Which project asks, however it is reached, and that no other one gets at what belongs to it. All values are invented."""
 
 import base64
-import html
+import hmac
 import json
 import os
-import re
-import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
 import pytest
 
+from harness_cli import main as harness
 from harness_core import (
     actor,
     creds,
-    masked,
     paths,
+    sign_in,
     vault,
     vault_origin,
     vault_rules,
@@ -30,6 +32,10 @@ from harness_core import (
 from harness_core.errors import HarnessError
 
 FIRST, SECOND = "First-Invented-1", "Second-Invented-2"
+VALUE = "Kite-Invented-77"
+AT = "2026-12-25T04:00:00.000Z"
+SHOP = "https://shop.example/login"
+RUNNER = Path(sign_in.__file__).with_name("_sign_in.cjs")
 
 
 @pytest.fixture
@@ -668,167 +674,6 @@ def test_a_person_names_a_project_by_its_plain_name(
     assert may_use(conf)
 
 
-# ---- What a command prints ---------------------------------------------------------------------------------------------
-
-VALUE = "Invented+Pass/77 é!"
-
-
-def test_a_mask_holds_back_only_what_can_still_be_the_value() -> None:
-    mask = masked.Mask(["abcab", "abcabXYZ"])
-    assert mask.feed(b"one two") == b"one two"
-    assert mask.feed(b" abc") == b" "
-    # It is the shorter value already, and can become the longer one.
-    assert mask.feed(b"ab") == b""
-    assert mask.feed(b"XYZ!") == masked.NOTE + b"!"
-    assert mask.feed(b"abcab") == b""
-    assert mask.end() == masked.NOTE
-    assert masked.Mask([]).feed(b"as it is") == b"as it is"
-
-
-def test_a_part_that_waits_too_long_goes_as_a_note_and_the_rest_is_still_known() -> None:  # fmt: skip
-    token = "".join(f"Tok{n:02}en-" for n in range(8))
-    mask = masked.Mask([token])
-    assert mask.feed(b"see:\n" + token[:30].encode() + b"\n") == b"see:\n"
-    assert mask.line_waits and mask.line() == masked.NOTE + b"\n"
-    assert not mask.line_waits and mask.line() == b""
-    assert mask.feed(token[30:].encode() + b"\nend\n") == masked.NOTE + b"\nend\n"
-    # In narrow lines the first one is too short to know it by. The others are not.
-    out = b""
-    for at in range(0, 64, 10):
-        out += mask.feed(token[at : at + 10].encode() + b"\n") + mask.line()
-    assert out.startswith(token[:10].encode() + b"\n" + masked.NOTE)
-    assert token[10:18].encode() not in out and token[-8:].encode() not in out
-    # What only looked like it goes on as it is.
-    assert mask.feed(token[:30].encode() + b"\n") + mask.line() == masked.NOTE + b"\n"
-    assert mask.feed(b"something else\n") == b"something else\n"
-    assert mask.feed(token[:9].encode() + b"\n") + mask.line() == token[:9].encode() + b"\n"  # fmt: skip
-    assert mask.feed(b"something else\n") == b"something else\n"
-    # And where the stream ends in the middle of it.
-    assert mask.feed(b"x " + token[:30].encode()) + mask.end() == b"x " + masked.NOTE
-
-
-def test_a_whole_answer_of_a_site_is_cleaned() -> None:
-    value = 'a<b&"c"-Invented'
-    page = f"<p>{html.escape(value)}</p> you typed {value}, {json.dumps(value)}"
-    said = masked.clean(page, [value])
-    assert said.count("[vault value removed]") == 3 and "Invented" not in said
-    assert masked.clean("nothing of it", [value]) == "nothing of it"
-
-
-def _by_number(value: str, signs: str, shape: str) -> str:
-    return "".join(shape.format(ord(one)) if one in signs else one for one in value)
-
-
-def _in_pages(value: str) -> list[str]:
-    """What web pages, programs and shells make of it, each written out by hand here."""
-    percent = "".join(f"%{b:02X}" if chr(b) in "+/\"<>& '`=;" or b > 127 else chr(b) for b in value.encode())  # fmt: skip
-    script = percent.replace("%27", "'")
-    return [
-        script,
-        script.replace("%20", "+"),
-        percent,
-        percent.lower()
-        if value == value.lower()
-        else re.sub("%..", lambda m: m[0].lower(), percent),  # fmt: skip
-        json.dumps(value).replace("/", "\\/"),
-        json.dumps(json.dumps(value)),
-        # A script with single quotes, which writes only those as a number.
-        _by_number(value.replace("\\", "\\\\"), "'", "\\x{:02x}"),
-        json.dumps(value)
-        .replace("&", "\\u0026")
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e"),  # fmt: skip
-        html.escape(value).replace("&#x27;", "&#39;"),
-        html.escape(value).replace("&#x27;", "&#039;").replace("&quot;", "&#34;"),
-        html.escape(value).replace("&#x27;", "&apos;"),
-        *(
-            _by_number(value, signs, shape)
-            for signs in ("&<>\"'", "&<>\"'/", "&<>\"'+")
-            for shape in ("&#{};", "&#x{:x};", "&#x{:X};")
-        ),
-        html.escape(value)
-        .replace("&quot;", "&#x22;")
-        .replace("/", "&#x2F;")
-        .replace("`", "&#x60;")
-        .replace("=", "&#x3D;"),
-        html.escape(value)
-        .replace("&quot;", "&#34;")
-        .replace("&#x27;", "&#39;")
-        .replace("+", "&#43;"),
-        json.dumps(value)
-        .replace("&", "\\u0026")
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("'", "\\u0027"),
-        '"' + _by_number(value, "&<>\"'", "\\u{:04X}") + '"',
-        '"' + _by_number(value, "&<>\"'+`", "\\u{:04X}") + '"',
-        '"' + _by_number(value, "\\&<>\"'=;`-", "\\u{:04X}") + '"',
-        repr(value),
-        repr(value.encode()),
-        shlex.quote(value),
-        value.replace("'", "'\\''"),
-        value.replace("'", "''"),
-        *(
-            _by_number(value, "&<>\"'", shape)
-            for shape in ("&#X{:X};", "&#x{:04x};", "&#x{:04X};")
-        ),
-        html.escape(html.escape(value)),
-        html.escape(html.escape(value).replace("&#x27;", "&#39;")),
-        *(
-            _by_number(value, signs, shape)
-            for signs in ("'", "/", "'\"/")
-            for shape in ("\\x{:02x}", "\\x{:02X}", "\\u{:04x}")
-            if '"' not in value and "\\" not in value and value.isascii()
-        ),
-    ]
-
-
-@pytest.mark.parametrize("value", [VALUE, "Inv'Pass\"<>&99", "inv(ented)*~'x y/z", "p@5s", "Inv'a+b=c`d;<e>-f/g&\"h"])  # fmt: skip
-def test_what_a_page_or_a_program_makes_of_it_is_masked(value: str) -> None:
-    for text in _in_pages(value):
-        said = masked.clean(f"before {text} after", [value])
-        assert "[vault value removed]" in said, text
-        assert re.fullmatch(r"before \W*(b\W)?\[vault value removed\]\W* after", said), text  # fmt: skip
-
-
-def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
-    for n in range(3):
-        value = "Inv" + "?" * 6 + ">" * 6
-        wide = base64.b64encode(b"u" * n + b":" + value.encode()).decode()
-        assert "+" in wide and "/" in wide
-        for text in (wide, wide.replace("+", "-").replace("/", "_"), quote(wide, safe=""), quote(wide, safe="").replace("%2B", "%2b").replace("%2F", "%2f")):  # fmt: skip
-            assert len(masked.clean(text, [value]).replace("[vault value removed]", "")) <= 12, text  # fmt: skip
-    # Twice, as a store does it with what is one already, and as Windows writes a command.
-    for value in ("Invented+Pass/77 é!", "p@5s"):
-        for inner in (base64.b64encode(value.encode()), value.encode("utf-16-le")):
-            for before in (b"", b"x", b"xy"):
-                text = base64.b64encode(before + inner).decode()
-                left = masked.clean(text, [value])
-                assert len(left.replace("[vault value removed]", "")) <= 8, text
-    basic = base64.b64encode(b"u:p@5s").decode()
-    assert basic[3:7] not in masked.clean(f"Basic {basic}", ["p@5s"])
-    token = "".join(f"Tok{n:02}en-" for n in range(12))
-    wide = base64.encodebytes(token.encode()).decode()
-    assert wide.count("\n") == 2
-    for text in (
-        wide,
-        wide.replace("\n", "\r\n  "),
-        "\n".join([token[:50], token[50:]]),
-    ):
-        mask = masked.Mask([token])
-        pieces = [mask.feed(text[n : n + 7].encode()) for n in range(0, len(text), 7)]
-        said = b"".join([*pieces, mask.end()]).decode()
-        assert said.strip() in ("[vault value removed]", "[vault value removed]=")
-    # A line that could go on in the next one waits for it a moment, and not for ever.
-    mask = masked.Mask([token])
-    assert mask.feed(b"ready T\n") == b"ready " and mask.line_waits
-    assert mask.line() == b"T\n" and not mask.line_waits
-    assert mask.feed(b"ready T") == b"ready " and not mask.line_waits
-    # The ordinary text around it keeps its lines.
-    text = f"one\n  two\n{token[:50]}\n{token[50:]}\nthree\n"
-    assert masked.clean(text, [token]) == "one\n  two\n[vault value removed]\nthree\n"
-
-
 def test_a_value_whose_lines_come_with_pauses_is_masked(
     conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -846,29 +691,6 @@ def test_a_value_whose_lines_come_with_pauses_is_masked(
     wide = base64.b64encode(token.encode()).decode()
     assert not any(wide[n : n + 12] in said for n in range(len(wide) - 12))
     assert said.startswith("begin\n[vault value removed]\n") and said.endswith("\nend\n")  # fmt: skip
-
-
-def test_a_long_output_is_read_as_fast_as_it_comes() -> None:
-    body = "\n".join(base64.b64encode(os.urandom(48)).decode() for _ in range(40))
-    edge = "-----{} OPENSSH " + "PRIVATE KEY-----"
-    key = f"{edge.format('BEGIN')}\n{body}\n{edge.format('END')}\n"
-    mask, line = masked.Mask([key]), b"an ordinary line of a program that builds something\n"  # fmt: skip
-    data = line * (1 << 16 // len(line))
-    before = time.monotonic()
-    for _ in range(16):
-        mask.feed((line * 1300)[: 1 << 16])
-    assert time.monotonic() - before < 8, len(data)
-    # Something that repeats itself is let go at some time.
-    mask = masked.Mask(["aaaa"])
-    out = b"".join(mask.feed(b"a" * 60_000) for _ in range(6))
-    assert masked.NOTE in out and b"aaaa" not in out + mask.end()
-
-
-def test_a_key_of_many_lines_is_masked_line_by_line() -> None:
-    key = "-----BEGIN X-----\n" + "\n".join("AbC9" * 12 for _ in range(3)) + "\n-----END X-----\n"  # fmt: skip
-    mask = masked.Mask([key])
-    said = mask.feed(b"  | " + b"AbC9" * 12 + b"\n") + mask.end()
-    assert b"AbC9" not in said
 
 
 # ---- A value in a file is there as long as its command runs, however that ends ------------------------------------------
@@ -973,3 +795,149 @@ def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
     with log.open("a") as more:
         more.write("\n" + line("patch", entry, "2026-12-25T12:00:08Z", look))
     assert vault_server._read(log, until) == ([], True, since + 8)  # pyright: ignore[reportPrivateUsage]
+
+
+# ---- What was given before there was a server ------------------------------------------------------------------------
+
+
+def _sealed(conf: paths.HarnessPaths, box: str, values: dict[str, dict[str, Any]]) -> None:  # fmt: skip
+    """As the store of before kept them."""
+    key = conf.keys_dir / "vault.key"
+    if not key.exists():
+        key.write_bytes(bytes(range(32)))
+    with closing(sqlite3.connect(conf.state / f"vault/{box}.sqlite3")) as db:
+        db.execute("CREATE TABLE sealed(id TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT")  # fmt: skip
+        for id_, value in values.items():
+            seal, mark = (hmac.digest(key.read_bytes(), f"{one} {id_}".encode(), "sha256") for one in ("seal", "mark"))  # fmt: skip
+            call = ["openssl", "enc", "-aes-256-cbc", "-md", "sha256", "-pass", f"pass:{seal.hex()}"]  # fmt: skip
+            body = subprocess.run(call, input=json.dumps(value).encode(), capture_output=True, check=True).stdout  # fmt: skip
+            db.execute("INSERT INTO sealed VALUES(?, ?)", (id_, hmac.digest(mark, body, "sha256") + body))  # fmt: skip
+        db.commit()
+
+
+def test_what_was_given_before_there_was_a_server_comes_over_once(
+    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
+) -> None:
+    conf.ensure_state_dir(conf.state / "vault")
+    now, project = int(time.time()), vault.who(conf).project
+    ids = {n: f"{now:010x}{str(n) * 24}" for n in range(1, 6)}
+    older, newer, broken, lost, typed_ = (ids[n] for n in range(1, 6))
+    login = {"user": "ann", "password": FIRST}
+    _sealed(conf, "values", {older: login, newer: login | {"password": VALUE}, broken: {"key": "Refused-1"}})  # fmt: skip
+    waits: dict[str, Any] = {"label": "Mail key", "what": "x", "chat": True, "page": "", "fields": {"value": "Waited-Invented-3"}, "shown": []}  # fmt: skip
+    _sealed(conf, "copies", {typed_: waits})
+    file = conf.state / "vault/vault.sqlite3"
+    with closing(sqlite3.connect(file)) as db:
+        db.execute("CREATE TABLE entries(name, kind, what, projects, n)")
+        db.execute("CREATE TABLE given(name, n, id, page, fields, mark, at, agent, thread, machine, chat, broken_at, until)")  # fmt: skip
+        for name, kind in (("shop", "test-account"), ("bad", "service-key"), ("gone", "service-key")):  # fmt: skip
+            db.execute("INSERT INTO entries VALUES(?, ?, 'x', ?, 1)", (name, kind, json.dumps([project])))  # fmt: skip
+        fields, key = '{"password": true, "user": false}', '{"key": true}'
+        for n, name, id_, shape, page, bad, until in ((1, "shop", older, fields, SHOP, 0, now + 900), (2, "shop", newer, fields, SHOP, 0, 0), (1, "bad", broken, key, "", now, 0), (1, "gone", lost, key, "", 0, 0)):  # fmt: skip
+            db.execute("INSERT INTO given VALUES(?, ?, ?, ?, ?, '', 7, 'claude', 't', 'one', 0, ?, ?)", (name, n, id_, page, shape, bad, until))  # fmt: skip
+        db.commit()
+    with vault._here(conf) as db:  # pyright: ignore[reportPrivateUsage]
+        db.execute("CREATE TABLE later(id INTEGER PRIMARY KEY, what TEXT, row TEXT)")
+        row = json.dumps([typed_, ["claude", "beta", "one", project], AT])
+        db.execute("INSERT INTO later(what, row) VALUES('take', ?)", (row,))
+    # One can't be opened any more. It is named, and as long as it is nothing is taken away.
+    assert harness(["vault", "come-over"]) == 3
+    said = capfd.readouterr().out
+    assert "2 entries of this machine and 1 typed here" in said and "gone can't be opened" in said  # fmt: skip
+    assert harness(["vault", "come-over", "--then-delete"]) == 3 and file.exists()
+    all_ = {row["name"]: row["broken"] for row in vault.entries(conf)}
+    assert all_ == {"shop": False, "bad": True, "mail-key": False}
+    assert vault.typed_names(conf, [("beta", AT)]) == {("beta", AT): ["mail-key"]}
+    for password in (VALUE, FIRST):
+        with vault.using(conf, "shop", what="look") as entry:
+            assert entry.fields == {"user": "ann", "password": password}
+            assert entry.pages == (SHOP,)
+        vault.back(conf, "shop")
+    # What somebody takes out there does not come back with the next time.
+    vault.take_out(conf, "bad")
+    with closing(sqlite3.connect(file)) as db:
+        db.execute("DELETE FROM entries WHERE name = 'gone'")
+        db.commit()
+    assert harness(["vault", "come-over", "--then-delete"]) == 0
+    assert "Nothing of a value lies on this machine" in capfd.readouterr().out
+    assert sorted(row["name"] for row in vault.entries(conf)) == ["mail-key", "shop"]
+    assert [one.name for one in (conf.state / "vault").iterdir()] == ["here.sqlite3"]
+
+
+# ---- Where a password may be typed and sent ---------------------------------------------------------------------------
+
+
+def test_a_page_can_not_choose_what_the_person_runs() -> None:
+    for kind in ("other_address", "asks_elsewhere"):
+        text = sign_in.say(sign_in.Answer("shop", kind, to="https://sts.example"))
+        assert "\n  harness vault page shop https://sts.example\n" in f"{text}\n"
+        for to in ("null", "http://shop.example", "https://x$(id);y.example"):
+            nowhere = sign_in.say(sign_in.Answer("shop", kind, to=to))
+            assert "harness vault" not in nowhere and "can't be added" in nowhere
+
+
+@pytest.fixture(scope="module")
+def node() -> str:
+    found = shutil.which("node")
+    if not found:
+        pytest.skip("Node.js is not here")
+    return found
+
+
+@pytest.fixture
+def js(node: str) -> Callable[[str], Any]:
+    def run(code: str) -> Any:
+        whole = f"const m = require({json.dumps(str(RUNNER))}); m.set({{password: {json.dumps(VALUE)}, user: 'u', pages: ['https://a.example/in', 'https://c.example/'], origins: ['https://a.example', 'https://c.example']}});"
+        whole += f"process.stdout.write(JSON.stringify((() => {{ {code} }})()))"
+        done = subprocess.run([node, "-e", whole], capture_output=True, text=True, timeout=20)  # fmt: skip
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+    return run
+
+
+def test_which_requests_may_leave(js: Callable[[str], Any]) -> None:
+    word = "encodeURIComponent(p)"
+    got = js(f"""
+      const p = {json.dumps(VALUE)}; m.way.typed = true;
+      const ask = (url, body, type, from, method = 'POST') => {{
+        Object.assign(m.way, {{stopped: null, left: false}}); m.way.sentTo.clear(); m.way.keptBack.clear();
+        const may = m.verdict({{request: {{url, method, postData: body || undefined, hasPostData: body !== ''}}, resourceType: type, redirectedRequestId: from}});
+        return [may, m.way.stopped && m.way.stopped.kind, [...m.way.sentTo], [...m.way.keptBack], m.way.left]; }};
+      const form = 'user=u&password=' + {word}, own = 'https://a.example', other = 'https://b.example';
+      return {{
+        own: ask(own + '/in', form, 'Document'),
+        json: ask(own + '/in', JSON.stringify({{p}}), 'Fetch'),
+        away: ask(other + '/in', form, 'Document'),
+        forward: ask(other + '/in', form, 'Document', 'r1'),
+        went: ask(other + '/in', '', 'Document', 'r1', 'GET'),
+        unread: ask(other + '/in', undefined, 'Document'),
+        upload: ask(other + '/in', undefined, 'Fetch'),
+        service: ask(other + '/in', form, 'Fetch'),
+        plain: ask('http://b.example/in', form, 'Fetch'),
+        address: ask(own + '/in?' + form, '', 'Document', undefined, 'GET'),
+        counter: ask(other + '/c?v=' + {word}, '', 'Image', undefined, 'GET'),
+        second: ask('https://c.example/in', form, 'Document', 'r1'),
+        port: ask('https://a.example:8443/in', form, 'Document'),
+        saml: ask(other + '/acs', 'SAMLResponse=PHNhbWw', 'Document'),
+        picture: ask(other + '/logo.png', '', 'Image', undefined, 'GET'),
+      }};""")
+    a, b, c = "https://a.example", "https://b.example", "http://b.example"
+    del a
+    assert got == {
+        "own": [True, None, [], [], True],
+        "json": [True, None, [], [], True],
+        "away": [False, "sent_on", [], [], False],
+        "forward": [False, "sent_on", [], [], False],
+        "went": [True, None, [], [], False],
+        "unread": [False, "sent_on", [], [], False],
+        "upload": [True, None, [], [], False],
+        "service": [True, None, [b], [], True],
+        "plain": [False, None, [], [c], False],
+        "address": [False, "in_address", [], [], False],
+        "counter": [False, None, [], [b], False],
+        "second": [True, None, [], [], True],
+        "port": [False, "sent_on", [], [], False],
+        "saml": [True, None, [], [], False],
+        "picture": [True, None, [], [], False],
+    }

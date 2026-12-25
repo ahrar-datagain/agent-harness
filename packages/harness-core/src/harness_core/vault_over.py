@@ -193,6 +193,7 @@ def delete(conf: paths.HarnessPaths) -> Over:
         with closing(files.open_sqlite(here, write=True, timeout=20)) as db:
             db.execute("PRAGMA secure_delete=ON")
             for table in ("later", "copies", "copy_for", "seen", "over_there"):
+                # harness: allow-loop-io five tables, once in the life of a machine
                 db.execute(f"DROP TABLE IF EXISTS {table}")
             db.commit()
     return done

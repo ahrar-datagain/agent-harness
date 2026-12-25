@@ -303,9 +303,15 @@ def _said(conf: paths.HarnessPaths) -> Row:
         raise no("settings", key="the_file") from None
 
 
+def sign_in_file(conf: paths.HarnessPaths) -> Path:
+    """Where the vault is, and by what it knows this machine. Without it there is no vault for this machine, and then nobody
+    hears of one from a hook either."""
+    return conf.keys_dir / "vault-server.json"
+
+
 def takes(conf: paths.HarnessPaths, what: str) -> bool:
     """Whether this goes in by itself."""
-    return what in lists(conf)["take"]
+    return what in lists(conf)["take"] and sign_in_file(conf).exists()
 
 
 def lists(conf: paths.HarnessPaths) -> dict[str, tuple[str, ...]]:

@@ -1,13 +1,15 @@
 """Shared fixtures: subprocesses that are always reaped, and the filesystem type the concurrency proofs ran on."""
 
+import atexit
 import json
 import os
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +18,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 import pytest
 
-from harness_core import paths
+from harness_core import paths, sign_in, vault, vault_ask
 
 WORKER = Path(__file__).with_name("worker_procs.py")
 
@@ -119,6 +121,8 @@ type Row = dict[str, Any]
 class Vault:
     """The server of the vault, as far as `vault_ask` asks it. With HARNESS_TEST_BAO, the path of a real `bao`, that one answers,
     and this only stands before it. So every case can be tried on both."""
+
+    running: tuple[subprocess.Popen[bytes], int, str] | None = None
 
     def __init__(self, folder: Path) -> None:
         self.off = self.shut = False
@@ -231,7 +235,15 @@ class Vault:
     # ---- The real one ----
 
     def _start(self, bao: str, folder: Path) -> None:
-        folder.mkdir()
+        """Once for all tests, because the first start takes ten seconds."""
+        if Vault.running:
+            self.real, self.root = Vault.running[:2], Vault.running[2]
+            _, said = self._forward("LIST", "/v1/vault/metadata/open", {}, {})
+            names = cast(list[str], said["data"]["keys"] if said and "data" in said else [])  # fmt: skip
+            for name in names:
+                self._forward("DELETE", f"/v1/vault/metadata/open/{name}", {}, {})
+            return
+        folder = Path(tempfile.mkdtemp(prefix="bao-", dir=folder.parent.parent))
         (folder / "raft").mkdir()
         (folder / "key").write_text(secrets.token_hex(32))
         port = self.http.server_port + 1 if self.http.server_port < 65000 else 20001
@@ -243,8 +255,9 @@ api_addr = "http://127.0.0.1:{port}"
 cluster_addr = "http://127.0.0.1:{port + 1}"
 '''
         )
-        out = (folder / "log").open("wb")
-        program = subprocess.Popen([bao, "server", f"-config={folder}/c.hcl"], stdout=out, stderr=out, start_new_session=True)  # fmt: skip
+        with (folder / "log").open("wb") as out:
+            program = subprocess.Popen([bao, "server", f"-config={folder}/c.hcl"], stdout=out, stderr=out, start_new_session=True)  # fmt: skip
+        atexit.register(program.kill)
         self.real, self.root = (program, port), ""
         for _ in range(100):
             try:
@@ -263,13 +276,14 @@ cluster_addr = "http://127.0.0.1:{port + 1}"
         for _ in range(100):
             status, _ = self._forward("POST", "/v1/vault/config", {}, {"max_versions": 20, "cas_required": True})  # fmt: skip
             if status in (200, 204):
+                Vault.running = program, port, self.root
                 return
             time.sleep(0.1)
         raise AssertionError((folder / "log").read_text()[-2000:])
 
     def _forward(self, method: str, path: str, head: Row, body: Row) -> tuple[int, Row | None]:  # fmt: skip
         assert self.real
-        line = HTTPConnection("127.0.0.1", self.real[1], timeout=10)
+        line = HTTPConnection("127.0.0.1", self.real[1], timeout=60)
         kind = head.get("Content-Type", "application/json")
         own = {"X-Vault-Token": self.root, "Content-Type": kind}
         line.request(method, path, json.dumps(body).encode() if body else None, own)
@@ -281,9 +295,6 @@ cluster_addr = "http://127.0.0.1:{port + 1}"
     def end(self) -> None:
         self.http.shutdown()
         self.http.server_close()
-        if self.real:
-            self.real[0].terminate()
-            self.real[0].wait(10)
 
 
 @pytest.fixture
@@ -291,3 +302,51 @@ def the_vault(tmp_path: Path) -> Generator[Vault]:
     vault = Vault(tmp_path / "bao")
     yield vault
     vault.end()
+
+
+class Browser:
+    """Stands in for the browser of `sign_in`: gives the answers it was told to, and remembers what it was asked. It knows one
+    name of the vault, `shop`."""
+
+    page = "http://127.0.0.1:9/login"
+    typed = "Kite-Invented-77"
+
+    def __init__(self) -> None:
+        self.asked: list[Row] = []
+        self.answers: list[Row] = []
+
+    def __call__(self, chosen: object, what: Row, *, window: bool) -> Row:
+        self.asked.append({**what, "window": window})
+        return {"folder": "/nowhere", **self.answers.pop(0)}
+
+    def did(self) -> list[str]:
+        return [one["do"] for one in self.asked]
+
+    def login(self, conf: paths.HarnessPaths, **more: Any) -> None:
+        fields = {"user": "cloud@example.org", "password": self.typed}
+        said: Row = {"kind": "test-account", "what": "the shop", "fields": fields}
+        said |= {"shown": ["user"], "page": self.page} | more
+        vault.give(conf, "shop", **said)
+
+    def person(self, conf: paths.HarnessPaths, *more: str, gone: str = "", trusts: bool | None = None) -> None:  # fmt: skip
+        """What a person says about the name: its further addresses, and whether a site may remember the browser."""
+        for one in more:
+            vault.site(conf, "shop", add=one, person=True)
+        if gone or trusts is not None:
+            vault.site(conf, "shop", remove=gone, trusts=trusts, person=True)
+
+    def lies(self, conf: paths.HarnessPaths) -> list[str]:
+        return sorted(one.name for one in (conf.state / "sign-in").glob("*/*.*") if "lock" not in one.name)  # fmt: skip
+
+    def elsewhere(self, conf: paths.HarnessPaths, do: Callable[..., Any], *said: Any) -> Any:  # fmt: skip
+        """Another machine does it, so nothing of this one hears of it."""
+        me = vault.who(conf)
+        with vault_ask.Server(conf, me) as v:
+            return do(v, me, *said)
+
+
+@pytest.fixture
+def browser(monkeypatch: pytest.MonkeyPatch) -> Browser:
+    one = Browser()
+    monkeypatch.setattr(sign_in, "_start", one)
+    return one

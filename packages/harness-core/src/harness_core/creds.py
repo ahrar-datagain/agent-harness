@@ -1,6 +1,6 @@
 """Scoped credential vault and reference registry with 90-day inactivity auto-deletion.
 
-What a person has given once for all machines is not here but in `vault`, which has a store of its own (`vault_store`).
+What a person has given once for all machines is not here but in `vault`, on one server for all.
 Nothing here can list, run or delete that.
 
 Strict privacy boundaries:

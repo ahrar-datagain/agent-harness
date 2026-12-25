@@ -240,12 +240,13 @@ def card(
         "chat": bool(args.get("value")),
     }
     try:
-        rules = vault_rules.lists(paths.resolve())
+        conf = paths.resolve()
+        rules = vault_rules.lists(conf)
         if not agent:
             from harness_core.memory import stores
 
             agent = said["agent"] = stores.caller()
-        said["take"], never = "card" in rules["take"], agent in rules["never"]
+        said["take"], never = vault_rules.takes(conf, "card"), agent in rules["never"]
         wanted = said["take"] or any(_label(one) in (YES, REMEMBER) for one in said["fields"])  # fmt: skip
         if not any(found.values()):
             passes = _PASSES.search(f"{said['label']} {said['reason']}")

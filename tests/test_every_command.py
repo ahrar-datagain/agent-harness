@@ -62,7 +62,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "routes": [("", 0, "/prices")],
     "stats": [("", 0, "Harness Scoreboard (shop")],
     "eval": [("list", 1, "evals_cases_not_found")],
-    "vault": [("list", 0, "The vault is empty.")],
+    "vault": [("list", 3, "This machine has no sign-in to the vault.")],
     "creds": [("list", 0, '"credentials": []')],
     "leak": [("scan --tree", 0, ""), ("status", 3, "Protection is not active")],
     "scale": [("show", 3, "No agent home.")],

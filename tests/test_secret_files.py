@@ -1,10 +1,17 @@
 """Which files are known by their name to hold secrets. A wrong yes leaves work behind, a wrong no lets a secret go."""
 
+import base64
+import html
+import json
+import os
+import re
+import shlex
 import time
+from urllib.parse import quote
 
 import pytest
 
-from harness_core import secret_files
+from harness_core import masked, secret_files
 from harness_core.leak import builtins
 
 HOLDS = """
@@ -102,3 +109,187 @@ def test_a_file_that_the_leak_scan_knows_by_its_name_alone_is_known_here() -> No
     """Its other names count only in one place, or mean something else than a secret."""
     for name in builtins._CREDENTIAL_NAMES:  # pyright: ignore[reportPrivateUsage]
         assert secret_files.by_name(name), name
+
+
+# ---- What a command prints ---------------------------------------------------------------------------------------------
+
+VALUE = "Invented+Pass/77 é!"
+
+
+def test_a_mask_holds_back_only_what_can_still_be_the_value() -> None:
+    mask = masked.Mask(["abcab", "abcabXYZ"])
+    assert mask.feed(b"one two") == b"one two"
+    assert mask.feed(b" abc") == b" "
+    # It is the shorter value already, and can become the longer one.
+    assert mask.feed(b"ab") == b""
+    assert mask.feed(b"XYZ!") == masked.NOTE + b"!"
+    assert mask.feed(b"abcab") == b""
+    assert mask.end() == masked.NOTE
+    assert masked.Mask([]).feed(b"as it is") == b"as it is"
+
+
+def test_a_part_that_waits_too_long_goes_as_a_note_and_the_rest_is_still_known() -> None:  # fmt: skip
+    token = "".join(f"Tok{n:02}en-" for n in range(8))
+    mask = masked.Mask([token])
+    assert mask.feed(b"see:\n" + token[:30].encode() + b"\n") == b"see:\n"
+    assert mask.line_waits and mask.line() == masked.NOTE + b"\n"
+    assert not mask.line_waits and mask.line() == b""
+    assert mask.feed(token[30:].encode() + b"\nend\n") == masked.NOTE + b"\nend\n"
+    # In narrow lines the first one is too short to know it by. The others are not.
+    out = b""
+    for at in range(0, 64, 10):
+        out += mask.feed(token[at : at + 10].encode() + b"\n") + mask.line()
+    assert out.startswith(token[:10].encode() + b"\n" + masked.NOTE)
+    assert token[10:18].encode() not in out and token[-8:].encode() not in out
+    # What only looked like it goes on as it is.
+    assert mask.feed(token[:30].encode() + b"\n") + mask.line() == masked.NOTE + b"\n"
+    assert mask.feed(b"something else\n") == b"something else\n"
+    assert mask.feed(token[:9].encode() + b"\n") + mask.line() == token[:9].encode() + b"\n"  # fmt: skip
+    assert mask.feed(b"something else\n") == b"something else\n"
+    # And where the stream ends in the middle of it.
+    assert mask.feed(b"x " + token[:30].encode()) + mask.end() == b"x " + masked.NOTE
+
+
+def test_a_whole_answer_of_a_site_is_cleaned() -> None:
+    value = 'a<b&"c"-Invented'
+    page = f"<p>{html.escape(value)}</p> you typed {value}, {json.dumps(value)}"
+    said = masked.clean(page, [value])
+    assert said.count("[vault value removed]") == 3 and "Invented" not in said
+    assert masked.clean("nothing of it", [value]) == "nothing of it"
+
+
+def _by_number(value: str, signs: str, shape: str) -> str:
+    return "".join(shape.format(ord(one)) if one in signs else one for one in value)
+
+
+def _in_pages(value: str) -> list[str]:
+    """What web pages, programs and shells make of it, each written out by hand here."""
+    percent = "".join(f"%{b:02X}" if chr(b) in "+/\"<>& '`=;" or b > 127 else chr(b) for b in value.encode())  # fmt: skip
+    script = percent.replace("%27", "'")
+    return [
+        script,
+        script.replace("%20", "+"),
+        percent,
+        percent.lower()
+        if value == value.lower()
+        else re.sub("%..", lambda m: m[0].lower(), percent),  # fmt: skip
+        json.dumps(value).replace("/", "\\/"),
+        json.dumps(json.dumps(value)),
+        # A script with single quotes, which writes only those as a number.
+        _by_number(value.replace("\\", "\\\\"), "'", "\\x{:02x}"),
+        json.dumps(value)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e"),  # fmt: skip
+        html.escape(value).replace("&#x27;", "&#39;"),
+        html.escape(value).replace("&#x27;", "&#039;").replace("&quot;", "&#34;"),
+        html.escape(value).replace("&#x27;", "&apos;"),
+        *(
+            _by_number(value, signs, shape)
+            for signs in ("&<>\"'", "&<>\"'/", "&<>\"'+")
+            for shape in ("&#{};", "&#x{:x};", "&#x{:X};")
+        ),
+        html.escape(value)
+        .replace("&quot;", "&#x22;")
+        .replace("/", "&#x2F;")
+        .replace("`", "&#x60;")
+        .replace("=", "&#x3D;"),
+        html.escape(value)
+        .replace("&quot;", "&#34;")
+        .replace("&#x27;", "&#39;")
+        .replace("+", "&#43;"),
+        json.dumps(value)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("'", "\\u0027"),
+        '"' + _by_number(value, "&<>\"'", "\\u{:04X}") + '"',
+        '"' + _by_number(value, "&<>\"'+`", "\\u{:04X}") + '"',
+        '"' + _by_number(value, "\\&<>\"'=;`-", "\\u{:04X}") + '"',
+        repr(value),
+        repr(value.encode()),
+        shlex.quote(value),
+        value.replace("'", "'\\''"),
+        value.replace("'", "''"),
+        *(
+            _by_number(value, "&<>\"'", shape)
+            for shape in ("&#X{:X};", "&#x{:04x};", "&#x{:04X};")
+        ),
+        html.escape(html.escape(value)),
+        html.escape(html.escape(value).replace("&#x27;", "&#39;")),
+        *(
+            _by_number(value, signs, shape)
+            for signs in ("'", "/", "'\"/")
+            for shape in ("\\x{:02x}", "\\x{:02X}", "\\u{:04x}")
+            if '"' not in value and "\\" not in value and value.isascii()
+        ),
+    ]
+
+
+@pytest.mark.parametrize("value", [VALUE, "Inv'Pass\"<>&99", "inv(ented)*~'x y/z", "p@5s", "Inv'a+b=c`d;<e>-f/g&\"h"])  # fmt: skip
+def test_what_a_page_or_a_program_makes_of_it_is_masked(value: str) -> None:
+    for text in _in_pages(value):
+        said = masked.clean(f"before {text} after", [value])
+        assert "[vault value removed]" in said, text
+        assert re.fullmatch(r"before \W*(b\W)?\[vault value removed\]\W* after", said), text  # fmt: skip
+
+
+def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
+    for n in range(3):
+        value = "Inv" + "?" * 6 + ">" * 6
+        wide = base64.b64encode(b"u" * n + b":" + value.encode()).decode()
+        assert "+" in wide and "/" in wide
+        for text in (wide, wide.replace("+", "-").replace("/", "_"), quote(wide, safe=""), quote(wide, safe="").replace("%2B", "%2b").replace("%2F", "%2f")):  # fmt: skip
+            assert len(masked.clean(text, [value]).replace("[vault value removed]", "")) <= 12, text  # fmt: skip
+    # Twice, as a store does it with what is one already, and as Windows writes a command.
+    for value in ("Invented+Pass/77 é!", "p@5s"):
+        for inner in (base64.b64encode(value.encode()), value.encode("utf-16-le")):
+            for before in (b"", b"x", b"xy"):
+                text = base64.b64encode(before + inner).decode()
+                left = masked.clean(text, [value])
+                assert len(left.replace("[vault value removed]", "")) <= 8, text
+    basic = base64.b64encode(b"u:p@5s").decode()
+    assert basic[3:7] not in masked.clean(f"Basic {basic}", ["p@5s"])
+    token = "".join(f"Tok{n:02}en-" for n in range(12))
+    wide = base64.encodebytes(token.encode()).decode()
+    assert wide.count("\n") == 2
+    for text in (
+        wide,
+        wide.replace("\n", "\r\n  "),
+        "\n".join([token[:50], token[50:]]),
+    ):
+        mask = masked.Mask([token])
+        pieces = [mask.feed(text[n : n + 7].encode()) for n in range(0, len(text), 7)]
+        said = b"".join([*pieces, mask.end()]).decode()
+        assert said.strip() in ("[vault value removed]", "[vault value removed]=")
+    # A line that could go on in the next one waits for it a moment, and not for ever.
+    mask = masked.Mask([token])
+    assert mask.feed(b"ready T\n") == b"ready " and mask.line_waits
+    assert mask.line() == b"T\n" and not mask.line_waits
+    assert mask.feed(b"ready T") == b"ready " and not mask.line_waits
+    # The ordinary text around it keeps its lines.
+    text = f"one\n  two\n{token[:50]}\n{token[50:]}\nthree\n"
+    assert masked.clean(text, [token]) == "one\n  two\n[vault value removed]\nthree\n"
+
+
+def test_a_long_output_is_read_as_fast_as_it_comes() -> None:
+    body = "\n".join(base64.b64encode(os.urandom(48)).decode() for _ in range(40))
+    edge = "-----{} OPENSSH " + "PRIVATE KEY-----"
+    key = f"{edge.format('BEGIN')}\n{body}\n{edge.format('END')}\n"
+    mask, line = masked.Mask([key]), b"an ordinary line of a program that builds something\n"  # fmt: skip
+    data = line * (1 << 16 // len(line))
+    before = time.monotonic()
+    for _ in range(16):
+        mask.feed((line * 1300)[: 1 << 16])
+    assert time.monotonic() - before < 8, len(data)
+    # Something that repeats itself is let go at some time.
+    mask = masked.Mask(["aaaa"])
+    out = b"".join(mask.feed(b"a" * 60_000) for _ in range(6))
+    assert masked.NOTE in out and b"aaaa" not in out + mask.end()
+
+
+def test_a_key_of_many_lines_is_masked_line_by_line() -> None:
+    key = "-----BEGIN X-----\n" + "\n".join("AbC9" * 12 for _ in range(3)) + "\n-----END X-----\n"  # fmt: skip
+    mask = masked.Mask([key])
+    said = mask.feed(b"  | " + b"AbC9" * 12 + b"\n") + mask.end()
+    assert b"AbC9" not in said

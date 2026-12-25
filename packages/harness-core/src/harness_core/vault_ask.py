@@ -17,7 +17,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Final, NamedTuple, Self, cast
 from urllib.parse import quote, urlencode, urlsplit
 
-from harness_core import files, paths
+from harness_core import files, paths, vault_rules
 from harness_core.errors import HarnessError
 from harness_core.vault_rules import Row, Who, no
 
@@ -64,9 +64,9 @@ class Held(NamedTuple):
         return int(at) if self.about and id_ == self.about["id"] else 0
 
 
-def sign_in_file(conf: paths.HarnessPaths) -> Row:
-    """Where the vault is, and by what it knows this machine. `harness vault up` writes it on every machine."""
-    path = conf.keys_dir / "vault-server.json"
+def _signs_in(conf: paths.HarnessPaths) -> Row:
+    """What `harness vault up` has written down on this machine."""
+    path = vault_rules.sign_in_file(conf)
     if not path.exists():
         raise no("nowhere")
     if path.lstat().st_mode & 0o7777 != files.FILE_MODE or path.is_symlink():
@@ -85,7 +85,7 @@ class Server:
     """One sign-in and one line, for as long as somebody needs it."""
 
     def __init__(self, conf: paths.HarnessPaths, me: Who) -> None:
-        self._to = sign_in_file(conf)
+        self._to = _signs_in(conf)
         self._me = me
         self._line: HTTPConnection | None = None
         self._token = ""

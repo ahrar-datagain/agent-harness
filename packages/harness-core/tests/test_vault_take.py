@@ -5,13 +5,15 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from harness_cli import main
-from harness_core import actor, paths, vault, vault_take, waiting
+from harness_core import actor, paths, sign_in, vault, vault_list, vault_take, waiting
+from harness_core.errors import HarnessError
 
 VALUE = "Kite-Invented-77"
 AT = "2026-12-25T04:00:00.000Z"
@@ -528,6 +530,12 @@ def test_a_password_beside_a_code_is_kept(conf: paths.HarnessPaths) -> None:
     assert names(conf) == ["chat-password"] and len(vault.entries(conf)) == 1
 
 
+def test_a_machine_that_has_no_vault_hears_of_none(conf: paths.HarnessPaths) -> None:
+    (conf.keys_dir / "vault-server.json").unlink()
+    assert one() == "" and not vault_take._running  # pyright: ignore[reportPrivateUsage]
+    assert vault_take.typed(conf, "alpha", AT, f"the password is {VALUE}") == ""
+
+
 def test_what_goes_wrong_is_said(conf: paths.HarnessPaths, the_vault: Any) -> None:
     the_vault.mark = ""
     said = one()
@@ -813,3 +821,181 @@ def test_a_busy_note_does_not_hold_up_the_hook(conf: paths.HarnessPaths) -> None
         begin = time.monotonic()
         _hooked(conf, "antigravity", payload, before="waiting._card = lambda *_: 'x'")
         assert time.monotonic() - begin < 2.5
+
+
+# ---- Signing in with a name ------------------------------------------------------------------------------------------
+
+LOGIN = "http://127.0.0.1:9/login"
+IN: dict[str, Any] = {"kind": "signed_in", "tried": True, "state": {"cookies": [], "origins": []}, "tab": "", "home": LOGIN, "at": LOGIN, "proof": ""}  # fmt: skip
+
+
+def test_the_vault_is_asked_before_a_kept_session_is_handed_out(
+    conf: paths.HarnessPaths, browser: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser.login(conf)
+    browser.answers = [IN]
+    assert sign_in.sign_in(conf, "shop").ok
+    settings(conf, "never = ['claude']")
+    with pytest.raises(HarnessError, match="vault_not_for_you"):
+        sign_in.sign_in(conf, "shop")
+    assert browser.did() == ["sign-in"]
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_a_name_that_is_gone_takes_its_session_along(
+    conf: paths.HarnessPaths, browser: Any, told: bool
+) -> None:
+    browser.login(conf)
+    browser.answers = [IN]
+    sign_in.sign_in(conf, "shop")
+    assert browser.lies(conf) == ["kept.json", "session.json"]
+    if told:
+        vault.take_out(conf, "shop")
+    else:
+        # Taken out while this machine was off. It hears of it at the next use.
+        browser.elsewhere(conf, vault_list.take_out, "shop")
+        assert browser.lies(conf) == ["kept.json", "session.json"]
+        with pytest.raises(HarnessError, match="vault_unknown"):
+            sign_in.sign_in(conf, "shop")
+    assert browser.lies(conf) == []
+    assert sign_in.forget(conf, "shop") is False
+    assert sign_in.forget(conf, "never-heard-of") is False
+
+
+@pytest.mark.parametrize("ends", ["signed_in", "captcha"])
+def test_taken_out_while_a_sign_in_runs(
+    conf: paths.HarnessPaths,
+    browser: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+) -> None:
+    browser.login(conf)
+    closed: list[Any] = []
+    monkeypatch.setattr(sign_in, "_close", closed.append)
+    waits = {"kind": "captcha", "waits": True, "until": time.time() + 900}
+    browser.answers = [IN if ends == "signed_in" else waits]
+    runs: Callable[..., Any] = getattr(sign_in, "_start")
+
+    def start(*said: Any, **more: Any) -> Any:
+        # It gave up waiting for this one, so nobody but the sign-in itself can clear up.
+        browser.elsewhere(conf, vault_list.take_out, "shop")
+        return runs(*said, **more)
+
+    monkeypatch.setattr(sign_in, "_start", start)
+    with pytest.raises(HarnessError, match="vault_unknown"):
+        sign_in.sign_in(conf, "shop")
+    assert browser.lies(conf) == [] and len(closed) == (ends == "captcha")
+
+
+@pytest.mark.parametrize("ends", ["signed_in", "captcha"])
+@pytest.mark.parametrize("what", ["address", "yes"])
+def test_taken_back_while_a_sign_in_runs(
+    conf: paths.HarnessPaths,
+    browser: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+    what: str,
+) -> None:
+    browser.login(conf)
+    browser.person(conf, second := "https://sts.example", trusts=True)
+    closed: list[Any] = []
+    monkeypatch.setattr(sign_in, "_close", closed.append)
+    waits = {"kind": "captcha", "waits": True, "until": time.time() + 900}
+    browser.answers = [{**IN, "trusted": True} if ends == "signed_in" else waits, IN]
+    runs: Callable[..., Any] = getattr(sign_in, "_start")
+
+    def start(*said: Any, **more: Any) -> Any:
+        if len(browser.asked) == 0:
+            vault.site(conf, "shop", remove=second if what == "address" else "", trusts=None if what == "address" else False)  # fmt: skip
+        return runs(*said, **more)
+
+    monkeypatch.setattr(sign_in, "_start", start)
+    answer = sign_in.sign_in(conf, "shop")
+    assert (answer.kind, answer.state, answer.waits) == ("taken_back", None, False)
+    assert browser.lies(conf) == ["kept.json"] and len(closed) == (ends == "captcha")
+    assert sign_in.sign_in(conf, "shop").kind == "signed_in"
+
+
+def test_another_password_makes_the_session_and_the_mark_old(
+    conf: paths.HarnessPaths, browser: Any
+) -> None:
+    browser.login(conf)
+    browser.answers = [IN, {"kind": "locked", "tried": True}, IN]
+    sign_in.sign_in(conf, "shop")
+    browser.login(conf, fields={"user": "ada@example.org", "password": f"{VALUE}2"})
+    assert sign_in.sign_in(conf, "shop").kind == "locked"
+    assert browser.lies(conf) == ["kept.json"]
+    assert sign_in.sign_in(conf, "shop").kind == "typed_before"
+    browser.login(conf)
+    assert sign_in.sign_in(conf, "shop").kind == "signed_in"
+    assert browser.did() == ["sign-in"] * 3
+    # The same password for another user is another account, also if this machine has not heard of it.
+    said = {"name": "shop", "to": "shop", "fields": {"user": "bob@example.org"}}
+    said |= {"kind": "", "what": "", "projects": [], "page": None, "field": ""}
+    assert browser.elsewhere(conf, vault_list.sort, said)["closes"]
+    browser.answers = [IN]
+    assert sign_in.sign_in(conf, "shop").kind == "signed_in"
+    assert browser.did() == ["sign-in"] * 4
+    # And whoever has said that by mistake can bring the one of before back.
+    vault.back(conf, "shop")
+    assert vault.read(conf, "shop") == {"user": "cloud@example.org"}
+
+
+def test_another_address_asks_for_more_until_the_person_has_added_it(
+    conf: paths.HarnessPaths, browser: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser.login(conf)
+    more = {
+        "kind": "asks_elsewhere",
+        "to": "https://codes.example",
+        "typed_on": [LOGIN],
+    }
+    browser.answers = [more, IN]
+    for _ in range(2):
+        answer = sign_in.sign_in(conf, "shop")
+        assert (answer.kind, answer.to) == ("asks_elsewhere", "https://codes.example")
+        assert "harness vault page shop https://codes.example" in sign_in.say(answer)
+    assert browser.did() == ["sign-in"]
+    browser.person(conf, "https://codes.example")
+    assert sign_in.sign_in(conf, "shop").kind == "signed_in"
+
+
+@pytest.mark.parametrize("taken", ["address", "yes"])
+def test_a_browser_that_waits_does_not_go_on_with_what_was_taken_back(
+    conf: paths.HarnessPaths,
+    browser: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    taken: str,
+) -> None:
+    second = "https://sts.example"
+    browser.login(conf)
+    browser.person(conf, second, trusts=True)
+    closed: list[Any] = []
+    monkeypatch.setattr(sign_in, "_close", closed.append)
+    waits = {"kind": "captcha", "waits": True, "until": time.time() + 900}
+    browser.answers = [waits, IN]
+    assert sign_in.sign_in(conf, "shop").waits
+    if taken == "address":
+        browser.person(conf, gone=second)
+    else:
+        browser.person(conf, trusts=False)
+    assert sign_in.sign_in(conf, "shop").kind == "signed_in"
+    assert len(closed) == 1
+    last = browser.asked[-1]
+    assert (last["pages"], last["trusts"]) == (([LOGIN], True) if taken == "address" else ([LOGIN, second], False))  # fmt: skip
+
+
+def test_what_a_page_says_back_is_masked(
+    conf: paths.HarnessPaths, browser: Any
+) -> None:
+    browser.login(conf)
+    # With signs that nobody sees: one that steers a terminal, and one in the middle of the password.
+    said = f"\x1b[2JUnknown password {VALUE} {VALUE[:4]}\u200b{VALUE[4:]}"
+    browser.answers = [{**IN, "kind": "unclear", "words": [said], "at": LOGIN}]
+    answer = sign_in.sign_in(conf, "shop")
+    assert VALUE not in sign_in.say(answer) + repr(answer)
+    assert "Unknown password" in answer.words[0] and answer.words[0].isprintable()
+    assert VALUE[4:] not in answer.words[0]
+    for one in (conf.state / "sign-in").rglob("*"):
+        assert not one.is_file() or VALUE.encode() not in one.read_bytes()
+        assert one.stat().st_mode & 0o077 == 0

@@ -1,5 +1,6 @@
 """What became of each word of the owner. The threads and all that is said in them are invented."""
 
+import importlib.util
 import json
 import sqlite3
 import time
@@ -298,9 +299,19 @@ def test_only_what_somebody_has_typed_goes_into_the_vault(
 
 
 def test_the_real_vault_gets_it_and_a_broken_one_stops_nothing(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
+    desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CLAUDECODE", "1")
+    # A machine that has no vault says nothing of one.
+    desk.says(f"The password is {INVENTED} and it is for the shop")
+    assert "vault" not in desk.step()
+    at = Path(__file__).parents[1] / "packages/harness-core/tests/conftest.py"
+    spec = importlib.util.spec_from_file_location("vault_conftest", at)
+    assert spec and spec.loader
+    stands_in = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stands_in)
+    server = stands_in.Vault(tmp_path / "bao")
+    server.let_in(paths.resolve())
     # A comma could belong to it, and then the vault asks instead of keeping half of one.
     one = desk.says(f"The password is {INVENTED} and it is for the shop")
     said = desk.step()
@@ -312,6 +323,7 @@ def test_the_real_vault_gets_it_and_a_broken_one_stops_nothing(
     (desk.state / "vault/here.sqlite3").write_bytes(b"no list at all" * 1000)
     said = desk.open(full=True)
     assert "[password removed]" in said and "lies in the vault" not in said
+    server.end()
 
 
 def test_nobody_closes_a_matter_of_another_project_by_a_wrong_number(

@@ -175,7 +175,7 @@ class HarnessPaths:
 
     @property
     def vault_toml(self) -> Path:
-        """Which machine keeps the vault, and who may use it."""
+        """Who may use the vault on this machine, and what goes in by itself."""
         return self.config / "vault.toml"
 
     @property
