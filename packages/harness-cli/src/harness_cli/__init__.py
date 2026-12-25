@@ -93,7 +93,7 @@ def _usage() -> str:
         f"\n"
         f"Utilities & inspection:\n"
         f"  candidate   Prepare the accepted work together and show the exact test and release commits\n"
-        f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close)\n"
+        f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close), and who reads what is ready (plan, stop)\n"
         f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
         f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"

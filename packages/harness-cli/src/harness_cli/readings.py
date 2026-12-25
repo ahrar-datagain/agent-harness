@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -53,12 +52,6 @@ def add(sub: Any) -> Mapping[str, Any]:
     return {"plan": _plan, "stop": _stop, "go-on": _go_on}
 
 
-def _tell_others(state: Path, now: float) -> None:
-    with suppress(*neighbours.broken()):
-        if neighbours.wants(state, str(Path.home()), now):
-            neighbours.begin()
-
-
 def _units(given: Collection[str]) -> list[str]:
     return [desk.clean(unit, "the unit", 60) for unit in given]
 
@@ -74,7 +67,7 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         if joined and not units:
             raise desk.No("reading_joined", f"Say with --unit which units are read together with {joined}.")  # fmt: skip
         readings.planned(state, mine, units, target, joined, now)
-        _tell_others(state, now)
+        desk.spread(state, now)
         if target:
             out.append(f"{_who(target)} reads {named}. Whoever says `--ready` gets the call for it.")  # fmt: skip
             if not target.get("options"):
@@ -105,7 +98,7 @@ def _who(target: Row) -> str:
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:  # fmt: skip
     units = _units(opts.units)
     readings.says(state, mine, units, stops, now)
-    _tell_others(state, now)
+    desk.spread(state, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
     whose = "" if mine[1] else ", whoever leads it"
     named = ", ".join(units) or ("every unit" if whose else "all your units")
@@ -260,7 +253,9 @@ def _again(state: Path, one: Reading) -> Said:
     ]
 
 
-def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float, start: str = "") -> Said:  # fmt: skip
+def ready(
+    state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float
+) -> Said:
     """What comes next for a commit that is ready: the one call for its reader, or why there is none."""
     readings.look(state, mine, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
@@ -270,8 +265,8 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     lead = its.world.now(mine_[-1].lead)
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
     base, older = _began(repo, line["branch"], line["tip"])
-    if start:
-        base = parity.read(repo, "rev-parse", "--verify", "--end-of-options", f"{start}^{{commit}}").decode().strip()  # fmt: skip
+    if line["from"]:
+        base = parity.read(repo, "rev-parse", "--verify", "--end-of-options", f"{line['from']}^{{commit}}").decode().strip()  # fmt: skip
     if not base:
         return {"why": "published"}, ["This commit is published already, so no reader begins."]  # fmt: skip
     piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
@@ -304,18 +299,19 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
         readings.leave(state, id_)
         raise
     out = [f"Now it needs its reader, round {step.round} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
-    out.append("The verdict comes to you. Your lead sees it on the desk.")
+    out.append("The verdict comes to you, and nobody has to pass it on.")
     if edits := sum(state_ != "??" for state_, _ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
     return {"id": id_, "round": step.round, "call": call}, out
 
 
-def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float, start: str) -> Said:  # fmt: skip
+def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
     """The same, and if it can't be said, why. The line lies on the desk whatever happens here."""
     try:
-        return ready(state, mine, unit, line, now, start)
+        found, out = ready(state, mine, unit, line, now)
     except desk.No as exc:
-        return {"why": exc.code}, [exc.said]
+        found, out = {"why": exc.code}, [exc.said]
     except readings.broken() as exc:
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-        return {"why": name}, [f"The call for its reader can't be made right now ({name}). Your line lies on the desk all the same."]  # fmt: skip
+        found, out = {"why": name}, [f"The call for its reader can't be made right now ({name}). Your line lies on the desk all the same."]  # fmt: skip
+    return {"reading": found}, out

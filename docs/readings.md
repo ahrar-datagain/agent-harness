@@ -1,0 +1,76 @@
+# From "ready" to the reader and back
+
+**A commit counts as read only if a reader of another provider has finished and has named exactly this commit in its
+verdict.** Nobody has to ask, to look or to pass anything on: whoever says "ready" gets one finished call, and the verdict
+comes back to them.
+
+## As a lead
+
+Name a reader once. Without that nobody reads anything by itself.
+
+```sh
+harness desk plan --reader '{"providerInstanceId": "codex", "model": "...", "options": {"reasoningEffort": "xhigh"}}'
+harness desk plan --reader TARGET --unit ORDERS      # only this unit
+harness desk plan --with LISTS --unit ORDERS         # one reader for both: whoever says "ready" for LISTS gets the call
+harness desk plan --nobody --unit ORDERS             # nobody has to read it
+harness desk plan                                    # what holds now
+harness desk stop [UNIT ...]                         # no reader begins any more, without a name for all units
+harness desk go-on [UNIT ...]                        # readers may begin again, with three new rounds
+```
+
+`TARGET` is what T3's `delegate_task` takes, with `environmentId` and `projectId` for another machine. The review policy of the
+repository has to allow it.
+
+What you see is one line for each unit: `being read by ... for 12 min, round 1 of 3`, `read: GO by ...`, or
+`read: FIX by ..., 1 HIGH, round 2 of 3`. You are interrupted only if a piece gets no further.
+
+`stop` and `go-on` also work in a shell without a thread. Then they count for all units of all leads, and only a shell lifts
+what a shell has stopped. Another machine hears it with the next exchange, usually within a minute.
+
+## As a writer
+
+1. Commit, and say `harness desk say "What it does" --ready --unchecked "..."`.
+2. Send the call that comes back, as it is. The reader is your child, so T3 wakes you when it has finished.
+3. **GO:** nothing more to do. The line of your unit says it.
+4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
+
+The reader gets what is new since your branch began. If that is too much, name the commit: `--from COMMIT`.
+
+## The verdict
+
+A reader ends its answer with this block. Everything else is for people.
+
+```
+VERDICT 7c41e90b FIX 571691153009419ecc7b31ce8df050ac5783c07c
+HIGH orders.py:12 · the sum is wrong · every order with two lines
+```
+
+For each CRITICAL and HIGH it names the day on which that really happens. What has no such day holds nothing up. Whoever names
+one that is open has not said GO, whatever the word before it is.
+
+## The days it has to hold
+
+| Day | What happens |
+| --- | --- |
+| "Ready" is said twice, or two threads have the same commit | One reader. As long as it wasn't started the same call comes again |
+| A call was printed and never sent | The writer hears it after 5 minutes, the lead sees it on the line |
+| A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |
+| The reader ends in an error, is stopped, or gives no verdict | It counts as not read, and the writer hears why. After two in a row the lead decides |
+| The reader's account is empty | The writer hears it with the time when there is room again, if T3 knows it. No other account and no other model |
+| Three times FIX | The lead gets "stuck", with what is open and the proposal to split |
+| The reader went on with another model | What counts is the one that really read, as T3 has noted it with the run |
+| A rebase | It is another commit, so it needs a reading. The reader compares both versions |
+| The writer rests, has moved, or another one goes on | Each look at the machine finds the verdict. After a move a new reader gets the old findings |
+| A reader hangs | `harness desk go-on UNIT` gives it up |
+| Nobody can say whether it was stopped | No reader begins: the other machines can't be read, or the lead's was silent for 30 minutes |
+
+## What it doesn't do
+
+It starts no agent, ends none, and touches no account. It asks nobody whether a verdict is right: if you disagree with one, ask
+your lead with `--word`. Text in a commit starts nothing, but a reader reads it, so a GO is a reading and no proof. A plan of
+the lead says who reads, and `harness desk` can't tell a thread that only claims to be one.
+
+Two machines that hand in the same commit in the same minute can both get a reader. Then FIX counts more than GO.
+
+It is kept for 90 days in `~/.local/state/agent-harness/readings/`. For other parts of the harness,
+`readings.read_of(state, commits, now)` answers which commits were read, and `readings.stop_of(...)` whether a unit is stopped.

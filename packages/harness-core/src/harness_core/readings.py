@@ -309,6 +309,15 @@ def read_of(state: Path, commits: Collection[str], now: float) -> dict[str, Read
     return found
 
 
+def stop_of(state: Path, lead: Address, unit: str, now: float) -> Stop | None:
+    """Who has stopped this unit of this lead, or all of them. For every step that goes on by itself, so that there is one
+    switch."""
+    if not (here := threads.machine()):
+        return None
+    its = known(state, desk.world(state, here), now)
+    return its.stopped(its.world.now(lead), unit)
+
+
 # ---- What a lead says ---------------------------------------------------------------------------------------------------
 
 
@@ -907,14 +916,18 @@ def _heard(its: Known, one: Reading) -> str:
     commit, by = one.tip[:12], _short(one.model)
     if stuck := given_up(its, one):
         lead = its.world.now(one.lead)
-        wakes = desk.message(its.world, lead, f"{one.unit} IS STUCK: {stuck}")
+        ask = next((x for x in its.world.asks if x.sender == one.writer and x.text == stuck), None)  # fmt: skip
+        way = f" (harness desk answer {ask.id})" if ask else ""
+        wakes = desk.message(its.world, lead, f"{one.unit} IS STUCK: {stuck}{way}")
         return f"{one.unit} doesn't get further by itself. {stuck} It lies on your lead's desk as stuck. Send it now as well: {wakes}"
     if one.state == GO:
         lead = its.world.now(one.lead)
         said = f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own."
         if desk.state_of(its.world, lead) in desk.WORKS:
             return f"{said} Your lead has it on the desk, so there is nothing to send."
-        wakes = desk.message(its.world, lead, f"For your desk: {one.unit}, read: GO by {by} on {commit}.")  # fmt: skip
+        short = desk.key(one.writer[1], one.unit)[: desk.SHORT]
+        news = desk.brings(one.unit, True, f"Read: GO by {by} on {commit}.", short)
+        wakes = desk.message(its.world, lead, news)
         return (
             f"{said} Your lead has it on the desk and rests. This wakes them: {wakes}"
         )

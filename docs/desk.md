@@ -62,6 +62,8 @@ person at a shell.
 them. `harness work handoff --lead` prints the command. The old lead sees in `harness desk` who leads now, and takes it back in
 the same way.
 
+What is ready can go to its reader by itself, and the verdict back to its writer: [who reads what is ready](readings.md).
+
 ## The days it has to hold
 
 | Day | What happens |
