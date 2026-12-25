@@ -438,6 +438,18 @@ def test_d1_a_desk_with_nothing_of_this_place_on_it_comes_last() -> None:
     assert who_hears.of(both, X).whom == N, "one unit is enough"
 
 
+def test_d2_what_somebody_leads_elsewhere_does_not_count_here() -> None:
+    lines = [line(B, N, unit="A"), line(B, N, unit="B"), line(P, N), line(K, L, 50)]
+    found = world(
+        lines=lines,
+        repos={X: ["r1"], K: ["r1"], P: ["r1"], B: ["r2"], N: ["r1"]},
+        states=dict.fromkeys((X, K, P, B, N, L), "running"),
+    )
+    assert who_hears.of(found, X).whom == N, "one each, and theirs came last"
+    lines[2] = line(P, N)._replace(when=10)
+    assert who_hears.of(world(lines=lines, repos=found.repos, states=found.states), X).whom == L  # fmt: skip
+
+
 # ---- F: when the owner's phone rings ------------------------------------------------------------------------------------
 
 
