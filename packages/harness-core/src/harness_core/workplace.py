@@ -282,6 +282,8 @@ def _remove(path: Path) -> None:
 
 def _swept(top: Path, files: Files) -> None:
     """Nothing untracked survives, except installed packages beside their manifest."""
+    if not stat.S_ISDIR(top.lstat().st_mode):
+        raise HarnessError("workplace_not_clean")
     folders = {b""}
     for name in files:
         while (name := os.path.dirname(name)) not in folders:
@@ -311,8 +313,12 @@ def _swept(top: Path, files: Files) -> None:
                 elif name not in files:
                     os.unlink(entry.path)
                 elif entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+                    if info.st_nlink != 1:
+                        # A command may have linked another file here. Never chmod its other name.
+                        raise HarnessError("workplace_not_clean")
                     mode = 0o755 if files[name][0] == b"100755" else 0o644
-                    if stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode) != mode:
+                    if stat.S_IMODE(info.st_mode) != mode:
                         os.chmod(entry.path, mode)
 
 
@@ -426,6 +432,7 @@ def _python(
     key = _key(files, _PYTHON, version, uv)
     if (
         said.get("python") != key
+        or own.is_symlink()
         or not own.is_dir()
         or _seen([own], python=True) != said.get("installed")
     ):
@@ -484,7 +491,8 @@ def _modules(top: Path, files: Files) -> list[Path]:
         for name in files
         if os.path.basename(name) == b"package.json"
     ]
-    return [top / row / _MODULES for row in rows if (top / row / _MODULES).is_dir()]
+    folders = (top / row / _MODULES for row in rows)
+    return [folder for folder in folders if not folder.is_symlink() and folder.is_dir()]
 
 
 def _seen(folders: Iterable[Path], *, python: bool = False) -> str:
@@ -597,7 +605,9 @@ def _free(pool: Path) -> tuple[int, Path] | None:
 
 def _note(place: Path, said: Mapping[str, Any]) -> None:
     new = place.with_name(f"{place.name}.json.new")
-    new.write_text(json.dumps(said))
+    new.unlink(missing_ok=True)
+    with new.open("x") as stream:
+        json.dump(said, stream)
     new.rename(place.with_name(f"{place.name}.json"))
 
 
@@ -651,6 +661,7 @@ def take(
         _note(own, said | {"busy": True})
         own.mkdir(exist_ok=True)
         own.chmod(0o755)
+        original = own.lstat()
         with _lock(store.with_suffix(".lock"), fcntl.LOCK_SH):
             files = content.listing(store, tree)
             _written(store, tree, own, index)
@@ -688,7 +699,9 @@ def take(
             round((time.monotonic() - since) * 1000),
         )
         yield place
-        good = not place.wrong
+        # If the command moved its root, its replacement is never ours to walk.
+        with suppress(FileNotFoundError):
+            good = not place.wrong and os.path.samestat(original, own.lstat())
     finally:
         try:
             _away(root, temp)
