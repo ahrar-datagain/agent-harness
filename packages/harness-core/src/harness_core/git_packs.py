@@ -12,9 +12,11 @@ import contextlib
 import os
 import re
 import shlex
+from itertools import starmap
 from pathlib import Path
 from typing import Final, NamedTuple
 
+from harness_core import damaged_names
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
@@ -40,7 +42,11 @@ class Lost(NamedTuple):
     names: tuple[tuple[str, str], ...]
 
     def __str__(self) -> str:
-        names = ", ".join(f"{name} ({oid[:12]})" for oid, name in self.names[:_SHOWN])
+        def said(oid: str, name: str) -> str:
+            shown = damaged_names.shown(name)
+            return f"{name if shown else 'a name that can hold a secret'} ({oid[:12]})"
+
+        names = ", ".join(starmap(said, self.names[:_SHOWN]))
         more = f" and {n} more" if (n := len(self.names) - _SHOWN) > 0 else ""
         return f"{self.repo.name}: the commit of {names}{more} is missing. Git can refuse to fetch there until it is back."
 

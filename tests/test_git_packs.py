@@ -365,6 +365,21 @@ def test_a_name_with_only_zeros_has_no_commit_that_anybody_could_fetch(
         assert gone and gone.names == ((GONE, "refs/heads/gone"),)
 
 
+def test_a_name_that_can_hold_a_secret_is_not_shown(two: tuple[Path, Path]) -> None:
+    """What is said here goes to other machines too, and stays in the store."""
+    _, shop = two
+    secret = "fix-ghp_" + "0123456789abcdef" * 2 + "0123"
+    for branch, oid in ((secret, GONE), ("side", GONE[::-1])):
+        (shop / ".git/refs/heads" / branch).write_text(oid + "\n")
+    gone = git_packs.lost(shop)
+    assert gone and len(gone.names) == 2
+    said = f"{gone} {gone.way}"
+    assert "ghp_" not in said and "ghp_" not in str(git_packs.said([shop]))
+    # The number says which one it is, and `git for-each-ref` its name.
+    assert f"a name that can hold a secret ({GONE[:12]})" in said
+    assert "refs/heads/side (" in said
+
+
 def test_only_the_worktree_that_is_meant_is_forgotten(
     two: tuple[Path, Path], tmp_path: Path
 ) -> None:
