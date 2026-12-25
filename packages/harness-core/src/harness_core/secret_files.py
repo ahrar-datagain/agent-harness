@@ -55,6 +55,7 @@ def by_name(name: str) -> bool:
 
 def by_path(path: str) -> bool:
     """The same for a file with its folders. `config` is a name for anything, but not in `.kube`."""
+    path = path.strip()
     if by_name(path.rpartition("/")[2]):
         return True
     return "file.credential_location" in path_classes(path) or bool(

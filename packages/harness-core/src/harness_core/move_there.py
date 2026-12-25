@@ -51,7 +51,7 @@ _QUOTED: Final = 4000
 _LEAST: Final = 1000
 _ASKED: Final = 500
 _UNANSWERED: Final = 4
-_NAMED: Final = 10
+NAMED: Final = 10
 # A session start gives its hooks five seconds, and Radar needs some of them.
 _HOOK_S: Final = 2.5
 _OWN: Final = (
@@ -129,6 +129,19 @@ def _t3() -> Path:
 def _private(folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     return folder
+
+
+def printable(name: str) -> str:
+    """A name in a line of text, as everything that a move says or notes has it. Nothing in it can end the line, and no
+    output refuses it: Linux takes any byte in a name, and Python keeps one that is no UTF-8 as half a character."""
+
+    def shown(one: str) -> str:
+        code = ord(one)
+        if 0xDC80 <= code <= 0xDCFF:
+            return f"\\x{code - 0xDC00:02x}"
+        return one.encode("unicode_escape", "surrogatepass").decode("ascii")
+
+    return "".join(one if one.isprintable() else shown(one) for one in name)
 
 
 def write(path: Path, value: object) -> None:
@@ -363,7 +376,7 @@ def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
     try:
         done = subprocess.run(
             [_t3_tool(), "thread", "send", thread, "-"],
-            input=text.encode(),
+            input=text.encode(errors="backslashreplace"),
             capture_output=True,
             timeout=40,
         )
@@ -667,8 +680,9 @@ def _lay_notes(
             # harness: allow-loop-io one entry per folder of notes that was named
             _lay(stage / "notes" / str(number), target, beside, move)
             count = sum(1 for _ in _files(beside))
-            row = {"from": one, "to": str(target), "other": count}
-            told.append(row | ({"beside": str(beside)} if count else {}))
+            row = {"from": printable(one), "to": printable(str(target))}
+            row |= {"other": count, **({"beside": str(beside)} if count else {})}
+            told.append(row)
     return told
 
 
@@ -1263,6 +1277,7 @@ def hello(told: Mapping[str, Any]) -> str:
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
         for one in told["repos"]
     )
+    where = printable(where)
     lead: Mapping[str, Any] = told.get("lead") or {}
     more = [one["said"] for one in told["repos"] if one["said"]]
     if items := told.get("items"):
@@ -1279,16 +1294,16 @@ def hello(told: Mapping[str, Any]) -> str:
             )
     if kept := told.get("kept"):
         named = [f"{path} ({why})" for path, why in kept.items()]
-        rest = len(named) - _NAMED
+        rest = len(named) - NAMED
         if rest > 0:
-            named[_NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
+            named[NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
         more.append(
             f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}. Whatever you need of "
             "them has to be brought over, by you or by a person."
         )
     more += [f"{one}." for one in told.get("unseen", [])]
     more += [f"{one}." for one in old_paths(told["paths"])]
-    lists = " ".join(more)
+    lists = " ".join(map(printable, more))
     if len(lists) > _LISTS:
         lists = (
             f"{lists[:_LISTS]} […this list was cut. All of it: {_done(told['move'])}]"

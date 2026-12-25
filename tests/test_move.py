@@ -1667,9 +1667,10 @@ def test_no_file_that_holds_secrets_by_its_name_goes_or_stays_in_silence(
     assert {one for one in record["left"] if "open work" in one} == {
         f"web/open/{one} goes along as open work, and {why}" for one in holds
     }
-    for path, reason in record["kept"].items():
+    # The first ones are printed, and all are noted.
+    for path, reason in [*record["kept"].items()][:10]:
         assert f"- stays here: {path} ({reason})\n" in out
-    for one in record["left"]:
+    for one in [one for one in record["left"] if "open work" in one][:10]:
         assert f"- {one}\n" in out
     assert "has to be brought over, by the thread or by a person" in out
     assert _lies(there / "beside") == {*shown} == _lies(world.home("b") / "notes")
@@ -1713,6 +1714,70 @@ def test_what_git_ignores_is_named_on_both_sides(
     assert f"{line}." in told and all(f"{web / one} ({why})" in told for one in names)
     assert not list(there.rglob("id_rsa")) and not list(there.rglob(".env"))
     assert (web / "data/id_rsa").exists() and (web / ".env").exists()
+
+
+def test_no_name_breaks_a_line_or_an_output(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Linux takes any byte in a name, and a strict output takes only UTF-8."""
+    folder = world.thread(world.project("shop", "api", "web"))
+    web, notes = folder / "web", world.home() / "notes"
+    (web / ".gitignore").write_text("/hidden/*\n!/hidden/.gitignore\n/data*\n")
+    odd = os.fsdecode(b"\xff\x80.env"), "a\n- b\x1b[2J.env", "größe.env"
+    for at in notes, folder / "beside", web / "open", web / "hidden":
+        _put(at, odd)
+    _put(web / os.fsdecode(b"data\xff\n"), ["x"])
+    _put(web / "hidden", ["plain.txt"])
+    _from_afar(world)
+    words = ["thread", "--thread", "t1", "--to", "b", "--notes", str(notes)]
+    assert command.run(words) == 0
+    out = capsys.readouterr().out
+    record = move.records(world.config)[-1]
+    world.use("b")
+    there = Path(record["arrived"]["folder"])
+    told = _session(world, there)
+    shown = r"\xff\x80.env", r"a\n- b\x1b[2J.env", "größe.env"
+    for said in out, told:
+        said.encode()
+        assert "\x1b" not in said and "\n- b" not in said
+    listed = [one for one in out.splitlines() if ".env" in one]
+    for name in shown:
+        assert len([one for one in listed if name in one]) == 4
+        assert name in told
+    assert len(listed) == 12 and r"looked into: data\xff\n" in out
+    assert r"looked into: data\xff\n." in told
+    # What is only said is noted like this too. A file that has to be found keeps its own name.
+    for key in ("kept", "left", "unseen", "laid"):
+        json.dumps(record[key], ensure_ascii=False).encode()
+    assert {one.name for one in (there / "web/open").iterdir()} == {*odd}
+    # A harness of before has noted them as they are.
+    before: dict[str, Any] = {
+        "from": "x",
+        "thread": "t",
+        "link": "https://x",
+        "move": "m1",
+        "paths": [],
+    }
+    before |= {"repos": [], "kept": {f"/n/{odd[0]}\n": "held"}}
+    assert r"/n/\xff\x80.env\n (held)" in move_there.hello(before)
+
+
+def test_a_long_list_is_cut_here_as_it_is_over_there(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = world.thread(world.project("shop", "api"))
+    (folder / "api/.gitignore").write_text("/hidden/*\n")
+    names = [f"{n}.env" for n in range(300)]
+    _put(folder / "api/hidden", names)
+    _put(folder / "api/open", names)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    out = capsys.readouterr().out
+    record = move.records(world.config)[-1]
+    whole = world.config.state / "moves" / f"{record['move']}.json"
+    assert out.count("- stays here: ") == 10 == out.count(move.GOES_ALONG)
+    assert out.count(f"- and 290 more of these, all in {whole}\n") == 2
+    noted = json.loads(whole.read_text())
+    assert len(noted["kept"]) == 300 == len(noted["left"])
 
 
 def test_a_project_leaves_every_such_file_here_and_lists_it(world: World) -> None:
