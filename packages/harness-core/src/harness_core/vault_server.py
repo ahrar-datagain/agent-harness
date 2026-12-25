@@ -185,13 +185,20 @@ class Kept(NamedTuple):
     at: Path
     root: bool
 
-    def ctl(self, *argv: str) -> None:
-        call = ["sudo", "-n", "systemctl"] if self.root else ["systemctl", "--user"]
-        subprocess.run([*call, *argv], capture_output=True, timeout=60, check=True)
+    def do(self, *call_: str) -> str:
+        """With the rights that it was set up with. What goes wrong is said by its last words."""
+        first = ["sudo", "-n"] if self.root else []
+        try:
+            ran = subprocess.run([*first, *call_], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)  # fmt: skip
+        except subprocess.TimeoutExpired:
+            raise no("set_up", step=call_[0]) from None
+        if ran.returncode:
+            raise no("set_up", step=_last(ran.stderr))
+        return ran.stdout
 
-    def secret(self, name: str) -> str:
-        call = [*(["sudo", "-n"] if self.root else []), "cat", str(self.at / name)]
-        return subprocess.run(call, capture_output=True, text=True, timeout=20, check=True).stdout  # fmt: skip
+
+def _last(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.:-]+", "-", text.strip()[-60:])
 
 
 def _kept(conf: paths.HarnessPaths) -> Kept:
@@ -321,7 +328,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
         call(here, "POST", "sys/storage/raft/snapshot-force", copy, token, 300)
         token = _opened(kept, here)
         yield "The newest copy is in it."
-    _sudo(kept, ["touch", str(kept.at / "ready")])
+    kept.do("touch", str(kept.at / "ready"))
     yield f"OpenBao {VERSION} runs and is open."
     _inside(here, token)
     out = _out(here, token, let_in, out=False)
@@ -333,7 +340,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     files.ensure_private_dir(mine.parent)
     files.atomic_write(mine, json.dumps({**before, "copies": copies, "key": key}).encode())  # fmt: skip
     if key:
-        _put(conf, key, _KEY, json.dumps({one: kept.secret(one) for one in ("key", "admin")}).encode())  # fmt: skip
+        _put(conf, key, _KEY, json.dumps({one: kept.do("cat", str(kept.at / one)) for one in ("key", "admin")}).encode())  # fmt: skip
         yield f"Its key is kept on {key} as well."
     for name in dict.fromkeys((me, *known)):
         if known.get(name, {}).get(machines.NO_VAULT) or name in out:
@@ -386,10 +393,6 @@ def _private() -> str:
         raise no("no_private_network") from None
 
 
-def _sudo(kept: Kept, call_: list[str]) -> None:
-    subprocess.run([*(["sudo", "-n"] if kept.root else []), *call_], timeout=60, check=True)  # fmt: skip
-
-
 def _program(kept: Kept, folder: Path) -> Path:
     """The program of this version, if it isn't there yet: fetched, and refused if one bit of it is another."""
     if (kept.at / f"bao-{VERSION}").exists():
@@ -428,12 +431,12 @@ def _set_up(conf: paths.HarnessPaths, kept: Kept, private: str, given: str) -> N
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if ran.returncode:
-        raise no("set_up", step=re.sub(r"[^A-Za-z0-9_.:-]+", "-", ran.stderr.strip()[-60:]))  # fmt: skip
+        raise no("set_up", step=_last(ran.stderr))
 
 
 def _opened(kept: Kept, here: str) -> str:
     """Wait until it is open, and sign in with the way that is kept for this."""
-    way = Way(here, "_admin", kept.secret("admin"))
+    way = Way(here, "_admin", kept.do("cat", str(kept.at / "admin")))
     until = time.monotonic() + 90
     while True:
         try:
@@ -523,7 +526,8 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False) -> None:
         said = cast(Row, files.read_state(mine, default={}))
         if not said:
             raise no("no_server")
-        here, log, now = said["address"], _kept(conf).at / "log/audit.log", time.time()
+        kept, here, now = _kept(conf), said["address"], time.time()
+        log = kept.at / "log/audit.log"
         token = sign_in(Way(here, said["role"], said["secret"]))
         lying: Row = call(here, "GET", "vault/data/log/uses", None, token)["data"]
         found, changed, until = _read(log, lying["data"]["at"])
@@ -537,7 +541,7 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False) -> None:
                 uses = uses[: len(uses) * 9 // 10]
             _write(here, token, "uses", lying["metadata"]["version"], {"uses": uses, "at": until})  # fmt: skip
         if log.stat().st_size > LOG_MOST:
-            _kept(conf).ctl("reload", UNIT)
+            kept.do("systemctl", *([] if kept.root else ["--user"]), "reload", UNIT)
         last: Row = call(here, "GET", "vault/data/log/copy", None, token)["data"]
         old = now - last["data"]["at"] > 86_400
         if not said["copies"] or not (copy or said.get("due") or old):
