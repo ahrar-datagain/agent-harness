@@ -1242,6 +1242,65 @@ def _in_the_way(
     ]
 
 
+def _without_line(
+    repo: Path,
+    result: Row,
+    issue: Callable[..., None],
+    refs: Mapping[str, str],
+    line: str | None,
+    source: str,
+    branch: str,
+    override: str,
+) -> None:
+    """What is to be done where the line is not here: fetch it, or publish one."""
+    cmd, head = "git -C " + shlex.quote(str(repo)) + " ", result["head_oid"] or ""
+    if source == "landed_on" and line:
+        remote, _, target = line.removeprefix(REMOTE).partition("/")
+        fetch = ["git", "-C", str(repo), "fetch", remote]
+        renamed = shlex.join([*fetch, f"<new-name>:{line}"])
+        issue(
+            "line_missing",
+            shlex.join([*fetch, f"refs/heads/{target}:{line}"]),
+            message=f"The recorded landing line {line} is missing locally."
+            f" If the branch was renamed, fetch its new name with `{renamed}`."
+            " Otherwise fetch the recorded branch.",
+        )
+    elif not override:
+        remotes = read(repo, "remote").splitlines()
+        result["line_source"] = "line_unpublished" if remotes else "no_remote"
+        result["local_branches_absent_remote"] = sum(
+            1 for k in refs if k.startswith("refs/heads/")
+        )
+        if remotes and not head.strip("0"):
+            issue("head_unknown", cmd + "status --short --untracked-files=all")
+        elif remotes:
+            remote = (
+                "origin"
+                if b"origin" in remotes
+                else os.fsdecode(remotes[0])
+                if len(remotes) == 1
+                else ""
+            )
+            if not remote or not branch:
+                issue(
+                    "line_missing",
+                    cmd + "remote -v",
+                    message="Select a remote and root branch.",
+                )
+            else:
+                result["push_command"] = shlex.join(
+                    ["git", "-C", str(repo), "push", remote, "HEAD:" + branch]
+                )
+                result["ahead"] = int(read(repo, "rev-list", "--count", head, "--"))
+                result["behind"] = 0
+                issue(
+                    "ahead",
+                    result["push_command"],
+                    count=result["ahead"],
+                    message="Line unpublished. Linked checkouts can inherit unpublished commits.",
+                )
+
+
 def _scan(
     repo: Path,
     here: Path,
@@ -1343,53 +1402,7 @@ def _scan(
         if line in broken:
             result["line_source"] = "unreadable"
         elif not base or not line:
-            if source == "landed_on" and line:
-                remote, _, target = line.removeprefix(REMOTE).partition("/")
-                fetch = ["git", "-C", str(repo), "fetch", remote]
-                renamed = shlex.join([*fetch, f"<new-name>:{line}"])
-                issue(
-                    "line_missing",
-                    shlex.join([*fetch, f"refs/heads/{target}:{line}"]),
-                    message=f"The recorded landing line {line} is missing locally."
-                    f" If the branch was renamed, fetch its new name with `{renamed}`."
-                    " Otherwise fetch the recorded branch.",
-                )
-            elif not override:
-                remotes = read(repo, "remote").splitlines()
-                result["line_source"] = "line_unpublished" if remotes else "no_remote"
-                result["local_branches_absent_remote"] = sum(
-                    1 for k in refs if k.startswith("refs/heads/")
-                )
-                if remotes and not head.strip("0"):
-                    issue("head_unknown", status)
-                elif remotes:
-                    remote = (
-                        "origin"
-                        if b"origin" in remotes
-                        else os.fsdecode(remotes[0])
-                        if len(remotes) == 1
-                        else ""
-                    )
-                    if not remote or not branch:
-                        issue(
-                            "line_missing",
-                            cmd + "remote -v",
-                            message="Select a remote and root branch.",
-                        )
-                    else:
-                        result["push_command"] = shlex.join(
-                            ["git", "-C", str(repo), "push", remote, "HEAD:" + branch]
-                        )
-                        result["ahead"] = int(
-                            read(repo, "rev-list", "--count", head, "--")
-                        )
-                        result["behind"] = 0
-                        issue(
-                            "ahead",
-                            result["push_command"],
-                            count=result["ahead"],
-                            message="Line unpublished. Linked checkouts can inherit unpublished commits.",
-                        )
+            _without_line(repo, result, issue, refs, line, source, branch, override)
         else:
             remote, _, target = line.removeprefix(REMOTE).partition("/")
             result["push_command"] = shlex.join(
