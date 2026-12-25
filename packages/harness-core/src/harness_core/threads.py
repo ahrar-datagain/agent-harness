@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -122,6 +123,14 @@ class Thread(NamedTuple):
     ticket: str
 
 
+RESTS: Final = frozenset(("completed", "interrupted", "new"))
+"""How T3 calls the last turn of a thread that rests. One that has just moved has had no turn at its new place."""
+WAITS: Final = "waiting"
+"""How T3 calls one that waits for a person. A thread whose move waits for a click, or has just had it, is one as well: a
+message to it keeps it here, or what it does then stays behind."""
+CLICK_S: Final = 86_400
+"""A card that nobody has pressed for so long counts as forgotten, and its thread as one that rests."""
+
 _MOVED: Final = 2000
 """So many threads that have left are followed, those that left last. T3 keeps the entry of each one for ever."""
 
@@ -188,6 +197,23 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
     )
 
 
+def _going() -> set[str]:
+    """Which threads rest here only until they are gone, as `harness move` has written it down. T3 itself knows nothing of a
+    card before somebody has pressed it."""
+    # Hooks ask as well, and all of `move` would take them a fifth of their time.
+    from harness_core import move_there
+
+    since, going = time.time() - CLICK_S, set[str]()
+    with suppress(OSError, HarnessError):
+        for file in (paths.resolve().state / "moves").glob("*.json"):
+            # What was written longer ago is over, so of a thousand moves only the last few are read.
+            if file.stat().st_mtime > since and (its := move_there.read(file)):
+                leaves = its.get("stage") in ("sending", "sent", "leaving", "card")
+                if leaves and its.get("at", 0) > since:
+                    going.add(str(its.get("thread")))
+    return going
+
+
 def look(since: float) -> Look | None:
     """All of it at one moment, with the messages since then. None if there is no T3 here."""
     if not (here := machine()):
@@ -210,6 +236,7 @@ def look(since: float) -> Look | None:
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
     left: dict[str, float] = {}
+    going = _going() if rows else set[str]()
     for row in rows:
         about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
         state, machine_, thread = json.loads(row[5] or "[null, null, null]")
@@ -218,7 +245,10 @@ def look(since: float) -> Look | None:
                 moved[row[0]] = (machine_, thread), str(about[0] or "")
                 left[row[0]] = _seconds(row[6])
             continue
-        found.append(_thread(row, about))
+        one = _thread(row, about)
+        if one.state in RESTS and (one.id in going or state in ("pending", "departing")):  # fmt: skip
+            one = one._replace(state=WAITS)
+        found.append(one)
     last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
     moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
     heard: dict[tuple[str, Address], float] = {}

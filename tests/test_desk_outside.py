@@ -20,7 +20,7 @@ from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
 from tests.test_waiting import ME, MIN
 from tests.test_waiting import queue as queue
-from tests.test_who_hears_t3 import Program
+from tests.test_who_hears_t3 import Program, leaves
 from tests.test_who_hears_t3 import t3 as t3
 
 import harness_cli
@@ -180,7 +180,7 @@ def test_whoever_rests_with_a_report_is_said_once_for_each_line(
 
 
 @pytest.mark.parametrize(
-    "how", ["ready", "taken", "asked", "works", "settled", "child"]
+    "how", ["ready", "taken", "asked", "works", "settled", "child", "card"]
 )
 def test_whoever_may_rest_is_left_alone(
     lead: Desk, writer: Desk, later: Callable[[float], None], how: str
@@ -195,6 +195,8 @@ def test_whoever_may_rest_is_left_alone(
         lead.on.thread("beta", own=False, lineage=child)
     if how != "works":
         lead.on.runs("beta", "completed")
+    if how == "card":
+        leaves(lead.on, "beta", "card")
     lead.on.look()
     later(2 * MIN)
     lead.reads(begins=True)

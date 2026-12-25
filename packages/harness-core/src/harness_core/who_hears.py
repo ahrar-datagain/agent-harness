@@ -39,8 +39,6 @@ DONE: Final = "done"
 CANCELLED: Final = "cancelled"
 FAILED: Final = "failed"
 ITSELF: Final = "itself"
-RESTS: Final = frozenset(("completed", "interrupted", "new"))
-"""How T3 calls the last turn of a thread that rests. One that has just moved has had no turn at its new place."""
 ROOM_S: Final = 120
 """The list of another machine that is so little younger than a move may not have the thread yet."""
 HOUR_S: Final = 3600
@@ -214,7 +212,7 @@ def _stands(world: World, who: Address) -> tuple[str, str]:
         return "", DONE
     if state in desk.WORKS or state == "queued":
         return STEP, "It works, and reads this between two steps"
-    if state in RESTS:
+    if state in threads.RESTS:
         return WAKE, "It rests, and a message wakes it"
     if state == "failed":
         return LATER, "Its own last turn ended with an error, so it hears this once it goes on"  # fmt: skip

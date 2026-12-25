@@ -21,7 +21,7 @@ from tests.test_neighbours import one as one
 from tests.test_waiting import ME, MIN
 from tests.test_waiting import queue as queue
 
-from harness_core import desk, who_hears
+from harness_core import desk, move, who_hears
 from harness_core.desk import NOBODY
 from harness_core.threads import Address
 from harness_core.who_hears import WAKE
@@ -119,6 +119,43 @@ def test_h4_what_t3_says_now_counts_and_not_the_last_look(
     else:
         lead.on.runs("alpha", how)
     assert not wakes(lead.on) and not t3.calls()
+
+
+def leaves(on: Machine, name: str, stage: str, since: float = 0) -> None:
+    """How far a move of this thread has come, as `harness move` writes it down."""
+    record = {"move": "0" * 12, "thread": f"mcp:{name}", "at": time.time() - since}
+    move.save(on.config, record, stage)
+
+
+@pytest.mark.parametrize("how", ["card", "leaving", "pending", "departing"])
+def test_h4_whoever_is_about_to_leave_is_not_woken_here(how: str, lead: Desk, t3: Program) -> None:  # fmt: skip
+    """T3 says that they rest, and knows nothing of a card before a person has pressed it. A message after that keeps the
+    thread here."""
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    if how in ("card", "leaving"):
+        leaves(lead.on, "alpha", how)
+    else:
+        lead.on.thread("alpha", own=False, handoff={"state": how, "environmentId": "two"})  # fmt: skip
+        lead.on.runs("alpha", "completed")
+    assert not wakes(lead.on) and not t3.calls()
+    lead.on.look()
+    # Whoever wants to write to them reads that they wait for a person.
+    assert seen(lead.on).states[lead.on.id, ME] == "waiting"
+
+
+@pytest.mark.parametrize("how", ["asked", "stayed", "back", "done", "forgotten"])
+def test_h4_whoever_stays_after_all_is_woken_as_always(how: str, lead: Desk, t3: Program) -> None:  # fmt: skip
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    leaves(lead.on, "alpha", "card" if how == "forgotten" else how, 90_000 if how == "forgotten" else 0)  # fmt: skip
+    assert wakes(lead.on) and len(t3.calls()) == 1
+
+
+def test_whoever_asks_for_a_card_works_until_its_turn_is_over(lead: Desk) -> None:
+    leaves(lead.on, "alpha", "card")
+    lead.on.look()
+    assert seen(lead.on).states[lead.on.id, ME] == "running"
 
 
 def test_a_child_that_has_got_a_new_task_is_no_longer_done(lead: Desk) -> None:
