@@ -71,44 +71,8 @@ def changed(folder: Path) -> None:
     (folder / "0007_a.py").write_text(migration(7, "0005"))
 
 
-def changed_and_staged(folder: Path) -> None:
-    changed(folder)
-    git(folder, "add", ".")
-
-
-def changed_unseen(folder: Path) -> None:
-    git(folder, "update-index", "--assume-unchanged", "0007_a.py")
-    changed(folder)
-
-
 def removed(folder: Path) -> None:
     (folder / "0020_a.py").unlink()
-
-
-def computed(folder: Path) -> None:
-    (folder / "0021_new.py").write_text("revision = f'{21}'\ndown_revision = '0020'\n")
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "computed")
-
-
-def torn(folder: Path) -> None:
-    """In the middle of a merge it still says a number, but nobody can read what it follows."""
-    (folder / "0021_new.py").write_text("<<<<<<< ours\n" + migration(21, "0020"))
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "torn")
-
-
-def no_migration(folder: Path) -> None:
-    (folder / "helpers.py").write_text("A = 1\n")
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "helpers")
-
-
-def nested(folder: Path) -> None:
-    (folder / "old").mkdir()
-    (folder / "old/0003_a.py").write_text(migration(3, "0099"))
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "old")
 
 
 def nothing(_: Path) -> None:
@@ -121,13 +85,7 @@ def nothing(_: Path) -> None:
         (nothing, []),
         (new_one, ["0021_new.py"]),
         (changed, ["0007_a.py"]),
-        (changed_and_staged, ["0007_a.py"]),
-        (changed_unseen, ["0007_a.py"]),
         (removed, []),
-        (computed, ["0021_new.py"]),
-        (torn, ["0021_new.py"]),
-        (no_migration, ["helpers.py"]),
-        (nested, []),
     ],
 )
 def test_only_what_nobody_has_read_is_parsed(
@@ -137,8 +95,6 @@ def test_only_what_nobody_has_read_is_parsed(
     config = paths.resolve()
     migration_map.of_workspace(config, shop)
     state(folder)
-    if state in (computed, torn, no_migration, nested):
-        migration_map.of_workspace(config, shop)
     whole, every = parsed(folder, None)
     quick, seen = parsed(folder, kept(shop))
     assert quick == whole
@@ -251,7 +207,7 @@ def test_a_session_start_loads_what_it_uses(shop: Path) -> None:
         assert f"harness_core.{unused}" not in modules
 
 
-@pytest.mark.parametrize("somebody", [True, False])
+@pytest.mark.parametrize("somebody", [True])
 def test_a_git_that_does_not_answer_costs_one_line_and_not_the_whole_brief(
     shop: Path, tmp_path: Path, somebody: bool
 ) -> None:

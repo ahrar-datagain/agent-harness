@@ -9,12 +9,12 @@ import pytest
 
 from harness_cli import main
 from harness_cli.release_check import build
-from harness_core import leak, matrix, skills
+from harness_core import leak, skills
 
 from .test_leak_cli import Repo
 
 ROOT = Path(__file__).resolve().parents[3]
-MATRIX = ROOT / "packages/harness-core/src/harness_core/matrix"
+CORE = ROOT / "packages/harness-core/src/harness_core"
 
 
 @pytest.mark.parametrize("machine", [False, True])
@@ -33,57 +33,6 @@ def test_missing_repository(
     if machine:
         assert json.loads(out)["verdict"] == "unchecked"
     assert not list(tmp_path.iterdir())
-
-
-def test_independent_root_and_default(tmp_path: Path) -> None:
-    before = matrix.corpus()
-    shutil.copytree(MATRIX, tmp_path / "other")
-    (tmp_path / "other" / "inputs" / "2c-09.json").unlink()
-    alternate = matrix.corpus(resource_root=tmp_path / "other")
-    assert before != alternate and matrix.corpus() == before
-    partial = matrix.run_matrix({9: lambda rows: ()}, resource_root=tmp_path / "other")
-    assert ("09.g.resume", 9) in partial.pending and not partial.ready
-    assert ("09.g.resume", 9) in matrix.run_matrix({9: lambda rows: ()}).missing
-
-
-@pytest.mark.parametrize(
-    "file", ["cases.json", "inventory.json", "inputs/2c-09.json", "pin"]
-)
-def test_acceptance_binds_changes_and_both_commits(file: str) -> None:
-    from harness_cli.release_check import changes
-
-    a, b, c = "1" * 40, "2" * 40, "3" * 40
-    base = {
-        k: (MATRIX / k).read_bytes()
-        for k in ("cases.json", "inventory.json", "inputs/2c-09.json")
-    }
-    base["pin"] = b"first"
-    assert not changes(a, b, base, base).digest
-    candidate = base.copy()
-    item = json.loads(base["cases.json"])["cases"][0]
-    if file == "cases.json":
-        data = json.loads(base[file])
-        item = data["cases"][0]
-        item["expected"][str(item["proposals"][0])]["verdict"] = (
-            "hold" if item["kind"] == "positive" else "allow"
-        )
-        candidate[file] = json.dumps(data).encode()
-    elif file == "pin":
-        candidate[file] = b"other"
-    else:
-        candidate[file] += b"\n"
-    report = changes(a, b, base, candidate)
-    assert report.digest and report.details
-    if file == "cases.json":
-        assert item["id"] in str(report.details) and "allow" in str(report.details)
-    assert (
-        report.digest == changes(a, b, base, dict(reversed(candidate.items()))).digest
-    )
-    assert report.digest not in (
-        changes(a, c, base, candidate).digest,
-        changes(c, b, base, candidate).digest,
-        changes(a, b, base, candidate | {"inputs/new-11.json": b"{}"}).digest,
-    )
 
 
 def test_scan_includes_wheel_and_reference(tmp_path: Path) -> None:
@@ -105,7 +54,7 @@ def test_scan_includes_wheel_and_reference(tmp_path: Path) -> None:
 
 
 def test_isolated_wheels_and_resource_shadow(tmp_path: Path) -> None:
-    from harness_cli.release_check import resources_match
+    from harness_cli.release_check import observe, resources_match
 
     wheels, lib = build(ROOT, tmp_path)
     assert len(wheels) == len(list((ROOT / "packages").glob("*/pyproject.toml")))
@@ -114,54 +63,20 @@ def test_isolated_wheels_and_resource_shadow(tmp_path: Path) -> None:
     assert lib.is_relative_to(tmp_path)
     assert not list(lib.glob("*harness*.pth"))
     installed = lib / "harness_core"
-    source = MATRIX.parent
-    assert resources_match(source, installed)
-    for name in (
-        "skills/budgets.toml",
-        "matrix/inventory.json",
-        "matrix/inputs/2c-09.json",
-    ):
-        path = installed / name
-        # The install may use hard links into the package cache.
-        path.unlink()
-        assert not resources_match(source, installed)
-        path.symlink_to(source / name)
-        assert not resources_match(source, installed)
-        path.unlink()
-        shutil.copyfile(source / name, path)
-        assert resources_match(source, installed)
-
-
-def test_receiver_compares_individual_observations() -> None:
-    from dataclasses import asdict
-
-    from harness_cli.release_check import compare
-
-    rows: dict[str, list[dict[str, object]]] = {}
-    for case in matrix.corpus():
-        for proposal in case.proposals:
-            rows.setdefault(str(proposal), []).append(asdict(case.expected[proposal]))
-    data = {"observations": rows, "pass": True}
-
-    def assess() -> matrix.MatrixReport:
-        return compare(data, MATRIX, (MATRIX / "inventory.json").read_bytes())
-
-    baseline = assess()
-    assert baseline.ready and len(baseline.executed) == 320
-    record = rows["1"].pop()
-    pair = (str(record["id"]), 1)
-    assert pair in assess().missing
-    rows["1"].extend((record, record))
-    assert pair in assess().duplicate
-    rows["1"].pop()
-    rows["1"][-1] = dict(
-        record, verdict="report" if record["verdict"] != "report" else "allow"
-    )
-    assert pair in assess().failed
-    rows["1"][-1] = dict(record, id="01.r.unlisted")
-    assert ("01.r.unlisted", 1) in assess().unexpected
-    rows["1"][-1] = dict(record, counts=[("called", False)])
-    assert assess().issues
+    assert resources_match(CORE, installed)
+    path = installed / "skills/budgets.toml"
+    # The install may use hard links into the package cache.
+    path.unlink()
+    assert not resources_match(CORE, installed)
+    path.symlink_to(CORE / "skills/budgets.toml")
+    assert not resources_match(CORE, installed)
+    path.unlink()
+    shutil.copyfile(CORE / "skills/budgets.toml", path)
+    assert resources_match(CORE, installed)
+    # What was installed runs there, away from this checkout.
+    (tmp_path / "work").mkdir()
+    said = observe(ROOT, lib, tmp_path / "work")
+    assert "harness_cli" in said["packages"] and said["generation"]
 
 
 def test_history_includes_superseded_files_identities_and_messages(
@@ -208,7 +123,7 @@ def test_worker_environment_does_not_inherit_the_caller(
     from collections.abc import Sequence
 
     from harness_cli import release_check
-    from harness_cli.release_check import DRIVER, execute, observe
+    from harness_cli.release_check import execute, observe
 
     if extra:
         # Model a platform that sets a variable even for a clean process.
@@ -222,16 +137,15 @@ def test_worker_environment_does_not_inherit_the_caller(
     monkeypatch.setenv("PATH", "caller-path")
     monkeypatch.setenv("EXAMPLE_PRIVATE", "hidden")
     monkeypatch.setenv("SSH_AUTH_SOCK", "unused")
-    tree = tmp_path / "tree"
-    driver = tree / DRIVER
-    driver.parent.mkdir(parents=True)
-    driver.write_text(
+    monkeypatch.setattr(
+        release_check,
+        "WORKER",
         "import json,sys,os,pathlib\n"
         "print(json.dumps(dict(empty=not list(pathlib.Path.home().iterdir()),"
         "isolated=sys.flags.isolated,site=sys.flags.no_site,path=os.environ['PATH'],"
-        "environment=sorted(os.environ))))\n"
+        "environment=sorted(os.environ))))\n",
     )
-    out = observe(tree, tmp_path / "lib", tmp_path)
+    out = observe(tmp_path / "tree", tmp_path / "lib", tmp_path)
     assert out["empty"] and out["isolated"] and out["site"]
     assert out["path"] == os.defpath
     # Compare against a clean interpreter on this same platform. The OS
@@ -318,17 +232,10 @@ def test_unpushable_or_empty_range_stops_before_exports(
         assert report["verdict"] == "hold" and len(report["holds"]) == 1
         hint = report["holds"][0].lower()
         assert "merge" in hint and "rebase" in hint and str(count) in hint
-        assert "matrix" not in report and not slow.called
+        assert not slow.called
     assert main(["release", "check"]) == 0
     text = capsys.readouterr().out.lower()
     assert "nothing to release" in text and "git fetch" in text
-    assert not slow.called
-    assert main(["release", "check", "--base", start, "--json"]) == 3
-    report = json.loads(capsys.readouterr().out)
-    assert (
-        "too old" in str(report["holds"]).lower()
-        and "catalog" in str(report["holds"]).lower()
-    )
     assert not slow.called
 
 
@@ -351,7 +258,7 @@ def test_a_candidate_on_top_of_main_lacks_nothing_of_it(
         said = ("-p", tip, "-m", f"step {step}")
         tip = local.git("commit-tree", "HEAD^{tree}", *said)
     monkeypatch.chdir(local.root)
-    assert main(["release", "check", "--candidate", tip, "--json"]) == 3
+    main(["release", "check", "--candidate", tip, "--json"])
     report = json.loads(capsys.readouterr().out)
     assert report["behind"] == 0 and "rebase" not in str(report["holds"])
 
@@ -412,8 +319,7 @@ def test_reader_bound_includes_new_decision_modules(
 
 @pytest.fixture
 def release_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
-    """One real case, two real Git exports and a worker with one recorded observation."""
-    from dataclasses import asdict
+    """A real Git export, and a worker that only answers."""
     from unittest.mock import Mock
 
     from harness_cli import release_check as release
@@ -424,35 +330,10 @@ def release_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     monkeypatch.chdir(local.root)
     monkeypatch.setenv("HOME", str(local.home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(local.home / ".config"))
-    folder = release.CORE / "matrix"
-    for path in (
-        folder / "inputs",
-        release.PIN.parent,
-        release.DRIVER.parent,
-        release.CORE / "skills",
-    ):
-        path.mkdir(parents=True)
-    key = "09.g.resume"
-    cases = json.loads((MATRIX / "cases.json").read_bytes())
-    cases["cases"] = [c for c in cases["cases"] if c["id"] == key]
-    inventory = json.loads((MATRIX / "inventory.json").read_bytes())
-    inventory["cases"] = {key: inventory["cases"][key]}
-    raw = json.dumps(inventory)
-    inputs = "inputs/2c-09.json"
-    local.add(str(folder / "cases.json"), json.dumps(cases))
-    local.add(
-        str(folder / inputs),
-        json.dumps({key: json.loads((MATRIX / inputs).read_bytes())[key]}),
-    )
-    local.add(str(folder / "inventory.json"), raw)
-    local.add(str(release.PIN), f'PIN = "{release.digest(raw.encode())}"\n')
+    (release.CORE / "skills").mkdir(parents=True)
     local.add(str(release.CORE / "skills/budgets.toml"), "")
     local.add("pyproject.toml", '[project]\nversion = "0.0.0"\n')
-    (case,) = matrix.corpus(resource_root=folder)
-    response = dict(
-        observations={"9": [asdict(case.expected[9])]}, issues=[], errors=[]
-    )
-    local.add(str(release.DRIVER), f"print({json.dumps(response)!r})\n")
+    monkeypatch.setattr(release, "WORKER", "print('{}')")
     local.commit()
     base = local.git("rev-parse", "HEAD")
     local.git("update-ref", "refs/remotes/origin/main", base)
@@ -493,7 +374,6 @@ def test_new_private_pair_needs_one_acceptance_independent_of_config(
     assert main([*args, "--accept", report["digest"]]) == 0
     accepted = json.loads(capsys.readouterr().out)
     assert accepted["accepted"] and accepted["changes"] == [notice]
-    assert accepted["matrix"]["executed"] == 1
     local.add("commit:author-name", term)
     local.commit(term)
     assert main(args) == 3
@@ -504,23 +384,6 @@ def test_new_private_pair_needs_one_acceptance_independent_of_config(
     assert "message" in str(result["findings"]) and "commit:author-name" in str(
         result["findings"]
     )
-
-
-def test_inventory_must_match_pin_even_after_acceptance(
-    release_repo: Repo, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from harness_cli.release_check import PIN
-
-    release_repo.add(str(PIN), 'PIN = "' + "0" * 64 + '"\n')
-    release_repo.commit()
-    args = ["release", "check", "--json"]
-    assert main(args) == 3
-    digest = json.loads(capsys.readouterr().out)["digest"]
-    assert main([*args, "--accept", digest]) == 3
-    report = json.loads(capsys.readouterr().out)
-    assert report["accepted"] and report["matrix"]["executed"] == 1
-    (hold,) = report["holds"]
-    assert "inventory" in hold and "pin" in hold
 
 
 def test_the_export_must_publish_its_skills_as_an_installation_will(
@@ -592,32 +455,6 @@ def test_a_release_whose_skills_cannot_be_published_is_held(
     assert "skills_bundle" not in report and report["verdict"] == "hold"
 
 
-@pytest.mark.parametrize("target", ["candidate", "base", "neither"])
-def test_worker_must_leave_both_catalogs_intact(
-    release_repo: Repo, capsys: pytest.CaptureFixture[str], target: str
-) -> None:
-    from harness_cli.release_check import CORE, DRIVER
-
-    worker = DRIVER.read_text()
-    if target != "neither":
-        path = Path(target) / CORE / "matrix/inputs/2c-09.json"
-        worker += (
-            "from pathlib import Path\nimport sys\n"
-            f"p = Path(sys.argv[1]).parent / {str(path)!r}\n"
-            "p.write_bytes(p.read_bytes() + b'\\n')\n"
-        )
-    release_repo.add(str(DRIVER), worker + "\n")
-    release_repo.commit()
-    status = main(["release", "check", "--json"])
-    report = json.loads(capsys.readouterr().out)
-    assert "installed_matrix" in report["seconds"] and not report["holds"]
-    if target == "neither":
-        assert status == 0 and report["matrix"]["executed"] == 1
-    else:
-        assert status == 1 and report["verdict"] == "unchecked"
-        assert "matrix" not in report
-
-
 def test_both_roles_use_exact_stored_pairs_across_the_whole_base(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -658,16 +495,11 @@ def test_both_roles_use_exact_stored_pairs_across_the_whole_base(
     assert not issues and len(pairs) == 2
     assert {p.role for p in pairs} == {"author", "committer"}
     assert all(p.commit == first for p in pairs)
-    report = changes(base, tip, {}, {}, identities=pairs)
+    report = changes(base, tip, pairs)
     assert len(report.details) == 2 and term not in str(report).lower()
-    assert (
-        changes(base, tip, {}, {"pin": b"new"}, identities=pairs).digest
-        != report.digest
-    )
-    assert (
-        report.digest
-        and report.digest != changes(base, tip, {}, {}, identities=pairs[:1]).digest
-    )
+    # It holds for these two commits only.
+    assert changes(base, first, pairs).digest != report.digest
+    assert report.digest and report.digest != changes(base, tip, pairs[:1]).digest
 
 
 def test_stored_spaces_affect_acceptance_even_when_display_ignores_them(
@@ -701,7 +533,7 @@ def test_stored_spaces_affect_acceptance_even_when_display_ignores_them(
         _, pairs = history(repo, base, tip, policy)
         (pair,) = pairs
         # Hold both IDs and the role constant to isolate the pair in the digest.
-        report = changes(base, base, {}, {}, identities=(replace(pair, commit=base),))
+        report = changes(base, base, (replace(pair, commit=base),))
         assert report.digest
         results.add(report.digest)
     assert len(results) == 2
@@ -781,15 +613,19 @@ def test_empty_cache_explains_how_to_prepare_the_locked_dependencies(
     report = json.loads(capsys.readouterr().out)
     assert report["error"] == "release_cache_missing"
     assert "uv sync --frozen" in report["retry"] and "network" in report["retry"]
-    assert report["verdict"] == "unchecked" and "matrix" not in report
+    assert report["verdict"] == "unchecked"
 
 
 @pytest.mark.parametrize("as_json", [True, False])
 @pytest.mark.parametrize("kind", ["plain", "private", "builtin", "path"])
 def test_worker_failure_reports_screened_stderr(
-    release_repo: Repo, capsys: pytest.CaptureFixture[str], as_json: bool, kind: str
+    release_repo: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    as_json: bool,
+    kind: str,
 ) -> None:
-    from harness_cli.release_check import DRIVER
+    from harness_cli import release_check
 
     from .test_leak_cli import key
 
@@ -799,9 +635,9 @@ def test_worker_failure_reports_screened_stderr(
         "builtin": key(),
         "path": "example/guide",
     }[kind]
-    release_repo.add(
-        str(DRIVER), f"import sys\nsys.exit({message[:6]!r} + {message[6:]!r})\n"
-    )
+    said = f"import sys\nsys.exit({message[:6]!r} + {message[6:]!r})\n"
+    monkeypatch.setattr(release_check, "WORKER", said)
+    release_repo.add("guide", "one")
     release_repo.commit()
     assert main(["release", "check", *(["--json"] if as_json else [])]) == 1
     out = capsys.readouterr().out

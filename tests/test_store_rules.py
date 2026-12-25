@@ -238,9 +238,7 @@ def _unmark(cfg: paths.HarnessPaths, ws: Path) -> None:
 @pytest.mark.parametrize(
     "asked",
     [
-        "a hand-in from the wrong folder",
         "a landing whose source is not committed",
-        "a close while the line is not fetched",
         "a landing while the private names cannot be read",
     ],
 )

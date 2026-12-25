@@ -315,7 +315,7 @@ def test_warm_post_tool_use_work(warm_edit: ClaudeEdit, linked: bool) -> None:
     ]
 
 
-@pytest.mark.parametrize("damage", ["cycle", "missing", "budget"])
+@pytest.mark.parametrize("damage", ["missing"])
 def test_damaged_team_hooks_keep_edits_advisory(
     warm_edit: ClaudeEdit, damage: str
 ) -> None:

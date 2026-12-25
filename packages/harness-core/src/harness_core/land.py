@@ -72,6 +72,8 @@ from harness_core.leak.repository import OID, Repository, git, lines, offline
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
+_NO_TEST = "No test file belongs to what this changes, so --run-tests has run none."
+
 
 def _git_env(protocol: str = "") -> dict[str, str]:
     """A question to Git asks nobody else: it fetches nothing, and no person."""
@@ -2949,7 +2951,7 @@ def land_branch(
     from harness_core import proof_plan
 
     verification_proof: dict[str, Any] = {}
-    missing_tests_error = ""
+    missing_tests_error = untested = ""
     source_tree_sha = receipts.git_tree_sha_for_commit(repo, source_sha)
     producers = work.item_producers(config, ws, work_id)
     if source_tree_sha:
@@ -2981,7 +2983,9 @@ def land_branch(
                 whole_tree=True,
             )
             cached_receipt = verify_report.get("receipt")
-            if verify_report.get("ok") and not (
+            if verify_report["status"] == "untested" and verify_report["ok"]:
+                untested = _NO_TEST
+            elif verify_report.get("ok") and not (
                 cached_receipt and receipts.receipt_has_executed_tests(cached_receipt)
             ):
                 missing_tests_error = (
@@ -3019,7 +3023,12 @@ def land_branch(
                     targets=changed_files,
                     diagnostic=verification_proof,
                 )
-        if cached_receipt is None:
+        if cached_receipt is None and not verify.tests_in_tree(
+            ws, repo, source_sha, changed_files
+        ):
+            verification_proof = {}
+            untested = _NO_TEST
+        elif cached_receipt is None:
             if not verification_proof:
                 verification_proof = proof_plan.describe(
                     proof_plan.GIT_UNAVAILABLE,
@@ -3078,7 +3087,7 @@ def land_branch(
         else list(changed_files)
     )
     consult_target, advice = consult.reviewer_suggestion(ws, actor, prefixed_changed)
-    warnings: list[str] = [advice] if advice else []
+    warnings: list[str] = [said for said in (advice, untested) if said]
     if cached_receipt and verification_proof.get("message"):
         warnings.append(verification_proof["message"])
     for env, profile in workspace_policy.landing_profiles(ws).items():

@@ -292,7 +292,7 @@ Optional `prepare` takes one argument list for a command that must succeed in
 the same temporary directory before the check. A step can specify `on = "here"`
 to run on the calling machine. Only such a step may use the argument `{repo}`
 in `prepare`. The harness substitutes the repository's own folder. For example,
-the history check uses a local, depth-one fetch by the older commit ID. It
+a check that needs an older commit fetches it by its ID, with a depth of one. That
 adds objects to the temporary copy and leaves both checkouts' refs unchanged.
 The attempt records the preparation's exit code and duration. The arguments
 must match the published plan exactly. Preparation shares the command's time

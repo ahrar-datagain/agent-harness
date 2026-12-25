@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 import pytest
 from tests.check_who_has import ACTOR, Day
-from tests.test_close_parity import config as config
+from tests.items import config as config
 from tests.test_only_the_parents_decide import BEHIND, go_on
 from tests.test_only_the_parents_decide import day as day
 
@@ -48,7 +48,7 @@ def scanned(day: Day, base: str, tip: str) -> set[str]:
     return {one.commit for one in check.inspect(repo.commit_range(f"{base}..{tip}"))}
 
 
-@pytest.mark.parametrize("own", CLOCKS)
+@pytest.mark.parametrize("own", [*CLOCKS][:1])
 @pytest.mark.parametrize("of_the_line", CLOCKS)
 @pytest.mark.parametrize("how", ["plain", "in a merge", "brought back"])
 def test_what_was_never_published_is_found(

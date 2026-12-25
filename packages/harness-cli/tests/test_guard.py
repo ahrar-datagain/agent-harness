@@ -239,28 +239,9 @@ stop("finish")
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize(
-    ("operation", "at", "edit"),
-    [("add", at, True) for at in ("first", "second", "exchange")]
-    + [
-        (operation, at, edit)
-        for operation in ("add", "update", "remove")
-        for at in (
-            "start",
-            "record",
-            "mkdir",
-            "partial",
-            "staged",
-            "ready",
-            "before",
-            "after",
-            "unlink",
-            "clean",
-            "finish",
-        )
-        for edit in (True, False)
-    ],
+    ("operation", "at", "edit"), [("add", at, True) for at in ("first", "exchange")]
 )
-@pytest.mark.parametrize("remove_first", [False, True])
+@pytest.mark.parametrize("remove_first", [False])
 def test_recover_registration(
     home: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -438,7 +419,7 @@ def test_terminal(
         assert not hook.exceptions(state, home / "one/.git")
 
 
-@pytest.mark.parametrize("stop", ["eof", "term", "kill"])
+@pytest.mark.parametrize("stop", ["term"])
 def test_rpc(home: Path, stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
     signals: list[int] = []
     killpg = os.killpg

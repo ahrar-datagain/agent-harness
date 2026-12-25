@@ -65,8 +65,10 @@ git switch -c example-change
 ```
 
 Git should say it switched to the new branch. Edit the relevant package
-under `packages/` and include tests for success and failure. From the top
-folder, run the checks below. Nothing runs by itself on a pull request.
+under `packages/`. A change needs no test of its own. If it is worth one, write it
+into a test file that is there: there are
+[at most 100](docs/release-check.md#at-most-100-test-files), and one more stops
+every test. From the top folder, run the checks below. Nothing runs by itself on a pull request.
 
 ```sh
 uv lock --check
@@ -106,7 +108,7 @@ below with your own. For a skill, use the [worked commands](docs/adding-a-skill.
 
 ```sh
 git status --short
-git add -- path/to/change path/to/test
+git add -- path/to/change
 git diff --cached
 ```
 

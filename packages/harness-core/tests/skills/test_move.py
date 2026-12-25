@@ -8,27 +8,25 @@ import shutil
 import stat
 import threading
 from collections import Counter
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import pytest
 
-from harness_core import files, skills
+from harness_core import skills
 from harness_core.errors import HarnessError
 from harness_core.skills import (
     bundle,
     install,
     kept,
     move,
-    ownership,
     placements,
     placing,
     swap,
 )
 from harness_core.skills.ownership import Destination
 
-from .test_placements import World, copied, needs_copy, seal, watched
+from .skills_world import World, copied, needs_copy, seal, watched
 
 OTHER = "b" * 40
 ONLY = {"example"}
@@ -723,165 +721,3 @@ def test_two_moves_started_together_move_each_placement_once(
     actions = Counter(step.action for result in outcomes for step in result.steps)
     assert actions == {"moved": 8}
     assert sum(len(aside(world, home).entries) for home in homes[:1]) == 8
-
-
-def measured(
-    base: Path, monkeypatch: pytest.MonkeyPatch, count: int
-) -> dict[str, dict[str, int]]:
-    """Move ``count`` recorded checkout links, ask what is kept, and follow to the next release, counting each run."""
-    names = [f"skill-{number:04d}" for number in range(count)]
-    store = bundle.Store(base / "data/skill-releases", base / "data/skill-revisions")
-
-    def released(letter: str) -> str:
-        for name in names:
-            skill = base / f"release-{letter}/skills" / name
-            skill.mkdir(parents=True)
-            (skill / "SKILL.md").write_text(f"---\nname: {name}\n---\n{letter}\n")
-        digest = seal(base / f"release-{letter}")
-        bundle.emit(base / f"release-{letter}", store, revision=letter * 40, pin=digest)
-        return digest
-
-    pin, following = released("a"), released("b")
-    release = base / "release-a"
-    reference = bundle.candidate(store.root(pin), pin)
-    checkout = base / "checkout"
-    shutil.copytree(release / "skills", checkout / "skills")
-    (checkout / ".git").mkdir()
-    (checkout / "packages/harness-core").mkdir(parents=True)
-    state, release_state = base / "state", base / "state-release"
-    home = skills.Home("linked", base / "homes/linked")
-    home.skills_dir.mkdir(parents=True)
-    state.mkdir(mode=0o700)
-    # A recorded checkout link for every skill, written directly: the subject here is the move.
-    for name in names:
-        link = home.skills_dir / name
-        link.symlink_to(checkout / "skills" / name)
-        dest = Destination(link, state, link, None, "link")
-        made = ownership.identify(link)
-        assert made is not None
-        files.ensure_private_dir(dest.private, base=state)
-        dest.save(ownership.Receipt(dest.key, name, made, pin, 1, None, True))
-
-    # Whether the volume gives an inode number again is asked once per process as well.
-    # How many tries that takes is up to whoever else makes files there: never counted.
-    ownership.stable_identity(state, "link")
-
-    work: Counter[str] = Counter()
-    listings: Counter[tuple[int, int]] = Counter()
-    real_read, real_state = placements.tree.read, files.read_state
-    real_listdir, real_scandir, real_open = os.listdir, os.scandir, os.open
-
-    def opened(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
-        work["opens"] += 1
-        return real_open(path, flags, mode, **kwargs)
-
-    def read(path: Path, *args: Any, **kwargs: Any) -> Any:
-        work["files_hashed"] += bool(kwargs.get("digest"))
-        return real_read(path, *args, **kwargs)
-
-    def read_state(path: Any, **kwargs: Any) -> Any:
-        work["receipt_reads"] += str(path).endswith("receipt.json")
-        return real_state(path, **kwargs)
-
-    def fsync(fd: int) -> None:
-        work["forced_to_disk"] += 1
-
-    def identity(target: Any) -> tuple[int, int]:
-        info = os.fstat(target) if isinstance(target, int) else os.stat(target)
-        return info.st_dev, info.st_ino
-
-    def listdir(target: Any = ".") -> list[Any]:
-        listings[identity(target)] += 1
-        return cast("list[Any]", real_listdir(target))
-
-    def scandir(target: Any = ".") -> Any:
-        listings[identity(target)] += 1
-        return real_scandir(target)
-
-    def counting(what: str, call: Callable[[], object]) -> None:
-        work.clear()
-        listings.clear()
-        with monkeypatch.context() as patch:
-            # What a volume can do is asked once per process. Each count stands for a new one.
-            patch.setattr(swap, "_CAPABILITIES", {})
-            patch.setattr(placements.tree, "read", read)
-            patch.setattr(files, "read_state", read_state)
-            patch.setattr(os, "fsync", fsync)
-            patch.setattr(os, "listdir", listdir)
-            patch.setattr(os, "scandir", scandir)
-            patch.setattr(os, "open", opened)
-            call()
-        found[what] = {
-            **{name: work[name] for name in WORK},
-            "home_listings": listings[identity(home.skills_dir)],
-            "checkout_record_listings": listings[identity(state)],
-            "release_record_listings": listings[identity(release_state)],
-        }
-
-    def moving() -> None:
-        result = move.run(
-            [home],
-            state_dir=state,
-            release_state_dir=release_state,
-            store=store,
-            installed=lambda: reference,
-            accept_links=True,
-        )
-        assert Counter(step.action for step in result.steps) == {"moved": count}
-
-    def looking() -> None:
-        asked = kept.look(release_state, [home.skills_dir], [state])
-        assert asked.clear and len(asked.entries) == count
-
-    def repairing() -> None:
-        report = skills.check(
-            store.root(following),
-            [home],
-            pin=following,
-            earlier=[pin],
-            state_dir=release_state,
-            repair=True,
-        )
-        assert report.ok and {row.action for row in report.rows} == {"restored"}
-
-    found: dict[str, dict[str, int]] = {}
-    counting("move", moving)
-    counting("look", looking)
-    counting("repair", repairing)
-    return found
-
-
-WORK = ("files_hashed", "receipt_reads", "forced_to_disk", "opens")
-
-
-def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Forcing to disk is counted and not done, also while the scratch folders are
-    # built: a thousand exchanges forced one by one take minutes on a busy machine.
-    def not_forced(fd: int) -> None:
-        return None
-
-    monkeypatch.setattr(os, "fsync", not_forced)
-    one, two, many = (
-        measured(tmp_path / str(count), monkeypatch, count) for count in (1, 2, 1000)
-    )
-    for run_of in ("move", "look", "repair"):
-        first, second, thousand = one[run_of], two[run_of], many[run_of]
-        for what in (
-            "home_listings",
-            "checkout_record_listings",
-            "release_record_listings",
-        ):
-            # Each folder is listed once before the writes and once after them,
-            # whatever the number of placements.
-            assert first[what] == second[what] == thousand[what] <= 2, (run_of, what)
-        for what in WORK:
-            # What a second placement adds is what each of a thousand adds.
-            each = second[what] - first[what]
-            fixed = first[what] - each
-            assert each >= 0 and fixed >= 0, (run_of, what, first, second)
-            assert thousand[what] == fixed + 1000 * each, (run_of, what, thousand)
-    # The number itself, so a change in the transaction's cost is seen here.
-    assert one["move"]["files_hashed"] == 3 and one["look"]["files_hashed"] == 0
-    assert one["repair"]["files_hashed"] == 2

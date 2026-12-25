@@ -1,5 +1,5 @@
 # The workspace root. It is not a package: it depends on every member, so a plain `uv sync` or `uv run`
-# installs the whole workspace. tests/test_workspace.py keeps the list below in step with packages/*.
+# installs the whole workspace. Whoever adds a package adds it to the list below too.
 [project]
 name = "agent-harness"
 version = "0.0.0"
@@ -57,7 +57,6 @@ testpaths = ["packages", "tests"]
 required_plugins = ["harness-tests-home"]
 addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
 markers = [
-  "harness_serial_file: run all tests in this file in one pytest part",
   "on_disk: give each test a folder on a disk, also where temporary files are kept in memory",
 ]
 xfail_strict = true

@@ -1,7 +1,7 @@
 # Agent Harness — Repository Map
 
 Keep this file short (~100 lines). Put deep specs in `docs/` and enforce recurring
-invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
+invariants mechanically in `sensors.py` and `verify-changed`.
 
 ## Core Principles
 
@@ -13,6 +13,8 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
   and `harness land-check <paths>` before committing. Use clean `git archive` exports for
   release gates and `harness leak scan` before pushing.
 - **No loops over rows.** Prove constant O(1) SQL / batched work at 1 vs. 1,000 items.
+- **At most 100 test files.** The 101st stops every test. A change needs none of its own, and one worth it goes into
+  [a file that is there](docs/release-check.md#at-most-100-test-files).
 
 ## What The Machine Needs
 
@@ -49,7 +51,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 
 - `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts. Tests are in
   `tests/` and in each package.
-- `integrations/t3-delivery/` is the T3 delivery client, `skills/` the skills for all providers, `evals/` the [behavioral cases](evals/README.md).
+- `integrations/t3-delivery/` is the T3 delivery client, `skills/` the skills for all providers.
 
 ## Deep Docs (Load On Demand)
 

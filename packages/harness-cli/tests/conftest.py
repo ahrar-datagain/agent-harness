@@ -10,17 +10,11 @@ import pytest
 from harness_core import compact
 
 # They place skills, and that is proven only where a volume gives the number of a removed file again. One in memory
-# never does. Three of them exchange files and are stopped in the middle, which is worth more on the disk that they use.
+# never does. Some of them exchange files and are stopped in the middle, which is worth more on the disk that they use.
 ON_DISK = (
-    "test_closed_bundle.py",
-    "test_compact.py",
     "test_guard.py",
     "test_onboarding.py",
-    "test_one_writer.py",
     "test_release_placements.py",
-    "test_rules.py",
-    "test_scale.py",
-    "test_skill_authoring.py",
     "test_skills_",
 )
 

@@ -1,4 +1,6 @@
-"""Strict checks match test files to targets without observing calls to the changed code."""
+"""Strict checks run the test files that belong to the targets, without observing calls to the changed code.
+
+A target to which no test file belongs asks for none. Nobody has to write one for a change."""
 
 from __future__ import annotations
 
@@ -251,14 +253,8 @@ class StrictCheck:
         self.required: dict[str, set[str]] = {}
         for target in targets:
             explicit = can_name(target) or target in declared
-            if (
-                explicit
-                or unmapped.is_source(Path(target), declared)
-                or target in self.policy.mappings
-            ):
-                self.required[target] = (
-                    {target} if explicit else choices.get(target, set())
-                )
+            if chosen := {target} if explicit else choices.get(target, set()):
+                self.required[target] = chosen
         self.note = ""
         for repo, removed in deleted.items():
             for name in removed:
@@ -455,14 +451,13 @@ class StrictCheck:
         for source, chosen in self.required.items():
             if source in direct or not chosen.isdisjoint(observed):
                 continue
-            command = ""
-            if chosen and source in chosen and not can_name(source):
+            if source in chosen and not can_name(source):
                 rule = "strict.not_observed"
                 message = (
                     "This test was not observed. Its name does not select it directly."
                 )
                 fix = "Run it through its mapped source or use a recognized test filename."
-            elif chosen:
+            else:
                 rule = "strict.not_observed"
                 message = "No selected test file for this target was observed running."
                 fix = (
@@ -470,38 +465,6 @@ class StrictCheck:
                     + shlex.join(sorted(chosen))
                     + "."
                 )
-            else:
-                rule = "strict.no_test"
-                message = "No matching test file was observed running for this target."
-                names = gaps["sources"].get(source, {}).get("tests", [])
-                runnable: list[str] = []
-                other: list[str] = []
-                for test in names:
-                    (runnable if can_name(test) else other).append(test)
-                fix = "Add a mapping in [verify.mappings]."
-                if runnable:
-                    command = shlex.join(
-                        [
-                            "harness",
-                            "land-check",
-                            "--strict",
-                            "--workspace",
-                            ".",
-                            "--",
-                            source,
-                            runnable[0],
-                        ]
-                    )
-                    fix = (
-                        "Pass one of these importing tests with the source: "
-                        + shlex.join(runnable)
-                        + ", or add a mapping in [verify.mappings]."
-                    )
-                if other:
-                    fix += (
-                        " These importer names require a mapping because the selector "
-                        "does not recognize them as tests: " + shlex.join(other) + "."
-                    )
             self.failures.append(
                 dict(
                     category="verify",
@@ -510,6 +473,6 @@ class StrictCheck:
                     line=1,
                     message=message,
                     fix=fix,
-                    command=command,
+                    command="",
                 )
             )

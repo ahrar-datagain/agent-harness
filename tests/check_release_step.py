@@ -1,16 +1,18 @@
-"""Release fixtures needing an absolute module path or a file on standard input."""
+"""Steps of the check of a version that need more than one command: the limits for tests, an absolute module path, or a file
+on standard input."""
 
 import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryFile
 
+from limits import wrong
+
 
 def main(step: str, *args: str) -> None:
-    if step == "browser":
-        module = Path("integrations/playwright/node_modules/playwright-core")
-        os.environ["HARNESS_PLAYWRIGHT_MODULE"] = str(module.resolve(strict=True))
-        os.execv(sys.executable, [sys.executable, "-m", "pytest", *args])
+    if step == "limits":
+        said = wrong(Path.cwd())
+        raise SystemExit("\n".join(said) or None)
     if step == "scale":
         # The scale checker reads observations on stdin. The policy supplies its pins.
         with Path(args[0]).open("rb") as observations:
@@ -26,7 +28,7 @@ def main(step: str, *args: str) -> None:
             script.seek(0)
             os.dup2(script.fileno(), 0)
         os.execvp("uv", ["uv", "run", "--python", "3.12", "--script", "-"])
-    raise SystemExit("Expected browser, scale or frames")
+    raise SystemExit("Expected limits, scale or frames")
 
 
 if __name__ == "__main__":

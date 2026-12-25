@@ -6,6 +6,7 @@ unrelated dirty files in a shared checkout and never triggers repo-wide test sui
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness_core import (
+    calm_git,
     changed_findings,
     paths,
     radar,
@@ -34,6 +36,20 @@ from harness_core.mapped_runner import StepResult, run_tool
 
 if TYPE_CHECKING:
     from harness_core.strict_verification import StrictCheck
+
+
+def tests_in_tree(
+    ws: Path, repo: Path, commit: str, changed: Sequence[str]
+) -> list[str]:
+    """The tests that belong to these files of a repository, as a commit has them. Empty if there are none."""
+    listed = calm_git.look(repo, "ls-tree", "-r", "-z", "--name-only", commit)
+    names = {os.fsdecode(one) for one in listed.split(b"\0") if one}
+    found = select_tests(
+        *(ws, repo, changed, verify_policy.load(ws)),
+        inventory=names,
+        deleted={one for one in changed if one not in names},
+    )
+    return found.python + found.node
 
 
 def group_by_repo(

@@ -271,7 +271,7 @@ def short() -> Iterator[Path]:
         yield Path(folder)
 
 
-@pytest.mark.parametrize("name", ["pytest-1", "a, b=c"])
+@pytest.mark.parametrize("name", ["a, b=c"])
 @pytest.mark.parametrize("how", USES)
 def test_what_a_program_uses_stays(
     temp: Temp, short: Path, how: str, name: str

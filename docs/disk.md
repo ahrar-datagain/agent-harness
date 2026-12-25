@@ -81,8 +81,7 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 - **If the look every night doesn't come any more,** that is said after three days. A timer that has stopped looks just like a
   disk on which nothing happens. `harness doctor` says how the timer stands.
 
-A clean-up by hand ends the days that count, and one busy day after it is no rate yet. Tried on 49 days of a real machine
-(`tests/test_disk.py` has them), it spoke two to three days before each of the three times. Once it spoke for nothing: when
+A clean-up by hand ends the days that count, and one busy day after it is no rate yet. Tried on 49 days of a real machine, it spoke two to three days before each of the three times. Once it spoke for nothing: when
 100 GB went within four days and then no more.
 
 ## Programs that clean up say so

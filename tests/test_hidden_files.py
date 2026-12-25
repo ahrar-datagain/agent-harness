@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from tests.test_copies_pieces import Repo
+from tests.copies_repo import Repo
 
 from harness_core import copies_pieces, own_changes
 from harness_core.copies_pieces import CHANGED, GONE, NEW, Checkout

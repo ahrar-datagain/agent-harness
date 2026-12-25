@@ -10,14 +10,14 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Never
 
-from harness_core import leak, matrix, parity, rules, skills
+from harness_core import leak, parity, rules, skills
 from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, oid
@@ -27,28 +27,35 @@ from harness_core.skills import bundle
 
 from . import private_list
 
-DRIVER = Path("packages/harness-cli/tests/release_matrix.py")
+# In the installed wheels, away from every checkout: each package loads from there, and the command answers.
+WORKER = """import contextlib,io,json,sys
+from importlib import import_module
+from pathlib import Path
+lib,names=Path(sys.argv[1]),sys.argv[2:]
+sys.path[:0]=[str(lib)]
+for name in names:
+    origin=import_module(name).__file__
+    assert origin and Path(origin).resolve()==lib/name/'__init__.py',f'{name} is not the installed one'
+from harness_cli import main
+from harness_core.checks import compatibility
+from harness_core.decisions import database
+with contextlib.redirect_stdout(io.StringIO()):
+    assert main(['--help'])==0,'harness --help failed'
+print(json.dumps(dict(packages=names,generation=compatibility.CURRENT,marker=f'agent-harness/decision-sqlite/{database.FORMAT}')))
+"""
 
 
 def resources_match(source: Path, installed: Path) -> bool:
-    """Compare packaged data with the release tree, including every input slice."""
+    """Compare packaged data with the release tree."""
 
-    def resources(root: Path) -> dict[Path, bytes]:
-        paths = [
-            root / "skills/budgets.toml",
-            root / "matrix/cases.json",
-            root / "matrix/inventory.json",
-            *(root / "matrix/inputs").glob("*.json"),
-        ]
-        result: dict[Path, bytes] = {}
-        for path in paths:
-            if path.resolve() != path.absolute() or not path.is_file():
-                raise ValueError
-            result[path.relative_to(root)] = path.read_bytes()
-        return result
+    def resource(root: Path) -> bytes:
+        path = root / "skills/budgets.toml"
+        if path.resolve() != path.absolute() or not path.is_file():
+            raise ValueError
+        return path.read_bytes()
 
     try:
-        return resources(source) == resources(installed)
+        return resource(source) == resource(installed)
     except OSError, ValueError:
         return False
 
@@ -181,18 +188,14 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
             "TMPDIR": temp,
             "PYTHONNOUSERSITE": "1",
         }
+        packages = sorted(
+            p.name
+            for p in (tree / "packages").glob("*/src/*")
+            if (p / "__init__.py").is_file()
+        )
         # -I -S keeps user packages, editable installs and .pth files out.
-        boot = "import runpy,sys;sys.path[:0]=[sys.argv[3],sys.argv[2]];runpy.run_path(sys.argv.pop(1),run_name='__main__')"
         raw = execute(
-            [
-                sys.executable,
-                "-ISB",
-                "-c",
-                boot,
-                str(tree / DRIVER),
-                str(tree),
-                str(lib),
-            ],
+            [sys.executable, "-ISB", "-c", WORKER, str(lib), *packages],
             home,
             env,
             170,
@@ -201,7 +204,6 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
 
 
 CORE = Path("packages/harness-core/src/harness_core")
-PIN = Path("packages/harness-core/tests/decisions/test_matrix.py")
 SOURCE = Path("packages/harness-cli/src/harness_cli/release_check.py")
 
 
@@ -222,109 +224,17 @@ def digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def changes(
-    base: str,
-    candidate: str,
-    before: dict[str, bytes],
-    after: dict[str, bytes],
-    *,
-    identities: tuple[NewIdentity, ...] = (),
-) -> Changes:
-    """Bind the unabridged byte differences, including deleted and new slices."""
-    rows: list[tuple[str, str | None, str | None]] = []
-    details: list[str] = []
-    for name in sorted(before.keys() | after.keys()):
-        if before.get(name) == after.get(name):
-            continue
-        rows.append(
-            (
-                name,
-                digest(before[name]) if name in before else None,
-                digest(after[name]) if name in after else None,
-            )
-        )
-        action = (
-            "added"
-            if name not in before
-            else "removed"
-            if name not in after
-            else "changed"
-        )
-        if name == "cases.json":
-
-            def cases(source: dict[str, bytes]) -> dict[str, Any]:
-                return {
-                    c["id"]: c
-                    for c in json.loads(source.get("cases.json", b'{"cases":[]}'))[
-                        "cases"
-                    ]
-                }
-
-            old, new = cases(before), cases(after)
-            for key in sorted(old.keys() | new.keys()):
-                if key not in old or key not in new:
-                    details.append(("Added " if key in new else "Removed ") + key)
-                elif old[key] != new[key]:
-                    left, right = old[key]["expected"], new[key]["expected"]
-                    for n in sorted(left.keys() | right.keys()):
-                        if left.get(n) != right.get(n):
-                            a, b = (
-                                left.get(n, {}).get("verdict", "absent"),
-                                right.get(n, {}).get("verdict", "absent"),
-                            )
-                            details.append(
-                                f"{key} §{n} {a} → {b}"
-                                if a != b
-                                else f"{key} §{n} expected details changed"
-                            )
-                    if {k: v for k, v in old[key].items() if k != "expected"} != {
-                        k: v for k, v in new[key].items() if k != "expected"
-                    }:
-                        details.append(f"{key} declaration changed")
-        if name.startswith("inputs/"):
-            left, right = (
-                json.loads(before.get(name, b"{}")),
-                json.loads(after.get(name, b"{}")),
-            )
-            touched = [
-                k
-                for k in sorted(left.keys() | right.keys())
-                if left.get(k) != right.get(k)
-            ]
-            details.append(f"{name} {action} " + ", ".join(touched))
-        else:
-            details.append(f"{name} {action}")
-    for person in identities:
-        rows.append((person.role, person.commit, person.fingerprint))
-        details.append(
-            f"New {person.role} name and email. Inspect the first occurrence with "
-            f"git show -s --format=raw --encoding=none --no-use-mailmap {person.commit}"
-        )
+def changes(base: str, candidate: str, identities: tuple[NewIdentity, ...]) -> Changes:
+    """What a person has to have seen before it leaves the house, bound to both commits."""
+    rows = [(person.role, person.commit, person.fingerprint) for person in identities]
+    details = [
+        f"New {person.role} name and email. Inspect the first occurrence with "
+        f"git show -s --format=raw --encoding=none --no-use-mailmap {person.commit}"
+        for person in identities
+    ]
     return Changes(
         digest(json.dumps([base, candidate, rows]).encode()) if rows else None, details
     )
-
-
-def catalog(root: Path) -> dict[str, bytes]:
-    directory = root / CORE / "matrix"
-    paths = [
-        directory / "cases.json",
-        directory / "inventory.json",
-        *(directory / "inputs").glob("*.json"),
-    ]
-    data = {
-        p.relative_to(directory).as_posix(): p.read_bytes()
-        for p in paths
-        if p.is_file()
-    }
-    if (root / PIN).is_file():
-        pin = re.search(
-            rb'^PIN\s*=\s*["\x27]([a-f0-9]{64})["\x27]\s*$',
-            (root / PIN).read_bytes(),
-            re.MULTILINE,
-        )
-        data["pin"] = pin[1] if pin else b""
-    return data
 
 
 def new_identities(
@@ -420,32 +330,6 @@ def history(
     ], identities
 
 
-def compare(raw: dict[str, Any], root: Path, inventory: bytes) -> matrix.MatrixReport:
-    """Consume individual observations. No worker-supplied verdict or count can clear the gate."""
-    observed: dict[str, list[dict[str, Any]]] = raw["observations"]
-    if not observed.keys() <= set(map(str, range(1, 18))):
-        raise ValueError
-
-    def results(batch: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outcome]:
-        for row in observed[str(batch[0].proposal)]:
-            if set(row) != {"id", "verdict", "reason", "effects", "counts", "steps"}:
-                raise ValueError
-            yield matrix.Outcome(
-                row["id"],
-                row["verdict"],
-                reason=row["reason"],
-                effects=tuple(row["effects"]),
-                counts=tuple((name, n) for name, n in row["counts"]),
-                steps=tuple(row["steps"]),
-            )
-
-    return matrix.run_matrix(
-        dict.fromkeys(range(1, 18), results),
-        expected_inventory=inventory,
-        resource_root=root,
-    )
-
-
 def resolve(repo: Repository, ref: str) -> str:
     return oid(
         repo.run("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
@@ -460,7 +344,6 @@ def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
 
     paths = {
         SOURCE: Path(__file__),
-        CORE / "matrix/__init__.py": Path(matrix.__file__),
         CORE / "leak": Path(scanner.__file__).parent,
     }
     local = {p: q for p, q in paths.items() if q.is_file()}
@@ -486,36 +369,6 @@ def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
         if all(matches(k, p) for k, p in local.items()):
             return commit
     return None
-
-
-def adapters(repo: Repository, base: str, candidate: str) -> list[str]:
-    names = repo.run(
-        "diff",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        base,
-        candidate,
-        "--",
-        "packages/*/tests/*.py",
-    )
-    return sorted(
-        os.fsdecode(n)
-        for n in names.split(b"\0")
-        if n
-        and (
-            b"/tests/checks/" in n
-            or b"/tests/decisions/" in n
-            or n.endswith(
-                (
-                    b"test_watch_group.py",
-                    b"test_publication_matrix.py",
-                    b"test_publication_corpus.py",
-                    bytes(DRIVER),
-                )
-            )
-        )
-    )
 
 
 def binding(
@@ -552,8 +405,6 @@ def binding(
         skills=release,
         rules=versions,
         team_rules=team.version if team else None,
-        cases=digest((tree / CORE / "matrix/cases.json").read_bytes()),
-        inventory=digest((tree / CORE / "matrix/inventory.json").read_bytes()),
         oldest_reader=floor,
     )
 
@@ -605,15 +456,6 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
             "Nothing to release. The candidate and base are the same commit."
         )
         return
-    required = {CORE / "matrix/cases.json", CORE / "matrix/inventory.json", PIN}
-    present = repo.run(
-        "ls-tree", "-r", "--name-only", "-z", base, "--", *map(str, required)
-    )
-    if {Path(os.fsdecode(path)) for path in present.split(b"\0") if path} != required:
-        holds.append(
-            "The base is too old for this check. Select an approved --base with the case catalog, inventory and pin."
-        )
-        return
     stage("range")
     if not checker:
         holds.append(
@@ -628,7 +470,6 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     policy = leak.Ruleset.local(private)
     if notice:
         notes.append("Private names were not checked. " + notice)
-    report["changed_adapters"] = adapters(repo, base, candidate)
     findings, identities = history(repo, base, candidate, policy)
     report["findings"] = findings
     if findings:
@@ -638,14 +479,9 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     stage("history")
 
     tree = work / "candidate"
-    approved = work / "base"
-    report["retry"] = (
-        "Check the base and candidate exports, matrix declarations and inventory pin."
-    )
+    report["retry"] = "Check the export of the candidate."
     export(repo, candidate, tree)
-    export(repo, base, approved, CORE / "matrix", PIN)
-    before, after = catalog(approved), catalog(tree)
-    delta = changes(base, candidate, before, after, identities=identities)
+    delta = changes(base, candidate, identities)
     accepted = bool(delta.digest and args.accept == delta.digest)
     report.update(changes=delta.details, digest=delta.digest, accepted=accepted)
     if delta.digest and not accepted:
@@ -654,8 +490,6 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         )
     elif args.accept and not accepted:
         holds.append("There are no changes to accept. Remove --accept and rerun.")
-    if after.get("pin") != digest(after["inventory.json"]).encode():
-        holds.append("Regenerate and review the inventory and its test pin together.")
     report["retry"] = (
         "Validate the candidate with harness skills validate and check the package version."
     )
@@ -681,7 +515,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
             holds.append(
                 f"The export's skills could not be published as a bundle. Correct {exc.code} and rerun."
             )
-    stage("cases_and_skills")
+    stage("skills")
 
     @contextmanager
     def diagnostics(phase: str) -> Generator[None]:
@@ -725,49 +559,17 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         findings.extend(hit.render() for hit in output)
         holds.append("Remove the flagged output and rebuild.")
     if not resources_match(tree / CORE, lib / "harness_core"):
-        holds.append(
-            "Include the matrix, input slices and skills budgets in the core wheel, then rebuild."
-        )
+        holds.append("Include the skills budgets in the core wheel, then rebuild.")
     stage("outputs")
 
     report["retry"] = (
-        "Check the installed modules, dependencies and tests/release_matrix.py in the candidate export."
+        "Check the installed modules and dependencies in the candidate export."
     )
     with diagnostics("worker"):
         data = observe(tree, lib, work)
-    stage("installed_matrix")
-    report["retry"] = (
-        "Verify the decision and storage versions, team rules and the matrix driver output."
-    )
+    stage("installed")
+    report["retry"] = "Verify the decision and storage versions and the team rules."
     report["binding"] = binding(repo, candidate, tree, data, release)
-    if catalog(tree) != after or catalog(approved) != before:
-        raise ValueError
-    # The base may not yet include all of the new inputs. Compare candidate
-    # executions against approved expectations even while input approval waits.
-    root, inventory = (tree, after) if accepted else (approved, before)
-    if not accepted and before.get("cases.json") == after.get("cases.json"):
-        root = tree
-    result = compare(data, root / CORE / "matrix", inventory["inventory.json"])
-    report["matrix"] = dict(
-        expected=len(result.expected),
-        executed=len(result.executed),
-        issues=result.issues,
-        errors=data["errors"],
-        **{
-            k: sorted(getattr(result, k))
-            for k in ("missing", "duplicate", "unexpected", "failed", "pending")
-        },
-    )
-    if not result.ready or data["errors"] or data["issues"]:
-        if before != after and not accepted:
-            holds.append(
-                "The approved case list differs. Review its changes and rerun against the accepted inputs."
-            )
-        else:
-            holds.append(
-                "Correct the listed case inputs, checker failures and missing or repeated observations, then rerun."
-            )
-    stage("comparison")
 
 
 class Parser(argparse.ArgumentParser):
@@ -826,7 +628,7 @@ def run(argv: Sequence[str]) -> int:
                 report["fetch_age_seconds"],
             )
             print("Candidate", report["candidate"])
-        for label in ("changes", "changed_adapters", "holds", "not_checked"):
+        for label in ("changes", "holds", "not_checked"):
             for message in report.get(label, ()):
                 print(label.replace("_", " ").capitalize(), message)
         if "message" in report:
@@ -844,8 +646,6 @@ def run(argv: Sequence[str]) -> int:
             print("Caller accepted", report["digest"])
         if "skills_bundle" in report:
             print("Skills bundle", report["skills_bundle"]["release_id"])
-        if "matrix" in report:
-            print("Matrix", json.dumps(report["matrix"]))
         if "diagnostic" in report:
             print("Diagnostic", report["diagnostic"])
         print("Seconds", json.dumps(report["seconds"]))

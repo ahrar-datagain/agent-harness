@@ -4,6 +4,7 @@ test reaches the state of the machine it runs on, or a ticket program that is no
 import itertools
 import os
 import pwd
+import runpy
 import shutil
 import subprocess
 import sys
@@ -262,9 +263,22 @@ def _leave_the_home_of_this_machine(home: Path) -> None:
     for key, folder in CACHES.items():
         os.environ.setdefault(key, str(_CACHE / folder))
     os.environ["HOME"] = str(home)
+    # A run on another machine forbids it, so that the source stays as it was. Then each `harness` that a test starts would
+    # compile all of the program anew, which costs it a second. So it is kept outside the source, for all of this run.
+    os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+    os.environ["PYTHONPYCACHEPREFIX"] = sys.pycache_prefix = f"{home}/compiled"
+    sys.dont_write_bytecode = False
+
+
+def _refuse_too_many() -> None:
+    """The 101st test file runs nothing, and neither does one that is too long."""
+    at = Path(__file__).parent / "tests" / "limits.py"
+    if said := runpy.run_path(str(at))["wrong"](at.parents[1]):
+        raise pytest.UsageError("\n".join(said))
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    _refuse_too_many()
     # Before any test file is imported, because importing one runs its code.
     shell = dict(os.environ)
     home = tempfile.TemporaryDirectory(prefix="harness-tests-")

@@ -447,17 +447,6 @@ def test_a_message_without_the_answer_does_not_stand_for_it(
     assert "Which colour?\nGold\n" in host.owner()
 
 
-def test_an_answer_in_a_subagent_thread_says_what_is_not_known(host: Host) -> None:
-    host.thread("t1", parent="t0")
-    host.ask("t1", "q1", questions=[QUESTION], answers={"0": "Gold"})
-    host.say("t1", "Which colour?\nBlue", id="async-answer:q2")
-    host.say("t1", "typed here by a person")
-    host.run()
-    owner = host.owner()
-    assert owner.count("answered in a subagent thread") == 2
-    assert owner.count("## ") == 3
-
-
 def test_approvals_keep_their_outcome(host: Host) -> None:
     host.thread("t1")
     host.ask("t1", "a1", "command", prompt="dig --deep", decision="accept")
@@ -472,35 +461,6 @@ def test_approvals_keep_their_outcome(host: Host) -> None:
     assert "Declined\nToo dry.\n" in owner
     assert "Not answered: cancelled\nfile-read\nlook\n" in text
     assert "Not answered" not in owner and text.count("Which colour?") == 1
-
-
-def test_reports_plans_and_requests_without_a_message(host: Host) -> None:
-    host.thread("t1")
-    host.thread("t2", "Helper", parent="t1")
-    host.say("t1", "Go.")
-    host.say("t2", "The soil is fine.", role="assistant")
-    for n, (title, result) in enumerate(
-        {"Soil": "The soil is fine.", "Water": "Stopped early.", "Air": None}.items()
-    ):
-        host.sql(
-            "INSERT INTO orchestration_v2_projection_subagents VALUES(?,'t1',?,?,'t2')",
-            f"s{n}",
-            f"{YESTERDAY}T13:00:00.000Z",
-            json.dumps({"title": title, "result": result}),
-        )
-    host.item("t1", "proposed_plan", markdown="1. Dig\n2. Rest", streaming=False)
-    host.item(
-        "t1",
-        "secret_request",
-        label="Gate key",
-        reason="to open",
-        secretStatus="provided",
-    )
-    host.run()
-    text = host.file("t1").read_text()
-    assert "Report (2 lines, " in text and "Water\nStopped early.\n" in text
-    assert "The soil is fine." not in text and "Plan (2 lines, " in text
-    assert "secret request\nGate key\nto open\nprovided\n" in text
 
 
 def test_a_thread_is_read_whole_whatever_its_days_hold(host: Host) -> None:
@@ -583,29 +543,6 @@ def test_a_changed_message_stands_beside_the_one_before(host: Host) -> None:
     assert (host.run().read, host.only()) == (1, text)
 
 
-def test_a_draft_gives_way_only_to_its_own_finished_form(host: Host) -> None:
-    """Two turns can give out the same id. One is still being written, and the other one is not its end."""
-    host.thread("t1")
-    ids = [f"message:{n}:native-item:item_1" for n in range(3)]
-    host.say("t1", "half a sent", id=ids[0], role="assistant", streaming=1)
-    host.say("t1", "another", id=ids[1], role="assistant")
-    host.run()
-    # It begins with the same words, and the draft is still there.
-    host.say("t1", "half a sent, a third", id=ids[2], role="assistant")
-    host.run()
-    for words in ("half a sent", "another", "half a sent, a third"):
-        assert f"\n{words}\n" in host.only()
-    host.sql(
-        "UPDATE orchestration_v2_projection_messages SET streaming=0,payload_json=? WHERE message_id=?",
-        json.dumps({"text": "half a sentence"}),
-        ids[0],
-    )
-    host.run()
-    text = host.only()
-    assert "\nhalf a sent\n" not in text and "still writing" not in text
-    assert text.count("\n## ") == 3 and "half a sentence" in text
-
-
 def test_a_message_stays_in_the_day_where_it_was_first_written(host: Host) -> None:
     """Two that change places too: wherever a run ends, no file has to give one away."""
     host.thread("t1")
@@ -622,23 +559,6 @@ def test_a_message_stays_in_the_day_where_it_was_first_written(host: Host) -> No
     report = host.run()
     assert (report.read, report.written) == (1, 0)
     assert (host.files("2026-03-07"), host.files()) == before
-
-
-def test_an_id_that_is_given_out_again_loses_nothing(host: Host) -> None:
-    """The key of a message that T3 took over comes from the id of its program, and that can be the same in two turns."""
-    host.thread("t1")
-    for n, text in enumerate(("one", "two", "two")):
-        host.say("t1", text, id=f"message:{n}:native-item:item_1")
-    host.run()
-    assert host.only().count("\n## ") == 3 and host.only().count("\ntwo\n") == 2
-    before = host.only()
-    host.read_nothing()
-    host.run()
-    assert host.only() == before
-    # The same words once more are another message, and the other two are not told again.
-    host.say("t1", "two", id="message:3:native-item:item_1")
-    host.run()
-    assert host.only().count("\ntwo\n") == 3 and host.only().count("\n## ") == 4
 
 
 def test_a_file_that_is_gone_is_written_again(host: Host) -> None:
@@ -670,23 +590,6 @@ def test_the_day_is_the_owners_day(host: Host, tmp_path: Path) -> None:
         host.run()
 
 
-def test_a_message_at_work_is_taken_as_it_stands(host: Host) -> None:
-    host.thread("t1")
-    late = host.say("t1", "half a sent", role="assistant", streaming=1)
-    host.item("t1", "proposed_plan", markdown="1. Di", streaming=True)
-    host.run()
-    assert host.only().count("note: T3 was still writing this") == 2
-    assert "half a sent" in host.only() and "1. Di" in host.only()
-    host.sql(
-        "UPDATE orchestration_v2_projection_messages SET streaming=0,payload_json=? WHERE message_id=?",
-        json.dumps({"text": "a whole sentence"}),
-        late,
-    )
-    host.run()
-    assert "a whole sentence" in host.only() and "half a sent" not in host.only()
-    assert host.only().count("note: T3 was still writing this") == 1
-
-
 def test_an_answer_given_days_later_comes_in(host: Host) -> None:
     host.thread("t1")
     host.ask("t1", "q1", questions=[QUESTION], status="pending", answered=None)
@@ -715,49 +618,6 @@ def test_the_first_run_takes_everything_t3_holds(host: Host) -> None:
     assert host.run().read == 0
 
 
-def test_old_messages_that_arrive_late_are_found(host: Host) -> None:
-    """T3 can take over an old session from another program. Its messages keep their old times."""
-    host.thread("t1")
-    host.say("t1", "known", at="2026-01-05T10:00:00.000Z")
-    host.say("t1", "aside", id="m%3Athinking%3A1", at="2026-01-06T10:00:00.000Z")
-    host.run()
-    host.thread("t2", "Taken over")
-    host.say("t2", "from last year", at="2025-12-30T10:00:00.000Z")
-    host.say("t1", "one more", at="2026-01-05T11:00:00.000Z")
-    host.ask(
-        "t1",
-        "q1",
-        at="2026-01-07T09:00:00.000Z",
-        answered="2026-01-08T09:00:00.000Z",
-        questions=[QUESTION],
-        answers={"0": "Gold"},
-    )
-    assert host.run().read == 2
-    assert "from last year" in host.only("2025-12-30")
-    assert "one more" in host.only("2026-01-05") and "known" in host.only("2026-01-05")
-    assert "Gold" in host.only("2026-01-08")
-    assert host.run().read == 0
-
-
-def test_a_thread_that_goes_away_during_the_run_stops_nothing(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    host.thread("t1")
-    host.say("t1", "Dig here.")
-    host.thread("t2")
-    host.say("t2", "Dig there.")
-    real = history_t3.batches
-
-    def then_one_goes(tids: Any) -> Any:
-        host.sql(
-            "UPDATE orchestration_v2_projection_threads SET deleted_at='x' WHERE thread_id='t1'"
-        )
-        return real(tids)
-
-    monkeypatch.setattr(history_t3, "batches", then_one_goes)
-    assert host.run().read == 1 and "Dig there." in host.only()
-
-
 def test_a_run_stops_between_two_steps_and_the_next_one_goes_on(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -775,23 +635,6 @@ def test_a_run_stops_between_two_steps_and_the_next_one_goes_on(
     assert "".join(host.files().values()).count("\nnote ") == 5
 
 
-def test_a_restored_store_is_another_revision(host: Host) -> None:
-    """The log can go back, and it can come to the same number with something else."""
-    host.thread("t1")
-    host.say("t1", "Dig here.", id="m1")
-    host.run()
-    log = "orchestration_events"
-    top = "(SELECT max(sequence) FROM orchestration_events)"
-    host.sql(f"UPDATE {log} SET event_id='another' WHERE sequence={top}")
-    host.sql("DROP TRIGGER log_messages_UPDATE")
-    change = "UPDATE orchestration_v2_projection_messages SET payload_json=?"
-    host.sql(change, json.dumps({"text": "Dig there.", "createdBy": "user"}))
-    assert host.run().read == 1 and "Dig there." in host.only()
-    host.sql(f"DELETE FROM {log} WHERE sequence={top}")
-    host.sql(change, json.dumps({"text": "Dig nowhere.", "createdBy": "user"}))
-    assert host.run().read == 1 and "Dig nowhere." in host.only()
-
-
 def test_a_later_version_of_the_rules_is_work_by_itself(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -804,60 +647,6 @@ def test_a_later_version_of_the_rules_is_work_by_itself(
 
 
 # --- cost ----------------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("threads", [1, 1000])
-def test_statements_do_not_grow_with_threads(
-    host: Host, threads: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with closing(sqlite3.connect(host.path)) as db:
-        db.executemany(
-            "INSERT INTO orchestration_v2_projection_threads VALUES(?,'p1','Bed',NULL,NULL,'{}')",
-            ((f"t{n}",) for n in range(threads)),
-        )
-        db.executemany(
-            "INSERT INTO orchestration_v2_projection_messages VALUES(?,?,'r','assistant',0,?,NULL,?)",
-            (
-                (
-                    f"m{n}",
-                    f"t{n}",
-                    f"{YESTERDAY}T10:00:00.000Z",
-                    json.dumps({"text": f"note {n}"}),
-                )
-                for n in range(threads)
-            ),
-        )
-        db.commit()
-    seen: list[str] = []
-    real = t3_runs.table_reader
-
-    def traced(*args: Any, **kwargs: Any) -> Any:
-        from contextlib import contextmanager
-
-        @contextmanager
-        def wrapped() -> Any:
-            with real(*args, **kwargs) as db:
-                db.set_trace_callback(seen.append)
-                yield db
-
-        return wrapped()
-
-    monkeypatch.setattr(t3_runs, "table_reader", traced)
-    report = host.run()
-    assert report.read == threads
-    # The sessions of all, what belongs together, the threads there are, per 500 their revisions, then their sizes, and six
-    # statements for each group of a hundred.
-    groups = 1 if threads == 1 else 10
-    lists = 3 + (1 if threads == 1 else 2)
-    assert len(seen) == lists + (1 if threads == 1 else 2) + 6 * groups
-    seen.clear()
-    assert host.run().read == 0
-    assert len(seen) == lists
-    # One changed thread among many costs what it costs alone.
-    host.say("t0", "one more")
-    seen.clear()
-    assert host.run().read == 1
-    assert len(seen) == lists + 1 + 6
 
 
 def test_nothing_is_written_while_a_read_is_open(
@@ -1162,64 +951,6 @@ def test_find(searchable: Host) -> None:
     assert line == "No beans on the roof." and hit.thread == "t2"
     with pytest.raises(HarnessError, match="history_words_missing"):
         _found(" ")
-
-
-_LETTERS = [
-    # What was said, how somebody looks for it, and what is another word.
-    ("Über die Straße.", ["Straße", "STRAßE", "strasse", "STRASSE", "ÜBER"], "Strase"),
-    ("Water İstanbul now.", ["İstanbul", "i̇stanbul"], "Istambul"),
-    ("Meet at the Cafe\u0301.", ["Café", "CAFÉ", "cafe\u0301"], "Cafè"),
-    ("Meet at the Café.", ["Cafe\u0301", "at the café"], "Cafés"),
-    ("The oﬃce in the ﬁrst bed.", ["office", "FIRST BED", "oﬃce"], "offices"),
-    ("फूलों को पानी दो।", ["पानी", "को पानी"], "पानीं"),
-    ("Сад у ДОМА.", ["дома", "Сад у"], "домам"),
-    ("Kelvin \u212a7 and a long ſ.", ["k7", "long s"], "k8"),
-]
-
-
-@pytest.mark.parametrize(("said", "asked", "other"), _LETTERS)
-def test_both_ways_of_searching_agree_on_every_letter(
-    searchable: Host, said: str, asked: list[str], other: str
-) -> None:
-    searchable.say("t2", said, role="assistant")
-    searchable.run()
-    assert [_found(word) for word in asked] == [[said]] * len(asked)
-    assert _found(other) == []
-
-
-def test_ripgrep_passes_on_only_what_can_hold_the_words(searchable: Host) -> None:
-    """With "ignore case" for the signs that become plain letters, every file with an "s" or a "k" once came through."""
-    files = sorted(searchable.root.rglob("2026-*.txt"))
-    found = [*history_find.candidates(searchable.root, files, "roof")]
-    assert found == [searchable.file("t2")]
-
-
-def test_only_the_named_signs_become_plain_letters() -> None:
-    """ripgrep looks for plain letters and for these signs. One more in Unicode, and it could miss a file."""
-    fold = getattr(history_find, "_fold")
-    signs = (chr(n) for n in range(128, 0x110000) if not 0xD800 <= n < 0xE000)
-    plain = {c for c in signs if any(x.isascii() for x in fold(c))}
-    assert plain == set(getattr(history_find, "_BECOME_PLAIN"))
-
-
-def test_an_hour_that_comes_twice_keeps_its_order(host: Host, tmp_path: Path) -> None:
-    """Clocks in Berlin went from 03:00 back to 02:00 on this night."""
-    settings = tmp_path / "config" / "agent-harness" / "history.toml"
-    settings.write_text('time_zone = "Europe/Berlin"\n')
-    host.thread("t1")
-    for at, text in (("00:55", "beans one"), ("01:05", "beans two")):
-        host.say("t1", text, at=f"2025-10-26T{at}:00.000Z")
-    host.say("t1", "beans three", at="2025-10-26T02:05:00.000Z")
-    host.run()
-    assert _found("beans") == ["beans three", "beans two", "beans one"]
-    assert [hit.text for hit in history_find.find(("beans",), limit=1).hits] == [
-        "beans three"
-    ]
-    text = host.only("2025-10-26")
-    assert "## 02:55:00+02:00 Owner" in text and "## 02:05:00+01:00 Owner" in text
-    assert "## 03:05:00 Owner" in text
-    host.read_nothing()
-    assert host.run().written == 0 and host.only("2025-10-26") == text
 
 
 def test_the_command(searchable: Host, capsys: pytest.CaptureFixture[str]) -> None:

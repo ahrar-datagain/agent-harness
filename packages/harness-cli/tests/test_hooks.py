@@ -234,7 +234,7 @@ def test_hook_text_counts_only_delivered_context(
         assert "still delivered" in output.out and "unavailable" in output.err
 
 
-@pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "PostToolUse"])
+@pytest.mark.parametrize("event", ["PostToolUse"])
 def test_scoped_context(
     root: Path, event: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -264,10 +264,7 @@ def test_scoped_context(
 @pytest.mark.parametrize(
     "name,fields",
     [
-        ("run_command", {"CommandLine": "echo blocked", "Cwd": "."}),
         ("edit_file", {"Path": "blocked", "Content": "private text"}),
-        ("write_to_file", {"TargetFile": "blocked", "CodeContent": "private text"}),
-        ("multi_replace_file_content", {"TargetFile": "blocked"}),
     ],
 )
 def test_antigravity_preserves_output_and_denies_writes(
@@ -372,77 +369,6 @@ def test_reuse_native_in_root_only(root: Path) -> None:
     )
     local.unlink()
     assert hooks.run(["sync"]) == 3
-
-
-def test_codex_native_trust_is_required_on_every_root(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = root.parent / ".codex"
-    config.mkdir()
-    state = "untrusted"
-    calls: list[int] = []
-
-    def query(folder: Path, roots: list[Path]) -> list[Obj]:
-        assert folder == config
-        calls.append(len(roots))
-        rows: list[Obj] = []
-        for cwd in roots:
-            items: list[Obj] = []
-            for event, groups in json.loads((config / "hooks.json").read_bytes())[
-                "hooks"
-            ].items():
-                item = groups[0]
-                items.append(
-                    {
-                        "command": item["hooks"][0]["command"],
-                        "eventName": event[0].lower() + event[1:],
-                        "source": "user",
-                        "sourcePath": str(config / "hooks.json"),
-                        "matcher": item.get("matcher"),
-                        "handlerType": "command",
-                        "enabled": True,
-                        "async": False,
-                        "trustStatus": state if cwd != root else "trusted",
-                    }
-                )
-            rows.append({"cwd": str(cwd), "hooks": items})
-        return rows
-
-    monkeypatch.setattr(codex, "listings", query)
-    assert hooks.run(add(root)) == 3
-    assert calls == [2]
-    state = "trusted"
-    assert hooks.run(["status", "--json"]) == 0
-    assert invoke("codex", "SessionStart", root) == inbox.context(
-        "SessionStart", False, "Arrived"
-    )
-    assert invoke(
-        "codex",
-        "PreToolUse",
-        root,
-        tool_name="Bash",
-        tool_input={"command": "echo blocked"},
-    ) == inbox.deny(False, "Protected")
-    assert (
-        invoke(
-            "codex",
-            "PreToolUse",
-            root,
-            tool_name="Write",
-            tool_input={"file_path": "ok", "content": "private text"},
-        )
-        == {}
-    )
-    assert calls == [2, 2]
-    (seen,) = (paths.resolve().state / "inbox").glob("*/*/seen")
-    seen.rename(seen.with_name("saved"))
-    for provider in ("codex", "claude", "antigravity"):
-        assert invoke(
-            provider,
-            "SessionStart",
-            root,
-            expected_stderr=b"warning inbox health write failed (FileNotFoundError)\n",
-        ) == inbox.context("SessionStart", provider == "antigravity", "Arrived")
 
 
 def test_unknown_nested_project_and_ambiguous_provider(

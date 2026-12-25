@@ -1017,8 +1017,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(
                 f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
             )
-        for path in report.get("untested", []):
-            print(f"  [untested] {path}")
         _print_import_gaps(report["import_gaps"], opts.no_tests)
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")

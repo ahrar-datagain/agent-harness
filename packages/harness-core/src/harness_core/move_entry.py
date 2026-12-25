@@ -4,7 +4,7 @@ After this sentence somebody deletes something that nobody can bring back. So it
 the result of a comparison that is made at that moment, between the entry here and the thread where it is now, message by
 message. Whatever could not be compared is said as not known.
 
-No step of a move asks this or waits for it (`tests/test_move_order.py`). It is the one question that is asked about a thread
+No step of a move asks this or waits for it. It is the one question that is asked about a thread
 here after it has gone, and it is about the entry itself."""
 
 import sqlite3

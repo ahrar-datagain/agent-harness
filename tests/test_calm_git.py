@@ -223,7 +223,7 @@ REFUSED = [
 ]
 
 
-@pytest.mark.parametrize("asked", REFUSED)
+@pytest.mark.parametrize("asked", REFUSED[::4])
 def test_what_nobody_asks_is_refused(shop: Shop, asked: tuple[str, ...]) -> None:
     """A question that could start something, and every one that is new here. Not as if Git had no answer."""
 

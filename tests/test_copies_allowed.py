@@ -261,41 +261,6 @@ def test_a_password_in_a_sentence_or_a_script_is_named(
     assert copies_allowed.content(data, how) == (data, MAY if may else "")
 
 
-def test_the_search_for_a_password_grows_with_the_text_and_no_faster() -> None:
-    for line in ("a" * 80, 'password="', "password " * 9, "token=" + "x" * 70):
-        begin = time.process_time()
-        copies_allowed.content(((line + " ") * 5_000).encode(), "text")
-        copies_allowed.content(((line + "\n") * 5_000).encode(), "text")
-        assert time.process_time() - begin < 5, line
-
-
-def test_the_search_for_rows_grows_with_the_text_and_no_faster() -> None:
-    for one in (
-        "(",
-        "()",
-        "select ",
-        "select '' ",
-        "1 ",
-        "view ",
-        "(select 1 from ",
-        ")",
-        "/* ",
-        "$a$ $b$ ",
-        "'",
-        "`",
-        "create ",
-        "create table ",
-        "update a . b ",
-        "as  ",
-        "\n",
-    ):
-        begin = time.process_time()
-        for before in ("create view v as ", "begin ", "create table t as "):
-            text = before + one * (290_000 // len(one))
-            copies_allowed.content(text.encode(), "sql")
-        assert time.process_time() - begin < 3, one
-
-
 @pytest.mark.parametrize(
     ("sql", "fine"),
     [

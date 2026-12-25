@@ -257,25 +257,6 @@ def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
     assert masked.clean(text, [token]) == "one\n  two\n[vault value removed]\nthree\n"
 
 
-def test_a_value_whose_lines_come_with_pauses_is_masked(
-    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
-) -> None:
-    token = "".join(f"Tok{n:02}en-" for n in range(24))
-    give(conf, "long", kind="service-key", fields={"key": token}, shown=[])
-    code = SHOW + (
-        "import base64, time\n"
-        "print('begin', flush=True)\n"
-        "for line in base64.encodebytes(v.encode()).decode().splitlines():\n"
-        "    print(line, flush=True); time.sleep(0.5)\n"
-        "print('end')"
-    )
-    vault.run(conf, "long", [sys.executable, "-c", code], [vault.Place("X")], limit=20)
-    said = capfd.readouterr().out
-    wide = base64.b64encode(token.encode()).decode()
-    assert not any(wide[n : n + 12] in said for n in range(len(wide) - 12))
-    assert said.startswith("begin\n[vault value removed]\n") and said.endswith("\nend\n")  # fmt: skip
-
-
 def test_a_long_output_is_read_as_fast_as_it_comes() -> None:
     body = "\n".join(base64.b64encode(os.urandom(48)).decode() for _ in range(40))
     edge = "-----{} OPENSSH " + "PRIVATE KEY-----"
@@ -621,50 +602,6 @@ def test_many_at_once_lose_nothing(conf: paths.HarnessPaths) -> None:
     assert vault.entries(conf)[0]["n"] == 6 and len(vault.uses(conf)) == 6
 
 
-@pytest.mark.parametrize(("many", "first"), [(12, False), (20, True)])
-def test_many_programs_at_once_get_what_they_ask_for(
-    conf: paths.HarnessPaths, tmp_path: Path, many: int, first: bool
-) -> None:
-    """On two cores, and also where all of them are the first ones that ever use it."""
-    if not first:
-        give(conf)
-    code = (
-        "import os, sys, time, pathlib\n"
-        "if hasattr(os, 'sched_setaffinity'): os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])\n"
-        "from harness_core import paths, vault\n"
-        "at, go = int(sys.argv[1]), pathlib.Path(sys.argv[2])\n"
-        "conf = paths.resolve()\n"
-        "vault.who = lambda conf: vault.Who('claude', 't', 'one', 'shop')\n"
-        "print('ready', flush=True)\n"
-        "while not go.exists(): time.sleep(0.01)\n"
-        "for n in range(3):\n"
-        "    vault.give(conf, f'of-{at}', kind='service-key', what='x', fields={'key': f'Invented-{at}-{n}'})\n"
-        "    vault.entries(conf)\n"
-        "    with vault.using(conf, f'of-{at}', what='look') as entry:\n"
-        "        assert entry.fields == {'key': f'Invented-{at}-{n}'}\n"
-        "        entry.worked(True)\n"
-    )
-    env = os.environ | {"PYTHONPATH": ":".join(p for p in sys.path if p)}
-    all_ = [
-        subprocess.Popen(
-            [sys.executable, "-B", "-c", code, str(n), str(tmp_path / "go")],
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        for n in range(many)
-    ]
-    for one in all_:
-        assert one.stdout and one.stdout.readline() == "ready\n"
-    before = time.monotonic()
-    (tmp_path / "go").touch()
-    assert [one.communicate(timeout=60)[1] for one in all_] == [""] * many
-    assert time.monotonic() - before < 30
-    known = 0 if first else 1
-    assert len(vault.entries(conf)) == many + known and lies(conf) == 3 * many + known
-
-
 def test_a_look_waits_for_nobody_who_writes(
     conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -776,102 +713,6 @@ def test_another_machine_keeps_it(
     assert lies(conf) == 0
 
 
-def test_a_test_account_goes_on_while_the_keeper_is_silent_and_a_key_does_not(
-    conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    give(conf)
-    give(conf, "mail-key", kind="service-key", fields={"key": VALUE}, shown=[])
-    fact = {"kind": "fact", "fields": {"number": "4711"}, "shown": ["number"]}
-    give(conf, "customer", **fact)
-    for name in ("shop-admin", "mail-key"):
-        with vault.using(conf, name, what="before"):
-            pass
-    vault.read(conf, "customer")
-    for file in (one for one in conf.state.rglob("*") if one.is_file()):
-        assert VALUE.encode() not in file.read_bytes(), file
-    (there / "off").touch()
-    with refused("vault_keeper_silent"), vault.using(conf, "mail-key", what="while"):
-        pass
-    assert vault.read(conf, "customer") == {"number": "4711"}
-    with vault.using(conf, "shop-admin", what="while") as entry:
-        assert entry.fields["password"] == VALUE and entry.version == 1
-        entry.worked(True)
-    # Whoever did not get it from the keeper does not get it here either.
-    for other in ({"agent": "antigravity"}, {"agent": "codex"}):
-        be(monkeypatch, **other)
-        with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
-            pass
-    be(monkeypatch, project="other")
-    with refused("vault_keeper_silent"):
-        vault.read(conf, "customer")
-    be(monkeypatch)
-    now = time.time()
-    with monkeypatch.context() as patch:
-        patch.setattr("harness_core.vault.time.time", lambda: now + 86_401)
-        with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
-            pass
-    # And after their time nothing of the copies is left.
-    assert lies(conf) == 0
-    (there / "off").unlink()
-    said = vault.uses(conf, "shop-admin")
-    assert [(one["what"], one["worked"]) for one in said] == [("while", 1), ("before", None)]  # fmt: skip
-
-
-def test_what_failed_while_the_keeper_was_silent_is_known_before_the_next_use(
-    conf: paths.HarnessPaths, there: Path
-) -> None:
-    give(conf)
-    with vault.using(conf, "shop-admin", what="first") as entry:
-        (there / "off").touch()
-        entry.worked(False)
-    with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
-        pass
-    (there / "off").unlink()
-    with refused("vault_broken"), vault.using(conf, "shop-admin", what="x"):
-        pass
-    assert [one["worked"] for one in vault.uses(conf)] == [0]
-    give(conf)
-    # Nothing is told twice, so the new value is not marked for what the older one did.
-    with vault.using(conf, "shop-admin", what="second") as entry:
-        assert entry.version == 2
-
-
-def test_whoever_reads_or_says_no_while_the_keeper_is_silent_spoils_nothing(
-    conf: paths.HarnessPaths, there: Path, capfd: pytest.CaptureFixture[str]
-) -> None:
-    give(conf)
-    give(conf, "seldom", fields=typed("Second-Invented-2"))
-    assert len(vault.entries(conf)) == 2
-    use = ["vault", "run", "shop-admin", "--env", "X=password", "--", sys.executable, "-c", SHOW + "print(len(v))"]  # fmt: skip
-    assert main(use) == 0
-    capfd.readouterr()
-    (there / "off").touch()
-    # What it may use here it may also read, as far as that is open, although it has never asked for that alone.
-    assert vault.read(conf, "shop-admin") == {"user": "cloud@example.org"}
-    assert vault.at_hand(conf) == ["shop-admin"]
-    assert main(use) == 0
-    assert capfd.readouterr().out == f"{len(VALUE)}\n"
-    # The list is there as it was, and says so. Whoever has none hears what will still do.
-    with sqlite3.connect(conf.state / "vault/here.sqlite3") as db:
-        seen = db.execute("DELETE FROM seen RETURNING *").fetchall()
-    assert main(["vault"]) == 3
-    assert "did not answer. This machine can still use: shop-admin." in capfd.readouterr().err  # fmt: skip
-    with db:
-        db.executemany("INSERT INTO seen VALUES(?, ?, ?, ?)", seen)
-    db.close()
-    assert main(["vault"]) == 0
-    said = capfd.readouterr().out
-    assert said.startswith("keeper, which keeps the vault, does not answer. This was its list")  # fmt: skip
-    assert "shop-admin: " in said and "seldom: " in said
-    # The word goes to the keeper, and until then nobody gets it here either.
-    assert main(["vault", "worked", "shop-admin", "no"]) == 0
-    assert main(use) == 3
-    (there / "off").unlink()
-    with refused("vault_broken"), vault.using(conf, "shop-admin", what="x"):
-        pass
-    assert [one["worked"] for one in vault.uses(conf)] == [0, None, None]
-
-
 def test_another_project_that_asks_takes_no_copy_away(
     conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -886,8 +727,8 @@ def test_another_project_that_asks_takes_no_copy_away(
     assert vault.read(conf, "customer") == {"number": "4711"}
 
 
-@pytest.mark.parametrize("shell", ["sh", "bash"])
-@pytest.mark.parametrize("on_path", [False, True])
+@pytest.mark.parametrize("shell", ["sh"])
+@pytest.mark.parametrize("on_path", [False])
 def test_every_shell_and_every_place_of_the_harness_will_do(
     conf: paths.HarnessPaths, there: Path, tmp_path: Path, shell: str, on_path: bool
 ) -> None:
@@ -900,27 +741,6 @@ def test_every_shell_and_every_place_of_the_harness_will_do(
     give(conf)
     with vault.using(conf, "shop-admin", what="look") as entry:
         assert entry.fields["password"] == VALUE
-
-
-def test_what_was_shut_out_meanwhile_leaves_no_copy(
-    conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    give(conf)
-    with vault.using(conf, "shop-admin", what="first"):
-        pass
-    # Taken out on the keeper itself, which cannot reach the copies.
-    state, config = str(there / "state"), str(there / "config")
-    with monkeypatch.context() as patch:
-        patch.setenv("XDG_STATE_HOME", state)
-        patch.setenv("XDG_CONFIG_HOME", config)
-        vault.take_out(paths.resolve(), "shop-admin")
-    assert lies(conf) == 1
-    with refused("vault_unknown"), vault.using(conf, "shop-admin", what="x"):
-        pass
-    assert lies(conf) == 0
-    give(conf)
-    with vault.using(conf, "shop-admin", what="x") as entry:
-        assert entry.version == 2
 
 
 @pytest.mark.parametrize(

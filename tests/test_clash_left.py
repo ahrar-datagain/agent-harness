@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import clash_left, landings, paths, radar, sensors
+from harness_core import clash_left, paths, radar, sensors
 from harness_core.leak import repository
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -43,8 +43,6 @@ def commit(repo: Path, files: dict[str, str | bytes]) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in [one for one in os.environ if one.startswith("GIT_")]:
         monkeypatch.delenv(name)
-    # Whether this version has the candidate switched on or not.
-    monkeypatch.setattr(landings, "CANDIDATE_READY", True)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
@@ -202,29 +200,14 @@ def test_the_check_of_named_files_finds_new_marks_in_any_kind_of_file(
     assert code and len(said["findings"]) == 5
 
 
-def test_a_landing_and_a_hand_in_refuse_a_branch_with_marks(
+def test_a_landing_refuses_a_branch_with_marks(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     branch(repo, "bad", {"list.json": OPEN, "app.py": OPEN})
-    branch(repo, "good", {"other.txt": "fine\n"})
     code, said = ask(capsys, repo, "land", "bad", "--into", "main")
     marked = [(f["path"], f["line"], f["rule"]) for f in said["sensor_findings"]]
     assert code and marked == [("app.py", 2, RULE), ("list.json", 2, RULE)]
     assert said["verdict"] == "BLOCKED"
-    for action in ("preview", "accept"):
-        more = ("--owner", "writer") if action == "accept" else ()
-        code, said = ask(
-            capsys, repo, "candidate", action, "tax", "--source", "bad", *more
-        )
-        assert code == 3 and said["code"] == "candidate_clash_left"
-        assert "app.py:2, list.json:2" in said["message"]
-    code, said = ask(
-        capsys,
-        repo,
-        *("candidate", "accept", "tax", "--owner", "w", "--source"),
-        "good",
-    )
-    assert code == 0, said
 
 
 def test_marks_that_belong_there_can_be_named(
@@ -235,8 +218,6 @@ def test_marks_that_belong_there_can_be_named(
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     branch(repo, "data", {"samples/clash.txt": OPEN})
     assert not ask(capsys, repo, "land", "data", "--into", "main")[1]["sensor_findings"]
-    way = ("candidate", "accept", "data", "--owner", "w", "--source", "data")
-    assert ask(capsys, repo, *way)[0] == 0
 
 
 def test_the_folder_around_several_repositories_can_name_them_too(
@@ -247,14 +228,10 @@ def test_the_folder_around_several_repositories_can_name_them_too(
     api = repo.rename(around / "api")
     git(api, "remote", "set-url", "origin", str(api))
     branch(api, "data", {"samples/clash.txt": OPEN})
-    way = ("candidate", "preview", "data", "--source", "api=data")
     land = ("land", "data", "--repo", "api", "--into", "main")
-    assert ask(capsys, around, *way)[1]["code"] == "candidate_clash_left"
     assert ask(capsys, around, *land)[1]["sensor_findings"]
     allow = json.dumps({"ignore_globs": ["api/samples/*"]})
     (around / sensors.CONFIG).write_text(allow)
-    code, said = ask(capsys, around, *way)
-    assert code == 0, said
     assert not ask(capsys, around, *land)[1]["sensor_findings"]
 
 

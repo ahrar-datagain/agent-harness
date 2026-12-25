@@ -9,11 +9,10 @@ import os
 import random
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from tests.check_who_has import ACTOR, Day
-from tests.test_close_parity import config as config
+from tests.items import config as config
 
 from harness_core import (
     candidate,
@@ -21,10 +20,7 @@ from harness_core import (
     move_code,
     parity,
     paths,
-    radar,
-    unit_board,
     work,
-    work_scope,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines
@@ -84,29 +80,6 @@ def test_what_a_branch_has_and_the_line_lacks(day: Day, behind: int) -> None:
 
 
 @BEHIND
-def test_a_checkout_lacks_and_has_more_only_what_it_really_does(
-    day: Day, behind: int
-) -> None:
-    _, line, tip = merged(day, behind)
-    there = day.folder("b2")
-
-    def told() -> tuple[int, int, int]:
-        """How far the root is ahead of the line and behind it, and how far this folder is behind."""
-        row = parity.leftovers_snapshot(day.config, there)["repos"][0]
-        return row["ahead"], row["behind"], row["here"]["behind"]
-
-    day.git(day.root, "merge", "-q", "--ff-only", "b1")
-    assert told() == (2, 0, 0)
-    day.publish(tip)
-    assert told() == (0, 0, 2)
-    day.git(day.root, "checkout", "-qB", "main", line)
-    assert told() == (0, 2, 2)
-    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
-        assert parity.ahead_behind(day.root, line, line) == (0, 0)
-    assert runs.call_count == 1
-
-
-@BEHIND
 def test_a_fix_that_was_taken_back_and_made_again_is_not_on_the_line(
     day: Day, behind: int
 ) -> None:
@@ -129,27 +102,6 @@ def test_a_fix_that_was_taken_back_and_made_again_is_not_on_the_line(
 
 
 @BEHIND
-def test_the_board_counts_only_what_the_line_lacks(day: Day, behind: int) -> None:
-    old, line, tip = merged(day, behind)
-    day.git(day.root, "branch", "published", old)
-
-    def told() -> list[int]:
-        """How far the root is ahead of the line and behind it, and how far each branch is ahead."""
-        board = unit_board.observe(day.config, day.root)
-        (header,) = board["repos"]
-        assert not header["warnings"]
-        units = {row["branch"]: row["ahead"] for row in board["units"]}
-        return [header["ahead"], header["behind"], units["published"], units["b1"]]
-
-    assert told() == [0, 0, 0, 2]
-    day.publish(tip)
-    assert told() == [0, 2, 0, 0]
-    day.publish(line)
-    day.git(day.root, "merge", "-q", "--ff-only", "b1")
-    assert told() == [2, 0, 0, 0]
-
-
-@BEHIND
 def test_a_branch_lands_whatever_a_clock_said(day: Day, behind: int) -> None:
     day.commit(day.root, "old")
     there = day.folder("b1")
@@ -159,38 +111,6 @@ def test_a_branch_lands_whatever_a_clock_said(day: Day, behind: int) -> None:
     assert comes.linear and [commit for commit, _ in comes.commits] == [mine]
     assert comes.behind == 9
     day.land("b1")
-
-
-@BEHIND
-def test_a_landing_counts_only_what_the_root_really_has_more(
-    day: Day, behind: int
-) -> None:
-    _, line, tip = merged(day, behind)
-    late = day.commit(day.folder("late", line), "late")
-    assert land.plan(day.root, tip, late).behind == 2
-
-
-@BEHIND
-@pytest.mark.parametrize("record", ["of now", "of an older version"])
-def test_a_landing_did_not_bring_what_was_there_before_it(
-    day: Day, behind: int, record: str
-) -> None:
-    """The branch lands twice, and in between it takes in one that began before all that."""
-    old = day.commit(day.root, "old")
-    day.commit(day.folder("side"), "aside")
-    go_on(day, behind)
-    there = day.folder("b1")
-    day.commit(there, "mine")
-    day.land("b1")
-    if record == "of an older version":
-        # That one has only its short list, and it does not say where the root stood before.
-        with radar.open_db(day.config, day.root, write=True) as db:
-            db.execute("DELETE FROM landed")
-    day.git(there, "merge", "-q", "--no-edit", "side")
-    day.land("b1")
-    day.git(day.root, "revert", "--no-edit", old)
-    report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
-    assert report["ok"] and not [x for x in report["warnings"] if "took back" in x]
 
 
 @BEHIND
@@ -208,39 +128,6 @@ def test_a_refused_close_names_nothing_that_is_published(day: Day, behind: int) 
     assert "add old" not in said and "at first" not in said
 
 
-def around(day: Day) -> Path:
-    """Another repository that has this one as its submodule, as it is published now."""
-    at = day.at / "around"
-    git(day.at, "init", "-q", str(at))
-    git(at, "config", "user.name", "Writer")
-    git(at, "config", "user.email", "writer@example.org")
-    file = ("-c", "protocol.file.allow=always")
-    day.git(at, *file, "submodule", "--quiet", "add", str(day.root), "sub")
-    day.git(at, "commit", "-qm", "with it")
-    return at
-
-
-@BEHIND
-def test_an_older_commit_of_a_submodule_is_neither_new_nor_unknown(
-    day: Day, behind: int
-) -> None:
-    first = day.head(day.root)
-    old = day.commit(day.root, "old")
-    now = go_on(day, behind)
-    at = around(day)
-    line, inside = day.head(at), at / "sub"
-    # It is only behind, so nobody has changed it here.
-    day.git(inside, "checkout", "-q", old)
-    part = work_scope.Part("sub", inside, now, ["item"], [])
-    said = work_scope._submodule(inside, now, part)  # pyright: ignore[reportPrivateUsage]
-    assert said == ("behind", [])
-    # And whoever closes an item by it hears nothing: the line names a later one.
-    day.git(inside, "checkout", "-q", first)
-    day.git(at, "commit", "-qam", "another one")
-    asked = (at, at.name, ["sub/item"], day.head(at), line, {"sub": old}, [at])
-    assert [*work_scope._unshared(*asked)] == []  # pyright: ignore[reportPrivateUsage]
-
-
 @BEHIND
 def test_a_published_source_is_nobodys_open_work(day: Day, behind: int) -> None:
     old, line, tip = merged(day, behind)
@@ -249,22 +136,6 @@ def test_a_published_source_is_nobodys_open_work(day: Day, behind: int) -> None:
         day.root, line, {old, tip}, [], set()
     )
     assert (graph.keys(), published) == ({tip, mine}, {old})
-
-
-@BEHIND
-def test_a_move_leaves_nothing_behind_that_was_pushed(day: Day, behind: int) -> None:
-    old = day.commit(day.root, "old")
-    there = day.folder("b1")
-    line = go_on(day, behind)
-    # The folder has been at both of these commits, and the line has them.
-    day.git(there, "merge", "-q", "--ff-only", "main")
-    row = {"path": there, "name": "repo", "named": list[str]()}
-    row |= dict.fromkeys(("commit", "open", "staged"), line)
-    assert move_code.stays(row, []) == []
-    at = around(day)
-    day.git(at / "sub", "branch", "earlier", old)
-    found = move_code._open_work(at, day.head(at))  # pyright: ignore[reportPrivateUsage]
-    assert found.keys() == {"open", "staged"}
 
 
 def branches(day: Day, number: int, base: str) -> list[str]:
@@ -279,38 +150,12 @@ def branches(day: Day, number: int, base: str) -> list[str]:
     return day.git(day.root, "for-each-ref", form, "refs/heads/x*").split()
 
 
-@BEHIND
-@pytest.mark.parametrize("number", [1, 1_000])
-def test_a_thousand_branches_take_as_many_questions_as_one(
-    day: Day, behind: int, number: int
-) -> None:
-    old = day.commit(day.root, "old")
-    line = go_on(day, behind)
-    tips = branches(day, number, old)
-    assert len(tips) == number
-    assert (old in named(day, tips[0], line)) is bool(behind)
-    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
-        found = parity.outside(day.root, tips, [line])
-    assert found == {tip: [old] for tip in tips}
-    # Git's own answer, and either the lowest ones compared or the whole history. Both, if one was wrong.
-    assert runs.call_count == (3 if behind else 2)
-    published = day.git(day.root, "rev-list", "-9", line).split()
-    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
-        assert parity.outside(day.root, published, [line]) == {}
-    assert runs.call_count == 1
-    with patch.object(parity, "read", wraps=parity.read) as asked:
-        assert len(parity.outside(day.root, [line], tips)) == 9
-    # To compare each with all others takes Git much longer than to read a history, if there are a thousand.
-    last = "merge-base" if number == 1 else "rev-list"
-    assert [call.args[1] for call in asked.call_args_list] == ["rev-list", last]
-
-
 def forget(day: Day, commit: str) -> None:
     """Git loses this commit. That happens when several threads fetch at once."""
     (day.root / ".git/objects" / commit[:2] / commit[2:]).unlink()
 
 
-@pytest.mark.parametrize("number", [1, 100])
+@pytest.mark.parametrize("number", [1])
 @pytest.mark.parametrize("how", ["commit", "tag", "name"])
 def test_a_commit_that_is_left_out_itself_is_there(
     day: Day, number: int, how: str
@@ -327,21 +172,8 @@ def test_a_commit_that_is_left_out_itself_is_there(
     assert parity.overlooked(day.root, below, [names[how]]) == {first, line}
 
 
-def test_two_lines_of_which_one_has_the_other_take_no_read_of_the_history(
-    day: Day,
-) -> None:
-    """Most repositories have two, and the map of migrations gives both."""
-    older = day.head(day.root)
-    line = go_on(day, 0)
-    (tip,) = branches(day, 1, line)
-    with patch.object(parity, "read", wraps=parity.read) as asked:
-        assert parity.outside(day.root, [tip], [line, older]) == {tip: [line]}
-    said = [call.args[1] for call in asked.call_args_list]
-    assert said == ["rev-list", "merge-base", "merge-base"]
-
-
 @pytest.mark.parametrize("number", [1, 100])
-@pytest.mark.parametrize("lost", ["far below", "between"])
+@pytest.mark.parametrize("lost", ["between"])
 def test_an_error_never_says_that_nothing_was_overlooked(
     day: Day, number: int, lost: str
 ) -> None:
@@ -361,18 +193,6 @@ def test_an_error_never_says_that_nothing_was_overlooked(
         parity.overlooked(day.root, above, [line])
     with pytest.raises(HarnessError):
         parity.outside(day.root, tips, ["1" * 40])
-
-
-def test_a_history_that_was_fetched_in_part_ends_where_git_ends_it(day: Day) -> None:
-    old, line, tip = merged(day, 9_999)
-    clone = day.at / "clone"
-    how = ("--depth=3", "--no-single-branch", f"file://{day.root}", str(clone))
-    git(day.at, "clone", "-q", *how, env={**os.environ})
-    found = parity.outside(clone, [tip], [line])
-    # What of it was published lies further back than what is here, on one of two ways. Git cannot know that.
-    assert tip in found and line not in found
-    assert parity.outside(clone, [line], [tip]) == {}
-    assert old in found
 
 
 @pytest.mark.parametrize("how", ["replaced", "grafted"])

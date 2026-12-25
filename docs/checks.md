@@ -80,18 +80,6 @@ Ordinary source changes, added tests, a dependency update, a rebase or a differe
 
 The test result and clean-up are separate. A missing process-list observation is reported as “Clean-up could not be verified.” On macOS, verified cleanup means the first listing identified the group leader and a successful final listing found no group member left after the leader was collected. A process that deliberately leaves that group can escape that observation. Linux also checks children adopted by the recorder where supported.
 
-## Repeat the observer check
-
-Use a disposable source export with a fresh home and a temporary directory outside the copy. The chosen interpreter and all four pytest versions must be cached locally. Run the following from the root of the export, then repeat with `3.12` and `3.13`.
-
-```sh
-uv run --offline --frozen python packages/evidence/tests/observer_matrix.py --python 3.11
-```
-
-Run `observer_plugins.py` in the same folder for active coverage and async examples, or `observer_installs.py` for editable installs and a regular wheel. The optional `--workers` probe requires a locally cached pytest-xdist installation.
-
-The harness keeps its own interpreter. The project uses the selected Python. Each run checks a single approval across four pytest versions and runs the observer tests against each one.
-
 ## Limits and removal
 
 The check catches missing or filtered approved cases, skips, expected failures, repeated attempts and incomplete observation. It compares the commit, files, source origins, settings, hook files and plugins, and requires a complete saved report. A recorded result for another commit stays dated.

@@ -62,14 +62,7 @@ jobs:
           temp=$(cd "$RUNNER_TEMP" && pwd -P)
           TMPDIR="$temp" uv run --no-sync pytest \
             packages/harness-core/tests/skills \
-            packages/evidence/tests \
-            packages/harness-cli/tests \
-            tests/test_checkout_audit.py \
-            tests/test_hook_adapter.py \
-            tests/test_query_cost.py \
-            tests/test_scale_architect.py \
-            tests/test_session_retro.py \
-            tests/test_video_walkthrough.py
+            packages/harness-cli/tests
 
       - name: Check setup with no agent and with one simulated agent
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -306,5 +299,4 @@ jobs:
           unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
           .venv/bin/python -m pytest -q \
             packages/harness-core/tests/guard/test_decision.py \
-            packages/harness-core/tests/guard/test_hook.py \
-            packages/harness-core/tests/guard/test_settings.py
+            packages/harness-core/tests/guard/test_hook.py

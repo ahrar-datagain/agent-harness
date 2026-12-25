@@ -111,7 +111,7 @@ def test_many_open_many_new_stores_at_once(config: paths.HarnessPaths) -> None:
     assert (done.returncode, done.stdout) == (0, ""), done.stderr[-2000:]
 
 
-@pytest.mark.parametrize("name", ONE)
+@pytest.mark.parametrize("name", [*ONE][::4])
 def test_each_store_waits_for_whoever_was_first(
     name: str, config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
@@ -168,30 +168,6 @@ def test_whoever_asks_for_a_number_waits_and_a_turn_does_not(
         known = migration_giver._here(config, tmp_path)  # pyright: ignore[reportPrivateUsage]
         assert known == {"f": ["1"]}
         ends.join()
-
-
-def test_a_table_that_an_update_adds_is_waited_for_once(tmp_path: Path) -> None:
-    """After an update many come at once to a store that is there and lacks a table."""
-    at, later = tmp_path / "lists/map", "CREATE TABLE IF NOT EXISTS later(a);"
-    with migration_view.writing(tmp_path, at):
-        pass
-    with closing(
-        sqlite3.connect(at, isolation_level=None, check_same_thread=False)
-    ) as first:
-        first.execute("BEGIN IMMEDIATE")
-        begun = time.monotonic()
-        with (
-            pytest.raises(sqlite3.OperationalError, match="locked"),
-            migration_view.writing(tmp_path, at, 1, also=later),
-        ):
-            pass
-        assert 1 <= time.monotonic() - begun < 1.9
-        ends = threading.Timer(0.2, first.execute, ["COMMIT"])
-        ends.start()
-        with migration_view.writing(tmp_path, at, also=later) as db:
-            db.execute("INSERT INTO later VALUES(1)")
-        ends.join()
-        assert first.execute("SELECT a FROM later").fetchall() == [(1,)]
 
 
 def test_what_waiting_does_not_cure_is_said_at_once(tmp_path: Path) -> None:

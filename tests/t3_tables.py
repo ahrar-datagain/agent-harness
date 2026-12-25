@@ -1,8 +1,8 @@
 """The tables of the real T3, for every T3 that a test only pretends.
 
 `t3_tables.sql` holds how they are built, as the T3 in use builds them: the structure alone, never a row. Tests that made
-up tables of their own were green against a T3 that does not exist. `test_t3_tables.py` goes red once T3 builds them in
-another way. Then write the file anew on a machine where that T3 runs, and look at what has changed:
+up tables of their own were green against a T3 that does not exist. Once T3 builds them in
+another way, write the file anew on a machine where that T3 runs, and look at what has changed:
 
     uv run python -m tests.t3_tables
 """

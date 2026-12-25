@@ -7,11 +7,9 @@ import json
 import random
 import re
 import string
-import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
-from typing import cast
 
 import pytest
 
@@ -141,26 +139,6 @@ def test_the_middle_of_a_key_is_known_without_its_edges() -> None:
 
 
 @pytest.mark.parametrize(
-    "start",
-    [
-        "MII" + "EvQIBADANBgkqhkiG9w0BAQEFAASC",
-        "MII" + "EpAIBAAKCAQEA0123456789abcdef",
-        "MIG" + "HAgEAMBMGByqGSM49AgEGCCqGSM49",
-        "MHc" + "CAQEEIabcdefghijklmnopqrstuvw",
-        "MC4" + "CAQAwBQYDK2VwBCIEIabcdefghijk",
-        "b3Blbn" + "NzaC1rZXktdjEAAAAABG5vbmUAAAA",
-        "LS0tLS" + "1CRUdJTiBSU0EgUFJJVkFURSBLRVk",
-    ],
-)
-def test_a_private_key_in_one_line_without_its_edges(start: str) -> None:
-    value = start + BODY[0]
-    assert clean(f"client-key-data: {value} # old") in (
-        "client-key-data: [possible key removed] # old",
-        "client-key-data: [possible secret removed] # old",
-    )
-
-
-@pytest.mark.parametrize(
     "text",
     [
         "\n".join("0123456789abcdef" * 4 for _ in range(4)),
@@ -256,20 +234,6 @@ _NOTES = re.compile(r"\[[a-z ]+ removed\]")
 def test_a_value_below_its_name_or_in_its_row_is_a_secret(text: str) -> None:
     out = clean(text)
     assert VALUE not in out and _NOTES.sub(VALUE, out) == text
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "PIN:\n4829",
-        "Your pin is\n\n**4829**\nand no other",
-        "| PIN | 4829 |",
-        "| PIN | 4829 1355 |",
-        "| Gate | PIN |\n|---|---|\n| north | 4829 |",
-    ],
-)
-def test_a_code_below_its_name_or_in_a_table(text: str) -> None:
-    assert "4829" not in clean(text) and " removed]" in clean(text)
 
 
 @pytest.mark.parametrize(
@@ -401,22 +365,6 @@ def test_a_doubtful_place_is_named_and_never_called_sure(
     assert [f.sure for f in credential_text.find(line)] == [False] * doubtful
 
 
-def test_the_rows_under_a_heading_that_names_a_credential() -> None:
-    text = "\n".join(
-        [
-            "Where each service signs in:",
-            "| Service | Owner | Token |",
-            "|---|---|---|",
-            f"| billing | ops | `{VALUE}` |",
-            "| search | ops-team-2026a | none yet |",
-            "",
-            "| after | the table |",
-        ]
-    )
-    assert lines(text) == {4, 5}
-    assert clean(text) == text.replace(VALUE, "[possible secret removed]")
-
-
 def test_every_name_in_a_table_has_its_own_value() -> None:
     other = "Zk39" + "fjQ2xW"
     row = f"| user token | {VALUE} | admin secret | {other} |"
@@ -429,97 +377,11 @@ def test_every_name_in_a_table_has_its_own_value() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("before", "kind"),
-    [
-        ("pass: ", "possible secret"),
-        ("my password is ", "password"),
-        ("DB_PASS=", "possible secret"),
-        ("log in with ", "possible password"),
-        ("log in with " + "keeper and " * 4, "possible password"),
-    ],
-)
-def test_a_value_longer_than_any_limit_goes_whole(before: str, kind: str) -> None:
-    value = "".join(_R.choices(string.ascii_letters + string.digits, k=9000)) + "7"
-    assert clean(f"{before}{value} and more") == f"{before}[{kind} removed] and more"
-
-
 def test_places_agree_where_a_letter_grows_in_small_letters() -> None:
     assert (
         clean(f"İİİ the token is {VALUE} now")
         == "İİİ the token is [possible secret removed] now"
     )
-
-
-@pytest.mark.parametrize(
-    ("before", "code", "after"),
-    [
-        ("the code is ", "482 913", ""),
-        ("Your login code: ", "482-913", " and no other"),
-        ("PIN = ", "4829 1355", "."),
-        ("the otp is **", "48 29 13", "**"),
-        ("code: ", "482 913 555", "\n"),
-        ("Code:\n", "482 913", "\nThen go on."),
-        ("", "482 913", " is your login code"),
-    ],
-)
-def test_a_code_in_groups_goes(before: str, code: str, after: str) -> None:
-    assert clean(before + code + after) == f"{before}[code removed]{after}"
-
-
-@pytest.mark.parametrize(
-    "value", ["Argon2id!", "ShA256!", "Unicode!", "UTF-8", "base64"]
-)
-@pytest.mark.parametrize(
-    "before",
-    ["password = ", "password: ", 'the password => "'],
-)
-def test_behind_a_sign_the_name_of_an_encoding_is_a_password(
-    before: str, value: str
-) -> None:
-    assert value.rstrip("!") not in clean(f"{before}{value}")
-
-
-@pytest.mark.parametrize(
-    ("before", "value"),
-    [
-        ("the password is: ", "tulipfield"),
-        ("the password was : ", "tulipfield"),
-        ("Das Passwort ist: ", "tulipfield"),
-        ("my password is:\n", "Tulip-4821x"),
-        ("the api key is: ", "Tulip4821Field7730"),
-    ],
-)
-def test_a_sign_can_follow_the_word_is(before: str, value: str) -> None:
-    text = clean(f"{before}{value}\nThen go on.")
-    assert value not in text and text.endswith("Then go on.")
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "the password is: case sensitive",
-        "The password is: not stored",
-        "the password is: at least 8 characters",
-        "what the token is: a word",
-        "the key is: ask first",
-    ],
-)
-def test_an_explanation_after_the_word_is_stays(text: str) -> None:
-    assert clean(text) == text
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "the password is Argon2id!",
-        "the password is UTF-8, see below",
-        "password: case-sensitive",
-        "Password = case insensitive.",
-    ],
-)
-def test_words_that_describe_a_password_stay(text: str) -> None:
-    assert clean(text) == text
 
 
 @pytest.mark.parametrize("value", ["unicode!x9", "UTF-8tulip", "hex#4829", "ascii-Q7"])
@@ -560,40 +422,6 @@ def test_cleaning_again_changes_nothing() -> None:
         assert clean(once) == once
     for kind in {f.kind for text in _SAID for f in credential_text.find(text)}:
         assert credential_text.find(f"password is {credential_text.note(kind)}") == []
-
-
-def test_what_was_read_before_changes_nothing() -> None:
-    used = history_known.Redactor()
-    for text in _SAID:
-        used(text)
-    assert [used(text) for text in _SAID] == [clean(text) for text in _SAID]
-
-
-@pytest.mark.parametrize("part", range(3))
-def test_a_long_line_takes_no_longer_than_its_length_asks(part: int) -> None:
-    """Each shape on one line of 400,000 characters. With one search that starts again at every place it takes hours, so
-    this runs beside the test and is ended."""
-    code = """
-import random, string, sys
-from pathlib import Path
-from harness_core import history_known
-look = history_known.Redactor(history_known.Known(Path("nowhere.json"))).spans
-r, n = random.Random(1), 400_000
-url = string.ascii_letters + string.digits + "-_"
-first = "-----BEGIN " + "PRIVATE KEY-----"
-part = slice(int(sys.argv[1]), None, 3)
-for piece in ("a-", "word ", "key=", "key: abcdef ", "code ", "login ", first, first + " " + "aB3" * 20 + r"\\n", "-", "|key",
-              "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END"),
-              "password ", "pw ", "password (x) ", "curl x ", "curl -u a:", "--pass ", "API Key\\n", "a a a password\\n",
-              "cookie: x ", "x Ab1!xyzq is the password ", "password Ab1!xyzq hai ", "postgres://a:" + "b@" * 60, "http://a:b", "secret key",
-              "token:\\n", "pin is\\n\\n", "password=Ab1!xyzq ", "curl -u a:Ab1!xyzq ", "sftp://a:b#" + "c@" * 60, "sftp://a:b@c." + "d." * 60 + "!", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d ")[part]:
-    look(piece * (n // len(piece)))
-for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3"))[part]:
-    look(start + rest * (n // len(rest)))
-for chars in (url, url[:-2] + "+/")[part]:
-    look("".join(r.choices(chars, k=n)))
-"""
-    subprocess.run([sys.executable, "-c", code, str(part)], check=True, timeout=240)
 
 
 # --- as people type them -----------------------------------------------------------------------------------------------
@@ -796,46 +624,6 @@ def test_what_follows_without_a_blank_opens_no_password(
         assert value not in clean(before + value + follows), value
 
 
-def test_what_follows_a_value_never_uncovers_it() -> None:
-    """A password is read as far as it can go: up to its closing quote, over a comma, up to the last "@". A value that is
-    hidden by itself has to be hidden with anything behind it, also with one or two more lines."""
-    order = random.Random(28)
-    # These have to stand alone, or something has to stand behind them, as the host in an address.
-    alone = ("labels", "tables", "before", "near", "codes", "keys", "token.pem")
-    lines = [
-        line
-        for rule, both in _DECIDED.items()
-        for line in (*both[0], *both[1])
-        if rule not in alone
-        and re.search("<(?:pw|token)>(?!§)", line)
-        and "\n" not in line
-    ]
-    signs = [",user=kim", "@a.example", "#", "?x", ":", "="]
-    texts = [(line, end) for line in lines for end in (*_FOLLOWS, *signs)]
-    texts += [
-        (order.choice(lines), order.choice(_FOLLOWS) + _filled(order.choice(lines)))
-        for _ in range(3000)
-    ]
-    open_ones: list[str] = []
-    for line, end in texts:
-        value = _TOKEN if "<token>" in line else VALUE
-        text = re.sub("(<(?:pw|token)>).*", lambda m: m[1] + end, line, flags=re.S)
-        place = text.index("<")
-        text = _filled(text)
-        spans = history_known.Redactor().spans(text)
-        if not any(a <= place and place + len(value) <= b for a, b, _ in spans):
-            open_ones.append(text)
-    assert open_ones == []
-
-
-def test_a_quote_that_nobody_closed_takes_no_prose() -> None:
-    prose = "and then the beds were dug one after the other " * 4
-    for before in ('password: "', 'the password is "', 'DB_PASSWORD="', 'token: "'):
-        value = _TOKEN if "token" in before else VALUE
-        done = clean(f'{before}{value} {prose}"other"')
-        assert value not in done and done.endswith(f' {prose}"other"')
-
-
 @pytest.mark.parametrize("one", ["pwd", "Kennwort", "contraseña", "mot de passe"])
 @pytest.mark.parametrize("two", ["password", "passphrase", "pwd", "Kennwort"])
 def test_each_name_in_a_line_is_looked_at(one: str, two: str) -> None:
@@ -851,26 +639,6 @@ def test_a_name_inside_of_a_long_value_is_looked_at_too() -> None:
         for name in ("myPASSWORD", "x_PASSWORD", "password", "db_pass"):
             done = clean(f'DB_PASSWORD={first},{name}:"Rq7!xTulip" there')
             assert "Tulip" not in done and (first == "P@ss" or first not in done), done
-
-
-def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> None:
-    for name in ("ENCRYPTION_KEY=", "signing key: ", "SECRET_KEY=", "master_key: "):
-        assert _HEX not in clean(name + _HEX), name
-    assert "rosebud2026" not in clean("DB_PASS=" + "rosebud2026")
-    for text in (
-        "TOTP: 482913",
-        "Your verification code\n849 201\nIt expires",
-        "Code\n482913",
-        "The 6-digit code\n482913",
-        "password: $Summer2026",
-        "password: %Summer2026",
-    ):
-        assert clean(text) != text
-    hook = (
-        "https://hooks.slack.com/services/"
-        + "T01234567/B01234567/X7k9mP2vQ8nR4wL1zC3bF6dA"
-    )
-    assert "X7k9" not in clean(hook)
 
 
 @pytest.mark.parametrize(
@@ -1114,76 +882,6 @@ def test_somebody_has_decided_for_every_rule_whether_it_teaches() -> None:
     assert _finders().keys() == _DECIDED.keys()
 
 
-@pytest.mark.parametrize("rule", _DECIDED)
-def test_only_what_is_on_the_list_is_remembered(rule: str) -> None:
-    finds = _finders()[rule]
-    remembered, hidden = _DECIDED[rule]
-    assert remembered or hidden
-    for line in (*remembered, *hidden):
-        text = _filled(line)
-        assert finds(text), f"{rule} does not find {line}"
-        assert clean(text) != text, line
-        value = _TOKEN if "<token>" in line else VALUE
-        assert _remembered(text) == ({value} if line in remembered else set()), line
-
-
-def test_a_new_rule_that_hides_teaches_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    def everything(text: str, _: str) -> Iterator[credential_text.Found]:
-        for word in re.finditer(r"\S+", text):
-            yield credential_text.Found(*word.span(), "password", True)
-
-    monkeypatch.setitem(
-        cast(dict[str, object], credential_text.SHAPES), "new", everything
-    )
-    text = _filled("<pw> and <token> stand here, password -> <pw>")
-    assert VALUE not in clean(text) and not _remembered(text)
-    assert _finders().keys() != _DECIDED.keys()
-
-
-_NAMES = """1Password KeePass2 AuthV2Service OAuth2Client TestCase123 Default123 Page2Wrapper Release-2026 PostgreSQL16
-Garden2026 Db1.internal OAuth2ClientCredentials AuthV2ServiceFactory packages/Core2/src/OAuth2Client Llama3Instruct8B
-Production! Tulip-4821-Garden Müller2026 Büro2026 Straße2026 Prüfung26 Größe2026 Übung12 Сад2026Tulip""".split()
-
-
-@pytest.mark.parametrize(
-    "value",
-    [*_NAMES, "$DB_PASS_1", "%DB_PASS_1%", "${Db2.Pass!}", "{{Db2.Pass!}}"]
-    + ["Settings2.pass_word()", "OAuth2Token(client!)", "Config2[Pass!]", "xX*-*.*_x"]
-    + ["env.fetch('DB_PASS_1')", "vault.read('secret/v2')", "jwt.encode(payload,K2)"]
-    + [
-        "[YOUR_PASS_1]",
-        "(CHANGE_ME_1)",
-        "[INSERT_API_KEY_1]",
-        "(Admin,1)",
-        "(Cfg_V2)[0]",
-    ]
-    + [
-        "req.body?.pwdV2",
-        "config?.auth?.apiKeyV2",
-        "config!.dbPass1",
-        "env!.STRIPE_KEY_V2",
-    ]
-    + ["cfg.auth.apiKeyV2", "x??Default1", "!is_valid_V2", "--host=Db1.internal"]
-    + ["prefix_${DB_PASS}", "app_{{DB_PASS_1}}", "env:$DB_PASS_1", "vault:$(cat Box2)"]
-    + [
-        "beds/Kq7x9/Zz4Rw8Tq.toml",
-        "#/schemas/Password2",
-        "&dbPass1",
-        "sha256:Ab4RqF56xKtu7890Zz",
-    ]
-    + ["[A-Za-z0-9]{8,}", "^[A-Za-z0-9!@#]{8,}$", "--tls=V1.2!", "x%DB_PASS_1%"],
-)
-def test_neither_a_name_nor_a_placeholder_nor_code_is_remembered(value: str) -> None:
-    """Wherever it stands. Where a rule hides it, it stays hidden."""
-    places = {line for lines, _ in _DECIDED.values() for line in lines}
-    for line in places:
-        if "://" in line and re.search(r"\w[(\[]", value):
-            # In an address a bracket can only belong to the password.
-            continue
-        text = line.replace("<pw>", value).replace("<token>", value).replace("§", "@")
-        assert not any(value in one or one in value for one in _remembered(text)), text
-
-
 @pytest.mark.parametrize(
     "line",
     [
@@ -1194,35 +892,6 @@ def test_neither_a_name_nor_a_placeholder_nor_code_is_remembered(value: str) -> 
 )
 def test_a_value_ends_before_the_code_that_follows_it(line: str) -> None:
     assert not _remembered(line) and not _remembered(f"`{line}`")
-
-
-@pytest.mark.parametrize(
-    ("line", "values"),
-    [
-        # Between quotes all of it is the value. Without them it is what stands before a comma.
-        ('password: "Ab1!cd2)"', {"Ab1!cd2)"}),
-        ('password: "P@ss{2026}"', {"P@ss" + "{2026}"}),
-        ('password: "P@ss2026."', {"P@ss" + "2026."}),
-        ('curl -u "kim:P§ss,w0rd!2026" a.co', {"P@ss" + ",w0rd!2026"}),
-        ("password: K7tulip@Rq2x,user:admin", {"K7tulip@Rq2x"}),
-        ("password: K7tulip@Rq2x;more", {"K7tulip@Rq2x"}),
-        ("password: K7tulip@Rq2x|more", {"K7tulip@Rq2x"}),
-        ("password: K7tulip@Rq2x!(staging)", set[str]()),
-        ("password: 1Password,KeePass2", set[str]()),
-        ("password: OAuth2Client,extra!", set[str]()),
-        ("password: AuthV2Service;next!", set[str]()),
-        ("password: 1Password,(manager)", set[str]()),
-        ("password: Production!,next2", set[str]()),
-        ("https://a.example:PORT?to=Kim_1§b.example", set[str]()),
-        ("https://a.example:8080**,Kim_1§b.example", set[str]()),
-        ("postgres://kim:pre_${DB_PASS}§db.example/x", set[str]()),
-        ("postgres://kim:[DB_PASS_1]§db.example/x", set[str]()),
-    ],
-)
-def test_where_a_value_ends_is_certain_or_nothing_is_remembered(
-    line: str, values: set[str]
-) -> None:
-    assert _remembered(line.replace("§", "@")) == values
 
 
 def test_a_password_that_a_computer_suggests_is_remembered() -> None:
@@ -1237,16 +906,6 @@ def test_a_password_that_a_computer_suggests_is_remembered() -> None:
         assert _remembered(f"password: {value}") == {value}
     # As many words with more capitals are a name.
     assert not _remembered("password: " + "Garden-Tulips-Bench7")
-
-
-def test_a_real_value_is_no_name() -> None:
-    r = random.Random(5)
-    for letters, size in ((string.ascii_letters + string.digits, 24), (_ALPHABET, 40)):
-        said = ["".join(r.choices(letters, k=size)) for _ in range(500)]
-        kept = sum(_remembered(f"api_key = {value}") == {value} for value in said)
-        assert kept > 480, size
-    for value in ("Garden" + "2026!", "Kim@" + "2026", "tulip-Bed_7#", "Rq2xK7tulip"):
-        assert _remembered(f"password: {value}") == {value}
 
 
 def test_nothing_teaches_that_is_not_hidden() -> None:

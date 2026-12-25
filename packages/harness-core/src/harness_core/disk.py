@@ -8,7 +8,7 @@ where no timer runs. One look a night (`disk_look`) says who has taken the space
 
 The rate is the middle one of the last three days. A clean-up by hand ends the days that count, so it hides nothing, and one
 busy day after it is no alarm. What goes within 24 hours counts by itself only if as much again would reach the floor. That was
-tried on 49 days of a machine that got tight three times (`tests/test_disk.py` has them)."""
+tried on 49 days of a machine that got tight three times."""
 
 import os
 from collections.abc import Mapping, Sequence

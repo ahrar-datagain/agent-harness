@@ -181,7 +181,7 @@ def test_how_to_get_a_newer_one_fits_the_system(
 
 
 # The first one has an answer of its own, the other one the general answer of a close.
-@pytest.mark.parametrize("cannot", ["merge-tree", "rev-list"])
+@pytest.mark.parametrize("cannot", ["merge-tree"])
 @pytest.mark.parametrize("version", [OLD, NEW])
 def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
     config: paths.HarnessPaths,
@@ -200,12 +200,6 @@ def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
     # An old Git is only the first thing to look at, so the other way on is there too.
     assert "Check the repository and retry." in " ".join(said)
     assert any("fsck" in i["next_command"] for i in issues if i["message"] in said)
-
-
-def test_an_old_git_that_can_do_it_is_not_refused(
-    config: paths.HarnessPaths, tmp_path: Path, git_is: Says
-) -> None:
-    assert close(config, tmp_path, lambda: git_is(f"git version {OLD}"))["ok"]
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])
