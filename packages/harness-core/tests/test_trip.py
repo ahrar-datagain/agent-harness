@@ -14,6 +14,7 @@ from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 
@@ -771,6 +772,80 @@ def test_auto_without_a_store_uses_one_fresh_copy(
     assert code == 6 and log.read_text() == "content\n"
     assert "workplace" not in results.read_report(report)
     wait_for(world.nothing_left)
+
+
+def test_downloads_keep_the_newest_entries_across_tools_after_the_last_user(
+    tmp_path: Path,
+) -> None:
+    packages = tmp_path / "packages"
+    root = tmp_path / "places"
+    downloads = root / "downloads"
+    old = downloads / "npm/old"
+    middle = packages / "wheel"
+    new = downloads / "npm/new"
+    for n, item in enumerate((old, middle, new), 1):
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b"x" * 65536)
+        os.utime(item, (n, n))
+    outside = tmp_path / "untouched"
+    outside.mkdir()
+    (outside / "file").write_bytes(b"x" * 65536)
+    (downloads / "pnpm").symlink_to(outside)
+    with workplace.downloads(root, packages, Path("uv"), most=160000):
+        with workplace.downloads(root, packages, Path("uv"), most=160000):
+            pass
+        assert old.exists()
+    assert not old.exists() and middle.exists() and new.exists()
+    with workplace.downloads(root, packages, Path("uv"), most=90000):
+        pass
+    assert not middle.exists() and new.exists() and (outside / "file").exists()
+
+
+def test_an_evicted_wheel_can_be_installed_again(tmp_path: Path) -> None:
+    packages = tmp_path / "packages"
+    uv = Path(shutil.which("uv") or "uv")
+    wheels = list[Path]()
+    for name in ("first", "other"):
+        wheels.append(tmp_path / f"{name}-1-py3-none-any.whl")
+        info = f"{name}-1.dist-info/"
+        with ZipFile(wheels[-1], "w") as wheel:
+            wheel.writestr(info + "WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n")
+            wheel.writestr(
+                info + "METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: 1\n"
+            )
+            wheel.writestr(info + "RECORD", f"{name}.py,,\n")
+            wheel.writestr(name + ".py", b"#" * (1 << 20))
+
+    def install(folder: str) -> None:
+        subprocess.run(
+            [
+                uv,
+                "pip",
+                "install",
+                "--offline",
+                "--no-deps",
+                "--cache-dir",
+                packages,
+                "--python",
+                sys.executable,
+                "--target",
+                tmp_path / folder,
+                *wheels,
+            ],
+            cwd=tmp_path,
+            check=True,
+            timeout=15,
+        )
+
+    install("a")
+    old, new = (next(packages.glob(f"archive-v*/*/{n}.py")) for n in ("first", "other"))
+    for path in (*old.parent.rglob("*"), old.parent):
+        os.utime(path, (1, 1))
+    with workplace.downloads(tmp_path / "places", packages, uv, most=1600000):
+        pass
+    assert not old.exists() and new.exists()
+    install("b")
+    assert (tmp_path / "b/first.py").is_file() and new.exists()
 
 
 def test_an_unstartable_command_keeps_its_place_without_retrying(

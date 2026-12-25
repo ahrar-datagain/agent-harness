@@ -35,7 +35,7 @@ import time
 import zlib
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import InvalidStateError
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -49,7 +49,6 @@ from harness_core.processes import finish_group
 from harness_core.room import Room
 from harness_core.room import look as look_here
 from harness_core.run_service import (
-    GIB,
     LEAST,
     OUTCOME,
     Ask,
@@ -913,7 +912,8 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
 
     threading.Thread(target=listen, daemon=True).start()
     try:
-        done = _run(line, own, job, stop, trouble, turn)
+        with ExitStack() as active:
+            done = _run(line, own, job, stop, trouble, turn, active)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
         done = never_made(error)
@@ -973,6 +973,7 @@ def _run(
     stop: Stop,
     trouble: Sequence[str],
     turn: parts.Turn | None,
+    active: ExitStack,
 ) -> Outcome:
     """Get a place, then ask for the content. The rest is done by one service, with its limits and its end.
 
@@ -1036,6 +1037,12 @@ def _run(
         return done
 
     def ask() -> None:
+        # Waiting for room must not keep other runs' downloads alive.
+        active.enter_context(
+            workplace.downloads(
+                workplace.ROOT.expanduser(), own.parent / "packages", uv
+            )
+        )
         line.send(b"s", b"content")
 
     if turn and not Room(paths.resolve()).limits.shared_sets:
@@ -1123,7 +1130,6 @@ def step(folder: str, name: str, into: str) -> int:
     if name == "environment":
         if (source / "uv.lock").exists():
             uv = job["uv"]
-            _trim(own.parent / "packages", Path(uv))
             os.chdir(source)
             os.execv(uv, [uv, "sync", "--locked", "--quiet"])
         return 0
@@ -1263,16 +1269,6 @@ def _prepare(job: Mapping[str, Any], source: Path, kept: Path) -> int:
         if code != 0:
             return 1
     return 0
-
-
-def _trim(store: Path, uv: Path, most: int = 3 * GIB) -> None:
-    """Downloaded packages stay for the next trip, up to 3 GB. Then all of them go."""
-    if store.exists():
-        used = subprocess.run(["du", "-sk", store], capture_output=True, check=False)
-        if used.returncode == 0 and int(used.stdout.split()[0]) * 1024 > most:
-            clean = [uv, "cache", "clean", "--quiet", "--cache-dir", store]
-            with suppress(subprocess.TimeoutExpired):
-                subprocess.run(clean, check=False, timeout=60)
 
 
 def _short(own: Path, where: Path) -> Path:

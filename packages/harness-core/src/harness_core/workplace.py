@@ -23,7 +23,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -34,6 +34,7 @@ from harness_core.errors import HarnessError
 from harness_core.files import read_state
 from harness_core.paths import safe_name
 from harness_core.processes import finish_group
+from harness_core.run_service import GIB
 
 if TYPE_CHECKING:
     from harness_core.run_service import Stop
@@ -376,6 +377,86 @@ def _all_away(root: Path, place: Path) -> None:
 
 
 # --- packages -------------------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def downloads(
+    root: Path, packages: Path, uv: Path, most: int = 3 * GIB
+) -> Generator[None]:
+    """Trips share downloads. Only the last user may evict entries, including after a failed command."""
+    lock = root / "downloads.lock"
+    with ExitStack() as held:
+        try:
+            held.enter_context(_lock(lock, fcntl.LOCK_SH))
+        except OSError as error:
+            # A fresh copy can still run when the workspace store is unavailable.
+            print(f"workplace: cannot lock downloads ({error})", file=sys.stderr)
+            yield
+            return
+        try:
+            yield
+        finally:
+            held.close()
+            try:
+                with _lock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB) as alone:
+                    if alone:
+                        _trim(root / "downloads", packages, uv, most)
+            except (HarnessError, OSError, ValueError, subprocess.SubprocessError) as error:  # fmt: skip
+                print(f"workplace: cannot trim downloads ({error})", file=sys.stderr)
+
+
+def _trim(node: Path, packages: Path, uv: Path, most: int) -> None:
+    """Keep whole cache entries. One disk walk counts their bytes and newest modification times."""
+    roots = [p for p in (node, packages) if p.is_dir(follow_symlinks=False)]
+    if not roots:
+        return
+    sizes = subprocess.run(
+        ["du", "-al", "-d2", "-B1", "-0", "--time", "--time-style=+%s%N", "--", *roots],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+
+    def group(path: Path) -> bool:
+        # Keep stores like npm's _cacache intact. uv has a separate archive per wheel.
+        return path.parent == node or path.name.startswith("archive-v")
+
+    rows = list[tuple[int, int, Path]]()
+    total = 0
+    for row in sizes.stdout.rstrip(b"\0").split(b"\0"):
+        size, stamp, name = row.split(b"\t", 2)
+        path = Path(os.fsdecode(name))
+        if path in roots:
+            total += int(size)
+            continue
+        if path.parent in roots:
+            if path.name in (".lock", "CACHEDIR.TAG") or (
+                group(path) and path.is_dir(follow_symlinks=False)
+            ):
+                continue
+        elif not group(path.parent):
+            continue
+        rows.append((int(stamp), int(size), path))
+    if total <= most:
+        return
+    discard = list[Path]()
+    names = set[str]()
+    for _, size, path in sorted(rows):
+        discard.append(path)
+        if path.parent.parent == packages and path.is_dir(follow_symlinks=False):
+            # uv also keeps references to the archive. A dangling one breaks the next install.
+            names.update(p.name.partition("-")[0] for p in path.glob("*.dist-info"))
+        total -= size
+        if total <= most:
+            break
+    if names:
+        clean = [uv, "cache", "clean", "--quiet", "--cache-dir", packages]
+        subprocess.run([*clean, "--", *sorted(names)], check=True, timeout=60)
+    for path in discard:
+        if path.is_dir(follow_symlinks=False):
+            _remove(path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def _key(files: Files, names: Sequence[str], *more: str) -> str:
