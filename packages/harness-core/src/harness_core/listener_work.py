@@ -45,6 +45,7 @@ class Ask(NamedTuple):
     state: Path
     # How long the step can have taken.
     spent: int
+    deadline: float = float("inf")
 
 
 # ---- The parts of a step ------------------------------------------------------------------------------------------------
@@ -84,7 +85,10 @@ def _places(ask: Ask) -> str | Row:
     thread = os.environ.get("T3CODE_THREAD_ID")
     if not thread:
         return ""
-    return places.decide(paths.resolve(), ask.payload, thread, time.time()) or ""
+    return (
+        places.decide(paths.resolve(), ask.payload, thread, time.time(), ask.deadline)
+        or ""
+    )
 
 
 def _waiting(ask: Ask) -> str:
@@ -337,7 +341,13 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     payload = cast(Row, said_) if isinstance(said_, dict) else {}
     since = head.get("since")
     spent = LONG_MS if since is None else min(int(since * 1000), LONG_MS)
-    ask = Ask(head["event"], payload, paths.resolve().state, spent)
+    ask = Ask(
+        head["event"],
+        payload,
+        paths.resolve().state,
+        spent,
+        head.get("deadline", float("inf")),
+    )
     told: list[tuple[str, str]] = []
     for name, part in PARTS.get(head["event"], ()):
         began, said = _spent(), cast("str | Row", "")

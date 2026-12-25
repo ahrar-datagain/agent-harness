@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 from collections import Counter
 from collections.abc import Collection, Mapping
 from contextlib import suppress
@@ -58,7 +59,11 @@ _BOUND: Final = (
 
 
 def decide(
-    config: paths.HarnessPaths, payload: Row, thread: str, now: float
+    config: paths.HarnessPaths,
+    payload: Row,
+    thread: str,
+    now: float,
+    deadline: float = float("inf"),
 ) -> Row | None:
     """The changed call and an explanation, or None to leave it alone."""
     given: object = payload.get("tool_input")
@@ -102,6 +107,8 @@ def decide(
                 raise Stays("the parent has changed its checkout")
             lines = "SELECT id, name FROM lines WHERE id <> '' AND problem = ''"
             ways: dict[str, str] = dict(db.execute(lines))
+        if time.monotonic() >= deadline:
+            raise Stays("the call already went ahead")
         row = _place(
             config, call, strategy, thread, here, all_, ways, placed, now, parent
         )
@@ -124,7 +131,7 @@ def decide(
     empty: Row = {"at": now, **request, "change": {}, "line": ""}
     row = empty | row
     with suppress(*neighbours.broken(), HarnessError, OSError):
-        row = _note(config, row, now)
+        row = _note(config, row, now, deadline)
     return _answer(call, row)
 
 
@@ -151,12 +158,15 @@ def _previous(placed: Collection[Row], request: Row) -> Row | None:
     return None
 
 
-def _note(config: paths.HarnessPaths, row: Row, now: float) -> Row:
+def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> Row:
     with neighbours.writing(config.state, 1) as db:
         was: list[Row] = migration_view.kept(db, "placed").get("placed", [])
         # A concurrent retry may have decided while we were away. Only one decision counts.
         if previous := _previous(was, row):
             return previous
+        # A late answer was discarded. A retry must stay here too.
+        if time.monotonic() >= deadline:
+            row.update(to="", change={}, line="", why="the call already went ahead")
         # Only a call that can come once more needs its change again, and that comes soon.
         young: list[Row] = []
         for one in was:

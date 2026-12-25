@@ -834,11 +834,13 @@ def test_a_helper_keeps_its_parent_and_needs_the_same_start(
     )
     tool = "mcp__t3-code__delegate_task"
 
-    def decide(**more: Any) -> dict[str, Any]:
+    def decide(deadline: float = float("inf"), **more: Any) -> dict[str, Any]:
         payload = {"tool_name": tool, "tool_input": {**call, **more}}
-        said = places.decide(one.config, payload, "mcp:lead", time.time())
+        said = places.decide(one.config, payload, "mcp:lead", time.time(), deadline)
         return said["hookSpecificOutput"] if said else {}
 
+    assert not decide(0, clientRequestId="late")
+    assert not decide(clientRequestId="late")
     assert not decide(isolation="shared")
     assert not decide(target={"environmentId": one.id})
     assert not decide(target={"projectId": "another"})
