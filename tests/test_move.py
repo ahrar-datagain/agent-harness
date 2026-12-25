@@ -212,6 +212,50 @@ def test_if_t3_does_not_move_it_everything_is_as_before(
     assert (record["stage"], said in record["why"]) == ("stayed", True)
 
 
+@pytest.mark.parametrize("then", ["called off", "cut off", "tried again"])
+def test_what_could_not_be_cleared_over_there_is_not_forgotten(
+    world: World, then: str
+) -> None:
+    """T3 refuses, as somebody writes to the thread just then, and at that moment the other machine can't be reached."""
+    world.thread(world.project("shop", "api"))
+    before = world.picture("b")
+    ask, cleared = move.ask, list[str]()
+
+    def asks(name: str, machine: Any, job: Mapping[str, Any], *more: Any, **how: Any):
+        if job["do"] == "undo":
+            cleared.append(job["move"])
+            if len(cleared) == 1:
+                raise move.Unreached("It is switched off.")
+        return ask(name, machine, job, *more, **how)
+
+    def heard(line: str) -> None:
+        if not line.startswith("Waiting") or world.asked:
+            return
+        world.asked.append(line)
+        if then == "called off":
+            move.back(world.config, record["move"])
+        if then == "cut off":
+            raise KeyboardInterrupt
+        world.turn("t1", "completed")
+
+    def writes() -> None:
+        if not cleared:
+            world.turn("t1")
+
+    world.patch.setattr(move, "ask", asks)
+    world.before = writes
+    record = move.begin(world.config, "b", "t1", [])
+    until = time.monotonic() + 20
+    if then == "tried again":
+        works(Path(move.leave(world.config, record, until, heard)["arrived"]["folder"]))
+        return
+    with pytest.raises(KeyboardInterrupt if then == "cut off" else move.CalledOff):
+        move.leave(world.config, record, until, heard)
+    (record,) = move.bring_to_an_end(world.config)
+    assert (record["stage"], len(cleared)) == ("stayed", 2)
+    assert world.picture("b") == before
+
+
 def test_no_file_that_holds_secrets_by_its_name_goes_or_stays_in_silence(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

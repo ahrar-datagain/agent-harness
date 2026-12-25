@@ -1256,7 +1256,9 @@ def _leave(
                 # It stayed because T3 said no. Only this says that a person did.
                 if record_of(config, record["move"]).get("off"):
                     raise CalledOff("The move was called off.") from None
-                save(config, record, "asked")
+                if record["stage"] != "back":
+                    # Else something still lies over there. The next try clears it, or whoever ends this move before that.
+                    save(config, record, "asked")
 
 
 def _try(work: Callable[[], None], config: paths.HarnessPaths, record: Record) -> None:
