@@ -828,7 +828,7 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
 
 
 def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
-    return read(
+    raw = read(
         repo,
         "for-each-ref",
         "--format=%(objectname)%00%(refname)%00%(upstream)%00%(symref)",
@@ -837,6 +837,17 @@ def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
         "refs/stash",
         warned=warned,
     )
+    if not re.search(rb"^0+\0", raw, re.MULTILINE):
+        return raw
+    # The list of all names can hold one that stands on nothing. Git hands it out, and says nothing of it.
+    rows = {row: not row.partition(b"\0")[0].strip(b"0") for row in raw.splitlines()}
+    if warned is not None:
+        warned += [
+            f"warning: ignoring broken ref {os.fsdecode(row.split(b'\0')[1])}"
+            for row, lost in rows.items()
+            if lost
+        ]
+    return b"".join(row + b"\n" for row, lost in rows.items() if not lost)
 
 
 def stood(repo: Path, ref: str) -> str:

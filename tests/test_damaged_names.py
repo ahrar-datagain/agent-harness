@@ -3,6 +3,7 @@ every list. That is not the same as a name that isn't there, and whoever decides
 
 import json
 import os
+import shlex
 import subprocess
 import time
 from collections.abc import Iterator
@@ -393,6 +394,25 @@ def test_a_damaged_branch_of_somebody_else_holds_nobody_up(day: Day) -> None:
     assert closed["ok"], closed["reasons"]
     mends(way)
     assert not issues(day) and day.git(day.root, "rev-parse", "third")
+
+
+def test_a_branch_that_stands_on_nothing_stops_no_look_and_nobody_else(
+    day: Day,
+) -> None:
+    """Git hands it out with zeros. Whoever asked for its history would get none for all branches."""
+    tip = day.git(day.root, "rev-parse", "third")
+    day.git(day.root, "pack-refs", "--all")
+    packed = day.root / ".git/packed-refs"
+    packed.write_text(packed.read_text().replace(tip, "0" * 40))
+    said, way = issues(day)["parity_name_unreadable"]
+    assert said == "Git cannot read the branch third"
+    assert way == f"git -C {day.root} update-ref refs/heads/third {tip}"
+    day.land("mine", "EX-2")
+    day.publish(day.head(day.root))
+    closed = closes(day)
+    assert closed["ok"], closed["reasons"]
+    day.git(day.root, *shlex.split(way)[3:])
+    assert not issues(day)
 
 
 @pytest.mark.parametrize("apply", [False, True])

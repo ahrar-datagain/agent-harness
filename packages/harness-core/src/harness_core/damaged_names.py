@@ -27,7 +27,7 @@ _LEFT_OUT: Final = re.compile(
 _NAMED: Final = re.compile(
     r"(?:error|warning): ((?:refs|worktrees)/[^:]+): \w+: .*", re.DOTALL
 )
-_QUOTED: Final = re.compile(r"'(?:[^']*/)?(refs/[^']*)'")
+_QUOTED: Final = re.compile(r"'(.+)'", re.DOTALL)
 _ASKED: Final = ("refs/heads/", REMOTE, "refs/stash")
 # Git allows none of these in a name (`git check-ref-format`).
 _ODD: Final = re.compile(
@@ -47,14 +47,27 @@ def _look(repo: Path) -> str:
 
 
 def _whole(said: Iterable[str]) -> list[str]:
-    """What Git has said, by sentence. A name with a line break in it goes over several lines."""
+    """What Git has said, by sentence. A name with a line break in it goes over several lines. Its advice is about no name."""
     found: list[str] = []
     for line in said:
+        if line.startswith("hint:"):
+            continue
         if found and not line.startswith(_KINDS):
             found[-1] += "\n" + line
         else:
             found.append(line)
     return found
+
+
+def _about(repo: Path, line: str) -> str:
+    """The name that a sentence quotes, or whose file. Empty where that is no name of this repository."""
+    if not (quoted := _QUOTED.search(line)):
+        return ""
+    if quoted[1].startswith("refs/"):
+        return quoted[1]
+    at, store = Path(repo, quoted[1]), os.path.realpath(parity.store(repo))
+    # A folder on the way can be called like a part of a name. So it counts from where the names begin.
+    return os.path.relpath(os.path.realpath(at.parent), store) + "/" + at.name
 
 
 def _verified(repo: Path) -> list[str]:
@@ -99,13 +112,13 @@ def ways(
 
     def unknown(line: str) -> bool:
         """Whether a sentence is about something that this list needs, and that nobody has named yet."""
-        named, quoted = _NAMED.fullmatch(line), _QUOTED.search(line)
-        ref = named[1] if named else quoted[1] if quoted else ""
-        if not ref:
+        named = _NAMED.fullmatch(line)
+        ref = named[1] if named else _about(repo, line)
+        if not ref.startswith(("refs", "worktrees/")):
             return True
         if ref in listed or ref in found:
             return False
-        if named and ref.startswith("worktrees/"):
+        if ref.startswith("worktrees/"):
             if ref.endswith("/HEAD"):
                 folder, way = _checkout(repo, ref)
                 found[folder] = way
@@ -161,7 +174,11 @@ def headless(trees: Iterable[Mapping[str, str]]) -> dict[str, Way]:
 
 
 def checkout_way(folder: str, head: Path) -> Way:
-    said = f"Git cannot read what {folder} stands on: {head} is damaged"
+    said = f"Git cannot read what {folder} stands on"
+    if head.is_file() and not os.access(head, os.R_OK):
+        said += ", because nobody may read its file"
+        return Way(said, shlex.join(["chmod", "u+r", str(head)]))
+    said += f": {head} is damaged"
     try:
         moves = [new for _, new, *_ in parity.moves_in(head.parent / "logs/HEAD")]
     except OSError, ValueError:
@@ -211,6 +228,8 @@ def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
             said = f"{what}, because nobody may read its file"
             return Way(said, shlex.join(["chmod", "u+r", str(file)]))
         return Way(f"{what}: `{look}` says why")
+    except FileNotFoundError:
+        return _on_nothing(repo, ref, what)
     except OSError:
         return Way(f"{what}: `{look}` says why")
     if _ODD.search(ref):
@@ -224,24 +243,50 @@ def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
     if commit:
         # It has one now. Somebody was just writing it, or Git has another reason.
         return Way(f"{what}: `{look}` says why")
-    if ref.startswith(REMOTE):
-        remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
-        mine = [one for one in remotes if ref.startswith(f"{REMOTE}{one}/")]
-        if mine:
-            remote = max(mine, key=len)
-            fetch = ["fetch", remote]
-            if ref == f"{REMOTE}{remote}/HEAD":
-                fetch = ["remote", "set-head", remote, "--auto"]
-            back = shlex.join(["mv", str(kept), str(file)])
-            # Without an answer from there the line would be one that is not here, or an older one.
-            return Way(
-                what,
-                f"{aside} && {{ {shlex.join([*git, *fetch])} || {{ {back}; false; }}; }}",
-            )
+    if remote := _remote(repo, ref):
+        fetch = ["fetch", remote]
+        if ref == f"{REMOTE}{remote}/HEAD":
+            fetch = ["remote", "set-head", remote, "--auto"]
+        back = shlex.join(["mv", str(kept), str(file)])
+        # Without an answer from there the line would be one that is not here, or an older one.
+        return Way(
+            what,
+            f"{aside} && {{ {shlex.join([*git, *fetch])} || {{ {back}; false; }}; }}",
+        )
     if last := parity.stood(repo, ref):
         return Way(what, f"{aside} && {shlex.join([*git, 'update-ref', ref, last])}")
     said = f"{what}, and Git's log does not say where it stood"
-    if below := _packed(repo, ref):
+    if (below := _packed(repo, ref)).strip("0"):
         said += f". Without {file} it goes back to {below[:12]}, which can be an older commit"
     fsck = shlex.join([*git, "fsck"])
     return Way(f"{said}. Before you move that file away, look with `{fsck}` for commits that no branch has any more")  # fmt: skip
+
+
+def _remote(repo: Path, ref: str) -> str:
+    """The server from which a name comes. Its own name can have a slash. Empty for any other name."""
+    if not ref.startswith(REMOTE):
+        return ""
+    remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
+    mine = [one for one in remotes if ref.startswith(f"{REMOTE}{one}/")]
+    return max(mine, key=len, default="")
+
+
+def _on_nothing(repo: Path, ref: str, what: str) -> Way:
+    """A name without a file of its own. In the list of all names it can stand on nothing."""
+    git = ["git", "-C", str(repo)]
+    below = _packed(repo, ref)
+    if not below or below.strip("0"):
+        return Way(f"{what}: `{_look(repo)}` says why")
+    if remote := _remote(repo, ref):
+        # As long as it stands there no fetch works. So it goes once the server has answered that it has that branch.
+        branch = "refs/heads/" + ref.removeprefix(f"{REMOTE}{remote}/")
+        steps = (
+            [*git, "ls-remote", "--exit-code", remote, branch],
+            [*git, "update-ref", "-d", ref],
+            [*git, "fetch", remote],
+        )
+        return Way(what, " && ".join(map(shlex.join, steps)))
+    if last := parity.stood(repo, ref):
+        return Way(what, shlex.join([*git, "update-ref", ref, last]))
+    fsck = shlex.join([*git, "fsck"])
+    return Way(f"{what}, and Git's log does not say where it stood: look with `{fsck}` for commits that no branch has any more")  # fmt: skip

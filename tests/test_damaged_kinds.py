@@ -128,6 +128,46 @@ def test_a_line_that_nobody_can_fetch_stays_one_that_nobody_can_read(
     assert runs(way) == 0 and not names(repo)
 
 
+def on_nothing(repo: Path, ref: str) -> None:
+    """In the list of all names it has only zeros. Git hands it out like that, and says nothing of it."""
+    git(repo, "pack-refs", "--all")
+    packed = repo / ".git/packed-refs"
+    tip = git(repo, "rev-parse", ref)
+    text = packed.read_text()
+    assert f"{tip} {ref}\n" in text
+    packed.write_text(text.replace(f"{tip} {ref}\n", f"{'0' * 40} {ref}\n"))
+
+
+@pytest.mark.parametrize("ref", [SHY, LINE])
+def test_a_name_that_stands_on_nothing_is_like_one_that_git_leaves_out(
+    repo: Path, ref: str
+) -> None:
+    git(repo, "symbolic-ref", "refs/heads/alias", ref)
+    before = listed(repo)
+    on_nothing(repo, ref)
+    # An alias of it is all right again as soon as the name itself is.
+    (found,) = names(repo).items()
+    assert found[0] == ref and found[1].does == "brings it back"
+    refs, _ = parity.ref_inventory(repo)
+    assert ref not in refs and refs.keys() >= {"refs/heads/main"}
+    if ref == LINE:
+        # Nothing is lost while the server does not answer.
+        (repo.parent / "server").rename(repo.parent / "away")
+        assert runs(found[1]) != 0
+        assert names(repo) == dict([found])
+        (repo.parent / "away").rename(repo.parent / "server")
+    assert runs(found[1]) == 0
+    assert listed(repo) == before and not names(repo)
+
+
+def test_a_name_that_stands_on_nothing_and_of_which_no_log_speaks(repo: Path) -> None:
+    on_nothing(repo, SHY)
+    (repo / ".git/logs" / SHY).unlink()
+    way = names(repo)[SHY]
+    assert not way.then
+    assert "Git's log does not say where it stood" in way.said and "fsck" in way.said
+
+
 @pytest.mark.parametrize("remote", ["team/origin", "team"])
 def test_the_name_of_a_remote_can_have_a_slash(repo: Path, remote: str) -> None:
     git(repo, "remote", "add", remote, str(repo.parent / "server"))
@@ -430,6 +470,7 @@ def verify_says(
     [
         "warning: error opening directory '.git/refs/heads': Permission denied",
         "error: cannot read ref file '.git/refs/heads/gone': No such file or directory",
+        "error: unable to open '.git/packed-refs': Permission denied",
         "error: something that nobody knows",
     ],
 )
@@ -590,3 +631,43 @@ def test_a_landing_of_which_nobody_knows_whether_it_arrived_is_not_forgotten(
     (repo / ".git/refs/heads/sub").chmod(0o700)
     git(repo, "branch", "-D", "sub/one")
     assert landings.went(repo, [row]) == []
+
+
+@pytest.mark.parametrize("name", ["it's", "refs/heads/shy", "worktrees/w/HEAD"])
+def test_a_name_is_told_apart_from_a_healthy_one_that_it_quotes(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Git writes the path of the file between two signs that a name can have in it too."""
+    git(repo, "branch", "it", "main")
+    path = f".git/refs/heads/{name}"
+    said = f"error: cannot read ref file '{path}': Permission denied"
+    with monkeypatch.context() as patch:
+        verify_says(patch, said)
+        assert [*names(repo)] == [REST]
+    # Once it is one of those that Git reads, nothing is wrong with it.
+    git(repo, "branch", name, "main")
+    for at in (path, repo / path):
+        with monkeypatch.context() as patch:
+            verify_says(patch, said.replace(path, str(at)))
+            assert not names(repo)
+
+
+def test_a_folder_that_is_called_like_a_part_of_a_name_hides_nothing(
+    tmp_path: Path,
+) -> None:
+    (top := tmp_path / "refs/top").mkdir(parents=True)
+    repo = make(top)
+    git(repo, "worktree", "add", "-q", "--detach", str(top / "w"))
+    head = repo / ".git/worktrees/w/HEAD"
+    head.chmod(0)
+    (found,) = names(repo).items()
+    assert found[0] == str(top / "w")
+    assert found[1].then == f"chmod u+r {head}"
+    assert runs(found[1]) == 0 and not names(repo)
+
+
+def test_what_git_advises_is_about_no_name(repo: Path) -> None:
+    said = ["hint: Support for grafts is deprecated", "hint:", "hint: Turn this off"]
+    assert not damaged_names.ways(repo, said, ())
+    other = damaged_names.ways(repo, [*said, "warning: something else"], ())
+    assert [*other] == [REST]
