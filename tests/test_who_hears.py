@@ -283,6 +283,16 @@ def test_c13_if_nobody_knows_its_lead_whoever_leads_where_it_works_hears_it(stat
     assert found.why.startswith("Nobody knows who gave this thread its work")
 
 
+def test_c13_only_whoever_leads_there_is_told_that_they_do() -> None:
+    more: dict[str, Any] = {"repos": {X: ["r1"], N: ["r1"]}, "heirs": [(50.0, P, N)]}
+    states = {X: "failed", N: "failed", B: "running"}
+    found = world(states=states, led={N: B}, **more)
+    first, late = who_hears.of(found, X), who_hears.of(found, X, waited=HOUR)
+    assert first.whom == N and "you lead here" in first.why
+    assert late.whom == B and "Nobody knows" in late.why
+    assert "you lead here" not in late.why
+
+
 def test_c14_if_nobody_leads_there_either_the_owner_hears_that_it_is_not_known() -> None:  # fmt: skip
     found = who_hears.of(world(states={X: "failed"}, repos={X: ["r1"]}), X)
     assert heard(found) == (None, OWNER) and "know" in found.why

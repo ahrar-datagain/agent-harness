@@ -255,7 +255,7 @@ def _up(world: World, who: Address | None, at: float | None, me: Address | None,
             place = me or (passed[-1][0] if passed else None)
             who = _leads_there(world, place, not_) if place else None
             if who is None:
-                unsure = f"{_NOT_KNOWN}, and nobody leads there"
+                unsure = f"{_NOT_KNOWN}, and nobody leads there. "
                 break
             unsure = f"{_NOT_KNOWN}, and you lead here. "
         if who in seen:
@@ -267,12 +267,15 @@ def _up(world: World, who: Address | None, at: float | None, me: Address | None,
         if how:
             return Hears(who, how, f"{unsure}{why}", passed)
         passed.append((who, why))
+        unsure = unsure and f"{_NOT_KNOWN}. "
         who = _above(world, who, at)
     by_hand = any(why == CANCELLED for _, why in passed)
     return Hears(
         None,
         OWNER,
-        unsure or "Nobody else leads it",
+        f"{unsure}Nobody else can hear it"
+        if unsure or passed
+        else "Nobody else leads it",
         passed,
         # They have stopped somebody on the way themselves.
         HOUR_S if by_hand else 0,

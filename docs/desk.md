@@ -79,6 +79,103 @@ What is ready can go to its reader by itself, and the verdict back to its writer
 | A wrong label | A quiet line shows its text at the next break. So something urgent in it is seen, only later |
 | An agent without the command, or whose hooks nobody has trusted | It writes messages as always |
 
+## Who hears of a thread
+
+There is news about thread X. Who hears it now, and how? `harness_core/who_hears.py` answers that for everybody, so nobody works
+it out again. Each row is a test with its number, in `tests/test_who_hears.py` and `tests/test_who_hears_t3.py` (H).
+
+```
+world = desk.world(state, here)                        # read once, some ms
+of(world, x, at=None, waited=0)          -> Hears      # beginning at the lead of x
+hears(world, lead, at=None, x=None, waited=0) -> Hears # beginning at this address
+reach(world, x)                          -> Hears      # how x itself hears it
+whose(world, x, at=None)                 -> address    # where x is now, or who leads in its place
+leads(world, x, at=None)                 -> address | None
+before(world, me)                        -> [address]  # in whose place I lead
+same(world, a, b)                        -> bool       # one thread before and after a move
+has_read(world, news, whom)              -> bool
+rings(world, hears, kind, x, waited)     -> bool       # whether this machine rings the owner's phone now
+fresh(world)                             -> bool       # the states of this machine anew from T3, 20 ms
+wake(state, world, whom, {key: line}, now, head=...) -> bool
+woken(state, whom)                       -> float
+
+Hears(whom, how, why, passed, after)     # whom: None is the owner. passed: who would have heard it before, and why not
+```
+
+Only `fresh`, `wake` and `woken` look at T3 or into the store. A hook may ask all others for many threads at once.
+
+`at` is when the thing was begun or handed out, by the clock here. **It is never the time of the news.** Leave it out for all that
+a thread says: that always goes to whoever leads now. `waited` is how long nobody has heard it.
+
+### Who leads X
+
+The first that is known counts.
+
+| No. | What is known | Who leads |
+| --- | --- | --- |
+| A1 | X has said something on a desk itself, at whichever address | whoever the newest line or question names. What was only seen of X names nobody |
+| A2 | T3 says who gave X its work | that one. Each machine notes it as long as X is there: after a move T3 keeps nothing of it |
+| A3 | T3 says that a person began X | the owner |
+| A4 | none of these, as with a thread that has moved and was never noted | not known. See C13 |
+| B1 | The lead has moved, however often, also back | the same person at the newest address |
+| B2–B5 | It has handed over, before or after a move, once or several times | whoever leads last. Any old address leads there |
+| B6 | It has taken its desk back | itself, also for what the other one had led |
+| B7, B8 | `at` is before the hand-over, or after it | the new one, or the old one |
+| B10 | Lists contradict each other in a circle | whoever was asked about. It comes to an end |
+| B12, B13 | `same`, `before` | A take-over is another person. `before` leaves out one's own old addresses |
+
+### Who hears it, by the state of the lead L
+
+| No. | L | Who hears it | `how` |
+| --- | --- | --- | --- |
+| C1 | works, or its first turn waits in the queue | L | `step` |
+| C2 | waits for a person | L, after the answer. T3 would take a message for the answer | `step` |
+| C3, C4 | rests, or has had no turn yet after a move | L | `wake` |
+| C5 | ended with an error | L, when it goes on. That it has stopped is news of its own. After an hour: whoever is above L | `later` |
+| C6–C8 | is settled, was stopped by hand, or is a child of T3 that has done its task | whoever is above L. `passed` names L and why | by their state |
+| C9 | was stopped by hand, and nobody but the owner is above | the owner, after an hour: they did it themselves | `owner` |
+| C10 | is X itself, which has taken over | whoever led the one before. For what X had said to that one before nobody needs to ask: it is on its own desk | by their state |
+| C12 | nobody: a person began X | the owner | `owner` |
+| C13 | not known | whoever leads where X works, with the words "nobody knows who gave this thread its work" | by their state |
+| C14 | not known, and nobody leads there | the owner | `owner` |
+| C15–C17 | its machine is silent for 30 minutes, its T3 can't be read, or its state is unknown here | L. Never taken for settled | `unknown` |
+| C18 | the way up goes in a circle | the owner | `owner` |
+| C19 | isn't in the list of its machine, and the list is older than its move, its take-over or its first thread | L | `unknown` |
+
+**Where X works** goes by repository, on all machines, and by project if X works in none. D1: the last one who took over a desk, if
+something of this place is on it. D2: whoever has the most open units there, then who got a line last. Then the last one who took
+over and works there itself. D3: whoever is settled, stopped, done or X itself doesn't count.
+
+**`reach`** goes no way up. E1: a thread that isn't among the open ones is `unknown`, because T3 settles its own children when
+they are done. If you want to know whether it is settled, look for `"settled"` in `hears(world, x).passed`.
+
+### When the owner's phone rings
+
+| No. | News | Phone |
+| --- | --- | --- |
+| F1, F2 | ended with an error, or a question, stuck, a don't, and it is the owner's | yes, once `after` is over, from the machine where X is now |
+| F3 | the same, and L couldn't be woken for an hour | yes, from the machine of L |
+| F4 | the same, and for an hour nobody knows how L is | yes, from the machine where X is now |
+| F5 | somebody reads it at the next step, or later | no |
+| F6 | an account is full | no. Whoever looks after the accounts says it |
+| F7 | rests, a report, ready, a command has ended | never. That a thread is done can be seen in T3 |
+| F9 | anything older than a day | no. It is on the desk |
+
+### Once for each person
+
+| No. | Day | Result |
+| --- | --- | --- |
+| G1, G2 | L has read it | L has, also after a move. Whoever takes over or is above hasn't |
+| G3, G4 | Something newer in the same place. Answered | New for everybody. Over for everybody, whoever has read it |
+| H1–H3 | `wake` | One message with all lines, each key once. Whoever takes over gets it too |
+| H4–H6 | T3 says by now that L works, waits, is settled, done, stopped or gone. T3 can't be read. L is elsewhere | No message, `False` |
+| H7 | T3 didn't take it | `False`. It is tried again after 10 minutes |
+| H10 | L was woken and moves then | No second message |
+| H11 | Two wake L at the same moment | One message |
+
+If the news is about a thread of this machine, ask `fresh` first and look once more whether it still holds. `wake` only looks
+whether the lead still rests.
+
 ## Whether it helps
 
 `harness stats` has a part for each desk: how many messages an hour the lead got from agents before the first line and since,
