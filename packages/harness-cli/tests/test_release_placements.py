@@ -326,6 +326,37 @@ def test_after_an_installation_one_command_brings_the_skills_and_touches_nothing
     assert [(file.read_bytes(), file.stat().st_ino) for file in others] == before
 
 
+def test_a_skill_that_is_placed_although_something_came_in_between_counts_as_placed(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    run(capsys, "skills", "install")
+    pin = release(tmp_path, REV_B, "Text of the next release.")
+    link = folders(home)["claude"] / "second"
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    (theirs / "SKILL.md").write_text("Somebody's own.")
+
+    def arrive(stage: Path, destination: Path, *kinds: Any) -> None:
+        if destination == link:
+            link.unlink()
+            theirs.rename(link)
+        swap.publish(stage, destination, *kinds)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", arrive)
+        code, out, _ = run(capsys, "skills", "install")
+    assert code == 3 and "[skill_kept_unexpected]" in out
+    assert os.readlink(link) == str(store_root(pin) / "skills/second")
+    assert "2 placed now, 0 were there already, 0 left as they are." in out
+    code, out, _ = run(capsys, "skills", "install")
+    assert code == 0 and "0 placed now, 2 were there already, 0 left" in out
+
+
 def test_links_that_a_script_has_bent_follow_again_once_a_person_has_said_so(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -969,6 +1000,8 @@ def test_a_placement_of_a_skill_the_release_dropped_is_reported_and_kept(
     )
     code, out, _ = run(capsys, "skills", "install")
     assert code == 3 and "Claude Code / second  left as it is." in out
+    # What it says above it also counts below.
+    assert "0 placed now, 1 were there already, 1 left as they are." in out
     assert "[skill_retired]" in out
     assert os.readlink(link) == target and (link / "SKILL.md").is_file()
     # The line names the step for one nobody needs, and then nothing is left to say.
@@ -1077,6 +1110,7 @@ def test_an_installation_that_was_stopped_is_ended_also_when_the_next_release_dr
     for flags in (["--dry-run"], []):
         code, out, _ = run(capsys, "skills", "install", *flags)
         assert (code, out.count(said), "ok: " in out) == (3, 1, False)
+        assert ", 1 left as they are." in out
         assert ownership.records(records)[key].pending is not None
     # One for another folder has nothing to say about this one.
     (home / "elsewhere").mkdir()
@@ -1228,6 +1262,9 @@ def test_an_interrupted_placement_from_the_release_is_finished(
     code, out, _ = run(capsys, "skills", "install", "--dry-run")
     assert code == 0
     assert "Claude Code / second  would finish an interrupted installation" in out
+    # Whether it is placed then depends on what the end of the earlier one finds.
+    assert "0 would be placed, 1 were there already, 0 left as they are." in out
+    assert "1 begun earlier would be ended first." in out
     assert surface(home / ".claude", state_folders()[1]) == before
 
     run(capsys, *writer)

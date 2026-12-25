@@ -78,4 +78,6 @@ one speaks at the next look, and does not repeat what was shown.
 ## The hooks
 
 They come and go with those of the radar: `harness radar hooks add`, and `harness doctor --fix` brings them to a machine that
-already has the radar. `HARNESS_RADAR=0` switches them off as well.
+already has the radar. **Not in Codex:** there a person approves each entry, so no repair writes one. `harness doctor` says that
+they are missing. `harness radar hooks add --agent codex` brings them, and then they have to be approved under `/hooks`.
+`HARNESS_RADAR=0` switches them off as well.

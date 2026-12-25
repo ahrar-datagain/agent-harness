@@ -324,61 +324,87 @@ def manage(
     return 0 if good and visited else 3
 
 
-def _starts(command: str) -> bool:
+def _starts(command: str, family: str) -> bool:
     """Whether what an entry of ours starts is still there. Only for one that is proven to be written by the harness."""
     try:
         argv = shlex.split(command.split("\nexec ", 1)[1])
-        return os.access(argv[0], os.X_OK) and Path(argv[6], "harness_core").is_dir()
+        python, module = Path(argv[0]), Path(argv[6], "harness_core", f"{family}.py")
     except IndexError, ValueError:
         return False
+    return (
+        python.is_file()
+        and os.access(python, os.X_OK)
+        and module.is_file()
+        and os.access(module, os.R_OK)
+    )
 
 
-def _differs(
-    event: str, change: settings.Change, wanted: settings.Registration
-) -> tuple[str, bool]:
-    """How an entry of ours differs from what this version would write, and whether it does its work as it is."""
-    if not change.existing:
-        return f"{event} is not there", True
+def _differs(change: settings.Change, wanted: settings.Registration) -> str:
+    """How an entry of ours that is there differs from what this version would write."""
     raw = json.loads((change.before or b"").decode("utf-8-sig"))
     group: dict[str, Any] = raw[wanted.container][wanted.event][change.slot]
     old: dict[str, Any] = group["hooks"][0]
     new: dict[str, Any] = wanted.entry["hooks"][0]
-    how = [
-        text
-        for text, differs in (
-            (
-                f"may take {old.get('timeout')} seconds instead of {new.get('timeout')}",
-                old.get("timeout") != new.get("timeout"),
-            ),
-            (
-                "is for other tools",
-                group.get("matcher") != wanted.entry.get("matcher"),
-            ),
-            ("starts another command", old["command"] != new["command"]),
-        )
-        if differs
-    ]
-    if change.planned_stage:
-        how.append("was being changed when that was cut off")
-    works = old["command"] == new["command"] or _starts(old["command"])
-    return f"{event} {' and '.join(how) or 'is written in another way'}", works
+    limit = old.get("timeout")
+    how = {
+        f"may take {limit} seconds instead of {new.get('timeout')}"
+        if limit
+        else "has no time limit": limit != new.get("timeout"),
+        "is for other tools": group.get("matcher") != wanted.entry.get("matcher"),
+        "starts another command": old["command"] != new["command"],
+        "shows other words": old.get("statusMessage") != new.get("statusMessage"),
+        "is in the middle of a change": change.planned_stage is not None,
+    }
+    return " and ".join(text for text, is_so in how.items() if is_so)
 
 
 def _for_a_person(
-    code: str, name: str, command: str, found: Mapping[str, tuple[str, bool]]
+    code: str,
+    name: str,
+    family: str,
+    command: str,
+    problems: Mapping[str, tuple[settings.Change, settings.Registration]],
+    count: int,
 ) -> Check:
-    works = all(good for _, good in found.values())
+    """What a repair would have changed, for the person who has to approve it. It is optional only where all that this
+    machine ever had does its work."""
+    gone = [ev for ev, (change, _) in problems.items() if not change.existing]
+    cut = [ev for ev, (change, _) in problems.items() if change.planned_stage]
+    dead = [
+        ev
+        for ev, (change, wanted) in problems.items()
+        if change.existing
+        and change.existing != wanted.entry["hooks"][0]["command"]
+        and not _starts(change.existing, family)
+    ]
+    new = len(gone) == count and not cut
+    said = [
+        f"{ev} {_differs(change, wanted) or 'is written in another way'}"
+        for ev, (change, wanted) in problems.items()
+        if change.existing
+    ]
+    if new:
+        text = f"{name} is not set up: {', '.join(gone)}."
+    else:
+        said += [f"{ev} is not there" for ev in gone]
+        text = f"{name} is not what this version would write: {', '.join(said)}."
+        if cut:
+            text += " A change was cut off, and until it is finished no other entry of the harness can be changed there."
+        if gone:
+            text += f" Without its entry {', '.join(gone)} never runs."
+        if dead:
+            text += f" {', '.join(dead)} no longer starts."
+    fine = new or not (gone or cut or dead)
+    if fine and not new:
+        text += " What is there works as before."
     return Check(
         "agents",
         code,
         "you",
-        f"{name} is not what this version would write: "
-        + ", ".join(text for text, _ in found.values())
-        + (". What is there works as before." if works else ". It no longer starts."),
-        "Codex asks you to approve each entry, so no repair changes one. To change them, run "
-        + command
-        + ", then approve them in Codex under /hooks.",
-        note=works,
+        text,
+        f"Codex asks you to approve each entry, so no repair changes one. To {'finish' if cut else 'change'} them, run "
+        f"{command}, then approve them in Codex under /hooks.",
+        note=fine,
     )
 
 
@@ -448,8 +474,8 @@ def _runtime_check(
             ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
         ]
         if problems and binary in ASKS_A_PERSON:
-            differ = {ev: _differs(ev, plans[ev], wanted(ev)) for ev in problems}
-            return _for_a_person(code, name, fix, differ), False
+            differ = {ev: (plans[ev], wanted(ev)) for ev in problems}
+            return _for_a_person(code, name, family, fix, differ, len(events)), False
         if problems and repair:
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
@@ -547,10 +573,12 @@ def inspect_runtime_hooks(
         for family in ("radar", "waiting", "scale", "compact"):
             if family == "compact" and target.provider != "claude":
                 continue
-            shown = "radar" if family == "waiting" else family
-            if (
-                f"agent-harness-{shown}-" not in text
-                and f"from harness_core.{shown} import hook" not in text
+            # The waiting messages belong where the radar is. Without it, entries of theirs can be left.
+            shown = ("radar", family) if family == "waiting" else (family,)
+            if not any(
+                f"agent-harness-{one}-" in text
+                or f"from harness_core.{one} import hook" in text
+                for one in shown
             ):
                 continue
             check, changed = _runtime_check(config, target, family, repair)

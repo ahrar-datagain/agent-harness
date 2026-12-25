@@ -15,6 +15,8 @@ import harness_cli
 from harness_cli import onboarding, review_hooks
 from harness_core import paths, waiting
 from harness_core.guard import codex, settings
+from harness_core.rules.publish import staging
+from harness_core.skills import swap
 
 from .conftest import activate
 
@@ -271,7 +273,7 @@ def test_no_repair_rewrites_what_a_person_has_approved(
         assert "works as before" in row["message"] and "PostToolUse" not in row["message"]  # fmt: skip
         assert f"{family} add --agent codex, then approve" in row["next"]
     missing = rows["hooks.waiting.codex.runtime"]
-    assert "AfterStep is not there, PostToolUse is not there" in missing["message"]
+    assert missing["message"] == "Codex waiting is not set up: AfterStep, PostToolUse."
     assert "radar hooks add --agent codex" in missing["next"] and missing["note"]
     # The same without --fix, and the command that is named does change them.
     assert _repair(capsys)[0]["hooks.scale.codex.runtime"] == scale
@@ -291,8 +293,11 @@ def test_no_repair_rewrites_what_a_person_has_approved(
     ("day", "said", "optional"),
     [
         ("a person has changed one", "edited, duplicated or ownership unverified", False),
-        ("the version that it starts is gone", "It no longer starts", False),
+        ("the version that it starts is gone", "UserPromptSubmit, PostToolUse, SessionStart no longer starts.", False),
+        ("the version has lost this one module", "UserPromptSubmit, PostToolUse, SessionStart no longer starts.", False),
+        ("the version has a folder for its Python", "UserPromptSubmit, PostToolUse, SessionStart no longer starts.", False),
         ("another version, and the old one is there", "SessionStart may take 5 seconds instead of 15 and starts another command", True),
+        ("somebody has taken one out", "SessionStart is not there. Without its entry SessionStart never runs.", False),
         ("half of the file is written", "edited, duplicated or ownership unverified", False),
         ("no release is installed", "launcher_missing", False),
         ("only entries of others", "", False),
@@ -317,12 +322,22 @@ def test_the_days_on_which_a_repair_leaves_the_file_of_codex(
         )
     elif day.startswith(("the version", "another version")):
         hook_install(home, "second")
-        if day.startswith("the version"):
+        python = home / "first/bin/python"
+        if day.endswith("is gone"):
             shutil.rmtree(home / "first")
+        elif day.endswith("module"):
+            next((home / "first").rglob("harness_core/scale.py")).unlink()
+        elif day.endswith("its Python"):
+            python.unlink()
+            python.mkdir()
     elif day.startswith("half"):
         approved.write_bytes(approved.read_bytes()[:-20])
     elif day == "no release is installed":
         (home / ".local/bin/harness").unlink()
+    elif day == "somebody has taken one out":
+        # Without entries of others there, nothing says that one of ours has ever been there.
+        raw["hooks"].pop("SessionStart")
+        approved.write_text(json.dumps(raw))
     elif day == "only entries of others":
         raw["hooks"] = {
             event: [g for g in groups if "agent-harness" not in json.dumps(g)]
@@ -341,6 +356,127 @@ def test_the_days_on_which_a_repair_leaves_the_file_of_codex(
     if row:
         assert said in row["message"] and row["note"] == optional
         assert row["state"] == ("unknown" if "launcher" in said else "you")
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize(
+    ("command", "position", "family", "event"),
+    [
+        (["scale"], 1, "scale", "SessionStart"),
+        (["radar", "hooks"], 1, "radar", "SessionStart"),
+        (["radar", "hooks"], 2, "waiting", "AfterStep"),
+        (["radar", "hooks"], 3, "waiting", "PostToolUse"),
+    ],
+)
+def test_a_change_that_was_cut_off_is_said_and_the_command_that_is_named_finishes_it(
+    home: Path,
+    approved: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    position: int,
+    family: str,
+    event: str,
+    after: bool,
+) -> None:
+    """Until then no other entry of ours can be changed in that file. So it is never something that can wait."""
+    monkeypatch.setattr(codex, "listing", _nothing)
+    move, moves = swap.move_at, 0
+
+    def stop(src: int, name: str, dst: int, target: str, **kwargs: Any) -> None:
+        nonlocal moves
+        if approved.name in (name, target):
+            moves += 1
+            if moves == position:
+                if after:
+                    move(src, name, dst, target, **kwargs)
+                raise RuntimeError("cut off")
+        move(src, name, dst, target, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(swap, "move_at", stop)
+        assert harness_cli.main([*command, "add", "--agent", "codex"]) != 0
+    assert moves == position and staging(approved).is_dir()
+    before = approved.read_bytes()
+    rows, changes = _repair(capsys, "--fix")
+    assert approved.read_bytes() == before and staging(approved).is_dir()
+    assert not changes
+    row = rows[f"hooks.{family}.codex.runtime"]
+    assert (row["state"], row["note"]) == ("you", False)
+    assert f"{event} " in row["message"] and "works as before" not in row["message"]
+    assert "A change was cut off" in row["message"] and "To finish them" in row["next"]
+    argv = row["next"].partition('harness" ')[2].partition(",")[0].split()
+    # Codex has not been asked about the new ones, so the command ends with its question.
+    assert harness_cli.main(argv) == 3 and not staging(approved).exists()
+    row = _repair(capsys)[0][f"hooks.{family}.codex.runtime"]
+    assert row["state"] == "ok", row
+
+
+def test_waiting_entries_without_the_radar_are_looked_at_as_well(
+    home: Path,
+    approved: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    hook_install: Callable[[Path, str], Path],
+) -> None:
+    """Somebody takes out the entries of the radar by hand, and the version goes that the others start."""
+    with monkeypatch.context() as asked:
+        asked.setattr(codex, "listing", _nothing)
+        harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    raw = json.loads(approved.read_text())
+    raw["hooks"] = {
+        # An empty one in its place: Codex knows each entry by its position.
+        event: [
+            {"hooks": []} if "agent-harness-radar" in json.dumps(g) else g
+            for g in groups
+        ]
+        for event, groups in raw["hooks"].items()
+    }
+    approved.write_text(json.dumps(raw, separators=(",", ":")))
+    hook_install(home, "second")
+    shutil.rmtree(home / "first")
+    rows, changes = _repair(capsys, "--fix")
+    assert "hooks.radar.codex.runtime" not in rows and not changes
+    row = rows["hooks.waiting.codex.runtime"]
+    assert "AfterStep, PostToolUse no longer starts." in row["message"]
+    assert not row["note"]
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"timeout": None}, "SessionStart has no time limit."),
+        ({"timeout": 5}, "SessionStart may take 5 seconds instead of 15."),
+        ({"statusMessage": "Other words"}, "SessionStart shows other words."),
+    ],
+)
+def test_each_way_in_which_an_entry_differs_has_its_words(
+    home: Path,
+    approved: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, Any],
+    said: str,
+) -> None:
+    """The entries of an earlier version, which wrote them in another way."""
+    now = review_hooks.entry
+
+    def earlier(feature: Any, event: str, *rest: Any) -> settings.Registration:
+        spec = now(feature, event, *rest)
+        if event == "SessionStart":
+            handler: dict[str, Any] = spec.entry["hooks"][0]
+            handler.update(change)
+            if handler["timeout"] is None:
+                del handler["timeout"]
+        return spec
+
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        patched.setattr(review_hooks, "entry", earlier)
+        harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    row = _repair(capsys)[0]["hooks.radar.codex.runtime"]
+    assert f"would write: {said} What is there works as before." in row["message"]
+    assert row["note"]
 
 
 def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(

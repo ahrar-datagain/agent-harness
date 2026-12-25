@@ -1659,7 +1659,7 @@ def _install_release(
         return 3
     blocked = False
     # So whoever installs a release sees at the end what came of it, however many lines there are.
-    placed = there = 0
+    placed = there = left = begun = 0
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
         name = scanner.display(report.names[row.skill])
@@ -1670,25 +1670,36 @@ def _install_release(
             release=True,
         )
         blocked |= needs_user
-        placed += not needs_user and words != "already installed"
-        there += words == "already installed"
+        # With something unexpected in the way the skill was placed all the same, and what came is kept.
+        if row.state == "ok" or row.reason == "skill_kept_unexpected":
+            there += row.action == "none"
+            placed += row.action != "none"
+        elif needs_user:
+            left += 1
+        elif row.reason == "skill_pending":
+            begun += 1
+        else:
+            placed += 1
         print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
     for home, name in report.retired:
         blocked = True
+        left += 1
         print(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
             f"{RETIRED.what} {RETIRED.fix} [{RETIRED.code}]"
         )
     for item in _left_open(homes, report.names, scanner.display):
         blocked = True
+        left += 1
         print(f"{item.what} {item.fix} [{item.code}]")
     if report.found.closed:
         print(SHUT)
     print(
         f"Skills come from the installed release {(report.found.revision or '')[:12]}. "
         f"{placed} {'would be placed' if args.dry_run else 'placed now'}, {there} were there already, "
-        f"{len(report.rows) - placed - there} left as they are. "
-        "After the next installation run harness skills install again."
+        f"{left} left as they are. "
+        + (f"{begun} begun earlier would be ended first. " if begun else "")
+        + "After the next installation run harness skills install again."
     )
     if blocked:
         return 3
