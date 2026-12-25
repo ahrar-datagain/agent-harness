@@ -104,8 +104,10 @@ many more there are.
 - **A clone of one of our own machines** is what the repository there is. Its harness asks that machine once a day. If that
   one does not answer, the clone stays what it was, and one that was never asked for counts only as itself.
 - **A repository without an origin** is only itself, in its folder on this machine, and so is every clone of it that names
-  it as its origin. If it gets an address later, or another one, it stays the same project in its folder, and from its next
-  use on every clone has what was given there. Another repository in the same folder is another project.
+  it as its origin. If it gets an address later, it stays the same project in its folder, and from its next use on every
+  clone has what was given there. Another repository in the same folder is another project.
+- **When a repository moves to another address**, it looks like a fork of itself, so its clones there get nothing of what
+  was given before. A person says it once, at a terminal in its folder: `harness vault sort NAME NAME --project .`
 - **Several repositories that belong together** are one project if the folder around them is marked: with a `t3.json` or
   `.harness.toml`, or as a team of the harness. Then what is given in one of them is for each, also where one lies alone on
   another machine. An empty `.harness.toml` is enough.
@@ -117,7 +119,7 @@ many more there are.
 - **Without a commit** there is only the folder, on this machine: a folder without Git, or a new repository. For that one
   it changes by itself: the first use after its first commit opens what was given before to all its clones.
 - **A person at a terminal can name projects** with `--project`. There the plain name is enough, and it means every one of
-  that name. An agent can name only its own.
+  that name, and `.` means the one of this folder. An agent can name only its own.
 
 ## One vault for several machines
 

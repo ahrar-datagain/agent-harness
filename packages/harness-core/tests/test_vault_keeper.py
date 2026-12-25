@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from harness_cli import main
 from harness_core import (
     actor,
     neighbours,
+    neighbours_list,
     paths,
     vault,
     vault_keeper,
@@ -76,15 +78,15 @@ def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
         conf = at(name)
         conf.ensure_config_dir(conf.host_toml.parent)
         conf.host_toml.write_text("".join(map(row, knows.split())))
-
-    def called(state: Path) -> str:
-        """Each as its folder is, as soon as the others have met it."""
-        at = state.parents[1]
-        return "" if (at / "unmet").exists() else at.name
-
-    monkeypatch.setattr(neighbours, "name_here", called)
+        met(conf, name)
     monkeypatch.chdir(tmp_path / "here/shop")
     return at
+
+
+def met(conf: paths.HarnessPaths, name: str) -> None:
+    """What the others call it. Empty as long as they have not met it."""
+    with neighbours.writing(conf.state) as db:
+        neighbours_list.keep(db, time.time(), called=name)
 
 
 def row(name: str, leads_to: str = "") -> str:
@@ -295,7 +297,7 @@ def test_a_machine_that_nobody_had_met_yet_is_found_under_its_own_name(
     keeper, one, here = machines("keeper"), machines("one"), machines("here")
     vault_keeper.everywhere(here, "keeper", {})
     # The list names a machine as it called itself then, and nobody has given it that name.
-    (tmp_path / "one/unmet").touch()
+    met(one, "")
     for through in (False, True):
         if through:
             here.host_toml.write_text(row("keeper"))
@@ -312,11 +314,23 @@ def test_a_machine_that_nobody_had_met_yet_is_found_under_its_own_name(
     assert "did not answer: " in capfd.readouterr().out
 
 
+def test_another_machine_that_has_its_name_here_does_not_answer_for_it(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    one, here = machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+    give(here, "mail", FIRST)
+    tried(one, "mail", True)
+    here.host_toml.write_text(row("keeper") + row("one", "keeper"))
+    assert main(["vault", "take-out", "mail"]) == 3
+    assert "did not answer: one." in capfd.readouterr().out and lies(one, "copies")
+
+
 def test_the_keeper_itself_can_say_it_under_the_name_that_the_others_have_for_it(
     machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     keeper, one, here = machines("keeper"), machines("one"), machines("here")
-    (tmp_path / "keeper/unmet").touch()
+    met(keeper, "")
     keeper.host_toml.write_text(row("one") + row("home", "here"))
     machines("keeper")
     give(here, "mail", FIRST)

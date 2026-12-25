@@ -87,6 +87,12 @@ _SEVERAL: Final = re.compile(
     r"\b(?:pass(?:word|phrase|code)|pwd|pw)[\"'`*_]{0,3}[ \t]{0,3}[:=][*_ \t]{0,5}(?P<v>[^\W\d_]{3,}(?:[ \t][^\W\d_]{3,}){2,9})[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_NAMED_ONE: Final = re.compile(
+    r"(?:pass(?:word|wort|phrase|code)|pwd|kennwort)[\"'`*_\\]{0,4}[ \t]{0,3}[:=](?P<v>[^\n]{1,80})",
+    re.IGNORECASE,
+)
+_LIKE_ONE: Final = re.compile(r"(?=\S{0,40}[0-9])(?=\S{0,40}[^\W\d_])\S{4}")
+"""Behind a name with a sign stands something with a letter and a digit in it, whatever is around it."""
 _SAID: Final = re.compile(
     r"\b(?:and|any|are|can|for|from|has|have|its|must|need\w*|not|only|should|that|the|this|was|what|will|with|you\w*)\b",
     re.IGNORECASE,
@@ -327,6 +333,11 @@ def _whole(text: str, start: int, *, dsn: bool) -> str | None:
     return value if not after or dsn or _GOES_ON.match(after) else None
 
 
+def _sentence(text: str, at: int) -> str:
+    """What stands before a place in the same sentence."""
+    return re.split(r"[\n,;.]", text[max(0, at - 60) : at])[-1]
+
+
 def _sure(text: str) -> tuple[dict[str, str], bool]:
     """What in a message is surely a secret, each once with its kind, and whether there may be another one."""
     sure: dict[str, str] = {}
@@ -340,8 +351,7 @@ def _sure(text: str) -> tuple[dict[str, str], bool]:
         end = max(end, one.end)
     for place in places:
         first = place[0].start
-        before = re.split(r"[\n,;.]", text[max(0, first - 60) : first])[-1]
-        said = before + text[first : place[0].end]
+        said = _sentence(text, first) + text[first : place[0].end]
         if any(one.kind.endswith("code") for one in place) or _PASSES.search(said):
             continue
         if good := [one for one in place if one.sure]:
@@ -358,7 +368,16 @@ def _sure(text: str) -> tuple[dict[str, str], bool]:
     # Whoever writes a password twice has written it once so that it can be read.
     maybe = maybe or any(not any(one in place for one in sure) for place in unread)
     several = (one["v"] for one in _SEVERAL.finditer(text))
-    return sure, maybe or any(not _SAID.search(one) for one in several)
+    maybe = maybe or any(not _SAID.search(one) for one in several)
+    beside = (
+        one["v"]
+        for one in _NAMED_ONE.finditer(text)
+        if not _PASSES.search(_sentence(text, one.start()) + one[0])
+    )
+    return sure, maybe or any(
+        _LIKE_ONE.search(one) and not any(value in one for value in sure)
+        for one in beside
+    )
 
 
 def typed(

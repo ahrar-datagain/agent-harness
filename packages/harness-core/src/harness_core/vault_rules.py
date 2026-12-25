@@ -134,8 +134,7 @@ def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:
 def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
     from harness_core import vault_origin
 
-    roots = vault_origin.git(ws, "rev-list", "--first-parent", "--max-parents=0", "HEAD")  # fmt: skip
-    first = roots.split("\n")[-1][:12]
+    first = vault_origin.first(ws)
     name, from_ = vault_origin.of(conf, ws)
     # Before its first commit it is only the folder: whatever comes there next can be something else.
     known_ = f"{first}@{from_}" if first else ""
@@ -191,18 +190,37 @@ def _sources(project_: str) -> set[str]:
     return {one.source for one in _parts(project_)} - {""}
 
 
+def _all_of(project_: str) -> set[str]:
+    """Where its repositories come from, if that is known of each. Else nothing: with one that nobody knows, it can be
+    another project that has the others in common with this one."""
+    parts = _parts(project_)
+    repos = parts[1:] or parts
+    return {one.source for one in repos} if all(one.source for one in repos) else set()
+
+
 def _same_place(one: str, other: str) -> bool:
-    """The same folder of the same machine, with something of what was there: a repository can come, go or get another
-    address. Before there was any, it is the folder alone."""
+    """The same folder of the same machine, with something of what was there: a repository can come, go or get an address.
+    Before there was any, it is the folder alone. With another address it is somebody else's: a fork begins as the original
+    does."""
     if not (_parts(one)[0].place == _parts(other)[0].place != ""):
         return False
-    were, are = ({part.first for part in _parts(of)} - {""} for of in (one, other))
-    return not were or bool(were & are)
+    were, are = ([part for part in _parts(of) if part.first] for of in (one, other))
+    return not were or any(
+        old.first == new.first
+        and (old.source == new.source or not (_address(old) and _address(new)))
+        for old in were
+        for new in are
+    )
+
+
+def _address(part: _Part) -> bool:
+    """Whether it lies on a site, and not only on one of our machines."""
+    return part.source[:1] not in ("", "=")
 
 
 def known(project_: str) -> str:
     """The same for every clone, where something is known of it."""
-    return "|".join(sorted(_sources(project_))) or project_
+    return "|".join(sorted(_all_of(project_))) or project_
 
 
 def fits(given: str, asker: str) -> bool:
@@ -213,8 +231,8 @@ def fits(given: str, asker: str) -> bool:
     repository of this name."""
     if "#" not in given:
         return given in {one.name for one in _parts(asker)}
-    these, those = _sources(given), _sources(asker)
-    if these and those and (these <= those or those <= these):
+    these, those = _all_of(given), _all_of(asker)
+    if (these and these <= _sources(asker)) or (those and those <= _sources(given)):
         return True
     return _same_place(given, asker)
 
@@ -235,7 +253,11 @@ def grown(projects: Collection[str], asker: str) -> list[str]:
 
 
 def meant(one: str, projects: Iterable[str]) -> str:
-    """The project of these that a person means by a name, or one of its repositories. Else what they wrote."""
+    """The project of these that a person means by a name, or one of its repositories. Else what they wrote. The last of
+    these is the one where they stand, and ``.`` means that."""
+    projects = [*projects]
+    if one == ".":
+        return projects[-1]
     for project_ in projects:
         if one == called(project_):
             return project_
@@ -247,7 +269,7 @@ def meant(one: str, projects: Iterable[str]) -> str:
 
 def inside(one: str, projects: Collection[str]) -> bool:
     """Whether this project opens nothing that these do not open already."""
-    these = _sources(one)
+    these = _all_of(one)
     return one in projects or any(these and these <= _sources(of) for of in projects)
 
 

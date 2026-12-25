@@ -786,7 +786,8 @@ def _told(conf: paths.HarnessPaths, me: Who, said: Row, waits: set[str]) -> set[
             got = far(conf, me, one, "forget", {"names": said["names"]}, FORGET_S)
         except HarnessError:
             return set()
-        return {one, *got.get("called", ())}
+        # Under this name another machine can have answered than the one that is meant.
+        return {*got["called"]} if "called" in got else {one}
 
     with ThreadPoolExecutor(min(len(to), 16)) as pool:
         return waits & {*chain.from_iterable(pool.map(heard, to))}

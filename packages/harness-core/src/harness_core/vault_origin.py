@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from urllib.parse import quote
 
-from harness_core import files, machines, neighbours, paths
+from harness_core import files, machines, paths, vault_rules
 from harness_core.errors import HarnessError
 
 HOPS: Final = 4
@@ -31,7 +31,11 @@ AGAIN_S: Final = 600
 MOST: Final = 200
 _URL: Final = re.compile(r"([a-z][a-z0-9+.-]*)://([^/]*)(/.*)?", re.IGNORECASE)
 _SCP: Final = re.compile(r"(?:[^@/:\s]+@)?(\[[^\]]+\]|[^/:\s]+):(.+)")
-_ASK: Final = "git ls-remote --get-url origin; git rev-parse --path-format=absolute --git-common-dir"
+_FIRST: Final = ("rev-list", "--first-parent", "--max-parents=0", "HEAD")
+_ASK: Final = (
+    "git ls-remote --get-url origin; git rev-parse --path-format=absolute --git-common-dir;"
+    f' echo "$(git {" ".join(_FIRST)} | tail -n 1)."'
+)
 
 
 class Leads(NamedTuple):
@@ -57,6 +61,11 @@ def _run(call: Sequence[str], seconds: float, text: str | None = None) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def first(repo: Path) -> str:
+    """Its first commit, or nothing before that."""
+    return git(repo, *_FIRST).split("\n")[-1][:12]
+
+
 def of(conf: paths.HarnessPaths, repo: Path) -> tuple[str, str]:
     """What people call it, which is the last part of the address or its folder, and where it comes from, or nothing if that
     cannot be said now."""
@@ -66,7 +75,7 @@ def of(conf: paths.HarnessPaths, repo: Path) -> tuple[str, str]:
         found = _leads(conf, url, repo) if url else _elsewhere(conf, repo)
         if found is None:
             folder = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")  # fmt: skip
-            return name, _root(here(conf), folder)
+            return name, _root(vault_rules.here(conf), folder, first(repo))
         if found.host:
             return name, f"{found.host}/{found.path}"
         if found.machine:
@@ -86,10 +95,6 @@ def _said(url: str) -> str:
     return "" if url == "origin" else url
 
 
-def here(conf: paths.HarnessPaths) -> str:
-    return neighbours.name_here(conf.state) or os.uname().nodename
-
-
 def _elsewhere(conf: paths.HarnessPaths, repo: Path) -> Leads | None:
     """Without an origin: another one of our machines that it has as a remote. A stranger's says nothing, it can be the one
     that this was forked from."""
@@ -98,11 +103,12 @@ def _elsewhere(conf: paths.HarnessPaths, repo: Path) -> Leads | None:
     return next((one for one in all_ if one.machine), None)
 
 
-def _root(machine: str, folder: str) -> str:
-    """A repository that comes from nowhere. Nobody else learns the path."""
-    if not folder:
+def _root(machine: str, folder: str, first_: str) -> str:
+    """A repository that comes from nowhere: this one in this folder, and not another one that comes there later. Nobody else
+    learns the path."""
+    if not folder or not first_:
         return ""
-    said = f"{machine}\n{folder}".encode()
+    said = f"{machine}\n{folder}\n{first_}".encode()
     return "=" + hashlib.sha256(said).hexdigest()[:16]
 
 
@@ -163,11 +169,12 @@ def _asked(conf: paths.HarnessPaths, at: Leads) -> str:
     home = "~/" if at.path.startswith("~/") else ""
     command = f"cd {home}{shlex.quote(at.path.removeprefix('~/'))} && {{ {_ASK}; }}"
     out = _run([*there.reach, there.shell or command], ASK_S, f"{command}\nexit\n" if there.shell else None)  # fmt: skip
-    url, _, folder = "\n".join(out.splitlines()[-2:]).partition("\n")
-    if not folder.startswith("/"):
+    lines = out.splitlines()[-3:]
+    if len(lines) < 3 or not lines[1].startswith("/") or lines[2][-1:] != ".":
         return ""
-    if not (url := _said(url)):
-        return _root(at.machine, folder)
+    url, folder, first_ = _said(lines[0]), lines[1], lines[2][:-1][:12]
+    if not url:
+        return _root(at.machine, folder, first_)
     found = _leads(conf, url, Path(folder))
     # Where that one leads to a folder or a machine again, only it could say to which.
     return f"{found.host}/{found.path}" if found.host else ""

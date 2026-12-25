@@ -126,7 +126,7 @@ def parser() -> argparse.ArgumentParser:
     give.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
     give.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")  # fmt: skip
     give.add_argument("--page", help="Where to sign in with it.")
-    give.add_argument("--project", action="append", default=[], help="Who may use it. This project, if none is named.")  # fmt: skip
+    give.add_argument("--project", action="append", default=[], help="Who may use it. This project, if none is named, or with a dot.")  # fmt: skip
     give.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
     give.add_argument("--file", type=_pair, action="append", default=[], metavar="FIELD=PATH", help="Something hidden, from a file.")  # fmt: skip
     give.add_argument("--stdin", metavar="FIELD", help="Something hidden, from the input.")  # fmt: skip
@@ -140,7 +140,12 @@ def parser() -> argparse.ArgumentParser:
     sort.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
     sort.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")  # fmt: skip
     sort.add_argument("--page", help="Where to sign in with it.")
-    sort.add_argument("--project", action="append", default=[], help="Who may use it.")
+    sort.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        help="Who may use it. A dot means this project.",
+    )
     sort.add_argument("--field", default="", help="What its one hidden value is, such as password.")  # fmt: skip
     sort.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
     say = add("worked", "Say whether it worked in the command that you ran with it. After a no nobody gets it until it is given anew.")  # fmt: skip
@@ -300,7 +305,8 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "sort":
         more = {"page": args.page, "projects": args.project, "field": args.field}
         silent = vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip
-        print(f"{args.name} is {args.to} now.")
+        done = "is changed" if args.to == args.name else f"is {args.to} now"
+        print(f"{args.name} {done}.")
         return _still(silent)
     elif args.do == "keeper":
         lists = {key: getattr(args, key) for key in vault_keeper.LISTS}

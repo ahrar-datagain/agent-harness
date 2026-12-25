@@ -432,6 +432,7 @@ def test_only_the_value_itself_is_kept_and_not_what_stands_around_it(
         "connect(password=Kite77x)", "export DB_PASSWORD=Ki$te77x", "curl -u 'cloud:Kite77x' https://shop.example",
         "password: =Kite77x", "password==Kite77x", "password: Kite77x\u200b",
         # More than one word.
+        "password: xk7d 9fjs k2ls 8dks", "Server=db;Password=Kite77x;User=x", "the password: {Kite}77x9",
         "password: purple monkey dish washer", "password: Kite77 purple monkey", "password: correct horse battery staple",
         # An address with a password, of which not all or too much would be kept.
         f"({AT_HOST})", f"[the database]({AT_HOST})", f"it is {AT_HOST}.", f"jdbc:{AT_HOST}",
@@ -489,6 +490,8 @@ def test_what_goes_wrong_is_said(
         ("the token is expired, and the password is wrong", False),
         ("api key is re_9XkQ2mVb_7HsLp4" + "TtWq8ZrNc3JdYf6Ga", True),
         ("nothing at all", False),
+        ("password: at least 8 signs, with 1 digit", False),
+        ("password: required, max 64 characters", False),
     ],
 )
 def test_a_guess_is_not_kept(conf: paths.HarnessPaths, text: str, hint: bool) -> None:

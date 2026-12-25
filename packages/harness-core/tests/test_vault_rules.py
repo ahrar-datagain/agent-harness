@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import actor, paths, vault
+from harness_core import actor, paths, vault, vault_rules
 from harness_core.errors import HarnessError
 
 FIRST, SECOND = "First-Invented-1", "Second-Invented-2"
@@ -179,6 +179,90 @@ def test_a_fork_of_the_same_template_is_another_project(
     assert not may_use(conf)
     [row] = [one for one in vault.listing(conf).rows] or [None]
     assert row is None
+
+
+def test_a_repository_of_which_nobody_knows_where_it_comes_from_opens_nothing_for_the_others(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two workspaces have one library in common. The other one of the second has no commit yet, or comes from a machine
+    that is off."""
+    lib = "https://git.example.org/team/lib.git"
+    for name in ("shop", "bank", "both"):
+        git(repository(tmp_path / name / "lib", "lib"), "remote", "add", "origin", lib)
+        (tmp_path / name / "t3.json").write_text("{}")
+    repository(tmp_path / "shop/front", "front")
+    own = tmp_path / "bank/own"
+    own.mkdir()
+    git(own, "init", "-q")
+    monkeypatch.chdir(tmp_path / "shop/front")
+    key(conf)
+    monkeypatch.chdir(tmp_path / "bank/own")
+    assert not may_use(conf)
+    vault.give(conf, "of-bank", kind="service-key", what="x", fields={"key": SECOND})
+    monkeypatch.chdir(tmp_path / "shop/lib")
+    assert not may_use(conf, "of-bank")
+    monkeypatch.chdir(tmp_path / "both/lib")
+    assert may_use(conf) and may_use(conf, "of-bank")
+    # And what somebody has got in one of them is no copy for the other (`vault.copies`).
+    monkeypatch.chdir(tmp_path / "bank/own")
+    bank = vault_rules.known(vault.who(conf).project)
+    monkeypatch.chdir(tmp_path / "both/lib")
+    assert bank != vault_rules.known(vault.who(conf).project)
+
+
+def test_what_comes_later_into_the_same_folder_is_another_project(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    template = repository(tmp_path / "template", "the first commit of all of them")
+    app = tmp_path / "app"
+
+    def clone(url: str) -> None:
+        monkeypatch.chdir(tmp_path)
+        shutil.rmtree(app, ignore_errors=True)
+        make = ["git", "clone", "-q", str(template), str(app)]
+        subprocess.run(make, check=True, timeout=20)
+        git(app, "remote", "set-url", "origin", url)
+        monkeypatch.chdir(app)
+
+    clone("https://git.example.org/customer-a/app.git")
+    key(conf)
+    clone("https://git.example.org/customer-b/app.git")
+    assert not may_use(conf)
+    clone("https://git.example.org/customer-a/app.git")
+    assert may_use(conf)
+    # A repository that has really moved looks the same. So a person says it, there and once.
+    clone("https://git.example.org/new-name/app.git")
+    with refused("vault_other_project"):
+        vault.sort(conf, "map", "map", projects=["."])
+    monkeypatch.delenv("CLAUDECODE")
+    vault.sort(conf, "map", "map", projects=["."])
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert may_use(conf)
+    # Also where neither the old nor the new one comes from anywhere.
+    monkeypatch.chdir(tmp_path)
+    shutil.rmtree(app)
+    monkeypatch.chdir(repository(app, "of a"))
+    vault.give(conf, "alone", kind="service-key", what="x", fields={"key": FIRST})
+    monkeypatch.chdir(tmp_path)
+    shutil.rmtree(app)
+    monkeypatch.chdir(repository(app, "of somebody else"))
+    assert not may_use(conf, "alone")
+
+
+def test_two_machines_with_the_same_folders_are_two(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Many machines are called the same by themselves, and nobody has given these another name yet."""
+    monkeypatch.chdir(repository(tmp_path / "app", "the same on both"))
+    found: set[str] = set()
+    for one in ("a", "b"):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / one))
+        at = paths.resolve()
+        at.ensure_config_dir(at.host_toml.parent)
+        row = "ssh = 'x'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
+        at.host_toml.write_text("[machines.keeper]\n" + row)
+        found.add(vault_rules.known(vault.who(at).project))
+    assert len(found) == 2
 
 
 def test_a_name_of_the_ssh_settings_is_the_host_that_it_stands_for(
