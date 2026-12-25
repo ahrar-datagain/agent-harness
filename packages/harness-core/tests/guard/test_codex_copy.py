@@ -38,6 +38,7 @@ env = {{ TOKEN = "not for anybody" }}
 [hooks.state."{home}/hooks.json:stop:0:0"]
 trusted_hash = "sha256:1"
 enabled = false
+times = 3
 [hooks.state."{home}/elsewhere/.codex/hooks.json:stop:0:0"]
 trusted_hash = "sha256:2"
 """
@@ -45,10 +46,13 @@ trusted_hash = "sha256:2"
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
-    home = tmp_path / "real/.codex"
+    # Whatever a folder can be called.
+    home = tmp_path / "re\U0001f600al\x7f/.codex"
     home.mkdir(parents=True)
     (home / "hooks.json").write_text('{"hooks": {"Stop": [{"hooks": []}]}}')
-    (home / "config.toml").write_text(STATE.format(home=home))
+    (home / "config.toml").write_text(
+        STATE.format(home=str(home).replace("\x7f", "\\u007f"))
+    )
     (home / "auth.json").write_text("the sign-in")
     return home
 
@@ -85,6 +89,7 @@ def test_codex_sees_only_its_hooks_and_what_a_person_has_decided_about_them(
     left = tmp_path / "state/asked/codex-old"
     left.mkdir(parents=True)
     os.utime(left, (1, 1))
+    monkeypatch.setenv("NO_PROXY", "*")
     before = everything(home)
     said, seen = ask(tmp_path, monkeypatch, at)
     assert everything(home) == before
@@ -95,6 +100,7 @@ def test_codex_sees_only_its_hooks_and_what_a_person_has_decided_about_them(
     assert {seen["env"][x] for x in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY")} == {"http://127.0.0.1:9"}  # fmt: skip
     # No sign-in is there, and nothing else of its real folder.
     assert set(seen["files"]) == {"config.toml", "hooks.json", "skills", "state.sqlite"}
+    assert seen["env"]["NO_PROXY"] == seen["env"]["no_proxy"] == ""
     assert seen["hooks.json"] == (home / "hooks.json").read_text()
     assert tomllib.loads(seen["config.toml"]) == {
         "features": {"hooks": True, "plugins": False, "apps": False},
@@ -103,6 +109,7 @@ def test_codex_sees_only_its_hooks_and_what_a_person_has_decided_about_them(
                 f"{alone}/hooks.json:stop:0:0": {
                     "trusted_hash": "sha256:1",
                     "enabled": False,
+                    "times": 3,
                 }  # fmt: skip
             }
         },
@@ -110,6 +117,24 @@ def test_codex_sees_only_its_hooks_and_what_a_person_has_decided_about_them(
     assert said["hooks"][0]["key"].endswith("hooks.json:stop:0:0")
     # Whatever Codex has made there is gone, and so is what an earlier one that was ended had left.
     assert not list((tmp_path / "state/asked").iterdir())
+
+
+def test_two_that_ask_at_the_same_time_do_not_disturb_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    """The folder of the other one is gone between seeing it and looking at it."""
+    there = tmp_path / "state/asked/codex-other"
+    there.mkdir(parents=True)
+    look = Path.lstat
+
+    def gone(path: Path) -> os.stat_result:
+        if path == there and path.exists():
+            path.rmdir()
+        return look(path)
+
+    monkeypatch.setattr(Path, "lstat", gone)
+    said, _ = ask(tmp_path, monkeypatch, home)
+    assert said["hooks"] and not there.exists()
 
 
 def test_without_any_decision_it_is_asked_all_the_same(

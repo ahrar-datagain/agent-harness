@@ -554,6 +554,9 @@ MISSED = (
         ("Codex answers something else", "unknown", "Codex didn't say whether they are approved."),
         ("Codex has a new word for it", "unknown", "Codex didn't say whether they are approved."),
         ("Codex lists something else", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex lists nothing that is a list", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex names them in another way", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex says yes and not true", "unknown", "Codex didn't say whether they are approved."),
         ("Codex is not there", "unknown", "Codex didn't say whether they are approved."),
         ("Codex does not see it", "broken", f"Codex doesn't see AfterStep. {MISSED}"),
         ("Codex cannot read the file", "broken", "Codex can't read its file and runs none of them: invalid type. So Codex doesn't hear what the owner says"),
@@ -586,6 +589,13 @@ def test_what_codex_does_not_run_is_said_with_what_it_misses(
         says.said = TimeoutError()
     elif "something else" in day:
         says.said = {"hooks": None if "answers" in day else ["x"]}
+    elif "nothing that is" in day:
+        says.said = {"hooks": {}}
+    elif "in another way" in day or "says yes" in day:
+        row = {"key": "stop", "enabled": True, "trustStatus": "trusted"}
+        if "says yes" in day:
+            row |= {"key": "/x/hooks.json:stop:0:0", "enabled": "yes"}
+        says.said = {"hooks": [row]}
     elif "new word" in day:
         says.trust[STEP] = "attested"
     elif "not there" in day:

@@ -373,9 +373,14 @@ def _ask_codex(config: paths.HarnessPaths, home: Path) -> _Codex:
     try:
         said = codex.of_a_copy(home, config.state / "codex-asked", timeout=ANSWER_S)
         rows = dict[str, tuple[str, bool]]()
-        for row in cast(list[dict[str, Any]], said["hooks"]):
-            place = str(row["key"]).rpartition("hooks.json:")[2]
-            rows[place] = _TRUST[row["trustStatus"]], row["enabled"] is True
+        listed: object = said["hooks"]
+        if not isinstance(listed, list):
+            raise ValueError
+        for row in cast(list[dict[str, Any]], listed):
+            _, at, place = str(row["key"]).rpartition("hooks.json:")
+            if not at or not isinstance(row["enabled"], bool):
+                raise ValueError
+            rows[place] = _TRUST[row["trustStatus"]], row["enabled"]
         # Whatever is wrong with one entry, also one of somebody else, it then reads none of the file.
         wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
         wrong += [str(x["message"]) for x in said.get("errors", [])]

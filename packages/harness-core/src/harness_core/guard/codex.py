@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -53,7 +54,9 @@ def listings(
                 "GIT_ALLOW_PROTOCOL": "",
                 "GIT_TERMINAL_PROMPT": "0",
                 **(dict.fromkeys(_PROXIES, "http://127.0.0.1:9") if alone else {}),
-                **({"HOME": str(home)} if alone else {}),
+                **(
+                    {"HOME": str(home), "NO_PROXY": "", "no_proxy": ""} if alone else {}
+                ),
             },
             cwd=home if alone else None,
             stdin=subprocess.PIPE,
@@ -157,14 +160,15 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
     lines = ["[features]"]
     for name, value in _table(known.get("features", {})).items():
         if "hooks" in name and isinstance(value, bool):
-            lines.append(f"{json.dumps(name)} = {json.dumps(value)}")
+            lines.append(f"{_toml(name)} = {_toml(value)}")
     # Nothing here needs what is loaded for these, and it would come from the network.
     lines += ["plugins = false", "apps = false"]
     files.ensure_private_dir(state, base=state.parent)
     for old in state.iterdir():
-        # One that was ended from outside has left it.
-        if time.time() - old.lstat().st_mtime > 3600:
-            shutil.rmtree(old, ignore_errors=True)
+        # One that was ended from outside has left it. Another one that is just done takes its own away.
+        with suppress(FileNotFoundError):
+            if time.time() - old.lstat().st_mtime > 3600:
+                shutil.rmtree(old, ignore_errors=True)
     # What Codex still writes at its end does not make its answer wrong.
     with tempfile.TemporaryDirectory(prefix="codex-", dir=state, ignore_cleanup_errors=True) as folder:  # fmt: skip
         # Codex names its entries by the folder without links.
@@ -174,13 +178,18 @@ def of_a_copy(home: Path, state: Path, *, timeout: float = 15) -> dict[str, Any]
             at, _, entry = key.partition("hooks.json:")
             if at and Path(at).resolve() == home.resolve():
                 place = f"{alone / 'hooks.json'}:{entry}"
-                lines.append(f"[hooks.state.{json.dumps(place)}]")
+                lines.append(f"[hooks.state.{_toml(place)}]")
                 for name, value in _table(row).items():
-                    if not isinstance(value, str | bool):
+                    if not isinstance(value, str | int):
                         raise ValueError
-                    lines.append(f"{json.dumps(name)} = {json.dumps(value)}")
+                    lines.append(f"{_toml(name)} = {_toml(value)}")
         (alone / "config.toml").write_text("\n".join([*lines, ""]), "utf-8")
         return listings(alone, [alone], timeout=timeout, alone=True)[0]
+
+
+def _toml(value: str | int) -> str:
+    """As in JSON, only that TOML knows no pairs of escapes for one sign, and wants one for DEL."""
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _table(value: object) -> dict[str, Any]:
