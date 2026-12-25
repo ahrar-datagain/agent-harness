@@ -45,6 +45,8 @@ Then run the full set of checks on that exact commit on one of our own machines.
 [The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
 skills, every test, the browser journeys and the mapped Node tests with Node 22,
 24 and 26. The tests named with `--require-pass` have to pass, a skip isn't enough.
+Where a T3 runs, `tests/test_t3_tables.py` compares what our tests take for T3 with how that one builds its tables, and
+says what to do once they differ. A test that needs a T3 takes its tables from `tests/t3_tables.py`.
 GitHub starts none of this by itself. The workflow is only there to be started
 by hand, and that uses paid minutes, so ask the owner first.
 

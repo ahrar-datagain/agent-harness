@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import sys
 import time
 import zlib
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests import t3_tables
 from tests.test_move import World
 from tests.test_move import world as world
 from tests.test_neighbours import Machine
@@ -19,6 +21,7 @@ from tests.test_neighbours import another as another
 from tests.test_neighbours import one as one
 
 import harness_cli
+from harness_cli import move as command
 from harness_core import (
     credential_text,
     move,
@@ -38,17 +41,6 @@ MESSAGES = "orchestration_v2_projection_messages"
 ITEMS = "orchestration_v2_projection_turn_items"
 THREADS = "orchestration_v2_projection_threads"
 RUNS = "orchestration_v2_projection_runs"
-DDL = f"""
-CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
-CREATE TABLE {THREADS}(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, payload_json TEXT);
-CREATE TABLE {MESSAGES}(message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT);
-CREATE INDEX {MESSAGES}_latest_user_idx ON {MESSAGES}(thread_id, updated_at DESC, message_id DESC) WHERE role = 'user';
-CREATE INDEX {MESSAGES}_thread_created_idx ON {MESSAGES}(thread_id, created_at, message_id);
-CREATE TABLE {ITEMS}(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT);
-CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
-CREATE TABLE {RUNS}(run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, payload_json TEXT);
-CREATE UNIQUE INDEX {RUNS}_thread_ordinal_idx ON {RUNS}(thread_id, ordinal);
-"""
 NOON = datetime(2026, 12, 25, 12, tzinfo=UTC).timestamp()
 MIN = 60.0
 # In two pieces, so that no check takes it for the address of a real thread.
@@ -75,11 +67,11 @@ class Desk:
         (t3 / "environment-id").write_text("this-machine")
         self.db = t3 / "statev2.sqlite"
         with closing(sqlite3.connect(self.db)) as db:
-            db.executescript(DDL)
+            t3_tables.make(db)
             for name in ("shop", "other"):
                 (home / name).mkdir()
                 row = (name, name.title(), str(home / name))
-                db.execute("INSERT INTO projection_projects VALUES(?, ?, ?)", row)
+                db.execute("INSERT INTO projection_projects(project_id, title, workspace_root) VALUES(?, ?, ?)", row)  # fmt: skip
             db.commit()
         self.thread("lead")
 
@@ -90,7 +82,7 @@ class Desk:
 
     def thread(self, name: str, project: str = "shop", **about: Any) -> None:
         row = (name, project, f"The work of {name}", json.dumps(about))
-        self.sql(f"INSERT OR REPLACE INTO {THREADS} VALUES(?, ?, ?, ?)", *row)
+        self.sql(f"INSERT OR REPLACE INTO {THREADS}(thread_id, project_id, title, payload_json) VALUES(?, ?, ?, ?)", *row)  # fmt: skip
 
     def says(
         self,
@@ -107,7 +99,7 @@ class Desk:
         at = stamp(self.now)
         about = {"text": text, "createdBy": by, "creationSource": source, **more}
         row = (f"{kind}{self.n}", to, at, stamp(self.now + came), json.dumps(about))
-        self.sql(f"INSERT INTO {MESSAGES} VALUES(?, ?, 'user', ?, ?, ?)", *row)
+        self.sql(f"INSERT INTO {MESSAGES}(message_id, thread_id, role, created_at, updated_at, payload_json) VALUES(?, ?, 'user', ?, ?, ?)", *row)  # fmt: skip
         self.now += came
         return words.handles([(to, at)])[to, at]
 
@@ -117,7 +109,7 @@ class Desk:
     def summary(self, of: str = "lead", kind: str = "compaction") -> None:
         self.now, self.n = self.now + MIN, self.n + 1
         row = (f"i{self.n}", of, kind, stamp(self.now))
-        self.sql(f"INSERT INTO {ITEMS} VALUES(?, ?, ?, 'completed', ?)", *row)
+        self.sql(f"INSERT INTO {ITEMS}(turn_item_id, thread_id, type, status, updated_at) VALUES(?, ?, ?, 'completed', ?)", *row)  # fmt: skip
 
     def run_(
         self, status: str, asked: float, began: float = 0, name: str = "r1", **more: Any
@@ -126,7 +118,7 @@ class Desk:
         about = more | ({"startedAt": stamp(began)} if began else {})
         ordinal = f"(SELECT coalesce(max(ordinal), 0) + 1 FROM {RUNS})"
         row = (name, status, stamp(asked), json.dumps(about))
-        self.sql(f"INSERT OR REPLACE INTO {RUNS} VALUES(?, 'lead', {ordinal}, ?, ?, ?)", *row)  # fmt: skip
+        self.sql(f"INSERT OR REPLACE INTO {RUNS}(run_id, thread_id, ordinal, status, requested_at, payload_json) VALUES(?, 'lead', {ordinal}, ?, ?, ?)", *row)  # fmt: skip
 
     def step(
         self,
@@ -808,6 +800,7 @@ def test_a_long_conversation_without_agents_is_looked_through_once(desk: Desk) -
     row = (json.dumps({"text": "x" * 2000, "createdBy": "user"}),)
     desk.sql(
         f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO {MESSAGES}"
+        "(message_id, thread_id, role, created_at, updated_at, payload_json)"
         " SELECT 'old' || i, 'chat', 'user', '2026-11-01T00:00:00.' || i, '2026-11-01T00:00:00.' || i, ? FROM n",
         *row,
     )
@@ -1065,17 +1058,12 @@ def test_what_another_machine_says_in_another_form_is_left_out(said: Any) -> Non
 
 @pytest.fixture
 def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
-    """Thread `t1` on machine `a` with a list, and two machines whose T3 has all that a word needs beside what a move does."""
+    """Thread `t1` on machine `a` with a list."""
     monkeypatch.setattr(words, "zone", lambda: UTC)
     for name in "ab":
         with closing(sqlite3.connect(world.base / name / ".t3/userdata/statev2.sqlite")) as db:  # fmt: skip
             # What comes in with a thread stands there as the owner's, from T3 itself.
             db.executescript(f"""
-                ALTER TABLE {RUNS} ADD COLUMN requested_at TEXT;
-                ALTER TABLE {ITEMS} ADD COLUMN status TEXT;
-                ALTER TABLE {ITEMS} ADD COLUMN updated_at TEXT;
-                CREATE INDEX {MESSAGES}_thread_created_idx ON {MESSAGES}(thread_id, created_at, message_id);
-                CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
                 CREATE TRIGGER came AFTER INSERT ON {MESSAGES} BEGIN
                   UPDATE {MESSAGES} SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), payload_json = CASE
                     WHEN thread_id LIKE 'thread:import:%'
@@ -1366,7 +1354,8 @@ def test_until_somebody_clicks_the_words_are_set_aside_again_and_again(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(words, "_t3", lambda: pytest.fail("T3 was asked after that"))
         texts = words.leaving(lead.config.state, "t1", time.time())["texts"]
-    assert len(texts) == 4 and "no longer has" not in str(texts)
+    # The hook of that last turn has set it aside as well.
+    assert len(texts) == 5 and "no longer has" not in str(texts)
     [record] = move.bring_to_an_end(lead.config)
     assert (record["stage"], record["words"]) == ("done", "")
     lead.use("b")
@@ -1391,6 +1380,173 @@ def test_nothing_is_kept_a_second_time_once_it_has_gone_or_stays(lead: World) ->
     lead.mode = ""
     lead.go()
     assert seen == [3, 3] and packed(lead) == 0
+
+
+def test_what_was_set_aside_is_there_until_the_other_side_has_answered(
+    lead: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Taking a move back first asks the other machine whether the thread has arrived there after all."""
+    seen: list[int] = []
+    lead.tidy, ask = False, move.ask
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+
+    def heard(name: str, machine: Any, job: Any, *args: Any, **more: Any) -> Any:
+        if job["do"] == "undo":
+            seen.append(packed(lead))
+            if len(seen) == 1:
+                raise move.Unreached("no line")
+        return ask(name, machine, job, *args, **more)
+
+    monkeypatch.setattr(move, "ask", heard)
+    with pytest.raises(move.Unreached):
+        move.back(lead.config, record["move"])
+    assert packed(lead) == 3
+    move.bring_to_an_end(lead.config)
+    assert seen == [3, 3] and packed(lead) == 0
+
+
+def test_nothing_stays_set_aside_of_a_move_that_was_cut_off_or_has_nothing_to_take(
+    lead: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead.tidy = False
+
+    def killed(*_: object) -> None:
+        sys.exit()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(move, "_note", killed)
+        with pytest.raises(SystemExit):
+            lead.go()
+    assert packed(lead) == 3
+    [record] = move.records(lead.config)
+    move.save(lead.config, record | {"at": record["at"] - 60}, "asked")
+    [record] = move.bring_to_an_end(lead.config)
+    assert record["stage"] == "stayed" and packed(lead) == 0
+    # Everything is said to be done before the click, days ago, and so there is no list to take along.
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+    state, old = lead.config.state, time.time() - 2 * words.DAY_S
+    words.note(state, "t1", noted(lead)["names"].values(), nothing=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "time", lambda: old)
+        for number in ("1", "2"):
+            words.note(state, "t1", [], matter=number, to="done")
+    assert packed(lead) == 3
+    click(lead, record)
+    [*_, record] = move.bring_to_an_end(lead.config)
+    assert (record["stage"], record["words"]) == ("done", "") and packed(lead) == 0
+
+
+def click(on: World, record: move.Record) -> None:
+    about = {"threadId": record["thread"], "environmentId": "env-b", "projectId": record["project_id"]}  # fmt: skip
+    assert on.t3("a", "threadHandoff.start", about)["_tag"] == "Success"
+
+
+@pytest.mark.parametrize("tidy", [True, False])
+@pytest.mark.parametrize("nothing_open", [True, False])
+def test_what_comes_between_the_look_and_the_click_goes_along(
+    lead: World, nothing_open: bool, tidy: bool
+) -> None:
+    """A word, a picture without a word, and a matter that this lead takes over from one that is finished. Either a hook has
+    seen it, or else the old entry is still there."""
+    lead.tidy, state = tidy, lead.config.state
+    shop = lead.base / "a/Documents/shop"
+    lead._enter("a", "t0", f"p:{shop}", shop)  # pyright: ignore[reportPrivateUsage]
+    lead.say("t0", "Handed in.", "user", stamp(time.time() - 60), createdBy="agent", senderThreadId="w")  # fmt: skip
+    words.beside(state, "t0", time.time() - 0.5, False, 9000)
+    wrote(lead, "What about the invoice?", "t0")
+    [name] = [
+        name for word, name in noted(lead, "t0")["names"].items() if word[0] == "t0"
+    ]
+    words.note(state, "t0", [name], matter="The invoice", to="working")
+    lead.set("a", "t0", settledOverride="settled")
+    if nothing_open:
+        with closing(sqlite3.connect(words.store(state))) as db:
+            db.executescript(
+                "UPDATE words SET closed = 1 WHERE thread = 't1'; DELETE FROM about WHERE thread = 't1';"
+                "DELETE FROM matters WHERE thread = 't1';"
+            )
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+    assert packed(lead) == (0 if nothing_open else 3)
+    (lead.base / "a/.t3/userdata/attachments/p3-1.png").touch()
+    wrote(lead, "Ship it tonight")
+    wrote(lead, ATTACHMENT_ONLY, attachments=[{"type": "image", "id": "p3-1"}])  # fmt: skip
+    if tidy:
+        words.beside(state, "t1", time.time(), True, 9000)
+    words.note(state, "t1", [], matter="3", said="Mine now")
+    click(lead, record)
+    if tidy:
+        # The entry is gone, and with it the one of the lead that was finished.
+        lead.clear("a", "t0")
+    [record] = move.bring_to_an_end(lead.config)
+    assert (record["stage"], record["words"]) == ("done", "")
+    lead.use("b")
+    said = words.beside(lead.config.state, record["there"], time.time(), True, 9000)
+    assert "Ship it tonight" in said and "What about the invoice?" in said
+    assert re.search(r"\[Picture on \S+: \S+/p3-1.png\]", said)
+    assert "no longer has" not in said and "(empty)" not in said
+
+
+def test_whoever_moves_it_hears_of_the_time_in_which_nobody_could_look(
+    lead: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Somebody types something, clicks and deletes the old entry, all of it before anybody has looked again."""
+    lead.tidy = False
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+    with closing(sqlite3.connect(words.store(lead.config.state))) as db:
+        db.execute("UPDATE going SET at = at - 7200")
+        db.commit()
+    wrote(lead, "And quickly")
+    click(lead, record)
+    lead.clear("a", "t1")
+    [record] = move.bring_to_an_end(lead.config)
+    assert (record["stage"], record["words"]) == ("done", "")
+    command._show(record)  # pyright: ignore[reportPrivateUsage]
+    said = " ".join(capsys.readouterr().out.split())
+    assert re.search(
+        r"nobody could look .* between \d.* and \d\d:\d\d, because", said
+    ), said
+    lead.use("b")
+    said = words.beside(lead.config.state, record["there"], time.time(), True, 9000)
+    assert "Make it blue" in said and "no longer has" not in said
+
+
+def test_a_move_ends_although_nobody_can_read_t3_after_it(
+    lead: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(move, "_STORE_S", 0.2)
+    lead.tidy = False
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+    wrote(lead, "And quickly")
+    click(lead, record)
+
+    def broken() -> Any:
+        raise words.Unread("t3_run_schema")
+
+    monkeypatch.setattr(words, "_t3", broken)
+    [record] = move.bring_to_an_end(lead.config)
+    assert (record["stage"], record["words"]) == ("done", "")
+    [said] = record["unread"]
+    assert "nobody could look" in said
+
+
+def test_a_conversation_without_another_agent_stays_one(world: World) -> None:
+    """Nobody keeps what is said there. So nothing of it goes along, and over there nobody is asked about it either."""
+    world.thread(world.project("shop"))
+    state = world.config.state
+    wrote(world, "Just chatting about lunch")
+    words.beside(state, "t1", time.time(), True, 9000)
+    wrote(world, "Never mind, thanks")
+    assert words.beside(state, "t1", time.time(), True, 9000) == ""
+    record = world.go()
+    assert (record["words"], record["unread"]) == ("", [])
+    world.use("b")
+    at = world.config.state, record["there"], time.time(), True, 9000
+    assert words.beside(*at) == "" and not noted(world, record["there"])["bare"]
+
+
+def test_what_has_gone_already_does_not_go_a_second_time(lead: World) -> None:
+    lead.go()
+    assert words.leaving(lead.config.state, "t1", time.time()) == {}
 
 
 def test_a_thread_whose_words_cannot_be_set_aside_stays_and_says_why(

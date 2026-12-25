@@ -165,6 +165,7 @@ CREATE TABLE IF NOT EXISTS brought(
  thread TEXT NOT NULL, at TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS packed(
  thread TEXT NOT NULL, at TEXT NOT NULL, of TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at, of)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS going(thread TEXT PRIMARY KEY, called TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS arrived(move TEXT PRIMARY KEY, thread TEXT NOT NULL, at TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS went(
  thread TEXT PRIMARY KEY, machine TEXT NOT NULL, there TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID;
@@ -172,9 +173,10 @@ CREATE TABLE IF NOT EXISTS went(
 """`threads.read` is up to when T3 was read, `shown` the last break after which the open words were brought back, and
 `told` when somebody was last asked for a note. `words.at` is the time of the owner's device, and `came` that of T3.
 `closed` is 1 for one that needs no note. `brought` has the text of words that came here with a thread that has moved,
-where T3 may have left them out. `packed` has the text of those of a thread, `of`, that is about to go. `arrived` has the
-moves that brought a list here, so that none is taken in twice, and `went` the threads whose list is on another machine now,
-or with another thread here if `machine` is empty. What stood here stays, and is no longer counted here.
+where T3 may have left them out. `going` has the threads that can go at any moment, with what this machine is called and
+when somebody last looked, and `packed` the text of the words of such a thread, `of`. `arrived` has the moves that brought a
+list here, so that none is taken in twice, and `went` the threads whose list is on another machine now, or with another
+thread here if `machine` is empty. What stood here stays, and is no longer counted here.
 `heirs.thread` has read what the finished thread `old` has left open."""
 
 type Word = tuple[str, str]
@@ -583,6 +585,7 @@ def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Kno
                 old = (_stamp(now - MONTH_S),)
                 db.execute("DELETE FROM words WHERE came < ? AND thread IN (SELECT thread FROM threads WHERE leads = 0)", old)  # fmt: skip
                 db.execute("DELETE FROM threads WHERE leads = 0 AND read < ?", old)
+    _keep_up(state, t3, me, now, wait)
     return _Known(shown, told, bool(leads), arrived)
 
 
@@ -811,7 +814,11 @@ def note(
         raise Refused(f"There is no state {to!r}. There are: {', '.join(STATES)}.")
     with _t3() as t3:
         _take_in(state, t3, me, now)
-        return _noted(state, t3, me, given, matter, to, said, nothing, now)
+        found = _noted(state, t3, me, given, matter, to, said, nothing, now)
+        # The note is written, whatever happens here, and the next step of this thread tries it again.
+        with suppress(HarnessError):
+            _keep_up(state, t3, me, now)
+        return found
 
 
 def _in_a_thread(me: str) -> None:
@@ -1193,6 +1200,10 @@ class _Goes(NamedTuple):
 
 
 def _goes(db: sqlite3.Connection, thread: str, now: float) -> _Goes:
+    ask = "SELECT 1 FROM threads WHERE thread = ? AND leads = 1 AND thread NOT IN (SELECT thread FROM went)"
+    if not db.execute(ask, (thread,)).fetchone():
+        # Nobody keeps this in a conversation without another agent, and what has gone already is not open here.
+        return _Goes([], [], set())
     matters = [
         one
         for one in _matters(db)
@@ -1205,7 +1216,8 @@ def _goes(db: sqlite3.Connection, thread: str, now: float) -> _Goes:
 def pack(state: Path, thread: str, on: str, now: float) -> None:
     """Set aside what was typed in a thread that can go at any moment. Its list can leave days later, and T3 keeps nothing here
     of what was said in it once somebody deletes the old entry. It gives the text on, but no picture. `on` is what this
-    machine is called. The last time counts. It raises if it is not there afterwards."""
+    machine is called. The last time counts, and until then whatever comes to it is set aside as well (`_keep_up`). What T3
+    has no more is kept as it was. It raises if it is not there afterwards."""
     if not _any(state):
         return
     with _t3() as t3:
@@ -1213,18 +1225,65 @@ def pack(state: Path, thread: str, on: str, now: float) -> None:
         with _opened(state) as db:
             if db is None:
                 return
-            goes = _goes(db, thread, now)
-            texts = _texts(db, t3, goes.words, on)
+            said = _whole(db, t3, _goes(db, thread, now).words, on)
             before = _packed(db, thread)
-        said = {word: text.whole for word in goes.words if (text := texts(word)) is not _GONE}  # fmt: skip
-        if said == before:
-            return
         with _writing(state) as db:
-            db.execute("DELETE FROM packed WHERE of = ?", (thread,))
-            db.executemany("INSERT INTO packed VALUES(?, ?, ?, ?)", [(*word, thread, text) for word, text in said.items()])  # fmt: skip
+            if said != before:
+                db.execute("DELETE FROM packed WHERE of = ?", (thread,))
+                _put(db, thread, said)
+            db.execute("INSERT OR REPLACE INTO going VALUES(?, ?, ?)", (thread, on, now))  # fmt: skip
         with _opened(state) as db:
             if db is None or _packed(db, thread) != said:
                 raise HarnessError("words_not_set_aside")
+
+
+def _keep_up(state: Path, t3: Any, thread: str, now: float, wait: float = 5) -> None:
+    """A person's click comes at any moment, and nobody hears of it before. So what has come to a thread since it can go is
+    set aside too, at once: a word, or a matter that it has taken over from another thread."""
+    with _opened(state, wait) as db:
+        ask = "SELECT called FROM going WHERE thread = ?"
+        if not db or not (row := db.execute(ask, (thread,)).fetchone()):
+            return
+        new = _goes(db, thread, now).words - _packed(db, thread).keys()
+        said = _whole(db, t3, new, str(row[0])) if new else {}
+    if said:
+        with _writing(state, wait) as db:
+            _put(db, thread, said)
+            db.execute("UPDATE going SET at = max(at, ?) WHERE thread = ?", (now, thread))  # fmt: skip
+
+
+def unseen(state: Path, thread: str, until: float) -> str:
+    """For a person: the time before a thread went in which nobody has looked for what was typed there. Empty if there is
+    none, or if it is a conversation of which nobody keeps this."""
+    with _opened(state) as db:
+        if db is None:
+            return ""
+        ask = (
+            "SELECT g.at, t.read FROM threads t LEFT JOIN going g ON g.thread = t.thread WHERE t.thread = ? AND t.leads = 1"
+            " AND t.thread NOT IN (SELECT thread FROM went)"
+        )
+        row = db.execute(ask, (thread,)).fetchone()
+    # An older harness can have made it ready, and has not written down when it looked.
+    since = until if row is None else row[0] or _seconds(row[1])
+    if since >= until:
+        return ""
+    at = zone()
+    return (
+        f"nobody could look for what the owner has typed there between {_clock(since, until, at)} and"
+        f" {_clock(until, until, at)}, because the old entry is deleted or cannot be read. If there was anything, the"
+        " conversation over there has its text, but it is not in the list of what is open"
+    )
+
+
+def _whole(
+    db: sqlite3.Connection, t3: Any, words: Collection[Word], on: str
+) -> dict[Word, str]:
+    texts = _texts(db, t3, words, on)
+    return {word: text.whole for word in words if (text := texts(word)) is not _GONE}
+
+
+def _put(db: sqlite3.Connection, of: str, said: Mapping[Word, str]) -> None:
+    db.executemany("INSERT OR REPLACE INTO packed VALUES(?, ?, ?, ?)", [(*word, of, text) for word, text in said.items()])  # fmt: skip
 
 
 def _packed(db: sqlite3.Connection, of: str) -> dict[Word, str]:
@@ -1232,18 +1291,23 @@ def _packed(db: sqlite3.Connection, of: str) -> dict[Word, str]:
     return {(thread, at): said for thread, at, said in db.execute(ask, (of,))}
 
 
+def _settled(db: sqlite3.Connection, thread: str) -> None:
+    """It has gone, or it stays. In both cases nothing of it is kept a second time."""
+    db.execute("DELETE FROM packed WHERE of = ?", (thread,))
+    db.execute("DELETE FROM going WHERE thread = ?", (thread,))
+
+
 def stays(state: Path, thread: str) -> None:
-    """It does not go after all. T3 has everything that was typed in it, so nothing is kept a second time."""
+    """It does not go after all, or it had nothing to take along. T3 has everything that was typed in it."""
     if _any(state):
         with _writing(state) as db:
-            db.execute("DELETE FROM packed WHERE of = ?", (thread,))
+            _settled(db, thread)
 
 
 def leaving(state: Path, thread: str, now: float) -> Row:
     """All that is open in a thread, for the machine it has gone to: each matter with all that was said of it, and the
-    owner's words in full. Nothing if there is nothing. T3 is not asked here any more, because nobody knows what it still
-    has of a thread that has gone. The texts are those that `pack` has set aside, and T3 over there has the ones that came
-    later."""
+    owner's words in full. Nothing if there is nothing. T3 is not asked here, because nobody knows what it still has of a
+    thread that has gone. The texts are those that `pack` has set aside, and T3 over there has any others."""
     with _opened(state) as db:
         if db is None:
             return {}
@@ -1273,7 +1337,7 @@ def went(state: Path, thread: str, machine: str, there: str, now: float) -> None
     with _writing(state) as db:
         row = (thread, machine, there, now)
         db.execute("INSERT OR REPLACE INTO went VALUES(?, ?, ?, ?)", row)
-        db.execute("DELETE FROM packed WHERE of = ?", (thread,))
+        _settled(db, thread)
 
 
 def _went(

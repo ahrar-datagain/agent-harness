@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from tests import t3_tables
 
 from harness_cli import move as command
 from harness_cli import review_hooks, workflow
@@ -115,6 +116,12 @@ def git(repo: Path, *args: str, **env: str) -> str:
     ).stdout.strip()
 
 
+# T3 counts the turns of each thread, and refuses a number that is there.
+_NEXT_RUN = (
+    "(SELECT count(*) + 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1)"
+)
+
+
 class World:
     """Machines `a` and `b`. `here` is the one whose commands are run."""
 
@@ -176,24 +183,7 @@ class World:
         with closing(sqlite3.connect(data / "statev2.sqlite")) as db:
             # As T3's own. Else a write keeps everybody from reading until it is on the disk.
             db.execute("PRAGMA journal_mode=WAL")
-            for table, columns in move._COLUMNS.items():  # pyright: ignore[reportPrivateUsage]
-                more = {"title": "TEXT", "deleted_at": "TEXT", "archived_at": "TEXT"}
-                kinds = columns | (more if table == "projection_projects" else {})
-                db.execute(
-                    f"CREATE TABLE {table}({', '.join(f'{k} {v}' for k, v in kinds.items())})"
-                )
-            db.execute(
-                "CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT, kind TEXT, status TEXT)"
-            )
-            # What only the desk of a lead reads of it.
-            db.executescript(
-                "ALTER TABLE orchestration_v2_projection_messages ADD updated_at TEXT;"
-                "ALTER TABLE orchestration_v2_projection_runs ADD ordinal INTEGER;"
-                "CREATE INDEX orchestration_v2_projection_messages_latest_user_idx"
-                " ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC) WHERE role = 'user';"
-                "CREATE INDEX orchestration_v2_projection_runs_thread_ordinal_idx"
-                " ON orchestration_v2_projection_runs(thread_id, ordinal);"
-            )
+            t3_tables.make(db)
         world = self
 
         class Line(_Line):
@@ -248,7 +238,7 @@ class World:
                 return
         self.ask(
             self.here,
-            f"INSERT INTO {runs}(thread_id, status) VALUES(?, ?)",
+            f"INSERT INTO {runs}(thread_id, status, ordinal) VALUES(?1, ?2, {_NEXT_RUN})",
             thread,
             status,
         )
@@ -259,7 +249,7 @@ class World:
         self.ask(name, f"DELETE FROM {table} WHERE thread_id = ?", thread)
         self.ask(
             name,
-            f"INSERT INTO {table} VALUES(?, 'user_input', ?)",
+            f"INSERT INTO {table}(thread_id, kind, status) VALUES(?, 'user_input', ?)",
             thread,
             status,
         )
@@ -267,7 +257,7 @@ class World:
     def task(self, thread: str, *tasks: Mapping[str, str]) -> None:
         self.ask(
             self.here,
-            "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?, ?)",
+            "INSERT INTO orchestration_v2_projection_provider_threads(thread_id, payload_json) VALUES(?, ?)",
             thread,
             json.dumps({"pendingBackgroundTasks": tasks}),
         )
@@ -288,10 +278,10 @@ class World:
         if loose and role == "user":
             self.ask(
                 self.here,
-                "INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, status, payload_json) VALUES(?, ?, ?, ?)",
-                f"r{self.count}",
+                "INSERT INTO orchestration_v2_projection_runs(thread_id, run_id, status, payload_json, ordinal)"
+                f" VALUES(?1, ?2, 'cancelled', ?3, {_NEXT_RUN})",
                 thread,
-                "cancelled",
+                f"r{self.count}",
                 json.dumps({"startedAt": None}),
             )
         self.ask(
@@ -476,9 +466,10 @@ class World:
 
     def clear(self, name: str, thread: str) -> None:
         """Somebody deletes the old entry of a thread that has gone. T3 keeps the entry, and nothing of what was in it."""
-        self.set(name, thread, deletedAt=datetime.now(UTC).isoformat())
-        ask = "UPDATE orchestration_v2_projection_threads SET title = 'Deleted thread' WHERE thread_id = ?"
-        self.ask(name, ask, thread)
+        now = datetime.now(UTC).isoformat()
+        self.set(name, thread, deletedAt=now)
+        ask = "UPDATE orchestration_v2_projection_threads SET title = 'Deleted thread', deleted_at = ? WHERE thread_id = ?"
+        self.ask(name, ask, now, thread)
         for what in ("messages", "runs", "turn_items"):
             ask = f"DELETE FROM orchestration_v2_projection_{what} WHERE thread_id = ?"
             self.ask(name, ask, thread)
@@ -2097,7 +2088,10 @@ def test_a_password_in_the_conversation_is_said_and_never_shown(
     value = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     world.say("t1", f"take this one: {value}", "user")
     world.say("t1", "thanks")
-    world.ask("a", "INSERT INTO scheduled_tasks VALUES('t1', 'look every morning', 1)")
+    world.ask(
+        "a",
+        "INSERT INTO scheduled_tasks(thread_id, title, enabled) VALUES('t1', 'look every morning', 1)",
+    )
     world.set(
         "a", "t1", pullRequests=[{"repository": "o/r", "number": 7, "watching": True}]
     )
@@ -3592,7 +3586,7 @@ def test_what_came_after_the_last_answer_is_open_and_never_called_old(
     # Somebody gave this one to the running turn instead of taking it back.
     world.ask(
         "a",
-        "INSERT INTO orchestration_v2_projection_turn_items VALUES(?, ?, ?)",
+        "INSERT INTO orchestration_v2_projection_turn_items(thread_id, type, payload_json) VALUES(?, ?, ?)",
         "t1",
         "user_message",
         json.dumps({"messageId": f"m{world.count}"}),

@@ -1300,18 +1300,47 @@ def _through(thread: str, patience: float) -> tuple[str, dict[str, Any]]:
 
 
 def _state(thread: str) -> tuple[str, dict[str, Any]]:
+    """What T3 says of the move of a thread. It is the one thing that is asked about a thread once it has gone, and T3 keeps
+    it also if somebody deletes the old entry, when it clears the messages, the turns and all else of it."""
     until = time.monotonic() + _STORE_S
     while True:
         try:
-            going = seen(thread)["going"]
-        except Unknown:  # Deleted in the meantime. Then nothing of it goes anywhere.
-            return "", {}
+            with _store() as db:
+                # harness: allow-loop-io one row, and once more only if T3 could not be read
+                found = db.execute(_WHERE, (thread,)).fetchone()
         except HarnessError, sqlite3.Error:  # T3 writes, or was just replaced.
             if time.monotonic() > until:
                 raise
             time.sleep(LOOK_S)
             continue
-        return str(going.get("state") or ""), going
+        going: dict[str, Any] = json.loads(found[3]) if found and found[3] else {}
+        state = str(going.get("state") or "")
+        # One that was deleted before it had gone goes nowhere.
+        return (
+            (state, going)
+            if found and (not found[1] or state == "departed")
+            else ("", {})
+        )
+
+
+def read_back[T](thread: str, read: Callable[[], T]) -> T | None:
+    """Read something of a thread that has gone, as long as its old entry is there. None if somebody has deleted that, or if
+    T3 can't be read. So no step of a move may depend on it, and whoever gets None says what they don't know.
+
+    T3 marks an entry as deleted before it clears what was said in it. So if there is no mark after the reading, all of it
+    was still there."""
+    until = time.monotonic() + _STORE_S
+    while True:
+        try:
+            found = read()
+            with _store() as db:
+                # harness: allow-loop-io one row, and once more only if T3 could not be read
+                row = db.execute(_WHERE, (thread,)).fetchone()
+            return found if row and not row[1] else None
+        except HarnessError, OSError, sqlite3.Error:
+            if time.monotonic() > until:
+                return None
+            time.sleep(LOOK_S)
 
 
 def settle(
@@ -1352,13 +1381,20 @@ def _return(config: paths.HarnessPaths, record: Record) -> None:
     """Both sides as they were. What can't be reached now is written down, and done by the next look."""
     _thaw(record, release=False)
     _sweep(config, record)
-    with suppress(*_FAILS):
-        words.stays(config.state, record["thread"])
     if record["stage"] in ("sending", "sent", "leaving", "card", "back"):
         save(config, record, "back")
         if not _clear_there(config, record["machine"], record["move"]):
             return
+    # Not before the other side has said that the thread is not there.
+    _forget_words(config, record)
     save(config, record, "asked")
+
+
+def _forget_words(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
+    """The thread stays, or has nothing to take along, so nothing of what was said in it is kept a second time. If that can't
+    be done now, it does no harm: the next move of this thread puts it right."""
+    with suppress(*_FAILS):
+        words.stays(config.state, record["thread"])
 
 
 def _clear_there(config: paths.HarnessPaths, name: str, move: str) -> bool:
@@ -1411,6 +1447,7 @@ def _went(
         record["untold"] = "nobody has tried yet"
     # For whoever clears old folders: the thread is gone, and these commits are the ones that were compared there.
     save(config, record, "gone")
+    _look_again(config, record)
     record["newer"] = _thaw(record, release=True)
     if going["environmentId"] == record["environment"]:
         machine, _ = target(config, record["machine"])
@@ -1552,6 +1589,27 @@ def _pay(config: paths.HarnessPaths, record: Record) -> None:
             record["owes"] = ""
 
 
+def _look_again(config: paths.HarnessPaths, record: Record) -> None:
+    """Somebody can have typed something between the last look and the click. This is first of all after the click, because
+    the old entry can be deleted at any moment."""
+
+    def look() -> bool:
+        words.pack(config.state, record["thread"], here(config), time.time())
+        return True
+
+    if "unread" in record:
+        return  # An earlier try has looked, and could not finish something else.
+    try:
+        # Before the reading, which sets the time of the last look.
+        said = words.unseen(config.state, record["thread"], record["gone_at"])
+        if read_back(record["thread"], look):
+            said = ""
+    except _FAILS as error:
+        said = f"what the owner has typed there last could not be looked at ({reason(error)})"
+    record["unread"] = [said] if said else []
+    _write_down(config, record, "unread")
+
+
 def _bring_words(config: paths.HarnessPaths, record: Record) -> None:
     """The list of what the owner has said goes along with its thread. Until it is there it counts as open here, and the
     next look tries again."""
@@ -1568,6 +1626,8 @@ def _bring_words(config: paths.HarnessPaths, record: Record) -> None:
             ask(name, target(config, name)[0], job | {"words": said})
             there = (environment, record["there"])
             words.went(config.state, record["thread"], *there, now)
+        else:
+            _forget_words(config, record)
         record["words"] = ""
     except _FAILS as error:
         record["words"] = reason(error)
@@ -1644,6 +1704,7 @@ def bring_to_an_end(
             if alone or not files.lock_is_held(going):
                 record["why"] = "It was cut off before anything was sent."
                 _sweep(config, record)
+                _forget_words(config, record)
                 save(config, record, "stayed")
         if record["stage"] == "done" and record.get("owes"):
             _pay(config, record)
