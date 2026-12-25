@@ -2187,7 +2187,7 @@ def build_brief(
 
     if wrong := line_versions.trouble(config):
         reminders.append(wrong)
-    # A full disk stops every agent on the machine. It comes first, because a brief is cut after ten lines.
+    # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief.
     data["disk"] = disk_said.told(config, now)
     full = [data["disk"]]
     if data.get("checkout", "root") == "root":
@@ -2197,7 +2197,8 @@ def build_brief(
         if others[1:]:
             others = [f"{others[0]} So are {len(others) - 1} more: harness radar."]
         full += others
-    reminders[:0] = filter(None, full)
+    full = [*filter(None, full)]
+    reminders[:0] = full
 
     reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
@@ -2391,14 +2392,15 @@ def build_brief(
         )
     # A missing count must not evict even a warning that follows its slot.
     omitted: list[str] = []
+    most = 10 + len(full)
     for name, deferred in (("task", TASKS_DEFERRED), ("team", TEAM_DEFERRED)):
-        if len(lines) > 10 and deferred in lines:
+        if len(lines) > most and deferred in lines:
             lines.remove(deferred)
             omitted.append(name)
     if omitted:
         counts = "team and task counts" if len(omitted) == 2 else f"{omitted[0]} count"
         lines[0] = f"{lines[0].removesuffix('.')} ({counts} not computed)."
-    return "\n".join(lines[:10]), data
+    return "\n".join(lines[:most]), data
 
 
 def shown(config: paths.HarnessPaths, brief: Mapping[str, Any]) -> None:

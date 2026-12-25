@@ -67,7 +67,7 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 | `Soon` | At the middle rate of the last three days it is too full in 5 days |
 
 - **First at the start of every session on that machine,** and in `harness brief`. When somebody has to act now, the line asks
-  the session to tell its user.
+  the session to tell its user. It comes on top of the ten lines of a brief, so nothing else is cut off for it.
 - **On all other machines in `harness machines`,** also of a machine that gives nothing to runs, such as a Mac.
 - **At the start of sessions on the other machines,** if somebody has to act now and no session on that machine was told so for a
   day. Only whoever works in the main folder of a project is told, and only they count: a session in a worktree and a helper

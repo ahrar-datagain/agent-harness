@@ -33,6 +33,7 @@ from harness_core import (
     radar,
     room,
     trip,
+    waiting,
 )
 from harness_core.errors import HarnessError
 
@@ -988,6 +989,28 @@ def test_what_nobody_has_to_do_writes_nothing_down(
     monkeypatch.setattr(files, "atomic_write", never)
     assert disk_said.alarm(config, NOW) == ""
     assert not (disk.folder(config) / "told.json").exists()
+
+
+def test_a_full_disk_takes_the_place_of_nothing_in_a_brief(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    news = [f"News {n}." for n in range(20)]
+
+    def many(*_: object, **__: object) -> list[str]:
+        return news
+
+    monkeypatch.setattr(waiting, "brief", many)
+    calm = radar.build_brief(one.config, one.root)[0].splitlines()
+    assert len(calm) == 10 and calm[-1].startswith("News")
+
+    def full(*_: object) -> list[str]:
+        return ["Disk of two: full."]
+
+    monkeypatch.setattr(neighbours, "full", full)
+    _too_full(one)
+    brief = radar.build_brief(one.config, one.root)[0].splitlines()
+    assert brief[1].startswith("Disk: ") and brief[2] == "Disk of two: full."
+    assert [brief[0], *brief[3:]] == calm
 
 
 def test_many_full_disks_take_one_line(
