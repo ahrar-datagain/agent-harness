@@ -1778,6 +1778,45 @@ def test_what_git_ignores_is_named_on_both_sides(
     assert (web / "data/id_rsa").exists() and (web / ".env").exists()
 
 
+@pytest.mark.parametrize("repos", [("api", "web"), ()])
+def test_a_change_that_git_was_told_not_to_show_is_named_on_both_sides(
+    world: World, capsys: pytest.CaptureFixture[str], repos: tuple[str, ...]
+) -> None:
+    """People mark the settings of their own machine like that. Git is silent about them from then on."""
+    project = world.project("shop", *repos)
+    main = project / "web" if repos else project
+    names = "local settings.toml", "assumed.toml", "touched.toml", "part.toml"
+    for name in names:
+        (main / name).write_text("as in the commit\n")
+    git(main, "add", "--all")
+    git(main, "commit", "-qm", "settings")
+    folder = world.thread(project)
+    web = folder / "web" if repos else folder
+    git(web, "update-index", "--skip-worktree", names[0], names[3])
+    git(web, "update-index", "--assume-unchanged", names[1], names[2])
+    for name in names[:2]:
+        (web / name).write_text("only for this machine\n")
+    os.utime(web / names[2], (1, 1))
+    # As in a folder that has only a part of the files.
+    (web / names[3]).unlink()
+    before = git(web, "ls-files", "-v")
+    _from_afar(world)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
+    record = move.records(world.config)[-1]
+    why = "Git was told not to look at it, so the version that Git knows went there"
+    assert record["kept"] == {str(web / one): why for one in names[:2]}
+    assert "local settings.toml" in capsys.readouterr().out
+    # Here it stays as somebody has made it, and so does the mark.
+    assert (web / names[0]).read_text() == "only for this machine\n"
+    assert git(web, "ls-files", "-v") == before
+    world.use("b")
+    there = Path(record["arrived"]["folder"])
+    told = _session(world, there)
+    assert all(f"{web / one} ({why})" in told for one in names[:2])
+    lies = there / "web" if repos else there
+    assert (lies / names[0]).read_text() == "as in the commit\n"
+
+
 def test_no_name_breaks_a_line_or_an_output(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

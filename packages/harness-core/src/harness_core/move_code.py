@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import parity
+from harness_core import hidden_files, own_changes, parity
 from harness_core.move_there import (
     AREA,
     KEPT,
@@ -313,6 +313,25 @@ def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
     return files, [
         f"{row['name']}: {len(folders)} folder(s) that Git ignores stay on {where} and were not looked into: "
         f"{', '.join(folders[:_SHOWN])}{more}"
+    ]
+
+
+def unshown(row: Mapping[str, Any]) -> list[str]:
+    """The files here whose changes Git was told not to show. So nothing that looks for open work finds them, and they stay."""
+    repo = Path(row["path"])
+    these = hidden_files.marked(
+        repo, own_changes.ask(repo, *hidden_files.LISTED).split("\0")
+    )
+    marks = {*these.skipped, *these.assumed}
+    if not marks:
+        return []
+    asked = ("diff", "--name-only", "-z", "--no-ext-diff", "--ignore-submodules=all")
+    with hidden_files.shown(repo, these) as env:
+        changed = own_changes.ask(repo, *asked, env=env).split("\0")
+    return [
+        one
+        for one in changed
+        if one in marks and os.path.lexists(os.path.join(repo, one))
     ]
 
 

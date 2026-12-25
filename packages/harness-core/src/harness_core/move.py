@@ -743,6 +743,13 @@ def look(
             for one in alone
             if secret_files.by_path(one)
         }
+    for row, changed in zip(rows, move_code.each(move_code.unshown, rows), strict=True):
+        record["kept"] |= {
+            printable(
+                f"{row['path']}/{one}"
+            ): "Git was told not to look at it, so the version that Git knows went there"
+            for one in changed
+        }
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))
     there = ask(
