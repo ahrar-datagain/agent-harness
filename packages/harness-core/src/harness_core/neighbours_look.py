@@ -725,6 +725,8 @@ class _Look:
             more["board"] = board.everywhere(self.config, now)
         except ValueError, OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what the board shows (see `harness desk board`)")
+        with suppress(OSError):
+            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in (state / "called").iterdir()}  # fmt: skip
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
@@ -1095,7 +1097,7 @@ def _say_all(
     # That a disk is too full is news. How many GB are left is not. The same goes for what somebody has read.
     full = bool(said.get("full"))
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
-    mark = digest({**said, "threads": calm, "offer": {}, "full": full, HANDED: quiet})
+    mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, HANDED: quiet})  # fmt: skip
     news = bool(changed - {THREADS, HANDED}) or mark != migration_view.kept(
         db, "mark"
     ).get("mark")

@@ -545,6 +545,7 @@ def plain(name: str, said: Row) -> Row:
                 "words": _words(said.get("words", {})),
                 "full": _texts(200)(said.get("full", "")),
                 "board": _board(said.get("board", {})),
+                "called": _table(said.get("called", {}), _texts(40), _time),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None

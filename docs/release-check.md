@@ -33,6 +33,10 @@ a diagnostic line if it passes the privacy check.
 Use `uv run harness release check --json` for every finding, timing and version binding. A missing local list leaves private names
 unchecked. Built-in checks still run.
 
+One line names the commands that nobody has called in two weeks, on whichever of our machines, and how many machines
+don't count yet. Every call counts, but not `--help` or `--dry-run`. It holds nothing up. Before you take one out, ask
+what it is for: its day may not have come.
+
 Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.

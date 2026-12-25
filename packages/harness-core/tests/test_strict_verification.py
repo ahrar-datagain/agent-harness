@@ -81,6 +81,10 @@ def _state(*stores: Path) -> _Stores:
     for path in stores or sorted(state.rglob("*")):
         if not path.is_file() or path.name.endswith(("-shm", "-wal")):
             continue
+        if (
+            path.parent.name == "called"
+        ):  # Which commands are used, whatever comes of them.
+            continue
         name = str(path.relative_to(state))
         if not path.read_bytes().startswith(b"SQLite format 3"):
             found[name] = [path.read_bytes()]

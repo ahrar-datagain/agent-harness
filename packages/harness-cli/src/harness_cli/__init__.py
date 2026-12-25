@@ -2,7 +2,9 @@
 
 import json
 import sys
+import time
 from collections.abc import Sequence
+from contextlib import suppress
 from importlib import import_module
 from io import TextIOWrapper
 
@@ -128,6 +130,20 @@ def _usage() -> str:
     )
 
 
+def _called(argv: Sequence[str]) -> None:
+    """Somebody needs this command. The time of its file is that of the last call, to the hour. `since` is when it began."""
+    from harness_core import files, paths
+
+    with suppress(HarnessError, OSError):
+        if (its := paths.resolve().state / "called").parent.is_dir() and {*argv[:1]} & _COMMANDS.keys() and not {"-h", "--help", "--dry-run"} & {*argv}:  # fmt: skip
+            if not its.is_dir():
+                files.ensure_private_dir(its, base=its.parent)
+                (its / "since").touch()
+            last = its / argv[0]
+            if not last.is_file() or time.time() - last.stat().st_mtime > 3_600:
+                last.touch()
+
+
 def _dispatch(argv: Sequence[str]) -> int:
     if not argv or argv[0] not in _COMMANDS:
         help_requested = bool(argv and argv[0] in ("-h", "--help"))
@@ -200,6 +216,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if isinstance(stream, TextIOWrapper):
             stream.reconfigure(errors="backslashreplace")
     status = value_free_main(lambda: _dispatch(given))
+    if status != 2:
+        _called(given)
     # 2 is a command that does not exist like this. And these two say it themselves.
     says_it = {"doctor", "onboard"}.intersection(given[:1])
     if status not in (0, 2, 130) and not says_it:

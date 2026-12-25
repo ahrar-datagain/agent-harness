@@ -11,13 +11,13 @@ import sys
 import time
 import tomllib
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Never
 
-from harness_core import leak, parity, rules, skills
+from harness_core import leak, neighbours, neighbours_list, parity, paths, rules, skills
 from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, oid
@@ -572,6 +572,19 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     report["binding"] = binding(repo, candidate, tree, data, release)
 
 
+def unused(now: float) -> str:
+    """The commands that nobody has called in two weeks, on whichever machine. Two names of the same command are one."""
+    from harness_cli import _COMMANDS  # pyright: ignore[reportPrivateUsage]
+
+    said: list[dict[str, float]] = []
+    with suppress(*neighbours.broken()), neighbours.opened(paths.resolve().state) as db:
+        said = [part.said.get("called", {}) for part in neighbours_list.parts(db) if part.name == neighbours_list.THREADS] if db else []  # fmt: skip
+    if not (counts := [one for one in said if one]):
+        return "not known here"
+    used = {_COMMANDS.get(name) for one in counts for name, when in one.items() if when > now - 14 * 86_400}  # fmt: skip
+    return f"{', '.join(sorted(name for name, to in _COMMANDS.items() if to not in used))} ({len(counts)} machines count, all since {time.strftime('%d %b', time.localtime(max(one.get('since', now) for one in counts)))}, and {len(said) - len(counts)} don't yet)"  # fmt: skip
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
         self.exit(2, "Use harness release check --help for usage.\n")
@@ -648,6 +661,7 @@ def run(argv: Sequence[str]) -> int:
             print("Skills bundle", report["skills_bundle"]["release_id"])
         if "diagnostic" in report:
             print("Diagnostic", report["diagnostic"])
+        print("Called by nobody:", unused(time.time()))
         print("Seconds", json.dumps(report["seconds"]))
         print(
             report["verdict"].upper(), report.get("error", ""), report.get("retry", "")
