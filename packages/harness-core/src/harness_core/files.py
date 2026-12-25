@@ -810,7 +810,7 @@ _readers = threading.local()
 
 @contextlib.contextmanager
 def reuse_readers() -> Generator[None]:
-    """A listener worker reads the same few stores repeatedly. Never keep a read transaction between questions."""
+    """Keep idle listener connections. No transaction may span questions."""
     held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] = {}
     _readers.held = held
     try:
@@ -822,22 +822,31 @@ def reuse_readers() -> Generator[None]:
 
 
 @contextlib.contextmanager
-def reading(
-    at: Path, wait: float, connect: Callable[[], sqlite3.Connection] | None = None
+def connection(
+    at: Path,
+    wait: float,
+    connect: Callable[[], sqlite3.Connection] | None = None,
+    *,
+    write: bool = False,
 ) -> Generator[sqlite3.Connection]:
     """One idle connection per store name and wait policy. Recheck the physical file, including after replacement.
     Nested readers have their own connection. A read-only copy in memory must never be reused."""
     held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] | None = (
         getattr(_readers, "held", None)
     )
-    make = connect or (lambda: open_sqlite(at, timeout=wait))
+    make = connect or (
+        lambda: open_sqlite(
+            at, timeout=wait, write=write, isolation_level=None if write else "DEFERRED"
+        )
+    )
     if held is None or (
-        not connect and (at.parent.name == "migrations" or not may_write(at))
+        not connect
+        and (at.parent.name == "migrations" or not may_write(at) or not at.exists())
     ):
         with contextlib.closing(make()) as db:
             yield db
         return
-    key = ("T3" if connect else at.name, wait)
+    key = ("T3" if connect else f"{write}:{at}", wait)
     info = at.stat()
     old = held.pop(key, None)
     if old and not os.path.samestat(old[0], info):

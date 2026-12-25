@@ -160,6 +160,8 @@ def _seconds(text: object) -> float:
 
 def _queue(db: Any, thread: str) -> tuple[list[One], str]:
     """What waits for a thread, the oldest first, and the turn that runs there."""
+    if not db.execute(f"SELECT 1 FROM {_RUNS} INDEXED BY {_RUNS}_thread_status_idx WHERE thread_id=? AND status='queued' LIMIT 1", (thread,)).fetchone():  # fmt: skip
+        return [], ""
     found: list[One] = []
     for run, at, message, about in db.execute(_QUEUE, (thread,)).fetchall():
         held, later, ready, by, sender, machine, there, *alone, with_, first = json.loads(about)  # fmt: skip
@@ -442,7 +444,7 @@ state, the thread, the time, whether a turn begins, and how many letters are lef
 shown only what it returns. One that fails takes nothing from the others."""
 
 
-def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str]) -> str:  # fmt: skip
+def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str], later: list[Callable[[], str]] | None = None) -> str:  # fmt: skip
     """What waits for this thread. What the others of `BESIDE` say goes into `told`: it counts as read there by then, so it is
     said also if something goes wrong here after that. What waits is only noted here at the end, and comes again."""
     began = time.monotonic()
@@ -495,19 +497,32 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
             # Last of all. If the time is over before, nothing counts as shown that nobody has read.
             if shown or "shown" in kept:
                 kept["shown"] = shown
-        # In the same twenty seconds, and never two hooks of a thread at the same moment.
-        try:
-            for tell in BESIDE:
-                if time.monotonic() - began > migration_view.LIMIT_S / 2:
-                    # A machine with much to do. Nothing counts as shown that was not asked for, so a later step has it.
-                    break
-                with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
-                    left = room - sum(len(text) + 2 for text in [*said, *out, *told])
-                    if left > 0 and (text := tell(state, me, now, first, left)):
-                        told.append(text)
-        except migration_view.Late:
-            # The time was up in one of them. What the others have said counts as read there, so it is said.
-            pass
+        left = room - sum(len(text) + 2 for text in [*said, *out])
+
+        def notices() -> str:
+            start = time.monotonic() if later is not None else began
+            try:
+                for tell in BESIDE:
+                    if time.monotonic() - start > migration_view.LIMIT_S / 2:
+                        break
+                    with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+                        space = left - sum(len(text) + 2 for text in told)
+                        if space > 0 and (text := tell(state, me, now, first, space)):
+                            told.append(text)
+            except migration_view.Late:
+                # Earlier notices already count as read.
+                pass
+            return "\n\n".join(told)
+
+        if later is None:
+            notices()
+        else:
+
+            def after() -> str:
+                with _kept(state, me) as locked:
+                    return notices() if locked is not None else ""
+
+            later.append(lambda: _in_time(after))
     return "\n\n".join([*said, *out])
 
 
@@ -532,7 +547,12 @@ def _helper(payload: Mapping[str, Any]) -> bool:
     )
 
 
-def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
+def at_event(
+    event: str,
+    payload: Mapping[str, Any],
+    state: Path,
+    later: list[Callable[[], str]] | None = None,
+) -> str:
     """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or _helper(payload) or not neighbours.switched_on():
@@ -544,8 +564,8 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     def said() -> str:
         mine, told = "", list[str]()
         try:
-            mine = _look(state, me, room, time.time(), always, begins, told)
-            told.append(_started(payload, state, me))
+            mine = _look(state, me, room, time.time(), always, begins, told, later)
+            mine = "\n\n".join(filter(None, (mine, _started(payload, state, me))))
         except Exception, migration_view.Late:
             # Both count as read by now. Whatever goes wrong after that must not take them along.
             if not mine and not told:

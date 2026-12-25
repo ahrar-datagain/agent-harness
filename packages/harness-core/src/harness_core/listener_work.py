@@ -45,7 +45,8 @@ class Ask(NamedTuple):
     state: Path
     # How long the step can have taken.
     spent: int
-    deadline: float = float("inf")
+    deadline: float
+    later: list[Callable[[], str]]
 
 
 # ---- The parts of a step ------------------------------------------------------------------------------------------------
@@ -95,7 +96,11 @@ def _waiting(ask: Ask) -> str:
     """What the owner and others have said meanwhile, and all else that a thread reads between two steps."""
     from harness_core import waiting
 
-    return waiting.at_event(ask.event, ask.payload, ask.state)
+    return waiting.at_event(ask.event, ask.payload, ask.state, ask.later)
+
+
+def _notices(ask: Ask) -> str:
+    return _joined(read() for read in ask.later)
 
 
 def _sent(ask: Ask) -> str:
@@ -262,8 +267,9 @@ def _dear(ask: Ask) -> str:
 PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
     "PreToolUse": (("places", _places),),
     "PostToolBatch": (
-        ("commands", _commands),
         ("waiting", _waiting),
+        ("clock", _clock),
+        ("commands", _commands),
         ("sent", _sent),
         ("same file", _same),
         ("others", _others),
@@ -271,15 +277,16 @@ PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] =
         ("compact", _point),
         ("tickets", _tickets),
         ("leftovers", _leftovers),
-        ("clock", _clock),
+        ("notices", _notices),
     ),
     "UserPromptSubmit": (
-        ("commands", _commands),
         ("waiting", _waiting),
+        ("clock", _clock),
+        ("commands", _commands),
         ("scale", _slow),
         ("migrations", _migrations),
         ("others", _others),
-        ("clock", _clock),
+        ("notices", _notices),
     ),
     "Stop": (("turn ended", _ended),),
     "StopFailure": (("turn ended", _ended),),
@@ -347,6 +354,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         paths.resolve().state,
         spent,
         head.get("deadline", float("inf")),
+        [],
     )
     told: list[tuple[str, str]] = []
     for name, part in PARTS.get(head["event"], ()):
@@ -361,6 +369,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         if text:
             told.append((name, text))
     if told:
+        says({"ready": True})
         began = _spent()
         inbox.record_texts(payload, [(name, len(text)) for name, text in told])
         says({"part": "counts", "ms": round(_spent() - began, 3)})

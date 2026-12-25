@@ -48,7 +48,7 @@ STEP: Final = "PostToolBatch"
 
 class Limit(NamedTuple):
     # So long an agent waits at most. What isn't ready by then is said at its next step.
-    soon: float = 0.15
+    soon: float = 0.012
     # After so long Claude itself goes on, also if nobody here answers any more.
     waits: float = 0.5
     # A worker that takes longer is ended, and another one takes its place.
@@ -60,10 +60,10 @@ class Limit(NamedTuple):
 LIMITS: Final[Mapping[str, Limit]] = {
     STEP: Limit(),
     "PreToolUse": Limit(soon=14, waits=15, hard=20, tools=places.MATCHER),
-    "UserPromptSubmit": Limit(soon=0.4, waits=1),
+    "UserPromptSubmit": Limit(soon=0.02, waits=1),
     # Whoever waits for this thread reads its last words right after.
-    "Stop": Limit(soon=3, waits=4),
-    "StopFailure": Limit(soon=3, waits=4),
+    "Stop": Limit(waits=4),
+    "StopFailure": Limit(waits=4),
     # Nobody waits for these. They are done after the answer.
     "SessionEnd": Limit(soon=0),
     "PostCompact": Limit(soon=0),
@@ -138,6 +138,7 @@ class Asked:
     texts: list[str] = field(default_factory=list[str])
     more: Row = field(default_factory=dict[str, Any])
     answered: bool = False
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class Worker(NamedTuple):
@@ -196,7 +197,11 @@ class Front:
                 worker.writes.write(asked.head + asked.body)
                 while line := await worker.reads.readline():
                     row: Row = json.loads(line)
+                    if "ready" in row:
+                        asked.ready.set()
+                        continue
                     if "end" in row:
+                        asked.ready.set()
                         self.costs.hour()["ms"] += row["end"]
                         if row.get("goes"):
                             break
@@ -213,7 +218,7 @@ class Front:
                     self.costs.part(row["part"], row["ms"], late)
                     if "said" not in row:
                         continue
-                    if asked.answered and row["said"] and asked.event != "PreToolUse":
+                    if asked.answered and row["said"] and row["part"] != "clock" and asked.event != "PreToolUse":  # fmt: skip
                         self.late[asked.who].append((time.time(), row["said"]))
                     elif not asked.answered:
                         asked.texts += [row["said"]] if row["said"] else []
@@ -244,11 +249,19 @@ class Front:
         asked = Asked(event, who, json.dumps(head).encode() + b"\n", body)
         late = True
         if self.waiting < CROWD:
-            job = self.begin(asked)
-            late = not (await asyncio.wait({job}, timeout=soon))[0]
+            self.begin(asked)
+            if soon:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(soon):
+                        await asked.ready.wait()
+                        late = False
         asked.answered = True
         hour = self.costs.hour()
-        hour["waited"] += (time.monotonic() - began) * 1000
+        elapsed = (time.monotonic() - began) * 1000
+        hour["waited"] += elapsed
+        waits = hour.setdefault("waits", {}).setdefault(event, [0, 0.0])
+        waits[0] += 1
+        waits[1] += elapsed
         if event == STEP:
             hour["steps"] += 1
             hour["late"] += late

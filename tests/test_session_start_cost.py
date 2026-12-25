@@ -415,6 +415,10 @@ def test_only_what_an_ended_command_has_left_is_stopped() -> None:
         agent.stdin.write("\n")
         agent.stdin.flush()
         assert agent.stdout.readline() == "ended\n"
+        # The adopting shell may have exited before its child has exec'd sleep.
+        until = time.monotonic() + 5
+        while "6004" not in left() and time.monotonic() < until:
+            time.sleep(0.02)
         assert left() == {"6001", "6002", "6004"} and not left("theirs")
     finally:
         mine = [pid for pid in leftovers._children(os.getpid()) if pid != agent.pid]  # pyright: ignore[reportPrivateUsage]

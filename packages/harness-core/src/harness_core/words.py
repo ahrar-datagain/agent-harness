@@ -263,7 +263,7 @@ def _opened(state: Path, wait: float = 1) -> Generator[sqlite3.Connection | None
     if not at.is_file():
         yield None
         return
-    with _own_errors(), files.reading(at, wait) as db:
+    with _own_errors(), files.connection(at, wait) as db:
         if not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
             yield None
             return

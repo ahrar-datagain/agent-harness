@@ -1070,7 +1070,7 @@ def _heard(its: Known, one: Reading) -> str:
 
 def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     """What became of readings that this thread had begun on another machine. T3 does not bring them after a move."""
-    world = desk.world(state, mine[0])
+    world = desk.glimpse(state, mine[0])
     if mine not in {world.now(old) for old in world.moved}:
         return ""
     its = known(state, world, now)

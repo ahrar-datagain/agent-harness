@@ -579,7 +579,12 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.heard[to, neighbours.address(sender)] = when
 
 
+_parts: dict[str, tuple[bytes, Row]] = {}
+
+
 def _others(found: World, db: sqlite3.Connection | None) -> None:
+    global _parts
+    current: dict[str, tuple[bytes, Row]] = {}
     ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
                FROM parts WHERE name = 'threads'"""
     # harness: allow-loop-io the one part of each machine, of which a person has a handful
@@ -587,10 +592,19 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
         found.told[machine] = name, at
         # One that is damaged takes nothing from the others.
         try:
-            _part(found, machine, at, json.loads(zlib.decompress(packed)))
+            # A changed local desk need not decode every unchanged remote report.
+            old = _parts.get(machine)
+            data = (
+                old[1]
+                if old and old[0] == packed
+                else json.loads(zlib.decompress(packed))
+            )
+            _part(found, machine, at, data)
+            current[machine] = packed, data
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
             found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"  # fmt: skip
+    _parts = current
     heard = db.execute("SELECT id, heard FROM machines").fetchall() if db else ()
     for machine, at in heard:
         if machine == found.here or machine not in found.machines:
@@ -1449,8 +1463,10 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
         told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
-    known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
     asks = [x for x in found.asks if x.kind == DONT and found.open(x) and f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
+    if not asks:
+        return ""
+    known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
     whose = dict[str, set[Address]]()
     for x in asks:
         near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}  # fmt: skip

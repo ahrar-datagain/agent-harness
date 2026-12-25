@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Mapping
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS advised(thread TEXT PRIMARY KEY, at REAL) STRICT;
 """
 # Worker-local directory of Claude's own session records. Only the kernel can confirm a PID is still the same process.
 _known: dict[tuple[Path, str], tuple[int, int]] = {}
+_scanned: dict[Path, tuple[int, int]] = {}
 
 
 def _ticks(pid: int, started: int) -> int | None:
@@ -54,16 +56,22 @@ def _agent(session: str) -> tuple[int, int] | None:
     key = root, session
     if known := _known.get(key):
         return known
+    try:
+        mark = root.stat().st_mtime_ns, int(time.monotonic() / 5)
+    except OSError:
+        return None
+    if _scanned.get(root) == mark:
+        return None
+    _scanned[root] = mark
     for file in root.glob("*.json"):
         with suppress(OSError, ValueError, KeyError, TypeError):
             data = json.loads(file.read_bytes())
-            if data["sessionId"] != session or file.stem != str(data["pid"]):
+            if file.stem != str(data["pid"]):
                 continue
             candidate = int(data["pid"]), int(data["procStart"])
             if _ticks(*candidate) is not None:
-                _known[key] = candidate
-                return candidate
-    return None
+                _known[root, data["sessionId"]] = candidate
+    return _known.get(key)
 
 
 def _run(cwd: str, settings: Mapping[str, Any]) -> str:
@@ -91,10 +99,11 @@ def record(
     """One baseline per process, even across simultaneous hooks and a change of release. Only a step can earn advice."""
     pid, started = process
     file = listener_cost.folder(state) / "commands.sqlite3"
-    with migration_view.writing(state, file, 0.1, also=_DDL) as db:
+    with migration_view.writing(state, file, 0, also=_DDL) as db:
         ticks = _ticks(pid, started)
         if ticks is None:
             _known.clear()
+            _scanned.clear()
             return 0
         # A single command can run longer than the reporting interval.
         db.execute("DELETE FROM sampled WHERE at <= ?", (now - 24 * HOUR,))
@@ -104,6 +113,8 @@ def record(
             "SELECT ticks FROM sampled WHERE pid=? AND started=? AND thread=?",
             (pid, started, thread),
         ).fetchone()
+        if not step and last and ticks >= last[0]:
+            return 0
         db.execute(
             "INSERT OR REPLACE INTO sampled VALUES(?,?,?,?,?)",
             (pid, started, thread, ticks, now),
@@ -139,14 +150,23 @@ def at_event(
     process = _agent(session)
     if not process:
         return ""
-    seconds = record(
-        state,
-        thread,
-        process,
-        event == "PostToolBatch",
-        settings.get("light") is True,
-        time.time(),
-    )
+    try:
+        seconds = record(
+            state,
+            thread,
+            process,
+            event == "PostToolBatch",
+            settings.get("light") is True,
+            time.time(),
+        )
+    except sqlite3.OperationalError as exc:
+        # Leave the baseline intact. The kernel counters are cumulative.
+        if getattr(exc, "sqlite_errorcode", 0) & 255 in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            return ""
+        raise
     if not seconds:
         return ""
     run = _run(str(payload.get("cwd") or ""), settings)

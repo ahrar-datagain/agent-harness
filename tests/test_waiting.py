@@ -119,6 +119,11 @@ def test_finished_commands_and_heavy_advice(
         read.return_value = 60 * hz
         assert not event(state, payload, "PostToolBatch", settings)
         read.return_value += 61 * hz
+        with closing(sqlite3.connect(state / "listener/commands.sqlite3")) as db:
+            db.execute("BEGIN IMMEDIATE")
+            assert not event(state, payload, "PostToolBatch", settings)
+        # An intervening prompt cannot erase the missed sample.
+        assert not event(state, payload, "UserPromptSubmit", settings)
 
         def step(_: int) -> str:
             return event(state, payload, "PostToolBatch", settings)
@@ -138,6 +143,27 @@ def test_finished_commands_and_heavy_advice(
                 assert not listener_cpu.record(state, str(n), (n, 1), True, False, now)
         assert [r["seconds"] for r in listener_cpu.top(state, now)] == [80, 6, 5, 4, 3]
         assert not listener_cpu.record(state, ME, (pid, start + 1), True, True, now)
+
+
+def test_queue_before_other_notices(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks: list[str] = []
+
+    def other(*_: object) -> str:
+        checks.append("looked")
+        return "later"
+
+    monkeypatch.setattr(waiting, "BESIDE", (other,))
+    later: list[Callable[[], str]] = []
+    with files.reuse_readers():
+        assert not waiting.at_event("PostToolBatch", BATCH, one.config.state, later)
+        assert not checks and later.pop()() == "later"
+        queue.put("urgent")
+        assert "urgent" in waiting.at_event(
+            "UserPromptSubmit", BATCH, one.config.state, later
+        )
+        assert len(checks) == 1 and later.pop()() == "later"
 
 
 def test_a_warm_worker_sees_commits_and_replacements(

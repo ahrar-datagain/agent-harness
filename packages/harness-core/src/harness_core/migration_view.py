@@ -64,9 +64,7 @@ def writing(
 ) -> Generator[sqlite3.Connection]:
     """`also` are the tables of another list that is kept in the same way. Whoever reads finds all of them or none."""
     files.ensure_private_dir(at.parent, base=state)
-    with closing(
-        files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)
-    ) as db:
+    with files.connection(at, wait, write=True) as db:
         files.share_sqlite(db)
         # Both lists can be read again, so nobody waits for the disk. They stay whole all the same.
         db.execute("PRAGMA synchronous=NORMAL")
@@ -91,7 +89,7 @@ def opened(at: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]:
     if not at.is_file():
         yield None
         return
-    with files.reading(at, wait) as db:
+    with files.connection(at, wait) as db:
         yield db if db.execute("SELECT 1 FROM sqlite_schema").fetchone() else None
 
 

@@ -121,7 +121,7 @@ def _source() -> tuple[Path, os.stat_result]:
 @contextmanager
 def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]:
     path, info = _source()
-    with files.reading(
+    with files.connection(
         path,
         0.25,
         lambda: sqlite3.connect(
