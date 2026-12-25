@@ -39,10 +39,11 @@ def _since(one: Mapping[str, Any]) -> float:
 def is_open(one: Mapping[str, Any], now: float) -> bool:
     """Whether something has to happen yet that needs no person. A card is open too: somebody can click at any time."""
     age = now - _since(one)
-    if one["stage"] == "done" and one.get("untold") not in (None, "", DELETED):
-        return age < DAY_S
     waits = one["stage"] == "done" and (one.get("words") or one.get("owes"))
-    return bool(waits or one["stage"] in ON_ITS_WAY) and age < WEEK_S
+    if waits or one["stage"] in ON_ITS_WAY:
+        return age < WEEK_S
+    untold = one.get("untold") not in (None, "", DELETED)
+    return one["stage"] == "done" and untold and age < DAY_S
 
 
 def unfinished(state: Path, now: float) -> list[dict[str, Any]]:

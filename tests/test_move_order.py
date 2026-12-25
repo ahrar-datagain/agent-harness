@@ -834,6 +834,10 @@ def test_every_command_has_the_look_go_on_if_there_is_something(world: World) ->
         ({"stage": "done", "untold": "it was deleted"}, False),
         ({"stage": "gone", "at": 8 * 86_400}, False),
         ({"stage": "done", "untold": "x", "at": 2 * 86_400}, False),
+        # A lead that nobody could tell is no reason to give up the rest earlier.
+        ({"stage": "done", "untold": "x", "words": "y", "at": 2 * 86_400}, True),
+        ({"stage": "done", "untold": "x", "owes": "b", "at": 2 * 86_400}, True),
+        ({"stage": "done", "untold": "x", "owes": "b", "at": 8 * 86_400}, False),
     ],
 )
 def test_what_is_open(tmp_path: Path, row: dict[str, Any], open_: bool) -> None:
