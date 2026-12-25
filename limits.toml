@@ -10,14 +10,7 @@
 "docs/**" = 50
 
 # What is switched off, and the last day of that, three days after it was entered at the latest. Then it is on or gone.
-# What a person has decided has the day of the decision, and no end.
+# `NAME = { why = "…", entered = 2026-01-01, until = 2026-01-04 }`. What a person has decided has the day of the decision, and no end.
 [off]
-CANDIDATE_READY = { why = "the combined check has to keep its record right first", entered = 2026-12-25, until = 2026-12-28 }
-"commits in host.toml" = { why = "each machine needs the new version first", entered = 2026-12-25, until = 2026-12-28 }
-"history.toml" = { why = "each machine has to say its time zone", entered = 2026-12-25, until = 2026-12-28 }
-"vault.toml" = { why = "each machine has to name the keeper", entered = 2026-12-25, until = 2026-12-28 }
-"model_versions in host.toml" = { why = "waits for the lead", entered = 2026-12-25, until = 2026-12-28 }
-"clean in disk.toml" = { why = "waits for a word on each machine", entered = 2026-12-25, until = 2026-12-28 }
-"harness handed hooks add" = { why = "waits for a person on each machine", entered = 2026-12-25, until = 2026-12-28 }
 "numbers in host.toml" = { why = "one machine alone gives the numbers of migrations", decided = 2026-12-24 }
-"another account when one has run out" = { why = "only the owner changes accounts", decided = 2026-12-01 }
+"another account when one has run out" = { why = "only the owner changes accounts", decided = 2026-12-24 }
