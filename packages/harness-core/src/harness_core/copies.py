@@ -25,7 +25,6 @@ import os
 import platform
 import re
 import shutil
-import stat
 import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -43,6 +42,7 @@ from harness_core import (
     files,
     machines,
     migration_map,
+    open_file,
     own_changes,
     paths,
     threads,
@@ -50,7 +50,6 @@ from harness_core import (
 )
 from harness_core.copies_allowed import (
     CUT,
-    LINK,
     MAY,
     PART,
     RULE,
@@ -210,14 +209,15 @@ class _Store:
         read: Read,
         *,
         meant: bool = False,
+        known: bool = False,
         keep: bool = True,
     ) -> _Look:
         """The gate. Nothing of a file is written or shown that did not come through here. First its name is asked, then its
         size, before anything is read, and then what is in it.
 
-        With `keep` it lies in the copy afterwards, and without it the answer has the text. `meant` says that it is in a
-        commit."""
-        if why := copies_allowed.why_not(path, mode, meant):
+        With `keep` it lies in the copy afterwards, and without it the answer has the text. `meant` and `known` are
+        those of `why_not`."""
+        if why := copies_allowed.why_not(path, mode, meant, known):
             return _Look(OUT, why, 0)
         how = copies_allowed.way(path)
         mark = f"{oid}.{how}"
@@ -349,7 +349,9 @@ _MEANT: Final = (COMMITTED, UNDER)
 
 
 def _why_not(one: File) -> str:
-    return copies_allowed.why_not(one.path, one.mode, one.where in _MEANT)
+    return copies_allowed.why_not(
+        one.path, one.mode, one.where in _MEANT, one.how != NEW
+    )
 
 
 def _clean(one: Any) -> Any:
@@ -526,7 +528,9 @@ class _Repo:
         size = self.settings.file_mb
         meant = where in _MEANT
         look = self.store.look(
-            row.path, row.mode, row.oid, size, self.blob, meant=meant
+            *(row.path, row.mode, row.oid, size, self.blob),
+            meant=meant,
+            known=bool(row.before),
         )
         found = File(
             where,
@@ -727,53 +731,32 @@ class _Repo:
         return found + twice, changes, has, last
 
     def _loose(self, at: Path, one: Open) -> tuple[File, int, float]:
-        """One file as it lies in the folder, its size, and when it was changed. Nothing is opened that must not go in, and no
-        link is followed."""
+        """One file as it lies in the folder, its size, and when it was changed."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
-        path = at / one.path
         if one.mode == PART:
             # Its own work is a matter of its own. Here counts the commit that it stands on.
             why = copies_allowed.why_not(one.path, PART, False)
             return out._replace(mode=PART, oid=one.oid, why=why), 0, 0
-        if one.path.endswith("/"):
-            why = "a repository of its own inside this one, and no submodule"
-            return out._replace(mode=PART, why=why), 0, 0
-        try:
-            info = path.lstat()
-        except FileNotFoundError, NotADirectoryError:
-            return _gone(OPEN, one.path), 0, _gone_since(path)
-        except OSError:
-            return out._replace(why="it could not be read"), 0, 0
-        if one.how == GONE and stat.S_ISDIR(info.st_mode):
-            # A folder has taken its place. What is in it has rows of its own.
-            return _gone(OPEN, one.path), 0, _gone_since(path)
-        link = stat.S_ISLNK(info.st_mode)
-        mode = LINK if link else "100755" if info.st_mode & 0o100 else "100644"
-        out = out._replace(mode=mode)
-        limit = self.settings.file_mb
-        why = copies_allowed.why_not(one.path, mode, False)
-        if not why and not link and not stat.S_ISREG(info.st_mode):
-            why = "no file, or a repository of its own"
-        why = why or copies_allowed.too_large(info.st_size, limit)
-        if why or os.path.realpath(path.parent) != str(path.parent):
-            why = why or "a link leads to its folder"
-            return out._replace(why=why), 0, info.st_mtime
-        try:
-            # It can grow at this moment.
-            most = int(limit * 1_000_000) + 1
-            data = os.readlink(os.fsencode(path)) if link else _plain(path, most)
-        except OSError:
-            return out._replace(why="it could not be read"), 0, info.st_mtime
+        limit, known = self.settings.file_mb, bool(one.before)
+        raw = open_file.read(at, one.path, limit, known=known)
+        if not raw.mode:
+            return _gone(OPEN, one.path), 0, _gone_since(at / one.path)
+        out = out._replace(mode=raw.mode)
+        if raw.why:
+            return out._replace(why=raw.why), 0, raw.when
         # The number that Git would give it.
         long = len(one.before or next(iter(self.work.commits), "")) == 64
-        oid = copies_pieces.number(data, long)
+        oid = copies_pieces.number(raw.data, long)
 
-        def has(_oid: str, most: int) -> bytes | int:
-            return data if len(data) <= most else len(data)
+        def has(_oid: str, _most: int) -> bytes:
+            return raw.data
 
-        look = self.store.look(one.path, mode, oid, limit, has)
+        look = self.store.look(
+            *(one.path, raw.mode, oid, limit, has),
+            known=known,
+        )
         found = out._replace(oid=oid, state=look.state, why=look.why, rest=look.rest)
-        return found, len(data), info.st_mtime
+        return found, len(raw.data), raw.when
 
     # --- the lines that changed ---
 
@@ -806,6 +789,7 @@ class _Repo:
             then = self.store.look(
                 *(one.path, one.was, one.before, limit, self.blob),
                 meant=meant,
+                known=True,
                 keep=False,
             )
             if then.state == OUT:
@@ -841,15 +825,6 @@ def _gone_since(path: Path) -> float:
         with suppress(OSError):
             return at.lstat().st_mtime
     return 0
-
-
-def _plain(path: Path, most: int) -> bytes:
-    """So much of a file and of nothing else, also if somebody puts a link or a pipe in its place at this moment."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with open(fd, "rb") as file:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError
-        return file.read(most)
 
 
 # --- all of them ----------------------------------------------------------------------------------------------------------

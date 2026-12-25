@@ -782,15 +782,18 @@ def test_of_a_commit_all_text_goes_in_and_of_the_rest_what_is_on_the_list(
     assert b"COMMIT a.png" not in stored
     for word in ("OPEN", "CHANGED", "STAGED", "LATER", "STASH", "KEPT"):
         its = [name for name in names if f"{word} {name}\n".encode() in stored]
-        assert its == ["a.go"], word
+        # The branch has what is only changed.
+        assert its == (["a.json", "LICENSE"] * (word == "CHANGED")) + ["a.go"], word
     # Not even its lines are shown, and everybody hears of it.
     for at, data in everything(root):
         if "files" not in at.parts:
-            assert b"CHANGED a.json" not in data and b"KEPT a.csv" not in data, at
+            assert b"CHANGED a.csv" not in data and b"KEPT a.json" not in data, at
     said = "json, a kind that goes in only from a commit"
     named = "\n".join(missing(root))
-    for path in ("a.json", "open/a.json", "staged/a.json", "kept/a.json"):
+    for path in ("open/a.json", "staged/a.json", "kept/a.json"):
         assert f"  {path}: {said} [" in named
+    (its,) = (one for one in missing(root) if one.startswith("  a.json: "))
+    assert "stash" in its and "branch work" not in its
     assert "  a.png: png, a kind that is never copied [" in named
     # Of what is gone a new rule asks the tables alone, and they know what was meant for others.
     before = seen(root / "files")
@@ -1007,6 +1010,53 @@ def test_only_the_main_folder_says_what_a_project_wants(repo: Repo) -> None:
     assert (
         "its settings could not be read" in state["repos"]["~/work/shop"]["trouble"][0]
     )
+
+
+def test_a_file_that_the_commit_below_has_is_known(repo: Repo) -> None:
+    """Another version of it goes in, open, staged, put aside or in an old state, unless it is of a kind that holds rows."""
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    names = ("a.json", "uv.lock", "LICENSE", "a.csv", "a.log", "a.png", ".env")
+    for name in names:
+        repo.write(name, f"BEFORE {name}\n")
+    repo("add", "-f", "--", *names)
+    repo("commit", "-q", "-m", "x")
+    repo.published()
+    folder = repo.branch("work")
+
+    def write(word: str) -> None:
+        for name in names:
+            repo.write(name, f"{word} {name}\n", folder)
+
+    write("KEPT")
+    repo("commit", "-q", "-a", "-m", "x", at=folder)
+    repo("update-ref", "refs/keep/one", "HEAD", at=folder)
+    repo("reset", "-q", "--hard", "main", at=folder)
+    write("ASIDE")
+    repo("add", "-u", at=folder)
+    write("STASH")
+    repo("stash", "push", "-q", "-m", "s", at=folder)
+    write("STAGED")
+    repo("add", "-u", at=folder)
+    write("OPEN")
+    root, state = copied()
+    stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+    for word in ("KEPT", "ASIDE", "STASH", "STAGED", "OPEN"):
+        its = [name for name in names if f"{word} {name}\n".encode() in stored]
+        assert its == ["a.json", "uv.lock", "LICENSE"], word
+    work = text(root, the(state)["work"])
+    assert "-BEFORE uv.lock\n+OPEN uv.lock\n" in work and "BEFORE a.csv" not in work
+    # What a deleted one held is shown too, and a new one of the same kind still stays out.
+    (folder / "uv.lock").unlink()
+    repo.write("b.json", "NEW\n", folder)
+    # A run with a new rule asks the tables alone. They know it too.
+    state["rule"] = "before"
+    (root / "state.json").write_text(json.dumps(state))
+    root, state = copied()
+    work = text(root, the(state)["work"])
+    assert "-BEFORE uv.lock\n" in work and "+OPEN LICENSE\n" in work
+    assert not [at for at, data in everything(root) if b"NEW\n" in data]
+    said = "  b.json: json, a kind that goes in only from a commit [branch work]"
+    assert said in missing(root)
 
 
 def test_a_piece_has_room_for_so_much(repo: Repo) -> None:

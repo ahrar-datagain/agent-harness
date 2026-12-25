@@ -77,7 +77,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
 - `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go, `spread.py` shares one set between several
 - `packages/harness-core/src/harness_core/move.py` — A thread that moves: the record, the way there and back (`move_there.py`: the other end, sent along; `move_code.py`: its code on this side; `move_t3.py`: the one request to T3; `move_projects.py`: whole projects and the table)
-- `packages/harness-core/src/harness_core/copies.py` — The copy of unfinished work: one run, and what holds wherever it ends (`copies_pieces.py`: what counts as unfinished; `copies_allowed.py`: the one list of what may go in; `copies_compare.py`: which lines changed; `copies_text.py`: what people read)
+- `packages/harness-core/src/harness_core/copies.py` — The copy of unfinished work: one run, and what holds wherever it ends (`copies_pieces.py`: what counts as unfinished; `copies_allowed.py`: the one rule for what may go along, and `open_file.py` the one way to read an open file; `copies_compare.py`: which lines changed; `copies_text.py`: what people read)
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery

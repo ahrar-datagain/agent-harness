@@ -20,7 +20,7 @@ not in the copy is in two groups, and they are never counted together:
 
 | Group | What is in it |
 | --- | --- |
-| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a password that was cut out, a secret in a name, a text file that is in no commit yet and is therefore held back, a server that has moved on without a fetch here |
+| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a password that was cut out, a secret in a name, a new text file or changed rows of data that are in no commit yet and are therefore held back, a server that has moved on without a fetch here |
 | **Never goes in by rule** | pictures, PDFs, office files, archives, recordings, fonts, databases, other binary files, files named like a secret, and of a submodule all but its commit |
 
 Of the first group the list names every reason. The second is one line with a number. Then come:
@@ -89,11 +89,13 @@ not copied.
 | Where it is | What goes in |
 | --- | --- |
 | In a commit of a branch or worktree | all text in UTF-8, whatever its ending, also tables such as `csv` |
-| In no commit yet, in a stash, or in an old state | programs, scripts, settings, `md` and `sql`. Reports, exports and clients' files lie there too, so `html`, `json`, `txt`, `csv` and all others stay out |
+| New, and in no commit yet, in a stash, or in an old state | programs, scripts, settings, `md` and `sql`. Reports, exports and clients' files lie there too, so `html`, `json`, `txt`, `csv` and all others stay out |
+| In the same places, but the commit below has the file already | all text, such as a changed `package.json` or `uv.lock`. Not `csv`, `tsv`, `jsonl`, `ndjson` and `log`: somebody may have put real rows in for a test |
 | Anywhere | never pictures, `pdf`, office files, archives, recordings, fonts and dumps |
 
 What stays out is named. The full lists of endings are in `copies_allowed.py`. An `sql` file goes in only if every statement in it
-defines something and brings no rows along.
+defines something and brings no rows along. Whoever else takes unfinished work along asks the same rule, and reads an open file
+only with `open_file.py`.
 
 Every version of a file goes through the same questions, whether it is open, staged, committed or what stood there before: first its
 name, then its size, and only then what is in it. The lines that changed are worked out from what came through there. So a deleted
