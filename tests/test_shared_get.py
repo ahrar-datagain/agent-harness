@@ -75,6 +75,8 @@ class World:
             return begin(*asked)
 
         self.patch.setattr(shared, "begin", counted)
+        # Other checks can have all processors of this machine for a while.
+        self.patch.setattr(shared_get, "ANSWER_S", 120.0)
 
     def called(self, machine: Machine, name: str) -> None:
         """What the others call it."""

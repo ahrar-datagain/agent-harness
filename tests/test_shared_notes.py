@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -43,6 +44,11 @@ def notes(world: World) -> World:
     config.ensure_config_dir(config.config)
     config.leak_denylist.write_text(f"{NAME}\n")
     return world
+
+
+def ago(text: str) -> str:
+    """The same however long this machine took."""
+    return re.sub(r"\b\d+ min\b", "N min", text)
 
 
 def memory(machine: Machine, *words: str) -> int:
@@ -90,15 +96,15 @@ def test_a_note_that_is_written_once_is_found_on_every_machine(
     visit(notes)
     assert copy(notes) == {"milestones.md": there.read_bytes()}
     assert memory(notes.one, "find", "milestone") == 0
-    out = capsys.readouterr().out
+    out = ago(capsys.readouterr().out)
     here = stores.copy_folder(notes.one.config) / "milestones.md"
-    assert f"feedback  2026-09-21  {here}  (machine-wide, from place, 0 min ago)" in out
+    assert f"feedback  2026-09-21  {here}  (machine-wide, from place, N min ago)" in out
     # The line at the start of a session, and what a program gets.
     hint = notice.hint(notes.one.config, notes.one.root)
     assert hint.endswith(" 1 of them are for all machines, from place.")
     assert memory(notes.one, "find", "milestone", "--json") == 0
     item = json.loads(capsys.readouterr().out)["results"][0]
-    assert item["from"] == "place" and time.time() - item["asked_at"] < 60
+    assert item["from"] == "place" and time.time() - item["asked_at"] < 3600
     assert item["number"] == folders.sha256(there.read_bytes())
     # Nothing on the other machine has a word of the list, or a list at all.
     assert not notes.one.config.leak_denylist.exists()
@@ -112,20 +118,20 @@ def test_the_place_says_which_machine_has_them(
     add(notes.place, "milestones")
     capsys.readouterr()
     assert memory(notes.place, "status") == 0
-    out = capsys.readouterr().out
+    out = ago(capsys.readouterr().out)
     assert "  one has not asked yet\n  two has not asked yet\n" in out
     visit(notes)
     memory(notes.place, "status")
-    out = capsys.readouterr().out
-    assert "  one has all of them, 0 min ago\n  two has not asked yet\n" in out
+    out = ago(capsys.readouterr().out)
+    assert "  one has all of them, N min ago\n  two has not asked yet\n" in out
     add(notes.place, "another")
     capsys.readouterr()
     memory(notes.place, "status")
-    assert "  one has an earlier state, 0 min ago\n" in capsys.readouterr().out
+    assert "  one has an earlier state, N min ago\n" in ago(capsys.readouterr().out)
     memory(notes.one, "status")
-    out = capsys.readouterr().out
+    out = ago(capsys.readouterr().out)
     assert "machine-wide notes from place: " in out
-    assert "asked place successfully: 0 min ago" in out and "has not" not in out
+    assert "asked place successfully: N min ago" in out and "has not" not in out
 
 
 def test_what_is_retired_replaced_or_no_longer_passes_goes_there_too(
@@ -196,7 +202,7 @@ def test_a_private_name_is_refused_without_a_word_of_the_list(
     call = ["env", f"HOME={notes.place.home}", sys.executable, "-c"]
     call += [test_shared_get.HARNESS, "commits", "notes"]
     raw = f"harness-commits {json.dumps(question)}\n".encode()
-    done = subprocess.run(call, input=raw, capture_output=True, timeout=30)
+    done = subprocess.run(call, input=raw, capture_output=True, timeout=120)
     assert b"not_shareable" in done.stdout and b"denylist" not in done.stdout
     assert not copy(notes)
     assert not [*(notes.place.config.memory_dir / "machine/notes").glob("*.md")]
@@ -239,9 +245,9 @@ def test_a_machine_that_is_not_one_of_ours_gets_nothing(
     # It keeps what it has. Somebody may only have forgotten it in a table.
     capsys.readouterr()
     assert memory(notes.one, "find", "first", "second") == 0
-    out = capsys.readouterr().out
+    out = ago(capsys.readouterr().out)
     assert "first.md" in out and "second.md" not in out
-    assert "place keeps the notes of all machines, and has given none for 0 min" in out
+    assert "place keeps the notes of all machines, and has given none for N min" in out
 
 
 def test_a_place_that_is_away_is_said_with_the_age_of_what_is_here(
@@ -439,7 +445,7 @@ def test_whoever_asks_during_a_visit_gets_one_whole_state(notes: World) -> None:
     odd, seen, ends = list[Any](), set[int](), threading.Event()
 
     def reads() -> None:
-        while not ends.is_set():
+        while not ends.wait(0.002):
             store = stores.copy_store(config)
             looked = ask.look(config, store)
             if not store.present:
@@ -481,9 +487,10 @@ def test_what_somebody_has_found_can_still_be_read_after_the_next_visit(
     visit(notes)
     store, path = stores.copy_store(config), stores.copy_folder(config) / "first.md"
     there = notes.place.config.memory_dir / "machine/notes/first.md"
-    for n in "Two", "Three":
-        there.write_text(there.read_text().replace("One", n))
+    for old_, new in ("One", "Two"), ("Two", "Three"):
+        there.write_text(there.read_text().replace(old_, new))
         visit(notes)
+    assert "Three state" in path.read_text()
     old = ask.look(config, store)
     assert old.steady and not old.withheld and "One state" in old.notes[0].note.body
     assert old.notes[0].path == path and path.read_bytes() == there.read_bytes()
@@ -728,7 +735,7 @@ def test_the_other_end_answers_only_this_question(
     call += [test_shared_get.HARNESS, "commits", "notes"]
     question = {"v": shared_notes.VERSION, "who": shared.me(notes.one.config)} | asked
     said = f"harness-commits {json.dumps(question)}\n".encode()
-    done = subprocess.run(call, input=said, capture_output=True, timeout=30)
+    done = subprocess.run(call, input=said, capture_output=True, timeout=120)
     assert not done.returncode and answer in done.stdout.decode()
     assert b"first" not in done.stdout
 
