@@ -7,16 +7,26 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import pytest
 
-from harness_core import actor, masked, paths, vault, vault_origin, vault_rules
+from harness_core import (
+    actor,
+    creds,
+    masked,
+    paths,
+    vault,
+    vault_origin,
+    vault_rules,
+    vault_server,
+)
 from harness_core.errors import HarnessError
 
 FIRST, SECOND = "First-Invented-1", "Second-Invented-2"
@@ -859,3 +869,107 @@ def test_a_key_of_many_lines_is_masked_line_by_line() -> None:
     mask = masked.Mask([key])
     said = mask.feed(b"  | " + b"AbC9" * 12 + b"\n") + mask.end()
     assert b"AbC9" not in said
+
+
+# ---- A value in a file is there as long as its command runs, however that ends ------------------------------------------
+
+FILED = "File-Invented-661!"
+WAITS = "import os, time; print(os.environ['F'], flush=True); time.sleep(60)"
+
+
+@pytest.fixture
+def filed(conf: paths.HarnessPaths) -> paths.HarnessPaths:
+    key(conf, FILED)
+    creds.put(conf, "old", scope="s", label="l", secret_bytes=FILED.encode(), backend="openssl-sealed")  # fmt: skip
+    return conf
+
+
+def started(*ours: str) -> tuple[subprocess.Popen[str], Path]:
+    """Our command, and the file that the program below it has got."""
+    code = "import sys; from harness_cli import main; sys.exit(main(sys.argv[1:]))"
+    call = [sys.executable, "-B", "-c", code, *ours, "--", sys.executable, "-c", WAITS]
+    env = os.environ | {"PYTHONPATH": ":".join(p for p in sys.path if p)}
+    process = subprocess.Popen(
+        call, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    assert process.stdout
+    file = Path(process.stdout.readline().strip())
+    assert file.read_text() == FILED and file.stat().st_mode & 0o077 == 0
+    return process, file
+
+
+def ends(what: str, file: Path) -> None:
+    until = time.monotonic() + 5
+    while file.exists():
+        assert time.monotonic() < until, what
+        time.sleep(0.02)
+
+
+VAULT = ("vault", "run", "map", "--file", "F=key")
+CREDS = ("creds", "exec", "old", "--file-env", "F")
+
+
+@pytest.mark.parametrize("ours", [VAULT, CREDS], ids=["vault", "creds"])
+@pytest.mark.parametrize("sign", ["SIGTERM", "SIGKILL"])
+def test_the_file_is_gone_however_we_are_ended(
+    filed: paths.HarnessPaths, ours: tuple[str, ...], sign: str
+) -> None:
+    process, file = started(*ours)
+    process.send_signal(getattr(signal, sign))
+    process.wait(10)
+    ends(sign, file)
+    assert process.stdout
+    process.stdout.close()
+
+
+def test_what_a_power_cut_leaves_goes_and_what_is_in_use_stays(
+    filed: paths.HarnessPaths,
+) -> None:
+    process, file = started(*VAULT)
+    left = file.with_name(".cred-left")
+    left.write_text(FILED)
+    fresh = file.with_name(".cred-fresh")
+    fresh.write_text(FILED)
+    for one in (file, left):
+        os.utime(one, (time.time() - 3600, time.time() - 3600))
+    vault.entries(filed)
+    assert (file.exists(), left.exists(), fresh.exists()) == (True, False, True)
+    process.terminate()
+    process.wait(10)
+    assert process.stdout
+    process.stdout.close()
+
+
+def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
+    tmp_path: Path,
+) -> None:
+    def line(does: str, path: str, at: str, said: dict[str, str], **more: object) -> str:  # fmt: skip
+        head = {"x-harness-who": [urlencode(said)]} if said else {}
+        asked = {"operation": does, "path": path, "headers": head}
+        who = {"display_name": "approle", "metadata": {"role_name": "big"}}
+        row = {"time": at, "type": "response", "auth": who, "request": asked, **more}
+        return json.dumps(row, separators=(",", ":")) + "\n"
+
+    use = {"agent": "claude", "thread": "t 1", "project": "a&b#1", "for": "./test --in"}
+    look, entry = {**use, "for": "said: list"}, "vault/data/open/shop-admin"
+    log = tmp_path / "audit.log"
+    log.with_name("audit.log.1").write_text(
+        line("read", entry, "2026-12-25T12:00:00.5Z", use)
+    )
+    log.write_text(
+        line("read", entry, "2026-12-25T12:00:01.123456789Z", use)
+        + line("read", entry, "2026-12-25T12:00:02Z", look)
+        + line("read", entry, "2026-12-25T12:00:03Z", use, error="permission denied")
+        + line("list", "vault/detailed-metadata/open/", "2026-12-25T12:00:04Z", look)
+        + line("update", "vault/data/log/uses", "2026-12-25T12:00:05Z", {})
+        + line("update", "auth/approle/login", "2026-12-25T12:00:06Z", {})
+        + '{"time":"2026-12-25T12:00:07Z","type":"response","auth"'
+    )
+    since = vault_server.time_of("2026-12-25T12:00:00Z")
+    found, changed, until = vault_server._read(log, since)  # pyright: ignore[reportPrivateUsage]
+    assert [round(one.pop("at") - since, 3) for one in found] == [0.5, 1.123]
+    assert found == [{"name": "shop-admin", "machine": "big", **use}] * 2
+    assert not changed and until == since + 6
+    with log.open("a") as more:
+        more.write("\n" + line("patch", entry, "2026-12-25T12:00:08Z", look))
+    assert vault_server._read(log, until) == ([], True, since + 8)  # pyright: ignore[reportPrivateUsage]

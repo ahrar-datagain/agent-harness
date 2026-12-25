@@ -237,3 +237,29 @@ own, so it can neither list nor run nor delete anything of the vault.
 Four functions of `vault_list.py` know the store: `_kept`, `_read`, `_gone` and `_left_over`. Today that is `vault_store.py`.
 Names, kinds, rules and uses stay as they are when another one takes its place. The copies for a silent keeper stay in the
 sealed files in any case.
+
+## The server
+
+There is one vault: [OpenBao](https://openbao.org) on one machine, and every other one asks it. Nothing of a value lies anywhere
+else. If it doesn't answer, nobody gets anything, and the command says so.
+
+```bash
+harness vault up --copies NAME --key NAME    # on the machine that is to keep it. Again changes only what isn't as it should be
+harness vault shut-out NAME                  # at once, also for whoever is signed in there now. `up --let-in NAME` lets it in again
+harness vault owner NAME --file PASSWORD     # a person's own way into the page in the browser
+harness vault up --copies NAME --key NAME --back     # the machine is gone: the same on a new one, with the newest copy
+```
+
+`up` fetches the pinned version, refuses it if one bit is another than its makers have signed, and starts it as a service. Where
+`sudo` asks for no password it gets a user of its own, and else it runs as yours. So far it needs Linux with systemd.
+
+- **Who reaches it:** this machine itself, and the others through [Tailscale](https://tailscale.com), which encrypts by itself. No
+  other address is opened. With one machine nothing but that machine reaches it.
+- **Each machine in `[machines]` has a sign-in of its own**, in `keys/vault-server.json` beside `vault.toml`. One with `no_vault =
+  true` gets none. A machine that didn't answer gets it when you do the same again.
+- **It opens itself after a start**, with a key that only its user can read. Whoever has all rights on that machine can read it too.
+- **It writes down each question itself**: what, when, from which machine, and what the harness there says of the agent, the thread
+  and the project. The newest 2,000 uses can be asked for with `harness vault uses`, five minutes later at most.
+- **A copy goes to one machine after each change, and once a day.** The last 14 days stay. The key lies on another machine, because
+  whoever has both can read everything. `harness doctor` says how old the last copy is.
+- **What the server can't tell apart:** two agents on the same machine. Which project may have what is checked by the harness there.

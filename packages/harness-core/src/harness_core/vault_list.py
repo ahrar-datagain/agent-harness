@@ -628,6 +628,7 @@ def entries(v: Server, me: Who) -> tuple[list[Row], int]:
                 **{"name": held.name, "broken": held.broken, "worked_at": held.worked_at},
                 **{one: about[one] for one in ("kind", "what", "fields", "pages", "trusts", "at", "chat")},
                 "projects": [*map(vault_rules.called, about["projects"])],
+                **dict(zip(("agent", "thread", "machine"), about["by"], strict=True)),
                 **{"used_at": last.get("at", 0), "used_by": last.get("agent", ""), "used_on": last.get("machine", "")},
                 **{"used_for": last.get("for", ""), "uses": len(uses)},
             }

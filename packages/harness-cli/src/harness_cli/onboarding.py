@@ -360,6 +360,19 @@ def _history_checks() -> list[Check]:
     return [text, Check("workspace", "workspace.history_timer", "you", message, step)]
 
 
+def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
+    """Whether the vault answers, is open and has a copy, only where this machine has a sign-in for it."""
+    from harness_core import vault_server
+
+    if not (found := vault_server.health(config)):
+        return []
+    good, message = found
+    step = "" if good else "Run harness vault up on the machine that keeps it."
+    return [
+        Check("workspace", "workspace.vault", "ok" if good else "you", message, step)
+    ]
+
+
 def _disk_checks() -> list[Check]:
     """The hourly run that watches the disk, only where it is set up."""
     from harness_core import disk_night
@@ -955,6 +968,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     checks.append(ui_policy_check(ws))
     checks.extend(_history_checks())
     checks.extend(_disk_checks())
+    checks.extend(_vault_checks(config))
     checks.extend(_notes_checks(ws, config))
 
     # 5. Verification tooling / check setup

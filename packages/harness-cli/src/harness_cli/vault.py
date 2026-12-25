@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import paths, vault, vault_list, vault_rules, vault_take
+from harness_core import paths, vault, vault_list, vault_rules, vault_server, vault_take
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import one_line
@@ -71,6 +71,22 @@ SAYS: Final[dict[str, str]] = {
     "vault_not_over": "{name} is not in the vault on the server as it is here, so nothing was taken away here.",
     "vault_not_set_up": "The vault is not set up to its end. `harness vault up` on the machine with the server goes on.",
     "sealed_no_openssl": "This needs the program `openssl`, and it is not there.",
+    "vault_server_silent": "The vault doesn't answer, so nobody gets anything. `harness doctor` on the machine that keeps it says more.",
+    "vault_server_refused": "The vault refused this ({status}, {path}).",
+    "vault_server_machine_silent": "{machine} did not answer, or could not do it. Nothing was changed there.",
+    "vault_server_which_machine": "{machine} is no machine in [machines] of host.toml, or it is named for the copies and for the key."
+    " One machine may not have both.",
+    "vault_server_holder_out": "{machine} is shut out, so neither the copies nor the key go there: name another one with --copies or --key.",
+    "vault_server_is_there": "There is a vault on this machine already. A copy only comes back where there is none.",
+    "vault_server_back_from_where": "Say where the copies and the key lie: --copies NAME --key NAME.",
+    "vault_server_no_private_network": "Other machines ask the vault through Tailscale, which encrypts by itself, and it doesn't answer here.",
+    "vault_server_not_here": "So far the vault needs Linux with systemd on x86_64 or aarch64.",
+    "vault_server_no_download": "OpenBao could not be fetched from github.com. Nothing was changed.",
+    "vault_server_not_genuine": "What came as OpenBao is not what its makers have signed. Nothing was changed.",
+    "vault_server_set_up": "It could not be set up. The last words were: {step}",
+    "vault_server_not_open": "The vault did not open within 90 seconds. `journalctl -u harness-vault-server` says why, with --user where it"
+    " has no user of its own.",
+    "vault_server_no_server": "This machine keeps no vault. `harness vault up` sets one up.",
     "creds_env_var": "A variable has letters, digits and _, and begins with no digit.",
     "command_not_found": "There is no such command.",
     "command_not_allowed": "This command cannot be started.",
@@ -178,6 +194,15 @@ def parser() -> argparse.ArgumentParser:
     used.add_argument("--most", type=int, default=50)
     over = add("come-over", "Bring what lay in the vault of this machine to the server, and compare it. Every machine does it once, and nothing changes the second time.", named=False)  # fmt: skip
     over.add_argument("--then-delete", action="store_true", help="And take it away here, if all of it is there.")  # fmt: skip
+    up = add("up", "Set up the vault on this machine, with a sign-in for each machine in [machines]. Again changes only what is not as it should be.", named=False)  # fmt: skip
+    up.add_argument("--copies", default="", metavar="MACHINE", help="Where a copy goes after each change and once a day.")  # fmt: skip
+    up.add_argument("--key", default="", metavar="MACHINE", help="Where its key is kept as well. Not where the copies are.")  # fmt: skip
+    up.add_argument("--back", action="store_true", help="The machine that kept it is gone: begin with the newest copy.")  # fmt: skip
+    up.add_argument("--let-in", default="", metavar="MACHINE", help="One that was shut out gets a sign-in again.")  # fmt: skip
+    add("shut-out", "Take the vault away from one machine, at once.")
+    way_in = add("owner", "A person's own way into the page of the vault in the browser.")  # fmt: skip
+    way_in.add_argument("--file", required=True, help="Where the password lies.")
+    add("tend", "What the timer does every five minutes. Nobody types this.", named=False)  # fmt: skip
     return root
 
 
@@ -349,6 +374,22 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         left = vault_over.there(conf)
         print(f"Nothing is taken away here yet: {len(left)} files. `harness vault come-over --then-delete` does it." if left else "Nothing of a value lies on this machine.")  # fmt: skip
         return 3 if over.lost else 0
+    elif args.do == "up":
+        bad = False
+        for line in vault_server.up(
+            conf, args.copies, args.key, args.let_in, back=args.back
+        ):
+            print(line, flush=True)
+            bad |= "DID NOT" in line
+        return 3 if bad else 0
+    elif args.do == "shut-out":
+        vault_server.shut_out(conf, args.name)
+        print(f"{args.name} gets nothing from the vault any more. What it has read before has to be changed: `harness vault uses --machine {args.name}`.")  # fmt: skip
+    elif args.do == "owner":
+        vault_server.owner(conf, args.name, as_typed(Path(args.file).read_text()))
+        print(f"{args.name} can sign in to the page of the vault, with the method `userpass`.")  # fmt: skip
+    elif args.do == "tend":
+        vault_server.tend(conf)
     elif args.do == "worked":
         vault.worked(conf, args.name, args.ok == "yes")
         print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
