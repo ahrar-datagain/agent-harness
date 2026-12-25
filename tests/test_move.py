@@ -229,7 +229,11 @@ class World:
 
     def turn(self, thread: str, status: str = "running") -> None:
         runs = "orchestration_v2_projection_runs"
-        self.ask(self.here, f"DELETE FROM {runs} WHERE thread_id = ?", thread)
+        if status != "running":
+            # T3 has a row for each turn, and says in it how it goes.
+            done = f"UPDATE {runs} SET status = ? WHERE thread_id = ? AND status = 'running' RETURNING 1"
+            if self.ask(self.here, done, status, thread):
+                return
         self.ask(
             self.here,
             f"INSERT INTO {runs}(thread_id, status) VALUES(?, ?)",
@@ -1369,6 +1373,34 @@ def test_a_message_in_the_last_second_goes_first(world: World) -> None:
     world.before = speak
     works(Path(world.go()["arrived"]["folder"]))
     assert "The thread got a message in the meantime. That goes first." in world.asked
+
+
+def test_a_turn_that_is_over_at_once_goes_first_too(world: World) -> None:
+    """T3 has refused because of it, and by the time somebody asks T3 again it has ended."""
+    world.thread(world.project("shop", "api", "web"))
+    start = move_t3.start
+
+    def speaks(*asked: Any) -> Any:
+        world.patch.setattr(move_t3, "start", start)
+        world.turn("t1")
+        try:
+            return start(*asked)
+        finally:
+            world.turn("t1", "completed")
+
+    world.patch.setattr(move_t3, "start", speaks)
+    works(Path(world.go()["arrived"]["folder"]))
+    assert "The thread got a message in the meantime. That goes first." in world.asked
+
+
+def test_what_t3_refuses_without_a_new_turn_is_not_tried_again(world: World) -> None:
+    world.thread(world.project("shop", "api", "web"))
+    world.turn("t1", "completed")
+    world.mode, asked = "refuse", list[int]()
+    world.before = lambda: asked.append(1)
+    with pytest.raises(No, match="Not today"):
+        world.go()
+    assert len(asked) == 1
 
 
 def test_work_while_it_is_being_sent_starts_it_anew(world: World) -> None:

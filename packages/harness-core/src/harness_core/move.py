@@ -242,6 +242,7 @@ _ABOUT: Final = f"""
      WHERE t.thread_id = ? AND t.deleted_at IS NULL
 """
 _TURNS: Final = f"SELECT status FROM {_RUNS} WHERE thread_id = ? AND status IN {_LIVE}"
+_EVER: Final = f"SELECT count(*) FROM {_RUNS} WHERE thread_id = ?"
 _OPEN: Final = f"""
     SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pendingBackgroundTasks') END
       FROM {_ACCOUNTS} WHERE thread_id = ?
@@ -306,7 +307,7 @@ _WHERE: Final = f"""
 @contextmanager
 def _store() -> Generator[Any]:
     with t3_runs.table_reader(
-        _COLUMNS, {}, functions=("json_extract", "json_valid")
+        _COLUMNS, {}, functions=("json_extract", "json_valid", "count")
     ) as db:
         yield db
 
@@ -318,6 +319,7 @@ def seen(thread: str) -> dict[str, Any]:
         if about is None:
             raise Unknown("T3 on this machine knows no such thread.")
         turns = [row[0] for row in db.execute(_TURNS, (thread,))]
+        ever: int = db.execute(_EVER, (thread,)).fetchone()[0]
         tasks = [row[0] for row in db.execute(_OPEN, (thread,))]
         clock = [row[0] for row in db.execute(_CLOCK, (thread,))]
         fields = json.loads(about[3]) if about[3] else [None] * len(_FIELDS)
@@ -345,6 +347,8 @@ def seen(thread: str) -> dict[str, Any]:
         and origin.get("access") != "full-access"
         and origin.get("adopted") is not True,
         "turns": turns,
+        # How many there have ever been. One more than before means that somebody has written, also if that turn is over.
+        "ever": ever,
         "helpers": [_task(one) for one in open_tasks if one.get("kind") == "subagent"],
         "commands": [_task(one) for one in open_tasks if one.get("kind") != "subagent"],
         "clock": clock,
@@ -1129,6 +1133,7 @@ def _leave(
     tries = 0
     while True:
         wait_for_rest(config, record, until, say)
+        before = seen(record["thread"])["ever"]
         with _alone(config, record):
             if record_of(config, record["move"])["stage"] == "stayed":
                 raise CalledOff("The move was called off.")
@@ -1149,8 +1154,10 @@ def _leave(
         except Incomplete:
             raise
         except No:
-            # Somebody wrote to the thread in the last second. Their turn comes first, and then it is tried again.
-            if time.monotonic() > until or not _busy(seen(record["thread"])):
+            # Somebody wrote to the thread in the last second. Their turn comes first, and then it is tried again. A short one
+            # can be over by now.
+            now = seen(record["thread"])
+            if time.monotonic() > until or not _busy(now) and now["ever"] == before:
                 raise
             say("The thread got a message in the meantime. That goes first.")
             save(config, record, "asked")
