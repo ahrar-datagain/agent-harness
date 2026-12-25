@@ -906,7 +906,7 @@ def test_the_remote_is_asked_once_and_only_for_what_it_did_not_name(
     assert (out.commits, questions) == ([tip, base], 0)
 
 
-@pytest.mark.parametrize("since", ["deleted", "rewritten", "made anew"])
+@pytest.mark.parametrize("since", ["deleted", "rewritten", "made anew", "in a mirror"])
 def test_what_the_last_fetch_saw_there_is_no_proof(repo: Repo, since: str) -> None:
     """A key went out by mistake and was fetched here. Somebody takes it away there. A new branch would bring it back."""
     if not repo.native():
@@ -927,7 +927,12 @@ def test_what_the_last_fetch_saw_there_is_no_proof(repo: Repo, since: str) -> No
     repo.commit()
     push = ("push", "--dry-run", "example", "topic:refs/heads/next")
     assert "token." not in repo.git(*push)
-    if since == "deleted":
+    if since == "in a mirror":
+        # Only there it still is. Every fetch goes there, and every push to the real one.
+        mirror = shutil.copytree(there, there.with_name("mirror"))
+        repo.git("config", f"url.{mirror}.insteadOf", str(there))
+        repo.git("config", f"url.{there}.pushInsteadOf", str(there))
+    if since in ("deleted", "in a mirror"):
         repo.git(f"--git-dir={there}", "update-ref", "-d", "refs/heads/topic")
     elif since == "rewritten":
         repo.publish(there, "+main:refs/heads/topic")

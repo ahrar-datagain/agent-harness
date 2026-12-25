@@ -449,6 +449,10 @@ class Repository:
                 "SSH_ASKPASS_REQUIRE": "never",
             }
             try:
+                # A rule for fetching can lead away from where the push goes, for example to a mirror.
+                goes = self.run("ls-remote", "--get-url", "--", address)
+                if os.fsdecode(goes) != address + "\n":
+                    return None
                 with within(ASK_S):
                     rows = git(self.root, *words, env=env).splitlines()
                 # A name there can have any bytes. Before it stands where it is now.
