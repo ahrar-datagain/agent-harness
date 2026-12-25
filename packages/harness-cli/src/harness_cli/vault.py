@@ -10,7 +10,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import paths, vault, vault_list, vault_rules, vault_take
+from harness_core import (
+    paths,
+    vault,
+    vault_list,
+    vault_over,
+    vault_rules,
+    vault_take,
+)
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import one_line
@@ -323,6 +330,9 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         lines = show(rows, now)
         if others:
             lines.append(f"{_count(others)} more for other projects.")
+        if vault_over.there(conf):
+            # Also after the change: a thread from before can still run the older hook, and that one knows no server.
+            lines.append("Something lies in the store of before on this machine. `harness vault come-over` brings it to the server.")  # fmt: skip
         print(json.dumps(rows) if args.json else "\n".join(lines))
     elif args.do == "give":
         fields, shown = _values(args)
@@ -362,8 +372,6 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         print(f"{args.name} {done}.")
         _as_kept(args.page)
     elif args.do == "come-over":
-        from harness_core import vault_over
-
         over, gone = vault_over.delete(conf) if args.then_delete else (vault_over.bring(conf), False)  # fmt: skip
         typed = f" and {over.typed} typed here that had waited" * bool(over.typed)
         print(f"{_count(over.entries)} of this machine{typed}: in the vault on the server, and compared.")  # fmt: skip
