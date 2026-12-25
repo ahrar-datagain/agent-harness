@@ -23,6 +23,7 @@ from harness_core import (
     paths,
     radar,
     unit_board,
+    work,
     work_scope,
 )
 from harness_core.errors import HarnessError
@@ -190,6 +191,21 @@ def test_a_landing_did_not_bring_what_was_there_before_it(
     day.git(day.root, "revert", "--no-edit", old)
     report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
     assert report["ok"] and not [x for x in report["warnings"] if "took back" in x]
+
+
+@BEHIND
+def test_a_refused_close_names_nothing_that_is_published(day: Day, behind: int) -> None:
+    """The item goes on from a branch that has taken the line in, and nobody has published it."""
+    merged(day, behind)
+    there = day.at / "b1"
+    day.start(there, "EX-1")
+    day.commit(there, "item", "the work")
+    day.submit(there, "EX-1")
+    day.publish(day.head(day.root))
+    closed = work.done_work(day.config, day.root, ACTOR, work_id="EX-1")
+    said = str(closed["reasons"])
+    assert not closed["ok"] and "add mine" in said
+    assert "add old" not in said and "at first" not in said
 
 
 def around(day: Day) -> Path:

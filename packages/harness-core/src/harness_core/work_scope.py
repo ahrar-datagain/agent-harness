@@ -793,8 +793,12 @@ class _History:
             "--stdin",
             data=data,
         )
-        for row in raw.decode("ascii").splitlines():
-            when, commit, *parents = row.split()
+        rows = [row.split() for row in raw.decode("ascii").splitlines()]
+        above = {commit: parents for _, commit, *parents in rows}
+        known = parity.overlooked(repo, above, bottom)
+        for when, commit, *parents in rows:
+            if commit in known:
+                continue
             self.times[commit] = int(when)
             mask = self.reach.get(commit, 0)
             if not mask:
