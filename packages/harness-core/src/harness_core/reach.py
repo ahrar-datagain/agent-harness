@@ -91,16 +91,19 @@ _PLAIN_PYTHON: Final = re.compile(
     |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)""",
     re.S | re.X,
 )
+# A template can hold texts and templates of its own in `${…}`. And `/` begins a pattern only behind a sign after which nothing
+# can be divided. Each number is a limit, so that a long line without an end is not read again from every sign in it.
 _PLAIN_SCRIPT: Final = re.compile(
     r"""//[^\n]*+
     |/\*[^*]*+(?:\*(?!/)[^*]*+)*+(?:\*/|\Z)
     |"[^"\\\n]*+(?:\\.[^"\\\n]*+)*+(?:"|(?=\n)|\Z)
     |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)
-    |`[^`\\]*+(?:\\.[^`\\]*+)*+(?:`|\Z)
-    |(?:(?<=[(,=:\[!&|?{;])|(?<=[(,=:\[!&|?{;][ ])|(?<=return[ ]))/(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){0,99}+\]){1,199}+/""",
+    |`(?:[^`\\$]++|\\.|\$\{(?:[^{}`"'\\]|"[^"\\\n]{0,200}+"|'[^'\\\n]{0,200}+'|`[^`\\]{0,300}+`|\{[^{}`"'\\]{0,300}+\}){0,200}+\}|\$)*+(?:`|\Z)
+    |(?P<before>(?:=>|[(,=:\[!&|?{;]|\breturn\b)\s*+)/(?![*/])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){0,99}+\]){1,499}+/""",
     re.S | re.X,
 )
-_HUNK: Final = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+# The lines of the files themselves have a sign before them, so none of them begins like this.
+_HUNK: Final = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
 # A name in more places than this says nothing about what a place is for. These and the weights below were chosen on one half
 # of the measured repairs, and the figures come from the other half. Whoever changes one of them measures again.
@@ -157,6 +160,9 @@ def _is_python(path: str) -> bool:
 def _words(found: re.Match[str]) -> str:
     """Nothing of a remark. Of a sentence only what looks like a name in the code, such as a table in a query. What follows
     a text on its last line never comes to stand at the start of that line, where the next place would begin."""
+    if found.lastgroup:
+        # Of a pattern nothing, and what stands before it stays.
+        return found[found.lastgroup] + '""'
     said = found[0]
     lines = said.count("\n")
     if said[0] in "#/":
@@ -175,16 +181,28 @@ def _plain(path: str, text: str) -> str:
     return rule.sub(_words, text)
 
 
+def _brackets(line: str) -> int:
+    """How many more are opened than closed."""
+    return sum(line.count(one) for one in "([{") - sum(map(line.count, ")]}"))
+
+
 def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
     """The first line of each place and its name. Decorators belong to what stands below them. What belongs to no place,
     such as imports, has no name."""
     found: list[tuple[int, str]] = []
     # The class around a method, or a block such as `if` or `try` at the top, which has no name. How far its lines are
     # indented is known from the first one. And the first decorator of what comes next.
+    # Before that the brackets of `class Desk(` or `if (` have to be closed again.
     inside: str | None = None
-    body, above, depth = 0, 0, 0
+    body, above, depth, brackets = 0, 0, 0, 0
     for n, line in enumerate(lines, 1):
         if line[:1] in ("", " ", "\t") and (inside is None and not above):
+            continue
+        # The second one is a line inside a text, see `_words`.
+        if brackets > 0 and line[:1] in (" ", "\t", ")", "]", "}"):
+            brackets += _brackets(line)
+            continue
+        if line.startswith(' "'):
             continue
         bare = line.lstrip()
         # Also the rest of a value or of a call that goes over several lines.
@@ -207,12 +225,13 @@ def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
             if found[-1][1] != inside:
                 found.append((n, inside or ""))
         else:
-            inside, body = None, 0
+            inside, body, brackets = None, 0, 0
             if named:
-                inside = named[1] if bare.startswith("class") else None
+                if bare.startswith("class"):
+                    inside, brackets = named[1], _brackets(line)
                 found.append((above or n, named[1]))
             elif _BLOCK.match(bare):
-                inside = ""
+                inside, brackets = "", _brackets(line)
                 found.append((n, ""))
             else:
                 value = _VALUE.match(line)
@@ -273,7 +292,7 @@ def read(path: str, text: str) -> File:
         names = code | told
         # A table of test files is left out like the files themselves.
         tests = sum(one.startswith("test_") for one in names)
-        if not tests or 2 * tests < len(names):
+        if tests < 3 or 2 * tests < len(names):
             one = Place(path, name, n, frozenset(names), frozenset(told - code))
             places.append((one, at))
     return File(lines, places)
@@ -332,12 +351,12 @@ def _changes(repo: Path, base: str, tip: str) -> list[_Change]:
     # First comes the list with exact names, then the patch in the same order.
     head, _, patch = raw.partition(b"\0\0")
     said = iter(head.split(b"\0"))
-    files: list[tuple[str, str, str]] = []
+    files: list[tuple[str, str, str, bool]] = []
     for row in said:
         if not row:
             continue
         old_mode, mode, old, new, kind = row.decode().lstrip(":").split()
-        name = next(said)
+        name = was = next(said)
         if kind[0] in "RC":
             name = next(said)
         # What is a link or another repository has no lines. A file that became one is there twice in the patch.
@@ -345,14 +364,19 @@ def _changes(repo: Path, base: str, tip: str) -> list[_Change]:
             blob if m.startswith("100") else ""
             for m, blob in ((old_mode, old), (mode, new))
         )
-        one = os.fsdecode(name), old, new
+        # What was a test, or no program, is new as a whole.
+        moved_in = was != name and not is_code(os.fsdecode(was))
+        one = os.fsdecode(name), "" if moved_in else old, new, moved_in
         files += [one] * (1 + (kind[0] == "T"))
     found: dict[str, _Change] = {}
     parts = re.split(rb"^diff --git .*$", patch, flags=re.M)[1:]
-    for (path, old, new), part in zip(files, parts, strict=True):
+    for (path, old, new, moved_in), part in zip(files, parts, strict=True):
         if not is_code(path):
             continue
         one = found.setdefault(path, _Change(path, old, new, []))
+        if moved_in:
+            one.hunks.append(((1, 0), (1, LARGEST)))
+            continue
         for hunk in _HUNK.finditer(part):
             a, b, c, d = (int(n) if n is not None else 1 for n in hunk.groups())
             one.hunks.append(((a, a + b - 1), (c, c + d - 1)))
@@ -528,7 +552,7 @@ def compare(
         )
 
     # What the piece asks now is no place that forgot to ask it.
-    return new, [found(key) for key in order if key[1].rpartition(".")[2] not in asked]
+    return new, [found(key) for key in order if key[1] not in asked]
 
 
 def why(one: Found) -> str:

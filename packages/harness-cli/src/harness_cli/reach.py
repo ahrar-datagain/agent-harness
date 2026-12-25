@@ -164,7 +164,9 @@ def run(argv: Sequence[str]) -> int:
             parser.error("two dots, as in BASE..TIP")
         tip = tip or "HEAD"
         found = reach.look(repo, base or _start(repo), tip)
-        head = calm_git.look(repo, "rev-parse", "HEAD").decode().strip()
+        # A branch without a commit has none.
+        asked_head = ("rev-parse", "--verify", "--quiet", "HEAD")
+        head = calm_git.look(repo, *asked_head, missing=True).decode().strip()
         loose = _open_files(repo) if found.tip == head else 0
     except HarnessError as exc:
         if exc.code not in reach.HINTS:

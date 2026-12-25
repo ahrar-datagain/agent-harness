@@ -176,6 +176,30 @@ def test_a_file_that_only_moved_changes_nothing(shop: Shop) -> None:
     assert found.new == [("ask_both", 2)]
 
 
+def test_a_test_that_became_a_program_is_new(shop: Shop) -> None:
+    shop.commit({"tests/till.py": "def close_till():\n    return payment_ledger\n"})
+    shop.git("mv", "tests/till.py", "till.py")
+    shop.commit({}, "moved")
+    found = reach.look(shop.at, "HEAD^", "HEAD")
+    assert [one.name for one in found.changed] == ["close_till"]
+
+
+def test_a_text_that_looks_like_a_patch_changes_no_other_place(shop: Shop) -> None:
+    patch = '"""\n@@ -1,99 +1,99 @@\ndiff --git a/x b/x\n"""'
+    shop.commit({"pay.py": PAY.replace("payment.title", patch)})
+    found = reach.look(shop.at, "HEAD^", "HEAD")
+    assert [one.name for one in found.changed] == ["print_label"]
+
+
+def test_a_door_with_the_name_of_the_rule_stays_in_the_list(shop: Shop) -> None:
+    desk = BY_HAND.replace("issue_by_hand", "ask_both")
+    shop.commit({"desk.py": desk}, "before")
+    shop.commit({"pay.py": fixed()})
+    found = {one.name for one in reach.look(shop.at, "HEAD^", "HEAD").found}
+    assert "Desk.ask_both" in found
+    assert "ask_both" not in found
+
+
 @pytest.mark.parametrize(
     "asks",
     [
@@ -400,6 +424,16 @@ def test_a_new_file_that_is_in_no_commit_is_said(
         assert "1 open file" in said(f"HEAD^..{tip}")[1]
     # Whoever asks about an older commit doesn't mean the files that are open now.
     assert "open file" not in said("HEAD^^..HEAD^")[1]
+
+
+def test_a_branch_without_a_commit_can_ask_about_another(
+    shop: Shop, said: Callable[..., tuple[int, str]]
+) -> None:
+    shop.commit({"pay.py": fixed()})
+    shop.git("switch", "-q", "--orphan", "empty")
+    code, text = said("main^..main")
+    assert not code
+    assert "2 places changed" in text
 
 
 def test_a_range_without_a_commit_is_no_good_news(

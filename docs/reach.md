@@ -31,7 +31,8 @@ You haven't changed these 20, and they are most like what you have changed. Does
   brought along, see below. A piece can also hold several rules. Go by yours.
 
 **What to do with it:** open each place and ask whether your rule has to hold there. If you leave one out because another piece
-will do it, say so to whoever reads your work.
+will do it, say so to whoever reads your work. A piece that only adds something new, such as a command, has no rule that could be
+forgotten elsewhere. Then the list has nothing to say.
 
 **With more than 100 changed places there is no list,** because that is hardly one piece of work, and what is like all of it says
 little. Name the commits of one piece. `--top 20` shows the list all the same.
@@ -49,7 +50,7 @@ first repair that followed a reading by somebody else, and gave the command only
 
 In 76 of the 84 there was something to compare. The weights were chosen on one half of them, and **the other half is what counts**:
 
-| Did the list have a place that the repair changed? | Half that nothing was tuned on | Both halves |
+| Did the list have a place that the repair changed? | The other half | Both halves |
 | --- | --- | --- |
 | Among the first 10 | 10 of 38 | 26 of 76 |
 | **Among the first 20** | **16 of 38** | 37 of 76 |
@@ -58,7 +59,7 @@ In 76 of the 84 there was something to compare. The weights were chosen on one h
 | Of all places that the repairs changed, among the first 20 | 25 of 172 | 53 of 362 |
 
 So the list finds far more than chance, and **in more than half of the pieces it had none of the places**. It is worth the few
-minutes, and never a reason to stop looking. By size it had one in 17 of 29 pieces with up to 20 changed places, in 16 of 33 with 21
+minutes, and never a reason to stop looking. By size, in both halves together, it had one in 17 of 29 pieces with up to 20 changed places, in 16 of 33 with 21
 to 100, and in 4 of 14 with more. These numbers are small.
 
 **What didn't hold:**

@@ -243,6 +243,10 @@ const META: Record<
         "=/[" * 133_333,
         "\\" * 400_001,
         "Depends( " * 50_000,
+        "`${{a}" * 66_666,
+        "=/a" * 133_333,
+        "=> " * 133_333,
+        "=" + " " * 400_000,
     ],
     ids=lambda line: line[:9].strip(),
 )
@@ -255,8 +259,9 @@ def test_a_long_line_is_read_once(path: str, line: str) -> None:
 
 
 def test_a_table_of_tests_is_left_out_like_the_tests() -> None:
-    text = "SUITES = (\n    'tests/test_one_thing.py',\n    'tests/test_other_thing.py',\n)\nLIMIT = 1\n"
-    assert [*words("a.py", text)] == ["LIMIT"]
+    files = "".join(f"    'tests/test_{n}_thing.py',\n" for n in ("one", "two", "six"))
+    text = f"SUITES = (\n{files})\nTEST_FLAG = test_flag\n"
+    assert [*words("a.py", text)] == ["TEST_FLAG"]
 
 
 def test_tests_and_made_files_are_left_out() -> None:
@@ -281,3 +286,45 @@ def test_tests_and_made_files_are_left_out() -> None:
     )
     assert not any(map(reach.is_code, left))
     assert all(map(reach.is_code, taken))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "const isQuote = (s: string) => /[`]/.test(s);",
+        "const BAD =\n  /[`<>]/;",
+        "const BAD = (one)\n  ? /`/\n  : /'`/;",
+        'const text = `first ${x.replace("`", "")}\n  second`;',
+        "const text = `first ${rows.map((one) => `<li>${one.name}</li>`).join('`')} last`;",
+        "const text = `first ${pick({ one: 1 })} $5 ${{ a: '`' }.a}`;",
+        "const half = one / two / three; // `",
+        "const Page = () => <a b={one} />; /* ` */",
+        "const Page = () => <p>{/* a/b ` */}</p>;",
+    ],
+)
+def test_a_backtick_inside_something_else_opens_no_text(line: str) -> None:
+    text = f"{line}\nfunction pay() {{\n  return askBoth(this);\n}}\n"
+    found = words("a.tsx", text)
+    assert [*found][-1] == "pay"
+    assert "askBoth" in found["pay"]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "class Desk(\n        BaseDesk,\n        MoreDesk,\n):\n",
+        "class Desk(BaseDesk,\n           metaclass=MoreDesk):\n",
+        'class Desk: """one\n    two"""\n',
+        'class Desk:\n    """one\n  two"""\n',
+    ],
+)
+def test_a_head_over_several_lines_hides_no_method(head: str) -> None:
+    found = words("a.py", head + "    def pay(self):\n        return ask_both(self)\n")
+    assert [*found] == ["Desk", "Desk.pay"]
+
+
+def test_a_block_with_a_long_condition_hides_no_function() -> None:
+    text = "if (\n        one\n        and two\n):\n    def pay():\n        return 1\n\nLIMIT = 1\n"
+    assert names("a.py", text) == [("pay", 5, 6), ("LIMIT", 8, 8)]
+    # Brackets that nobody closes end with the next line that isn't indented.
+    assert [*words("a.py", "class Desk(\n    one\nLIMIT = 1\n")] == ["Desk", "LIMIT"]
