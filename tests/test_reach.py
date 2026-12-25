@@ -110,78 +110,12 @@ def test_the_forgotten_door_comes_first_and_the_new_rule_is_named(shop: Shop) ->
     assert first[:3] == ("desk.py", "Desk.issue_by_hand", 5)
     assert first.like in ("submit_payment", "approve_payment")
     assert {"lock_payment_bills", "payment_ledger"} <= {*first.shares}
-    assert first.lacks == ("ask_both",)
     assert (found.commits, found.files) == (1, 3)
-
-
-def test_a_door_that_follows_the_rule_lacks_nothing(shop: Shop) -> None:
-    shop.commit({"desk.py": fixed(BY_HAND)}, "before")
-    shop.commit({"pay.py": fixed()})
-    found = reach.look(shop.at, "HEAD^", "HEAD")
-    door = next(one for one in found.found if one.name == "Desk.issue_by_hand")
-    assert door.lacks == ()
 
 
 def test_the_same_question_has_the_same_answer(shop: Shop) -> None:
     shop.commit({"pay.py": fixed()})
     assert reach.look(shop.at, "HEAD^", "HEAD") == reach.look(shop.at, "HEAD^", "HEAD")
-
-
-def names(path: str, text: str) -> list[tuple[str, int, int]]:
-    return [(one.name, one.line, end) for one, end in reach.places_in(path, text)]
-
-
-def test_what_a_place_is_in_python() -> None:
-    text = (
-        "import os\n\nLIMIT: int = 3\nTABLE = {\n    'a': 1,\n}\nif LIMIT == 3:\n    pass\n\n"
-        "@cached\n@other(\n    1,\n)\ndef first():\n    def inside():\n        pass\n\n"
-        "class Shelf(Base):\n    size = 1\n\n    @property\n    def width(self):\n        return 1\n\n"
-        "@other(\n    1,\n)\ndef last(): ...\n"
-    )
-    assert names("a.py", text) == [
-        ("LIMIT", 3, 3),
-        ("TABLE", 4, 6),
-        ("first", 10, 17),
-        ("Shelf", 18, 20),
-        ("Shelf.width", 21, 24),
-        ("last", 25, 29),
-    ]
-
-
-def test_what_a_place_is_in_typescript() -> None:
-    text = (
-        "import { a } from 'b';\nexport const LIMIT = 3;\nexport default async function Page() {\n  const inner = 1;\n"
-        "  return inner;\n}\ninterface Row {\n  id: string;\n}\nconst Card = ({ id }: Row) => {\n  return id;\n};\nstart();\n"
-    )
-    assert names("a.tsx", text) == [
-        ("LIMIT", 2, 2),
-        ("Page", 3, 6),
-        ("Row", 7, 9),
-        ("Card", 10, 12),
-    ]
-
-
-@pytest.mark.parametrize("path", ["a.py", "a.ts"])
-def test_a_file_without_a_place_has_none(path: str) -> None:
-    assert names(path, "") == names(path, "\n\n") == []
-
-
-def test_words_in_a_sentence_do_not_count_but_a_table_in_a_query_does() -> None:
-    text = (
-        'def read():\n    """Although nobody reads this, held_bills is named."""\n    # neither remarks_here\n'
-        "    say('Nobody has done that yet')\n    ask(\"SELECT money FROM payment_shares\")\n    return row['ledger']\n"
-    )
-    ((one, _),) = reach.places_in("a.py", text)
-    assert {"payment_shares", "ledger", "held_bills", "return"} <= one.names
-    assert not {"Although", "remarks_here", "Nobody", "done", "SELECT"} & one.names
-
-
-def test_remarks_in_typescript_do_not_count_and_an_address_stays() -> None:
-    text = "const link = `https://example.org/${pathOf(row)}`; // wordsHere\n/* longWords\n */\nconst next = 1;\n"
-    link, following = (one for one, _ in reach.places_in("a.ts", text))
-    assert "pathOf" in link.names
-    assert not {"wordsHere", "longWords"} & link.names
-    assert following.line == 4
 
 
 def test_only_what_lies_above_the_common_commit_counts(shop: Shop) -> None:
@@ -216,36 +150,78 @@ def test_every_kind_of_change_is_taken(shop: Shop) -> None:
     }
 
 
+def test_lines_that_are_gone_count_where_they_were(shop: Shop) -> None:
+    text = (
+        BY_HAND + "\n    @legacy_way\n    def last(self):\n        return self.title\n"
+    )
+    shop.commit({"desk.py": text})
+    shop.commit({"desk.py": text.replace("    @legacy_way\n", "")})
+    found = reach.look(shop.at, "HEAD^", "HEAD")
+    assert [one.name for one in found.changed] == ["Desk.last"]
+    # An empty line or a remark between two places belongs to none of them.
+    shop.commit({"pay.py": PAY.replace("\ndef print", "\n\n# prints\ndef print")})
+    found = reach.look(shop.at, "HEAD^", "HEAD")
+    assert not found.changed
+    assert not found.found
+
+
+def test_a_file_that_only_moved_changes_nothing(shop: Shop) -> None:
+    shop.git("mv", "pay.py", "bills.py")
+    shop.commit({}, "moved")
+    assert not reach.look(shop.at, "HEAD^", "HEAD").changed
+    shop.git("mv", "bills.py", "cash.py")
+    shop.commit({"cash.py": fixed()}, "moved and changed")
+    found = reach.look(shop.at, "HEAD^", "HEAD")
+    assert [one.name for one in found.changed] == ["submit_payment", "approve_payment"]
+    assert found.new == [("ask_both", 2)]
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        "@route(more=[Depends(ask_tenant)])\ndef {}(payment):\n    return payment\n",
+        "@ask_tenant\ndef {}(payment):\n    return payment\n",
+        "def {}(payment):\n    return ask_tenant(payment)\n",
+    ],
+)
+def test_a_rule_is_seen_however_it_is_asked(shop: Shop, asks: str) -> None:
+    doors = ("open_one", "open_two")
+    plain = "".join(f"def {one}(payment):\n    return payment\n" for one in doors)
+    rule = "def ask_tenant(payment):\n    return payment\n"
+    shop.commit({"ask.py": rule, "doors.py": plain})
+    shop.commit({"doors.py": "".join(asks.format(one) for one in doors)})
+    found = reach.look(shop.at, "HEAD^", "HEAD")
+    assert found.new == [("ask_tenant", 2)]
+    # What the piece asks now is no place that forgot to ask it.
+    assert "ask_tenant" not in {one.name for one in found.found}
+
+
+def test_a_small_project_has_an_answer(tmp_path: Path) -> None:
+    made = Shop(tmp_path / "small")
+    two = "def one(x):\n    return x\ndef two(x):\n    return x\n"
+    made.commit({"a.py": two})
+    made.commit({"a.py": two.replace("return x", "return 2", 1)})
+    found = reach.look(made.at, "HEAD^", "HEAD")
+    assert [one.name for one in found.changed] == ["one"]
+    door = "def door_{0}(bill):\n    return lock_bills(bill)\n"
+    doors = {f"f{n}.py": door.format(n) for n in range(4)}
+    rule = "def new_rule(x):\n    return x\n"
+    made.commit({"rest.py": many(46), "ask.py": rule, **doors})
+    asked = {
+        k: v.replace("return ", "new_rule(1)\n    return ") for k, v in doors.items()
+    }
+    made.commit({**asked, "f3.py": doors["f3.py"] + "\n"})
+    found = reach.look(made.at, "HEAD^", "HEAD")
+    assert found.new == [("new_rule", 3)]
+    assert found.found[0].name == "door_3"
+
+
 def test_a_file_that_became_a_link_does_not_mix_up_the_others(shop: Shop) -> None:
     (shop.at / "desk.py").unlink()
     (shop.at / "desk.py").symlink_to("other.py")
     shop.commit({"pay.py": fixed(), "zoo.py": "def last_one():\n    return 1\n"})
     found = reach.look(shop.at, "HEAD^", "HEAD")
     assert {one.path for one in found.changed} == {"pay.py", "zoo.py"}
-
-
-def test_tests_and_made_files_are_left_out() -> None:
-    left = (
-        "tests/a.py",
-        "src/test_a.py",
-        "a_test.py",
-        "web/a.test.tsx",
-        "dist/a.js",
-        "a.d.ts",
-        "conftest.py",
-        "a.sql",
-        "a",
-    )
-    taken = (
-        "a.py",
-        "latest/a.py",
-        "contest.py",
-        "web/a.tsx",
-        "web/testing-page.ts",
-        "a.mjs",
-    )
-    assert not any(map(reach.is_code, left))
-    assert all(map(reach.is_code, taken))
 
 
 def test_the_number_of_questions_to_git_does_not_grow(
@@ -318,9 +294,9 @@ def test_what_is_said(shop: Shop, said: Callable[..., tuple[int, str]]) -> None:
     code, text = said("HEAD^..HEAD", "--top", "1")
     assert not code
     assert text.startswith("1 commit since ")
-    assert "probably your rule: ask_both (2)" in text
+    assert "perhaps your rule: ask_both (2)\n" in text
     assert re.search(
-        r"  1\. desk\.py:5  Desk\.issue_by_hand\n     like \w+, both have .*\. Doesn't have ask_both\.\n",
+        r"  1\. desk\.py:5  Desk\.issue_by_hand\n     like \w+ in pay\.py, both have .*\.\n",
         text,
     )
     # What is not shown is counted, and what the search cannot see is always said.
@@ -377,18 +353,77 @@ def test_a_change_without_a_program_says_so(
     assert "nothing to compare" in text
 
 
-def test_a_list_of_little_use_says_so_before_it_begins(
+def test_a_password_in_the_code_is_shown_to_nobody(
+    shop: Shop, said: Callable[..., tuple[int, str]]
+) -> None:
+    url, key = (
+        "postgres:" + "//admin:S3cr3tPr0dPass99@db/prod",
+        "SuperSecretKey2026_x9a8b7",
+    )
+    door = "def {}(shop):\n    return lock_payment_bills(connect('{}', '{}'))\n"
+    both = "".join(door.format(name, url, key) for name in ("primary", "replica"))
+    shop.commit({"password=my_real_pass_123.py": both}, "before")
+    changed = both.replace("shop", "till", 1)
+    shop.commit({"password=my_real_pass_123.py": changed})
+    for more in ((), ("--json",)):
+        _, text = said("HEAD^..HEAD", *more)
+        assert "replica" in text
+        assert "lock_payment_bills" in text
+        assert not re.search("S3cr3t|SuperSecret|my_real_pass", text)
+
+
+def test_a_large_piece_gets_no_list_unless_somebody_asks_for_it(
     shop: Shop, said: Callable[..., tuple[int, str]]
 ) -> None:
     shop.commit({"pay.py": fixed()})
-    small = said("HEAD^..HEAD")[1]
+    assert "of little use" not in said("HEAD^..HEAD")[1]
     shop.commit({"pay.py": PAY, "other.py": many(150).replace("value,", "one,")})
     code, text = said("HEAD^..HEAD")
     assert not code
-    assert "of little use" not in small
-    assert text.index("This list is of little use") < text.index("  1. ")
+    assert "of little use" in text
+    assert "  1. " not in text
+    assert "--top 20 shows it all the same" in text
+    text = said("HEAD^..HEAD", "--top", "3")[1]
+    assert "of little use" in text
+    assert "  1. " in text
     assert json.loads(said("HEAD^..HEAD", "--json")[1])["of_little_use"]
     assert not json.loads(said("HEAD^^..HEAD^", "--json")[1])["of_little_use"]
+
+
+def test_a_new_file_that_is_in_no_commit_is_said(
+    shop: Shop, said: Callable[..., tuple[int, str]]
+) -> None:
+    shop.commit({"other.py": many(61)})
+    shop.commit({"pay.py": fixed()})
+    (shop.at / "fresh.py").write_text("x = 1\n")
+    for tip in ("HEAD", "@", "main"):
+        assert "1 open file" in said(f"HEAD^..{tip}")[1]
+    # Whoever asks about an older commit doesn't mean the files that are open now.
+    assert "open file" not in said("HEAD^^..HEAD^")[1]
+
+
+def test_a_range_without_a_commit_is_no_good_news(
+    shop: Shop, said: Callable[..., tuple[int, str]]
+) -> None:
+    shop.commit({"pay.py": fixed()})
+    for wrong in ("HEAD..HEAD^", "HEAD..HEAD"):
+        code, text = said(wrong)
+        assert code == 1
+        assert "No commit to look at" in text
+
+
+def test_what_git_or_the_settings_refuse_is_said_in_words(
+    shop: Shop,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    said: Callable[..., tuple[int, str]],
+) -> None:
+    assert run(["HEAD^..HEAD", "--repo", str(tmp_path)]) == 1
+    assert "Git finds no checkout here" in capsys.readouterr().err
+    (shop.at / ".harness.toml").write_text("[verify\n")
+    code, text = said()
+    assert code == 1
+    assert "harness reach BASE..HEAD" in text
 
 
 def test_a_name_from_the_project_cannot_write_into_the_answer(

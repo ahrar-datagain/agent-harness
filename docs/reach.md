@@ -10,58 +10,78 @@ harness reach BASE..TIP --top 40     # more than the first 20
 harness reach BASE..TIP --json
 ```
 
-It reads commits and changes nothing. Open files don't count, and the answer says how many there are. In a repository with
-48,000 functions it takes about four seconds.
+It reads commits and changes nothing. Files that are in no commit yet don't count, and the answer says how many there are. In a
+repository with 51,000 places it takes about six seconds.
 
 ## What you read
 
 ```text
 1 commit since 975b167c77: 16 places changed in 7 files, compared with 48,552 others in 1,715 files.
-New in several of them, probably your rule: with_their_own (5)
+Newly called in several of them, perhaps your rule: with_their_own (5)
 
 You haven't changed these 20, and they are most like what you have changed. Does your rule have to hold there too?
   1. app/routes/payments.py:6121  execute_core
-     like auto_issue_one, both have sap_auth_required, required_stale. Doesn't have with_their_own.
+     like auto_issue_one in app/services/issue.py, both have sap_auth_required, required_stale.
 ```
 
-- **A place** is a function, a method, a class without its methods, or a value at the top of a file.
-- **Your rule** is worked out: what several changed places call now and didn't name before. If it isn't your rule, look at what the
-  places have in common instead.
-- **"Doesn't have"** is a question and no finding. The place can do the same in another way, or not need it.
+- **A place** is a function, a method, a class without its methods, or a value at the top of a file. In TypeScript and JavaScript a
+  class is one place, and `router.post("/pay", …)` at the top of a file is one too. Two with the same name in a file, such as a
+  property and its setter, are one.
+- **"Perhaps your rule"** is what several changed places call now and didn't call before. Mostly it is something else that the piece
+  brought along, see below. A piece can also hold several rules. Go by yours.
 
 **What to do with it:** open each place and ask whether your rule has to hold there. If you leave one out because another piece
 will do it, say so to whoever reads your work.
 
+**With more than 100 changed places there is no list,** because that is hardly one piece of work, and what is like all of it says
+little. Name the commits of one piece. `--top 20` shows the list all the same.
+
 ## How good it is
 
-Measured on 12/25/2026 in a large project, on repairs that had to be made after somebody had read a piece. For each of 170 pieces
-the first such repair was taken. The list was made from the piece alone, as it was before the reading.
+Measured on 12/25/2026 in one large server repository, written in Python, on one week of work. For each of 170 pieces we took the
+first repair that followed a reading by somebody else, and gave the command only the commits of the piece before it.
 
-| | |
+| What the 170 repairs changed | |
 | --- | --- |
-| Repairs that had to touch a place which the piece had not changed | 85 of 170 |
-| Of the 40 of these that nothing was tuned on: at least one such place among the first 20 | **19, about half** |
-| The same among the first 10 | 14 |
-| The list of another piece, among the first 20 | 7 of 100 |
-| Of all such places, how many stood among the first 20 | 14 of 100 |
-| The new rule was worked out | in 32 of 40 |
+| At least one place that was there and that the piece had not changed | 84 |
+| Only places that the piece had changed itself | 40 |
+| No place of a program: tests, words, settings | 46 |
 
-So the list is worth the few minutes, and it is **never a reason to stop looking**. It is best for a small piece: with up to 20
-changed places it hit in 10 of 16, with 21 to 100 in 7 of 17, with more than 100 in 2 of 7. For such a large one the answer says before
-the list that it is of little use. Don't work through it, name the commits of one piece instead.
+In 76 of the 84 there was something to compare. The weights were chosen on one half of them, and **the other half is what counts**:
+
+| Did the list have a place that the repair changed? | Half that nothing was tuned on | Both halves |
+| --- | --- | --- |
+| Among the first 10 | 10 of 38 | 26 of 76 |
+| **Among the first 20** | **16 of 38** | 37 of 76 |
+| Among the first 30 | 20 of 38 | 46 of 76 |
+| The list of another piece, first 20, on average | 0.7 of 38 | 1.4 of 76 |
+| Of all places that the repairs changed, among the first 20 | 25 of 172 | 53 of 362 |
+
+So the list finds far more than chance, and **in more than half of the pieces it had none of the places**. It is worth the few
+minutes, and never a reason to stop looking. By size it had one in 17 of 29 pieces with up to 20 changed places, in 16 of 33 with 21
+to 100, and in 4 of 14 with more. These numbers are small.
+
+**What didn't hold:**
+
+- **The rule can't be worked out from the names.** The answer named something in 70 of 76 pieces, and in only 14 did the repair bring
+  one of these names to a place that lacked it.
+- **A place that calls it already is no safer.** 4 of 98 such places had to be repaired, and 46 of 1,302 of the others. So the
+  answer doesn't say which ones they are.
+- **For TypeScript and JavaScript nothing is measured.** Only the reading of the files is checked, against TypeScript's own parser.
 
 ## What it can't see
 
 - **Text of its own:** queries, templates and settings in files that are no program, other repositories, and other languages. It
   reads Python, TypeScript and JavaScript.
-- **A place without a rare name in common,** such as one more table that nobody thought of.
-- **What two answers tell together,** and what is wrong inside a place that you have changed yourself. In the other half of the
-  repairs above it was that.
-- Tests are left out on purpose.
+- **A place without a rare name in common.** In one piece the forgotten place asked the same question as a changed one in other
+  words. It stood at number 379.
+- **What two answers tell together,** and what is wrong inside a place that you have changed yourself.
+- Tests are left out on purpose, and tables that mostly name tests.
+- A name that stands only in texts of the program is compared but not shown, because it can be a password.
 
 ## For whoever changes the order
 
 Four signs are added: relatives of each changed place, rare names of all changed places together, names in the changed lines, and
 who calls a changed place. A place in a changed file counts a little more. The weights and limits in `reach.py` were chosen on the
-pieces with an even number, and the figures above come from those with an odd one. Whoever changes a weight measures again, and
-writes the new figures here.
+pieces with an even number. The half with an odd number was looked at several times: for the first version, for two changes that it
+judged (one dropped, one kept), and after the reading of files was repaired. So it is not quite unseen any more. Whoever changes a weight measures again, and writes the new figures here.
