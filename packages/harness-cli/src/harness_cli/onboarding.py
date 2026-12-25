@@ -368,9 +368,7 @@ def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
         return []
     good, message = found
     step = "" if good else "Run harness vault up on the machine that keeps it."
-    return [
-        Check("workspace", "workspace.vault", "ok" if good else "you", message, step)
-    ]
+    return [Check("t3", "t3.vault", "ok" if good else "you", message, step)]
 
 
 def _disk_checks() -> list[Check]:
@@ -968,7 +966,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     checks.append(ui_policy_check(ws))
     checks.extend(_history_checks())
     checks.extend(_disk_checks())
-    checks.extend(_vault_checks(config))
     checks.extend(_notes_checks(ws, config))
 
     # 5. Verification tooling / check setup
@@ -1522,6 +1519,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.append(run_sync_check())
         result.checks.append(run_names_check())
+        result.checks.extend(_vault_checks(cfg))
         if versions := line_versions_check():
             result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(

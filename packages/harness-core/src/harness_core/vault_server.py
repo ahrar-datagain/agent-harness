@@ -27,6 +27,7 @@ from urllib.parse import parse_qs
 
 from harness_core import files, machines, neighbours, paths, user_timer
 from harness_core.errors import HarnessError
+from harness_core.vault_rules import no
 
 type Row = dict[str, Any]
 
@@ -172,10 +173,6 @@ if [ -n "$changed" ]; then $ctl restart harness-vault-server; else $ctl start ha
 """
 
 
-def no(code: str, **detail: int | str) -> HarnessError:
-    return HarnessError(f"vault_server_{code}", detail=detail)
-
-
 # ---- On this machine and on others -----------------------------------------------------------------------------------
 
 
@@ -191,9 +188,9 @@ class Kept(NamedTuple):
         try:
             ran = subprocess.run([*first, *call_], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)  # fmt: skip
         except subprocess.TimeoutExpired:
-            raise no("set_up", step=call_[0]) from None
+            raise no("server_set_up", step=call_[0]) from None
         if ran.returncode:
-            raise no("set_up", step=_last(ran.stderr))
+            raise no("server_set_up", step=_last(ran.stderr))
         return ran.stdout
 
 
@@ -220,9 +217,9 @@ def _on(conf: paths.HarnessPaths, name: str, script: str) -> str:
     try:
         ran = subprocess.run(call, input=f"cd\n{script}\n", capture_output=True, text=True, timeout=60)  # fmt: skip
     except subprocess.TimeoutExpired:
-        raise no("machine_silent", machine=name) from None
+        raise no("server_machine_silent", machine=name) from None
     if ran.returncode:
-        raise no("machine_silent", machine=name)
+        raise no("server_machine_silent", machine=name)
     return ran.stdout.replace("\r", "")
 
 
@@ -233,7 +230,7 @@ def _put(conf: paths.HarnessPaths, name: str, at: str, data: bytes, more: str = 
 [ "$(openssl dgst -sha256 <'{at}.new' | sed 's/.* //')" = {hashlib.sha256(data).hexdigest()} ] && mv '{at}.new' '{at}' && echo arrived
 {more}"""
     if "arrived" not in _on(conf, name, said):
-        raise no("machine_silent", machine=name)
+        raise no("server_machine_silent", machine=name)
 
 
 # ---- What the server is asked ----------------------------------------------------------------------------------------
@@ -255,9 +252,11 @@ def call(address: str, method: str, path: str, data: object = None, token: str =
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=seconds) as answer:  # fmt: skip
             raw = answer.read()
     except urllib.error.HTTPError as exc:
-        raise no("refused", status=exc.code, path=path.replace("/", ".")) from None
+        raise no(
+            "server_refused", status=exc.code, path=path.replace("/", ".")
+        ) from None
     except OSError:
-        raise no("silent") from None
+        raise no("server_silent") from None
     return json.loads(raw) if raw[:1] == b"{" else raw
 
 
@@ -301,11 +300,11 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     before = cast(Row, files.read_state(mine, default={}))
     copies, key = copies or before.get("copies", ""), key or before.get("key", "")
     if wrong := {copies, key} - {"", *known} or copies and {copies} & {key}:
-        raise no("which_machine", machine=min(wrong))
+        raise no("server_which_machine", machine=min(wrong))
     if back and (kept.at / "ready").exists():
-        raise no("is_there")
+        raise no("server_is_there")
     if back and not (copies and key):
-        raise no("back_from_where")
+        raise no("server_back_from_where")
     if before and not back:
         try:
             tend(conf)  # What it holds now is safe before anything changes.
@@ -333,7 +332,7 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     _inside(here, token)
     out = _out(here, token, let_in, out=False)
     if bad := {copies, key} & {*out}:
-        raise no("holder_out", machine=min(bad))
+        raise no("server_holder_out", machine=min(bad))
     me = neighbours.name_here(conf.state) or "here"
     if not before or back or not _good(_way(json.dumps(before))):
         before = _new_way(here, token, "_tend", _RULES["tend"])._asdict()
@@ -390,7 +389,7 @@ def _private() -> str:
         ran = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=20)  # fmt: skip
         return ran.stdout.split()[0]
     except OSError, IndexError, subprocess.SubprocessError:
-        raise no("no_private_network") from None
+        raise no("server_no_private_network") from None
 
 
 def _program(kept: Kept, folder: Path) -> Path:
@@ -399,17 +398,17 @@ def _program(kept: Kept, folder: Path) -> Path:
         return folder
     kind = platform.system(), platform.machine()
     if kind not in SUMS or not shutil.which("systemctl"):
-        raise no("not_here")
+        raise no("server_not_here")
     address = _FROM.format(VERSION, {"x86_64": "amd64", "aarch64": "arm64"}[kind[1]])
     archive = folder / "bao.tar.gz"
     try:
         with urllib.request.urlopen(address, timeout=60) as answer, archive.open("wb") as to:  # fmt: skip
             shutil.copyfileobj(answer, to)
     except OSError:
-        raise no("no_download") from None
+        raise no("server_no_download") from None
     with archive.open("rb") as raw:
         if hashlib.file_digest(raw, "sha256").hexdigest() != SUMS[kind]:
-            raise no("not_genuine")
+            raise no("server_not_genuine")
     with tarfile.open(archive) as packed:
         packed.extract("bao", folder, filter="data")
     archive.unlink()
@@ -431,7 +430,7 @@ def _set_up(conf: paths.HarnessPaths, kept: Kept, private: str, given: str) -> N
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if ran.returncode:
-        raise no("set_up", step=_last(ran.stderr))
+        raise no("server_set_up", step=_last(ran.stderr))
 
 
 def _opened(kept: Kept, here: str) -> str:
@@ -443,7 +442,7 @@ def _opened(kept: Kept, here: str) -> str:
             return sign_in(way)
         except HarnessError:
             if time.monotonic() > until:
-                raise no("not_open") from None
+                raise no("server_not_open") from None
             time.sleep(0.5)
 
 
@@ -500,7 +499,7 @@ def shut_out(conf: paths.HarnessPaths, name: str) -> None:
     here = f"http://127.0.0.1:{PORT}"
     token = _opened(_kept(conf), here)
     if name not in [x for x in _keys(here, token, "auth/approle/role") if x[0] != "_"]:
-        raise no("which_machine", machine=name)
+        raise no("server_which_machine", machine=name)
     for path in (f"sys/policies/acl/{name}", f"auth/approle/role/{name}"):
         # harness: allow-loop-io two questions
         call(here, "DELETE", path, None, token)
@@ -525,7 +524,7 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False) -> None:
     with files.exclusive_lock(lock, timeout_s=300):
         said = cast(Row, files.read_state(mine, default={}))
         if not said:
-            raise no("no_server")
+            raise no("server_no_server")
         kept, here, now = _kept(conf), said["address"], time.time()
         log = kept.at / "log/audit.log"
         token = sign_in(Way(here, said["role"], said["secret"]))
