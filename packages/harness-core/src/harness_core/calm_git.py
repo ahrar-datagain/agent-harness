@@ -53,6 +53,16 @@ _FROM_STORE: Final = frozenset(
     "cat-file check-attr check-ignore config diff-tree for-each-ref log ls-files ls-tree merge-base merge-tree mktree"
     " patch-id reflog refs remote rev-list rev-parse show show-ref worktree".split()
 )
+# Some of these do several things. Of those only these are asked, and without a word they only show something.
+_ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
+    "worktree": ("list", "remove"),
+    "reflog": ("show",),
+    "refs": ("exists", "list", "verify"),
+    "remote": ("get-url",),
+}
+_READS_SETTINGS: Final = frozenset(("--get", "--get-all", "--get-regexp", "--list"))
+# Settings that name a program, beside those that are switched off by name.
+_PROGRAM: Final = re.compile(r"(?i)(?:hook|filter)\..*|diff\..*\.(?:command|textconv)")
 # These can write a name, and then the hooks matter.
 _NAMES: Final = frozenset(("init", "symbolic-ref", "update-ref"))
 # For these it looks at the files of the checkout, so the filters are looked up as well. The first four also start a second
@@ -96,11 +106,17 @@ def _with(env: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]
 
 
 def _inside(repo: Path, env: dict[str, str], before: Sequence[str]) -> list[Path]:
-    """The submodules that are here. A question about files goes on into them."""
-    raw = repository.git(repo, *before, "ls-files", "--stage", "-z", env=env)
-    rows = (row for row in raw.split(b"\0") if row.startswith(b"160000 "))
-    found = (repo / os.fsdecode(row.partition(b"\t")[2]) for row in rows)
-    return [at for at in found if os.path.lexists(at / ".git")]
+    """The submodules that are here. A question about files goes on into them, wherever in the checkout it is asked."""
+    before = [one for one in before if one != "--literal-pathspecs"]
+    asked = ("ls-files", "--stage", "-z", "--full-name", "--", ":/")
+    raw = repository.git(repo, *before, *asked, env=env)
+    rows = [row for row in raw.split(b"\0") if row.startswith(b"160000 ")]
+    if not rows:
+        return []
+    top = repository.git(repo, *before, "rev-parse", "--show-toplevel", env=env)
+    at = Path(os.fsdecode(top.removesuffix(b"\n")))
+    found = (at / os.fsdecode(row.partition(b"\t")[2]) for row in rows)
+    return [part for part in found if os.path.lexists(part / ".git")]
 
 
 def _set_up(
@@ -158,10 +174,14 @@ def _question(args: Sequence[str]) -> int:
     n = 0
     while n < len(args) and args[n].startswith("-"):
         name, value, _ = args[n].partition("=")
+        if name == "-c" and _sets_a_program(*args[n + 1 : n + 2]):
+            raise TypeError(f"calm_git.look sets no {args[n + 1]!r}")
         n += 1 if value and name in _BEFORE else _BEFORE.get(name, len(args) + 1)
     what = args[n] if n < len(args) else ""
     if what not in _FROM_STORE | _NAMES | _FROM_FILES:
         raise TypeError(f"calm_git.look asks nothing like {' '.join(args[: n + 1])!r}")
+    if not _only_that(what, args[n + 1 :]):
+        raise TypeError(f"calm_git.look asks no {' '.join(args[n : n + 3])!r}")
     never = (*_STARTS, "--verbose") if what == "status" else _STARTS
     for one in _options(args[n + 1 :]):
         name = one.partition("=")[0]
@@ -169,6 +189,26 @@ def _question(args: Sequence[str]) -> int:
         if starts and name not in _WHOLE or what == "status" and _VERBOSE.match(one):
             raise TypeError(f"calm_git.look asks no {what} with {name!r}")
     return n
+
+
+def _sets_a_program(setting: str = "") -> bool:
+    """Whether `name=value` names a program that Git would start then. To switch one off once more is no harm."""
+    name, _, value = setting.partition("=")
+    off = {one.lower(): said for one, said in _OFF.items()}.get(name.lower())
+    return value != off if off is not None else bool(_PROGRAM.fullmatch(name))
+
+
+def _only_that(what: str, args: Sequence[str]) -> bool:
+    """Whether a command that does several things is asked for one that is known here."""
+    options = _options(args)
+    words = [one for one in args if one not in options]
+    if what in _ACTIONS:
+        return words[0] in _ACTIONS[what] if words else what != "worktree"
+    if what != "config" or _READS_SETTINGS.intersection(options):
+        return True
+    # Its name alone reads a setting, and with a value it is written.
+    writes = len(words) == 2 and not _sets_a_program("=".join(words))
+    return not options and (len(words) == 1 or writes)
 
 
 def _options(args: Sequence[str]) -> list[str]:
@@ -199,8 +239,9 @@ def look(
     anyway: bool = False,
     more: Mapping[str, str] | None = None,
 ) -> bytes:
-    """What Git says, without changing or starting anything, and without asking another machine for what is not here. Only a
-    question that is known above. `more` are settings for this one."""
+    """What Git says, without starting anything, and without asking another machine for what is not here. Only a question that
+    is known above. It changes nothing but what the question itself says: a name, a setting, a worktree that goes. `more`
+    are settings for this one."""
     at = _question(args)
     what = args[at]
     if what in _SHOWS_CHANGES:

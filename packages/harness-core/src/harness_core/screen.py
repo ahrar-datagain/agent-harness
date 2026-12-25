@@ -28,6 +28,7 @@ MOST: Final = 1000
 _CODE: Final = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-~]"
 )
+_LONG_GAP: Final = re.compile(r"[^\S\n]{2,}")
 # These end the quotes that stand around a text of ours.
 _QUOTES: Final = str.maketrans('`"', "''")
 
@@ -62,16 +63,30 @@ def _bare(text: str) -> str:
     return "".join(c for c in text if c.isprintable() or c.isspace())
 
 
-def _without_secrets(text: str) -> str:
-    """Each secret replaced. A sign that nobody sees can cut one in two, and whoever copies it from the screen has it whole
-    again. Then only what one sees is left of the text."""
+def _clean(text: str) -> str:
+    """Each secret replaced that is one as it stands there, also behind a `_`, which joins the words of a name."""
+    from harness_core import copies_allowed, credential_text
     from harness_core.history_known import Redactor
 
     said = Redactor()(text)
-    bare = _bare(said)
-    if bare == said or (safe := Redactor()(bare)) == bare:
-        return said
-    return safe
+    sure = (
+        [one for one in copies_allowed.in_words(said) if one.sure]
+        if "_" in said
+        else []
+    )
+    return credential_text.without(said, credential_text.joined(sure))
+
+
+def _without_secrets(text: str) -> str:
+    """Each secret replaced. A sign that nobody sees can cut one in two, and whoever copies it from the screen has it whole
+    again. A long gap can hide which word a password belongs to. Only then the text is given without them.
+
+    A line end stays one: without it, the number of a commit below its label looks like a password."""
+    said = _clean(text)
+    for seen in (_bare(said), _LONG_GAP.sub(" ", _bare(said))):
+        if seen != said and (safe := _clean(seen)) != seen:
+            return _without_secrets(safe)
+    return said
 
 
 def line(text: object, most: int = 300) -> str:
@@ -97,10 +112,11 @@ def _line(text: str, most: int) -> str:
 
 
 def _secret(text: str) -> bool:
-    from harness_core import credential_text
+    from harness_core import copies_allowed
 
     # In a name nobody writes about passwords, so also what only looks like one counts.
-    return bool(credential_text.find(text) or credential_text.find(_bare(text)))
+    bare = _bare(text)
+    return any(map(copies_allowed.in_words, {text, bare, " ".join(bare.split())}))
 
 
 def name(text: str | bytes | Path) -> str:
@@ -119,7 +135,7 @@ def name(text: str | bytes | Path) -> str:
     return text if len(text) <= MOST else text[: MOST - 1] + "…"
 
 
-type Given = str | Path | int
+type Given = str | bytes | Path | int
 """What goes into a command. Several words can come as a sequence, each a word of its own."""
 
 
@@ -136,8 +152,8 @@ def command(words: LiteralString, *given: Given | Sequence[Given]) -> str:
     # Only our own words can say that no option comes any more. A folder can be called `a -- b`.
     options = " -- " not in said
     for after, one in zip(own[1:], given, strict=True):
-        some = [one] if isinstance(one, (str, Path, int)) else one
-        texts = [str(word) for word in some]
+        some = [one] if isinstance(one, (str, bytes, Path, int)) else one
+        texts = [os.fsdecode(w) if isinstance(w, bytes) else str(w) for w in some]
         begins = not said or said.endswith(" ")
         # Words of their own need a gap on both sides, and without any the command would be another one.
         if len(texts) != 1 and not (texts and begins and after[:1] in ("", " ")):

@@ -202,6 +202,23 @@ REFUSED = [
     ("--exec-path=.", "status"),
     ("--namespace", "x", "log"),
     ("--git-dir",),
+    ("worktree", "add", "--detach", "../new", "HEAD"),
+    ("worktree", "prune"),
+    ("worktree",),
+    ("reflog", "expire", "--all"),
+    ("refs", "migrate", "--ref-format=reftable"),
+    ("remote", "add", "x", "y"),
+    ("remote", "update"),
+    ("config", "--unset", "gpg.program"),
+    ("config", "--add", "x.y", "z"),
+    ("config", "set", "x.y", "z"),
+    ("config", "core.fsmonitor", "x"),
+    ("config", "filter.x.clean", "x"),
+    ("-c", "core.fsmonitor=x", "status"),
+    ("-c", "Core.FsMonitor=x", "status"),
+    ("-c", "filter.long.process=x", "status"),
+    ("-c", "diff.show.command=x", "diff"),
+    ("-c", "core.fsmonitor", "status"),
     (),
 ]
 
@@ -356,6 +373,44 @@ def test_a_difference_in_a_submodule(shop: Shop) -> None:
     assert "of-inner" in shop.started(lambda: git(shop.repo, "diff"))
     for asked in (("diff",), ("log", "-p", "-n1")):
         assert not shop.started(lambda: calm_git.look(shop.repo, *asked))  # noqa: B023
+
+
+def test_a_submodule_is_found_from_everywhere(shop: Shop) -> None:
+    """Git looks at the whole checkout, also from a folder in it or from outside."""
+    inner = shop.base / "inner"
+    git(shop.base, "init", "-q", "-b", "main", str(inner))
+    (inner / ".gitattributes").write_text("f filter=of-inner\n")
+    (inner / "f").write_text("1")
+    git(inner, "add", ".")
+    git(inner, *WHO, "commit", "-qm", "one")
+    git(shop.repo, *FILE, "submodule", "add", "-q", str(inner), "deep/part")
+    part = shop.repo / "deep/part"
+    git(part, "config", "filter.of-inner.clean", shop.program("of-inner"))
+    (part / "f").write_text("2")
+    (shop.repo / "src").mkdir()
+    (shop.repo / "src/a").write_text("1")
+    git(shop.repo, "add", "src/a", env=calm_git.environment(shop.repo))
+    at = (f"--git-dir={shop.repo}/.git", f"--work-tree={shop.repo}")
+    for folder, before in (
+        (shop.repo / "src", ()),
+        (shop.repo / "src", ("--literal-pathspecs",)),
+        (shop.base, at),
+    ):
+        for what in ("status", "diff"):
+            plain = shop.started(lambda: git(folder, *before, what))  # noqa: B023
+            assert "of-inner" in plain
+            assert not shop.started(lambda: calm_git.look(folder, *before, what))  # noqa: B023
+    env = calm_git.environment(shop.repo / "src")
+    assert not shop.started(lambda: git(shop.repo / "src", "status", env=env))
+
+
+def test_a_repository_without_a_checkout(shop: Shop) -> None:
+    bare = shop.base / "bare"
+    git(shop.base, "clone", "-q", "--bare", str(shop.repo), str(bare))
+    assert calm_git.environment(bare)
+    assert calm_git.look(bare, "hash-object", "HEAD")
+    assert calm_git.look(bare, "config", "user.name", "x") == b""
+    assert calm_git.look(bare, "config", "user.name") == b"x\n"
 
 
 def test_a_broken_submodule_stops_no_look(shop: Shop) -> None:

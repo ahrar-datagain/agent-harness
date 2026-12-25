@@ -211,3 +211,36 @@ def test_what_is_left_of_a_line(text: str, said: str) -> None:
 def test_a_secret_that_only_shows_once_the_gap_is_gone() -> None:
     said = screen.line(f"the password:{' ' * 250}hunter2Xy9!qZ")
     assert said.startswith("the password: ") and "hunter2" not in said
+
+
+@pytest.mark.parametrize("key", [TOKEN, "AKIA" + "J4K5L6M7N8P9Q2R3"])
+def test_a_secret_behind_an_underscore_is_one(key: str) -> None:
+    text = f"branch_{key}"
+    for said in (screen.line(text), screen.data({"a": text})["a"], screen.name(text)):
+        assert key not in said
+    assert screen.command("git show {}", text) == ""
+    assert screen.name("fix_the_name_of_2026_12_25") == "fix_the_name_of_2026_12_25"
+
+
+def test_a_password_behind_a_long_gap() -> None:
+    word = "Xk9#mP2q!"
+    gap = f"password{' ' * 100}is {word}"
+    for said in (screen.line(gap), screen.data(gap), screen.name(gap)):
+        assert word not in said
+    assert screen.command("git show {}", gap) == ""
+    lines = f"the password\nis\n{word}"
+    assert word not in screen.line(lines) and word not in screen.name(lines)
+    assert screen.command("git show {}", lines) == ""
+
+
+def test_a_line_end_stays_one_in_data() -> None:
+    """Without it the number of the commit would be taken for the password. Of 6,044 texts of real commits 13 are such."""
+    oid = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"
+    text = f"Ask for the password\n\nChecked-By: {oid}"
+    assert screen.data(text) == text
+
+
+def test_bytes_are_a_name_and_not_a_list_of_numbers() -> None:
+    assert screen.command("git show {}", b"abc") == "git show abc"
+    assert screen.command("git show {}", [b"a b", "c"]) == "git show 'a b' c"
+    assert screen.command("git show {}", b"\xff") == ""
