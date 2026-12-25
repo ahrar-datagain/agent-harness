@@ -19,8 +19,8 @@ from harness_core.run_service import Size, Stop, never_made, nothing
 from harness_core.trip import Arrival, Machine
 
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
-# Whoever has answered by then is chosen from, if one of them has room. The slowest one is most often far away.
-_SOON_S: Final = 2.0
+# So much longer the others may take, once one that has room has answered.
+_SOON_S: Final = 0.5
 # So long the emptiest one is asked alone. Somebody may have been faster, and then the others are asked as well.
 _ALONE_S: Final = 5.0
 _LEAVE_S: Final = 5.0  # For the others to hang up, once one has it.
@@ -39,6 +39,7 @@ _PASSES: Final = frozenset(
         "load_limit",
         "disk_wait_limit",
         "idle_limit",
+        "minute_unknown",
         "run_unknown",
     }
 )
@@ -62,9 +63,9 @@ def _ask(machine: Machine, size: Size, needs: Sequence[str]) -> Seen:
         if "ceiling" not in view:
             return Seen(view["obstacle"])
         left = view["ceiling"]["cores"] - view["taken"]["cores"]
-        # What is not known yet hinders a start for a minute at most.
-        why = view["obstacle"].replace("minute_unknown", "")
-        return Seen(why, max(0.0, min(left, view["machine"]["idle_cores"])))
+        return Seen(
+            view["obstacle"], max(0.0, min(left, view["machine"]["idle_cores"]))
+        )
     except HarnessError as error:
         return Seen(error.code)
     except trip.Gone as gone:
@@ -86,13 +87,11 @@ def look(
     threads = [threading.Thread(target=ask, args=(n,), daemon=True) for n in machines]
     for thread in threads:
         thread.start()
-    start = time.monotonic()
-    while any(thread.is_alive() for thread in threads):
-        late = time.monotonic() - start
-        if late > 2 * ANSWER_S or (
-            late > _SOON_S and not all(one.why for one in [*said.values()])
-        ):
-            break
+    until = time.monotonic() + 2 * ANSWER_S
+    while any(thread.is_alive() for thread in threads) and time.monotonic() < until:
+        if not all(one.why for one in [*said.values()]):
+            # Those that are about as near answer now as well. The slowest one is most often far away.
+            until = min(until, time.monotonic() + _SOON_S)
         time.sleep(0.02)
     # One that has not answered may have room all the same, and is asked later with the others.
     seen = {name: Seen("in_line") for name in machines} | dict(said)

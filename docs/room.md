@@ -153,9 +153,9 @@ refused. Runs that have started keep what they have.
 **Which limit to set** when another project shares the machine: a run gives way to
 other work on the processors but not on the disk, so `max_disk_wait` protects
 others best. `keep_idle_cores` keeps room for work that comes in bursts. Load
-counts both at once, and says less about which of the two is short. With
-`keep_idle_cores`, the first run after a quiet time waits up to a minute, until
-there is a minute to look at. What a run used in that minute and is over by now
+counts both at once, and says less about which of the two is short. After a quiet
+time the first run goes by the load of the last minute, because there is nothing else
+to look at yet. With `only_on_cpus` that says nothing, so there it waits up to a minute. What a run used in that minute and is over by now
 counts as idle, so the next one can have its cores at once.
 
 A wrong setting stops every start with `room_settings_invalid`. That includes
@@ -354,8 +354,8 @@ harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
 
 **`--on auto` finds the machine by itself.** Nobody has to know which one is empty, and nobody names one.
 
-1. All machines that take this checkout unasked are asked at once, and this one too. After two seconds the
-   emptiest one of those that have answered gets the run. One line says which it is.
+1. All machines that take this checkout unasked are asked at once, and this one too. Half a second
+   after the first one that has room, the emptiest one of those that have answered gets the run. One line says which it is.
 2. **If none has room, the run stands in line at all of them at the same time**, and the first one that really
    has room gets it. The others are let go before anything has reached them. So it runs once, and it never waits
    at a full machine while another one becomes free.

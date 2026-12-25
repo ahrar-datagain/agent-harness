@@ -503,7 +503,8 @@ class Room:
         What a run used that is over by now counts as idle: its cores are free again, and whoever gets them is charged
         for them. Otherwise a core that one run leaves to the next would count twice for up to a minute.
 
-        Each look is kept for two minutes, so a line that moves need not measure anew. None until one is a minute old.
+        Each look is kept for two minutes, so a line that moves need not measure anew. Until one is a minute old, the load of
+        the kernel has to do, or nothing is known.
         """
         path, boot = self.folder / "looks", _BOOT.read_text().strip()
         # Callers that are kept to different processors look at different ones.
@@ -542,7 +543,10 @@ class Room:
             )
         old = [look for look in looks if now.at - look[0] >= 60]
         if not old:
-            return None
+            # The kernel's own minute. It also counts who waits for a disk, so it says too few cores rather than too many.
+            # It knows nothing of some processors alone. There the first run after a quiet time waits until there is a minute.
+            every_one = len(self.cpus) == len(_online())
+            return max(0.0, now.cpus - now.load) if every_one else None
         start, idle = old[-1]
         # Where some are kept to other processors, nobody knows on which ones a run was that is over.
         alone = sum(map(bool, every.values())) == 1
