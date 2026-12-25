@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_cli import readings, words
-from harness_core import desk, parity, paths, threads
+from harness_core import desk, parity, paths, threads, who_hears
 from harness_core import readings as core
 from harness_core.errors import HarnessError
 from harness_core.threads import Address
@@ -28,7 +28,7 @@ As an agent:
 A newer line takes the place of the last one of the same unit. What is open stays open.
 
 As a lead:
-  harness desk                      what lies there
+  harness desk                      what lies there. At a shell without a thread: what no lead hears of
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
@@ -114,9 +114,11 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     )
     desk.spread(state, now)
     world = desk.world(state, mine[0])
-    to = world.now(lead)
-    how = desk.state_of(world, to)
-    line = desk.brings(unit, opts.ready, text, desk.key(mine[1], unit)[: desk.SHORT]) if text else ""  # fmt: skip
+    # The last look may be a minute old. If T3 can't say more, it isn't known.
+    who_hears.fresh(world)
+    found = who_hears.hears(world, lead, x=mine)
+    to = found.whom or world.now(lead)
+    line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now)) if text else ""  # fmt: skip
     if asks:
         said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
@@ -124,15 +126,21 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         ]
         call = desk.message(world, to, " ".join([*said, *([line] if line else [])]))
         out = [
-            f"This cannot wait, so send it now as well: {call}",
+            f"This cannot wait, so send it now as well: {call}"
+            if found.whom
+            else f"This cannot wait. {_nobody(found)} Say it to your user here as well.",
             *(
                 f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`."
                 for id_ in ids
             ),
         ]
+    elif not found.whom:
+        out = [f"It lies on the desk. {_nobody(found)}"]
     else:
-        out = _lies(desk.message(world, to, line), how, opts.ready, to[0] == mine[0])
-    rests = how not in desk.WORKS
+        out = _lies(desk.message(world, to, line), found.how, opts.ready, to[0] == mine[0])  # fmt: skip
+    if found.whom and found.passed:
+        out.append(f"{desk.why_not(found.passed)}, so it goes to whoever leads them.")
+    rests = found.how != who_hears.STEP
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
     about = {"text": text, "unchecked": unchecked, "file": file, "branch": branch, "tip": tip}  # fmt: skip
     for tell in READY if opts.ready else ():
@@ -144,18 +152,24 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     return answer, out
 
 
+def _nobody(found: who_hears.Hears) -> str:
+    why = desk.why_not(found.passed) if found.passed else "Nobody leads you now"
+    return f"{why}, and nobody is above them. It stays there until somebody goes on with it or takes over (`harness desk take-over`)."
+
+
 def _lies(call: str, how: str, ready: bool, near: bool) -> list[str]:
-    """What is to be done about a line, by how the lead's last turn stands. Of another machine that is some minutes old."""
-    works = how in desk.WORKS
+    """What is to be done about a line, by how the lead hears of it. Of another machine that is some minutes old."""
+    works = how == who_hears.STEP
     if works and not ready:
         return ["It lies on the desk. Your lead reads it at a break. There is nothing to send."]  # fmt: skip
     if near and not works:
-        out = f"It lies on the desk, and your lead rests. This wakes them: {call}"
+        stands = "the last turn of your lead ended with an error. This may wake them" if how == who_hears.LATER else "your lead rests. This wakes them"  # fmt: skip
+        out = f"It lies on the desk, and {stands}: {call}"
     elif ready:
         out = f"It lies on the desk. Send it as well, because your lead may rest, or end the turn before a break: {call}"  # fmt: skip
     else:
         # A report is not worth waking somebody who works.
-        known = "Your lead rested when this machine last heard of it" if how else "It isn't known here whether your lead rests"  # fmt: skip
+        known = "It isn't known here whether your lead rests" if how == who_hears.UNKNOWN else "Your lead rested when this machine last heard of it"  # fmt: skip
         out = f"It lies on the desk. {known}. If you go on working, send nothing: you hear of it if nobody has read it after 10 minutes. If your turn ends now, send it: {call}"  # fmt: skip
     return [
         out,
@@ -170,7 +184,7 @@ def _close(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
 
 
 def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    taken = desk.take(state, desk.world(state, mine[0]), mine, opts.units, now)
+    taken = desk.take(state, _world(state, mine), mine, opts.units, now)
     desk.spread(state, now)
     names = [threads.one_line(line.unit, 60) for line in taken]
     return {"ok": True, "taken": names}, [f"Dealt with: {', '.join(names)}."]
@@ -178,13 +192,18 @@ def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:  # fmt: skip
     old = desk.address(opts.at or mine[0], opts.thread)
-    desk.take_over(state, desk.world(state, mine[0]), mine, old, now)
+    known = desk.take_over(state, desk.world(state, mine[0]), mine, old, now)
     desk.spread(state, now)
     found, out = _shown(opts, state, mine, now)
-    return found, [f"You lead in the place of {old[1]} now. What its agents say comes to you.", *out]  # fmt: skip
+    head = f"You lead in the place of {old[1]} now. What its agents say comes to you."
+    if not known:
+        head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
+    return found, [head, *out]
 
 
 def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    if not mine[1]:
+        return _for_a_person(state, mine, now)
     with suppress(*core.broken()):
         core.look(state, mine, now)
     world = desk.world(state, mine[0])
@@ -197,23 +216,22 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
         if hint := core.unplanned(state, world, mine, lines, now):
             out.append(hint)
-    new = [line for line in lines if world.mark(line.key).seen < line.at]
-    desk.seen(state, mine, new, [x for x in asks if world.mark(x.id).seen < x.at], now)
+    new = [line for line in lines if not world.read(line, mine)]
+    desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if (heir := world.now(mine)) != mine:
         out.append(desk.heir_of(mine, heir))
     my_asks = [ask for ask in my_asks if world.open(ask)]
     if my_asks or my_lines:
         out += ["What your lead has from you:"]
     for ask in my_asks:
-        read = "read" if world.mark(ask.id).seen >= ask.at else "not read yet"
+        read = "read" if world.read(ask) else "not read yet"
         out.append(f"{desk.asked(ask, now, answers=False)} · {read} · {ask.id}")
     for line in my_lines:
         mark = world.mark(line.key)
-        read = "read" if mark.seen >= line.at else "not read yet"
+        read = "read" if world.read(line) else "not read yet"
         read = "dealt with" if mark.over >= line.at else read
         out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
-    if world.trouble:
-        out.append(world.trouble)
+    out += filter(None, [world.trouble, *world.blind])
     found = {
         "ok": True,
         "asks": [ask._asdict() for ask in asks],
@@ -229,8 +247,33 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     return found, out or ["Nothing lies on your desk, and nothing of yours is open."]
 
 
-def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+def _world(state: Path, mine: Address) -> desk.World:
     world = desk.world(state, mine[0])
+    if not mine[1]:
+        # A person has perhaps just settled a lead. If T3 can't say more, it isn't known.
+        who_hears.fresh(world)
+    return world
+
+
+def _for_a_person(state: Path, mine: Address, now: float) -> Said:
+    """At a shell without a thread. Reading it there changes nothing for anybody."""
+    world = _world(state, mine)
+    lines, asks = world.of(mine)
+    out = [desk.asked(ask, now) for ask in asks]
+    out += [desk.shown(line, now) for line in lines]
+    if out:
+        out = [f"What no lead hears of: {len(asks)} open, {len(lines)} lines", *out]
+    out += filter(None, [world.trouble, *world.blind])
+    found = {
+        "ok": True,
+        "asks": [ask._asdict() for ask in asks],
+        "lines": [line._asdict() for line in lines],
+    }
+    return found, out or ["Each thread that said something has a lead who hears it."]
+
+
+def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    world = _world(state, mine)
     text = desk.clean(opts.text, "the answer")
     ask = desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)
@@ -294,7 +337,9 @@ def run(argv: Sequence[str]) -> int:
     state, now = paths.resolve().state, time.time()
     result: dict[str, Any]
     try:
-        mine = _anybody() if opts.action in readings.ANYBODY else desk.me()
+        # A person at a shell sees what no lead hears of, and can deal with it.
+        anybody = opts.action in (None, "answer", "take", *readings.ANYBODY)
+        mine = _anybody() if anybody else desk.me()
         result, out = does[opts.action](opts, state, mine, now)
     except desk.No as exc:
         result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]

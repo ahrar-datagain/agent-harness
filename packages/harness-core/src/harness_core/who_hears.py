@@ -188,6 +188,11 @@ def leads(world: World, x: Address, at: float | None = None) -> Address | None:
     return lead if lead != NOBODY else None
 
 
+def not_known(world: World, x: Address) -> bool:
+    """Whether nobody can say who gave this thread its work. That is not the same as nobody."""
+    return _above(world, _now(world, x), None) is None
+
+
 # ---- Who hears it -------------------------------------------------------------------------------------------------------
 
 
@@ -253,6 +258,7 @@ def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address
 
 
 _NOT_KNOWN: Final = "Nobody knows who gave this thread its work"
+YOU_LEAD: Final = "and you lead here"
 
 
 def _up(world: World, who: Address | None, me: Address | None, waited: float) -> Hears:  # fmt: skip
@@ -266,12 +272,12 @@ def _up(world: World, who: Address | None, me: Address | None, waited: float) ->
             if who is None:
                 unsure = f"{_NOT_KNOWN}, and nobody leads there. "
                 break
-            unsure = f"{_NOT_KNOWN}, and you lead here. "
+            unsure = f"{_NOT_KNOWN}, {YOU_LEAD}. "
         if who in seen:
             break
         seen.add(who)
         how, why = ("", ITSELF) if who == me else _stands(world, who)
-        if how == LATER and waited >= HOUR_S:
+        if how == LATER and min(waited, world.at - world.last.get(who, 0)) >= HOUR_S:
             how, why = "", FAILED
         if how:
             return Hears(who, how, f"{unsure}{why}", passed)
@@ -306,6 +312,23 @@ def of(world: World, x: Address, at: float | None = None, waited: float = 0) -> 
     if lead and lead != NOBODY:
         return hears(world, lead, at, me, waited)
     return _up(world, lead, me, waited)
+
+
+def news(world: World, one: Line | Ask) -> Hears:
+    """Who hears of what lies on a desk, and how: whom it names, or else whoever leads the thread."""
+    waited = world.at - one.when
+    if one.lead == NOBODY:
+        return of(world, one.sender, waited=waited)
+    return hears(world, one.lead, x=one.sender, waited=waited)
+
+
+def nobody_yet(world: World, one: Line | Ask) -> bool:
+    """Whether a person should see it: no lead hears of it, or it can't wait and a lead could not be reached for an hour."""
+    found = news(world, one)
+    if not found.whom:
+        return True
+    late = isinstance(one, Ask) and one.kind in RINGS and world.at - one.when >= HOUR_S
+    return late and found.how in (WAKE, UNKNOWN) and not has_read(world, one, found.whom)  # fmt: skip
 
 
 def reach(world: World, x: Address) -> Hears:
@@ -362,7 +385,7 @@ def fresh(world: World) -> bool:
     if look is None or look.trouble or look.machine != here:
         world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
         return False
-    for table in (world.states, world.projects):
+    for table in (world.states, world.projects, world.last):
         for who in [who for who in table if who[0] == here]:
             del table[who]
     world.done = {who for who in world.done if who[0] != here}
@@ -371,6 +394,8 @@ def fresh(world: World) -> bool:
         world.states[who], world.projects[who] = one.state, one.project
         if one.finished:
             world.done.add(who)
+        else:
+            world.last[who] = one.last
     gone = {(here, old): to for old, (to, _) in look.moved.items()}
     world.moves |= gone
     # Whoever has taken over still leads.

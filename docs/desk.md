@@ -64,13 +64,57 @@ the same way.
 
 What is ready can go to its reader by itself, and the verdict back to its writer: [who reads what is ready](readings.md).
 
+## Seen from outside
+
+Whoever has stopped can't say so. T3 tells a lead how a task ended that it has *delegated*. Of a thread that was *launched* it
+tells only how the first turn ended (`notifyOnCompletion`). In the night of 24 December 2026 20 turns on one machine ended
+with an error within 50 minutes, 14 because an account was full and 6 because the provider refused the content. Some of
+these threads stood still until the morning, and nobody heard of it.
+
+So each machine looks at its own open threads, and what it sees lies on the desk of the lead like something they have said:
+
+| What | When | What it says |
+| --- | --- | --- |
+| The last turn ended with an error | It still stands there after 5 minutes. Many go on by themselves | The reason that T3 has noted, and the address |
+| The account has no room left | The same | When there is room again at the latest, rounded up. No address, because a message only fails too |
+| It rests, and its last line is a report and not `--ready` | After 30 minutes, once for each line. Not if it has asked something that is open, and not if somebody stopped it by hand | The line, and the address |
+
+Each is said once, and stays in `harness desk` until the thread goes on, is settled, or you answer it to put it away. What you
+have read and is open all the same is named once in an hour, at the beginning of a turn.
+
+**If you rest,** your own machine wakes you with one message for all of it, through `t3 thread send`, which needs no model. It
+does the same for a question that nobody has sent you within 10 minutes. T3 is asked right before that whether you still rest.
+
+**Who hears it if you can't** stands in [Who hears of a thread](#who-hears-of-a-thread): if you are settled or were stopped by
+hand, whoever is above you, and if nobody is, the owner.
+
+**The owner hears of it through `account-helper tell`.** Only of this: a thread that ended with an error, a question that nobody
+else can answer, and a lead that couldn't be reached for an hour. The phone waits 5 minutes for more of the same moment, and 15
+between 23:00 and 7:00, and then rings once for all of it. The line names no thread and quotes nothing, because it leaves our
+machines. That an account is full is said by `account-helper` itself, and that a thread is done is never said.
+
+**All that no lead hears of** a person sees with `harness desk` at a shell, on any machine, and answers it there. That is what
+nobody leads, and what can't wait and could not reach its lead for an hour.
+
+**When nobody works anywhere,** no hook starts a look. So as long as something is still to come, one process sleeps on each
+machine until then and starts it. What is due and could not be done, for whatever reason, is tried again after 5 minutes. Other
+parts can ask for a look too: `stopped.look_again(state, key, at)`.
+
+**What it can't see or tell, it says** in `harness desk`, and to each lead once a day: that T3 can't be read, that
+`account-helper` is missing, or that no phone has shown the line yet.
+
+A turn that hangs while it runs is not looked for. In 6,139 turns that ended well no step took longer than 3 minutes to follow
+the one before, and among those that were cut off there was one silence of more than 10.
+
+Nobody lets a thread go on by itself, and nobody switches an account.
+
 ## The days it has to hold
 
 | Day | What happens |
 | --- | --- |
 | The lead rests | Whoever says something gets the call that wakes them. If the lead rested only afterwards and nobody has read the line for 10 minutes, its writer hears that once |
 | A turn of 40 minutes | Lines at a break. Nobody gets into one long command, T3 can't either |
-| A summary | What is open is in `harness desk`, not in the conversation |
+| A summary | What is open is in `harness desk`, not in the conversation. At the beginning of a turn, once in an hour, the lead reads how much that is |
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
 | Another thread leads from now on | `harness desk take-over` brings all of it, also what comes later |
 | A message waits in the lead's queue | The lead works all the same. Nobody is told that it rests |
@@ -186,6 +230,6 @@ message, so the time before is counted by the same rule.
 
 ## What it doesn't do
 
-It sends nothing by itself, sorts no messages and stops nobody. It doesn't know what a line is worth, and never says that
-something is done. Lines are kept for 14 days, questions for 90. Each machine keeps only what its own threads have said, in
+It sends nothing by itself except [what wakes a lead that rests](#seen-from-outside), sorts no messages and stops nobody.
+It doesn't know what a line is worth, and never says that something is done. Lines are kept for 14 days, questions for 90. Each machine keeps only what its own threads have said, in
 `~/.local/state/agent-harness/desk/`.

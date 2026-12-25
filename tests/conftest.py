@@ -42,6 +42,8 @@ def isolated_agent_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         ):
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Else every invented machine would leave a process behind that sleeps for minutes.
+    monkeypatch.setenv("HARNESS_DESK_ALARM", "off")
 
 
 @pytest.fixture

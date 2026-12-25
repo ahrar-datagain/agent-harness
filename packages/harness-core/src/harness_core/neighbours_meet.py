@@ -546,6 +546,10 @@ def _answer(
         rest = min(max(0.0, until - now) + ALONE * (cpu() - used), RARELY_S)
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
+    # Where nobody works just now, a lead may rest that somebody waits for. Whoever has come waits no longer.
+    from harness_core import stopped
+
+    stopped.tells(state, time.time())
     return True
 
 

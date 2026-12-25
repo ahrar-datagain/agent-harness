@@ -41,10 +41,11 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/candidate.py" = ["tests/test_candidate.py", "tests/test_candidate_results.py", "tests/test_damaged_names.py"]
 "packages/harness-cli/src/harness_cli/desk.py" = ["tests/test_desk.py", "tests/test_desk_lead.py"]
 "packages/harness-core/src/harness_core/desk.py" = ["tests/test_desk.py", "tests/test_desk_lead.py", "tests/test_who_hears_t3.py"]
+"packages/harness-core/src/harness_core/who_hears.py" = ["tests/test_who_hears.py", "tests/test_who_hears_t3.py"]
 "packages/harness-cli/src/harness_cli/readings.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/readings.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/usual.py" = ["tests/test_usual.py"]
-"packages/harness-core/src/harness_core/who_hears.py" = ["tests/test_who_hears.py", "tests/test_who_hears_t3.py"]
+"packages/harness-core/src/harness_core/stopped.py" = ["tests/test_desk_outside.py", "tests/test_desk_nights.py"]
 "packages/harness-cli/src/harness_cli/words.py" = ["tests/test_words.py"]
 "packages/harness-core/src/harness_core/words.py" = ["tests/test_words.py"]
 "packages/harness-core/src/harness_core/candidate_runs.py" = ["tests/test_candidate_results.py"]
@@ -530,8 +531,8 @@ effort = "xhigh"
   "tests/test_damaged_names.py",
 ]
 "packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
-"packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
-"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py"]
+"packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py"]
+"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_who_hears_t3.py"]
 "packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/neighbours_clash.py" = ["tests/test_neighbours_clash.py", "tests/test_neighbours_dates.py", "tests/test_neighbours.py", "tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/neighbours_place.py" = ["tests/test_neighbours_place.py", "tests/test_neighbours_doubt.py"]
@@ -544,7 +545,7 @@ effort = "xhigh"
 "packages/harness-cli/src/harness_cli/reach.py" = ["tests/test_reach.py"]
 "packages/harness-core/src/harness_core/parity.py" = ["tests/test_parity.py", "tests/test_only_the_parents_decide.py"]
 "tests/check_who_has.py" = ["tests/test_who_has.py"]
-"packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py"]
 "packages/harness-core/src/harness_core/publication.py" = [
   "packages/harness-core/tests/test_board_append.py",
   "packages/harness-core/tests/test_publication_corpus.py",

@@ -33,6 +33,7 @@ from harness_core import (
     pulls,
     pulls_ask,
     readings,
+    stopped,
     threads,
     waiting,
     words,
@@ -681,8 +682,13 @@ class _Look:
                 led = desk.above(state, seen.machine, led)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not note who gave the threads their work")
+        stops: list[Row] = []
         try:
-            more["desk"] = desk.everywhere(state, now, led, seen.left)
+            stops = stopped.read(seen.threads, state, now)
+        except OSError, ValueError, sqlite3.Error, HarnessError:
+            broken.add(desk.NO_STOPS)
+        try:
+            more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what lies on the desks of the leads")
         try:
@@ -1109,6 +1115,8 @@ def _reads(config: paths.HarnessPaths) -> bool:
                 teller.new.clear()
                 before = time.thread_time()
                 memory.git = compare_here(state)
+                # Another machine may have brought that somebody has stopped.
+                stopped.tells(state, time.time())
                 cost = time.thread_time() - before
                 compared += cost
                 next_ = time.monotonic() + ALONE * cost
@@ -1122,6 +1130,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
             if now >= ready:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
+                    stopped.tells(state, time.time())
                     last = time.monotonic()
                 if asked or not teller.due():
                     teller.go()

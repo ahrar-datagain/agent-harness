@@ -344,7 +344,9 @@ harness team split --generation 1 --request split-42-43 memory@7 phase-times@8
 ```
 
 In the same lead turn, execute the returned native T3 call, once. One
-thread uses `t3_thread_launch`. A group uses `create_threads` with up to 20
+thread uses `t3_thread_launch`. Its `notifyOnCompletion` wakes you only when
+the first turn ends; [what stops later lies on your desk](desk.md#seen-from-outside).
+A group uses `create_threads` with up to 20
 entries per host call. Page additional groups under their own stable request
 keys. In code mode use the tested host function to do the split and launch
 together. A single ready `team intake` intent (`new` or `slice` with a

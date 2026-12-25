@@ -203,6 +203,9 @@ machine. Every other one is named with the reason. Whether an account is used up
 stands there in quotes and is no instruction. The model is left to whoever starts it. No machine that can't take the
 thread ever gets a call.
 
+**`notifyOnCompletion` wakes you once, when the first turn of the thread ends, and never again.** For all that comes later
+the thread has to say something, and if it can't, [the desk notices](desk.md#seen-from-outside).
+
 What is left unpublished on the branch of a settled thread is not in it.
 
 ## What counts as the same place

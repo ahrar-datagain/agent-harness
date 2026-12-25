@@ -228,6 +228,24 @@ def test_c5_after_an_hour_whoever_is_above_hears_it_too(above: dict[Address, str
     assert heard(alone) == (None, OWNER) and alone.after == 0
 
 
+def test_c5_the_hour_begins_when_the_lead_stopped_and_not_with_an_old_question() -> None:  # fmt: skip
+    """Five questions were open when it stopped. Whoever is above hears of the stop, and not of all five at once."""
+    more: dict[str, Any] = {"led": {X: L, L: B}, "states": {L: "failed", B: "running"}}
+    just = world(last={L: NOW - 600}, **more)
+    assert heard(who_hears.of(just, X, waited=9 * HOUR)) == (L, LATER)
+    long = world(last={L: NOW - HOUR}, **more)
+    assert heard(who_hears.of(long, X, waited=9 * HOUR)) == (B, STEP)
+
+
+def test_news_goes_to_whom_it_names_and_what_was_only_seen_to_whoever_leads() -> None:
+    more: dict[str, Any] = {"led": {X: L}, "states": {L: "running", N: "running"}}
+    said, seen = ask(X, N), ask(X, NOBODY)._replace(kind=desk.STOPPED)
+    for one, whom in ((said, N), (line(X, N), N), (seen, L)):
+        assert who_hears.news(world(**more), one).whom == whom
+    later = line(X, N, 200)
+    assert who_hears.news(world(lines=[later], **more), seen).whom == N
+
+
 def test_c6_whoever_is_settled_is_passed() -> None:
     found = who_hears.of(world(led={X: L, L: B}, states={B: "running"}), X)
     assert heard(found) == (B, STEP) and [*found.passed] == [(L, "settled")]

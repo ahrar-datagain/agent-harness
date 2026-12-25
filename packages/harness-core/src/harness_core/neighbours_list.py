@@ -311,6 +311,18 @@ def _desk(said: Any) -> Row:
             **{"at": _time(row["at"]), "over": _time(row["over"])},
         }
 
+    def stop(row: Row) -> Row:
+        from harness_core.desk import LIMIT, STOPPED
+
+        if row["kind"] not in (STOPPED, LIMIT):
+            raise ValueError("no such kind")
+        return {
+            **{"id": _id(row["id"]), "thread": _id(row["thread"])},
+            "kind": str(row["kind"]),
+            **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
+            **{"at": _time(row["at"]), "resets": _time(row["resets"])},
+        }
+
     def mark(both: Any) -> tuple[str, list[Any]]:
         what, (seen, over, text_, first) = both
         return _id(what), [_time(seen), _time(over), _texts(400)(text_), _time(first)]
@@ -332,6 +344,7 @@ def _desk(said: Any) -> Row:
             "lines": _those(said["lines"], line),
             "asks": _those(said["asks"], ask),
             "marks": dict(_those([*said["marks"].items()], mark)),
+            "stops": _those(said.get("stops", []), stop),
             "heirs": _those(said.get("heirs", []), heir),
             "led": dict(_those([*said.get("led", {}).items()], led)),
             "left": dict(_those([*said.get("left", {}).items()], left)),

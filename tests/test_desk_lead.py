@@ -74,7 +74,9 @@ def test_a_message_that_was_taken_out_of_the_queue_was_no_turn(
     )
     lead.on.look()
     assert desk.world(lead.on.config.state, lead.on.id).states[lead.on.id, ME] == "cancelled"  # fmt: skip
-    assert "This wakes them" in writer.say("Nearly done")
+    said = writer.say("Nearly done")
+    assert "Your lead was stopped by hand, and nobody is above them" in said
+    assert "t3_thread_send" not in said, "it would go on although somebody stopped it"
 
 
 def test_what_is_ready_is_always_sent_and_shown_at_the_next_step(
@@ -95,6 +97,18 @@ def test_what_is_ready_is_always_sent_and_shown_at_the_next_step(
     later(5)
     assert lead.reads() == "", "the message has said it"
     assert "Done again" in lead.run()
+
+
+def test_the_message_of_one_line_says_nothing_about_the_next(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    call = re.search(r"message=(\".*\")\)`", writer.say("Done", "--ready"))
+    assert call
+    gets(lead.on, "alpha", "beta", json.loads(call[1]))
+    later(4)
+    writer.say("Wait, it breaks the list")
+    later(2)
+    assert "Wait, it breaks the list" in lead.reads()
 
 
 def test_a_report_wakes_nobody_on_another_machine_by_what_was_once_known(
@@ -182,6 +196,37 @@ def test_nobody_takes_over_from_themselves_or_from_nobody(lead: Desk) -> None:
     assert "No thread mcp:nobody is known" in lead.run("take-over", "mcp:nobody", ok=False)  # fmt: skip
 
 
+def test_a_lead_that_is_settled_already_can_still_be_followed(
+    lead: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],  # fmt: skip
+) -> None:
+    """The one before has been settled, nothing is open on its desk, and its writers still work."""
+    two = another("two")
+    there = far(two, lead, capsys)
+    lead.on.thread("alpha", own=False, settledOverride="settled")
+    two.thread("next", own=False)
+    lead.on.look()
+    two.look()
+    two.meets(lead.on)
+    new = Desk(two, "next", capsys)
+    said = new.run("take-over", "mcp:alpha", "--at", lead.on.id)
+    assert "You lead in the place of mcp:alpha now" in said
+    assert "No open thread mcp:alpha is known there" in said, "it may be a slip"
+    assert 'threadId="mcp:next"' in there.say("Done", "--ready")
+    assert "No machine nowhere is known" in new.run("take-over", "mcp:alpha", "--at", "nowhere", ok=False)  # fmt: skip
+
+
+def test_of_many_changes_of_the_lead_the_last_ones_are_told(lead: Desk) -> None:
+    state, now = lead.on.config.state, time.time()
+    with desk.writing(state) as db:
+        rows = [(f"m\told{n:04}", "m\tnew", now + n) for n in range(desk.MOST + 9)]
+        db.executemany("INSERT INTO desk_heirs VALUES(?, ?, ?)", rows)
+    heirs = desk.everywhere(state, now)["heirs"]
+    assert len(heirs) == desk.MOST and [*rows[-1]] in heirs
+
+
 def test_a_dont_is_named_to_whoever_releases_and_not_only_to_the_lead(
     lead: Desk,
     writer: Desk,
@@ -199,6 +244,11 @@ def test_a_dont_is_named_to_whoever_releases_and_not_only_to_the_lead(
     for who in ("", "mcp:other"):
         assert says in str(desk.donts(state, who, lead.on.root)), who
         assert desk.donts(state, who, tmp_path) == [], who
+    # Also if whoever said it is settled by now, and only the lead still works there.
+    lead.on.thread("beta", own=False, settledOverride="settled")
+    lead.on.look()
+    for who in ("", "mcp:other"):
+        assert says in str(desk.donts(state, who, lead.on.root)), who
     lead.on.patch.chdir(lead.on.root)
     lead.on.patch.delenv("T3CODE_THREAD_ID")
     capsys.readouterr()
