@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -263,10 +264,20 @@ USES = {
 }
 
 
+@pytest.fixture
+def short() -> Iterator[Path]:
+    """Linux takes no name of a socket with more than 107 characters, and the folder of a full run is longer than that."""
+    with tempfile.TemporaryDirectory(prefix="harness-", dir="/var/tmp") as folder:
+        yield Path(folder)
+
+
 @pytest.mark.parametrize("name", ["pytest-1", "a, b=c"])
 @pytest.mark.parametrize("how", USES)
-def test_what_a_program_uses_stays(temp: Temp, how: str, name: str) -> None:
+def test_what_a_program_uses_stays(
+    temp: Temp, short: Path, how: str, name: str
+) -> None:
     temp.proc, temp.days = Path("/proc"), 2.5
+    temp.root, temp.runs = short, short / "pytest-of-ann"
     folder = temp.runs / name
     if name != "pytest-1":
         # Go puts the name of the test into the name of the folder.
@@ -287,10 +298,7 @@ def test_what_a_program_uses_stays(temp: Temp, how: str, name: str) -> None:
         assert program.stdin and program.stdout
         program.stdin.write(f"{folder}\n")
         program.stdin.flush()
-        ready = program.stdout.readline()
-        if not ready and "bind(at" in text and len(f"{folder}/s") > 100:
-            pytest.skip("Linux takes no name of a socket that is so long")
-        assert ready
+        assert program.stdout.readline(), "the program has begun"
         (why,) = temp.found(apply=True).values()
         assert why == "a program, a container or the keep file has it"
         assert (folder / "file").exists()
