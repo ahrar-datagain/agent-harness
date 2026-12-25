@@ -458,10 +458,14 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return True
     if not fresh(world) or _stands(world, whom)[0] != WAKE:
         return False
-    if not (new := claim(state, whom[1], "woke", new, now)):
-        return False
-    from harness_core import move_t3
+    from harness_core import move_t3, move_there
 
+    asks = True
+    with suppress(move_there.No):
+        # Also a question from long ago. This would be its answer, in the name of a person.
+        asks = move_there.asks(whom[1])
+    if asks or not (new := claim(state, whom[1], "woke", new, now)):
+        return False
     text = "\n".join([head, *(lines[key] for key in new)])
     with suppress(move_t3.Changed):
         move_t3.t3("thread", "send", whom[1], "-", text=text, seconds=ANSWER_S)

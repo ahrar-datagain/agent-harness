@@ -55,6 +55,11 @@ CREATE INDEX orchestration_v2_projection_runs_thread_status_idx
  ON orchestration_v2_projection_runs(thread_id, status);
 CREATE INDEX orchestration_v2_projection_runs_recovery_idx ON orchestration_v2_projection_runs(status, thread_id)
  WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting');
+CREATE TABLE orchestration_v2_projection_runtime_requests(
+ runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, provider_turn_id TEXT, kind TEXT, status TEXT,
+ created_at TEXT, resolved_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_runtime_requests_thread_status_idx
+ ON orchestration_v2_projection_runtime_requests(thread_id, status);
 CREATE TABLE orchestration_v2_projection_messages(
  message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, updated_at TEXT, payload_json TEXT);
 CREATE INDEX orchestration_v2_projection_messages_latest_user_idx

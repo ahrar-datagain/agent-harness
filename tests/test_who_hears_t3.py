@@ -14,14 +14,14 @@ from tests.test_desk import Desk, launched, slow
 from tests.test_desk import later as later
 from tests.test_desk import lead as lead
 from tests.test_desk import writer as writer
-from tests.test_neighbours import Machine
+from tests.test_neighbours import Machine, stamp
 from tests.test_neighbours import another as another
 from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
 from tests.test_waiting import ME, MIN
 from tests.test_waiting import queue as queue
 
-from harness_core import desk, move, who_hears
+from harness_core import desk, move, move_there, who_hears
 from harness_core.desk import NOBODY
 from harness_core.threads import Address
 from harness_core.who_hears import WAKE
@@ -156,6 +156,63 @@ def test_whoever_asks_for_a_card_works_until_its_turn_is_over(lead: Desk) -> Non
     leaves(lead.on, "alpha", "card")
     lead.on.look()
     assert seen(lead.on).states[lead.on.id, ME] == "running"
+
+
+def asked(on: Machine, name: str, type_: str, ago: float = 0, kind: str = "user_input", status: str = "pending") -> None:  # fmt: skip
+    """A question of this thread, as T3 lists it. With `live` the turn waits for the answer. With `message` it goes on, and
+    may be over long before the answer comes."""
+    add = (
+        "INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id, thread_id, node_id, kind, status,"
+        " created_at, payload_json) VALUES(?, ?, 'node', ?, ?, ?, ?)"
+    )
+    how = json.dumps({"responseCapability": {"type": type_}})
+    on.sql(add, f"q:{name}:{ago}", f"mcp:{name}", kind, status, stamp(time.time() - ago), how)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("turn", "type_", "ago", "state"),
+    [
+        ("running", "live", 60, "waiting"),
+        ("running", "message", 60, "running"),
+        ("completed", "message", 60, "waiting"),
+        ("interrupted", "message", 60, "waiting"),
+        ("completed", "message", 600, "completed"),
+        ("failed", "message", 60, "failed"),
+    ],
+)
+def test_h4_whoever_has_asked_a_person_is_not_woken(
+    turn: str, type_: str, ago: float, state: str, lead: Desk, t3: Program
+) -> None:
+    """T3 has no word for it at the turn, and `t3 thread send` gives whatever it sends as the answer to an open question. So
+    nobody is woken as long as there is one, also if it is of an earlier turn and its thread has gone on since."""
+    lead.on.runs("alpha", turn, ago=300)
+    asked(lead.on, "alpha", type_, ago)
+    lead.on.look()
+    assert seen(lead.on).states[lead.on.id, ME] == state
+    assert not wakes(lead.on) and not t3.calls()
+
+
+def test_h4_nobody_is_woken_if_t3_cannot_say_whether_a_question_is_open(
+    lead: Desk, t3: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+
+    def cannot(_: str) -> bool:
+        raise move_there.No("T3's list of open questions can't be read.")
+
+    monkeypatch.setattr(move_there, "asks", cannot)
+    assert not wakes(lead.on) and not t3.calls()
+
+
+@pytest.mark.parametrize("more", [{"status": "resolved"}, {"kind": "command"}])
+def test_h4_an_answered_question_and_an_approval_keep_nobody_asleep(
+    more: dict[str, str], lead: Desk, t3: Program
+) -> None:
+    lead.on.runs("alpha", "completed", ago=300)
+    asked(lead.on, "alpha", "live", 60, **more)
+    lead.on.look()
+    assert wakes(lead.on) and len(t3.calls()) == 1
 
 
 def test_a_child_that_has_got_a_new_task_is_no_longer_done(lead: Desk) -> None:

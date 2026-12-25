@@ -176,7 +176,7 @@ The first that is known counts.
 | No. | L | Who hears it | `how` |
 | --- | --- | --- | --- |
 | C1 | works, or its first turn waits in the queue | L | `step` |
-| C2 | waits for a person. That is also whoever rests only until a click moves them to another machine, for a day | L, after the answer. T3 would take a message for the answer, and after the click it would keep them here | `step` |
+| C2 | waits for a person: for the answer to a question, also if its turn is over since. That is also whoever rests only until a click moves them to another machine, for a day | L, after the answer. T3 would take a message for the answer, and after the click it would keep them here | `step` |
 | C3, C4 | rests, or has had no turn yet after a move | L | `wake` |
 | C5 | ended with an error | L, when it goes on. That it has stopped is news of its own. After an hour: whoever is above L | `later` |
 | C6–C8 | is settled, was stopped by hand, or is a child of T3 that has done its task | whoever is above L. `passed` names L and why | by their state |
@@ -215,7 +215,7 @@ they are done. If you want to know whether it is settled, look for `"settled"` i
 | G1, G2 | L has read it | L has, also after a move. Whoever takes over or is above hasn't |
 | G3, G4 | Something newer in the same place. Answered | New for everybody. Over for everybody, whoever has read it |
 | H1–H3 | `wake` | One message with all lines, each key once. Whoever takes over gets it too |
-| H4–H6 | T3 says by now that L works, waits, is settled, done, stopped or gone. T3 can't be read. L is elsewhere | No message, `False` |
+| H4–H6 | T3 says by now that L works, waits, is settled, done, stopped or gone. L has a question open, also one of an earlier turn: `t3 thread send` would answer it. T3 can't be read. L is elsewhere | No message, `False` |
 | H7 | T3 didn't take it | `False`. It is tried again after 10 minutes |
 | H10 | L was woken and moves then | No second message |
 | H11 | Two wake L at the same moment | One message |

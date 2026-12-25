@@ -26,6 +26,7 @@ HEARD_S: Final = 86_400
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _RUNS: Final = "orchestration_v2_projection_runs"
+_REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _PROJECTS: Final = "projection_projects"
 _LINKS: Final = "peer_environment_links"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
@@ -39,6 +40,9 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         **dict.fromkeys(("thread_id", "status", "requested_at"), "TEXT"),
         **{"completed_at": "TEXT", "ordinal": "INTEGER", "payload_json": "TEXT"},
     },
+    _REQUESTS: dict.fromkeys(
+        ("thread_id", "kind", "status", "created_at", "payload_json"), "TEXT"
+    ),
     _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), "TEXT"),
 }
 # Not every T3 has these. Without them only the advice for new work knows less.
@@ -74,6 +78,15 @@ _LATEST: Final = f"""
                WHERE x.thread_id = o.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1),
              (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
 """
+# T3 has a word for a turn that waits for a person, and never uses it: with a question open the turn is `running`, or it is
+# over already. It is over if the agent asks and ends its turn. With `message` a turn that runs goes on without the answer. A
+# question of an earlier turn stays open for weeks, and its thread has gone on since.
+_ASKED: Final = f"""
+    EXISTS (SELECT 1 FROM {_REQUESTS} q WHERE q.thread_id = o.thread_id AND q.status = 'pending' AND q.kind = 'user_input'
+               AND CASE WHEN r.status = 'running' THEN coalesce({_json("q", "responseCapability.type")}, '') <> 'message'
+                        ELSE r.status IN ('completed', 'interrupted')
+                             AND q.created_at >= coalesce({_json("r", "startedAt")}, r.requested_at) END)
+"""
 # Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says where it
 # went. Most often somebody closes that old entry soon, and T3 still says it then, also of a deleted one.
 _OPEN: Final = f"""
@@ -86,7 +99,7 @@ _OPEN: Final = f"""
        WHERE {_json("t", "handoff.state")} = 'departed' OR {_json("t", "archivedAt")} IS NULL
          AND {_json("t", "deletedAt")} IS NULL AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
-           r.status, r.requested_at, r.completed_at
+           CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END, r.requested_at, r.completed_at
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
       LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}
 """
@@ -126,8 +139,8 @@ class Thread(NamedTuple):
 RESTS: Final = frozenset(("completed", "interrupted", "new"))
 """How T3 calls the last turn of a thread that rests. One that has just moved has had no turn at its new place."""
 WAITS: Final = "waiting"
-"""How T3 calls one that waits for a person. A thread whose move waits for a click, or has just had it, is one as well: a
-message to it keeps it here, or what it does then stays behind."""
+"""Who waits for a person: for the answer to a question, or for the click that moves them. After the click, a message to them
+keeps them here, and what they do before it stays behind."""
 CLICK_S: Final = 86_400
 """A card that nobody has pressed for so long counts as forgotten, and its thread as one that rests."""
 
