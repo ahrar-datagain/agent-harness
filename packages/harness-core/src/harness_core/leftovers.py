@@ -54,11 +54,18 @@ def _children(pid: int) -> Iterator[int]:
 
 
 def _tags(pid: int) -> Tags:
+    """Only commands with both an agent and a session can be ours. Skip decoding unrelated environments."""
     try:
-        rows = (_PROC / str(pid) / "environ").read_bytes().split(b"\0")
+        data = (_PROC / str(pid) / "environ").read_bytes()
     except OSError:
         return {}
-    pairs = (row.decode(errors="replace").partition("=") for row in rows)
+    if b"CLAUDE_PID=" not in data or b"CLAUDE_CODE_SESSION_ID=" not in data:
+        return {}
+    pairs = (
+        row.decode(errors="replace").partition("=")
+        for row in data.split(b"\0")
+        if row.startswith(b"CLAUDE_")
+    )
     return {name: value for name, _, value in pairs if name in _TAGS}
 
 
