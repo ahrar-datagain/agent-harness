@@ -65,6 +65,9 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 - **First at the start of every session on that machine,** and in `harness brief`. When somebody has to act now, the line asks
   the session to tell its user.
 - **On all other machines in `harness machines`,** also of a machine that gives nothing to runs, such as a Mac.
+- **At the start of sessions on the other machines,** if somebody has to act now and no thread has worked on that machine for a
+  day. Then nobody would hear it there. Only whoever works in the main folder of a project is told, and `harness radar` shows
+  it. It travels with [the list of who works where](neighbours.md), so it needs T3 there and a line in `[machines]`.
 - **Any other disk of the machine** with less than 5 % free is named too, and a disk that can hardly take any more files.
 - **If the look every night doesn't come any more,** that is said after three days. A timer that has stopped looks just like a
   disk on which nothing happens. `harness doctor` says how the timer stands.

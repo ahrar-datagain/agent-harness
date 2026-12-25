@@ -3,6 +3,7 @@
 It travels with a trip to another machine (`trip.CODE`), so it needs nothing beside it but what travels too."""
 
 import time
+from contextlib import suppress
 from datetime import datetime
 from typing import Final
 
@@ -10,7 +11,7 @@ from harness_core import disk, disk_cleaners, paths
 from harness_core.errors import HarnessError, render
 from harness_core.user_timer import Timer, folder
 
-__all__ = ["HOURLY", "looked", "told"]
+__all__ = ["HOURLY", "alarm", "looked", "told"]
 
 HOURLY: Final = Timer(
     "disk", "# Written by `harness disk hourly`. A change here is overwritten."
@@ -23,6 +24,13 @@ def looked(said: dict[str, list[dict[str, float]]]) -> float:
         return said["looks"][-1]["at"]
     present = HOURLY.present()
     return max(((folder() / name).stat().st_mtime for name in present), default=0.0)
+
+
+def alarm(config: paths.HarnessPaths, now: float) -> str:
+    """Why the disk is too full now, for the other machines, or nothing. It never fails, and leaves nothing behind."""
+    with suppress(OSError, HarnessError, ValueError, KeyError, TypeError):
+        return disk.alarm(config, disk.read(config), now)
+    return ""
 
 
 def told(

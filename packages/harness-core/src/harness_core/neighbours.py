@@ -60,6 +60,9 @@ ALIVE_S: Final = 20
 """A look that has not said for so long that it is there was ended."""
 SILENT_S: Final = 1800
 """After so long without a word from a machine, a line about a thread there says so."""
+HEARS_S: Final = 86_400
+"""Where nobody has worked for so long, nobody hears what only a session there is told. And what a machine said so long ago
+says nothing about it any more."""
 MORE: Final = "see `harness radar`"
 _MOST: Final = 3
 
@@ -583,7 +586,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
     with opened(state, 0.1) as db:
         if not db:
             return {}
-        kept = migration_view.kept(db, "counts", "here", "unread", "waits")
+        kept = migration_view.kept(db, "counts", "here", "unread", "waits", "full")
         machines = db.execute(
             "SELECT id, name, heard FROM machines ORDER BY name"
         ).fetchall()
@@ -617,6 +620,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
                 threads=counts.get(id_, 0),
                 here=id_ == here,
                 unread=unread.get(id_, []),
+                full=kept.get("full", {}).get(id_, ""),
             )
             for id_, name, heard in machines
         ],
@@ -668,6 +672,16 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
     return out
 
 
+def full(found: Row, now: float) -> list[str]:
+    """The disks of other machines that are too full, where nobody works who would hear it. What was heard long ago says
+    nothing any more: such a machine is named as not reached."""
+    return [
+        f"Disk of {m['name']}, where nobody works who would hear it: {m['full']} Tell your user."
+        for m in found.get("machines", [])
+        if m["full"] and not m["here"] and 0 <= now - m["heard"] < HEARS_S
+    ]
+
+
 def render(found: Row, now: float, most: int = 5) -> list[str]:
     """The lines about all machines. Nothing where no list was ever made."""
     if not found:
@@ -682,6 +696,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         )
     from harness_core import waiting
 
+    out += full(found, now)
     out += waiting.render(found["queues"], now)
     peers = _by_peer(found["overlaps"])
     if peers:

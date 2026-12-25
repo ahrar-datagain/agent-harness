@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, migration_view, neighbours, own_changes, threads
-from harness_core.neighbours import APART, CLASH, CROWD, READY, Row, address
+from harness_core.neighbours import APART, CLASH, CROWD, HEARS_S, READY, Row, address
 from harness_core.threads import Address
 
 SAME_S: Final = 60
@@ -451,6 +451,7 @@ def plain(name: str, said: Row) -> Row:
                 "desk": _desk(said.get("desk", {})),
                 "readings": _readings(said.get("readings", {})),
                 "words": _words(said.get("words", {})),
+                "full": _texts(200)(said.get("full", "")),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
@@ -616,6 +617,8 @@ class World:
     waits: dict[Address, tuple[int, float, bool]] = field(
         default_factory=dict[Address, tuple[int, float, bool]]
     )
+    # By machine: why its disk is too full now, or nothing.
+    full: dict[str, str] = field(default_factory=dict[str, str])
     # What a machine could not read, and why it knows no threads.
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     # By machine and line of these: the repositories, and an empty one if it is not known. Two can have one name.
@@ -726,6 +729,7 @@ def _world(
         for why, id_ in zip_longest(said["unread"], said["whose"], fillvalue=""):
             all_.whose.setdefault((machine, why), set()).add(id_)
         all_.offers[machine] = said["offer"]
+        all_.full[machine] = said.get("full", "")
         name = machines[machine][0] if machine in machines else "another machine"
         all_.add_pulls(name, shift, said)
         for id_, (n, at, held) in said.get("waits", {}).get("of", {}).items():
@@ -1117,7 +1121,10 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         }
         for who, (n, at, held) in all_.waits.items()
     ]
-    keep(db, now, counts=counts, unread=all_.unread, waits=waits)
+    # Whoever works on that machine hears of its disk there. Nobody else would, so then it is said here.
+    busy = {who[0] for who, row in all_.people.items() if now - row["last"] < HEARS_S}
+    full = {id_: why for id_, why in all_.full.items() if why and id_ not in busy}
+    keep(db, now, counts=counts, unread=all_.unread, waits=waits, full=full)
     return Asked(here, now, asks)
 
 

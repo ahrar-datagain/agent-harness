@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.test_neighbours import Machine
+from tests.test_neighbours import another as another
+from tests.test_neighbours import one as one
 
 import harness_cli
 from harness_cli import onboarding
@@ -23,6 +26,8 @@ from harness_core import (
     disk_night,
     disk_said,
     files,
+    neighbours,
+    neighbours_list,
     paths,
     radar,
     room,
@@ -714,6 +719,74 @@ def test_asking_another_machine_leaves_nothing_there(
     _free(monkeypatch, 20)
     assert room.look(config)["disk"]
     assert not disk.folder(config).exists()
+
+
+def _too_full(machine: Machine, gb: int = 1_000_000) -> None:
+    toml = machine.config.host_toml
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text(f"[room]\nkeep_free_disk_gb = {gb}\n")
+
+
+def test_another_machine_says_it_where_nobody_works(
+    one: Machine, another: Callable[[str], Machine]
+) -> None:
+    two = another("two")
+    one.thread("alpha")
+    two.thread("beta", state="completed", ago=3 * DAY)
+    _too_full(two)
+    one.look()
+    two.look()
+    one.meets(two)
+    (said,) = neighbours.full(one.seen(), time.time())
+    assert said.startswith("Disk of two, where nobody works who would hear it: ")
+    assert " GB are free, and 1000000 GB should stay free. Tell your user." in said
+    assert said in neighbours.render(one.seen(), time.time())
+    # A machine that nobody can reach any more has said it too long ago.
+    assert not neighbours.full(one.seen(), time.time() + 2 * DAY)
+    # It says nothing of itself in this way, and the other one is not full.
+    assert not neighbours.full(two.seen(), time.time())
+
+    # Only whoever works in the main folder of a project is told, for all who do.
+    one.here()
+    for at, told in ((one.root, True), (one.thread("gamma"), False)):
+        brief, _ = radar.build_brief(one.config, at, quiet_if_clean=True)
+        assert (said in brief) is told
+
+    # Somebody works there again, and hears it there.
+    two.runs("beta", "running")
+    two.look(time.time() + 120)
+    one.meets(two)
+    assert not neighbours.full(one.seen(), time.time())
+
+
+def test_how_much_is_left_is_no_reason_to_tell_the_others(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.thread("alpha")
+    said = iter(("", "", "3 of 90 GB", "2 of 90 GB", ""))
+
+    def alarm(*_: object) -> str:
+        return next(said)
+
+    monkeypatch.setattr(disk_said, "alarm", alarm)
+    assert [one.look() for _ in range(5)] == [True, False, True, False, True]
+
+
+def test_a_full_disk_is_said_though_t3_cannot_be_read(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.thread("alpha")
+    one.look()
+    _too_full(one)
+    one.db.write_bytes(b"x" * 5000)
+    one.look()
+    with neighbours.opened(one.config.state) as db:
+        assert db
+        (said,) = [x.said for x in neighbours_list.parts(db) if x.name == "threads"]
+    assert said["trouble"] and "should stay free" in said["full"]
+    # An older harness says nothing of it.
+    del said["full"]
+    assert neighbours_list.plain("threads", said)["full"] == ""
 
 
 def test_a_broken_record_is_said_and_stops_nothing(

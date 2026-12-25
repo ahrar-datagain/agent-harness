@@ -2193,6 +2193,7 @@ def build_brief(
     news: list[str] = []
     if data.get("checkout", "root") == "root":
         # The lead works there. Whoever has a worktree is told of its own.
+        news += neighbours.full(data["everywhere"], time.time())
         news += waiting.brief(data["everywhere"].get("queues", []), time.time())
         news += pulls.brief(
             config.state,

@@ -22,6 +22,7 @@ from typing import Any, Final
 
 from harness_core import (
     desk,
+    disk_said,
     files,
     migration_view,
     neighbours,
@@ -667,6 +668,7 @@ class _Look:
         offer = self.offer(kept)
         linked = self.linked(kept, pulls_)
         more = {"offer": offer["said"], "linked": linked}
+        more["full"] = disk_said.alarm(self.config, self.now)
         more["pulls"] = pulls_ask.said(forgotten)
         try:
             more["waits"] = waiting.everywhere(state)
@@ -787,7 +789,9 @@ class _Look:
             if "threads" not in last:
                 # What was known here cannot be read either. The others still know it.
                 return False
-            said = {THREADS: {**last, "trouble": seen.trouble}}
+            # A full disk is one reason why T3 cannot be read.
+            full = disk_said.alarm(self.config, self.now)
+            said = {THREADS: {**last, "trouble": seen.trouble, "full": full}}
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
             if news:
@@ -1046,7 +1050,9 @@ def _say_all(
         id_: {k: v for k, v in row.items() if k not in ("state", "last")}
         for id_, row in rows.items()
     }
-    mark = digest({**said, "threads": calm, "offer": {}})
+    # That a disk is too full is news. How many GB are left is not.
+    full = bool(said.get("full"))
+    mark = digest({**said, "threads": calm, "offer": {}, "full": full})
     news = bool(changed - {THREADS}) or mark != migration_view.kept(db, "mark").get(
         "mark"
     )

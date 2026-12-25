@@ -23,6 +23,7 @@ from harness_core.errors import HarnessError
 __all__ = [
     "GB",
     "Date",
+    "alarm",
     "floor",
     "judge",
     "line",
@@ -245,6 +246,22 @@ def paused(config: paths.HarnessPaths) -> bool:
     return files.lock_is_held(host.place(config, file), or_shared=True)
 
 
+def _today(
+    config: paths.HarnessPaths, said: Mapping[str, Any], now: float
+) -> tuple[Date, int, int]:
+    size, _, free = space(config)
+    rows = cast(list[Reading], said["free"])
+    return judge(rows, size, free, floor(config, size), now), size, free
+
+
+def alarm(config: paths.HarnessPaths, said: Mapping[str, Any], now: float) -> str:
+    """Why somebody has to act now, for whoever is on another machine. Nothing before that: soon is not today."""
+    date, size, free = _today(config, said, now)
+    if date.level != "now":
+        return " ".join(others(config))
+    return words(date, size, free, needs(config))
+
+
 def line(
     config: paths.HarnessPaths, said: Mapping[str, Any], now: float, *, keep: bool
 ) -> str:
@@ -254,9 +271,7 @@ def line(
         # On a full disk nothing can be kept, and a session that may only read keeps nothing either. Both say the same.
         with suppress(OSError, HarnessError):
             said = note(config, now)
-    size, _, free = space(config)
-    rows = cast(list[Reading], said["free"])
-    date = judge(rows, size, free, floor(config, size), now)
+    date, size, free = _today(config, said, now)
     text = " ".join(others(config))
     if not date.level:
         return f"Disk: {text} Tell your user." if text else ""
