@@ -342,6 +342,29 @@ def test_the_way_back_keeps_what_is_staged_and_what_had_stopped(
     assert len(parents) == (2 if doing == "merge" else 1)
 
 
+@pytest.mark.parametrize(
+    "where", ["packed-refs", "refs/heads/side", "worktrees/other/HEAD", "HEAD"]
+)
+def test_a_name_with_only_zeros_has_no_commit_that_anybody_could_fetch(
+    two: tuple[Path, Path], tmp_path: Path, where: str
+) -> None:
+    """The name is damaged. That is somebody else's to tell (`damaged_names`), and no commit is missing."""
+    _, shop = two
+    git(shop, "branch", "side")
+    git(shop, "worktree", "add", "-q", "--detach", str(tmp_path / "other"))
+    file, stood = shop / ".git" / where, git(shop, "rev-parse", "side")
+    if where == "packed-refs":
+        git(shop, "pack-refs", "--all")
+    text = file.read_text() if where == "packed-refs" else f"{stood}\n"
+    file.write_text(text.replace(stood, "0" * 40))
+    assert git_packs.lost(shop) is None and refused(shop)
+    # Beside it another one can be missing all the same.
+    if where != "HEAD":
+        (shop / ".git/refs/heads/gone").write_text(GONE + "\n")
+        gone = git_packs.lost(shop)
+        assert gone and gone.names == ((GONE, "refs/heads/gone"),)
+
+
 def test_only_the_worktree_that_is_meant_is_forgotten(
     two: tuple[Path, Path], tmp_path: Path
 ) -> None:

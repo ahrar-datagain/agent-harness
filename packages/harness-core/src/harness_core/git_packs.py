@@ -75,6 +75,8 @@ def lost(repo: Path) -> Lost | None:
     own = git(repo, "rev-parse", "--quiet", "--verify", "HEAD", missing=True)
     if own and (oid := own.decode().strip()) not in dict(named):
         named.append((oid, f"HEAD of {repo}"))
+    # Zeros are no commit that could be missing. There the name itself is damaged (`damaged_names`).
+    named = [(oid, name) for oid, name in named if oid.strip("0")]
     asked = "".join(f"{oid}\n" for oid, _ in named).encode()
     answers = git(repo, "cat-file", "--batch-check=%(objectname)", data=asked)
     gone = tuple(
