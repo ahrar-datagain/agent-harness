@@ -116,6 +116,7 @@ def ways(
     listed: Container[str],
     *,
     decides: bool = False,
+    asked: tuple[str, ...] = _ASKED,
     remarks: list[str] | None = None,
 ) -> dict[str, Way]:
     """What nobody can rely on among the names of a repository, each with the way back.
@@ -123,8 +124,9 @@ def ways(
     `listed` are the names that Git has listed, and `warned` is what it said beside them. A checkout whose own `HEAD` is
     damaged stands under its folder. Where more than one name can be missing, that stands under `REST`.
 
-    `decides` is for whoever decides something by what is there or not. It is one question more. A sentence that we do not
-    know closes nothing, because most of them are about something else. `remarks` gets those."""
+    `decides` is for whoever decides something by what is there or not. It is one question more. `asked` says how the names
+    begin that somebody wants to know of. What is wrong with others is nothing to them. A sentence that we do not know
+    closes nothing, because most of them are about something else. `remarks` gets those."""
     found: dict[str, Way] = {}
     rest, unknown = False, list[str]()
     for line in _whole(warned):
@@ -139,7 +141,9 @@ def ways(
         else:
             rest = True
     if decides:
-        said = {line: _means(repo, line, listed, found) for line in _verified(repo)}
+        said = {
+            line: _means(repo, line, asked, listed, found) for line in _verified(repo)
+        }
         if told := {line: ref for line, ref in said.items() if ref}:
             # Somebody can have moved a branch just then. A Git that gives up the second time takes nothing back.
             again = _verified(repo)
@@ -170,7 +174,13 @@ def ways(
     return found
 
 
-def _means(repo: Path, line: str, listed: Container[str], found: Container[str]) -> str:
+def _means(
+    repo: Path,
+    line: str,
+    asked: tuple[str, ...],
+    listed: Container[str],
+    found: Container[str],
+) -> str:
     """What is missing by a sentence of Git's check: a name, `_MANY`, or `_NOBODY_KNOWS`. Empty if it is nothing of what
     is asked for here, or known already."""
     if _ADVICE.fullmatch(line):
@@ -184,12 +194,12 @@ def _means(repo: Path, line: str, listed: Container[str], found: Container[str])
         return ""
     if ref.startswith("worktrees/"):
         return ref if ref.endswith("/HEAD") else ""
-    if ref.startswith(_ASKED):
+    if ref.startswith(asked):
         # It names a file that it cannot read, or a folder with any number of them.
         return ref if named else _MANY
     if ref.startswith("refs"):
         # Of another kind. A folder can have those that are asked for in it.
-        return _MANY if any(one.startswith(ref) for one in _ASKED) else ""
+        return _MANY if any(one.startswith(ref) for one in asked) else ""
     if line.startswith("error: ") and "packed-refs" in line:
         return _MANY
     return _NOBODY_KNOWS

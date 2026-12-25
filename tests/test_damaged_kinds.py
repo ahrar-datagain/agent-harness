@@ -455,6 +455,14 @@ def test_what_git_reads_or_nobody_asks_for_is_no_doubt(
         with_tags.chmod(0o700)
 
 
+def test_whoever_wants_other_names_hears_of_those(repo: Path) -> None:
+    another_kind(repo / ".git")
+    empty(repo / ".git" / SHY)
+    there = {"refs/heads/main", LINE, "refs/heads/sub/one"}
+    found = damaged_names.ways(repo, [], there, decides=True, asked=("refs/t3/",))
+    assert [*found] == ["refs/t3/x"]
+
+
 def list_empty(at: Path) -> None:
     empty(at / "tables.list")
 
