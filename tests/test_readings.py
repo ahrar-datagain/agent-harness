@@ -18,7 +18,14 @@ from tests.test_waiting import queue as queue
 
 import harness_cli
 from harness_cli import readings as command
-from harness_core import desk, neighbours, readings, t3_runs, waiting
+from harness_core import (
+    desk,
+    neighbours,
+    neighbours_list,
+    readings,
+    t3_runs,
+    waiting,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -592,6 +599,82 @@ def test_the_policy_of_the_repository_says_who_may_read_what(
     (named.on.root / ".harness.toml").write_text(line + 'exclude_paths = ["app.py"]\n')
     said = named.run("say", "Done", "--ready", "--unit", "OTHER")
     assert "keeps some of these files from antigravity/gemini-5-neon" in said
+
+
+def test_what_another_machine_says_in_another_form_counts_for_nothing(
+    lead: Desk, named: Writer
+) -> None:
+    tip = named.commits()
+    named.is_read(tip, "GO")
+    named.hears()
+    named.on.look()
+    state = named.on.config.state
+    said = readings.everywhere(state, time.time())
+    good = neighbours_list._readings(said)  # pyright: ignore[reportPrivateUsage]
+    assert [len(good[key]) for key in ("readings", "plans", "stops")] == [1, 1, 0]
+    row, plan = said["readings"][0], said["plans"][0]
+    odd: list[dict[str, Any]] = [
+        *({**row, "state": "fine"}, {**row, "tip": "a b"}, {**row, "round": -1}),
+        *({**row, "found": "none"}, {**row, "at": "now"}, {**row, "reader": "a\n b"}),
+    ]
+    plans = [{**plan, "target": {"providerInstanceId": "x; rm", "model": "y"}}]
+    plans += [{**plan, "target": {"model": "y"}}, {**plan, "lead": ""}]
+    found = neighbours_list._readings({"readings": [*odd, row], "plans": plans, "stops": [{}]})  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+    assert len(found["readings"]) == 1 and not found["plans"] and not found["stops"]
+    assert neighbours_list._readings("something") == {}  # pyright: ignore[reportPrivateUsage]
+
+
+def test_nobody_begins_where_a_stop_could_not_be_heard(
+    lead: Desk,
+    writer: Writer,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    two = another("two")
+    launched(two, "zeta", "FAR · a list", "mcp:alpha", lead.on.id)
+    far = Writer(two, "zeta", capsys).at(two.root)
+    lead.run("plan", "--reader", json.dumps(NEON))
+    lead.on.look()
+    two.look()
+    lead.on.meets(two)
+    far.commits()
+    two.git("update-ref", "refs/remotes/origin/main", "HEAD~1")
+    later(31 * MIN)
+    said = far.run("say", "Done", "--ready")
+    assert "has heard from your lead's machine for 31 min" in said
+    assert "delegate_task" not in said
+    later(-31 * MIN)
+    real = desk.world
+
+    def doubtful(state: Path, here: str) -> desk.World:
+        found = real(state, here)
+        found.trouble = "one part is damaged"
+        return found
+
+    monkeypatch.setattr(desk, "world", doubtful)
+    assert "nobody knows whether it was stopped" in far.ready()["why"]
+    monkeypatch.setattr(desk, "world", real)
+    assert "call" in far.ready()
+
+
+def test_an_old_commit_is_still_known_and_a_piece_keeps_its_rounds(
+    named: Writer, later: Callable[[float], None]
+) -> None:
+    first = named.commits()
+    named.is_read(first, "GO")
+    named.hears()
+    later(1)
+    second = named.commits()
+    named.is_read(second, "FIX", HIGH)
+    named.hears()
+    later(10 * 1440 * MIN)
+    assert (found := read(named.on, first)) and found.ok
+    told = readings.everywhere(named.on.config.state, time.time())["readings"]
+    assert [row["tip"] for row in told] == [second], "the last one of each unit"
+    named.commits()
+    assert named.ready()["round"] == 2
 
 
 def test_the_hook_of_most_threads_asks_nothing_more(
