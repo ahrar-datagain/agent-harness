@@ -11,11 +11,11 @@ from tests.test_desk import Desk, gets, ids, launched, slow
 from tests.test_desk import later as later
 from tests.test_desk import lead as lead
 from tests.test_desk import writer as writer
-from tests.test_neighbours import Machine
+from tests.test_neighbours import Machine, stamp
 from tests.test_neighbours import another as another
 from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
-from tests.test_waiting import MIN, Queue
+from tests.test_waiting import ME, MIN, Queue
 from tests.test_waiting import queue as queue
 
 import harness_cli
@@ -51,6 +51,29 @@ def test_a_lead_that_works_is_no_resting_one_because_a_message_waits(
     lead.on.sql(
         "UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'run:alpha'"
     )
+    assert "This wakes them" in writer.say("Nearly done")
+
+
+def test_a_message_that_was_taken_out_of_the_queue_was_no_turn(
+    lead: Desk, writer: Desk, queue: Queue
+) -> None:
+    run = queue.put("Never mind")
+    never = json.dumps({"userMessageId": "m2", "startedAt": None})
+    lead.on.sql(
+        "UPDATE orchestration_v2_projection_runs SET status = 'cancelled', payload_json = ? WHERE run_id = ?",
+        *(never, run),
+    )
+    assert "There is nothing to send" in writer.say("Half done")
+    lead.on.look()
+    assert desk.world(lead.on.config.state, lead.on.id).states[lead.on.id, ME] == "running"  # fmt: skip
+    # A turn that somebody has stopped is one.
+    began = json.dumps({"startedAt": stamp(time.time())})
+    lead.on.sql(
+        "UPDATE orchestration_v2_projection_runs SET payload_json = ? WHERE run_id = ?",
+        *(began, run),
+    )
+    lead.on.look()
+    assert desk.world(lead.on.config.state, lead.on.id).states[lead.on.id, ME] == "cancelled"  # fmt: skip
     assert "This wakes them" in writer.say("Nearly done")
 
 

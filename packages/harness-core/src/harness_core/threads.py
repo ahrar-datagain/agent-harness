@@ -35,7 +35,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     ),
     _RUNS: {
         **dict.fromkeys(("thread_id", "status", "requested_at"), "TEXT"),
-        **{"completed_at": "TEXT", "ordinal": "INTEGER"},
+        **{"completed_at": "TEXT", "ordinal": "INTEGER", "payload_json": "TEXT"},
     },
     _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), "TEXT"),
 }
@@ -59,11 +59,16 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
-# A message that waits in the queue is the newest turn, but the one before it says whether the thread works. Only of a
-# thread that has not begun yet it is all there is.
+def began(row: str) -> str:
+    """Whether a turn has begun. A message that waits in the queue has none yet, and one that was taken out of it never had."""
+    never = f"json_valid({row}.payload_json) AND json_extract({row}.payload_json, '$.startedAt') IS NULL"
+    return f"CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN NOT coalesce({never}, 0) ELSE 1 END"
+
+
+# The newest turn that has begun says whether the thread works. Only of a thread without any it is all there is.
 _LATEST: Final = f"""
     coalesce((SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-               WHERE x.thread_id = o.thread_id AND x.status <> 'queued' ORDER BY x.ordinal DESC LIMIT 1),
+               WHERE x.thread_id = o.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1),
              (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
 """
 # Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says

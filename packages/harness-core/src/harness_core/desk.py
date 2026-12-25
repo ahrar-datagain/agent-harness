@@ -102,7 +102,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         ("thread_id", "role", "updated_at", "payload_json"), "TEXT"
     ),
     _RUNS: {
-        **dict.fromkeys(("thread_id", "status"), "TEXT"),
+        **dict.fromkeys(("thread_id", "status", "payload_json"), "TEXT"),
         "ordinal": "INTEGER",
     },
 }
@@ -147,9 +147,8 @@ _NAMES: Final = f"""
 """
 _STATE: Final = f"""
     SELECT r.status FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE r.thread_id = ? AND r.status <> 'queued' ORDER BY r.ordinal DESC LIMIT 1
+     WHERE r.thread_id = ? AND {threads.began("r")} ORDER BY r.ordinal DESC LIMIT 1
 """
-"""A message that waits in the queue says nothing about it."""
 _CAME: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? ORDER BY m.updated_at DESC LIMIT 200
