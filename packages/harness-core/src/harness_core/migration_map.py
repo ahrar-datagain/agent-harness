@@ -974,6 +974,14 @@ def read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str = "") -> li
     raise AssertionError
 
 
+def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
+    """The branches and lines, and what nobody can read of them: such a branch can have any number, and so can a checkout
+    that is on none. What is in a stash never counts."""
+    broken: dict[str, parity.Way] = {}
+    refs, _ = parity.ref_inventory(repo, broken=broken, decides=True)
+    return refs, [str(way) for ref, way in broken.items() if ref != "refs/stash"]
+
+
 def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[Row]:
     from harness_core.migration_giver import giver
 
@@ -1003,10 +1011,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         unread.append(f"what was kept ({_code(exc)})")
     with workspace_policy.only_shows():
         settings = settings_of(ws)
-    broken: dict[str, parity.Way] = {}
-    refs, _ = parity.ref_inventory(repo, broken=broken)
-    # A branch that nobody can read can have any number. What is in a stash never counts.
-    shut = [str(way) for ref, way in broken.items() if ref != "refs/stash"]
+    refs, shut = _names(repo)
     unread += shut
     look = _Look(repo, settings, unread, known, kept, unsure=shut)
     trees = parity.worktrees(repo)
@@ -1154,6 +1159,15 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     return maps
 
 
+def hidden(repo: Path) -> str:
+    """Why a branch here can have a folder or a number that nobody sees. Empty where each of them can be read."""
+    _, shut = _names(repo)
+    if shut:
+        return f"not clear, {shut[0]}"
+    gone = git_packs.lost(repo)
+    return f"not clear, {gone} {gone.way}".rstrip(".") if gone else ""
+
+
 def unclear(repo: Path, exc: HarnessError) -> str:
     """Why nobody can tell a number where Git failed at the map: which commit is gone, if it is one that has a name."""
     if exc.code != "leak_git_failed":
@@ -1161,8 +1175,8 @@ def unclear(repo: Path, exc: HarnessError) -> str:
     if exc.detail.get("reason") == "timeout":
         return "not clear, Git did not answer in time. Ask again"
     with suppress(HarnessError):
-        if gone := git_packs.lost(repo):
-            return f"not clear, {gone} {gone.way}".rstrip(".")
+        if why := hidden(repo):
+            return why
     return f"not clear. {parity.unreadable(repo)}".rstrip(".")
 
 

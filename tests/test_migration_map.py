@@ -498,7 +498,8 @@ def test_git_is_asked_as_often_for_200_branches_as_for_one(
         counts.append((looked, len(asked)))
         asked.clear()
         monkeypatch.undo()
-    assert counts[0] == counts[1] and counts[0][0] == 7, counts
+    # One of them is `git refs verify`, which finds what Git does not say itself.
+    assert counts[0] == counts[1] and counts[0][0] == 8, counts
 
 
 def test_the_owner_is_who_brought_it_in_and_never_a_joining_line(world: World) -> None:
@@ -986,6 +987,9 @@ def test_a_branch_that_git_cannot_read_can_have_any_number(
     refused = ask(world, world.repo, "me")
     assert not refused["ok"], refused
     way = f"Git cannot read the branch shy: `mv {file} {world.repo}/.git/damaged-heads-shy && "
+    if how == "closed":
+        said = "Git cannot read the branch shy, because nobody may read its file"
+        way = f"{said}: `chmod u+r {file}`"
     assert refused["next"].startswith(f"not clear, {way}"), refused["next"]
     assert not locks.list_migrations(world.config, world.repo)
     found = world.map()
@@ -998,15 +1002,79 @@ def test_a_branch_that_git_cannot_read_can_have_any_number(
     assert ask(world, world.repo, "me")["revision"] == "1159"
 
 
+@pytest.mark.parametrize("gone", [False, True], ids=["", "the folder is gone"])
+@pytest.mark.parametrize("how", DAMAGE)
+def test_a_checkout_that_git_cannot_place_can_have_any_number(
+    world: World, how: str, gone: bool
+) -> None:
+    """It was on no branch, so only its own `HEAD` has what it committed. Damaged, that reads like one before the first
+    commit."""
+    at = world.branch("loose")
+    world.git("checkout", "-q", "--detach", at=at)
+    stood = world.add(at, "1158_loose", "UPDATE a SET b = 1")
+    (at / FOLDER / "1158_loose.py").unlink()
+    if gone:
+        shutil.rmtree(at)
+    head = world.repo / ".git/worktrees/loose/HEAD"
+    DAMAGE[how](head)
+    refused = ask(world, world.repo, "me")
+    assert not refused["ok"], refused
+    # Of one that nobody may open Git does not say which checkout it is.
+    said = "Git cannot read every branch here, and nobody knows which ones are missing"
+    if how != "closed":
+        said = f"Git cannot read what {at} stands on: {head} is damaged"
+        assert stood in refused["next"]
+    assert refused["next"].startswith(f"not clear, {said}"), refused["next"]
+    assert not locks.list_migrations(world.config, world.repo)
+    found = world.map()
+    assert found["next"] == refused["next"] and said in " ".join(found["unread"])
+    head.chmod(0o644)
+    head.write_text(stood + "\n")
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
+@pytest.mark.parametrize("how", DAMAGE)
+def test_a_main_checkout_that_git_cannot_place_gives_no_number(
+    world: World, how: str
+) -> None:
+    world.add(world.repo, "1158_mine", "UPDATE a SET b = 1")
+    two, head = world.branch("two"), world.repo / ".git/HEAD"
+    was = head.read_text()
+    DAMAGE[how](head)
+    for at in (world.repo, two):
+        refused = ask(world, at, "me")
+        assert not refused["ok"] and refused["next"].startswith("not clear"), refused
+    head.chmod(0o644)
+    head.write_text(was)
+    assert ask(world, two, "me")["revision"] == "1159"
+
+
+def test_what_nobody_can_name_can_have_any_number(world: World) -> None:
+    """Git says nothing of a folder of branches that nobody may open. It looks as if there was none."""
+    at = world.branch("team/shy")
+    world.add(at, "1158_shy", "UPDATE a SET b = 1")
+    world.git("worktree", "remove", str(at))
+    folder = world.repo / ".git/refs/heads/team"
+    folder.chmod(0)
+    try:
+        refused = ask(world, world.repo, "me")
+        assert not refused["ok"], refused
+        assert "not clear, Git cannot read every branch here" in refused["next"]
+    finally:
+        folder.chmod(0o755)
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
 def test_the_line_that_git_cannot_read_is_not_taken_for_one_that_is_not_here(
     world: World,
 ) -> None:
     file = world.repo / ".git/refs/remotes/origin/main"
+    stood = file.read_text().strip()
     file.write_bytes(b"")
     kept = world.repo / ".git/damaged-remotes-origin-main"
     way = (
-        f"Git cannot read origin/main: `mv {file} {kept} && git -C {world.repo} fetch origin`"
-        " brings it back"
+        f"Git cannot read origin/main: `mv {file} {kept} && git -C {world.repo} update-ref"
+        f" refs/remotes/origin/main {stood}` brings it back"
     )
     assert ask(world, world.repo, "me")["next"] == f"not clear, {way}"
     (world.repo / ".harness.toml").unlink()
@@ -1016,11 +1084,18 @@ def test_the_line_that_git_cannot_read_is_not_taken_for_one_that_is_not_here(
 def test_a_name_that_git_does_not_allow_can_have_any_number(world: World) -> None:
     """Some programs that copy a folder make a second file beside the first one."""
     file = world.repo / ".git/refs/heads/main 2"
-    file.write_text(world.git("rev-parse", "main") + "\n")
-    said = f"Git allows no branch called main 2: move {file} away"
-    assert ask(world, world.repo, "me")["next"] == f"not clear, {said}"
-    file.unlink()
-    assert ask(world, world.repo, "me")["ok"]
+    at = world.branch("shy")
+    stood = world.add(at, "1158_shy", "UPDATE a SET b = 1")
+    world.git("worktree", "remove", str(at))
+    (world.repo / ".git/refs/heads/shy").rename(file)
+    refused = ask(world, world.repo, "me")["next"]
+    said = f"Git allows no branch called main 2. It has commit {stood[:12]}: `git "
+    assert refused.startswith(f"not clear, {said}")
+    # What it says to do keeps the commit, so its number stays taken.
+    command = ["sh", "-c", refused.split("`")[1]]
+    subprocess.run(command, check=True, cwd=world.base, timeout=20)
+    assert not file.exists()
+    assert ask(world, world.repo, "me")["revision"] == "1159"
 
 
 def test_without_a_log_or_a_file_it_still_says_where_to_look(world: World) -> None:
@@ -1028,17 +1103,23 @@ def test_without_a_log_or_a_file_it_still_says_where_to_look(world: World) -> No
     log = world.repo / ".git/logs/refs/heads/shy"
     kept = log.read_bytes()
     file.write_bytes(b"")
-    said = f"move {file} away. Git's log does not say where it stood"
+    said = "not clear, Git cannot read the branch shy, and Git's log does not say where it stood. "
+    look = (
+        f"look with `git -C {world.repo} fsck` for commits that no branch has any more"
+    )
     log.write_bytes(b"\0" * 40)
-    assert ask(world, world.repo, "me")["next"].endswith(said)
-    log.unlink()
-    assert ask(world, world.repo, "me")["next"].endswith(said)
+    for _ in range(2):
+        refused = ask(world, world.repo, "me")["next"]
+        assert refused.startswith(said) and refused.endswith(look)
+        log.unlink(missing_ok=True)
     log.write_bytes(kept)
     file.unlink()
     # One that is in Git's own list of names has no file.
     stood, packed = world.git("rev-parse", "main"), world.repo / ".git/packed-refs"
     packed.write_text(f"{stood} refs/heads/a..b\n")
-    said = f"Git cannot read the branch a..b: `git -C {world.repo} refs verify` names what is wrong"
+    said = (
+        f"Git cannot read the branch a..b: `git -C {world.repo} refs verify` says why"
+    )
     assert ask(world, world.repo, "me")["next"] == f"not clear, {said}"
     look = shlex.split(said.split("`")[1])
     ran = subprocess.run(look, capture_output=True, text=True, timeout=20)

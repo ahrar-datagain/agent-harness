@@ -1101,6 +1101,48 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     assert not said["ok"] and said["next"].startswith(why)
 
 
+@pytest.mark.parametrize("alone", [False, True], ids=["", "the only one"])
+@pytest.mark.parametrize("damage", ["file", "folder", "commit"])
+def test_a_folder_that_only_a_damaged_branch_has_is_not_called_missing(
+    pair: Pair, damage: str, alone: bool
+) -> None:
+    """Whoever reads that no branch there has it makes the first one, although the branch has more of them."""
+    a, b = pair.a, pair.b
+    folder = "jobs/alembic/versions"
+    for world in (a, b) if alone else ():
+        world.git("rm", "-rq", FOLDER)
+        world.commit()
+        for line in ("main", "qa"):
+            world.publish(line)
+    for world in (a, b):
+        # On the machine that gives the numbers only its branch still has it.
+        one = world.branch("team/shy")
+        (one / folder).mkdir(parents=True)
+        (one / folder / "0001_first.py").write_text(_world.text("0001", None))
+        world.commit(one)
+    a.git("worktree", "remove", str(a.base / "trees/team/shy"))
+    refs = a.repo / ".git/refs/heads/team"
+    hurt = {"file": b"", "commit": b"1" * 40 + b"\n"}
+    if damage in hurt:
+        (refs / "shy").write_bytes(hurt[damage])
+        why = {"file": "Git cannot read the branch team/shy: `mv "}
+        why |= {"commit": "app: the commit of refs/heads/team/shy (111111111111) is"}
+    else:
+        refs.chmod(0)
+        why = {"folder": "Git cannot read every branch here, and nobody knows"}
+    try:
+        for do in ("next", "give", "next"):
+            with pytest.raises(migration_giver.NoNumber) as refused:
+                migration_giver.answer(a.config, pair.question(do, folder=folder))
+            assert str(refused.value).startswith(f"not clear, {why[damage]}")
+        said = ask(b, one, "y", versions_dir=folder)
+        assert not said["ok"]
+        assert said["next"].startswith(f"giver says: not clear, {why[damage]}")
+    finally:
+        refs.chmod(0o755)
+    assert not pair.slots()
+
+
 def test_a_workspace_without_migrations_asks_nobody(pair: Pair) -> None:
     b = pair.b
     plain = b.base / "plain"

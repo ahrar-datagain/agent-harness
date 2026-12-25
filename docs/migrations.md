@@ -124,9 +124,11 @@ It reserves nothing, exits with 3 and says why:
   The same holds where the number is computed, and where a file cannot be parsed and does not say one number in plain
   text. Open, repair or remove it.
 - **Git cannot read a branch or a line**, for example because its file is empty after the power went off. Git leaves it out
-  of every list, so its numbers would be given out a second time. The answer names it and the command that brings it
-  back: it puts the file aside, as `.git/damaged-…`, and takes the branch from Git's log, or fetches the line again. No
-  command of Git repairs it while that file is there. The same holds for a branch whose commit is gone.
+  of every list, so its numbers would be given out a second time. The answer names it and mostly the command that brings
+  it back ([what that does](parity.md)). The same holds for a branch whose commit is gone, and for a worktree on no
+  branch whose own `HEAD` is damaged: only that has its commits. If something is wrong that nobody can name, the answer
+  says so, and `git refs verify` can say more. The machine that gives the numbers says all this of its own branches too,
+  before it calls a folder of migrations one that it does not have.
 - The list of numbers or the reservations cannot be read, or somebody holds them.
 - Nobody can tell what to follow: your branch or the lines have two ends, two migrations follow each other, a file on
   your branch does not say what it follows, or two files in your folder have one revision. Repair that, or say what to

@@ -397,10 +397,13 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     if do in ("next", "give") and folder not in [m["folder"] for m in maps]:
         try:
             maps = migration_map.read(config, ws, main)
+            known = folder in [m["folder"] for m in maps]
+            why = "" if known else migration_map.hidden(main)
         except HarnessError as exc:
             raise NoNumber(migration_map.unclear(main, exc)) from None
-        if folder not in [m["folder"] for m in maps]:
-            raise NoNumber(f"no branch there has a folder of migrations {folder!r}")
+        if not known:
+            none = f"no branch there has a folder of migrations {folder!r}"
+            raise NoNumber(why or none)
     if do != "list":
         ids = frozenset(asked["ids"])
         actor = radar.Actor(asked["who"], asked["provider"], True, observed=ids)
