@@ -18,7 +18,7 @@ from harness_core.threads import one_line
 from .creds import split
 
 SAYS: Final[dict[str, str]] = {
-    "vault_not_for_you": "The vault is not open to {agent} here. Who may use it stands in `users` of [vault] in host.toml. Ask your lead"
+    "vault_not_for_you": "The vault is not open to {agent} here. Who may use it stands in `users` in vault.toml. Ask your lead"
     " to do this step.",
     "vault_unknown": "The vault has nothing under this name. `harness vault` shows what it has. If it isn't there under another name, ask"
     " the person once, and give it to the vault.",
@@ -45,7 +45,7 @@ SAYS: Final[dict[str, str]] = {
     "vault_no_such_field": "It has no field of that name.",
     "vault_which_field": "It has several fields. Say which one: --env NAME=FIELD.",
     "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
-    "vault_settings": "The part [vault] in host.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines]; `users`"
+    "vault_settings": "vault.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines] of host.toml; `users`"
     " and `never`, lists of claude, codex, antigravity, and for users also shell or any; and `take`, a list of card and chat.",
     "vault_keeper_silent": "{machine}, which keeps the vault, did not answer.",
     "vault_keeper_old": "The harness on {machine}, which keeps the vault, is older and doesn't know the question.",
@@ -180,7 +180,13 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
         rows = vault.entries(conf)
-        print(json.dumps(rows) if args.json else "\n".join(show(rows, now)))
+        lines = show(rows, now)
+        lines += [
+            f"Typed by a person here, and not in the vault yet: {words(HarnessError(code))} It is sealed on this machine and"
+            " tried again after an hour."
+            for code in vault.held(conf)
+        ]
+        print(json.dumps(rows) if args.json else "\n".join(lines))
     elif args.do == "give":
         fields, shown = _values(args)
         more: dict[str, Any] = {"projects": args.project, "page": args.page}

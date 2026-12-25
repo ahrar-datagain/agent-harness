@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from harness_cli import main
-from harness_core import actor, creds, files, host, masked, paths, vault
+from harness_core import actor, creds, files, masked, paths, vault
 from harness_core.errors import HarnessError
 
 VALUE = "Invented+Pass/77 é!"
@@ -38,8 +38,8 @@ def be(monkeypatch: pytest.MonkeyPatch, **who: str) -> None:
 
 
 def settings(conf: paths.HarnessPaths, text: str) -> None:
-    conf.ensure_config_dir(conf.host_toml.parent)
-    conf.host_toml.write_text(text)
+    conf.ensure_config_dir(conf.vault_toml.parent)
+    conf.vault_toml.write_text(text)
 
 
 def typed(password: str) -> dict[str, str]:
@@ -153,7 +153,7 @@ def test_who_may_and_for_which_project(
             what(conf)
     with refused("vault_not_for_you"), vault.using(conf, "shop-admin", what="look"):
         pass
-    settings(conf, '[vault]\nusers = ["codex"]\n')
+    settings(conf, 'users = ["codex"]\n')
     assert len(vault.entries(conf)) == 2
     be(monkeypatch)
     with refused("vault_not_for_you"):
@@ -434,11 +434,12 @@ def test_the_list_costs_the_same_with_a_thousand(
 @pytest.mark.parametrize(
     "text",
     [
-        "vault = 1",
-        "[vault]\nkeper = 'x'",
-        "[vault]\nkeeper = 'nowhere'",
-        "[vault]\nusers = ['cloude']",
-        "[vault]\nusers = 'claude'",
+        "keeper",
+        "[vault]\nkeeper = 'x'",
+        "keper = 'x'",
+        "keeper = 'nowhere'",
+        "users = ['cloude']",
+        "users = 'claude'",
     ],
 )
 def test_a_wrong_setting_opens_nothing(conf: paths.HarnessPaths, text: str) -> None:
@@ -454,7 +455,8 @@ def _keeper(conf: paths.HarnessPaths, tmp_path: Path, script: str) -> None:
     fake.write_text(f"#!/bin/sh\n{script}\n")
     fake.chmod(0o700)
     row = "[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
-    settings(conf, f"[vault]\nkeeper = 'keeper'\n{row}")
+    settings(conf, "keeper = 'keeper'\n")
+    conf.host_toml.write_text(row)
 
 
 @pytest.fixture
@@ -685,7 +687,3 @@ def test_creds_exec_takes_its_options_before_and_behind_the_name(
     ):
         assert main(["creds", "exec", *typed]) == 0
         assert capfd.readouterr().out == f"{len(VALUE)} {seen}\n"
-
-
-def test_the_settings_know_the_part() -> None:
-    assert "vault" in host.PARTS

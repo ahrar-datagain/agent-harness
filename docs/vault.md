@@ -79,10 +79,10 @@ What each kind allows stands in one place, `KINDS` in `vault.py`.
 ## One vault for several machines
 
 Without a setting the vault is on the machine where it is used, and nothing else is needed. With several machines one
-keeps it, and the others ask it over ssh. In `host.toml` of each of the others, with a name from `[machines]`:
+keeps it, and the others ask it over ssh. In `vault.toml` on each of the others, in the harness's folder for settings
+(`~/.config/agent-harness`), with a name from `[machines]` of `host.toml`:
 
 ```toml
-[vault]
 keeper = "NAME"
 users = ["claude", "antigravity", "shell"]   # who may use it. Without this line: claude and shell
 never = ["codex"]                            # who gets no value at all: the file of its own cards goes, too
@@ -91,8 +91,7 @@ take = ["card", "chat"]                      # what goes in by itself. Without t
 
 **The keeper's own `users` decide.** `codex` is not in the list unless you put it there.
 
-**Set it only when every machine has a harness that knows it.** An older one refuses a `host.toml` with a part that it
-does not know.
+An older harness passes over this file. Until it is renewed, its machine has no vault.
 
 If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
 hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over

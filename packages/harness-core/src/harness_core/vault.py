@@ -4,8 +4,7 @@ Here are the names, the kinds and the rules, who used what and whether it worked
 behind this module, one for each time something was given (`_kept`, `_read`, `_gone`). That is `creds` now, and another one
 can take its place there. The copies for a silent keeper (`_copied`) stay in the sealed files of `creds` in any case.
 
-One machine keeps the vault, and the others ask it over ssh (`keeper` in `[vault]` of host.toml). Without that setting it is
-here. A value comes to the machine that uses it for one use. Of the kinds that say so (`Kind.copy_s`) a sealed copy stays
+One machine keeps the vault, and the others ask it over ssh (`keeper` in vault.toml). Without that setting it is here. A value comes to the machine that uses it for one use. Of the kinds that say so (`Kind.copy_s`) a sealed copy stays
 there for a while, and is used only while the keeper does not answer.
 
 What this protects from is an accident: a password in a chat, a log, a commit or a copy. All agents run as the same
@@ -23,6 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
 import unicodedata
 import uuid
 from collections.abc import Collection, Generator, Mapping, Sequence
@@ -63,7 +63,7 @@ KINDS: Final[dict[str, Kind]] = {
 }  # fmt: skip
 """The one place that says what each kind allows."""
 USERS: Final = policy.KEEPERS
-"""Who may use the vault if `users` in `[vault]` does not name others."""
+"""Who may use the vault if `users` in vault.toml does not name others."""
 OLDER_S: Final = 7 * 86_400
 """How long the value before the present one is kept."""
 USES_S: Final = 366 * 86_400
@@ -90,6 +90,8 @@ _TABLES: Final = """
     CREATE INDEX IF NOT EXISTS given_mark ON given(mark);
     CREATE INDEX IF NOT EXISTS given_page ON given(page) WHERE page != '';
 """
+RETRY_S: Final = 3600
+"""How long something waits here after the keeper has refused it. Each try is a way to another machine and back."""
 _HERE: Final = """
     CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, what TEXT NOT NULL, row TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS typed(
@@ -135,10 +137,12 @@ TAKES: Final = ("card", "chat")
 
 
 def settings(conf: paths.HarnessPaths) -> Settings:
-    found = host.settings(conf).get("vault", {})
-    if not isinstance(found, dict):
-        raise _no("settings", key="vault")
-    said = cast(Row, found)
+    """vault.toml in the harness's folder for settings. A file of its own, because an older harness refuses all of host.toml
+    for one part that it does not know."""
+    try:
+        said: Row = tomllib.loads((host.read(conf.vault_toml) or b"").decode())
+    except HarnessError, ValueError:
+        raise _no("settings", key="the file") from None
     if unknown := said.keys() - {"keeper", *_LISTS}:
         raise _no("settings", key=min(unknown))
     keeper = said.get("keeper", "")
@@ -770,27 +774,48 @@ def _hand_over(conf: paths.HarnessPaths, me: Who, keeper: str) -> None:
         over = "DELETE FROM later WHERE id <= ? AND what != 'take'"
         db.execute(over, (rows[-1]["id"],))
     # Rarely more than one: what a person has typed while the keeper was silent.
-    for key, giver, at in takes:
-        _handed(conf, keeper, str(key), Who(*giver), str(at))
+    for take in takes:
+        if len(take) == 3 or take[4] <= time.time():
+            _handed(conf, keeper, *take[:3])
 
 
 def _handed(
-    conf: paths.HarnessPaths, keeper: str, key: str, giver: Who, at: str
+    conf: paths.HarnessPaths, keeper: str, key: str, given_by: Sequence[str], at: str
 ) -> None:
-    name = ""
+    """What a person has typed goes from here only when the keeper has it, or when it cannot be opened here any more."""
+    giver, name, mine = Who(*given_by), "", "what = 'take' AND instr(row, ?)"
     try:
         said = json.loads(creds.reveal(conf, key))
-        name = _far(conf, giver, keeper, "take", said)["name"]
     except HarnessError as exc:
-        if exc.code == "vault_keeper_silent":
-            # It stays here until somebody is there to take it.
+        if exc.code != "creds_not_found":
             raise
+    else:
+        try:
+            name = _far(conf, giver, keeper, "take", said)["name"]
+        except HarnessError as exc:
+            if exc.code == "vault_keeper_silent":
+                raise
+            # Its disk is full, or its harness is older. `held` says it, and it is tried again.
+            again = json.dumps([key, giver, at, exc.code, int(time.time()) + RETRY_S])
+            with _db(conf, "here", _HERE) as db:
+                db.execute(f"UPDATE later SET row = ? WHERE {mine}", (again, key))
+            return
     with _db(conf, "here", _HERE) as db:
-        db.execute("DELETE FROM later WHERE what = 'take' AND instr(row, ?)", (key,))
+        db.execute(f"DELETE FROM later WHERE {mine}", (key,))
         if name and at:
             typed = "INSERT OR IGNORE INTO typed VALUES(?, ?, ?)"
             db.execute(typed, (giver.thread, at, name))
     creds.delete(conf, key)
+
+
+def held(conf: paths.HarnessPaths) -> list[str]:
+    """For each thing that a person has typed here and that the keeper did not take: what it said."""
+    if not (conf.state / "vault" / "here.sqlite3").exists():
+        return []
+    with _db(conf, "here", _HERE) as db:
+        rows = db.execute("SELECT row FROM later WHERE what = 'take' ORDER BY id")
+        takes = [cast(list[Any], json.loads(row["row"])) for row in rows]
+    return [str(take[3]) for take in takes if len(take) > 3]
 
 
 def _far(conf: paths.HarnessPaths, me: Who, keeper: str, do: str, said: Row) -> Row:

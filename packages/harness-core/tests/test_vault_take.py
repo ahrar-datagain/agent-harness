@@ -12,6 +12,7 @@ import pytest
 
 from harness_cli import main
 from harness_core import actor, creds, paths, vault, vault_take, waiting
+from harness_core.errors import HarnessError
 
 VALUE = "Kite-Invented-77"
 AT = "2026-12-25T04:00:00.000Z"
@@ -59,8 +60,8 @@ def one(value: str = VALUE, **asked: Any) -> str:
 
 
 def settings(conf: paths.HarnessPaths, text: str) -> None:
-    conf.ensure_config_dir(conf.host_toml.parent)
-    conf.host_toml.write_text(f"[vault]\n{text}\n")
+    conf.ensure_config_dir(conf.vault_toml.parent)
+    conf.vault_toml.write_text(text)
 
 
 def test_a_card_goes_into_the_vault_and_is_used_by_name(
@@ -272,19 +273,57 @@ def test_what_came_in_gets_its_name_and_kind(
     assert "is shop-admin now" in capfd.readouterr().out
 
 
-def test_what_is_typed_while_the_keeper_is_silent_waits_sealed(
+@pytest.fixture
+def there(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> Path:
+    """Another machine that keeps the vault. With `off` in its folder it is silent, and `says` is answered as it stands."""
     there = tmp_path / "there"
     there.mkdir()
     fake = tmp_path / "bin/ssh"
     fake.parent.mkdir()
     src = ":".join(p for p in sys.path if p)
     code = "from harness_core import vault; vault.answer()"
-    fake.write_text(f"#!/bin/sh\n[ -e {there}/off ] && exit 255\ncd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state PYTHONPATH={src} exec {sys.executable} -B -c '{code}'\n")  # fmt: skip
+    fake.write_text(f"#!/bin/sh\n[ -e {there}/off ] && exit 255\n[ -e {there}/says ] && exec cat {there}/says\ncd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state PYTHONPATH={src} exec {sys.executable} -B -c '{code}'\n")  # fmt: skip
     fake.chmod(0o700)
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
-    settings(conf, "keeper = 'keeper'\n[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []")  # fmt: skip
+    settings(conf, "keeper = 'keeper'\n")
+    conf.host_toml.write_text("[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n")  # fmt: skip
+    return there
+
+
+def test_what_the_keeper_cannot_take_now_stays_here(
+    conf: paths.HarnessPaths,
+    there: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    (there / "off").touch()
+    assert "sealed on this machine" in one()
+    assert "sealed on this machine" in one("Second-Invented-2", label="Key of the map")
+    (there / "off").unlink()
+    # Its disk is full, or its list is locked. That says nothing against what a person has typed.
+    (there / "says").write_text('{"no": "vault_not_understood"}\n')
+    with pytest.raises(HarnessError, match="vault_not_understood"):
+        vault.entries(conf)
+    assert len(creds.list_all(conf)["credentials"]) == 2
+    assert vault.held(conf) == ["vault_not_understood"] * 2
+    (there / "says").unlink()
+    assert main(["vault"]) == 0
+    assert capfd.readouterr().out.count("Typed by a person here, and not in the") == 2
+    # Not at every step, because each try is a way to another machine and back.
+    assert vault.entries(conf) == []
+    late = time.time() + 3700
+    monkeypatch.setattr("harness_core.vault.time.time", lambda: late)
+    names = [row["name"] for row in vault.entries(conf)]
+    assert names == ["key-of-the-mail-service", "key-of-the-map"]
+    assert vault.held(conf) == []
+    assert creds.list_all(conf)["credentials"] == []
+
+
+def test_what_is_typed_while_the_keeper_is_silent_waits_sealed(
+    conf: paths.HarnessPaths, there: Path
+) -> None:
     (there / "off").touch()
     said = one()
     assert "sealed on this machine" in said

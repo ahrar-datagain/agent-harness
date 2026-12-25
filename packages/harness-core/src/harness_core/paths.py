@@ -169,6 +169,11 @@ class HarnessPaths:
         return self.config / "disk.toml"
 
     @property
+    def vault_toml(self) -> Path:
+        """Which machine keeps the vault, and who may use it."""
+        return self.config / "vault.toml"
+
+    @property
     def leak_denylist(self) -> Path:
         return self.config / "leak-denylist.txt"
 
