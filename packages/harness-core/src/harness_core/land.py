@@ -18,7 +18,6 @@ import contextlib
 import errno
 import functools
 import io
-import itertools
 import json
 import os
 import re
@@ -370,7 +369,7 @@ def _having(
         if db is None:
             return [], unsure
         keys = {repo: receipts.canonical_repo_key(repo, ws) for repo in repos}
-        records = landings.read(db, list(keys.values()), sources={})
+        records = landings.read(db, list(keys.values()))
     had = [
         repo
         for repo in repos
@@ -586,33 +585,6 @@ def _steps(
     return steps, there, "", []
 
 
-def _across_gaps(
-    repo: Path, target: str, base: str, commits: list[Step], covered: set[str]
-) -> tuple[str, list[str], str, list[Step], list[str], str]:
-    """Merge each uncovered span on the preceding result, preserving later reverts."""
-    steps: list[Step] = []
-    skipped: set[str] = set()
-    tree = ""
-    for known, group in itertools.groupby(commits, key=lambda pair: pair[0] in covered):
-        span = list(group)
-        tip = span[-1][0]
-        if known:
-            skipped.update(commit for commit, _ in span)
-        else:
-            if tree:
-                target = _named_tree(repo, tree, target)
-            tree, paths, error = _merge_tree_preview(repo, target, tip, base)
-            if not tree:
-                return "", paths, error, [], [], tip if paths else ""
-            made, same, clash, paths = _steps(repo, base, target, span, tree)
-            if clash:
-                return "", paths, "", [], [], clash
-            steps.extend(made)
-            skipped.update(same)
-        base = tip
-    return tree, [], "", steps, [c for c, _ in commits if c in skipped], ""
-
-
 def _replay(repo: Path, target: str, source: str, steps: list[Step]) -> str:
     """Prepare a linear integration without changing any ref, working file or the index."""
     history = parity.read(
@@ -809,7 +781,7 @@ class Incoming:
     links: dict[str, str]
     migrations: dict[str, Any]
     # The earlier landing that this source goes on from.
-    landed: landings.Landing | landings.Published | None = None
+    landed: landings.Landing | None = None
     # Of a source that merged the target: the commits that were landed as others before.
     twice: Collection[str] = ()
 
@@ -835,8 +807,7 @@ def plan(
     source: str,
     *,
     base: str = "",
-    landed: Sequence[landings.Landing | landings.Published] = (),
-    publications: Callable[[Sequence[str]], Sequence[landings.Published]] | None = None,
+    landed: Sequence[landings.Landing] = (),
     called: tuple[str, str] = ("", ""),
 ) -> Incoming:
     """What a landing of `source` would bring onto `target`, both of them commit IDs.
@@ -915,52 +886,36 @@ def plan(
     # since then, so what comes in is merged against that commit, not against the fork.
     replayed = bool(commits) and linear and target != fork
     since, there = fork, list[str]()
-    last: landings.Landing | landings.Published | None = None
+    last: landings.Landing | None = None
     twice: set[str] = set()
     order = [commit for commit, _ in commits]
     place = {commit: at for at, commit in enumerate(order)}
     came = [x for x in landed if x.source_oid in place]
-    if publications is not None:
-        came.extend(x for x in publications([source, *order]) if x.source_oid in place)
     held = parity.reached(repo, target, {x.commit for x in came}) if came else ()
     came = [x for x in came if x.commit in held]
-    covered = landings.coverage(order, came)
     if replayed and came:
-        for commit in order:
-            if commit not in covered:
-                break
-            there.append(commit)
-        if there:
-            since = there[-1]
-            last = next(x for x in came if x.source_oid == since)
+        there = landings.coverage(order, came)
+        since = there[-1]
+        last = next(x for x in came if x.source_oid == since)
     elif not linear and target == fork:
         # It goes on as it is, with all that led to those commits.
         parents = {row[0]: row[2:] for row in rows}
-        ahead = [x.source_oid for x in came if isinstance(x, landings.Landing)]
+        ahead = [x.source_oid for x in came]
         while ahead:
             if (commit := ahead.pop()) in parents and commit not in twice:
                 twice.add(commit)
                 ahead += parents[commit]
-        twice.update(x.source_oid for x in came if isinstance(x, landings.Published))
     fresh = commits[len(there) :]
-    sparse = replayed and len(covered) > len(there)
     tree, conflicts, error = (
         _merge_tree_preview(repo, target, source, since if there or base else "")
-        if fresh and not sparse
+        if fresh
         else ("", [], "")
     )
     steps: list[Step] | None = None
     clashing = ""
-    if replayed and (tree or sparse):
+    if replayed and tree:
         try:
-            if sparse:
-                tree, conflicts, error, steps, more, clashing = _across_gaps(
-                    repo, target, since, fresh, covered
-                )
-            else:
-                steps, more, clashing, conflicts = _steps(
-                    repo, since, target, fresh, tree
-                )
+            steps, more, clashing, conflicts = _steps(repo, since, target, fresh, tree)
         except HarnessError as exc:
             error = f"The commits could not be merged one by one ({exc.code})."
         else:
@@ -1944,7 +1899,7 @@ def _records(config: paths.HarnessPaths, ws: Path, repo_key: str) -> landings.Re
     with radar.open_db(config, ws) as db:
         if db is None:
             return landings.Records()
-        return landings.read(db, [repo_key], sources={})[repo_key]
+        return landings.read(db, [repo_key])[repo_key]
 
 
 def _line_of(
@@ -1954,7 +1909,7 @@ def _line_of(
     at: str,
     names: Collection[str],
     identity: str,
-    last: landings.Landing | landings.Published | None = None,
+    last: landings.Landing | None = None,
 ) -> list[landings.Landing]:
     """Every landing that this source goes on from, while `at` holds it, the latest first.
 
@@ -2873,20 +2828,11 @@ def land_branch(
         # A commit has no folder of its own, and every command that is printed names one.
         source_wt = _checkout_at(repo, source_sha)
 
-    def published(ids: Sequence[str]) -> list[landings.Published]:
-        with radar.open_db(config, ws) as db:
-            if db is not None:
-                records.published = landings.publications(db, {repo_key: ids}).get(
-                    repo_key, []
-                )
-        return records.published
-
     comes = plan(
         repo,
         target_sha,
         source_sha,
-        landed=records.made,
-        publications=published if landings.CANDIDATE_READY else None,
+        landed=records.begun,
         called=(source_label, target_ref),
     )
     earlier = _line_of(

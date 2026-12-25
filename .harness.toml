@@ -1,13 +1,5 @@
 # Agent Harness workspace policy (generic, zero private strings)
 
-[candidate]
-required_checks = [
-  "lock, lint, format, types, tests",
-  "Mapped Node tests (22)",
-  "Mapped Node tests (24)",
-  "Mapped Node tests (26)",
-]
-
 [review]
 cross_provider_review = true
 high_risk_paths = [

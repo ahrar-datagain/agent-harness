@@ -4184,16 +4184,7 @@ def _landed_lines(
                 "live_tree_resolution_failed",
                 detail={"repo": member, "reason": "git_did_not_answer"},
             ) from exc
-        went: list[landings.Landing | landings.Published] = [
-            *landed,
-            *(
-                p
-                for p in records.published
-                if commit in (p.commit, p.source_oid) and p.line
-            ),
-        ]
-        went.sort(key=lambda r: getattr(r, "work_id", "") != item["id"])
-        for r in went:
+        for r in sorted(landed, key=lambda r: r.work_id != item["id"]):
             line = parity.REMOTE + r.line.removeprefix(parity.REMOTE)
             if r.commit != commit:
                 made_on.setdefault(member, {}).setdefault(line, r.commit)

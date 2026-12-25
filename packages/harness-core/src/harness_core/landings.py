@@ -20,9 +20,6 @@ off right after the move asks Git too (`settled`). The other attempts are in
 
 A row gives no right to remove anything. Only the command that applied a landing removes
 its source, by what it saw itself at its start.
-
-A source can get onto the line in another way, combined with others. Then there is only
-the pair: this commit became that one. `Records.became` answers for both.
 """
 
 from __future__ import annotations
@@ -31,20 +28,17 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, cast
 
 from harness_core import damaged_names, parity
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import oid
 
 # How many rows a repository keeps, about half a kilobyte each. Older ones go, except
 # those that somebody can still come back to.
 KEPT = 500
-# Off until the combined check keeps its record right. Then nothing reads what it wrote.
-CANDIDATE_READY = False
 # The last landing alone, in the form that every older version reads and writes.
 _LAST = "last_apply:"
 _HEADS = "refs/heads/"
@@ -85,28 +79,11 @@ class Landing:
         return not self.onto and not self.applied
 
 
-@dataclass(frozen=True)
-class Published:
-    """Evidence for exactly one source commit, never its omitted ancestors."""
-
-    source_oid: str
-    commit: str
-    # The commit before the first of its own, and the line it was published on.
-    onto: str = ""
-    line: str = ""
-
-
-def coverage(order: Sequence[str], rows: Sequence[Landing | Published]) -> set[str]:
-    """Only a landing on the target proves a prefix. A publication proves one ID."""
-    whole = {row.source_oid for row in rows if isinstance(row, Landing)}
+def coverage(order: Sequence[str], rows: Sequence[Landing]) -> list[str]:
+    """These commits up to the last one that was landed. A landing on the target proves all before it, too."""
+    whole = {row.source_oid for row in rows}
     end = max((i + 1 for i, commit in enumerate(order) if commit in whole), default=0)
-    return {*order[:end], *(row.source_oid for row in rows)}
-
-
-def gap(order: Sequence[str], known: Collection[str]) -> list[str]:
-    """The unproven commits before the last proven one, in source order."""
-    end = max((i for i, commit in enumerate(order) if commit in known), default=0)
-    return [commit for commit in order[:end] if commit not in known]
+    return [*order[:end]]
 
 
 _FACTS = [f.name for f in fields(Landing) if f.compare]
@@ -141,17 +118,10 @@ class Records:
 
     # What is known to have landed, the latest first. Git says whether the root holds it.
     landed: list[Landing] = field(default_factory=list[Landing])
-    # What came onto the line without a landing here, the latest first.
-    published: list[Published] = field(default_factory=list[Published])
     damaged: bool = False
     # Every row, the latest first: the landings, and the attempts of which nothing is
     # known. It says what a commit was made of, and never that anybody landed it.
     begun: list[Landing] = field(default_factory=list[Landing])
-
-    @property
-    def made(self) -> list[Landing | Published]:
-        """Every pair, for `land.plan`: what the target holds already is left out."""
-        return [*self.begun, *self.published]
 
     def became(self, source: str) -> list[str]:
         """What this very commit became, the latest first, whoever brought it there.
@@ -159,8 +129,9 @@ class Records:
         A later commit of the same branch became none of these. Each counts only while
         Git says that the root, or the line that is asked about, holds it.
         """
-        pairs: list[Landing | Published] = [*self.landed, *self.published]
-        return list(dict.fromkeys(x.commit for x in pairs if x.source_oid == source))
+        return list(
+            dict.fromkeys(x.commit for x in self.landed if x.source_oid == source)
+        )
 
     def for_item(self, item: str) -> Records:
         """What this item may go by: what was landed for it, then what names no item.
@@ -169,7 +140,7 @@ class Records:
         """
         own = [x for x in self.landed if item and x.work_id == item]
         free = [x for x in self.landed if not x.work_id]
-        return Records([*own, *free], self.published, self.damaged)
+        return Records([*own, *free], self.damaged)
 
     def of(self, names: Collection[str]) -> Iterator[Landing]:
         """Each landing of a source with one of these names, the latest first."""
@@ -282,59 +253,14 @@ def _timed(db: sqlite3.Connection) -> bool:
     return any(row[1] == "at" for row in db.execute("PRAGMA table_info(landed)"))
 
 
-def publication_heads(
-    db: sqlite3.Connection, repos: Sequence[str]
-) -> dict[str, set[str]]:
-    """Only the retained result IDs are needed before the ancestry walk."""
-    heads: dict[str, set[str]] = {}
-    if CANDIDATE_READY and "published" in _tables(db):
-        for repo, commit in db.execute(
-            "SELECT DISTINCT repo,commit_oid FROM published WHERE repo IN (SELECT value FROM json_each(?))",
-            (json.dumps(list(repos)),),
-        ):
-            heads.setdefault(repo, set()).add(oid(commit))
-    return heads
-
-
-def publications(
-    db: sqlite3.Connection, sources: Mapping[str, Collection[str]]
-) -> dict[str, list[Published]]:
-    """Use the (repo,source_oid) index for all requested IDs in one query."""
-    found: dict[str, list[Published]] = {}
-    if not sources or not CANDIDATE_READY or "published" not in _tables(db):
-        return found
-    wanted = [(repo, commit) for repo, ids in sources.items() for commit in set(ids)]
-    for repo, *pair in db.execute(
-        "SELECT p.repo,p.source_oid,p.commit_oid,p.onto_oid,p.line FROM json_each(?) AS wanted "
-        "CROSS JOIN published AS p ON p.repo=json_extract(wanted.value,'$[0]') "
-        "AND p.source_oid=json_extract(wanted.value,'$[1]') ORDER BY p.id DESC",
-        (json.dumps(wanted),),
-    ):
-        found.setdefault(repo, []).append(Published(*pair))
-    return found
-
-
 def read(
     db: sqlite3.Connection,
     repos: Sequence[str],
-    *,
-    sources: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Records]:
     """The records of all these repositories. The number of statements is always the same."""
     found: dict[str, Records] = {repo: Records() for repo in repos}
     asked = (json.dumps(list(repos)),)
     tables = _tables(db)
-    if sources is not None:
-        for repo, rows_for_repo in publications(db, sources).items():
-            if repo in found:
-                found[repo].published = rows_for_repo
-    elif CANDIDATE_READY and "published" in tables:
-        for repo, *pair in db.execute(
-            "SELECT repo,source_oid,commit_oid,onto_oid,line FROM published"
-            " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
-            asked,
-        ):
-            found[repo].published.append(Published(*pair))
     rows: list[Any] = []
     # A build between two versions kept one row for each source, in the second one.
     for table, at in (("landed", "at" if _timed(db) else "0"), ("landings", "0")):
@@ -407,38 +333,6 @@ def remember(
     db.execute(
         "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
         (_LAST + repo, json.dumps(first)),
-    )
-
-
-def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> None:
-    """Write down what these source commits became, all at once, the oldest first.
-
-    Call it once the published line holds every one of these commits, and not before.
-    It changes no landing, and no right to remove or to finish anything follows from it.
-    """
-    rows = [
-        (oid(x.source_oid), oid(x.commit), x.onto and oid(x.onto), x.line)
-        for x in pairs
-    ]
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS published(id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " repo TEXT NOT NULL, source_oid TEXT NOT NULL, commit_oid TEXT NOT NULL,"
-        " onto_oid TEXT NOT NULL, line TEXT NOT NULL,"
-        " UNIQUE(repo, source_oid, commit_oid, line))"
-    )
-    db.execute(
-        "INSERT OR IGNORE INTO published(repo,source_oid,commit_oid,onto_oid,line)"
-        " SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),"
-        "json_extract(value,'$[2]'),json_extract(value,'$[3]')"
-        " FROM json_each(?) ORDER BY key",
-        (repo, json.dumps(rows)),
-    )
-    db.execute(
-        # Keep whole releases. Expiring half of a publication invents a gap.
-        "DELETE FROM published WHERE repo=?1 AND (commit_oid,line) NOT IN"
-        " (SELECT commit_oid,line FROM published WHERE repo=?1"
-        " GROUP BY commit_oid,line ORDER BY max(id) DESC LIMIT ?2)",
-        (repo, KEPT),
     )
 
 

@@ -596,24 +596,6 @@ def _fixed(
         return row.commit
     if not pin:
         return ""
-    # A combined build need never have reached its recorded ref. This checks
-    # whether the pair exists as a release, not which line this item requires.
-    pairs = [p for p in records.published if p.source_oid == pin and p.line]
-    if pairs:
-        broken: dict[str, parity.Way] = {}
-        refs, _ = parity.ref_inventory(repo, broken=broken)
-        destinations = {
-            parity.REMOTE + p.line.removeprefix(parity.REMOTE) for p in pairs
-        }
-        if len(destinations) != 1:
-            raise HarnessError("parity_scope_unknown")
-        line = destinations.pop()
-        if line in broken:
-            raise unclear(repo.name, broken[line])
-        if head := refs.get(line):
-            held = parity.reached(repo, head, {p.commit for p in pairs})
-            if release := next((p.commit for p in pairs if p.commit in held), None):
-                return release
     return pin
 
 

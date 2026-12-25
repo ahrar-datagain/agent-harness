@@ -15,7 +15,6 @@ from tests.check_who_has import ACTOR, Day
 from tests.items import config as config
 
 from harness_core import (
-    candidate,
     land,
     move_code,
     parity,
@@ -126,16 +125,6 @@ def test_a_refused_close_names_nothing_that_is_published(day: Day, behind: int) 
     said = str(closed["reasons"])
     assert not closed["ok"] and "add mine" in said
     assert "add old" not in said and "at first" not in said
-
-
-@BEHIND
-def test_a_published_source_is_nobodys_open_work(day: Day, behind: int) -> None:
-    old, line, tip = merged(day, behind)
-    mine = day.git(day.root, "rev-parse", f"{tip}^1")
-    graph, published = candidate._ancestry(  # pyright: ignore[reportPrivateUsage]
-        day.root, line, {old, tip}, [], set()
-    )
-    assert (graph.keys(), published) == ({tip, mine}, {old})
 
 
 def branches(day: Day, number: int, base: str) -> list[str]:
