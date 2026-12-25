@@ -18,9 +18,11 @@ import os
 import sqlite3
 import time
 import zlib
+from collections import Counter
 from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple
@@ -45,6 +47,9 @@ UNREAD_S: Final = 600
 KEPT_S: Final = 14 * 86_400
 OVER_S: Final = 3 * 86_400
 """So long the others hear of what is over. Then every machine that is ever there has heard it."""
+PAST_S: Final = 90 * 86_400
+SOON_S: Final = 45 * 60
+"""A message that the same sender follows up so soon was out of date for whoever read it."""
 MOST: Final = 500
 LETTERS: Final = 300
 """How long a line may be. What needs more goes into a file, and the line names it."""
@@ -71,13 +76,15 @@ CREATE TABLE IF NOT EXISTS desk_marks(
 CREATE TABLE IF NOT EXISTS desk_told(
   thread TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, what)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS desk_began(thread TEXT PRIMARY KEY, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_past(
   at REAL NOT NULL, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, kind TEXT NOT NULL
 ) STRICT;
 """
 """`desk_marks` is what a lead of this machine has done with a line or a question. `seen` and `over` are the time of the
 state that was read or taken, by the clock of whoever wrote it, so a newer state counts as new. `first` is when it was read
-first, by the clock here. `desk_past` has every state that was ever said, for counting."""
+first, by the clock here. `desk_began` is when a lead has read something of it for the first time. `desk_past` has every state
+that was said, so that a thread finds its lead again."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
@@ -120,6 +127,16 @@ _FIRST: Final = f"""
     SELECT {_json("m", "createdBy", "senderThreadId", "linkedSender.environmentId", "linkedSender.threadId")}
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.updated_at LIMIT 1
+"""
+# What agents have written to these threads since then, one row for each message.
+_WROTE: Final = f"""
+    SELECT m.thread_id, m.updated_at, coalesce({_json("m", "linkedSender.threadId")}, {_json("m", "senderThreadId")})
+      FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+     WHERE m.thread_id = k.value AND m.updated_at >= ?2 AND m.role = 'user' AND {_json("m", "createdBy")} = 'agent'
+     ORDER BY m.updated_at
+"""
+_NAMES: Final = f"""
+    SELECT t.thread_id, t.title FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
 _STATE: Final = f"""
     SELECT r.status FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx WHERE r.thread_id = ? ORDER BY r.ordinal DESC LIMIT 1
@@ -181,6 +198,8 @@ class World:
     marks: dict[str, Mark] = field(default_factory=dict[str, Mark])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
     states: dict[Address, str] = field(default_factory=dict[Address, str])
+    # Why nobody can say what the other machines have. Empty if everything was read.
+    trouble: str = ""
     # When a thread of this machine last heard from another one.
     heard: dict[tuple[str, Address], float] = field(
         default_factory=dict[tuple[str, Address], float]
@@ -194,6 +213,13 @@ class World:
 
     def open(self, ask: Ask) -> bool:
         return not ask.over and self.mark(ask.id).over < ask.at
+
+    def said_by(self, mine: Address) -> tuple[list[Line], list[Ask]]:
+        """What a thread has on the desks of others, also from before it moved."""
+        lines = [line for line in self.lines if self.now(line.sender) == mine]
+        newest = {line.unit: line for line in sorted(lines, key=lambda x: x.when)}
+        asks = [ask for ask in self.asks if self.now(ask.sender) == mine]
+        return [*newest.values()], [ask for ask in asks if not ask.over]
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
         """What lies on this desk: of each unit the newest state that nobody has taken, and what is open."""
@@ -212,6 +238,12 @@ class World:
         kinds = [*KINDS]
         asks.sort(key=lambda ask: (ask.when, kinds.index(ask.kind)))
         return lines, asks
+
+
+def _seconds(text: object) -> float:
+    with suppress(TypeError, ValueError):
+        return datetime.fromisoformat(str(text)).timestamp()
+    return 0.0
 
 
 def key(thread: str, unit: str) -> str:
@@ -288,24 +320,35 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             world.marks[what] = Mark(seen, over, text, first + shift)
 
 
+def _others(found: World, db: sqlite3.Connection | None) -> None:
+    ask = "SELECT machine, at, said FROM parts WHERE name = 'threads'"
+    # harness: allow-loop-io the one part of each machine, of which a person has a handful
+    for machine, at, packed in db.execute(ask).fetchall() if db else ():
+        said: Row = json.loads(zlib.decompress(packed))
+        for old, to in said["moved"].items():
+            found.moved[machine, old] = neighbours.address(to)
+        for id_, row in said["threads"].items():
+            found.states[machine, id_] = row["state"]
+        if machine != found.here:
+            _add(found, machine, said.get("desk", {}), at - said["made"])
+            continue
+        for pair, when in said["heard"].items():
+            to, _, sender = pair.partition("\t")
+            found.heard[to, neighbours.address(sender)] = when
+
+
+def _broken() -> tuple[type[Exception], ...]:
+    return *neighbours.broken(), zlib.error, LookupError, TypeError
+
+
 def world(state: Path, here: str) -> World:
     """All of it. What other machines have said went through the door of the list when it came."""
     found = World(here)
-    with suppress(*neighbours.broken()), neighbours.opened(state, 0.2) as db:
-        ask = "SELECT machine, at, said FROM parts WHERE name = 'threads'"
-        # harness: allow-loop-io the one part of each machine, of which a person has a handful
-        for machine, at, packed in db.execute(ask).fetchall() if db else ():
-            said: Row = json.loads(zlib.decompress(packed))
-            for old, to in said["moved"].items():
-                found.moved[machine, old] = neighbours.address(to)
-            for id_, row in said["threads"].items():
-                found.states[machine, id_] = row["state"]
-            if machine != here:
-                _add(found, machine, said.get("desk", {}), at - said["made"])
-                continue
-            for pair, when in said["heard"].items():
-                to, _, sender = pair.partition("\t")
-                found.heard[to, neighbours.address(sender)] = when
+    try:
+        with neighbours.opened(state, 0.2) as db:
+            _others(found, db)
+    except _broken() as exc:
+        found.trouble = f"What agents on other machines have said can't be read here right now ({type(exc).__name__})."
     _add(found, here, _own(state), 0)
     return found
 
@@ -317,7 +360,7 @@ def world(state: Path, here: str) -> World:
 def _t3() -> Generator[Any]:
     try:
         with t3_runs.table_reader(
-            *(_COLUMNS, _INDEXES), functions=("json_extract", "json_valid")
+            *(_COLUMNS, _INDEXES), functions=("coalesce", "json_extract", "json_valid")
         ) as db:
             yield db
     except sqlite3.Error, HarnessError:
@@ -434,15 +477,21 @@ def say(
     return ids
 
 
-def close(state: Path, mine: Address, id_: str, now: float) -> None:
+def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> None:
     """Whoever has said it takes it back: it is answered, or it no longer holds."""
-    with writing(state) as db:
-        done = db.execute(
-            "UPDATE desk_asks SET over = ? WHERE id = ? AND thread = ? AND over = 0",
-            (now, id_, mine[1]),
+    _, asks = world_.said_by(mine)
+    found = next((ask for ask in asks if ask.id == id_ and world_.open(ask)), None)
+    if not found:
+        raise No(
+            "desk_not_yours",
+            f"Nothing open of yours is called {id_}. `harness desk` shows what is.",
         )
-        if not done.rowcount:
-            raise No("desk_not_yours", f"Nothing open of yours is called {id_}. `harness desk` shows what is.")  # fmt: skip
+    if found.sender != mine:
+        # It was said before this thread moved, and nobody writes into the store of another machine.
+        _set(state, [(id_, found.at, found.at, "", now)])
+        return
+    with writing(state) as db:
+        db.execute("UPDATE desk_asks SET over = ? WHERE id = ?", (now, id_))
 
 
 # ---- What the lead does -------------------------------------------------------------------------------------------------
@@ -459,6 +508,7 @@ def _set(state: Path, rows: Collection[tuple[str, float, float, str, float]]) ->
                    seen = max(seen, ?2), over = max(over, ?3), at = ?5""",
                 rows,
             )
+            db.execute("DELETE FROM desk_marks WHERE at < ?", (max(row[4] for row in rows) - PAST_S,))  # fmt: skip
 
 
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip
@@ -479,8 +529,19 @@ def take(state: Path, world_: World, lead: Address, names: Collection[str], now:
     return found
 
 
-def seen(state: Path, lines: Collection[Line], asks: Collection[Ask], now: float) -> None:  # fmt: skip
-    _set(state, [(x.key, x.at, 0.0, "", now) for x in lines] + [(x.id, x.at, 0.0, "", now) for x in asks])  # fmt: skip
+def seen(
+    state: Path,
+    lead: Address,
+    lines: Collection[Line],
+    asks: Collection[Ask],
+    now: float,
+) -> None:
+    rows = [(one.key, one.at, 0.0, "", now) for one in lines]
+    rows += [(one.id, one.at, 0.0, "", now) for one in asks]
+    if rows:
+        _set(state, rows)
+        with writing(state) as db:
+            db.execute("INSERT OR IGNORE INTO desk_began VALUES(?, ?)", (lead[1], now))
 
 
 # ---- What is shown ------------------------------------------------------------------------------------------------------
@@ -507,16 +568,25 @@ def message(world_: World, to: Address, text: str) -> str:
 
 
 def donts(state: Path, thread: str) -> list[str]:
-    """What somebody has asked this lead not to do yet, or not to rely on. For whoever is about to land or to release."""
+    """What somebody has asked this lead not to do yet, or not to rely on. For whoever is about to land or to release.
+
+    It never stops them, and it is never silent about something that it could not read."""
     if not (here := threads.machine()) or not thread:
         return []
-    now, found = time.time(), world(state, here)
+    now = time.time()
+    try:
+        found = world(state, here)
+    except _broken() as exc:
+        return [
+            f"Whether somebody has said a don't can't be read right now ({type(exc).__name__}): see `harness desk`."
+        ]
     _, asks = found.of(found.now((here, thread)))
-    return [
+    said = [
         f"{ask.unit} says since {since(now - ask.when)}: {ask.text} (`harness desk`, {ask.id})"
         for ask in asks
         if ask.kind == DONT
     ]
+    return said + ([found.trouble] if found.trouble else [])
 
 
 HEAD: Final = (
@@ -549,7 +619,7 @@ def _for_lead(
         for ask in unread
         if found.heard.get((lead[1], found.now(ask.sender)), 0) >= ask.when
     ]
-    seen(state, [], came, now)
+    seen(state, lead, [], came, now)
     late = [ask for ask in unread if ask not in came and now - ask.when >= GRACE_S]
     fresh = [line for line in lines if found.mark(line.key).seen < line.at]
     if fresh and not begins:
@@ -571,7 +641,7 @@ def _for_lead(
         out.append(f"{more} more line{'s' if more > 1 else ''}: `harness desk`.")
     if more := len(asks) - len(new):
         out.append(f"Also open: {more}.")
-    seen(state, first, new, now)
+    seen(state, lead, first, new, now)
     if first:
         _tell(state, lead[1], ["quiet"], now)
     return [HEAD, *out]
@@ -590,8 +660,7 @@ def _for_sender(
     state: Path, world_: World, mine: Address, now: float, room: int
 ) -> list[str]:
     """What became of my questions, each once. And a line that nobody has read, if the lead rests."""
-    asks = [ask for ask in world_.asks if ask.sender == mine and not ask.over]
-    lines = [line for line in world_.lines if line.sender == mine]
+    lines, asks = world_.said_by(mine)
     if not asks and not lines:
         return []
     with migration_view.opened(store(state)) as db:
@@ -641,3 +710,93 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     left = room - sum(len(text) + 1 for text in out)
     out += _for_sender(state, found, mine, now, left)
     return "\n".join(out)
+
+
+# ---- Whether it helps ---------------------------------------------------------------------------------------------------
+
+
+def _rate(wrote: Collection[tuple[float, str]]) -> Row:
+    """How many messages came in an hour in which any came, and how many were out of date soon after."""
+    rows = sorted(wrote)
+    last: dict[str, float] = {}
+    late = 0
+    for at, sender in rows:
+        late += at - last.get(sender, 0) <= SOON_S
+        last[sender] = at
+    hours = len({int(at // 3600) for at, _ in rows})
+    return {
+        "messages": len(rows),
+        "an_hour": round(len(rows) / hours, 1) if hours else 0.0,
+        "out_of_date": round(100 * late / len(rows)) if rows else 0,
+    }
+
+
+def counts(state: Path, days: int, now: float) -> list[Row]:
+    """For each lead of this machine that has a desk: what interrupted them before the first line lay there, and since.
+
+    T3 keeps every message, so the time before can be counted too, by the same rule."""
+    if not (here := threads.machine()):
+        return []
+    try:
+        found = world(state, here)
+        with migration_view.opened(store(state)) as db:
+            if not db:
+                return []
+            began = dict(db.execute("SELECT thread, at FROM desk_began").fetchall())
+            read = "SELECT what, seen, first FROM desk_marks WHERE length(what) = 6 AND first >= ?"
+            marks = db.execute(read, (now - days * 86_400,)).fetchall()
+        begin = datetime.fromtimestamp(now - days * 86_400, UTC).isoformat()[:19]
+        names = json.dumps([*began])
+        with _t3() as db:
+            rows = db.execute(_WROTE, (names, begin)).fetchall()
+            titles = dict(db.execute(_NAMES, (names,)).fetchall())
+    except _broken():
+        return []
+    whose = {ask.id: found.now(ask.lead)[1] for ask in found.asks}
+    out: list[Row] = []
+    for thread, first in began.items():
+        wrote = [(_seconds(at), str(by or "")) for to, at, by in rows if to == thread]
+        waits = sorted(
+            max(0.0, read - at) for id_, at, read in marks if whose.get(id_) == thread
+        )
+        lines, asks = found.of((here, thread))
+        kinds = Counter(ask.kind for ask in found.asks if whose[ask.id] == thread)
+        out.append(
+            {
+                "lead": unit_of(str(titles.get(thread) or thread)),
+                "thread": thread,
+                "since": first,
+                "before": _rate([one for one in wrote if one[0] < first]),
+                "after": _rate([one for one in wrote if one[0] >= first]),
+                "lines": len(lines),
+                "open": len(asks),
+                "could_not_wait": dict(kinds),
+                "read_after_s": {
+                    "middle": round(waits[len(waits) // 2]) if waits else None,
+                    "longest": round(waits[-1]) if waits else None,
+                },
+            }
+        )
+    return sorted(out, key=lambda row: -row["after"]["messages"])
+
+
+def counted(rows: Collection[Row], now: float) -> list[str]:
+    """The same in words."""
+
+    def rate(row: Row) -> str:
+        if not row["messages"]:
+            return "none"
+        return f"{row['an_hour']} an hour, {row['out_of_date']}% out of date within 45 min"  # fmt: skip
+
+    out: list[str] = []
+    for row in rows:
+        kinds = ", ".join(f"{n} {kind}" for kind, n in row["could_not_wait"].items())
+        waits = row["read_after_s"]
+        read = f" Read after {waits['middle']} s in the middle, {waits['longest']} s at the longest." if waits["longest"] is not None else ""  # fmt: skip
+        out += [
+            f"Desk of {row['lead']}, since {since(now - row['since'])}",
+            f"  Messages from agents before: {rate(row['before'])}",
+            f"  Messages from agents since:  {rate(row['after'])}",
+            f"  On it now: {row['lines']} lines, {row['open']} open. Could not wait in the last days: {kinds or 'nothing'}.{read}",
+        ]
+    return out

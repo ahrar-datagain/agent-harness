@@ -24,6 +24,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 
 - `harness brief` — Compact (<10-line) situational brief for session start / handoff
 - `harness radar [threads | who PATH | who --commit COMMIT | pulls [leave|again URL]]` — Live claims, collisions and advisory hooks in this checkout, and [who works where](docs/neighbours.md) on all machines. Whoever changes the same place as another thread is told by itself, with the address. Of a commit: where it was made and lies, who handed it in and which landing brought it. It also names [our own pull requests that somebody has forgotten](docs/pull-requests.md) and [threads whose messages wait in T3's queue](docs/waiting-messages.md)
+- `harness desk [say|answer|take|close]` — [One line for each unit on the desk of its lead](docs/desk.md), and the three things that interrupt: your word is needed, somebody is stuck, or "don't"
 - `harness work [place|start|status|spec|prove|waive|context|handoff|verify|submit|land|done|sync|config]` — [Who already holds what new work is about, and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place), and the unified Colophon work-item lifecycle with versioned acceptance contracts, structural Context Pack, offline sync, and proof-gated completion
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
@@ -71,6 +72,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/migration_map.py` — The one map of all migrations, read from Git (`migration_view.py`: what one agent sees of it, without Git, at a turn; `migration_giver.py`: one machine gives the numbers and all others ask it)
 - `packages/harness-core/src/harness_core/neighbours.py` — Who changes the same place, on all machines: what a hook reads and a person is shown (`threads.py`: T3's open threads; `own_changes.py`: what a branch has made itself, and where; `neighbours_look.py`: one look at this machine; `neighbours_list.py`: the list and what is told once; `neighbours_clash.py`: whether the lines of two clash; `neighbours_meet.py`: the exchange; `neighbours_place.py`: where new work belongs)
 - `packages/harness-core/src/harness_core/waiting.py` — Messages that wait in T3's queue: shown to their thread between two steps, explained to whoever sent one, and counted for all machines
+- `packages/harness-core/src/harness_core/desk.py` — What lies on the desk of a lead, on whichever machine, and what a thread reads of it between two steps (`waiting.BESIDE` is the one place for that)
 - `packages/harness-core/src/harness_core/pulls.py` — Our own forgotten pull requests: who hears of one, and the words (`pulls_ask.py`: the one question a day to GitHub, and what counts as forgotten)
 - `packages/harness-core/src/harness_core/history.py` — One run of the daily text, what holds wherever it is cut off, and forgetting (`history_t3.py`, `history_sessions.py`: what the sources hold; `history_rules.py`: what counts as said; `history_days.py`: the files, which are only added to; `history_known.py`: a secret named once goes everywhere; `history_state.py`: settings and the one state file; `history_find.py`: search and status; `history_night.py`: is it kept up, the line at session start, the timer; `user_timer.py`: what any nightly run needs from systemd)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write (`secret_files.py`: the one list of file names that say that a file holds secrets)
@@ -105,6 +107,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Who works where, on all machines, and how they are told: [docs/neighbours.md](docs/neighbours.md)
 - Our own pull requests that somebody has forgotten: [docs/pull-requests.md](docs/pull-requests.md)
 - Messages that wait in T3's queue, who reads them and when: [docs/waiting-messages.md](docs/waiting-messages.md)
+- The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
 - The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)

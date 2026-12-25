@@ -16,7 +16,7 @@ from tests.test_waiting import ME, MIN, Queue, step
 from tests.test_waiting import queue as queue
 
 import harness_cli
-from harness_core import desk, neighbours_list, waiting
+from harness_core import desk, neighbours, neighbours_list, waiting
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -211,7 +211,8 @@ def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
     said = lead.reads()
     assert "STOCK NEEDS YOUR WORD" in said and "ready · STOCK" in said
     lead.run("answer", id_, "Up")
-    lead.on.look(time.time() + 90)
+    later(90)
+    lead.on.look()
     lead.on.meets(two)
     assert far.reads() == 'Your lead has answered "Round?": Up'
 
@@ -235,6 +236,49 @@ def test_a_lead_that_has_moved_finds_its_desk_there(
     assert "ready · ORDERS" in said and "Not before noon" in said
     lead.on.here()
     assert f'environmentId="{two.id}", threadId="mcp:delta"' in writer.say("--stuck", "Again")  # fmt: skip
+
+
+def test_an_agent_that_has_moved_keeps_its_lead_and_what_it_has_said(
+    lead: Desk,
+    writer: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],
+) -> None:
+    """T3 gives it a new ID there and says of every message that came along that the user wrote it."""
+    two = another("two")
+    [id_] = set(ids(writer.say("Half done", "--word", "Blue?", "--until-then", "Green")))  # fmt: skip
+    title = "ORDERS · the list loads at once"
+    two.thread("delta", own=False)
+    two.sql(
+        "UPDATE orchestration_v2_projection_threads SET title = ? WHERE thread_id = 'mcp:delta'",
+        title,
+    )
+    two.sql(
+        "INSERT INTO orchestration_v2_projection_messages VALUES('mcp:delta:1', 'mcp:delta', 'user', ?, ?)",
+        *(
+            "2026-12-25T01:00:00.000Z",
+            json.dumps({"createdBy": "user", "creationSource": "server"}),
+        ),  # fmt: skip
+    )
+    gone: dict[str, Any] = {"handoff": {"state": "departed", "environmentId": two.id, "threadId": "mcp:delta"}}  # fmt: skip
+    lead.on.thread("beta", own=False, **gone)
+    lead.on.look()
+    two.look()
+    two.meets(lead.on)
+    there = Desk(two, "delta", capsys)
+    assert "Blue?" in there.run() and "Half done" in there.run()
+    later(90)
+    there.say("All done", "--ready")
+    two.look()
+    lead.on.meets(two)
+    said = lead.run()
+    assert "All done" in said and "Half done" not in said and "Blue?" in said
+    later(90)
+    there.run("close", id_)
+    two.look()
+    lead.on.meets(two)
+    assert "Blue?" not in lead.run()
 
 
 def test_a_line_that_is_dealt_with_comes_back_with_the_next_state(
@@ -311,6 +355,93 @@ def test_what_does_not_fit_counts_as_unread(lead: Desk, writer: Desk) -> None:
     assert len(first) <= 900
     assert lead.reads(begins=True).count("report · ") == 1
     assert lead.reads(begins=True) == ""
+
+
+def test_a_dont_is_named_and_what_cannot_be_read_is_said(
+    lead: Desk, writer: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = lead.on.config.state
+    lead.on.here()
+    assert desk.donts(state, ME) == []
+    writer.say("--stuck", "No disk", "--dont", "Don't release before the walk")
+    lead.on.here()
+    [said] = desk.donts(state, ME)
+    assert said.startswith("ORDERS says since 0 min: Don't release before the walk (`harness desk`, ")  # fmt: skip
+    assert desk.donts(state, "mcp:beta") == [] == desk.donts(state, "")
+    lead.on.look()
+    (at := neighbours.store(state)).write_bytes(b"no database" * 99)
+    [said, more] = desk.donts(state, ME)
+    assert "before the walk" in said and "other machines" in more
+    assert more in lead.run()
+    at.unlink()
+    desk.store(state).write_bytes(b"no database" * 99)
+    [said] = desk.donts(state, ME)
+    assert "can't be read" in said and "`harness desk`" in said
+
+
+def test_landing_and_the_candidate_name_an_open_dont_and_go_on(
+    lead: Desk, writer: Desk
+) -> None:
+    root, there = lead.on.root, lead.on.home / ".t3/worktrees/project/beta"
+    (there / "new.py").write_text("NEW = 1\n")
+    lead.on.git("add", "new.py", at=there)
+    lead.on.git("commit", "-qm", "Add it", at=there)
+    lead.on.git("remote", "add", "here", str(root))
+    lead.on.git("update-ref", "refs/remotes/here/main", "main")
+    (root / ".harness.toml").write_text('[parity]\nline = "here/main"\n')
+    writer.say("--dont", "Don't release before the walk")
+
+    def asks(*args: str) -> str:
+        lead.on.here()
+        lead.on.patch.chdir(root)
+        lead.cap.readouterr()
+        harness_cli.main([*args])
+        return lead.cap.readouterr().out
+
+    says = "ORDERS says since 0 min: Don't release before the walk"
+    said = asks("land", "beta")
+    assert said.startswith(f"  [don't] {says}") and "land (" in said
+    assert says in json.loads(asks("land", "beta", "--json"))["donts"][0]
+    take = ("candidate", "accept", "orders", "--owner", "w", "--source", "beta")
+    said = asks(*take)
+    assert said.startswith(f"DON'T · {says}") and "orders · w · included" in said
+    # What cannot be read stops nothing either, and is said.
+    desk.store(lead.on.config.state).write_bytes(b"no database" * 99)
+    assert "can't be read right now" in (said := asks("candidate", "status"))
+    assert "orders · w · included" in said
+
+
+def test_the_count_says_what_came_before_the_desk_and_since(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    lead.on.here()
+    state, now = lead.on.config.state, time.time()
+    assert desk.counts(state, 14, now) == []
+    # Three of one unit within 20 minutes, and one of another one.
+    for n, name in ((50, "beta"), (40, "beta"), (30, "beta"), (20, "gamma")):
+        lead.on.wrote("alpha", lead.on, name, now - n * MIN)
+    lead.on.sql(
+        "UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.createdBy', 'agent')"
+    )
+    writer.say("Half done")
+    lead.run()
+    writer.say("--stuck", "No disk")
+    later(3 * MIN)
+    lead.run()
+    later(60 * MIN)
+    lead.on.here()
+    [row] = desk.counts(state, 14, time.time())
+    assert row["thread"] == ME and row["before"]["messages"] == 4
+    assert row["before"]["out_of_date"] == 50
+    assert row["after"]["messages"] == 0
+    assert (row["lines"], row["open"]) == (1, 1)
+    assert row["could_not_wait"] == {"stuck": 1}
+    assert 180 <= row["read_after_s"]["longest"] < 200
+    lead.cap.readouterr()
+    assert harness_cli.main(["stats", "--all"]) == 0
+    said = lead.cap.readouterr().out
+    assert "Desk of The work of alpha, since 1 h" in said
+    assert "50% out of date within 45 min" in said and "1 stuck. Read after 18" in said
 
 
 def test_the_calls_can_be_pasted_and_hold_quotes(lead: Desk, writer: Desk) -> None:

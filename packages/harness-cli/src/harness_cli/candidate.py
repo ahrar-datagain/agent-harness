@@ -12,6 +12,7 @@ from typing import Any
 from harness_core import (
     candidate,
     candidate_results,
+    desk,
     paths,
     radar,
     work,
@@ -53,7 +54,7 @@ def _render(result: dict[str, Any]) -> str:
     if not result["ok"] and "members" not in result:
         return result["message"]
     checks = result.get("checks", {})
-    lines: list[str] = []
+    lines = [f"DON'T · {said}" for said in result.get("donts", [])]
     if "message" in result:
         lines.append("Results not confirmed · " + result["message"])
     if checks:
@@ -270,6 +271,9 @@ def run(argv: Sequence[str]) -> int:
             )
             if opts.action == "accept" and not opts.json:
                 result["accepted"] = opts.unit
+            # Read last. It stops nothing, and what was accepted stays so if it can't be read.
+            if donts := desk.donts(config.state, radar.current_actor().thread_id):
+                result["donts"] = donts
     except HarnessError as exc:
         result = {
             "ok": False,

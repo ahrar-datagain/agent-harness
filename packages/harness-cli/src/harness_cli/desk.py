@@ -51,6 +51,10 @@ def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Addre
     title, lead = desk.about(mine)
     lead = given or desk.last_lead(state, mine[1]) or lead
     if not lead:
+        # T3 forgets who gave a thread its work when it moves. What the thread has said before still names them.
+        lines, asks = desk.world(state, mine[0]).said_by(mine)
+        lead = max(((x.when, x.lead) for x in (*lines, *asks)), default=(0, None))[1]
+    if not lead:
         raise desk.No(
             "desk_no_lead",
             "Nobody has given this thread its work, so name your lead once: --to THREAD, and --at MACHINE for another machine.",
@@ -127,7 +131,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
 
 
 def _close(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    desk.close(state, mine, opts.id, now)
+    desk.close(state, desk.world(state, mine[0]), mine, opts.id, now)
     return {"ok": True, "id": opts.id}, ["It is closed."]
 
 
@@ -144,9 +148,9 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     out += [desk.shown(line, now) for line in lines]
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
-    desk.seen(state, lines, asks, now)
-    my_asks = [ask for ask in world.asks if ask.sender == mine and world.open(ask)]
-    my_lines = [line for line in world.lines if line.sender == mine]
+    desk.seen(state, mine, lines, asks, now)
+    my_lines, my_asks = world.said_by(mine)
+    my_asks = [ask for ask in my_asks if world.open(ask)]
     if my_asks or my_lines:
         out += ["What your lead has from you:"]
     for ask in my_asks:
@@ -157,6 +161,8 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         read = "read" if mark.seen >= line.at else "not read yet"
         read = "dealt with" if mark.over >= line.at else read
         out.append(f"{desk.shown(line, now)} · {read}")
+    if world.trouble:
+        out.append(world.trouble)
     found = {
         "ok": True,
         "asks": [ask._asdict() for ask in asks],

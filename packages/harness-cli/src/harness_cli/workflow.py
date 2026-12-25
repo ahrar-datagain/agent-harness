@@ -20,6 +20,7 @@ from harness_core import (
     colophon_tickets,
     consult,
     context_pack,
+    desk,
     evals_api,
     land,
     leak,
@@ -90,6 +91,8 @@ def run_stats(argv: Sequence[str]) -> int:
         with workspace_policy.only_shows():
             workspace_policy.location(ws)
     summary = telemetry.summarize(config, workspace=ws, days=opts.days)
+    desks = [] if opts.flaky else desk.counts(config.state, opts.days, time.time())
+    summary["desks"] = desks
     if opts.json:
         if opts.flaky:
             v = cast(dict[str, Any], summary["verify_changed"])
@@ -111,6 +114,7 @@ def run_stats(argv: Sequence[str]) -> int:
         print(telemetry.format_flaky_text(summary))
     else:
         print(telemetry.format_stats_text(summary))
+        print("".join(f"{line}\n" for line in desk.counted(desks, time.time())), end="")  # fmt: skip
     return 0
 
 
@@ -1531,6 +1535,11 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         if opts.json:
             print(json.dumps({"ok": False, "code": exc.code, **exc.detail}))
         raise
+    # Before anything lands. It stops nobody, and whoever lands decides.
+    donts = desk.donts(config.state, radar.current_actor().thread_id)
+    if not opts.json:
+        for told in donts:
+            print(f"  [don't] {told}", flush=True)
     if opts.ff_only:
         if (
             not opts.apply
@@ -1556,7 +1565,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 _print_interrupted(ws, opts, False, moves[-1] if moves else None)
             raise
         print(
-            json.dumps(result)
+            json.dumps({**result, "donts": donts})
             if opts.json
             else f"{result['repo']} {result['verdict']} {result['apply_error']}"
         )
@@ -1635,6 +1644,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 _print_interrupted(ws, opts, said, moves[-1] if moves else None)
         raise
     report = radar_cli.typed_here(report, ws, config)
+    report["donts"] = donts
     if "source" not in report:
         if opts.json:
             print(json.dumps(report))
