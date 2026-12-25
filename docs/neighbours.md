@@ -134,9 +134,9 @@ of a commit is enough, on whichever machine it was made, and a short one works:
 ```
 harness radar who --commit 3a18edd95c5e --get
 
-On nucleus, where the commits of all machines lie:
+On big, where the commits of all machines lie:
 3a18edd  25 Dec 07:40  Writer  Sort the slots by time
-    From agents-1: branch 't3/slots'. Thread “The slots”, running: `t3_thread_send(threadId="…", environmentId="…")`.
+    From small: branch 't3/slots'. Thread “The slots”, running: `t3_thread_send(threadId="…", environmentId="…")`.
 It came here just now, whole, under refs/harness/got/3a18edd95c5e…. No branch and no file has changed. Look at it with:
     git -C /home/me/project show 3a18edd95c5e
     git -C /home/me/project log 3a18edd95c5e

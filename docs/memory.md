@@ -126,7 +126,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | To see whether a note has arrived everywhere | `harness memory status`, on the machine that keeps them |
 
 - **`find` and the line at a session's start show them like any other,** with the word where they come from:
-  `(machine-wide, from nucleus, 4 min ago)`. The time says when that machine was asked last.
+  `(machine-wide, from big, 4 min ago)`. The time says when that machine was asked last.
 - **When it goes:** `add` takes the note there at once. Every other machine asks every 5 minutes while an agent works there,
   and at the start of a session if the last time is longer ago. The process that [sends the commits](commits.md) does it, so
   nobody waits.
