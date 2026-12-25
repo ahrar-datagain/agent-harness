@@ -11,7 +11,16 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
-from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
+from harness_core import (
+    change_shown,
+    gc,
+    parity,
+    paths,
+    radar,
+    sensors,
+    verify,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 from harness_core.guard import settings
 
@@ -722,7 +731,13 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 "Refusing to emit review packet while leak hits are present. Fix leaks first."
             )
             return 3
-        print(radar.build_review_packet(ws, report))
+        try:
+            print(radar.build_review_packet(ws, report, rules=scan.ruleset(ws)))
+        except change_shown.Held:
+            print(
+                "Refusing to emit review packet while leak hits are present. Fix leaks first."
+            )
+            return 3
         return 0 if report["ok"] else 3
     if opts.json:
         print(json.dumps(report))

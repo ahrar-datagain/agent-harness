@@ -33,6 +33,7 @@ from harness_core import (
     radar,
     receipts,
     routes,
+    screen,
     sensors,
     tasks,
     telemetry,
@@ -3399,6 +3400,13 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
+        "--from",
+        dest="since",
+        default="",
+        metavar="COMMIT",
+        help="Show everything that was changed after this commit (default: since the branch began, and on main only what is not committed).",
+    )
+    cli.add_argument(
         "--mode",
         choices=("review", "second-opinion", "evaluate"),
         default="review",
@@ -3557,6 +3565,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             force_visual=opts.visual,
             screenshot_paths=_split_csv(opts.screenshots),
             ruleset=ruleset,
+            since=opts.since,
         )
     except HarnessError as exc:
         if isinstance(exc, consult.ReviewerUnavailable):
@@ -3573,6 +3582,11 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 )
             else:
                 print(f"{exc}. {exc.hint}")
+            return 1
+        if exc.code == "change_since_unknown":
+            said = f"No commit here is called {screen.name(opts.since)}. `git log` names those that are here."
+            told = {"ok": False, "code": exc.code, "hint": said}
+            print(json.dumps(told) if opts.json else said)
             return 1
         if isinstance(exc, work.LocalRefusal):
             told = {"ok": False, "code": exc.code, "hint": exc.said}

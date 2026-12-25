@@ -28,6 +28,7 @@ from typing import Any, Final, cast
 
 from harness_core import (
     catalog,
+    change_shown,
     leak,
     paths,
     processes,
@@ -1280,8 +1281,11 @@ def build_consult_packet(
     screenshot_paths: Sequence[str] = (),
     ruleset: leak.Ruleset | None = None,
     env: Mapping[str, str] | None = None,
+    since: str = "",
 ) -> dict[str, Any]:
-    """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload."""
+    """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload.
+
+    The change it shows begins after the commit `since`, or else where the branch began."""
     ws = workspace.resolve()
     policy = load_policy(ws)
     is_evaluate = mode == "evaluate"
@@ -1531,9 +1535,16 @@ def build_consult_packet(
         lc_leaks = cast(list[dict[str, Any]], lc.get("leak_hits", []))
         leak_hits.extend(lc_leaks)
         if not lc_leaks:
-            review_packet_text = radar.build_review_packet(
-                ws, {**lc, "consult_target": pick}, context=review_ctx
-            )
+            try:
+                review_packet_text = radar.build_review_packet(
+                    ws,
+                    {**lc, "consult_target": pick},
+                    context=review_ctx,
+                    since=since,
+                    rules=ruleset if ruleset is not None else leak.Ruleset.local(),
+                )
+            except change_shown.Held as exc:
+                leak_hits.extend(exc.hits)
 
     is_second_opinion = mode == "second-opinion"
     # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local

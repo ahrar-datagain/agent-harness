@@ -35,7 +35,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
 - `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
 - `harness ui [publish|routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
-- `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
+- `harness consult [PATH ...] [--from COMMIT] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
 - `harness roster [versions | upgrade | use | back | pin | release | allow | noted]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
 - `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE|here|any|all --commit REV --tests --parts N] -- COMMAND` / `harness machines [--set-up]` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
@@ -64,6 +64,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/routes.py` — Zero-boot pure AST route & prefix resolver (`--ref` git-tree support)
 - `packages/harness-core/src/harness_core/ui_proof.py` — Default-route UI impact mapper, query-param trap detector, isolated Chrome/Playwright visual proof & Colophon spec side-by-side comparison
 - `packages/harness-core/src/harness_core/consult.py` — Cross-provider architecture-grounded & multimodal review/second-opinion router
+- `packages/harness-core/src/harness_core/change_shown.py` — What a reader gets to see of a change, from where its branch began, with what is missing named
 - `packages/harness-core/src/harness_core/sensors.py` — Fast architectural AST/static sensors (`arch.*`)
 - `packages/harness-core/src/harness_core/telemetry.py` — Bounded local telemetry & scoreboard (`harness stats`)
 - `packages/harness-core/src/harness_core/memory/` — Notes found by asking: whose they are and who reads them (`stores.py`), one look at them and which still hold (`ask.py`), what may leave (`sharing.py`); `shared_notes.py` brings the machine-wide ones to [all machines](docs/memory.md#on-all-machines)

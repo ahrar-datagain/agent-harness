@@ -103,7 +103,9 @@ effort = "xhigh"
   "packages/harness-core/tests/test_unmapped.py",
 ]
 "packages/harness-core/src/harness_core/stays.py" = ["tests/test_plan_arrives.py"]
+"packages/harness-core/src/harness_core/change_shown.py" = ["tests/test_change_shown.py"]
 "packages/harness-core/src/harness_core/consult.py" = [
+  "tests/test_change_shown.py",
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",
   "tests/test_consult_author.py",
   "tests/test_consult_roster.py",

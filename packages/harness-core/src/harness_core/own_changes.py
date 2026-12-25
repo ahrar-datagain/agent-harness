@@ -113,7 +113,7 @@ def place_in(path: str, said: str) -> str:
     return " ".join(said.lstrip("#").split())[:60]
 
 
-def _path_in(line: str) -> str:
+def path_in(line: str) -> str:
     """The file that `diff --git` names. Nothing is renamed, so it is the same path twice, each after a letter and a
     slash. Git puts one in quotes that has some special character."""
     both = line[len("diff --git ") :]
@@ -138,7 +138,7 @@ def _hunks(text: str) -> Places:
         if line[:1] in "+-" and mark is not None and line:
             mark.update(os.fsencode(line))
         elif line.startswith("diff --git "):
-            path, mark = _path_in(line), None
+            path, mark = path_in(line), None
             at = found.setdefault(path, {})
         elif path and line.startswith("@@ "):
             place = place_in(path, line.partition(" @@")[2])
@@ -555,6 +555,37 @@ def published(
     if any(not name.startswith("refs/heads/") for name in lost) or lost and not both:
         raise HarnessError("line_unreadable")
     return sorted(both or set(refs.values())), sorted({*mine})
+
+
+def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
+    """After which commit everything has to be read, and all commits of the branch that are not published yet. If there are
+    some but no commit before them, nothing here is published.
+
+    What the branch has made itself is always in it. What it took over in between is too, because nobody can tell for sure
+    that somebody else has read it."""
+    from harness_core import parity
+
+    lines_, _ = published(repo, (), ())
+    open_ = commits(repo, [tip], lines_)
+    if not open_:
+        return "", set()
+    logs = [read_log(parity.ref_moves(repo, "HEAD"))]
+    if branch:
+        logs.append(read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))  # fmt: skip
+    made = {oid for log in logs for oid in log.made}
+    gone = left(repo, made - open_.keys())
+    keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}  # fmt: skip
+    base, at = "", tip
+    while commit := open_.get(at):
+        parent = commit.parents[0] if commit.parents else ""
+        if len(commit.parents) < 2 and commit.key in keys:
+            base = parent
+        at = parent
+    if not base or base not in open_:
+        # It builds on what is published, or nobody knows what is its own. Then it is all that is not published.
+        raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
+        base = raw.split()[0] if raw.split() else at
+    return base, {*open_}
 
 
 def identity(repo: Path) -> str:

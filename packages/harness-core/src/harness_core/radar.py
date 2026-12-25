@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import files, inbox, paths, read_budget
 from harness_core.actor import Actor as Actor
@@ -94,6 +94,9 @@ _IGNORE_SHM_PREFIXES: Final[tuple[str, ...]] = (
     "pipewire-",
     "wayland-",
 )
+
+if TYPE_CHECKING:
+    from harness_core.leak import Ruleset
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS meta(
@@ -2755,9 +2758,13 @@ def build_review_packet(
     *,
     max_diff_chars: int = 24_000,
     context: dict[str, Any] | None = None,
+    since: str = "",
+    rules: Ruleset | None = None,
 ) -> str:
-    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access."""
-    from harness_core.leak.repository import offline
+    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access.
+
+    It shows what was changed after the commit `since`, or else since the branch began."""
+    from harness_core import change_shown
 
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
@@ -2777,43 +2784,23 @@ def build_review_packet(
             full.resolve(strict=False).relative_to(owner).as_posix()
         )
 
-    diff_chunks: list[str] = []
-    remaining = max_diff_chars
-    truncated = False
+    risky = {*cast(list[str], report.get("high_risk_paths", []))}
+    room, about, changes = max_diff_chars, list[str](), list[str]()
     for repo, rpaths in sorted(by_repo.items(), key=lambda kv: str(kv[0])):
-        if remaining <= 0:
-            truncated = True
-            break
-        try:
-            proc = subprocess.run(
-                [
-                    *("git", "-C", str(repo), "diff", "--ignore-submodules=none"),
-                    *("HEAD", "--", *rpaths),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                env=offline(),
-                check=False,
-            )
-            text = proc.stdout or ""
-            if not text.strip():
-                parts: list[str] = []
-                for rp in rpaths:
-                    fp = repo / rp
-                    if fp.is_file():
-                        body = fp.read_text(encoding="utf-8", errors="replace")
-                        parts.append(f"+++ new file: {rp}\n{body}")
-                text = "\n".join(parts)
-            if len(text) > remaining:
-                diff_chunks.append(text[:remaining])
-                remaining = 0
-                truncated = True
-            elif text:
-                diff_chunks.append(text)
-                remaining -= len(text)
-        except OSError, subprocess.SubprocessError:
-            continue
+        # harness: allow-loop-io the repositories of one change, mostly one, each with the same few questions
+        change = change_shown.shown(
+            repo,
+            rpaths,
+            room,
+            since=since,
+            first=[p for p in rpaths if _in_workspace(ws, repo, p) in risky],
+            rules=rules,
+        )
+        if len(by_repo) > 1:
+            about.append(f"In `{repo.name}`:")
+        about += change.about
+        changes += [change.text] if change.text else []
+        room -= len(change.text)
 
     # Discover top-level architecture/repo docs when caller did not pre-attach context.
     arch_docs: list[str] = []
@@ -2884,15 +2871,15 @@ def build_review_packet(
         )
     lines.append("")
     lines.append("## Path-Scoped Diff")
-    lines.append("```diff")
-    diff_body = (
-        "\n".join(diff_chunks).strip() or "(no unstaged/uncommitted diff vs HEAD)"
-    )
-    lines.append(diff_body)
-    if truncated:
-        lines.append("... (diff truncated to max_diff_chars budget)")
-    lines.append("```")
+    lines += about
+    if changes:
+        # Each line of it begins with a sign or a word of Git, so none ends the block.
+        lines += ["```diff", *(text.rstrip("\n") for text in changes), "```"]
     return "\n".join(lines)
+
+
+def _in_workspace(workspace: Path, repo: Path, path: str) -> str:
+    return (repo / path).relative_to(workspace).as_posix() if repo != workspace else path  # fmt: skip
 
 
 def edited_paths(data: dict[str, Any]) -> list[str]:

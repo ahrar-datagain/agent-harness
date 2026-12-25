@@ -68,6 +68,20 @@ one that is open has not said GO, whatever the word before it is.
 | A reader hangs | `harness desk go-on UNIT` gives it up |
 | Nobody can say whether it was stopped | No reader begins: the other machines can't be read, or the lead's was silent for 30 minutes |
 
+## Without a plan: `harness consult`
+
+`harness consult PATH ...` writes the brief for a reader that somebody chooses themselves. It shows the change and not the
+files: everything since the branch began, committed or not.
+
+- **On `main` it shows only what isn't committed**, because nobody can tell there which commits are meant. `--from COMMIT`
+  says it, and works on every branch.
+- **24,000 characters fit in.** A file goes in whole or not at all, the critical ones first. The brief names what is missing,
+  with the command that shows it.
+- **A secret that stands in a file now stops the brief.** If it is only in a line that was removed, just that file stays out,
+  and the brief says so.
+
+`harness land-check --review-packet` shows the same.
+
 ## What it doesn't do
 
 It starts no agent, ends none, and touches no account. It asks nobody whether a verdict is right: if you disagree with one, ask

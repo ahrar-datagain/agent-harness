@@ -173,34 +173,6 @@ def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
 # ---- "Ready" ------------------------------------------------------------------------------------------------------------
 
 
-def _began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
-    """From which commit on everything has to be read, and all commits of the branch that are not published yet.
-
-    What the branch has made itself is always in it. What it took over in between is too, because nobody can tell for sure
-    that somebody else has read it."""
-    published, _ = own_changes.published(repo, (), ())
-    open_ = own_changes.commits(repo, [tip], published)
-    if not open_:
-        return "", set()
-    logs = [own_changes.read_log(parity.ref_moves(repo, "HEAD"))]
-    if branch:
-        logs.append(own_changes.read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))  # fmt: skip
-    made = {oid for log in logs for oid in log.made}
-    gone = own_changes.left(repo, made - open_.keys())
-    keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}  # fmt: skip
-    base, at = "", tip
-    while commit := open_.get(at):
-        parent = commit.parents[0] if commit.parents else ""
-        if len(commit.parents) < 2 and commit.key in keys:
-            base = parent
-        at = parent
-    if not base or base not in open_:
-        # It builds on what is published, or nobody knows what is its own. Then it is all that is not published.
-        raw = parity.read(repo, "merge-base", tip, *published, missing=True).decode()
-        base = raw.split()[0] if raw.split() else at
-    return base, open_.keys() - {tip}
-
-
 def _author(thread: str, now: float) -> tuple[str, str]:
     """The provider and the model that write here, as T3 has noted them."""
     if ran := t3_runs.model_at(thread, now):
@@ -305,7 +277,10 @@ def ready(
         return {"why": "no commit"}, ["There is no commit here, so there is nothing to read."]  # fmt: skip
     lead = its.world.now(mine_[-1].lead)
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
-    base, older = _began(repo, line["branch"], line["tip"])
+    base, open_ = own_changes.began(repo, line["branch"], line["tip"])
+    older = open_ - {line["tip"]}
+    if open_ and not base:
+        return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]  # fmt: skip
     if not base:
         return {"why": "published"}, ["This commit is published already, so no reader begins."]  # fmt: skip
     piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
