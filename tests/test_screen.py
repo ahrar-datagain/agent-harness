@@ -189,3 +189,25 @@ def test_a_byte_beside_a_secret_does_not_hide_it() -> None:
 def test_without_a_secret_data_stays_exact() -> None:
     text = "a\n\tb\u200bc \x1b[31mred\x00 \u202e  d"
     assert screen.data(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("in\x1b[31m red", "in red"),
+        ("a\x1b[31mred\x1b[0m b", "ared b"),
+        ("\x1b]0;title\x07 name", "name"),
+        ("in\x1b[31m  red", "in red"),
+        ("a \u200b b\x00\tc", "a b c"),
+        ("  a\n\n b ", "a b"),
+        ("a \udcff b", "a \\xff b"),
+        ("plain – ünï 中", "plain – ünï 中"),
+    ],
+)
+def test_what_is_left_of_a_line(text: str, said: str) -> None:
+    assert screen.line(text) == said
+
+
+def test_a_secret_that_only_shows_once_the_gap_is_gone() -> None:
+    said = screen.line(f"the password:{' ' * 250}hunter2Xy9!qZ")
+    assert said.startswith("the password: ") and "hunter2" not in said

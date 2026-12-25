@@ -43,11 +43,15 @@ def _spelled(one: str) -> str:
     return one.encode("unicode_escape", "surrogatepass").decode("ascii")
 
 
+def _half(one: str) -> bool:
+    return "\ud800" <= one <= "\udfff"
+
+
 def _whole(text: str) -> str:
     """Without half characters. What is left can be printed and written everywhere."""
     if text.isascii():
         return text
-    return "".join(_spelled(c) if "\ud800" <= c <= "\udfff" else c for c in text)
+    return "".join(_spelled(c) if _half(c) else c for c in text)
 
 
 def _bare(text: str) -> str:
@@ -80,9 +84,13 @@ def line(text: object, most: int = 300) -> str:
 def _line(text: str, most: int) -> str:
     """The same titles come again at each look."""
     said = _without_secrets(text)
-    flat = " ".join("".join(" " if c.isspace() else c for c in said).split())
+    # Without codes and signs that nobody sees, and with one gap at a time. Then a secret can be there that was none before.
+    signs = (
+        c for c in _CODE.sub("", said) if c.isprintable() or c.isspace() or _half(c)
+    )
+    flat = " ".join("".join(" " if c.isspace() else c for c in signs).split())
     if flat != said:
-        said = _without_secrets(_CODE.sub("", flat))
+        said = _without_secrets(flat)
     # Half characters go last. Spelled out, one ends in a letter, and a secret beside it would look like a longer word.
     said = "".join(c for c in _whole(said) if c.isprintable()).translate(_QUOTES)
     return said if len(said) <= most else said[: most - 1] + "…"
