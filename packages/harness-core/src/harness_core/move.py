@@ -398,8 +398,8 @@ def where_is(lead: Mapping[str, Any]) -> dict[str, Any]:
     if not found:
         return lead | {"why": move_rest.DELETED}
     going: dict[str, str] = json.loads(found[3]) if found[3] else {}
-    # T3 gives an entry that somebody has deleted another title.
-    lead["title"] = lead["title"] if found[1] and lead["title"] != thread else found[0]
+    # T3 calls each entry that somebody has deleted "Deleted thread". That is no name, so what is known before stays.
+    lead["title"] = lead["title"] if found[1] else found[0]
     # Whoever has moved is there, whatever became of the old entry here.
     if going.get("state") == "departed":
         lead |= {"environment": going["environmentId"], "thread": going["threadId"]}

@@ -2957,6 +2957,21 @@ def test_a_helper_hears_that_its_lead_is_gone(world: World, how: str, why: str) 
     assert f"Nobody can write to it: {why}." in told
 
 
+def test_a_lead_that_has_left_is_never_called_a_deleted_thread(world: World) -> None:
+    """T3 gives that title to each entry that somebody has deleted, and the helper would look for a thread of that name."""
+    world.thread(world.project("shop", "api"))
+    _led(world)
+    there = {"state": "departed", "environmentId": "env-b", "threadId": "new"}
+    world.set("a", "lead", handoff=there)
+    known = move.lead_of("t1")
+    assert known["title"] == "title of lead"
+    world.clear("a", "lead")
+    # Its number, where nobody has written down its name. Where somebody has, the name stays.
+    lead = move.lead_of("t1")
+    assert (lead["title"], lead["environment"], lead["thread"]) == ("lead", "env-b", "new")  # fmt: skip
+    assert move.where_is(known)["title"] == "title of lead"
+
+
 def test_a_lead_hears_if_nobody_tells_its_helper_who_it_is(world: World) -> None:
     """The greeting over there comes from the harness that is installed there."""
     world.thread(world.project("shop", "api"))
@@ -3305,13 +3320,11 @@ def test_a_lead_that_was_deleted_is_named_and_not_tried_again(
 ) -> None:
     world.thread(world.project("shop", "api"))
     _led(world)
-    gone = "UPDATE orchestration_v2_projection_threads SET deleted_at = 'x' WHERE thread_id = 'lead'"
-    world.ask("a", gone)
+    world.clear("a", "lead")
     assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
     out = capsys.readouterr().out
-    assert (
-        "its lead “title of lead” was NOT told where it is now: it was deleted\n" in out
-    )
+    # T3 has no name for it any more.
+    assert "its lead “lead” was NOT told where it is now: it was deleted\n" in out
     record = move.records(world.config)[-1]
     file = world.config.state / "moves" / f"{record['move']}.json"
     before = file.stat().st_mtime_ns
