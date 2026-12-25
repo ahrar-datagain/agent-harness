@@ -59,7 +59,8 @@ harness copies back shop 1f0c22aa91d3 --to ~/shop-stash --repo ~/shop --from /mn
 
 `--repo` is the clone. Without it the project's own folder counts, as on the machine that wrote the copy. `--from` is the
 folder of the copy if it isn't that of this machine. The name is the one in the list: a branch, the twelve signs of a stash, the
-folder of work without a branch, or an old state. If several have it, the command lists them and what to write instead.
+folder of work without a branch, or an old state. An old state can also be named by the number of its commit, because one name
+can have had many of them. If several have the name, the command lists them and what to write instead.
 
 What you get is a new folder on a new branch of that clone:
 
@@ -82,6 +83,14 @@ in `harness-copies-back.txt` in the folder that Git keeps for the new worktree:
 | `ONLY THE NUMBER OF THE COMMIT` | a repository inside this one. Its own work is a piece of its own |
 | `ITS NAME WAS LEFT OUT` | the server's version if it has the file. The copy says that there was a file with a password or key in its name, and not which |
 | `NOT AS IT WAS` | see the reason. For example, two names that this disk takes for one |
+
+At the end every file is read once more in the new folder and compared with its number in the copy, so this also finds what went
+wrong on the way.
+
+**Nothing that is set up in the clone is started**: no hook, no filter, no Git LFS. If a file of a commit has such a filter, it lies
+there as the commit has it, for Git LFS as the short text that names the large file, and the command says for how many that is so.
+To let Git write one with its filter, delete the file and call `git checkout -- FILE`. Line ends are those of the commit, whatever
+`core.autocrlf` says. Only what `.gitattributes` or the clone's own attributes want is done, and that is said too.
 
 It ends with 0 if everything is back, and with 1 if something is named or the command refused.
 

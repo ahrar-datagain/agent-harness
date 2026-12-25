@@ -484,6 +484,7 @@ def states(
     text = f"Old states of {name}, week {week}, the newest first.\n"
     text += f"{week}.files says which file goes where, for one after the other.\n"
     text += f"To bring one back: {way_back(name, 'NAME', '')}\n"
+    text += "NAME can also be the number of its commit. If several states have one name, only that says which.\n"
     for about, kept in these:
         text += f"\n{moment(int(about.get('when', 0)))}  {about['name']}  {about['commit'][:12]}"
         text += f"  {_EARLIER}\n" if about["commit"] in earlier else "\n"

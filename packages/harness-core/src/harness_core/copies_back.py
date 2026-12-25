@@ -7,15 +7,17 @@ is named, and nothing that exists is changed.
 The copy can come from another machine, so nothing in a table is believed: no number, no path and no kind of file."""
 
 import os
+import re
 import shutil
+import stat
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import BinaryIO, Final, NamedTuple
 
-from harness_core import copies, copies_text, files, paths, stopping
+from harness_core import calm_git, copies, copies_text, files, paths, stopping
 from harness_core.copies_allowed import LINK, PART, SAID
 from harness_core.copies_pieces import (
     FOLDER,
@@ -54,8 +56,14 @@ _OWN: Final = (
 _ALONE: Final = {
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_ALLOW_PROTOCOL": "",
-    "GIT_LFS_SKIP_SMUDGE": "1",
     "GIT_NO_REPLACE_OBJECTS": "1",
+}
+# What somebody has set for their own checkouts. Of line ends only what the project says in `.gitattributes` counts, and what is
+# in a submodule is a piece of its own.
+_NOT_THEIRS: Final = {
+    "core.autocrlf": "false",
+    "core.eol": "lf",
+    "submodule.recurse": "false",
 }
 _MODES: Final = ("100644", "100755", LINK, PART)
 _MOST: Final = 20
@@ -137,7 +145,12 @@ class _Copy:
                 text += "".join(f"\n  {one}" for one in self.unread[:_MOST])
             raise No(text)
         rows = [
-            f"  {table.about['repository']}  {table.about['kind']} {table.about['name']}  {self._text(at)}"
+            f"  {table.about['repository']}  {table.about['kind']} {table.about['name']}  "
+            + (
+                table.about["commit"][:12]
+                if table.about["kind"] == OLD
+                else self._text(at)
+            )
             for at, table in found
         ]
         say = "the last part of its line in place of the name"
@@ -149,6 +162,10 @@ class _Copy:
 
     def _is(self, name: str, at: Path, table: Table) -> bool:
         its = copies_text.unquoted(table.about["name"])
+        # A name can have had many old states in one week, and one text has them all.
+        if table.about["kind"] == OLD and _COMMIT.fullmatch(name):
+            if table.about["commit"].startswith(name.lower()):
+                return True
         # A folder and an old state are known by their end, and any piece by its text.
         end = table.about["kind"] in (FOLDER, OLD) and its.endswith(f"/{name}")
         return end or name in (its, table.about["name"], self._text(at))
@@ -207,6 +224,9 @@ class _Copy:
         return at, data
 
 
+_COMMIT: Final = re.compile(r"[0-9a-fA-F]{7,64}")
+
+
 def _read(at: Path) -> bytes:
     """A file and nothing else. Nobody follows a link out of the copy."""
     try:
@@ -218,10 +238,19 @@ def _read(at: Path) -> bytes:
     return data
 
 
+def _plain(at: Path) -> BinaryIO:
+    """Open a file and nothing else, also if a link or a pipe lies there."""
+    fd = os.open(at, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return open(fd, "rb")
+    os.close(fd)
+    raise OSError(f"{at}: not_regular")
+
+
 def _top(at: Path) -> bytes:
     """What stands above the files. A piece can have a hundred thousand of them, and its name stands at the top."""
     rows: list[bytes] = []
-    with at.open("rb") as file:
+    with _plain(at) as file:
         for row in file:
             rows.append(row)
             if row == b"\n":
@@ -360,7 +389,7 @@ class _Plan(NamedTuple):
     """Whether this repository has the long numbers."""
 
 
-def _plan(copy: _Copy, at: Path, table: Table, clone: Path, long: bool) -> _Plan:
+def _plan(copy: _Copy, at: Path, table: Table, git: _Git, long: bool) -> _Plan:
     kind, base = table.about["kind"], table.about["base"]
     below = copy.lines(at, table)
     files: dict[str, list[File]] = defaultdict(list)
@@ -371,14 +400,14 @@ def _plan(copy: _Copy, at: Path, table: Table, clone: Path, long: bool) -> _Plan
     if odd := files.keys() - copies_text.WHERE.keys():
         raise No(f"{at} has files that this version does not know: {', '.join(odd)}.")
 
-    layers = _Layers(_at_server(clone, base))
+    layers = _Layers(_at_server(git, base))
     line: dict[str, _Stands | None] = {}
     for _, one in below:
         line |= layers.lay(one.files, LINE)
     line_left = [*layers.left.values()]
     lost = any(one.about["lacks"] for _, one in below)
     if below and layers.sure and not lost:
-        _same_tree(clone, base, layers, below[-1][1].about["tree"], below[-1][0], long)
+        _same_tree(git, base, layers, below[-1][1].about["tree"], below[-1][0], long)
     of_own = layers.lay(own, LAST)
     own_left = [one for path, one in layers.left.items() if path in of_own]
     # A stash has its number for the files that were put aside, and other pieces for those of their commits.
@@ -386,7 +415,7 @@ def _plan(copy: _Copy, at: Path, table: Table, clone: Path, long: bool) -> _Plan
     lacks = table.about["lacks"]
     lost = lost or copies.LOST in lacks or copies_text.CUT_OFF in lacks
     if table.about["tree"] and layers.sure and not lost:
-        _same_tree(clone, base, layers, table.about["tree"], at, long)
+        _same_tree(git, base, layers, table.about["tree"], at, long)
     of_open |= layers.lay(files[UNTRACKED] if stash else files[OPEN], LAST)
     left = [
         Left("", OTHER, one.about["lacks"])
@@ -423,10 +452,10 @@ def _plan(copy: _Copy, at: Path, table: Table, clone: Path, long: bool) -> _Plan
     )
 
 
-def _at_server(clone: Path, base: str) -> dict[str, _Stands]:
+def _at_server(git: _Git, base: str) -> dict[str, _Stands]:
     if not base:
         return {}
-    raw = run_git(clone, "ls-tree", "-r", "-z", base, env=_ALONE)
+    raw = git("ls-tree", "-r", "-z", base)
     found: dict[str, _Stands] = {}
     for row in filter(None, raw.split("\0")):
         about, _, path = row.partition("\t")
@@ -445,22 +474,22 @@ def _rows(these: Mapping[str, tuple[str, str]], long: bool) -> str:
 
 
 def _same_tree(
-    clone: Path, base: str, layers: _Layers, tree: str, at: Path, long: bool
+    git: _Git, base: str, layers: _Layers, tree: str, at: Path, long: bool
 ) -> None:
     """Refuse a piece whose files don't give the number that Git had for all of them. This counts for what the files were, so
     it is also sure of a piece that lacks some. Nothing of this is written into the clone."""
     how = ("rev-parse", "--path-format=absolute", "--git-path", "objects")
-    store = run_git(clone, *how)
+    store = git(*how)
     with tempfile.TemporaryDirectory(prefix="harness-copies-") as own:
         (Path(own) / "objects").mkdir()
-        env = _ALONE | {
+        env = {
             "GIT_INDEX_FILE": f"{own}/index",
             "GIT_OBJECT_DIRECTORY": f"{own}/objects",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{store}"' if ":" in store else store,
         }
-        run_git(clone, "read-tree", base or "--empty", env=env)
-        run_git(clone, *_INDEX, data=_rows(layers.meant, long), env=env)
-        found = run_git(clone, "write-tree", "--missing-ok", env=env)
+        git("read-tree", base or "--empty", env=env)
+        git(*_INDEX, data=_rows(layers.meant, long), env=env)
+        found = git("write-tree", "--missing-ok", env=env)
     if found != tree:
         raise No(
             f"The table {at} does not give the files that Git had. Nothing was written."
@@ -472,6 +501,40 @@ _INDEX: Final = ("update-index", "-z", "--index-info")
 
 
 # --- into the clone -------------------------------------------------------------------------------------------------------
+
+
+class _Git:
+    """Git in a clone that belongs to somebody. It starts nothing that is set up there, such as a hook or a filter, and asks
+    no other machine."""
+
+    def __init__(self, clone: Path) -> None:
+        self.clone = clone
+        self._env: dict[str, str] = {}
+        self.calm(clone, files=False)
+
+    def calm(self, at: Path, *, files: bool) -> None:
+        """Look up in this folder what is set up. With `files` that is also what Git would start for the files in it."""
+        try:
+            env = calm_git.environment(at, _NOT_THEIRS, files=files)
+        except HarnessError as error:
+            raise No(f"Git can't say what is set up in {at}: {error.code}.") from None
+        # `run_git` has the rest, and who makes a commit here is always the same.
+        ours = {key: value for key, value in env.items() if key.startswith("GIT_")}
+        for key in [*ours]:
+            if key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_")):
+                del ours[key]
+        self._env = ours | _ALONE
+
+    def __call__(
+        self,
+        *args: str,
+        at: Path | None = None,
+        data: str | None = None,
+        env: Mapping[str, str] | None = None,
+        check: bool = True,
+    ) -> str:
+        env = {**self._env, **(env or {})}
+        return run_git(at or self.clone, *args, data=data, env=env, check=check)
 
 
 def back(
@@ -489,11 +552,12 @@ def back(
     at, table = copy.find(project, name)
     folder = _new(to, copy.root)
     clone, long = _clone(repo, table)
+    git = _Git(clone)
     branch = branch or _name(table)
-    _free(clone, branch)
+    _free(git, branch)
     with stopping.listening() as stop:
-        plan = _plan(copy, at, table, clone, long)
-        made = _Made(clone, folder, branch, stop.look)
+        plan = _plan(copy, at, table, git, long)
+        made = _Made(git, folder, branch, stop.look)
         try:
             done = made.all(copy, at, plan)
         except BaseException as error:
@@ -561,44 +625,64 @@ def _name(table: Table) -> str:
     return f"back/{name.removeprefix('refs/')}" if kind == OLD else name
 
 
-def _free(clone: Path, branch: str) -> None:
+def _free(git: _Git, branch: str, made: _Made | None = None) -> None:
+    """Refuse a branch that somebody has. After it was made this is asked once more, because somebody else can have begun the
+    same one at that moment: whoever looks after he has written sees the other."""
     say = "Name another one with --branch."
     # Git gives another name back for one such as `@{-1}`.
-    if run_git(clone, "check-ref-format", "--branch", branch, check=False) != branch:
+    if git("check-ref-format", "--branch", branch, check=False) != branch:
         raise No(f"{branch!r} is no name for a branch. {say}")
-    raw = run_git(clone, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")
+    raw = git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")
+    there = [
+        one for one in raw.splitlines() if not (made and made.named) or one != branch
+    ]
+    # One without a commit has no name yet. Only the folder says that somebody works on it.
+    begins = "branch refs/heads/"
+    for row in git("worktree", "list", "--porcelain", "-z").split("\0\0"):
+        at, *about = row.split("\0")
+        if made is None or at != f"worktree {made.folder}":
+            there += [one[len(begins) :] for one in about if one.startswith(begins)]
     # A Mac takes `Work` and `work` for the same.
-    for one in raw.splitlines():
+    for one in there:
         two = sorted((one.casefold(), branch.casefold()), key=len)
         if two[0] == two[1] or two[1].startswith(f"{two[0]}/"):
-            raise No(f"{clone} has a branch {one} already. {say}")
+            raise No(f"{git.clone} has a branch {one} already. {say}")
 
 
-_STAY: Final = (OLDER, ABSENT, NUMBER, NAMELESS)
+def _laid(plan: _Plan) -> dict[str, _Stands | None]:
+    """What the open files change. Of the others an older version stands there already, and of a repository inside this one
+    nothing is here."""
+    stay = (OLDER, ABSENT, NUMBER, NAMELESS)
+    left = plan.layers.left
+    return {
+        path: one
+        for path, one in plan.open.items()
+        if path not in left or left[path].what not in stay
+    }
 
 
 class _Made:
     """What one call makes in the clone and beside it, and how that goes away again if something is in the way."""
 
     def __init__(
-        self, clone: Path, folder: Path, branch: str, look: Callable[[], None]
+        self, git: _Git, folder: Path, branch: str, look: Callable[[], None]
     ) -> None:
-        self.clone, self.folder, self.branch = clone, folder, branch
+        self._git, self.folder, self.branch = git, folder, branch
         self.look = look
         self.mine = False
         self.commit = ""
         self.named = False
+        self._bits: bool | None = None
 
     def git(
         self,
         *args: str,
         at: Path | None = None,
         data: str | None = None,
-        index: str = "",
+        env: Mapping[str, str] | None = None,
     ) -> str:
         self.look()
-        env = _ALONE | ({"GIT_INDEX_FILE": index} if index else {})
-        return run_git(at or self.clone, *args, data=data, env=env)
+        return self._git(*args, at=at, data=data, env=env)
 
     def all(self, copy: _Copy, at: Path, plan: _Plan) -> Back:
         layers = (plan.line, plan.own, plan.staged)
@@ -611,8 +695,8 @@ class _Made:
                 found[one], _ = copy.data(one, plan.long)
         numbers = self._blobs({one: found[one] for one in wanted if one in found})
         self._commits(at, plan, numbers)
-        left = [*plan.left]
         self._folder()
+        by_program = self._by_program(plan)
         self._open(copy, plan)
         staged = {
             path: (one.mode, numbers.get(one, one.oid))
@@ -620,10 +704,12 @@ class _Made:
         }
         if staged:
             self.git(*_INDEX, at=self.folder, data=_rows(staged, plan.long))
-        left += self._as_it_should({*plan.open, *plan.staged})
+        other, said = self._as_it_should(copy, plan)
+        left = [*plan.left, *other]
         list_ = self._list(left)
         self._name()
-        said = _remarks(plan.table)
+        _free(self._git, self.branch, self)
+        said = [*_remarks(plan.table), *by_program, *said]
         return Back(self.folder, self.branch, self.commit, left, said, list_)
 
     def _blobs(self, these: Mapping[_Stands, Path]) -> dict[_Stands, str]:
@@ -645,8 +731,8 @@ class _Made:
         """One commit for the common line, if there is one, and one for the piece's own."""
         self.commit = plan.base
         with tempfile.TemporaryDirectory(prefix="harness-copies-") as own:
-            index = f"{own}/index"
-            self.git("read-tree", plan.base or "--empty", index=index)
+            env = {"GIT_INDEX_FILE": f"{own}/index"}
+            self.git("read-tree", plan.base or "--empty", env=env)
             about = plan.table.about
             for changes, text, left in (
                 (plan.line, _line_text(plan), plan.line_left),
@@ -658,8 +744,8 @@ class _Made:
                     path: (one.mode, numbers.get(one, one.oid)) if one else ("", "")
                     for path, one in changes.items()
                 }
-                self.git(*_INDEX, data=_rows(rows, plan.long), index=index)
-                tree = self.git("write-tree", index=index)
+                self.git(*_INDEX, data=_rows(rows, plan.long), env=env)
+                tree = self.git("write-tree", env=env)
                 on = ("-p", self.commit) if self.commit else ()
                 text = f"{text}\n{told(left, len(left))}" if left else text
                 self.commit = self.git(*_OWN, "commit-tree", tree, *on, data=text)
@@ -671,16 +757,46 @@ class _Made:
         add = ("worktree", "add", "--quiet")
         if not self.commit:
             self.git(*add, "--orphan", "-b", self.branch, str(self.folder))
+            self._git.calm(self.folder, files=True)
             return
         self.git(*add, "--detach", "--no-checkout", str(self.folder), self.commit)
+        # Other settings can count in there than in the clone.
+        self._git.calm(self.folder, files=True)
         how = ("read-tree", "--reset", "-u", "--no-sparse-checkout", "HEAD")
         self.git(*how, at=self.folder)
 
+    def _by_program(self, plan: _Plan) -> list[str]:
+        """What is said of the files that a program of the clone would have written in another way, such as Git LFS."""
+        if not self.commit:
+            return []
+        asked = ("config", "-z", "--get-regexp", r"^filter\..*\.(smudge|process)$")
+        said = self._git(*asked, at=self.folder, check=False).split("\0")
+        # It also says what we have switched off, and that is empty.
+        rows = (one.partition("\n") for one in said)
+        names = {key[7:].rpartition(".")[0] for key, _, value in rows if value}
+        if not names:
+            return []
+        ask = ("check-attr", "--stdin", "-z", "filter")
+        paths = self.git("ls-files", "-z", at=self.folder)
+        found = self.git(*ask, at=self.folder, data=paths).split("\0")
+        laid = _laid(plan)
+        its = [
+            name
+            for path, name in zip(found[::3], found[2::3], strict=False)
+            if name in names and path not in laid
+        ]
+        if not its:
+            return []
+        files = copies_text.many(len(its), "file")
+        verb = "goes" if len(its) == 1 else "go"
+        return [
+            f"{files} {verb} through a program of this clone ({', '.join(sorted({*its}))}) when Git writes them. It was not started: what "
+            "lies there is what the commit has. To let Git write one with it, delete the file and call `git checkout -- FILE`."
+        ]
+
     def _open(self, copy: _Copy, plan: _Plan) -> None:
         """The files that were in no commit, as they lay in the folder. Git has no hand in it, so no setting changes them."""
-        # An older version stands there already, and of a repository inside this one nothing is here.
-        stay = {one.path for one in plan.left if one.what in _STAY}
-        these = {path: one for path, one in plan.open.items() if path not in stay}
+        these = _laid(plan)
         # A file can take the place of a folder, and a folder that of a file.
         for path in sorted(these, key=lambda one: one.count("/"), reverse=True):
             self._clear(path)
@@ -703,7 +819,11 @@ class _Made:
         except FileNotFoundError, NotADirectoryError:
             return
         except (IsADirectoryError, PermissionError) as error:
-            raise No(f"A folder lies in the place of the file {path!r}.") from error
+            try:
+                # Git makes an empty one for a repository inside this one.
+                at.rmdir()
+            except OSError:
+                raise No(f"A folder lies in the place of {path!r}.") from error
         for above in at.relative_to(self.folder).parents:
             if above.parts:
                 with suppress(OSError):
@@ -722,13 +842,79 @@ class _Made:
         with open(fd, "wb") as file:
             file.write(data)
 
-    def _as_it_should(self, open_: set[str]) -> list[Left]:
-        """What Git finds changed in the folder although nobody changed it, such as two names that this disk takes for one."""
+    def _as_it_should(self, copy: _Copy, plan: _Plan) -> tuple[list[Left], list[str]]:
+        """Read all that lies there once more. Whatever went another way than it should, such as two names that this disk takes
+        for one, it does not count as back. The second answer is what is said of files that are as the project wants them."""
         how = ("--porcelain", "-z", "-uall", "--no-renames", "--ignore-submodules=all")
         said = self.git("status", *how, at=self.folder).split("\0")
-        odd = sorted({row[3:] for row in said if row} - open_)
-        why = "it lies in the folder in another way than in the commit"
-        return [Left(path, OTHER, why) for path in odd]
+        stands, laid = plan.layers.stands, _laid(plan)
+        odd = {row[3:] for row in said if row}
+        odd -= stands.keys() | plan.open.keys() | plan.staged.keys()
+        odd |= {path for path, one in laid.items() if not one and self._is_file(path)}
+        others: dict[str, str] = {}
+        bits = 0
+        for path, one in stands.items():
+            if one.mode == PART:
+                continue
+            self.look()
+            # Older tables don't have the number of what is left of a file.
+            its = one.is_ or number(copy.data(one, plan.long)[1], plan.long)
+            found, bit = self._lies(path, one.mode, plan.long)
+            if found != its:
+                # Only of a file of a commit has Git written what the project wants.
+                if found and one.mode != LINK and path not in laid:
+                    others[path] = its
+                else:
+                    odd.add(path)
+            elif not bit and self._keeps_bits():
+                odd.add(path)
+            else:
+                bits += not bit
+        ends = self._for_git(others)
+        odd |= others.keys() - ends
+        why = "it does not lie in the folder as it should"
+        left = [Left(path, OTHER, why) for path in sorted(odd)]
+        return left, _by_rule(len(ends), bits)
+
+    def _is_file(self, path: str) -> bool:
+        at = self.folder / path
+        return os.path.lexists(at) and (at.is_symlink() or not at.is_dir())
+
+    def _lies(self, path: str, mode: str, long: bool) -> tuple[str, bool]:
+        """The number of what lies there, and whether it can be run just as it should. No number if it is of another kind."""
+        at = self.folder / path
+        try:
+            if mode == LINK:
+                return number(os.readlink(os.fsencode(at)), long), True
+            with _plain(at) as file:
+                runs = bool(os.fstat(file.fileno()).st_mode & stat.S_IXUSR)
+                return number(file.read(), long), runs == (mode == "100755")
+        except OSError:
+            return "", True
+
+    def _for_git(self, these: Mapping[str, str]) -> set[str]:
+        """Those that are the same for Git, because it was told to write them with other line ends or in another encoding. It is
+        asked what it would make of each now, by the rules of the commit and not of an open `.gitattributes`."""
+        if not these:
+            return set()
+        ask, rules = ("hash-object", "--stdin-paths"), {"GIT_ATTR_SOURCE": self.commit}
+        paths = "".join(f"{copies_text.quoted(path)}\n" for path in these)
+        said = self.git(*ask, at=self.folder, data=paths, env=rules).split("\n")
+        pairs = zip(these.items(), said, strict=True)
+        return {path for (path, its), found in pairs if found == its}
+
+    def _keeps_bits(self) -> bool:
+        """Whether this disk knows which files can be run. Git tries it in the same way."""
+        if self._bits is None:
+            at = self.folder / ".git"
+            mode = at.stat().st_mode
+            try:
+                at.chmod(mode ^ stat.S_IXUSR)
+                self._bits = at.stat().st_mode != mode
+                at.chmod(mode)
+            except OSError:
+                self._bits = False
+        return self._bits
 
     def _list(self, left: Sequence[Left]) -> Path | None:
         if not left:
@@ -751,16 +937,17 @@ class _Made:
         """Take away what this call made, and nothing else."""
         if self.mine:
             remove = ("worktree", "remove", "--force", "--force", str(self.folder))
-            run_git(self.clone, *remove, env=_ALONE, check=False)
+            self._git(*remove, check=False)
             shutil.rmtree(self.folder, ignore_errors=True)
             how = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-            for one in (Path(run_git(self.clone, *how)) / "worktrees").glob("*/gitdir"):
+            for one in (Path(self._git(*how)) / "worktrees").glob("*/gitdir"):
                 with suppress(OSError):
-                    if one.read_text().strip() == str(self.folder / ".git"):
+                    its = os.fsdecode(one.read_bytes()).removesuffix("\n")
+                    if its == str(self.folder / ".git"):
                         shutil.rmtree(one.parent)
         if self.named:
             ref = f"refs/heads/{self.branch}"
-            run_git(self.clone, "update-ref", "-d", ref, self.commit, check=False)
+            self._git("update-ref", "-d", ref, self.commit, check=False)
 
 
 # --- what is said ---------------------------------------------------------------------------------------------------------
@@ -786,6 +973,22 @@ def _line_text(plan: _Plan) -> str:
         "The files of the commits on which this and other pieces stand and that the server lacked, in one commit. What they\n"
         f"said is in the copy, in the folder lines/:\n\n{names}"
     )
+
+
+def _by_rule(ends: int, bits: int) -> list[str]:
+    said: list[str] = []
+    if ends:
+        verb = "has" if ends == 1 else "have"
+        said.append(
+            f"{copies_text.many(ends, 'file')} {verb} other line ends or another encoding than in the commit, because the attributes of "
+            "the project or of this clone want it. For Git nothing is changed."
+        )
+    if bits:
+        verb = "is" if bits == 1 else "are"
+        said.append(
+            f"This disk does not know which files can be run. {copies_text.many(bits, 'file')} {verb} not as before in this."
+        )
+    return said
 
 
 def _remarks(table: Table) -> list[str]:
@@ -831,8 +1034,12 @@ def summary(done: Back) -> str:
     if not done.left:
         text = f"Everything is back, {where}.\n"
     else:
-        files = copies_text.many(len({one.path for one in done.left}), "file")
-        verb = "is" if files == "1 file" else "are"
-        text = f"NOT EVERYTHING IS BACK. {files} {verb} not as before. All else is back, {where}.\n\n"
+        # What a table lacks as a whole has no path.
+        n = len({one.path for one in done.left if one.path})
+        some = (
+            f" {copies_text.many(n, 'file')} {'is' if n == 1 else 'are'} not as before."
+        )
+        some = f"{some if n else ''} All else is back, {where}."
+        text = f"NOT EVERYTHING IS BACK.{some}\n\n"
         text += f"{told(done.left)}\nAll names: {done.list_}\n"
     return text + "".join(f"\n{one}\n" for one in done.remarks)

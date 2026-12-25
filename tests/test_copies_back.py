@@ -396,6 +396,35 @@ def test_what_the_copy_lacks_is_named_with_where_the_older_one_is_from(
     assert "OLDER VERSION FROM ITS LAST COMMIT" in out
 
 
+def test_a_staged_version_that_is_not_in_the_copy_keeps_no_open_file_back(
+    repo: Repo,
+) -> None:
+    """The one that was staged is too large, and the one in the folder is not. That one is the work of today."""
+    repo.commit("gone.py", "1\n")
+    repo.commit("same.py", "1\n")
+    repo.published()
+    folder = repo.branch("work")
+    names = ("app.py", "new.py", "gone.py", "same.py")
+    for name in names:
+        repo.write(name, "x" * 2_500_000, folder)
+    repo("add", *names, at=folder)
+    repo.write("app.py", "good\n", folder)
+    repo.write("new.py", "good\n", folder)
+    (folder / "gone.py").unlink()
+    copied()
+    clone = cloned(repo)
+    done = back("work", clone)
+    here = lies(done.folder)
+    assert here["app.py"][1] == here["new.py"][1] == b"good\n"
+    assert "gone.py" not in here
+    # This one was staged as it lay there, and only the older version is known.
+    assert here["same.py"][1] == b"1\n"
+    assert ("same.py", OLDER, FROM_SERVER) in left(done)
+    assert [one for one in left(done) if one[1] == ABSENT] == [
+        (name, ABSENT, "") for name in ("app.py", "gone.py", "new.py")
+    ]
+
+
 def test_an_older_version_from_the_common_line(repo: Repo) -> None:
     repo.commit("a.csv", "1\n")
     repo.published()
@@ -566,6 +595,45 @@ def test_work_in_a_submodule_and_the_commit_of_it_that_was_staged(
     assert (lies(repo.at), state(repo, sub)) == before
 
 
+def test_a_submodule_whose_folder_is_gone(inside: tuple[Repo, Path]) -> None:
+    repo, sub = inside
+    shutil.rmtree(sub)
+    copied()
+    done = back("main", cloned(repo), branch="again")
+    assert not done.left and lies(done.folder) == lies(repo.at)
+    assert state(repo, done.folder) == state(repo, repo.at)
+
+
+def test_a_clone_that_goes_into_its_submodules_by_itself(
+    inside: tuple[Repo, Path], tmp_path: Path
+) -> None:
+    """What is set up in there counts only in there, and what is in there is a piece of its own."""
+    repo, _ = inside
+    folder = repo.branch("work")
+    repo.commit("a.py", "1\n", folder)
+    copied()
+    clone = cloned(repo)
+    allow = "-c", "protocol.file.allow=always"
+    clone("checkout", "-q", "--detach", "origin/main")
+    clone(*allow, "submodule", "update", "-q", "--init")
+    clone("config", "submodule.recurse", "true")
+    sub, ran = clone.at / "sub", tmp_path / "ran"
+    clone("config", "filter.in.smudge", f"echo in >> {ran}; cat", at=sub)
+    clone("config", "hook.in.command", f"echo hook >> {ran}", at=sub)
+    clone("config", "hook.in.event", "post-index-change", at=sub)
+    its = Path(clone("rev-parse", "--absolute-git-dir", at=sub)) / "info"
+    its.mkdir(exist_ok=True)
+    (its / "attributes").write_text("* filter=in\n")
+    before = state(clone, sub), lies(sub)
+    assert "hook" in ran.read_text()
+    ran.unlink()
+    done = back("work", clone)
+    assert not done.left and not ran.exists()
+    assert not [*(done.folder / "sub").iterdir()]
+    assert (state(clone, sub), lies(sub)) == before
+    assert lies(done.folder)["a.py"][1] == b"1\n"
+
+
 def test_a_file_whose_name_was_left_out(repo: Repo) -> None:
     """The copy says that there was one. Nobody can say which, so whatever the server has under that name stays."""
     for name in ("changed", "gone"):
@@ -715,6 +783,36 @@ def test_a_name_that_nobody_or_several_have(repo: Repo, t3: T3) -> None:
     assert done.branch == "refs/keep/work"
 
 
+def test_two_old_states_of_one_name(repo: Repo) -> None:
+    """A name that a project moves on keeps many states in one week. Each has its commit."""
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    folder = repo.branch("work")
+    commits: list[str] = []
+    for n in (1, 2):
+        repo.commit("a.py", f"{n}\n", folder)
+        commits.append(repo("rev-parse", "HEAD", at=folder))
+        repo("update-ref", "refs/keep/snap", "HEAD", at=folder)
+        repo("reset", "-q", "--hard", "main", at=folder)
+        root, _ = copied()
+    clone = cloned(repo)
+    for name in ("snap", "refs/keep/snap"):
+        with pytest.raises(No, match="the last part of its line") as said:
+            back(name, clone)
+        for commit in commits:
+            assert f"  old state refs/keep/snap  {commit[:12]}\n" in f"{said.value}\n"
+    (week,) = (root / "old").rglob("*.txt")
+    text = week.read_text()
+    assert "NAME can also be the number of its commit" in text
+    for n, commit in enumerate(commits, 1):
+        assert commit[:12] in text
+        done = back(commit[:12], clone, f"to{n}", branch=f"b{n}")
+        assert lies(done.folder)["a.py"][1] == f"{n}\n".encode()
+        again = back(commit, clone, f"all{n}", branch=f"c{n}")
+        assert tree(clone, again.folder) == tree(clone, done.folder)
+    # A few signs could be a word, and so are not taken for a commit.
+    nothing(clone, lambda: back(commits[0][:6], clone), "is called")
+
+
 def test_a_branch_that_is_there_and_a_clone_that_does_not_fit(repo: Repo) -> None:
     repo.commit("a.py", "1\n", repo.branch("t3/work"))
     copied()
@@ -733,6 +831,48 @@ def test_a_branch_that_is_there_and_a_clone_that_does_not_fit(repo: Repo) -> Non
     at = clone.at.parent / "home"
     done = copies_back.back(paths.resolve(), "shop", "t3/work", at, branch="again")
     assert repo("rev-parse", "again") == done.commit
+
+
+def test_a_branch_that_only_a_folder_has(repo: Repo) -> None:
+    """Of a branch without a commit there is no name yet, and still somebody works on it."""
+    repo.commit("a.py", "1\n", repo.branch("t3/work"))
+    copied()
+    clone = cloned(repo)
+    other = clone.at.parent / "other"
+    clone("worktree", "add", "-q", "--orphan", "-b", "t3/work", str(other))
+    before = (clone.at / ".git/worktrees/other/HEAD").read_bytes()
+    nothing(clone, lambda: back("t3/work", clone), "has a branch t3/work")
+    nothing(clone, lambda: back("t3/work", clone, branch="T3/Work/x"), "has a branch")
+    assert (clone.at / ".git/worktrees/other/HEAD").read_bytes() == before
+    assert back("t3/work", clone, branch="free").branch == "free"
+
+
+def test_two_that_begin_the_same_branch_at_once(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other one began it after this one had looked."""
+    repo("remote", "remove", "origin")
+    folder = repo.at.parent / "new"
+    repo("worktree", "add", "-q", "--orphan", "-b", "empty", str(folder))
+    repo.write("a.py", "1\n", folder)
+    repo.commit("b.py", "1\n", repo.branch("work"))
+    _, its = copied()
+    (empty,) = [name for name in the(its) if name.endswith("/new")]
+    clone = cloned(repo)
+    real = copies_back._Made._folder  # pyright: ignore[reportPrivateUsage]
+    for name, piece in (("one", empty), ("two", "work")):
+
+        def begins(made: Any, name: str = name) -> None:
+            add = ("worktree", "add", "-q", "--orphan", "-b", made.branch)
+            clone(*add, str(clone.at.parent / name))
+            real(made)
+
+        monkeypatch.setattr(copies_back._Made, "_folder", begins)  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(No, match="has a branch"):
+            back(piece, clone, f"to-{name}")
+        assert not (clone.at.parent / f"to-{name}").exists()
+        assert (clone.at.parent / name).is_dir()
+        assert not clone("for-each-ref", "refs/heads/work", "refs/heads/back")
 
 
 def broken(root: Path, at: str, old: str, new: str) -> Callable[[], None]:
@@ -813,6 +953,9 @@ def test_a_table_that_lost_its_end_gives_what_is_left_of_it(repo: Repo) -> None:
         assert done.left[0].why == copies_text.CUT_OFF
         assert {*lies(done.folder)} == {"app.py"} | there, n
         assert "NOT AS IT WAS" in copies_back.summary(done)
+        # The table is no file, so only files count that are named.
+        told = copies_back.summary(done).splitlines()[0]
+        assert told.startswith("NOT EVERYTHING IS BACK. All else is back, in "), n
     for end in (raw.index(b"\nfiles\t") + 1, raw.index(b"base\t") + 7, 9, 0):
         at.write_bytes(raw[:end])
         nothing(clone, lambda: back("work", clone), "is called work", objects=True)
@@ -886,6 +1029,46 @@ def test_a_broken_table_keeps_no_other_piece_back(repo: Repo, how: str) -> None:
     )
 
 
+def test_a_table_that_is_only_a_link(repo: Repo, tmp_path: Path) -> None:
+    repo.commit("a.py", "1\n", repo.branch("work"))
+    root, its = copied()
+    (piece,) = the(its).values()
+    at = root / f"{piece['text']}.files"
+    (at.parent / "link.files").symlink_to(at)
+    os.mkfifo(at.parent / "pipe.files")
+    clone = cloned(repo)
+    done = back("work", clone)
+    assert not done.left
+    assert "2 tables of the copy could not be read" in done.remarks[0]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="this disk takes only text")
+@pytest.mark.parametrize("helps", [True, False])
+def test_a_folder_whose_name_is_no_text_goes_away_too(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, helps: bool
+) -> None:
+    repo.commit("a.py", "1\n", repo.branch("work"))
+    copied()
+    clone = cloned(repo)
+    name, other = os.fsdecode(b"t\xff "), os.fsdecode(b"o\xff ")
+    assert back("work", clone, name, branch="fine").folder.name == name
+    before = seen(clone.at / ".git/worktrees").keys()
+    real = move_there.run_git
+
+    def git(at: Path, *args: str, **more: Any) -> str:
+        if "status" in args:
+            raise No("the disk is full")
+        # Git does not always take away what it has made.
+        return real(at, *args, **more) if helps or "remove" not in args else ""
+
+    monkeypatch.setattr(copies_back, "run_git", git)
+    with pytest.raises(No, match="disk is full"):
+        back("work", clone, other)
+    assert not os.path.lexists(clone.at.parent / other)
+    assert (clone.at.parent / name).is_dir()
+    assert seen(clone.at / ".git/worktrees").keys() == before
+
+
 def test_an_open_file_below_a_link(repo: Repo, tmp_path: Path) -> None:
     folder = repo.branch("work")
     (tmp_path / "out").mkdir()
@@ -930,6 +1113,7 @@ def test_whatever_happens_in_the_middle_nothing_stays(
     def git(at: Path, *args: str, **more: Any) -> str:
         nonlocal armed
         now = armed and step in args and (step != "read-tree" or "-u" in args)
+        now = now and "list" not in args
         armed = armed and not now
         if now and how == "fails":
             raise No("the disk is full")
@@ -974,6 +1158,8 @@ def test_settings_of_the_clone_change_nothing(repo: Repo, tmp_path: Path) -> Non
     clone("config", "core.sparseCheckout", "true")
     (clone.at / ".git/info").mkdir(exist_ok=True)
     (clone.at / ".git/info/sparse-checkout").write_text("/none\n")
+    # So are the files of the copy called, and Git would take this for them too.
+    (clone.at / ".git/info/attributes").write_text("*.txt text\n")
     done = back("work", clone)
     assert not done.left and not (tmp_path / "ran").exists()
     here = lies(done.folder)
@@ -981,6 +1167,166 @@ def test_settings_of_the_clone_change_nothing(repo: Repo, tmp_path: Path) -> Non
     assert here["a.py"][1] == b"1\r\n2\r\n" and here["open.py"][1] == b"1\n2\n"
     assert here["both.sql"][1] == b"-- 1\r\n-- 2\r\n"
     assert tree(clone, done.folder) == tree(repo, folder)
+
+
+def test_no_program_of_the_clone_has_a_hand_in_what_comes_back(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """A filter can put anything in the place of a file and take it away again when Git compares."""
+    repo.commit(
+        ".gitattributes",
+        "*.py filter=own\n*.md filter=lfs\n*.sql filter=sql\n*.js filter=js\n",
+    )
+    repo.published()
+    folder = repo.branch("work")
+    for name in ("a.py", "b.md", "c.sql", "d.js", "e.py"):
+        repo.commit(name, "-- line1\n", folder)
+    # An open file lies there as it lay, and so does one that no filter writes.
+    repo.write("e.py", "-- line1, changed\n", folder)
+    repo.write("open.py", "-- line1\n", folder)
+    copied()
+    clone = cloned(repo)
+    ran = tmp_path / "ran"
+    for name in ("own", "lfs"):
+        for way, old, new in (
+            ("smudge", "line1", "OTHER"),
+            ("clean", "OTHER", "line1"),
+        ):
+            tell = f"echo {name}-{way} >> {ran}; sed s/{old}/{new}/"
+            clone("config", f"filter.{name}.{way}", tell)
+        clone("config", f"filter.{name}.required", "true")
+    for event in ("post-checkout", "reference-transaction", "post-index-change"):
+        clone("config", f"hook.a=b{event}.command", f"echo {event} >> {ran}")
+        clone("config", f"hook.a=b{event}.event", event)
+    clone("config", "filter.js.clean", f"echo js >> {ran}; cat")
+    # These count only in a folder beside the clone.
+    more = tmp_path / "more"
+    more.write_text(
+        f'[filter "sql"]\nsmudge = "echo sql >> {ran}; cat"\n'
+        f'[hook "more"]\nevent = post-index-change\nevent = reference-transaction\n'
+        f'event = post-checkout\ncommand = "echo more >> {ran}"\n'
+    )
+    clone("config", "includeIf.gitdir:**/worktrees/**.path", str(more))
+    done = back("work", clone)
+    assert not ran.exists() and not done.left
+    assert lies(done.folder) == lies(folder)
+    (said,) = done.remarks
+    assert said.startswith("4 files go through a program of this clone (lfs, own, sql)")
+    # Whoever wants the program lets Git write the file again.
+    (done.folder / "a.py").unlink()
+    clone("checkout", "--", "a.py", at=done.folder)
+    assert lies(done.folder)["a.py"][1] == b"-- OTHER\n"
+
+
+def test_line_ends_are_those_of_the_commit(repo: Repo) -> None:
+    """What somebody has set for his own checkouts makes no difference here. What the project wants does, and it is said."""
+    rules = "*.bat text eol=crlf\n*.sql working-tree-encoding=UTF-16LE\n"
+    repo.commit(".gitattributes", rules)
+    repo.published()
+    folder = repo.branch("work")
+    for name in ("a.py", "b.bat", '"q\n\xe4.bat'):
+        repo.commit(name, "1\n2\n", folder)
+    repo.write("c.sql", "--1\n".encode("utf-16-le"), folder)
+    repo("add", "c.sql", at=folder)
+    repo("commit", "-q", "-m", "x", at=folder)
+    # Whoever changes the rules has not yet written all files anew.
+    repo.write(".gitattributes", rules.partition("\n")[2], folder)
+    repo.write("open.py", "1\n2\n", folder)
+    copied()
+    clone = cloned(repo)
+    clone("config", "core.autocrlf", "true")
+    clone("config", "core.eol", "crlf")
+    done = back("work", clone)
+    here = lies(done.folder)
+    assert here["a.py"][1] == here["open.py"][1] == b"1\n2\n"
+    assert here["b.bat"][1] == b"1\r\n2\r\n"
+    assert here['"q\n\xe4.bat'][1] == b"1\r\n2\r\n"
+    assert here["c.sql"][1] == "--1\n".encode("utf-16-le")
+    assert not done.left
+    (said,) = done.remarks
+    assert said.startswith("3 files have other line ends or another encoding")
+
+
+def _no_change(_at: Path, _mode: int) -> None:
+    pass
+
+
+def _refused(_at: Path, _mode: int) -> None:
+    raise PermissionError("no such marks here")
+
+
+@pytest.mark.parametrize("disk", [None, _no_change, _refused])
+def test_a_disk_that_does_not_know_what_can_be_run(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, disk: Any
+) -> None:
+    """A disk of Windows has no such mark. To name every file for it would hide what matters."""
+    folder = repo.branch("work")
+    for name in ("run.sh", "open.sh", "a.py"):
+        repo.write(name, "1\n", folder)
+        (folder / name).chmod(0o755)
+    repo("add", "run.sh", at=folder)
+    repo("commit", "-q", "-m", "x", at=folder)
+    copied()
+    clone = cloned(repo)
+    clone("config", "core.fileMode", "false")
+    real = copies_back._Made._open  # pyright: ignore[reportPrivateUsage]
+
+    def lost(made: Any, copy: Any, plan: Any) -> None:
+        real(made, copy, plan)
+        for name in ("run.sh", "open.sh"):
+            (made.folder / name).chmod(0o644)
+        if disk:
+            monkeypatch.setattr(Path, "chmod", disk)
+
+    monkeypatch.setattr(copies_back._Made, "_open", lost)  # pyright: ignore[reportPrivateUsage]
+    done = back("work", clone)
+    if not disk:
+        assert left(done) == [("open.sh", OTHER, ""), ("run.sh", OTHER, "")]
+        assert not done.remarks and (done.folder / ".git").stat().st_mode & 0o111 == 0
+        return
+    assert not done.left
+    (said,) = done.remarks
+    assert said.startswith("This disk does not know which files can be run. 2 files")
+
+
+def test_what_lies_there_in_the_end_is_compared_with_the_copy(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever goes wrong on the way, it does not count as back."""
+    folder = repo.branch("work")
+    repo.commit(".gitattributes", "open.py text\n", folder)
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        repo.commit(name, "1\n", folder)
+    repo.commit("c.py", "", folder)
+    for name in ("b.py", "open.py", "late.py"):
+        repo.write(name, "2\n", folder)
+    (folder / "d.py").unlink()
+    (folder / "to.py").symlink_to("a.py")
+    copied()
+    clone = cloned(repo)
+    # Then `git status` sees nothing of all this.
+    clone("config", "core.ignoreStat", "true")
+    real = copies_back._Made._open  # pyright: ignore[reportPrivateUsage]
+
+    def other(made: Any, copy: Any, plan: Any) -> None:
+        real(made, copy, plan)
+        repo.write("a.py", "3\n", made.folder)
+        repo.write("open.py", "2\r\n", made.folder)
+        repo.write("d.py", "1\n", made.folder)
+        repo.write("odd.py", "1\n", made.folder)
+        (made.folder / "late.py").unlink()
+        (made.folder / "app.py").unlink()
+        # Read as a file, a pipe is as empty as this one was.
+        (made.folder / "c.py").unlink()
+        os.mkfifo(made.folder / "c.py")
+        (made.folder / "b.py").chmod(0o755)
+        (made.folder / "to.py").unlink()
+        repo.write("to.py", "a.py", made.folder)
+
+    monkeypatch.setattr(copies_back._Made, "_open", other)  # pyright: ignore[reportPrivateUsage]
+    done = back("work", clone)
+    names = "a.py app.py b.py c.py d.py late.py odd.py open.py to.py".split()
+    assert left(done) == [(name, OTHER, "") for name in names]
 
 
 def test_a_clone_without_a_checkout_and_one_of_its_folders(repo: Repo) -> None:
