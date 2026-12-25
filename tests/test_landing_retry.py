@@ -25,6 +25,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    receipts,
     verify,
 )
 from harness_core.errors import value_free_main
@@ -233,7 +234,8 @@ def test_what_is_gone_lands_if_its_test_is_green(
 ) -> None:
     git(tested, "rm", "-q", "bar.py")
     git(tested, "commit", "-qm", "gone")
-    assert not lands(cfg, root, run_tests=True)["applied"]
+    [reason] = lands(cfg, root, run_tests=True, cleanup=False)["reasons"]
+    assert "Run harness land --run-tests with the path" in reason
     landed = lands(cfg, root, str(tested), run_tests=True, cleanup=False)
     assert landed["applied"] and land._NO_TEST not in landed["warnings"]  # pyright: ignore[reportPrivateUsage]
 
@@ -254,34 +256,179 @@ def test_a_test_that_goes_with_its_line_in_the_settings_is_not_asked_for(
     assert landed["applied"] and land._NO_TEST in landed["warnings"]  # pyright: ignore[reportPrivateUsage]
 
 
-@pytest.mark.parametrize("inside", [True, False])
-def test_in_a_folder_of_several_repositories_it_is_the_same(
-    cfg: paths.HarnessPaths, root: Path, tested: Path, inside: bool
+def test_a_test_that_did_not_run_is_named(
+    cfg: paths.HarnessPaths, root: Path, tested: Path
 ) -> None:
-    """A run from the folder names the files with the name of the repository, and one in the checkout without."""
-    around = root.parent / "around"
-    around.mkdir()
-    (around / "t3.json").write_text("{}")
-    git(root, "worktree", "remove", "--force", str(tested))
-    api = root.rename(around / "api")
-    git(api, "switch", "-q", "topic")
-    commit(api, "new.py", "X=1")
-    at, files = (api, ["new.py"]) if inside else (around, ["api/new.py"])
-    failed = verify.verify_changed(cfg, at, ACTOR, files, run_tests=False, whole_tree=True)  # fmt: skip
+    commit(root, ".harness.toml", '[verify.mappings]\n"new.py" = ["tests/check_new.py"]')  # fmt: skip
+    commit(root, "tests/check_new.py", "def test_it():\n    pass")
+    commit(root, "new.py", "X = 1")
+    git(root, "update-ref", LINE, "HEAD")
+    git(tested, "reset", "-q", "--hard", "main")
+    git(tested, "rm", "-q", "new.py")
+    git(tested, "commit", "-qm", "gone")
+    [reason] = lands(cfg, root, str(tested), run_tests=True, cleanup=False)["reasons"]
+    assert reason.startswith("tests/check_new.py belongs to what")
+
+
+def rewrite(cfg: paths.HarnessPaths, place: Path, **columns: object) -> None:
+    """The newest run that this folder keeps gets other values."""
+    with receipts.open_db(cfg, place, write=True) as db:
+        db.execute(
+            f"UPDATE receipts SET {', '.join(f'{one}=?' for one in columns)}"
+            " WHERE rowid=(SELECT MAX(rowid) FROM receipts)",
+            (*columns.values(),),
+        )
+
+
+@pytest.fixture
+def fails(tested: Path) -> Path:
+    """While this file is there, the test of `foo.py` on the branch fails."""
+    there = tested.parent / "fails"
+    commit(tested, "tests/test_foo.py", f'import pathlib\n\nTHERE = "{there}"\n\n\ndef test_it():\n    assert not pathlib.Path(THERE).exists()')  # fmt: skip
+    commit(tested, "foo.py", "X = 2")
+    return there
+
+
+@pytest.mark.parametrize("unread", ["files", "tests"])
+def test_a_failed_run_that_does_not_say_all_is_not_made_good_by_any_other(
+    cfg: paths.HarnessPaths, root: Path, tested: Path, unread: str
+) -> None:
+    commit(tested, "new.py", "X = 1")
+    commit(tested, "note", "new")
+    ran = verify.verify_changed(cfg, tested, ACTOR, ["new.py", "tests/test_bar.py"])
+    steps: list[dict[str, Any]] = ran["steps"]
+    for step in steps:
+        step["ok"] = step["name"] != "pytest-mapped"
+        step.pop("execution", None)
+    if unread == "files":
+        rewrite(cfg, tested, ok=0, targets_json="no list", steps_json="[]")
+    else:
+        rewrite(cfg, tested, ok=0, steps_json=json.dumps(steps))
+    files = ["note"] if unread == "files" else ["new.py", "tests/test_bar.py"]
+    assert verify.verify_changed(cfg, tested, ACTOR, files, run_tests=False)["ok"]
+    [reason] = lands(cfg, root, run_tests=True, cleanup=False)["reasons"]
+    again = shlex.split(reason.split(" -- ")[1].removesuffix("."))
+    assert "failed on this tree" in reason
+    assert verify.verify_changed(cfg, tested, ACTOR, again, use_cache=False)["ok"]
+    assert lands(cfg, root, run_tests=True, cleanup=False)["applied"]
+
+
+@pytest.mark.parametrize("path", ["foo.py", "new.py"])
+def test_what_failed_in_a_whole_file_is_not_made_good_by_a_look_at_its_new_lines(
+    cfg: paths.HarnessPaths, root: Path, tested: Path, path: str
+) -> None:
+    commit(root, path, "import os\n\nX = 1")
+    git(root, "update-ref", LINE, "HEAD")
+    git(tested, "reset", "-q", "--hard", "main")
+    commit(tested, path, "import os\n\nX = 1\nY = 2")
+    [reason] = lands(cfg, root, str(tested), run_tests=True, cleanup=False)["reasons"]
+    assert reason == "verify-changed checks failed."
+    assert verify.verify_changed(cfg, tested, ACTOR, [path])["ok"]
+    [reason] = lands(cfg, root, run_tests=True, cleanup=False)["reasons"]
+    assert "failed on this tree" in reason and "harness verify" not in reason
+    assert "Run harness land --run-tests with the path" in reason
+    commit(tested, path, "X = 1\nY = 2")
+    assert lands(cfg, root, str(tested), run_tests=True, cleanup=False)["applied"]
+
+
+@pytest.fixture
+def around(root: Path, tested: Path) -> Path:
+    """A folder with the repositories `api`, which has the tests, and `web`. The branch of `api` is checked out outside."""
+    folder = root.parent / "around"
+    (folder / "web").mkdir(parents=True)
+    (folder / "t3.json").write_text("{}")
+    api = root.rename(folder / "api")
+    git(api, "worktree", "repair", str(tested))
+    (api / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    git(folder / "web", "init", "-q", "-b", "main")
+    git(folder / "web", "config", "user.email", "user@example.org")
+    git(folder / "web", "config", "user.name", "Writer")
+    commit(folder / "web", "bar.py", "X = 1")
+    return folder
+
+
+def from_around(cfg: paths.HarnessPaths, around: Path, *files: str, whole: bool = False) -> dict[str, Any]:  # fmt: skip
+    """A run in the folder around, while `api` is where its branch is."""
+    git(around / "api", "switch", "-q", "--detach", "topic")
+    ran = verify.verify_changed(cfg, around, ACTOR, files, whole_tree=whole)
+    git(around / "api", "switch", "-q", "main")
+    return ran
+
+
+def test_a_good_run_counts_in_whichever_store_it_is(
+    cfg: paths.HarnessPaths, around: Path, tested: Path, fails: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # fmt: skip
+    def by_path(apply: bool = True) -> dict[str, Any]:
+        return land.land_branch(cfg, around, ACTOR, str(tested), repo_rel="api", run_tests=True, cleanup=False, apply=apply)  # fmt: skip
+
+    fails.touch()
+    failed = from_around(cfg, around, "api/foo.py")
     assert not failed["ok"], failed
-    git(api, "switch", "-q", "main")
+    fails.unlink()
+    at = failed["receipt"]["created_at"]
+    rewrite(cfg, around, created_at=at - 5)
+    # The run that a landing makes itself is enough.
+    ready = by_path(apply=False)
+    assert ready["verdict"] == "READY", ready["reasons"]
+    # In the same second nobody can say which of the two was later.
+    rewrite(cfg, around, created_at=at + 3600)
+    [reason] = by_path()["reasons"]
+    rewrite(cfg, tested, created_at=at - 5)
+    rewrite(cfg, around, created_at=at - 5)
+    assert by_path()["reasons"] == [reason]
+    # The command that it names, run as printed.
+    monkeypatch.chdir(tested)
+    said = reason.split("In the source checkout, run ")[1].removesuffix(".")
+    assert said == "harness verify --no-cache -- foo.py tests/test_foo.py"
+    assert value_free_main(lambda: harness_cli.main(shlex.split(said)[1:])) == 0
+    landed = by_path()
+    assert landed["applied"], landed["reasons"]
 
-    def reason() -> str:
-        said = land.land_branch(cfg, around, ACTOR, "topic", repo_rel="api", run_tests=True, apply=True)  # fmt: skip
-        assert not said["applied"], said
-        return str(said["reasons"])
 
-    assert "failed on this tree" in reason()
-    git(api, "switch", "-q", "topic")
-    git(api, "rm", "-q", "foo.py")
-    git(api, "commit", "-qm", "gone")
-    git(api, "switch", "-q", "main")
-    assert "--run-tests requires a worktree path" in reason()
+@pytest.mark.parametrize(
+    ("red", "whole"), [("web", True), ("web", False), ("api", False), ("both", True)]
+)
+def test_a_failure_of_another_repository_does_not_count(
+    cfg: paths.HarnessPaths, around: Path, tested: Path, fails: Path, red: str, whole: bool
+) -> None:  # fmt: skip
+    assert verify.verify_changed(cfg, tested, ACTOR, ["foo.py", "tests/test_foo.py"])["ok"]  # fmt: skip
+    if red != "api":
+        (around / "web/bar.py").write_text("import os\n")
+    if red != "web":
+        fails.touch()
+    ran = from_around(cfg, around, "api/foo.py", "web/bar.py", whole=whole)
+    assert not ran["ok"], ran
+    fails.unlink(missing_ok=True)
+    rewrite(cfg, around, created_at=ran["receipt"]["created_at"] + 3600)
+    landed = lands(cfg, around, str(tested), repo_rel="api", run_tests=True, cleanup=False)  # fmt: skip
+    assert landed["applied"] is (red == "web"), landed["reasons"]
+    assert red == "web" or "-- foo.py tests/test_foo.py." in str(landed["reasons"])
+
+
+@pytest.mark.parametrize("how", ["gone", "a style", "settings around"])
+def test_in_a_folder_of_several_repositories_it_is_the_same(
+    cfg: paths.HarnessPaths, around: Path, tested: Path, how: str
+) -> None:
+    commit(tested, "new.py", "X=1" if how == "a style" else "X = 1")
+    if how == "gone":
+        git(tested, "rm", "-q", "foo.py")
+        git(tested, "commit", "-qm", "gone")
+    if how == "settings around":
+        (around / ".harness.toml").write_text('[verify.mappings]\n"api/new.py" = ["api/tests/test_shared.py"]\n')  # fmt: skip
+        commit(tested, "tests/test_shared.py", RED.replace("== 1", "== 3"))
+    for source in (str(tested), "topic", git(tested, "rev-parse", "HEAD")):
+        said = lands(cfg, around, source, repo_rel="api", run_tests=True, cleanup=False)
+        assert not said["applied"] and said["reasons"], said
+    if how == "a style":
+        git(around / "api", "worktree", "remove", "--force", str(tested))
+        # A run in the folder around counts as well as one in the checkout.
+        with receipts.open_db(cfg, around / "api", write=True) as db:
+            db.execute("DELETE FROM receipts")
+        assert not from_around(cfg, around, "api/new.py", whole=True)["ok"]
+        said = lands(
+            cfg, around, "topic", repo_rel="api", run_tests=True, cleanup=False
+        )
+        assert "failed on this tree" in str(said["reasons"]), said
 
 
 @pytest.mark.parametrize("another", [False], ids=["alone"])

@@ -703,6 +703,13 @@ def verify_changed(
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
     for write in pending:
         write()
+    # The repositories in this folder that something has failed in. Empty text: it can be any of them.
+    failed_in = {"" if s.name == "test-plan" else s.repo for s in steps if not s.ok}
+    if comparison.errors:
+        failed_in.add("")
+    if lines := [str(row["path"]) for row in (*findings, *comparison.new)]:
+        places = group_by_repo(ws, lines, include_missing=True)
+        failed_in.update(at.relative_to(ws).as_posix() for at in places)
     saved_receipt = receipts.save_receipt(
         config,
         ws,
@@ -716,6 +723,7 @@ def verify_changed(
         run_tests=(run_tests and tests_executed),
         unselected_importers=gaps["count"],
         proof_plan=live_plan,
+        failed_in=failed_in,
     )
     actionable = receipts.format_actionable_failures(
         sensor_findings=finding_dicts,

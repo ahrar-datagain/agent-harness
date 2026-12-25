@@ -164,8 +164,11 @@ A landing with `--run-tests` asks the source commit which tests belong to it, by
 the settings that hold here and by its own `.harness.toml`. A deleted file, both
 names of a renamed one and a path that gets other tests there count as changed.
 Each of these tests has to have run. A failed check of the same content stops the
-landing until a newer one passes with the same files and tests. Only if there is
-neither, it lands and says that no test belongs to it.
+landing until a newer one passes with the same files and tests, in the checkout or
+in the folder around several repositories. A failure in another repository alone
+does not count. A landing by path reads whole files, and `harness verify` compares
+lines, so what failed there in a whole file needs a landing by path to pass. Only if
+no test belongs to it and no check has failed, it lands and says so.
 
 ## Deleted paths in strict checks
 

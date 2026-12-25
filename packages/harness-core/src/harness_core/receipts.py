@@ -1430,6 +1430,7 @@ def save_receipt(
     run_tests: bool = True,
     unselected_importers: int | None = None,
     proof_plan: dict[str, Any] | None = None,
+    failed_in: Collection[str] = (),
     now: int | None = None,
 ) -> dict[str, Any]:
     """Persist a verification attempt and step history in one SQLite transaction."""
@@ -1445,6 +1446,8 @@ def save_receipt(
             if ok and not run_tests
             else {"version": 1, "reason": "unknown"}
         )
+    if failed_in:
+        proof_plan = proof_plan | {"failed_in": sorted(failed_in)}
     plan_json = json.dumps(_stored_plan(proof_plan), separators=(",", ":"))
 
     step_rows = [
@@ -1530,6 +1533,10 @@ def save_receipt(
         return _row_to_receipt(row)
 
 
+# The steps that run tests.
+_TESTERS: Final = frozenset({"pytest-mapped", "node-test"})
+
+
 def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
     """Return True iff the receipt recorded at least one executed passing test step."""
     if rec.get("ok") is False or not rec.get("run_tests"):
@@ -1547,7 +1554,7 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
             continue
         if step.get("ok") is not True:
             return False
-        if name in ("pytest-mapped", "node-test") and (
+        if name in _TESTERS and (
             step.get("status") != "passed" or not step.get("plan_hash")
         ):
             return False
@@ -1556,58 +1563,106 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
 
 
 def tests_given(rec: Mapping[str, Any], repo: str = "") -> set[str]:
-    """The test files that a run was given, as each step names them from its repository. If it passed, all of them ran."""
+    """The test files that a run was given, as each step names them from its repository. If it passed, all of them ran.
+
+    With them the name of each step that runs tests: an older build has not always recorded which.
+    """
     found: set[str] = set()
     for step in cast(list[dict[str, Any]], rec.get("steps") or []):
-        did = cast(dict[str, Any], step.get("execution") or {})
-        if (count := did.get("selected_count")) and repo in ("", step.get("repo")):
-            found.update(did.get("selected") or step["command"][-count:])
+        if step.get("name") in _TESTERS and repo in ("", step.get("repo")):
+            found.add(step["name"])
+            did = cast(dict[str, Any], step.get("execution") or {})
+            if count := did.get("selected_count"):
+                found.update(did.get("selected") or step["command"][-count:])
     return found
 
 
 def failed_on(
     config: paths.HarnessPaths,
-    workspace: Path,
+    places: Mapping[Path, str],
     tree: str,
     changed: Collection[str],
-    member: str = "",
 ) -> dict[str, Any] | None:
     """The newest failed run on this content that was given one of these files, and that no later one has made good.
 
-    A later one has if it passed, and was given all that the failed one was: its files and its tests. A run in the
-    folder around several repositories names the files of this one below `member`.
+    A later one has if it passed, and was given all that the failed one was: its files and its tests. Where nobody can
+    name these files, it needs all of `changed`. What failed in whole files, only a run that reads whole files makes good.
+
+    `places` are the folders that keep runs of this repository, each with the path that the repository has there. A run
+    in a folder around several can have failed for another of them alone. In one store the later row is the later run.
+    Between two only the clock can say, and in the same second the failure counts.
+
+    The answer has in `again` what a run needs to make it good, and in `whole` whether it has to read whole files.
     """
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return None
-        columns = [row["name"] for row in conn.execute("PRAGMA table_info(receipts)")]
-        several = "instr(trees_json, :tree)" if "trees_json" in columns else "0"
-        rows = conn.execute(
-            f"SELECT * FROM receipts WHERE tree_sha=:tree OR {several} ORDER BY rowid DESC",
-            {"tree": tree},
-        ).fetchall()
+    failed: list[dict[str, Any]] = []
+    passed: list[dict[str, Any]] = []
+    for place, member in places.items():
+        with open_db(config, place) as conn:
+            if conn is None:
+                continue
+            columns = [
+                row["name"] for row in conn.execute("PRAGMA table_info(receipts)")
+            ]
+            several = "instr(trees_json, :tree)" if "trees_json" in columns else "0"
+            rows = conn.execute(
+                f"SELECT rowid AS n, * FROM receipts WHERE tree_sha=:tree OR {several}",
+                {"tree": tree},
+            ).fetchall()
+        inside, over = f"{member}/" if member else "", ("", member, *_above(member))
+        for row in rows:
+            run = _row_to_receipt(row)
+            named = {str(one) for one in run["targets"]}
+            given = {
+                "" if one in over else one.removeprefix(inside)
+                for one in named
+                if one in over or one.startswith(inside)
+            }
+            tests = tests_given(run, member)
+            whole = not run["policy_hash"].startswith("quick-")
+            run |= {"at": (place, row["n"]), "whole": whole}
+            if run["ok"]:
+                passed.append(run | {"given": given, "tests": tests})
+                continue
+            plan: dict[str, Any] = run["proof_plan"] or {}
+            blamed = plan.get("failed_in")
+            if member and blamed is not None and {"", member}.isdisjoint(blamed):
+                continue
+            # It was given one of them by its name, or a folder above it.
+            if named and all(given.isdisjoint(("", x, *_above(x))) for x in changed):
+                continue
+            named_all = bool(given) and "" not in given
+            bad = {
+                one.get("name")
+                for one in run["steps"]
+                if one.get("ok") is not True and member in ("", one.get("repo"))
+            }
+            # These two compare lines in a run that is not whole. All other steps are the same in both.
+            compared = run["sensor_findings"] or bad & {"ruff-format", "ruff-check"}
+            failed.append(
+                run
+                | {
+                    "whole": whole and bool(compared or not bad),
+                    "files": given if named_all else {*changed},
+                    "named": named_all,
+                    "tests": tests,
+                }
+            )
 
-    def holds(given: set[str], path: str) -> bool:
-        return not given.isdisjoint(("", path, *_above(path)))
+    def good(bad: dict[str, Any], run: dict[str, Any]) -> bool:
+        (place, n), (there, m) = bad["at"], run["at"]
+        had = run["given"] if bad["named"] else run["given"] | run["tests"]
+        return (
+            (m > n if place == there else run["created_at"] > bad["created_at"])
+            and (run["whole"] or not bad["whole"])
+            and bad["tests"] <= run["tests"]
+            and bad["files"] <= had
+        )
 
-    passed: list[tuple[set[str], set[str]]] = []
-    for run in map(_row_to_receipt, rows):
-        named = {str(one) for one in run["targets"]}
-        below = {
-            one.removeprefix(member).lstrip("/")
-            for one in named
-            if member and f"{one}/".startswith(f"{member}/")
-        }
-        given, tests = below or named, tests_given(run, member if below else "")
-        if run["ok"]:
-            passed.append((given, tests))
-        # Nobody can say what a run was given whose files cannot be read.
-        elif (not given or any(holds(given, one) for one in changed)) and not any(
-            tests <= ran and all(holds(had, one) for one in given)
-            for had, ran in passed
-        ):
-            return run
-    return None
+    left = [bad for bad in failed if not any(good(bad, run) for run in passed)]
+    if not left:
+        return None
+    newest = max(left, key=lambda run: run["created_at"])
+    return newest | {"again": sorted((newest["files"] | newest["tests"]) - _TESTERS)}
 
 
 def receipt_refusal(

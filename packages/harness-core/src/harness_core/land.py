@@ -71,6 +71,7 @@ from harness_core.leak.repository import OID, Repository, git, lines, offline
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
+_BY_PATH = "harness land --run-tests with the path to a clean checkout of this source"
 _NO_TEST = "No test file belongs to what this changes, so --run-tests has run none."
 
 
@@ -2597,6 +2598,26 @@ def _again(
     }
 
 
+def _failed(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo: Path,
+    tree: str | None,
+    files: Collection[str],
+) -> str:
+    """Which failed check of this content nothing has made good, and what does. Empty if there is none."""
+    from harness_core import proof_plan
+
+    # A checkout of its own keeps its runs with its repository, and the folder around keeps others.
+    places = {ws: "" if repo == ws else repo.relative_to(ws).as_posix(), repo: ""}
+    if not tree or not (run := receipts.failed_on(config, places, tree, files)):
+        return ""
+    if run["whole"]:
+        return proof_plan.explain("failed_later", run, command=_BY_PATH)
+    again = "harness verify --no-cache"
+    return proof_plan.explain("failed_later", run, targets=run["again"], command=again)
+
+
 @_answers
 @workspace_policy.reader_scope()
 def land_branch(
@@ -2913,6 +2934,7 @@ def land_branch(
         belongs.update(
             verify.tests_in_tree(ws, repo, comes.fork, source_sha, changed_files)
         )
+    asked_of = belongs.union(changed_files)
     if source_wt is not None and changed_files and parity.safe_checkout(source_wt):
         fp = receipts.compute_tree_fingerprint(source_wt, changed_files)
         if review_receipt is None:
@@ -2939,8 +2961,10 @@ def land_branch(
             cached_receipt = verify_report.get("receipt")
             if verify_report["status"] == "untested" and not belongs:
                 untested = _NO_TEST
-            elif verify_report.get("ok") and not (
-                cached_receipt and receipts.receipt_has_executed_tests(cached_receipt)
+            elif (
+                verify_report.get("ok")
+                and belongs <= receipts.tests_given(cached_receipt or {})
+                and not receipts.receipt_has_executed_tests(cached_receipt or {})
             ):
                 missing_tests_error = (
                     "--run-tests executed zero test steps for "
@@ -2987,7 +3011,17 @@ def land_branch(
                     targets=changed_files,
                     command="harness verify --no-cache",
                 )
-            if repo != ws and verification_proof["code"] in (
+            gone = ("diff-tree", "-r", "--no-renames", "--diff-filter=D", "--name-only")
+            if verification_proof["code"] == "failed_later":
+                verification_proof["message"] = (
+                    _failed(config, ws, repo, source_tree_sha, asked_of)
+                    or verification_proof["message"]
+                )
+            elif _run_git(repo, [*gone, comes.fork, source_sha]).stdout:
+                verification_proof["message"] = (
+                    f"harness verify passes over a file that is gone. Run {_BY_PATH}."
+                )
+            elif repo != ws and verification_proof["code"] in (
                 "proof_missing",
                 "proof_other_targets",
             ):
@@ -3008,31 +3042,17 @@ def land_branch(
         and not missing_tests_error
         and (verify_report is None or verify_report["ok"])
     ):
-        # A checkout of its own keeps its runs with its repository, and the folder around keeps others.
-        failures = (
-            receipts.failed_on(
-                *(config, place, source_tree_sha, belongs.union(changed_files)),
-                "" if repo == ws else repo.relative_to(ws).as_posix(),
-            )
-            for place in dict.fromkeys((ws, repo))
-            if source_tree_sha
-        )
         if left := belongs - receipts.tests_given(cached_receipt or {}):
             missing_tests_error = (
                 f"{shlex.join(sorted(left))} belongs to what {source_label} changes, and has not run. "
                 + (
                     "Land the path of a clean checkout of it, and it runs."
                     if verify_report is None
-                    else "Without a line in the settings here, only a file named like a test does."
+                    else "Only a file named like a test does, or one that the settings here give to a file that is there."
                 )
             )
-        elif failed := next(filter(None, failures), None):
-            untested = ""
-            missing_tests_error = proof_plan.explain(
-                *("failed_later", failed),
-                targets=failed["targets"],
-                command="harness verify --no-cache",
-            )
+        elif failed := _failed(config, ws, repo, source_tree_sha, asked_of):
+            untested, missing_tests_error = "", failed
     if cached_receipt and not verification_proof:
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
