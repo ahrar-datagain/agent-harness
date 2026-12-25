@@ -330,11 +330,15 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         says({"part": name, "ms": round(_spent() - began, 3), "said": text, "more": more})  # fmt: skip
         if text:
             told.append((name, text))
-    for name, text in told:
-        inbox.record_hook(name, payload, inbox.context(head["event"], False, text))
+    if told:
+        began = _spent()
+        inbox.record_texts(payload, [(name, len(text)) for name, text in told])
+        says({"part": "counts", "ms": round(_spent() - began, 3)})
 
 
 def _work(line: socket.socket) -> None:
+    from harness_core import files
+
     def says(row: Row | int) -> None:
         try:
             line.sendall(json.dumps(row).encode() + b"\n")
@@ -344,7 +348,7 @@ def _work(line: socket.socket) -> None:
 
     forgets, before = _forgets(), _spent()
     says(os.getpid())
-    with line.makefile("rb") as asks:
+    with files.reuse_readers(), line.makefile("rb") as asks:
         for n, row in enumerate(asks, 1):
             head: Row = json.loads(row)
             try:
@@ -355,8 +359,9 @@ def _work(line: socket.socket) -> None:
                 forget()
             with suppress(ChildProcessError):
                 # Those that nobody waits for would stay in the list of processes.
-                while os.waitpid(-1, os.WNOHANG)[0]:
-                    pass
+                while (ended := os.wait4(-1, os.WNOHANG))[0]:
+                    cost = ended[2].ru_utime + ended[2].ru_stime
+                    says({"part": "background", "ms": round(cost * 1000, 3)})
             now = _spent()
             goes = n >= FRESH_AFTER
             says({"end": round(now - before, 3), "goes": goes})

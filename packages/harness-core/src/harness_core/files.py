@@ -805,6 +805,56 @@ def open_sqlite(
     return db
 
 
+_readers = threading.local()
+
+
+@contextlib.contextmanager
+def reuse_readers() -> Generator[None]:
+    """A listener worker reads the same few stores repeatedly. Never keep a read transaction between questions."""
+    held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] = {}
+    _readers.held = held
+    try:
+        yield
+    finally:
+        del _readers.held
+        for _, db in held.values():
+            db.close()
+
+
+@contextlib.contextmanager
+def reading(
+    at: Path, wait: float, connect: Callable[[], sqlite3.Connection] | None = None
+) -> Generator[sqlite3.Connection]:
+    """One idle connection per store name and wait policy. Recheck the physical file, including after replacement.
+    Nested readers have their own connection. A read-only copy in memory must never be reused."""
+    held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] | None = (
+        getattr(_readers, "held", None)
+    )
+    make = connect or (lambda: open_sqlite(at, timeout=wait))
+    if held is None or (
+        not connect and (at.parent.name == "migrations" or not may_write(at))
+    ):
+        with contextlib.closing(make()) as db:
+            yield db
+        return
+    key = ("T3" if connect else at.name, wait)
+    info = at.stat()
+    old = held.pop(key, None)
+    if old and not os.path.samestat(old[0], info):
+        old[1].close()
+        old = None
+    db = old[1] if old else make()
+    try:
+        yield db
+        db.rollback()
+        db.row_factory = None
+        if key not in held:
+            held[key] = info, db
+    finally:
+        if key not in held or held[key][1] is not db:
+            db.close()
+
+
 def share_sqlite(db: sqlite3.Connection) -> str:
     """Let others read this store while one writes (WAL), and say which mode it has now.
 

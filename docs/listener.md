@@ -2,7 +2,8 @@
 
 Agents run a command every few seconds, and at each one our checks used to start programs: up to ten, for about a second of
 processor. Now one program per machine is always on and has everything loaded. A hook asks it over a local connection and starts
-nothing. A step of an agent costs about 1.5 ms of processor and 1.5 ms of waiting for all of it.
+nothing. A quiet step in a test home used about 1.5 ms of processor. The cost on a working machine includes background
+readers, messages and the checks required by that project.
 
 `harness listener` shows whether it answers, what a step costs, and what each part of it costs. The same number stands in
 `harness machines` and in `harness doctor`.
@@ -53,9 +54,12 @@ said to the agent. An older harness calls the whole file invalid if it finds `[l
 
 ## What it costs can't grow unseen
 
-Each part's processor time is measured, together with the programs that it starts, and added up by the hour
+Each part's processor time is measured, together with the programs that it waits for, and added up by the hour
 (`listener/costs.json` in the state folder, two days). If a step costs more than 20 ms for a whole hour, whoever leads the harness
 finds one line on their desk, at most once a day, with the most expensive part. It goes away when it is cheap again.
+The `counts` row is the cost of recording text lengths, once per answer. The `background` row counts children collected
+between questions. Work is counted when a worker collects the child, which can be much later than the step that began it.
+Workers can reuse read-only connections. Each question has fresh transactions and checks for a replaced store.
 
 ## When something is wrong
 

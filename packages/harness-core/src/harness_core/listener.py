@@ -208,8 +208,10 @@ class Front:
                         self.there -= 1
                         worker.writes.close()
                         return
-                    late = asked.answered and asked.event in SPEAKS
+                    late = "said" in row and asked.answered and asked.event in SPEAKS
                     self.costs.part(row["part"], row["ms"], late)
+                    if "said" not in row:
+                        continue
                     if asked.answered and row["said"]:
                         self.late[asked.who].append((time.time(), row["said"]))
                     elif not asked.answered:

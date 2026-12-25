@@ -21,6 +21,7 @@ from tests.test_neighbours import one as one
 
 from harness_cli import review_hooks
 from harness_core import (
+    files,
     neighbours,
     neighbours_list,
     radar,
@@ -86,6 +87,23 @@ def step(
         when = at.stat().st_mtime - wait
         os.utime(at, (when, when))
     return waiting.at_event(event, {**BATCH, **more}, machine.config.state)
+
+
+def test_a_warm_worker_sees_commits_and_replacements(
+    one: Machine, queue: Queue
+) -> None:
+    with files.reuse_readers():
+        with waiting._reader() as db:  # pyright: ignore[reportPrivateUsage]
+            assert not waiting._queue(db, ME)[0]  # pyright: ignore[reportPrivateUsage]
+        queue.put("First.")
+        with waiting._reader() as again:  # pyright: ignore[reportPrivateUsage]
+            assert again is db and waiting._queue(again, ME)[0]  # pyright: ignore[reportPrivateUsage]
+        other = one.db.with_suffix(".new")
+        with closing(sqlite3.connect(other)) as fresh:
+            fresh.execute("CREATE TABLE unrelated(x)")
+        other.replace(one.db)
+        with pytest.raises(waiting.Closed), waiting._reader():  # pyright: ignore[reportPrivateUsage]
+            pytest.fail("the old connection survived replacement")
 
 
 def test_each_message_is_shown_in_full_once_and_then_only_counted(

@@ -7,12 +7,13 @@ import re
 import sqlite3
 import stat
 from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
+from harness_core import files
 from harness_core.catalog import EFFORT_IDS, answers, credited, valid_selector
 from harness_core.errors import HarnessError
 
@@ -120,14 +121,17 @@ def _source() -> tuple[Path, os.stat_result]:
 @contextmanager
 def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]:
     path, info = _source()
-    with closing(
-        sqlite3.connect(
+    with files.reading(
+        path,
+        0.25,
+        lambda: sqlite3.connect(
             path.as_uri() + "?mode=ro", uri=True, timeout=0.25, cached_statements=0
-        )
+        ),
     ) as db:
         # SQLite accepts a pathname. Detect a replacement before the first query.
         if not os.path.samestat(info, _source()[1]):
             raise HarnessError("t3_run_source_missing")
+        db.set_authorizer(None)
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
@@ -145,6 +149,9 @@ def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]
         # Initialize the built-in virtual table before denying DDL.
         db.execute("PRAGMA main.table_info(json_each)")
         yield db
+        db.set_authorizer(None)
+        db.rollback()
+        db.set_authorizer(_deny)
 
 
 @contextmanager

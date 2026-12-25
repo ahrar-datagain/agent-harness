@@ -138,6 +138,45 @@ def test_before_mine_mine_after_mine_and_next_free(world: World) -> None:
     assert theirs["before"] == ["1159 (one)"]
     nobody = world.four("main")
     assert not nobody["mine"] and nobody["next"] == "1161" and not world.said()
+    for name in ("one", "two", "main"):
+        m = world.map()
+        assert migration_view.four(migration_view.for_turn(m, name), []) == world.four(
+            name
+        )
+
+
+def test_only_a_moved_tip_reads_its_tree_but_loose_files_still_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_mine", "CREATE TABLE a (id int)")
+    world.map()
+    read = migration_map._tree  # pyright: ignore[reportPrivateUsage]
+    seen: list[int] = []
+
+    def count(raw: bytes, width: int) -> dict[str, str]:
+        seen.append(len(raw))
+        return read(raw, width)
+
+    monkeypatch.setattr(migration_map, "_tree", count)
+    world.write("1159_new", text("1159", "1158"), one)
+    assert world.map()["next"] == "1160" and not seen
+    world.commit(one)
+    assert world.map()["next"] == "1160" and len(seen) == 1
+
+
+def test_two_repositories_share_one_background_start(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starts: list[str] = []
+    monkeypatch.setattr(migration_view, "away", starts.append)
+    other = world.base / "other"
+    (other / ".git").mkdir(parents=True)
+    (other / FOLDER).mkdir(parents=True)
+    for folder in (world.repo, other, world.repo):
+        turn(world, folder)
+    assert len(starts) == 1
+    assert len(list((world.config.state / "migrations").glob("*.pending"))) == 2
 
 
 def test_two_that_went_apart_hear_it_both_and_nobody_is_older(world: World) -> None:
@@ -629,7 +668,11 @@ def test_whatever_happens_no_number_is_given_out_that_was_ever_there(
 def begun(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Which readers were started. None of them runs."""
     found: list[Path] = []
-    monkeypatch.setattr(migration_view, "_begin", found.append)
+
+    def note(folder: Path, state: Path, git: Path) -> None:
+        found.append(folder)
+
+    monkeypatch.setattr(migration_view, "_begin", note)
     return found
 
 

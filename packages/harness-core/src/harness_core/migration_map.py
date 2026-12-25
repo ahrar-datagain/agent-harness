@@ -15,7 +15,6 @@ import os
 import re
 import signal
 import sqlite3
-import sys
 import time
 import warnings
 from collections import defaultdict
@@ -265,6 +264,8 @@ class _Look:
     away: set[str] = field(default_factory=set[str])
     # Of each branch: where it stands, and when it got which commit, and whether that made the branch.
     logs: Row = field(default_factory=dict[str, Any])
+    # Per folder, a shared tree and just the differences of each immutable tip.
+    trees: Row = field(default_factory=dict[str, Any])
     # What the line means, which ref it is and where that stands. The last one is the furthest ahead.
     lines: list[tuple[str, str, str]] = field(
         default_factory=list[tuple[str, str, str]]
@@ -443,6 +444,11 @@ def _on_disk(
 def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
     """Read one folder of migrations on every line, in every branch and in every worktree, and all numbers in it."""
     trees: dict[str, Files | None] = {"": {}}
+    past = look.kept.get("trees", {}).get(folder, {})
+    base: Files = past.get("base", {})
+    tips: Row = past.get("tips", {})
+    current: Row = {}
+    look.trees[folder] = {"base": base, "tips": current}
     texts: dict[str, bytes] = {}
     with object_batch(look.repo) as batch:
 
@@ -453,10 +459,34 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
 
         def tree(commit: str) -> Files:
             if commit not in trees:
-                raw = ask(f"{commit}:{folder}", "tree")
-                if raw is None and ask(commit, "commit") is None:
-                    raise HarnessError("leak_git_failed", detail={"reason": "gone"})
-                trees[commit] = None if raw is None else _tree(raw, len(commit) // 2)
+                if commit in tips:
+                    diff = current[commit] = tips[commit]
+                    trees[commit] = None if diff is None else base
+                    if diff:
+                        changed, gone = diff
+                        other = base | changed
+                        for name in gone:
+                            other.pop(name, None)
+                        trees[commit] = other
+                else:
+                    raw = ask(f"{commit}:{folder}", "tree")
+                    if raw is None and ask(commit, "commit") is None:
+                        raise HarnessError("leak_git_failed", detail={"reason": "gone"})
+                    found = trees[commit] = (
+                        None if raw is None else _tree(raw, len(commit) // 2)
+                    )
+                    current[commit] = None
+                    if found is not None:
+                        if not base and not tips and len(current) == 1:
+                            base.update(found)
+                        current[commit] = (
+                            []
+                            if found == base
+                            else [
+                                {k: v for k, v in found.items() if base.get(k) != v},
+                                sorted(base.keys() - found.keys()),
+                            ]
+                        )
             return trees[commit] or {}
 
         held = {label: tree(commit) for label, _, commit in look.lines}
@@ -553,6 +583,11 @@ class _Folder:
         self.above: dict[State, set[str]] = {}
         self.of = {state: self._row(state) for state in (*self.line, *self.open)}
         self.rows = [*self.of.values()]
+        self.by_number: dict[str, set[State]] = defaultdict(set)
+        self.on: dict[State, set[str]] = {}
+        for state, row in self.of.items():
+            self.by_number[state[0]].add(state)
+            self.on[state] = set(row["places"])
 
     def _history(self) -> list[tuple[str, str]]:
         first = _written_on(self.look)
@@ -705,6 +740,7 @@ class _Folder:
                 self.links[state].add(taken[state[0]])
         self.later = {state: _reach(self.links, state) for state in self.of}
         self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
+        before = to.copy()
         for state in self.open:
             row = self.of[state]
             for twin in self.line:
@@ -714,7 +750,8 @@ class _Folder:
                     where = self.line[twin]
                     self.warn("out", row, row["places"], to=twin[0], where=where)
         still = [s for s in self.open if not self.of[s]["out"]]
-        self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
+        if to != before:
+            self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
         rows = [self.of[s] for s in still]
         by_number: dict[str, list[State]] = defaultdict(list)
         for state in (*self.line, *still):
@@ -758,19 +795,27 @@ class _Folder:
 
     def _before(self, state: State) -> set[State]:
         """All that a migration follows: on the lines and on its own branches, or else wherever it is."""
-        on = {*self.of[state]["places"]}
-        near, at = defaultdict[str, set[State]](set), defaultdict[str, set[State]](set)
-        for one, row in self.of.items():
-            here = not row["places"] or on & {*row["places"]}
-            (near if here else at)[one[0]].add(one)
-        for old, new in self.to.items():
-            # It has another number on the line by now.
-            at[old] |= near[new]
-        # A number can also be there again for something else.
-        at |= near
+        on = self.on[state]
+
+        def near(number: str) -> set[State]:
+            return {
+                s
+                for s in self.by_number.get(number, ())
+                if not self.on[s] or not on.isdisjoint(self.on[s])
+            }
+
+        seen: set[str] = set()
         found, ahead = set[State](), [*state[3]]
         while ahead:
-            fresh = at.pop(ahead.pop(), set[State]())
+            number = ahead.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            fresh = near(number)
+            if not fresh and number not in self.to.values():
+                fresh.update(self.by_number.get(number, ()))
+                if number in self.to:
+                    fresh.update(near(self.to[number]))
             found |= fresh
             ahead += [up for one in fresh for up in one[3]]
         return found
@@ -906,8 +951,11 @@ def _dropped(
         for place in r["places"]:
             said.setdefault((key(r), place), {**about, "place": place})
     found: list[Row] = []
+    where: dict[str, list[str]] = defaultdict(list)
+    for r in still:
+        where[key(r)].append(f"{r['number']} on {view.at(r)}")
     for (name, place), about in said.items():
-        others = [f"{r['number']} on {view.at(r)}" for r in still if key(r) == name]
+        others = where[name]
         old = about["at"] < now - DROPPED_S or (others and place not in here)
         if not (old or name in published or (name, place) in has):
             now_ = [*dict.fromkeys(others)]
@@ -1206,7 +1254,7 @@ def _keep(
         with radar.open_db(config, ws) as settings:
             quiet = not radar.effective_settings(settings)["enabled"]
         rows: Row = {
-            "at:" + p.checkout: [view.part(m, p.name) for m in maps]
+            "at:" + p.checkout: [view.for_turn(m, p.name) for m in maps]
             for p in look.places
             if p.checkout
         }
@@ -1217,7 +1265,9 @@ def _keep(
         rows["reserved"] = {
             m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
         }
-        rows["look"] = dict(maps=maps, logs=look.logs, reader=view.READER)
+        rows["look"] = dict(
+            maps=maps, logs=look.logs, trees=look.trees, reader=view.READER
+        )
         facts_ = [(view.READER, oid, json.dumps(look.facts[oid])) for oid in look.used]
         with view.writing(config.state, store) as db:
             newer = "SELECT 1 FROM kept WHERE name = 'look' AND at > ?"
@@ -1297,16 +1347,22 @@ def reader() -> None:
     signal.signal(signal.SIGALRM, late)
     signal.alarm(READER_S)
     os.nice(19)
-    folder = Path(sys.argv[2])
     config = paths.resolve()
-    ((_, git),) = view.checkouts(folder)
-    lock = view.store(config.state, git).with_suffix(".lock")
-    files.ensure_private_dir(lock.parent, base=config.state)
+    root = config.state / "migrations"
     try:
-        with files.exclusive_lock(lock, timeout_s=0):
-            with suppress(*_ERRORS):
-                refresh_if_old(config, radar.canonical_workspace(folder))
-            each(config, radar.resolve_workspace(folder, config=config), git=git)
+        with files.exclusive_lock(root / "reading.lock", timeout_s=0):
+            for note in sorted(root.glob("*.pending"), key=lambda p: p.stat().st_mtime):
+                # Each repository gets a turn, even if the last one used the rest of the minute.
+                folder = Path(os.fsdecode(note.read_bytes()))
+                note.unlink(missing_ok=True)
+                for _, git in view.checkouts(folder):
+                    if view.store(config.state, git).with_suffix(".pending") != note:
+                        continue
+                    with suppress(*_ERRORS):
+                        refresh_if_old(config, radar.canonical_workspace(folder))
+                    each(
+                        config, radar.resolve_workspace(folder, config=config), git=git
+                    )
     except HarnessError as exc:
         # Another one reads already.
         if exc.code != "state_lock_busy":

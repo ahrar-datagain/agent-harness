@@ -264,9 +264,10 @@ know. Until the table is there, the next number is shown as not clear and none i
 
 One file for each repository in `~/.local/state/agent-harness/migrations`, shared by all its worktrees: what each
 migration says, by its Git ID, and the last map. So only what is new is parsed again. If this file is broken, the next
-reading makes it anew. A turn reads it and asks Git nothing. If it is more than a minute old, one reader starts in the
-background, however many turns ask, and the next turn has the result. The reader is ended after a minute, whatever it is
-doing.
+reading makes it anew. A turn reads only its checkout's summary and asks Git nothing. One background reader per machine
+collects requests for maps over three minutes old and starts at most once in three minutes. It has a minute to work.
+It reuses the committed migration trees of unchanged tips and checks files on disk again. A turn points out local changes
+since that reading. For the current map use `harness migration status`. Allocation always checks the repository itself.
 
 The first `status` or `next` in a repository begins the map. A turn begins it by itself only where the folder is at the
 top of the repository.
