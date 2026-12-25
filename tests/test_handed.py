@@ -506,6 +506,8 @@ def test_a_machine_that_can_not_be_reached_is_said_once_with_all_that_is_out_the
     later(HOUR)
     assert lead.reads() == ""
     lost("")
+    # Only this process has the pretended service manager, so it looks for the other machine.
+    two.look()
     lead.on.meets(two)
     later(HOUR)
     lost("no connection")

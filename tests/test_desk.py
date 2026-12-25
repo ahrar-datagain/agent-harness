@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.test_neighbours import Machine, closes, stamp
+from tests.test_neighbours import AHEAD, Machine, closes, stamp
 from tests.test_neighbours import another as another
 from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
@@ -58,6 +58,7 @@ def later(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
     def goes(seconds: float) -> None:
         ahead[0] += seconds
         monkeypatch.setattr(time, "time", lambda: real() + ahead[0])
+        monkeypatch.setenv(AHEAD, str(ahead[0]))
 
     return goes
 

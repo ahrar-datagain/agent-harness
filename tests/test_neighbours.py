@@ -83,6 +83,15 @@ def other(rows):
 """
 
 
+# By how many seconds a test has moved its clock on. A process that it starts goes by the same clock, as on one machine.
+AHEAD = "HARNESS_TESTS_AHEAD_S"
+CLOCK = f"""import os, runpy, time
+real, ahead = time.time, float(os.environ["{AHEAD}"])
+time.time = lambda: real() + ahead
+runpy.run_module("harness_cli", run_name="__main__", alter_sys=True)
+"""
+
+
 def stamp(when: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(when))
 
@@ -107,11 +116,13 @@ class Machine:
             add = "INSERT INTO projection_projects VALUES(?, ?, ?, NULL, NULL)"
             db.execute(add, row)
             db.commit()
-        # The same command as on a real machine, with the harness that is tested here.
+        # The same command as on a real machine, with the harness that is tested here, and with the clock of the test.
         launcher = self.home / ".local/bin/harness"
         launcher.parent.mkdir(parents=True)
+        python = shlex.quote(sys.executable)
         launcher.write_text(
-            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m harness_cli "$@"\n'
+            f'#!/bin/sh\n[ -z "${AHEAD}" ] || exec {python} -c {shlex.quote(CLOCK)} "$@"\n'
+            f'exec {python} -m harness_cli "$@"\n'
         )
         launcher.chmod(0o755)
 

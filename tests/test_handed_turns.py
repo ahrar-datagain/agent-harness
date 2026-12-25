@@ -31,6 +31,7 @@ from harness_core import (
     handed_turns,
     neighbours,
     neighbours_list,
+    neighbours_place,
     stopped,
     threads,
     who_hears,
@@ -215,6 +216,15 @@ def test_a_stop_that_the_hook_knows_before_t3_is_told_once(
     other hook. Only whoever sleeps for the desk looks again, after five minutes."""
     monkeypatch.setattr(neighbours, "begin", lambda: None)
     on = lead.on if where == "here" else another("two")
+    offer = neighbours_place.offer
+
+    def still(*args: Any) -> tuple[Any, ...]:
+        """These figures never are those that the other machine finds when it looks itself. So it is no matter of luck
+        whether that look has the clock of this test."""
+        has, *rest = offer(*args)
+        return {**has, "busy": 0, "memory": 0, "disk": 0}, *rest
+
+    monkeypatch.setattr(neighbours_place, "offer", still)
 
     def looks() -> None:
         on.look()
