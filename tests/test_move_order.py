@@ -443,13 +443,8 @@ def test_a_move_that_somebody_is_at_is_left_to_them(world: World) -> None:
     tries: list[int] = []
 
     def beside() -> None:
-        def looks() -> None:
-            (shown,) = move.bring_to_an_end(world.config)
-            stages.append(shown["stage"])
-
-        thread = threading.Thread(target=looks)
-        thread.start()
-        thread.join()
+        (shown,) = _in_another(lambda: move.bring_to_an_end(world.config))
+        stages.append(shown["stage"])
 
     for name in "look", "send", "settle":
         real = getattr(move, name)
@@ -478,13 +473,8 @@ def test_a_card_that_is_being_made_ready_is_left_alone_too(world: World) -> None
     real, stages = move.look, list[str]()
 
     def look(*args: Any, **how: Any) -> Any:
-        def looks() -> None:
-            (shown,) = move.bring_to_an_end(world.config)
-            stages.append(shown["stage"])
-
-        thread = threading.Thread(target=looks)
-        thread.start()
-        thread.join()
+        (shown,) = _in_another(lambda: move.bring_to_an_end(world.config))
+        stages.append(shown["stage"])
         return real(*args, **how)
 
     world.patch.setattr(move, "look", look)
@@ -556,7 +546,10 @@ def test_between_a_thread_that_asks_and_its_background_nobody_comes(
 
 
 def _in_another(work: Callable[[], Any]) -> Any:
-    with ThreadPoolExecutor(1) as pool:
+    """Somebody else does this at the same time. Never from inside of itself: with a lock missing in the code each would
+    start the next one, until the machine has no thread left."""
+    assert not threading.current_thread().name.startswith("beside"), "it is not alone"
+    with ThreadPoolExecutor(1, "beside") as pool:
         return pool.submit(work).result(30)
 
 
