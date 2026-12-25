@@ -3,10 +3,12 @@
 LC_ALL=C
 provider=$1 event=$2 wait=1
 nothing() {
+    [ "$provider" = antigravity ] && echo '{}'
     exit 0
 }
 case $event in
     SessionStart) wait=15 ;;
+    PreCompact) wait=3 ;;
     *) (( BASH_VERSINFO[0] >= 4 )) && wait=0.25 ;;
 esac
 { read -r port key <"${0%/*}/address" && exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || nothing

@@ -105,6 +105,9 @@ def for_home(
     root = config.state / "compact"
     projects = Path(os.path.realpath(path.parent / "projects"))
     remove = action == "remove"
+    if not remove and review_hooks.by_listener(path, "compact"):
+        print("The listener answers for it, see harness listener.")
+        return action == "show" or dry or _said(root, path, action, conf)
     runtime = None if remove else review_hooks.installed_runtime(config.home, "compact")
     preview = action == "show" or dry
     order = tuple(reversed(compact.EVENTS)) if remove else compact.EVENTS
@@ -172,9 +175,12 @@ def for_home(
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print("Missing, changed or interrupted. Inspect harness compact show.")
         return False
-    print(
-        f"Three entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
-    )
+    print("Three entries registered.")
+    return _said(root, path, action, conf)
+
+
+def _said(root: Path, path: Path, action: str, conf: dict[str, int]) -> bool:
+    print(f"Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more.")
     configured = windows(path)
     for name, window in configured:
         if window - RESERVE <= conf["soft"]:

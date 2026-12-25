@@ -26,7 +26,7 @@ from harness_core.neighbours import Row, since
 EVENTS: Final = ("PostToolUse",)
 """Claude: after a card, which must not depend on whether the listener is there. What waits for a thread is brought by the listener, after each step."""
 ACP_EVENTS: Final = ("PostToolUse",)
-"""Antigravity takes no text after a tool. It is kept for the next call of the model, which `scale` brings along."""
+"""Antigravity takes no text after a tool. The listener delivers it at the next call of the model."""
 STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = ("PostToolUse",)

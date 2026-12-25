@@ -26,18 +26,25 @@ _SCALE: Final = (("scale", "PostToolUse"), ("scale", "SessionStart"))
 _TURN: Final = (("scale", "UserPromptSubmit"), ("radar", "SessionEnd"), ("handed", "Stop"))  # fmt: skip
 GONE: Final[Mapping[str, tuple[tuple[str, str], ...]]] = {
     "claude": (
-        ("compact", "PostToolUse"),
-        ("compact", "PostCompact"),
-        ("waiting", "PostToolBatch"),
-        ("radar", "PostToolUse"),
-        ("radar", "SessionEnd"),
-        ("scale", "PostToolUse"),
-        ("scale", "UserPromptSubmit"),
+        *_RADAR,
+        *_SCALE,
+        *_TURN,
         ("places", "PreToolUse"),
-        ("handed", "Stop"),
         ("handed", "StopFailure"),
+        ("waiting", "PostToolBatch"),
+        *(
+            ("compact", one)
+            for one in ("PostToolUse", "PostCompact", "PreCompact", "SessionStart")
+        ),
     ),
     "codex": (*_RADAR, *_SCALE, *_TURN, ("waiting", "AfterStep")),
+    "antigravity": (
+        *_RADAR,
+        *_SCALE,
+        ("radar", "PreInvocation"),
+        ("scale", "PreInvocation"),
+        ("handed", "Stop"),
+    ),
 }
 """Hooks from before that started a program for the same thing. They go once the listener answers, and in Codex once a person has
 approved what takes their place."""
@@ -70,7 +77,11 @@ def small(provider: str, event: str, state: Path) -> settings.Registration:
         "command": f"# {mark}\nexec {shlex.join(argv)}",
         "timeout": int(limit.waits),
     }
-    return settings.Registration(event, (mark,), {"hooks": [handler]})
+    acp = provider == "antigravity"
+    spec: dict[str, Any] = handler if acp and not limit.tools else {"hooks": [handler]}
+    if limit.tools:
+        spec["matcher"] = limit.tools
+    return settings.Registration(event, (mark,), spec, mark if acp else "hooks")
 
 
 def _old(provider: str, feature: str, event: str) -> settings.Registration:
@@ -146,15 +157,10 @@ def enter(
     return ""
 
 
-def _homes(config: paths.HarnessPaths) -> list[hooks.Destination]:
-    """Every agent that is set up here. Claude and Codex use this service."""
-    return [one for one in hooks.destinations(config) if one.provider in GONE]
-
-
 def put(config: paths.HarnessPaths) -> Iterator[str]:
     """Start the listener, and once it answers enter it in the settings of each agent here. Says what could not be done."""
     listener_service.apply()
-    for home in _homes(config):
+    for home in review_hooks.active_homes(config):
         if home.provider == "claude" and review_hooks.shut_off(home.path):
             continue
         try:

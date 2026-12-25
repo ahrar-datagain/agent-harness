@@ -25,14 +25,19 @@ if TYPE_CHECKING:
     import sqlite3
 
 type Row = dict[str, Any]
-_DDL: Final = """
+_KEPT: Final = """
+CREATE TABLE IF NOT EXISTS kept(
+  name TEXT PRIMARY KEY, at REAL NOT NULL, said TEXT NOT NULL
+) STRICT"""
+_DDL: Final = (
+    """
 CREATE TABLE IF NOT EXISTS facts(
   reader TEXT NOT NULL, oid TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(reader, oid)
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS kept(
-  name TEXT PRIMARY KEY, at REAL NOT NULL, said TEXT NOT NULL
-) STRICT, WITHOUT ROWID;
 """
+    + _KEPT
+    + ", WITHOUT ROWID;"
+)
 READER: Final = f"4-{sys.version_info.major}.{sys.version_info.minor}"
 """What a file says depends on the rules in `migration_map.facts` and on the Python that takes it apart. Raise it with
 the rules."""
@@ -98,6 +103,26 @@ def kept(db: sqlite3.Connection, *names: str) -> Row:
     return {
         name: json.loads(said) for name, said in db.execute(ask, (json.dumps(names),))
     }
+
+
+def replace_map(db: sqlite3.Connection) -> None:
+    """Clear only the previous map, inside its writer's transaction.
+
+    A WITHOUT ROWID lookup of 'reserved' can read the entire adjacent 'look' value just to compare keys.
+    Give migration maps a separate name index when refreshed. Keep the receipts and issuer data in place.
+    """
+    db.execute(
+        "DELETE FROM kept WHERE name GLOB 'at:*' OR name IN ('look', 'ledger', 'reserved')"
+    )
+    if db.execute(
+        "SELECT wr FROM pragma_table_list WHERE schema='main' AND name='kept'"
+    ).fetchone()[0]:
+        db.execute("ALTER TABLE kept RENAME TO previous_kept")
+        db.execute(_KEPT)
+        db.execute(
+            "INSERT INTO kept(name, at, said) SELECT name, at, said FROM previous_kept"
+        )
+        db.execute("DROP TABLE previous_kept")
 
 
 def headers(

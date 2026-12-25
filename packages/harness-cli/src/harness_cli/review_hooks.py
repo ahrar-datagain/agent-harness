@@ -852,6 +852,11 @@ def _nowhere(config: paths.HarnessPaths, provider: str) -> Check:
     return Check("agents", f"vault.never.{provider}", "unknown", text, step, note=not (others or shutil.which(binary)))  # fmt: skip
 
 
+def active_homes(config: paths.HarnessPaths) -> list[hooks.Destination]:
+    """The installer and the doctor cover Claude, Codex and only the Antigravity profiles managed by T3."""
+    return [one for one in hooks.destinations(config) if one.provider != "antigravity" or one.name.startswith("T3 Antigravity ")]  # fmt: skip
+
+
 def inspect_runtime_hooks(
     config: paths.HarnessPaths, *, repair: bool = False
 ) -> tuple[list[Check], list[str]]:
@@ -862,7 +867,7 @@ def inspect_runtime_hooks(
     checks: list[Check] = []
     changes: list[str] = []
     try:
-        homes = hooks.destinations(config)
+        homes = active_homes(config)
     except PROBLEMS:
         return [
             Check(
@@ -875,7 +880,6 @@ def inspect_runtime_hooks(
         ], []
     # Asked at most once for each home, and only if something of ours stands there.
     ask = cache(partial(ask_codex, config))
-    homes = [one for one in homes if one.provider != "antigravity" or one.name.startswith("T3 Antigravity ")]  # fmt: skip
     for target in homes:
         if not os.path.lexists(target.path):
             continue
@@ -912,9 +916,7 @@ def inspect_runtime_hooks(
                 changes.append(
                     f"Re-registered {target.name} {family} hooks with the installed runtime."
                 )
-        if target.provider != "antigravity" and runs_from_installed(
-            config, Path(__file__)
-        ):
+        if runs_from_installed(config, Path(__file__)):
             from .listener import check as asks
 
             checks.append(asks(config, target, repair, says))

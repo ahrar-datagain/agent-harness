@@ -121,6 +121,8 @@ def _same(ask: Ask) -> str:
     """That somebody else changes the same file, and what an edit has made worse."""
     from harness_core import radar
 
+    if ask.provider == "antigravity":
+        return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
     return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))  # fmt: skip
 
 
@@ -128,6 +130,8 @@ def _slow(ask: Ask) -> str:
     """What can become slow with much data: in what was just written, or in what the person asks for."""
     from harness_core import scale
 
+    if ask.provider == "antigravity":
+        return scale.acp_context(ask.event, ask.payload, ask.state / "scale")
     if ask.event == "UserPromptSubmit":
         return scale.context(ask.event, ask.payload, ask.state / "scale")
     return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))  # fmt: skip
@@ -147,7 +151,8 @@ def _others(ask: Ask) -> str:
     from harness_core import neighbours
 
     if "tool_calls" not in ask.payload:
-        return neighbours.at_event(ask.payload, ask.state)
+        tells = (ask.provider, ask.event) != ("antigravity", "PostToolUse")
+        return neighbours.at_event(ask.payload, ask.state, tells)
     changed = {str(call["tool_input"].get("file_path")).rpartition("/")[0]: call for call in edits(ask) if isinstance(call.get("tool_input"), dict)}  # fmt: skip
     changed |= {"": call for call in calls(ask) if call.get("tool_name") == "Bash"}
     around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
@@ -229,6 +234,8 @@ def _begins(ask: Ask) -> str:
         # An installer that ended too early has left something out.
         installation.finish(paths.resolve())
     with repository.within(radar.START_S / 2):
+        if ask.provider == "antigravity":
+            return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
         return radar.context(ask.event, ask.payload, ask.state / "radar")
 
 
@@ -309,9 +316,11 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("notices", _notices),
         ),
         "UserPromptSubmit": (*_NEXT, ("commands", _commands), *_TURN),
+        "SessionStart": (("commands", _commands), ("compact", _summary), *_BEGIN),
         "Stop": _END,
         "StopFailure": _END,
         "SessionEnd": (("released", _released),),
+        "PreCompact": (("compact", _summary),),
         "PostCompact": (("compact", _summary),),
     },
     "codex": {
@@ -320,6 +329,12 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "SessionStart": _BEGIN,
         "Stop": _END,
         "SessionEnd": (("released", _released),),
+    },
+    "antigravity": {
+        "PreInvocation": (("waiting", _waiting), ("same file", _same), *_TURN),
+        "PostToolUse": _CHANGES,
+        "SessionStart": _BEGIN,
+        "Stop": _END,
     },
     "": {"Hour": (("dear", _dear),)},
 }

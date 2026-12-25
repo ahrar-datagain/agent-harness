@@ -40,7 +40,7 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
 
-from . import compact, hooks, listener, review_hooks, roster_versions, vault
+from . import compact, listener, review_hooks, roster_versions, vault
 from .guard import PROBLEMS
 
 _SILENT: Final = "systemd or launchd for this user gave no answer, or said no"
@@ -53,12 +53,6 @@ _WORDS: Final = {
     "history_zone_unset": "nobody knows in which time zone a day ends here, because history.toml has no time_zone",
     "git_settings_closed": f"your Git settings are a link or can't be written, so please run `{git_packs.SET}` yourself",
 }
-_FEATURES: Final[tuple[review_hooks.Feature, ...]] = (
-    "radar",
-    "waiting",
-    "scale",
-    "handed",
-)
 
 
 def _quiet(do: Callable[[], object]) -> tuple[object, str]:
@@ -71,30 +65,18 @@ def _quiet(do: Callable[[], object]) -> tuple[object, str]:
 
 def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
     """The entries of each agent that is set up here, also of each account that T3 has for Antigravity."""
-    for home in hooks.destinations(config):
-        acp = home.name.startswith("T3 Antigravity ")
-        if home.provider == "antigravity" and not acp:
+    build = partial(review_hooks.entry, "waiting")
+    for home in review_hooks.active_homes(config):
+        if review_hooks.shut_off(home.path):
             continue
-        for feature in _FEATURES:
-            if home.provider == "codex" and feature != "waiting":
-                continue
-            try:
-                build = partial(review_hooks.entry, feature)
-                # Another word in an entry of Codex, and a person would have to approve it again. The doctor says what differs,
-                # and what is not approved yet.
-                if review_hooks.shut_off(home.path):
-                    break
-                good, why = _quiet(partial(review_hooks.for_home, feature, build, config, home.path, "add", False, acp=acp, approved_stay=True))  # fmt: skip
-            except PROBLEMS as exc:
-                good, why = False, review_hooks.why(exc)
-            if not good:
-                yield f"hooks of {home.name}, {feature}: {why}"
+        # The card reader needs the agent's own process. A command approved in Codex keeps its place and words.
+        try:
+            good, why = _quiet(partial(review_hooks.for_home, "waiting", build, config, home.path, "add", False, acp=home.provider == "antigravity", approved_stay=True))  # fmt: skip
+        except PROBLEMS as exc:
+            good, why = False, review_hooks.why(exc)
+        if not good:
+            yield f"hooks of {home.name}, waiting: {why}"
         if home.provider == "claude":
-            code, why = 0, ""
-            if not review_hooks.shut_off(home.path):
-                code, why = _quiet(partial(compact.run, ["add", "--agent", "claude"]))
-            if code:
-                yield f"hooks of {home.name}, compact: {why}"
             try:
                 settings.fill_in(home.path, config.ensure_state_dir(config.state / "always"), "autoCompactWindow", compact.WINDOW)  # fmt: skip
             except PROBLEMS as exc:
@@ -260,7 +242,7 @@ def show(config: paths.HarnessPaths) -> bool:
         ended = Ended([f"another installation is at work here, or something is wrong: {render(exc)}"], [])  # fmt: skip
     if ended is None:
         return False
-    for home in hooks.destinations(config):
+    for home in review_hooks.active_homes(config):
         if review_hooks.shut_off(home.path):
             print(f"Left off: the hooks of {home.name}, because a person has switched off all of them.")  # fmt: skip
     for one in ended.waits:

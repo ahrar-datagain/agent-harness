@@ -68,9 +68,9 @@ without following a final link and reads at most 256 KB.
 
 ## Set up
 
-[Each installation](release-check.md#refresh-installed-hooks) sets these hooks for Claude Code. If its settings don't say when it
-compacts, the installation also writes `autoCompactWindow` = 700,000 there. A value that is there stays. These commands show the
-hooks and change the thresholds:
+[Each installation](release-check.md#refresh-installed-hooks) has Claude Code ask [the listener](listener.md) at these moments. If its settings don't say when it
+compacts, the installation also writes `autoCompactWindow` = 700,000 there. A value that is there stays. These commands show
+and change the thresholds:
 
 ```sh
 "$HOME/.local/bin/harness" compact show
@@ -95,9 +95,8 @@ reports disabled and exits 3. Re-registering keeps the switch in place.
 If an install or removal is interrupted, preview the original command with
 `--dry-run` and retry it. The installer recovers only its own staged write.
 
-`remove` unregisters the hooks and then deletes the session checkpoints
-and saved thresholds. Running it in a home with no such installation
-keeps shared state intact.
+`remove` unregisters legacy commands and deletes their checkpoints and saved thresholds.
+Where the listener has replaced those commands, it keeps running and retains this state.
 
 Subagent compaction hooks need Claude Code 2.1.323 or later. Earlier versions
 omit `agent_id` there, so a subagent's compaction could touch the main

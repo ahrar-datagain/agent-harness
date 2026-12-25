@@ -146,6 +146,36 @@ def test_whoever_writes_the_map_holds_up_no_session(shop: Path) -> None:
     assert len(whole.revisions) == 20
 
 
+def test_refresh_separates_map_keys_and_preserves_receipts(shop: Path) -> None:
+    config = paths.resolve()
+    at = migration_view.store(config.state, shop / ".git")
+    layout = "SELECT wr FROM pragma_table_list WHERE schema='main' AND name='kept'"
+    with migration_view.writing(config.state, at) as db:
+        assert db.execute(layout).fetchone()[0] == 1
+        db.executemany(
+            "INSERT INTO kept VALUES(?,1,'{}')",
+            [("seen:a",), ("asked",), ("giver",), ("at:old",)],
+        )
+    with pytest.raises(RuntimeError), migration_view.writing(config.state, at) as db:
+        migration_view.replace_map(db)
+        assert migration_view.kept(db, "seen:a", "giver", "asked", "at:old") == {
+            "seen:a": {},
+            "giver": {},
+            "asked": {},
+        }
+        raise RuntimeError("interrupted")
+    with migration_view.opened(at) as db:
+        assert db and db.execute(layout).fetchone()[0] == 1
+        assert "at:old" in migration_view.kept(db, "at:old")
+    for _ in range(2):
+        migration_map.of_workspace(config, shop)
+        with migration_view.opened(at) as db:
+            assert db and db.execute(layout).fetchone()[0] == 0
+            assert set(
+                migration_view.kept(db, "seen:a", "asked", "at:old", "reserved", "look")
+            ) == {"seen:a", "asked", "reserved", "look"}
+
+
 @pytest.mark.parametrize("trees", [1, 60])
 def test_the_way_to_a_checkout_is_looked_at_once(tmp_path: Path, trees: int) -> None:
     repo = tmp_path / "shop"
@@ -271,11 +301,15 @@ def says(ask):
     time.sleep(ask.payload.get("after", 0))
     return said and f"{{said}} {{os.environ.get('T3CODE_THREAD_ID', '')}}".strip()
 tells = ("quick", says),
-listener_work.PARTS = {{"claude": {{"PostToolBatch": tells}}, "codex": {{"Stop": tells, "PostToolUse": tells}}}}
+listener_work.PARTS = {{
+    "claude": {{"PostToolBatch": tells, "SessionStart": tells, "PreCompact": tells}},
+    "codex": {{"Stop": tells, "PostToolUse": tells}},
+    "antigravity": {{"PreInvocation": tells}},
+}}
 # On a busy machine one more worker takes a while to begin.
 tells = listener.Limit(soon=0.5, waits=1, hard=2, says=True, late=True)
 listener.LIMITS = {{"PostToolBatch": tells}}
-listener.ASKS = {{"codex": {{"PostToolUse": tells}}}}
+listener.ASKS = {{**listener.ASKS, "codex": {{"PostToolUse": tells}}, "antigravity": {{"PreInvocation": tells}}}}
 listener.stay()
 """
 
@@ -384,7 +418,7 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
 def test_where_an_agent_can_only_start_a_program_a_small_one_asks(
     ask: Callable[..., tuple[int, str, float]],
 ) -> None:
-    """The approved Codex command survives upgrades, bad responses and outages."""
+    """The small client preserves each protocol through upgrades, bad responses and outages."""
     state = paths.resolve().state
     asks = listener.client(state)
 
@@ -393,6 +427,8 @@ def test_where_an_agent_can_only_start_a_program_a_small_one_asks(
         env = {**os.environ, "T3CODE_THREAD_ID": "mine"}
         done = subprocess.run(["/bin/bash", str(asks), provider, event], input=json.dumps({"session_id": "s", **says}), env=env, capture_output=True, text=True, timeout=10)  # fmt: skip
         assert (done.returncode, done.stderr) == (0, "")
+        if event == "PreCompact":
+            return done.stdout, time.monotonic() - began
         return json.loads(done.stdout) if done.stdout else None, time.monotonic() - began  # fmt: skip
 
     def codex(text: str) -> dict[str, Any]:
@@ -415,6 +451,17 @@ def test_where_an_agent_can_only_start_a_program_a_small_one_asks(
         )
         assert json.loads(heard) == codex("socket mine")
     assert small("codex", "SessionEnd", say="nobody hears it")[0] is None
+    assert small("claude", "PreCompact", say="keep")[0] == "keep mine"
+    brief = small("claude", "SessionStart", say="brief")[0]
+    assert brief["hookSpecificOutput"] == {
+        "hookEventName": "SessionStart",
+        "additionalContext": "brief mine",
+    }
+    steps = [{"systemMessage": {"systemMessage": "hello mine"}}]
+    assert small("antigravity", "PreInvocation", say="hello")[0] == {
+        "injectSteps": steps
+    }
+    assert small("antigravity", "PreInvocation", say="")[0] == {}
     # Too late for this step, and said with the next one.
     assert small("codex", "PostToolUse", say="later", after=0.8)[0] is None
     time.sleep(1)
@@ -426,6 +473,7 @@ def test_where_an_agent_can_only_start_a_program_a_small_one_asks(
     asks.with_name("address").write_text(f"1 {at.key}\n")
     heard, took = small("codex", "PostToolUse", say="hello")
     assert heard is None and took < 1
+    assert small("antigravity", "PreInvocation", say="hello")[0] == {}
     asks.with_name("address").unlink()
     assert small("codex", "PostToolUse", say="hello")[0] is None
 

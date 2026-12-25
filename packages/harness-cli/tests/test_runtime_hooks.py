@@ -13,7 +13,6 @@ import pytest
 
 import harness_cli
 from harness_cli import always, onboarding, probes, review_hooks
-from harness_cli import hooks as agents
 from harness_cli import listener as asks
 from harness_core import installation, listener, listener_service, paths, waiting
 from harness_core.guard import codex, settings
@@ -285,8 +284,47 @@ def _put(config: paths.HarnessPaths) -> list[str]:
     at = json.dumps(listener.Address(20_001, "0" * 48)._asdict())
     (config.state / "listener/address.json").write_text(at)
     said = [*always._hooks(config)]  # pyright: ignore[reportPrivateUsage]
-    homes = [one for one in agents.destinations(config) if one.path.parent.is_dir()]
+    homes = review_hooks.active_homes(config)
     return said + [why for home in homes if (why := asks.enter(config, home))]
+
+
+def test_session_hooks_replace_older_commands_only_in_managed_profiles(
+    home: Path,
+) -> None:
+    config = paths.resolve()
+    profile = home / ".t3/userdata/providers/antigravity/one/config/hooks.json"
+    standalone = home / ".gemini/config/hooks.json"
+    for path in (standalone, profile):
+        path.parent.mkdir(parents=True)
+    standalone.write_text("{}")
+    for agent in ("claude", "antigravity"):
+        for command in (["radar", "hooks"], ["scale"]):
+            assert harness_cli.main([*command, "add", "--agent", agent]) == 0
+    assert harness_cli.main(["compact", "add"]) == 0
+    claude = home / ".claude/settings.json"
+    assert "agent-harness-compact-" in claude.read_text()
+    assert "agent-harness-radar-" in profile.read_text()
+    assert _put(config) == []
+    for path in (profile, claude):
+        content = path.read_text()
+        for old in ("compact", "scale", "radar", "handed"):
+            assert f"agent-harness-{old}-" not in content
+    entries = json.loads(profile.read_text())
+    for event, limit in listener.ASKS["antigravity"].items():
+        (group,) = entries[f"{listener.MARK}-{event}"][event]
+        if event == "PostToolUse":
+            assert group["matcher"] == "^(write_file|edit_file)$"
+            (group,) = group["hooks"]
+        assert group["command"].endswith(f" antigravity {event}")
+        assert group["timeout"] == limit.waits
+    there = profile.read_bytes(), claude.read_bytes()
+    assert harness_cli.main(["compact", "add", "--soft", "210000"]) == 0
+    assert (
+        json.loads((config.state / "compact/config.json").read_text())["soft"] == 210000
+    )
+    assert _put(config) == []
+    assert (profile.read_bytes(), claude.read_bytes()) == there
+    assert standalone.read_text() == "{}"
 
 
 def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
@@ -308,9 +346,12 @@ def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
     ours = [one for groups in after.values() for one in groups if "listener-v1" in str(one)]  # fmt: skip
     assert len(ours) == len(new) and str(home / "first") not in str(ours)
     words = claude.read_text()
-    assert all(f'"{event}"' in words for event in listener.LIMITS)
-    for feature in ("radar", "scale", "compact", "waiting"):
-        assert f"agent-harness-{feature}-" in words
+    assert all(
+        f'"{event}"' in words for event in (*listener.LIMITS, *listener.ASKS["claude"])
+    )
+    assert words.count("agent-harness-waiting-") == 1
+    for feature in ("radar", "scale", "compact"):
+        assert f"agent-harness-{feature}-" not in words
     there = approved.read_bytes(), claude.read_bytes()
     assert _put(config) == []
     assert (approved.read_bytes(), claude.read_bytes()) == there

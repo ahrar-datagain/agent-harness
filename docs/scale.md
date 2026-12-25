@@ -66,7 +66,7 @@ stores a session digest and text length, omitting the message body.
 Output without a native ID is grouped as `unattributed`. A busy or
 unavailable telemetry store can leave a gap in these counts.
 
-To remove only the managed entries run
+To remove legacy scale commands, run the following. The listener keeps checking prompts and edits.
 
 ```sh
 "$HOME/.local/bin/harness" scale remove --dry-run

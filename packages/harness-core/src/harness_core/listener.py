@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, paths, places
+from harness_core import files, inbox, paths, places
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import Costs, folder
 
@@ -75,7 +75,10 @@ LIMITS: Final[Mapping[str, Limit]] = {
 """Each event that Claude asks here about. Only where an agent really needs the answer may it wait for longer."""
 _START: Final = Limit(soon=14, waits=20, hard=20, says=True)
 ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
-    "claude": {},
+    "claude": {
+        "SessionStart": _START,
+        "PreCompact": Limit(soon=2, waits=5, says=True),
+    },
     "codex": {
         "PostToolUse": Limit(waits=5, says=True, late=True),
         "UserPromptSubmit": Limit(soon=0.02, waits=5, says=True),
@@ -83,6 +86,12 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "Stop": Limit(waits=5),
         # Codex gives it one second at most.
         "SessionEnd": Limit(soon=0, waits=1),
+    },
+    "antigravity": {
+        "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
+        "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
+        "SessionStart": _START,
+        "Stop": Limit(waits=5),
     },
 }
 """What is asked through a small program (`listener_ask.sh`), because the provider knows nothing else at this event. In Codex a
@@ -104,7 +113,9 @@ PORTS: Final = range(20_000, 32_000)
 """Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
 _SOCKET: Final = "HARNESS_LISTENER_SOCKET"
-_WHO: Final = re.compile(rb'"(session_id|agent_id)"\s*:\s*"([A-Za-z0-9_-]{1,128})"')
+_WHO: Final = re.compile(
+    rb'"(session_id|agent_id|conversationId)"\s*:\s*"([A-Za-z0-9_-]{1,128})"'
+)
 
 
 class Address(NamedTuple):
@@ -236,7 +247,7 @@ class Front:
                         "said" in row
                         and asked.answered
                         and asked.limit.says
-                        and asked.event != "PreToolUse"
+                        and asked.event not in ("PreToolUse", "PreCompact")
                     )
                     self.costs.part(row["part"], row["ms"], late)
                     if "said" not in row:
@@ -313,6 +324,12 @@ class Front:
                     self.late[asked.who] = [(now, one) for one in texts[n:]]
                     texts = texts[:n]
                     break
+        if asked.provider == "antigravity":
+            return json.dumps(
+                inbox.context(asked.event, True, "\n\n".join(texts))
+            ).encode()
+        if asked.event == "PreCompact":
+            return "\n\n".join(texts).encode()
         if texts:
             rest["hookSpecificOutput"] = {
                 "hookEventName": asked.event,
@@ -462,7 +479,7 @@ def _who(body: bytes) -> tuple[str, str]:
     here: a step can have many megabytes."""
     at = body.find(b'"tool_calls"')
     found = dict(reversed(_WHO.findall(body[: at if at > 0 else 4096])))
-    whose = found.get(b"session_id") or b""
+    whose = found.get(b"session_id") or found.get(b"conversationId", b"")
     return whose.decode(), found.get(b"agent_id", b"").decode()
 
 

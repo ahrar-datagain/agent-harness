@@ -8,21 +8,23 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 | Provider | Event | Work |
 | --- | --- | --- |
-| Codex | `SessionStart` | Brief, migrations and other threads |
+| All | `SessionStart` | Brief, migrations and other threads. Claude also restores its checkpoint after compaction |
 | Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, scale, compaction, tickets, completed commands and leftovers |
 | Codex | `PostToolUse` | Messages, conflicts, scale and the local clock |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Report messages, scale risks and migrations at a prompt. Release claims at the end |
-| Claude | `PostCompact` | Reset advice |
-| Claude and Codex | `Stop`, also Claude `StopFailure` | Notify the caller. Returning text could prolong the turn |
+| Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
+| T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
+| T3 Antigravity | `PreInvocation` | Deliver messages and queued advice. Check the initial prompt and migrations |
+| All | `Stop`, also Claude `StopFailure` | Notify the caller. Returning text could prolong the turn |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
 ## Where a hook has to be a program
 
-Claude posts directly for the events above. Codex hooks
+Claude posts directly except for `SessionStart` and `PreCompact`. These two events and the Codex and T3 Antigravity hooks
 use a Bash client at `listener/ask` in the state folder. The listener installs it from `listener_ask.sh`.
-A missing listener gives an empty answer immediately.
+A missing listener gives an empty answer immediately (`{}` for Antigravity). Standalone Antigravity profiles stay untouched.
 
 In Codex review the five `agent-harness-listener-v1-` commands under `/hooks`. Each calls
 `/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, one for
@@ -71,6 +73,8 @@ once per hour per thread. The most specific project path supplies the suggested 
 An empty queue needs one indexed query. Independent notices run after the urgent checks on the same 20-second schedule.
 The reply can leave before text counts are written. Hourly `waits` groups elapsed time by event. The headline divides
 time across all events by completed steps. A busy CPU store leaves the baseline intact until the next sample.
+At the next migration map refresh, the writer separates the index of names from large values in the same transaction.
+This keeps reservation lookups small even when many worktrees share a map.
 
 The supervisor restarts a dead listener. A 20-second watchdog covers a frozen front. A port conflict updates
 the HTTP settings and client address. Every two seconds the listener checks the installed release. It tests loading,

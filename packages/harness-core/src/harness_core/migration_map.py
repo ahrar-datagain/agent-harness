@@ -1278,8 +1278,7 @@ def _keep(
             db.executemany(
                 "INSERT INTO facts(reader, oid, said) VALUES(?, ?, ?)", facts_
             )
-            old = "DELETE FROM kept WHERE name GLOB 'at:*' OR name IN ('look', 'ledger', 'reserved')"
-            db.execute(old)
+            view.replace_map(db)
             if not maps[0]["giver"]:
                 db.execute("DELETE FROM kept WHERE name = 'giver'")
             db.executemany(

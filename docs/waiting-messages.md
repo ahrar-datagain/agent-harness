@@ -29,7 +29,7 @@ have left the queue, T3 lets automatic messages through again.
 | Provider | When it reads | Its own entry |
 | --- | --- | --- |
 | Claude | After each step, once for all calls that ran side by side | none, [the listener](listener.md) brings it |
-| Antigravity | Before each call of the model | none, `scale` brings it along |
+| T3 Antigravity | Before each call of the model | none, the listener brings it |
 | Codex | After each tool. Hosted ones such as web search start no hook | none, the listener brings it, once a person has approved [its entries](listener.md#where-a-hook-has-to-be-a-program) |
 
 - T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between

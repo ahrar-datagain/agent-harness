@@ -454,7 +454,6 @@ provider settings, before anybody works on the new build:
 | What | Where |
 | --- | --- |
 | [The listener](listener.md) that answers all hooks, and its entries | the machine, and each agent that is set up here |
-| Other session and Antigravity hooks | Claude Code and T3 Antigravity |
 | The hook [after a card](waiting-messages.md#the-hooks) | each agent that is set up here |
 | `autoCompactWindow` if it isn't there | Claude Code |
 | [The disk](disk.md): a reading every hour, and every night a look and the leftovers | Linux |

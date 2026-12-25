@@ -70,13 +70,12 @@ Each provider can call a hook when a turn ends. Then you read it after a minute 
 ended with an error, [the desk](desk.md) says so after five minutes, because many go on by themselves. Only if T3 has still
 noted nothing after ten, you read it here, with the reason: "its account has no room left", "its account is signed out".
 
-**Each installation sets it for every provider**, like the hooks of the radar, and `harness doctor --fix` keeps it up. In Codex
-a person approves the entry as well, under `/hooks`. `harness handed hooks status` says which of them are there. If a change was
-cut off, doctor names the command that finishes it.
+**Each installation sets it for every provider**, and `harness doctor --fix` keeps it up. All of them ask
+[the listener](listener.md). In Codex a person approves the entry once, under `/hooks`.
 
 | Provider | Hook | What it says |
 | --- | --- | --- |
-| Claude | `Stop`, and `StopFailure` for an error, both asked of [the listener](listener.md) | Last words, what still runs in the background, limit or sign-in. Tried with the real program |
+| Claude | `Stop`, and `StopFailure` for an error | Last words, what still runs in the background, limit or sign-in. Tried with the real program |
 | Codex | `Stop` | Last words |
 | Antigravity | `Stop` | The reason, the error, and whether all is quiet |
 
