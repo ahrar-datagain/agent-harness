@@ -143,9 +143,12 @@ def test_whoever_takes_over_has_the_whole_desk(
     two.look()
     two.meets(lead.on)
     assert 'threadId="mcp:next"' in there.say("Counted", "--ready")
-    # And back again, which is the later word.
+    # And back again, which is the later word. It brings along what was said to the other one.
+    launched(lead.on, "third", "PRICES · in cents", "mcp:next")
+    Desk(lead.on, "third", capsys).say("Rounded")
     later(MIN)
-    assert "2 lines" in lead.run("take-over", "mcp:next")
+    assert "3 lines" in (told := lead.run("take-over", "mcp:next"))
+    assert "Rounded" in told
     assert "On your desk" not in new.run()
     assert 'threadId="mcp:alpha"' in writer.say("Done again", "--ready")
 
