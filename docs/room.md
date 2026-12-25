@@ -220,6 +220,13 @@ memory. If it is full before that, tests see "No space left on device". Nothing 
 waits for a disk, and it is another file system. So the report says
 `temp_in_memory`.
 
+A few of our own tests need a real disk. Placing skills has to tell a removed file
+from a new one with the same number, and a volume in memory never gives a number
+twice. A copy of unfinished work is only written with 20 GB free, and the shared
+place takes commits only with 5 GB free. Such tests have the marker `on_disk`, and
+`tmp_path` gives them a folder in `/var/tmp`, also in a run like this. A new test
+that fails only in memory for such a reason gets the marker too.
+
 **`--tests`** is for a pytest run that has to prove something. It is believed only
 if every test found has a name of its own and exactly one result, and the command
 left the content as it was. Otherwise the outcome is `incomplete`. A test that

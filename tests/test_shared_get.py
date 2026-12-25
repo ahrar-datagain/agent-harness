@@ -27,7 +27,11 @@ from harness_core import (
     work,
 )
 
-pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+pytestmark = [
+    pytest.mark.usefixtures("isolated_agent_environment"),
+    # The shared place takes nothing with less than 5 GB free, and a volume in memory can have less.
+    pytest.mark.on_disk,
+]
 # The first machine with its repository, and how more of them are made.
 one, another = test_neighbours.one, test_neighbours.another
 HARNESS = "import sys, harness_cli; raise SystemExit(harness_cli.main(sys.argv[1:]))"

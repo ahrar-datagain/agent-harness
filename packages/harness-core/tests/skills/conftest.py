@@ -10,6 +10,13 @@ from harness_core.clock import ManualClock
 from harness_core.skills import Snapshot, snapshot
 
 
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Placing a skill is proven only where a volume gives the number of a removed file again. One in memory never does."""
+    # This one moves things into a second folder of pytest's, so both have to lie on the same volume.
+    if item.path.name != "test_tree_below.py":
+        item.add_marker("on_disk")
+
+
 @pytest.fixture
 def calibrate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

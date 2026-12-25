@@ -40,6 +40,9 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 
+# A copy is only written with 20 GB free, and a volume in memory never has that.
+pytestmark = pytest.mark.on_disk
+
 ADDRESS = "postgres://shop:" + "tr0ub4dor-and-3" + "@db.example/shop"
 
 

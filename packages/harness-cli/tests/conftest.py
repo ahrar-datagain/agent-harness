@@ -9,6 +9,22 @@ import pytest
 
 from harness_core import compact
 
+# They place skills, and that is proven only where a volume gives the number of a removed file again. One in memory
+# never does.
+ON_DISK = (
+    "test_closed_bundle.py",
+    "test_onboarding.py",
+    "test_release_placements.py",
+    "test_rules.py",
+    "test_skill_authoring.py",
+    "test_skills_",
+)
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    if item.path.name.startswith(ON_DISK):
+        item.add_marker("on_disk")
+
 
 def activate(home: Path, name: str) -> Path:
     prefix = home / name

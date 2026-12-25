@@ -5,9 +5,12 @@ import itertools
 import os
 import pwd
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Generator, Mapping
+from contextlib import suppress
 
 # The guard below calls these by their own names, and nothing that looks them up in `os` again, as
 # `os.path.realpath` does. A test that replaces one of them there, to count or to break the calls of
@@ -22,6 +25,7 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 HOME = Path.home()
+DAY_S = 24 * 60 * 60
 # Downloaded programs only. Without them a test would fetch each of them again.
 CACHES = {
     "UV_CACHE_DIR": "uv",
@@ -280,6 +284,54 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "ambient_agent_identity: explicitly use the test runner's real agent identity",
     )
+
+
+DISK = Path("/var/tmp")
+_DISK_FOLDER = "harness-on-disk-"
+_on_disk = pytest.StashKey[Path]()
+
+
+@pytest.fixture
+def tmp_path(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """For a test marked `on_disk`, a folder on the disk also where temporary files are kept in memory.
+
+    `harness run --temp-in-memory` does that. A volume in memory never gives the number of a removed file to a new one,
+    so whoever has to tell the two apart has nothing to show there. It is also small: some commands refuse to work with
+    so little free room.
+    """
+    if not (request.node.get_closest_marker("on_disk") and _in_memory(tmp_path)):
+        return tmp_path
+    stash = request.config.stash
+    if _on_disk not in stash:
+        for left in DISK.glob(f"{_DISK_FOLDER}*"):
+            with suppress(FileNotFoundError):  # Another run clears here too.
+                # Anybody may put something there, also a link that leads to a folder of ours.
+                info = left.lstat()
+                ours = info.st_uid == os.geteuid() and S_ISDIR(info.st_mode)
+                if ours and time.time() - info.st_mtime > DAY_S:
+                    _remove(left)  # A run that was killed could not do it.
+        stash[_on_disk] = Path(tempfile.mkdtemp(prefix=_DISK_FOLDER, dir=DISK))
+        # Only at the end, as pytest does with its own, when no test has anything replaced any more.
+        request.config.add_cleanup(lambda: _remove(stash[_on_disk]))
+    return Path(tempfile.mkdtemp(prefix="test-", dir=stash[_on_disk]))
+
+
+def _in_memory(folder: Path) -> bool:
+    """Whether this folder is on a volume in memory. That can be `/tmp` too. A Mac has no such list, and none of them."""
+    device = folder.stat().st_dev
+    number, mounts = (
+        f"{os.major(device)}:{os.minor(device)}",
+        Path("/proc/self/mountinfo"),
+    )
+    rows = mounts.read_text().splitlines() if mounts.exists() else ()
+    return any(row.split()[2] == number and " - tmpfs " in row for row in rows)
+
+
+def _remove(folder: Path) -> None:
+    """By programs of the system: the guard above would look at each file, and follow each link that leads in a circle."""
+    # Some tests take the right to write from a folder. Without it, nobody can empty it.
+    subprocess.run(["chmod", "-R", "u+rwX", folder], check=False)
+    subprocess.run(["rm", "-rf", folder], check=False)
 
 
 @pytest.hookimpl(wrapper=True)

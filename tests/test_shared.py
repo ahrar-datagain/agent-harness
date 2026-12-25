@@ -35,7 +35,11 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.neighbours_list import digest
 
-pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+pytestmark = [
+    pytest.mark.usefixtures("isolated_agent_environment"),
+    # The shared place takes nothing with less than 5 GB free, and a volume in memory can have less.
+    pytest.mark.on_disk,
+]
 
 # It becomes the command in the home of the other machine, as sshd does. So nothing of the line is read here. The file `cut`
 # says what goes wrong with a visit, once for each word, and `cut-secret` the same for the line on which the place leaves a

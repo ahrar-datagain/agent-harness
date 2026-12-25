@@ -56,6 +56,9 @@ typeCheckingMode = "strict"
 testpaths = ["packages", "tests"]
 required_plugins = ["harness-tests-home"]
 addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
-markers = ["harness_serial_file: run all tests in this file in one pytest part"]
+markers = [
+  "harness_serial_file: run all tests in this file in one pytest part",
+  "on_disk: give each test a folder on a disk, also where temporary files are kept in memory",
+]
 xfail_strict = true
 filterwarnings = ["error"]
