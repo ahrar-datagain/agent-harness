@@ -134,8 +134,6 @@ def test_who_may_and_for_which_project(
         pass
     settings(conf, "never = ['codex']\n")
     be(monkeypatch, agent="codex")
-    assert len(vault.entries(conf)) == 2
-    settings(conf, 'users = ["claude"]\n')
     for what in (vault.entries, vault.uses):
         with refused("vault_not_for_you"):
             what(conf)

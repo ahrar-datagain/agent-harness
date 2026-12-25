@@ -278,7 +278,6 @@ def test_whoever_gets_no_value_loses_the_file_of_its_card_and_others_do_not(
     settings(conf, "users = ['claude']")
     with monkeypatch.context() as patch:
         be_codex(patch)
-        settings(conf, "users = ['claude']")
         said = one(agent="codex")
         assert "codex may not use it" in said and at.exists()
         settings(conf, "never = ['codex']")
