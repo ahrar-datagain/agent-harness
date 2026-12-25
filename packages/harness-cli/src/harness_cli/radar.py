@@ -580,6 +580,7 @@ def run_brief(argv: Sequence[str]) -> int:
         print(json.dumps({"brief": text, "snapshot": data}))
     elif text:
         print(text)
+        radar.shown(config, data)
     return 0
 
 

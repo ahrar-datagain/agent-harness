@@ -168,7 +168,7 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     begins = {"now": "Somebody has to act now: ", "soon": "Soon: "}.get(date.level, "")
     print(f"{begins}{disk.words(date, size, free, disk.needs(config))}")
-    for also in disk.others(config):
+    for also in disk.others(config).values():
         print(also)
     for text in disk_cleaners.trouble(config, now):
         print(f"A clean-up needs somebody: {text}.")

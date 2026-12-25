@@ -70,9 +70,11 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
   the session to tell its user.
 - **On all other machines in `harness machines`,** also of a machine that gives nothing to runs, such as a Mac.
 - **At the start of sessions on the other machines,** if somebody has to act now and no session on that machine was told so for a
-  day. A thread that only goes on there has heard nothing. If T3 can't be read there any more, the others always say it,
-  because then no session begins there. Only whoever works in the main folder of a project is told, and `harness radar` shows it.
-  It travels with [the list of who works where](neighbours.md), so it needs T3 on that machine and a line in `[machines]`.
+  day. Only whoever works in the main folder of a project is told, and only they count: a session in a worktree and a helper
+  answer whoever has sent them, who can be on another machine. A thread that only goes on has heard nothing. If T3 can't be
+  read there any more, the others always say it, because then no session begins there. `harness radar` shows it. It travels
+  with [the list of who works where](neighbours.md), so it needs T3 on that machine and a line in `[machines]`.
+- **Again on the same day** if another disk of that machine fills up, or the same one after it had room in between.
 - **Any other disk of the machine** with less than 5 % free is named too, and a disk that can hardly take any more files.
 - **If the look every night doesn't come any more,** that is said after three days. A timer that has stopped looks just like a
   disk on which nothing happens. `harness doctor` says how the timer stands.

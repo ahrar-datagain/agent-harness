@@ -2188,7 +2188,8 @@ def build_brief(
     if wrong := line_versions.trouble(config):
         reminders.append(wrong)
     # A full disk stops every agent on the machine. It comes first, because a brief is cut after ten lines.
-    full = [disk_said.told(config, now)]
+    data["disk"] = disk_said.told(config, now)
+    full = [data["disk"]]
     if data.get("checkout", "root") == "root":
         # Of other machines only whoever leads hears, in one line.
         at = time.time() if now is None else now
@@ -2398,6 +2399,16 @@ def build_brief(
         counts = "team and task counts" if len(omitted) == 2 else f"{omitted[0]} count"
         lines[0] = f"{lines[0].removesuffix('.')} ({counts} not computed)."
     return "\n".join(lines[:10]), data
+
+
+def shown(config: paths.HarnessPaths, brief: Mapping[str, Any]) -> None:
+    """This brief is just going out to a session. A person hears of it in the main folder of a project, where whoever leads
+    works, and on the other machines too it is said only there. In a worktree somebody works for whoever has sent them, and
+    that can be on another machine."""
+    from harness_core import disk_said
+
+    if brief.get("checkout", "root") == "root":
+        disk_said.heard(config, brief["disk"])
 
 
 def land_check(
@@ -3277,14 +3288,14 @@ def context(
     target_ws = ws
     if paths_list and (first := Path(paths_list[0])).is_absolute():
         target_ws = resolve_workspace(first.parent, config=cfg)
+    helper = bool(data.get("agent_id")) or is_native_child(
+        conversation=data.get("conversationId"), root=data.get("rootConversationId")
+    )
     probe = (
         event == "PostToolUse"
         and not actor.steerable
         and actor.provider != "shell"
-        and not data.get("agent_id")
-        and not is_native_child(
-            conversation=data.get("conversationId"), root=data.get("rootConversationId")
-        )
+        and not helper
     )
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
@@ -3311,7 +3322,7 @@ def context(
                 warning = workspace_policy.validate(ws)
             except HarnessError as exc:
                 return "\n".join(filter(None, (came, _policy_warning(str(exc)))))
-            brief_text, _ = build_brief(
+            brief_text, found = build_brief(
                 cfg,
                 ws,
                 self_thread=actor.thread_id,
@@ -3319,6 +3330,8 @@ def context(
                 use_scratch_cache=True,
                 advisory=True,
             )
+            if not helper:
+                shown(cfg, found)
             return "\n".join(
                 filter(
                     None,
@@ -3464,7 +3477,13 @@ def acp_context(
     if event == "SessionStart":
         return context(
             event,
-            {"hook_event_name": event, "session_id": sid, "cwd": cwd},
+            {
+                "hook_event_name": event,
+                "session_id": sid,
+                "conversationId": sid,
+                "rootConversationId": payload.get("rootConversationId"),
+                "cwd": cwd,
+            },
             state,
             config=config,
         )

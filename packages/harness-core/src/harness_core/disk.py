@@ -212,8 +212,9 @@ def grown(looks: Sequence[Mapping[str, Any]]) -> tuple[float, dict[str, int]]:
 
 def others(
     config: paths.HarnessPaths, mounts: Path = Path("/proc/self/mounts")
-) -> list[str]:
-    """What else is nearly full: any other disk of this machine, or the number of files that a disk can hold."""
+) -> dict[str, str]:
+    """What else is nearly full: any other disk of this machine, or the number of files that a disk can hold. By what each
+    is called here, so that one of them can be told from the next."""
     home = os.stat(config.home).st_dev
     disks = {home: ("The disk", os.statvfs(config.home))}
     try:
@@ -228,15 +229,16 @@ def others(
         if real or kind in ("9p", "drvfs") or at == "/dev/shm":
             with suppress(OSError):
                 disks.setdefault(os.stat(at).st_dev, (at, os.statvfs(at)))
-    found: list[str] = []
+    found: dict[str, str] = {}
     for device, (name, said) in disks.items():
         if said.f_flag & os.ST_RDONLY:
             continue
         if said.f_files and said.f_favail < said.f_files * _LEAST:
-            found.append(f"{name} can take hardly any more files, however small.")
+            why = f"{name} can take hardly any more files, however small."
+            found[f"files of {name}"] = why
         if device != home and said.f_bavail < said.f_blocks * _LEAST:
             free, size = said.f_bavail * said.f_frsize, said.f_blocks * said.f_frsize
-            found.append(f"{name} has {gb(free)} of {gb(size)} GB free.")
+            found[name] = f"{name} has {gb(free)} of {gb(size)} GB free."
     return found
 
 
@@ -260,12 +262,13 @@ def _today(
     return judge(rows, size, free, floor(config, size), now), size, free
 
 
-def alarm(config: paths.HarnessPaths, said: Mapping[str, Any], now: float) -> str:
-    """Why somebody has to act now, for whoever is on another machine. Nothing before that: soon is not today."""
+def alarm(
+    config: paths.HarnessPaths, said: Mapping[str, Any], now: float
+) -> dict[str, str]:
+    """Why somebody has to act now, for each disk by itself. Nothing before that: soon is not today."""
     date, size, free = _today(config, said, now)
-    if date.level != "now":
-        return " ".join(others(config))
-    return words(date, size, free, needs(config))
+    here = {"home": words(date, size, free, needs(config))}
+    return (here if date.level == "now" else {}) | others(config)
 
 
 def line(
@@ -278,7 +281,7 @@ def line(
         with suppress(OSError, HarnessError):
             said = note(config, now)
     date, size, free = _today(config, said, now)
-    text = " ".join(others(config))
+    text = also = " ".join(others(config).values())
     if not date.level:
         return f"{text} {ASKS}" if text else ""
     text = f"{words(date, size, free, needs(config))} {text}".rstrip()
@@ -292,4 +295,4 @@ def line(
         text += " Who has taken it was not looked at lately: `harness disk look`."
     else:
         text += " Who has taken it: `harness disk`."
-    return f"{text} {ASKS}" if date.level == "now" else text
+    return f"{text} {ASKS}" if date.level == "now" or also else text

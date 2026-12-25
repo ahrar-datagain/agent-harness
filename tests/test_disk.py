@@ -209,11 +209,12 @@ def test_another_disk_that_is_full_is_said_too(
     rows = [f"/dev/x {at.replace(' ', '\\040')} ext4 rw 0 0\n" for at in known]
     rows.append(f"/dev/loop1 {tmp_path / 'boot'} squashfs rw 0 0\n")
     mounts.write_text("".join(rows))
-    assert disk.others(config, mounts) == [
-        *home,
-        f"{tmp_path / 'boot'} has 10 of 1000 GB free.",
-        f"{tmp_path / 'many small files'} can take hardly any more files, however small.",
-    ]
+    boot, small = str(tmp_path / "boot"), str(tmp_path / "many small files")
+    assert disk.others(config, mounts) == {
+        **home,
+        boot: f"{boot} has 10 of 1000 GB free.",
+        f"files of {small}": f"{small} can take hardly any more files, however small.",
+    }
 
 
 def test_a_full_disk_beside_the_first_is_reason_enough(
@@ -221,8 +222,8 @@ def test_a_full_disk_beside_the_first_is_reason_enough(
 ) -> None:
     _free(monkeypatch, 580)
 
-    def boot(_: object) -> list[str]:
-        return ["/boot has 0.1 of 1.0 GB free."]
+    def boot(_: object) -> dict[str, str]:
+        return {"/boot": "/boot has 0.1 of 1.0 GB free."}
 
     monkeypatch.setattr(disk, "others", boot)
     assert _line(config, NOW) == "Disk: /boot has 0.1 of 1.0 GB free. Tell your user."
@@ -802,13 +803,22 @@ def _too_full(machine: Machine, gb: int = 1_000_000) -> None:
     toml.write_text(f"[room]\nkeep_free_disk_gb = {gb}\n")
 
 
+def _begins(machine: Machine, **more: str) -> str:
+    """What the hook shows at the start of a session there."""
+    machine.here()
+    said = {"hook_event_name": "SessionStart", "session_id": "new", **more}
+    state = machine.config.state / "radar"
+    where = {"cwd": str(machine.root)}
+    return radar.context("SessionStart", where | said, state, config=machine.config)
+
+
 def test_another_machine_says_it_where_nobody_was_told(
     one: Machine, another: Callable[[str], Machine]
 ) -> None:
     two = another("two")
     one.thread("alpha")
     # It works there now. But a thread that goes on, or that a message wakes, hears nothing of the disk.
-    two.thread("beta")
+    beta = two.thread("beta")
     _too_full(two)
     one.look()
     two.look()
@@ -829,20 +839,37 @@ def test_another_machine_says_it_where_nobody_was_told(
         brief, _ = radar.build_brief(one.config, at, quiet_if_clean=True)
         assert (said in brief.splitlines()[:4]) is told
 
-    # `harness machines` asks there too, and tells nobody of that machine.
+    # `harness machines` asks there too, and tells nobody of that machine. A helper hears it, and so does whoever works in a
+    # worktree. They only answer whoever has sent them. And a session that was cut off before it was shown anything has
+    # heard nothing.
     assert disk_said.told(two.config, keep=False)
+    assert "GB should stay free." in _begins(two, agent_id="helper")
+    assert "GB should stay free." in _begins(two, cwd=str(beta))
+    two.here()
+    assert "GB should stay free." in radar.build_brief(two.config, two.root)[0]
     two.look()
     one.meets(two)
     assert neighbours.full(one.seen(), time.time())
     # A session begins there and is asked to tell its user. That is enough for a day.
-    two.here()
-    brief, _ = radar.build_brief(two.config, two.root, quiet_if_clean=True)
-    assert "GB should stay free." in brief
+    assert "GB should stay free." in _begins(two)
     two.look()
     one.meets(two)
     assert not neighbours.full(one.seen(), time.time())
     assert disk_said.alarm(two.config, time.time() + 0.9 * DAY) == ""
     assert disk_said.alarm(two.config, time.time() + 1.1 * DAY)
+
+
+def test_whoever_asks_for_a_brief_has_heard_it(
+    one: Machine, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _too_full(one)
+    monkeypatch.chdir(one.root)
+    # A program that reads it tells nobody.
+    assert harness_cli.main(["brief", "--json"]) == 0
+    assert disk_said.alarm(one.config, time.time())
+    assert harness_cli.main(["brief"]) == 0
+    assert "GB should stay free." in capsys.readouterr().out
+    assert "1000000 GB" not in disk_said.alarm(one.config, time.time())
 
 
 def test_where_t3_no_longer_runs_the_others_hear_it_at_once(
@@ -855,8 +882,7 @@ def test_where_t3_no_longer_runs_the_others_hear_it_at_once(
     _too_full(two)
     one.look()
     two.look()
-    two.here()
-    radar.build_brief(two.config, two.root, quiet_if_clean=True)
+    _begins(two)
     two.look()
     one.meets(two)
     assert not neighbours.full(one.seen(), time.time())
@@ -882,16 +908,86 @@ def test_what_can_not_be_written_down_was_told_to_nobody(
         raise HarnessError("file_no_space")
 
     with monkeypatch.context() as patch:
-        patch.setattr(files, "update_state", full)
-        assert "Tell your user." in disk_said.told(config, NOW)
+        patch.setattr(files, "atomic_write", full)
+        text = disk_said.told(config, NOW)
+        assert "Tell your user." in text
+        disk_said.heard(config, text, NOW)
     assert disk_said.alarm(config, NOW)
-    assert "Tell your user." in disk_said.told(config, NOW)
-    assert disk_said.alarm(config, NOW + 60) == ""
+    file = disk.folder(config) / "told.json"
+    # The last one is what the version before has written.
+    for wrong in ("{", "{}", '{"home": "now"}', "[]", f'{{"at": {NOW}}}'):
+        file.write_text(wrong)
+        assert disk_said.alarm(config, NOW + 60)
+        # Whatever stands there, the next session puts it right.
+        disk_said.heard(config, text, NOW)
+        assert disk_said.alarm(config, NOW + 60) == ""
     # A clock that was ahead has told nobody.
     assert disk_said.alarm(config, NOW - DAY)
-    for wrong in ("{", "{}", '{"at": "now"}', "[]"):
-        (disk.folder(config) / "told.json").write_text(wrong)
-        assert disk_said.alarm(config, NOW + 60)
+
+
+def test_a_second_full_disk_is_news_on_the_same_day(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    beside: dict[str, str] = {}
+
+    def others(*_: object) -> dict[str, str]:
+        return beside
+
+    monkeypatch.setattr(disk, "others", others)
+    _free(monkeypatch, 1)
+    disk_said.heard(config, disk_said.told(config, NOW), NOW)
+    assert disk_said.alarm(config, NOW + 60) == ""
+    # Another disk of the machine fills up. The others hear of that one, and not again of the first.
+    beside["/data"] = "/data has 0.1 of 90 GB free."
+    assert disk_said.alarm(config, NOW + 120) == beside["/data"]
+    # Both hold it up where T3 no longer runs. Then it asks nobody who has heard it, and writes nothing.
+    with monkeypatch.context() as patch:
+        patch.delattr(disk_said, "_known")
+        alone = disk_said.alarm(config, NOW + 120, alone=True)
+    assert "1.0 of 581 GB" in alone and beside["/data"] in alone
+    disk_said.heard(config, disk_said.told(config, NOW + 180), NOW + 180)
+    assert disk_said.alarm(config, NOW + 240) == ""
+    # The first one is cleaned up and full again some hours later, before a new session has begun.
+    _free(monkeypatch, 300)
+    assert disk_said.alarm(config, NOW + 300) == ""
+    _free(monkeypatch, 1)
+    assert disk_said.alarm(config, NOW + 6 * 3600).startswith("1.0 of 581 GB")
+
+
+def test_a_full_disk_asks_for_the_user_while_the_first_is_only_soon_full(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for day in range(4):
+        _free(monkeypatch, 160 - 20 * day)
+        disk.note(config, NOW + day * DAY)
+    now = NOW + 3 * DAY
+    soon = disk_said.told(config, now)
+    assert "it is too full" in soon and disk.ASKS not in soon
+
+    def others(*_: object) -> dict[str, str]:
+        return {"/data": "/data has 0.1 of 90 GB free."}
+
+    monkeypatch.setattr(disk, "others", others)
+    said = disk_said.told(config, now)
+    assert "it is too full" in said and "/data" in said and said.endswith(disk.ASKS)
+    assert disk_said.alarm(config, now) == "/data has 0.1 of 90 GB free."
+    disk_said.heard(config, said, now)
+    assert disk_said.alarm(config, now + 60) == ""
+
+
+def test_what_nobody_has_to_do_writes_nothing_down(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every session start and every look comes by here."""
+    _free(monkeypatch, 300)
+    disk_said.heard(config, disk_said.told(config, NOW), NOW)
+
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("written")
+
+    monkeypatch.setattr(files, "atomic_write", never)
+    assert disk_said.alarm(config, NOW) == ""
+    assert not (disk.folder(config) / "told.json").exists()
 
 
 def test_many_full_disks_take_one_line(
