@@ -49,6 +49,11 @@ _SSH: Final = (
 )
 
 
+def keeper(known: Mapping[str, Mapping[str, Any]]) -> str:
+    """The one of these machines that is set to keep the commits of all, and the notes. Empty if none is."""
+    return next((name for name, row in known.items() if row.get(COMMITS)), "")
+
+
 def load(
     config: paths.HarnessPaths, table: str = "machines"
 ) -> dict[str, Mapping[str, Any]]:

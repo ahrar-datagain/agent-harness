@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,8 +25,7 @@ from harness_core import (
     shared_send,
 )
 from harness_core.errors import HarnessError
-from harness_core.memory import ask, folders, notice, retire, sharing, stores
-from harness_core.memory import notes as reading
+from harness_core.memory import ask, folders, notice, stores
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 one, another, world = (
@@ -171,7 +171,7 @@ def test_a_note_from_another_machine_is_kept_at_the_place(
     assert "memory_note_exists" in said.out + said.err
     assert len([*there.glob("*.md")]) == 1
     # It takes over from the one whose path `find` has printed here, and is the same when it is sent twice.
-    for first in "replaced: milestones.md", "was recorded already":
+    for first in f"replaced: {here}.", "was recorded already":
         assert add(notes.one, "newer", "", "--replaces", str(here)) == 0
         assert first in capsys.readouterr().out
     assert current(notes) == {"milestones.md": False, "newer.md": True}
@@ -189,7 +189,10 @@ def test_a_private_name_is_refused_without_a_word_of_the_list(
     # Not on the line either, whatever this machine makes of it.
     draft = {"name": "x", "description": "x", "type": "user", "replaces": ""}
     about = {"v": shared_notes.VERSION, "who": shared.me(notes.one.config)}
-    question = about | {"have": {}, "add": draft | {"body": text}}
+    question: dict[str, Any] = about | {
+        "have": [],
+        "add": draft | {"body": text, "seen": ""},
+    }
     call = ["env", f"HOME={notes.place.home}", sys.executable, "-c"]
     call += [test_shared_get.HARNESS, "commits", "notes"]
     raw = f"harness-commits {json.dumps(question)}\n".encode()
@@ -330,78 +333,358 @@ def test_the_process_that_sends_the_commits_brings_them(notes: World) -> None:
     assert said["from"] == "place" and not said["why"]
 
 
-def test_a_visit_that_is_cut_off_anywhere_is_made_good_by_the_next(
-    notes: World,
+def test_a_visit_that_is_cut_off_anywhere_has_changed_nothing(
+    notes: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Every step that writes fails once. In between only what the place has vouched for is given."""
-    add(notes.place, "stays")
-    add(notes.place, "goes", "partner")
-    add(notes.place, "over")
+    """Every step that writes fails once. Until the last one the copy is what it was, with its true age."""
+    for name in "stays", "partner", "over", "good":
+        add(notes.place, name)
     memory(notes.place, "retire", "over")
     visit(notes)
+    was = {"stays.md": True, "partner.md": True, "over.md": False, "good.md": True}
+    assert current(notes) == was
+    # What comes now: one taken back, one retired, one that no longer passes, a new one, and one that took over from a good
+    # one by mistake and was retired.
     memory(notes.place, "retire", "over", "--back")
     memory(notes.place, "retire", "stays")
     add(notes.place, "comes")
+    add(notes.place, "a-mistake", "", "--replaces", "good")
+    memory(notes.place, "retire", "a-mistake")
     notes.place.config.leak_denylist.write_text("partner\n")
-    end = {"stays.md": False, "over.md": True, "comes.md": True}
-    write, put, take = (
-        files.atomic_write,
-        retire.put,
-        retire.take,
-    )
-    left = [0]
+    end = {"stays.md": False, "over.md": True, "comes.md": True, "good.md": True}
+    end |= {"a-mistake.md": False}
+    said = stores.copy_folder(notes.one.config).parent / "said.json"
+    row = json.loads(said.read_text())
+    said.write_text(json.dumps(row | {"at": row["at"] - 2 * 86400}))
+    copied, saved = said.parent, said.parent.with_name("saved")
+    shutil.copytree(copied, saved, symlinks=True)
+    left, broke = [0], list[str]()
 
-    def breaks(real: Any) -> Any:
+    def breaks(module: Any, name: str) -> None:
+        real = getattr(module, name)
+
         def call(*a: Any, **k: Any) -> Any:
             left[0] -= 1
             if left[0] == 0:
+                broke.append(name)
                 raise OSError("no power")
             return real(*a, **k)
 
-        return call
+        notes.one.patch.setattr(module, name, call)
 
-    notes.one.patch.setattr(retire, "put", breaks(put))
-    notes.one.patch.setattr(retire, "take", breaks(take))
-    notes.one.patch.setattr(files, "atomic_write", breaks(write))
-    for step in range(1, 20):
+    breaks(files, "atomic_write")
+    names = "link", "utime", "symlink", "replace", "fsync"
+    for name in names:
+        breaks(os, name)
+    changed = 0
+    for step in range(1, 60):
+        shutil.rmtree(copied)
+        shutil.copytree(saved, copied, symlinks=True)
         left[0] = step
         try:
             visit(notes)
-        except OSError:
-            assert current(notes)["stays.md"] in (True, False)
-            continue
-        break
+        except OSError, HarnessError:
+            left[0] = 0
+        if left[0] > 0:
+            break
+        left[0] = 0
+        now = json.loads(said.read_text())
+        changed += now["notes"] != row["notes"]
+        assert current(notes) == (end if changed else was)
+        assert changed or now["at"] == row["at"] - 2 * 86400
+        if step == 1:
+            capsys.readouterr()
+            assert memory(notes.one, "find", "good") == 0
+            assert "has given none for 2 days" in capsys.readouterr().out
     else:
         pytest.fail("it never came through")
-    assert step > 4 and current(notes) == end and {*copy(notes)} == {*end}
+    left[0] = 0
+    assert {*broke} == {"atomic_write", *names} and changed
+    assert current(notes) == end and {*copy(notes)} == {*end}
 
 
-def test_whoever_asks_during_a_visit_gets_one_state_or_the_other(notes: World) -> None:
-    config = notes.one.config
-    there = notes.place.config.memory_dir / "machine/notes/first.md"
-    add(notes.place, "first", "State 0\n")
+def test_a_first_visit_that_is_cut_off_shows_nothing_and_goes_on_where_it_was(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add(notes.place, "a-old")
+    add(notes.place, "z-new", "", "--replaces", "a-old")
+    exactly, got = shared_notes._exactly, list[int]()  # pyright: ignore[reportPrivateUsage]
+
+    def breaks(fd: int, size: int) -> bytes:
+        got.append(size)
+        if len(got) == 2:
+            raise shared.No("the line broke off")
+        return exactly(fd, size)
+
+    notes.one.patch.setattr(shared_notes, "_exactly", breaks)
+    with pytest.raises(shared.No):
+        visit(notes)
+    assert not copy(notes)
+    capsys.readouterr()
+    # Nothing is known here yet, and nobody may take that for a no.
+    assert memory(notes.one, "find", "old") == 1
+    out = capsys.readouterr().out
+    assert "No full answer." in out and "has given none ever: the line broke" in out
     visit(notes)
-    odd: list[str] = []
-    ends = threading.Event()
+    assert len(got) == 3, "the first text came twice"
+    assert current(notes) == {"a-old.md": False, "z-new.md": True}
+
+
+def test_whoever_asks_during_a_visit_gets_one_whole_state(notes: World) -> None:
+    config, place = notes.one.config, notes.place
+    first = place.config.memory_dir / "machine/notes/n00.md"
+    add(place, "n00", "State 0\n")
+    for n in range(1, 25):
+        (first.parent / f"n{n:02}.md").write_bytes(first.read_bytes())
+    odd, seen, ends = list[Any](), set[int](), threading.Event()
 
     def reads() -> None:
         while not ends.is_set():
-            looked = ask.look(config, stores.copy_store(config))
-            if looked.withheld or looked.steady and len(looked.notes) != 1:
-                odd.append(f"{looked.withheld} {len(looked.notes)}")
+            store = stores.copy_store(config)
+            looked = ask.look(config, store)
+            if not store.present:
+                continue
+            seen.add(len(looked.notes))
+            good = looked.steady and not looked.withheld and len(looked.notes) >= 25
+            wrong = [x.rel for x in looked.notes if x.current is (x.rel[0] == "a")]
+            texts = {x.sha for x in looked.notes if x.rel[0] == "n"}
+            if not good or wrong or len(texts) != 1:
+                odd.append((good, wrong, len(texts)))
 
     readers = [threading.Thread(target=reads) for _ in range(2)]
     for reader in readers:
         reader.start()
     try:
-        for n in range(1, 6):
-            there.write_text(there.read_text().replace(f"State {n - 1}", f"State {n}"))
+        visit(notes)
+        for n in range(1, 4):
+            for file in first.parent.glob("n*.md"):
+                text = file.read_text()
+                file.write_text(text.replace(f"State {n - 1}", f"State {n}"))
+            # New, and already retired when it comes.
+            add(place, f"a{n}")
+            memory(place, "retire", f"a{n}")
             visit(notes)
     finally:
         ends.set()
         for reader in readers:
             reader.join()
-    assert not odd and b"State 5" in copy(notes)["first.md"]
+    assert not odd and seen <= {25, 26, 27, 28}
+    assert b"State 3" in copy(notes)["n24.md"]
+
+
+def test_what_somebody_has_found_can_still_be_read_after_the_next_visit(
+    notes: World,
+) -> None:
+    """A long search began before two visits, and a path was printed yesterday."""
+    config = notes.one.config
+    add(notes.place, "first", "One state\n")
+    visit(notes)
+    store, path = stores.copy_store(config), stores.copy_folder(config) / "first.md"
+    there = notes.place.config.memory_dir / "machine/notes/first.md"
+    for n in "Two", "Three":
+        there.write_text(there.read_text().replace("One", n))
+        visit(notes)
+    old = ask.look(config, store)
+    assert old.steady and not old.withheld and "One state" in old.notes[0].note.body
+    assert old.notes[0].path == path and path.read_bytes() == there.read_bytes()
+    # Only for so long as somebody can still be at it.
+    folders_ = [x for x in path.parent.parent.glob("state-*") if x.is_dir()]
+    assert len(folders_) == 3
+    for folder in folders_:
+        os.utime(folder, (1, 1))
+    visit(notes)
+    left = [x for x in path.parent.parent.glob("state-*")]
+    assert left == [path.parent.resolve()] and path.exists()
+
+
+def test_as_much_as_there_is_comes_with_one_visit(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """More than goes in one answer. A note that is recorded meanwhile is there when the command says so."""
+    for n in range(5):
+        add(notes.place, f"a{n}", f"{n} " * 400)
+    add(notes.place, "x")
+    launcher = notes.place.home / ".local/bin/harness"
+    small = "from harness_core import shared_notes; shared_notes.MOST = 1500; "
+    launcher.write_text(
+        launcher.read_text().replace("import sys", f"{small}import sys")
+    )
+    capsys.readouterr()
+    assert add(notes.one, "z-decision") == 0
+    here = stores.copy_folder(notes.one.config) / "z-decision.md"
+    assert f"recorded: {here}" in capsys.readouterr().out and here.exists()
+    assert len(copy(notes)) == 7 and notes.lines > 3
+    memory(notes.place, "status")
+    assert "  one has all of them" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("change", "why", "lines"),
+    [
+        ({"more": True}, "sends nothing new", 2),
+        ({"sends": []}, "has not sent all", 1),
+    ],
+)
+def test_a_place_that_does_not_send_what_it_names_is_left(
+    notes: World, change: dict[str, Any], why: str, lines: int
+) -> None:
+    add(notes.place, "first")
+    heard = shared_get.heard
+
+    def false(*asked: Any) -> Any:
+        return heard(*asked) | change
+
+    notes.one.patch.setattr("harness_core.shared_notes.heard", false)
+    with pytest.raises(shared.No, match=why):
+        visit(notes)
+    assert notes.lines == lines and not copy(notes)
+
+
+def test_nobody_replaces_what_they_have_not_seen(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add(notes.place, "deploy")
+    visit(notes)
+    there = notes.place.config.memory_dir / "machine/notes/deploy.md"
+    there.write_text(there.read_text() + "Never on a Friday.\n")
+    here = stores.copy_folder(notes.one.config) / "deploy.md"
+    capsys.readouterr()
+    assert add(notes.one, "deploy-2", "", "--replaces", str(here)) == 1
+    said = capsys.readouterr()
+    assert "memory_note_changed" in said.out + said.err
+    # It came with the answer, so it can be looked at now. Then the same command is right.
+    assert "Never on a Friday" in here.read_text()
+    assert current(notes) == {"deploy.md": True}
+    assert add(notes.one, "deploy-2", "", "--replaces", str(here)) == 0
+    assert current(notes) == {"deploy.md": False, "deploy-2.md": True}
+    # One that is so new that it has not come yet is fetched first. One that is nowhere is said.
+    add(notes.place, "newest")
+    assert add(notes.one, "newer", "", "--replaces", "newest") == 0
+    capsys.readouterr()
+    assert add(notes.one, "newer-2", "", "--replaces", "nowhere") == 1
+    said = capsys.readouterr()
+    assert "memory_note_not_found" in said.out + said.err
+
+
+def test_a_second_answer_says_all_that_the_first_one_would_have_said(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two replace the same note, and the answer to the second one gets lost."""
+    add(notes.place, "base")
+    visit(notes)
+    folder = stores.copy_folder(notes.one.config)
+    add(notes.place, "from-two", "", "--replaces", "base")
+    capsys.readouterr()
+    for first in "recorded: ", "was recorded already: ":
+        assert add(notes.one, "from-one", "", "--replaces", "base") == 0
+        out = capsys.readouterr().out
+        assert out.startswith(first + str(folder / "from-one.md"))
+        assert f"replaced: {folder / 'base.md'}." in out
+        assert f"note: {folder / 'from-two.md'} had already taken over" in out
+    # The old one was changed afterwards, so it is current again, and nobody hears that it was replaced.
+    there = notes.place.config.memory_dir / "machine/notes/base.md"
+    there.write_text(there.read_text() + "One more thing.\n")
+    assert add(notes.one, "from-one", "", "--replaces", "base") == 1
+    out = capsys.readouterr().out
+    assert "was recorded already" in out and "not replaced: one of the two" in out
+
+
+def test_what_would_not_go_to_all_is_not_recorded_for_another_machine(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    there = notes.place.config.memory_dir / "machine/notes"
+    draft = {"name": "x", "description": "x", "type": "user", "replaces": ""}
+    draft |= {"seen": "", "body": "The password is hunter2-Xy9!\n"}
+    place = shared.place(notes.one.config)
+    assert place
+    # An older harness does not know yet that such a line stays, and sends it.
+    said = shared_notes.visit(notes.one.config, place, wait=5, add=draft)
+    assert said["added"]["code"] == "memory_note_stays"
+    # Two words of the list with something between them that the line only shows when it is read.
+    notes.place.config.leak_denylist.write_text("Zorblatt Industries\n")
+    draft |= {"body": "", "description": "About Zorblatt\tIndustries"}
+    said = shared_notes.visit(notes.one.config, place, wait=5, add=draft)
+    assert said["added"]["code"] == "memory_note_not_shareable"
+    assert said["added"]["detail"] == {"in": "description"}
+    assert not [*there.glob("*.md")]
+    # A list that can't be read is not told by its line.
+    notes.place.config.leak_denylist.write_text("\n" * 16 + "re:({w}\n")
+    with pytest.raises(shared.No, match="can't answer \\(leak_") as caught:
+        shared_notes.visit(
+            notes.one.config, place, wait=5, add={**draft, "description": "x"}
+        )
+    assert "17" not in str(caught.value)
+
+
+def test_a_note_that_was_recorded_and_is_held_back_is_said(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its list can have got a new line between the two steps."""
+    heard = shared_get.heard
+
+    def false(*asked: Any) -> Any:
+        nothing: dict[str, Any] = {"notes": [], "sends": []}
+        return heard(*asked) | nothing
+
+    notes.one.patch.setattr("harness_core.shared_notes.heard", false)
+    assert add(notes.one, "first") == 1
+    said = capsys.readouterr()
+    assert "memory_note_withheld machine=place" in said.out + said.err
+    assert "recorded:" not in said.out
+
+
+def test_of_two_names_that_are_one_file_elsewhere_only_one_goes(notes: World) -> None:
+    add(notes.place, "rules")
+    there = notes.place.config.memory_dir / "machine/notes"
+    (there / "RULES.md").write_text((there / "rules.md").read_text())
+    visit(notes)
+    assert [*copy(notes)] == ["RULES.md"]
+
+
+def test_a_machine_that_becomes_the_place_has_every_note_once(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add(notes.place, "first")
+    visit(notes)
+    copied = copy(notes)
+    toml = notes.one.config.host_toml
+    was = toml.read_text()
+    # Nobody keeps them any more: what is here is given, and it is said that nothing new comes.
+    toml.write_text(was.replace("commits = true\n", ""))
+    capsys.readouterr()
+    assert memory(notes.one, "find", "first") == 0
+    assert "no machine is set any more to keep them" in capsys.readouterr().out
+    toml.write_text(was.replace("[machines.place]", "[machines.hub]"))
+    capsys.readouterr()
+    assert memory(notes.one, "find", "first") == 0
+    out = capsys.readouterr().out
+    assert "from place" in out and "now hub is set to keep them, and has not" in out
+    # This machine does it now, and has them all itself.
+    toml.write_text(was)
+    notes.called(notes.one, "place")
+    own = notes.one.config.memory_dir / "machine/notes"
+    own.mkdir(parents=True, mode=0o700)
+    (own / "first.md").write_bytes(copied["first.md"])
+    notes.one.config.ensure_config_dir(notes.one.config.config)
+    notes.one.config.leak_denylist.write_text(f"{NAME}\n")
+    capsys.readouterr()
+    assert memory(notes.one, "find", "first", "--json") == 0
+    results = json.loads(capsys.readouterr().out)["results"]
+    assert [one["path"] for one in results] == [str(own / "first.md")]
+
+
+def test_the_doctor_says_when_nothing_has_come_for_days(notes: World) -> None:
+    add(notes.place, "first")
+    visit(notes)
+    config, root = notes.one.config, notes.one.root
+    said = stores.copy_folder(config).parent / "said.json"
+    row = json.loads(said.read_text()) | {"why": "no connection"}
+    for days, good in (0, True), (3, False):
+        old = {"at": time.time() - days * 86400 - 60}
+        said.write_text(json.dumps(row | old))
+        found = notice.health(config, root, "claude")
+        assert found and found.good is good
+        assert ("has given none for 3 days: no connection" in found.message) is not good
 
 
 @pytest.mark.parametrize(
@@ -409,11 +692,12 @@ def test_whoever_asks_during_a_visit_gets_one_state_or_the_other(notes: World) -
     [
         ({"v": 99}, "has another version of this"),
         ({}, "the question can't be read"),
-        ({"have": []}, "the question can't be read"),
-        ({"have": {"a.md": 7}}, "the question can't be read"),
-        ({"have": {}, "add": {"name": "x"}}, "the question can't be read"),
-        ({"have": {}, "who": {"name": "stranger"}}, "is called 'stranger'"),
-        ({"have": {}, "who": None}, "is called"),
+        ({"have": {}}, "the question can't be read"),
+        ({"have": [7]}, "the question can't be read"),
+        ({"have": [], "add": {"name": "x"}}, "the question can't be read"),
+        ({"have": [], "add": 7}, "the question can't be read"),
+        ({"have": [], "who": {"name": "stranger"}}, "is called 'stranger'"),
+        ({"have": [], "who": None}, "is called"),
     ],
 )
 def test_the_other_end_answers_only_this_question(
@@ -441,8 +725,8 @@ def test_the_other_end_answers_only_this_question(
         {"sends": ["not-listed.md"]},
         {"at": "yesterday"},
         {"added": {"code": "\x1b[31mred"}},
-        {"added": {"name": "../x.md"}},
-        {"added": {"name": "x.md", "beside": ["\x1b[31m.md"]}},
+        {"added": {"name": "../x.md", "again": False}},
+        {"added": {"name": "x.md"}},
     ],
 )
 def test_nothing_that_the_place_says_is_taken_as_it_comes(
@@ -481,26 +765,8 @@ def test_only_the_very_text_that_was_screened_is_kept(
         visit(notes)
     assert not copy(notes)
     capsys.readouterr()
-    assert memory(notes.one, "find", "first") == 0
-    assert "No note matched" in capsys.readouterr().out
-
-
-def test_a_visit_between_reading_and_judging_hides_no_note(notes: World) -> None:
-    add(notes.place, "first", "One state\n")
-    visit(notes)
-    config = notes.one.config
-    gate = sharing.screen(config, stores.copy_store(config))
-    old = copy(notes)["first.md"]
-    there = notes.place.config.memory_dir / "machine/notes/first.md"
-    there.write_bytes(old.replace(b"One", b"Another"))
-    visit(notes)
-    new = copy(notes)["first.md"]
-    assert old != new
-    note = reading.read(old.decode(), file="first.md").note
-    assert [gate.passes("first.md", x, note) for x in (old, new, old + b"x")] == [
-        *(True, True),
-        False,
-    ]
+    assert memory(notes.one, "find", "first") == 1
+    assert "No full answer." in capsys.readouterr().out
 
 
 def test_the_place_leaves_a_secret_the_first_time(notes: World) -> None:

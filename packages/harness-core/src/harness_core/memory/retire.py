@@ -89,9 +89,9 @@ def inside(
 
     path = Path(os.path.normpath(given if given.endswith(".md") else given + ".md"))
     if path.is_absolute():
-        if not path.is_relative_to(store.folder):
+        if not path.is_relative_to(store.path):
             raise refuse("outside_store")
-        path = path.relative_to(store.folder)
+        path = path.relative_to(store.path)
     rel = path.as_posix()
     if path.parts[0] == "..":
         raise refuse("outside_store")

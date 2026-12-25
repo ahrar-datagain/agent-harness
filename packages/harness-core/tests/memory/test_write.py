@@ -124,6 +124,10 @@ def test_a_name_is_taken_once_and_a_large_note_is_refused(
     with pytest.raises(HarnessError) as caught:
         write.add(config, store, draft(description="Another writer"))
     assert code_of(caught) == "memory_note_exists" and first.path.read_bytes() == before
+    # On some machines that is the same file, and a machine-wide note goes to all of them.
+    with pytest.raises(HarnessError) as caught:
+        write.add(config, store, draft(first.path.stem.upper()))
+    assert code_of(caught) == "memory_note_exists"
     small = dataclasses.replace(store, rules=policy.MemoryPolicy(max_note_bytes=400))
     with pytest.raises(HarnessError) as caught:
         write.add(config, small, draft("big", body="x" * 400))

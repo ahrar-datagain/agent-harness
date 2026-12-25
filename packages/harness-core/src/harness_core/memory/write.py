@@ -20,7 +20,7 @@ from typing import Final
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
-from harness_core.memory import ask, notes, policy, retire, sharing, stores
+from harness_core.memory import ask, folders, notes, policy, retire, sharing, stores
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NOT_TEXT: Final = frozenset(
@@ -99,6 +99,9 @@ def _place(draft: Draft, text: str, line: int) -> dict[str, int | str]:
     file's name."""
     head = text.index("\n---\n") + len("\n---\n")
     above = text.count("\n", 0, head) + 1
+    if (shown := line - text.count("\n") - 1) > 0:
+        # Seen only as it is shown, and not on its line.
+        return {"in": {1: "name", 2: "description"}.get(shown, "body")}
     if line <= above:
         return {"in": {0: "name", 2: "name", 3: "description"}.get(line, "head")}
     blank = len(draft.body) - len(draft.body.lstrip("\r\n"))
@@ -131,7 +134,9 @@ def _acceptable(
     screen = sharing.rules(config)
     if screen is None:
         raise _refuse("memory_private_list_required")
-    found = sharing.hits(screen, f"{draft.name}.md", data)
+    file = f"{draft.name}.md"
+    note = notes.read(text, file=file).note
+    found = sharing.hits(screen, file, data, note)
     if found:
         raise _refuse(
             "memory_note_not_shareable",
@@ -179,9 +184,11 @@ def add(
     draft: Draft,
     *,
     replaces: str = "",
+    seen: str = "",
     clock: Clock = SYSTEM,
 ) -> Written:
-    """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it."""
+    """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it, and
+    ``seen`` is the number of its text as the writer knows it, if that was read somewhere else."""
     check(draft)
     stores.usable(store)
     new = f"{draft.name}.md"
@@ -194,23 +201,39 @@ def add(
         if not rel.isprintable():
             raise _refuse("memory_replace_name_odd")
         sha = file.sha
+        if seen and sha != seen:
+            raise _refuse("memory_note_changed")
     supersedes = ask.claim(rel, sha) if rel else ""
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
     _acceptable(config, store, draft, text)
-    if os.path.lexists(path):
+    with folders.opened(store) as top:
+        # On some machines two names that differ only in capital letters are one file.
+        taken = {rel.lower() for rel in folders.listing(top).notes}
+    if new.lower() in taken or os.path.lexists(path):
         raise _refuse("memory_note_exists")
     if rel and not retire.stands(config, store, rel, sha):
         raise _refuse("memory_note_changed")
     if not files.atomic_write(path, text.encode("utf-8"), replace=False):
         raise _refuse("memory_note_exists")
-    left_out = notes.read(text, file=new).hidden
-    if not rel:
+    return outcome(config, store, new, bool(rel), notes.read(text, file=new).hidden)
+
+
+def outcome(
+    config: paths.HarnessPaths,
+    store: stores.Store,
+    new: str,
+    replaces: bool,
+    left_out: int = 0,
+) -> Written:
+    """What has become of the note `new`, and of the one that it takes over from if it does: what holds now in this store, with
+    whatever others did in the meantime."""
+    path = store.path / new
+    if not replaces:
         return Written(path, left_out)
-    # What is said about the old note is what holds now, with whatever others did in the meantime.
     looked = ask.look(config, store)
     if not looked.steady:
         return Written(path, left_out, confirmed=False)
     seen = {one.rel: one for one in looked.notes}
     old = seen[new].replaces if new in seen else None
     beside = tuple(one.rel for one in old.replaced_by if one.rel != new) if old else ()
-    return Written(path, left_out, store.folder / rel if old else None, beside)
+    return Written(path, left_out, old.path if old else None, beside)

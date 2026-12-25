@@ -121,7 +121,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | You want | You type, on any machine |
 |---|---|
 | To tell all agents everywhere something | `harness memory add --scope machine ...` as always |
-| To replace a note that came from there | the same with `--replaces NOTE` |
+| To replace a note that came from there | the same with `--replaces NOTE`. If somebody has changed it since it came here, nothing is recorded, and the new text is here to be read |
 | To retire one | `harness memory retire NOTE`, only on the machine that keeps them |
 | To see whether a note has arrived everywhere | `harness memory status`, on the machine that keeps them |
 
@@ -140,9 +140,13 @@ A machine-wide note is written once, and every one of our machines has it. One m
 
 | What happens | What it does |
 |---|---|
-| The machine that keeps them doesn't answer | What came last goes on being shown with its age, and the answer says since when and why. `add` ends with 1. Type it again later: nothing is recorded twice |
+| The machine that keeps them doesn't answer | What came last goes on being shown with its age, and the answer says since when and why. `add` ends with 1. Type it again later: nothing is recorded twice, and the answer says all that the first one would have said |
+| It has never answered yet | `find` says "No full answer" and why, and never that there is no such note |
+| Nothing has come for more than a day | `harness doctor` says so too |
 | Somebody changes a copy | It is not given any more, `find` says so, and the next visit brings it back |
-| A visit is cut off | What was shown before or what is new is shown, never a part. The next visit makes it good |
+| A visit is cut off | What was there before is shown whole, with its true age. The next visit goes on where this one ended |
+| Somebody searches during a visit | The search sees the state before or the one after, never a part. The old one stays for an hour |
+| Another machine is set to keep them | If it is this one, its own notes count and the copy no longer does. If none is set any more, the copy is still shown, and it is said that nothing new comes |
 | It no longer lets a machine in | That machine keeps what it has, with the age and the reason |
 | A machine is switched off | It keeps a note that was taken back until it asks again. Nothing can prevent that |
 
@@ -243,7 +247,7 @@ idle machine. `status` says so from 3,000 notes on.
 | Project notes | `~/.claude/projects/<name>/memory/*.md` (a worktree uses the main checkout's) | Claude Code's and yours |
 | Which of them are retired by name | `.harness/retired/` in that folder: one empty file each | the harness |
 | Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
-| Those of the machine that keeps them for all | `$STATE/memory/machine/copy/notes/`, and `said.json` beside it says what was screened and when | the harness: only a copy |
+| Those of the machine that keeps them for all | `$STATE/memory/machine/copy/notes/`, a link to the newest state, and `said.json` beside it says what was screened and when | the harness: only a copy |
 | Notes that a script moved out of their folders on 21 December 2026 | `$STATE/memory/archive/run-*/`, found with `--archived` | yours: only read |
 
 `$STATE` is `~/.local/state/agent-harness`, unless `XDG_STATE_HOME` says otherwise.

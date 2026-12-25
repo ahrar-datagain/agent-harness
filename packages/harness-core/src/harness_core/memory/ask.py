@@ -67,7 +67,7 @@ class Seen:
 
     @property
     def path(self) -> Path:
-        return self.store.folder / self.rel
+        return self.store.path / self.rel
 
     @property
     def current(self) -> bool:

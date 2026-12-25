@@ -5,6 +5,7 @@ Nothing here changes a note, an index file or what a command exits with.
 """
 
 import os
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,8 @@ HINT: Final = (
     "Notes: {count} dated notes on what we know or decided here. Ask: `harness memory find QUESTION` and add five to ten "
     "related words. Record: `harness memory add`."
 )
+_LONG_S: Final = 86_400
+"""Nobody has to look after a machine that was not asked for some hours: a laptop is often away."""
 WARN_SHARE: Final = 0.8
 """An index file or a note is worth a warning from this share of its limit on."""
 
@@ -117,6 +120,12 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
         )
         for store in unclear
     ]
+    if (
+        (origin := stores.copy_store(config).origin)
+        and origin.why
+        and time.time() - origin.at > _LONG_S
+    ):
+        problems.append((f"{origin.behind}.", "Run harness memory status."))
     for store in given:
         seen = _listing(store)
         count += len(seen.notes)

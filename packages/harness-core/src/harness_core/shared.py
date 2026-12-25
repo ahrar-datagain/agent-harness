@@ -237,7 +237,7 @@ def place(config: paths.HarnessPaths) -> Place | None:
     if "machines" not in host.settings(config):
         return None
     known = machines.load(config)
-    name = next((name for name, row in known.items() if row.get(machines.COMMITS)), "")
+    name = machines.keeper(known)
     if not name:
         return None
     if _helps(config, name, known[name]):

@@ -62,8 +62,8 @@ _HINTS: Final = {
     ),
     "memory_note_not_found": "No such note here. Name it by the path `harness memory find` printed, or by its file name.",
     "memory_note_changed": (
-        "Somebody changed that note, or what holds for it, in the same moment. What it says now is not retired or replaced "
-        "by this command, and no note was written. Look at it again, and repeat the command if you still want that."
+        "Somebody has changed that note, or what holds for it, since it was read here. What it says now is not retired or "
+        "replaced by this command, and no note was written. Look at it again, and repeat the command if you still want that."
     ),
     "memory_replace_name_odd": (
         "The old note's file name has a character that no line can hold, so the new note could not name it. Record the new "
@@ -85,6 +85,10 @@ _HINTS: Final = {
     "memory_note_stays": (
         "A line of the note looks like a credential, so the note would go to no other machine. It was not sent. Take the "
         "line out and say where the value is kept instead."
+    ),
+    "memory_note_withheld": (
+        "That machine has recorded the note, but holds it back from all others: its private list or its harness is another "
+        "one by now. Retire it there."
     ),
     "memory_note_elsewhere": (
         "This is a copy of a note that another machine keeps for all. Retire it there. From here a new note can take over "
@@ -246,14 +250,7 @@ def _since(at: float) -> str:
 
 
 def _copied(origin: stores.Origin | None) -> str:
-    """What has to be known of notes that are kept on another machine and could not be asked for."""
-    if not origin or not origin.why:
-        return ""
-    known = f"for {_since(origin.at)}" if origin.at else "ever"
-    return (
-        f"{origin.name} keeps the notes of all machines, and has given none {known}: {origin.why}. What it has said since "
-        "is not in this answer"
-    )
+    return origin.behind if origin else ""
 
 
 def _day(ns: int) -> str:
@@ -434,7 +431,7 @@ def _looked(reach: Reach, args: argparse.Namespace) -> list[ask.Folder]:
         out.append(ask.look(reach.config, reach.copy))
         if (odd := out[-1].withheld) and (origin := reach.copy.origin):
             print(
-                f"memory: {odd} note(s) in {reach.copy.folder} are not as they came from {origin.name}, and are not given. "
+                f"memory: {odd} note(s) in {reach.copy.path} are not as they came from {origin.name}, and are not given. "
                 "The next visit there brings them back.",
                 file=sys.stderr,
             )
@@ -467,14 +464,14 @@ def _said_about(
         out.append(
             f"no notes folder for this project (looked in {len(reach.found)} place(s))"
         )
-    kept = [f.store.folder / notes.INDEX_NAME for f in looked if f.listing.index]
+    kept = [f.store.path / notes.INDEX_NAME for f in looked if f.listing.index]
     if kept:
         out.append("kept by hand and not searched: " + ", ".join(map(str, kept)))
     if large := sum(f.unsearched for f in looked):
         out.append(
             f"over the size limit, so searched by name and description only: {large} note(s)"
         )
-    unread = [f"{f.unreadable} in {f.store.folder}" for f in looked if f.unreadable]
+    unread = [f"{f.unreadable} in {f.store.path}" for f in looked if f.unreadable]
     if args.scope != "machine":
         unread += [s.why for s in reach.withheld if s.unclear]
     if unread:
@@ -531,6 +528,9 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     complete = all(f.complete for f in looked) and not any(
         s.unclear for s in reach.withheld
     )
+    if args.scope != "project" and (origin := reach.copy.origin):
+        # Without a first answer nobody knows how many notes are missing here.
+        complete = complete and bool(origin.at)
     code = 0
     if not all(f.steady for f in looked):
         code = os.EX_TEMPFAIL
@@ -570,8 +570,9 @@ def _describe(folder: ask.Folder) -> dict[str, Any]:
     types = [one.note.type for one in seen if one.current]
     return {
         "scope": store.scope,
-        "from": store.origin and dataclasses.asdict(store.origin),
-        "folder": str(store.folder),
+        "from": (origin := store.origin)
+        and {"name": origin.name, "at": origin.at, "why": origin.why},
+        "folder": str(store.path),
         "present": store.present,
         "notes": len(seen),
         "current": len(seen) - len(past),
@@ -698,27 +699,26 @@ def _place(config: paths.HarnessPaths) -> shared.Place | None:
     return shared.place(config)
 
 
-def _known(copy: stores.Store) -> bool:
-    return bool(copy.origin and copy.origin.name)
-
-
-def _reached(config: paths.HarnessPaths) -> tuple[list[tuple[str, str]], int]:
+def _reached(
+    config: paths.HarnessPaths, looked: ask.Folder, screen: sharing.Screen
+) -> tuple[list[tuple[str, str]], int]:
     """On the machine that keeps the notes of all: which others have them. Nothing anywhere else."""
     place = _place(config)
     if not place or not place.here:
         return [], 0
     from harness_core import shared_notes
 
-    return shared_notes.reached(config)
+    return shared_notes.reached(config, looked, screen)
 
 
 def _status(args: argparse.Namespace) -> int:
     reach = _reach()
     screen = sharing.Screen(reach.config)
     described = [_describe(ask.look(reach.config, store)) for store in reach.given]
-    described.append(_describe(ask.look(reach.config, reach.machine, screen=screen)))
-    copy, (reached, stay) = reach.copy, _reached(reach.config)
-    copied = _describe(ask.look(reach.config, copy)) if _known(copy) else None
+    looked = ask.look(reach.config, reach.machine, screen=screen)
+    described.append(_describe(looked))
+    copy, (reached, stay) = reach.copy, _reached(reach.config, looked, screen)
+    copied = _describe(ask.look(reach.config, copy)) if copy.origin else None
     if args.json:
         document = {
             "provider": reach.provider,
@@ -887,7 +887,7 @@ def _send(
 
     write.ready(draft, reach.rules)
     try:
-        said = shared_notes.send(reach.config, place, draft, args.replaces)
+        said, again = shared_notes.send(reach.config, place, draft, args.replaces)
     except shared.No as no:
         print(
             f"memory: {place.name} keeps the notes of all machines, and has not said that it took this one: {no}. Run the "
@@ -895,34 +895,33 @@ def _send(
             file=sys.stderr,
         )
         raise HarnessError("memory_place_no_answer") from None
-    path = stores.copy_folder(reach.config) / said["name"]
-    old, again = said["replaced"], said["again"]
+    old, beside = said.replaced, [str(said.path.parent / rel) for rel in said.beside]
     code = 0
-    if args.replaces and not old and not again:
-        code = 1 if said["confirmed"] else os.EX_TEMPFAIL
+    if args.replaces and not old:
+        code = 1 if said.confirmed else os.EX_TEMPFAIL
     if args.json:
         document = {
-            **{"path": str(path), "scope": "machine", "from": place.name},
-            **{"replaced": old or None, "again": again},
-            **{"confirmed": said["confirmed"], "beside": said["beside"]},
+            **{"path": str(said.path), "scope": "machine", "from": place.name},
+            **{"replaced": str(old) if old else None, "again": again},
+            **{"confirmed": said.confirmed, "beside": beside},
         }
         print(json.dumps(sharing.values(document), indent=1))
         return code
     first = "was recorded already" if again else "recorded"
     lines = [
-        f"{first}: {path}  (machine-wide, kept on {place.name})",
+        f"{first}: {said.path}  (machine-wide, kept on {place.name})",
         "The other machines get it within 5 minutes where an agent works, else when the next one starts there.",
     ]
     if old:
         lines.append(f"replaced: {old}. It is no longer given as current anywhere")
-    if beside := said["beside"]:
+    if beside:
         lines.append(
             f"note: {', '.join(beside)} had already taken over from it. All of them are current"
         )
     if code == os.EX_TEMPFAIL:
         lines.append(f"whether it replaced the old note is not known: {_CHANGING}")
     elif code:
-        lines.append("not replaced: one of the two was changed in the same moment")
+        lines.append("not replaced: one of the two has been changed or retired since")
     print("\n".join(map(sharing.line, lines)))
     return code
 
