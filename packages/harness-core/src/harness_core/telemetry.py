@@ -26,6 +26,9 @@ from harness_core.errors import HarnessError
 RETENTION_DAYS: Final = 30
 MAX_ROWS: Final = 50_000
 _PRUNE_STRIDE: Final = 250
+TOOK: Final = "took"
+"""How long something took (`usual`). There are few of them, and what a hook counts at every step would push them out within
+days. So only their age ends them."""
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS events(
@@ -101,8 +104,8 @@ def _prune_conn(conn: sqlite3.Connection, *, now: int) -> int:
     if total > MAX_ROWS:
         excess = total - MAX_ROWS
         cur2 = conn.execute(
-            "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id ASC LIMIT ?)",
-            (excess,),
+            "DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind != ? ORDER BY id ASC LIMIT ?)",
+            (TOOK, excess),
         )
         removed += cur2.rowcount
     return removed
