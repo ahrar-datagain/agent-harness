@@ -318,7 +318,7 @@ def shown(machine: Machine, at: Path | None = None) -> str:
         # Whoever has several accounts gives the host other names.
         ("git@github.com-work:ours/a.b", "ours/a.b"),
         ("work-github:ours/project.git", "ours/project"),
-        ("nucleus:Documents/project", None),
+        ("big:Documents/project", None),
         ("/srv/github/ours/project", None),
         ("https://gitlab.com/ours/project.git", None),
         ("ssh://git@ssh.github.com:443/ours/project.git", "ours/project"),
