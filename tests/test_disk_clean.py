@@ -1,9 +1,11 @@
 """What may go from the temporary folder by itself, and above all what stays. All names and folders are invented."""
 
+import contextlib
 import fcntl
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -285,12 +287,30 @@ def test_what_a_program_uses_stays(temp: Temp, how: str, name: str) -> None:
         assert program.stdin and program.stdout
         program.stdin.write(f"{folder}\n")
         program.stdin.flush()
-        program.stdout.readline()
+        ready = program.stdout.readline()
+        if not ready and "bind(at" in text and len(f"{folder}/s") > 100:
+            pytest.skip("Linux takes no name of a socket that is so long")
+        assert ready
         (why,) = temp.found(apply=True).values()
         assert why == "a program, a container or the keep file has it"
         assert (folder / "file").exists()
         program.stdin.close()
     assert [*temp.found().values()] == [""]
+
+
+def test_a_socket_counts_by_the_name_that_it_was_given(temp: Temp) -> None:
+    for number in (1, 2, 3):
+        temp.file(temp.runs / f"pytest-{number}/file")
+    at = temp.runs / "pytest-2/s"
+    # Its owner had gone into the folder and gave it a short one.
+    with socket.socket(socket.AF_UNIX) as one, contextlib.chdir(at.parent):
+        one.bind(at.name)
+    rows = "Num RefCount Protocol Flags Type St Inode Path\n"
+    for name in (f"{temp.runs}/pytest-1/a b", "s", "@pytest-3", ""):
+        rows += f"0000000000000000: 00000002 0 00010000 0001 01 4711 {name}\n"
+    (temp.proc / "net/unix").write_text(rows)
+    said = temp.found()
+    assert said["pytest-3"] == "" and said["pytest-1"] == said["pytest-2"] != ""
 
 
 def test_who_comes_while_others_go_keeps_its_folder(

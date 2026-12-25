@@ -161,6 +161,16 @@ def test_the_floor_is_what_the_machine_needs_next(
     assert _line(config, NOW + DAY) == ""
 
 
+def test_a_full_disk_is_said_though_nobody_can_read_the_settings(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.host_toml.mkdir(parents=True)
+    _free(monkeypatch, 300)
+    assert _line(config, NOW) == ""
+    _free(monkeypatch, 20)
+    assert "20 of 581 GB are free, and 29 GB should stay free." in _line(config, NOW)
+
+
 def test_another_disk_that_is_full_is_said_too(
     config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

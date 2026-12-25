@@ -151,7 +151,10 @@ def needs(config: paths.HarnessPaths) -> int:
 
 def floor(config: paths.HarnessPaths, size: int) -> int:
     """How much has to stay free here: what T3 needs, what runs keep free by `[room]`, and a twentieth on every disk."""
-    room: Any = host.settings(config).get("room", {})
+    room: Any = {}
+    # What is wrong with that file is said by those who need it. A full disk is full without it, too.
+    with suppress(HarnessError):
+        room = host.settings(config).get("room", {})
     kept: Any = (
         cast(dict[str, Any], room).get("keep_free_disk_gb")
         if isinstance(room, dict)
