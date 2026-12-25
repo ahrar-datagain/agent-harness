@@ -299,10 +299,10 @@ def test_an_answer_is_told_however_much_was_read_since(
     later(MIN)
     now = time.time()
     with desk.writing(lead.on.config.state) as db:
-        rows = [(f"{n:016x}", now, 0.0, "", now, now) for n in range(1100)]
+        rows = [(f"{n:016x}", now, 0.0, "", now, now) for n in range(2100)]
         db.executemany("INSERT INTO desk_marks VALUES(?, ?, ?, ?, ?, ?)", rows)
     marks = desk.everywhere(lead.on.config.state, now)["marks"]
-    assert id_ in marks and len(marks) <= 1000
+    assert id_ in marks and len(marks) <= 2000
 
 
 def test_the_count_goes_by_our_clock_and_by_its_days(

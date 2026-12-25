@@ -1,0 +1,290 @@
+"""Who hears of a thread: what asks T3, wakes somebody, or goes from one machine to the other. Rows H of the table.
+
+The threads, the machines and T3 are invented."""
+
+import json
+import os
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+from tests.test_desk import Desk, launched, slow
+from tests.test_desk import later as later
+from tests.test_desk import lead as lead
+from tests.test_desk import writer as writer
+from tests.test_neighbours import Machine
+from tests.test_neighbours import another as another
+from tests.test_neighbours import ends as ends
+from tests.test_neighbours import one as one
+from tests.test_waiting import ME, MIN
+from tests.test_waiting import queue as queue
+
+from harness_core import desk, who_hears
+from harness_core.desk import NOBODY
+from harness_core.threads import Address
+from harness_core.who_hears import WAKE
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+
+class Program:
+    """A command that notes how it was called, in place of T3's own or the one that reaches the owner."""
+
+    def __init__(self, on: Machine, name: str) -> None:
+        self.at, self.log = on.home / ".local/bin" / name, on.home / f"{name}.log"
+        self.works(True)
+
+    def works(self, does: bool) -> None:
+        self.at.write_text(
+            f'#!/bin/sh\n{{ printf "%s|" "$@"; [ "$1" = thread ] && cat; echo; echo ==; }} >> "{self.log}"\nexit {0 if does else 1}\n'
+        )
+        self.at.chmod(0o755)
+
+    def calls(self) -> list[str]:
+        said = self.log.read_text() if self.log.exists() else ""
+        return [one.strip() for one in said.split("==\n") if one.strip()]
+
+
+@pytest.fixture
+def t3(lead: Desk, monkeypatch: pytest.MonkeyPatch) -> Program:
+    found = Program(lead.on, "t3")
+    monkeypatch.setenv("PATH", f"{found.at.parent}{os.pathsep}{os.environ['PATH']}")
+    return found
+
+
+def seen(on: Machine) -> desk.World:
+    on.here()
+    return desk.world(on.config.state, on.id)
+
+
+def wakes(on: Machine, name: str = "alpha", *keys: str, head: str = "") -> bool:
+    lines = {key: f"This is {key}." for key in keys or ("a", "b")}
+    more = {"head": head} if head else {}
+    whom = on.id, f"mcp:{name}"
+    return who_hears.wake(on.config.state, seen(on), whom, lines, time.time(), **more)
+
+
+def moves(on: Machine, name: str, to: Machine, new: str) -> None:
+    """T3 takes the messages of a thread along. There it says that a person has begun it."""
+    gone: dict[str, Any] = {"state": "departed", "environmentId": to.id, "threadId": f"thread:import:{new}"}  # fmt: skip
+    # When a thread was changed last is when it left.
+    on.thread(name, own=False, handoff=gone, updatedAt="2026-12-25T01:00:00.000Z")
+    on.sql("DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?", f"mcp:{name}")  # fmt: skip
+    to.sql("INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES(?, 'project', 'Moved', '{}')", f"thread:import:{new}")  # fmt: skip
+    first = {"createdBy": "user", "creationSource": "server"}
+    to.sql("INSERT INTO orchestration_v2_projection_messages VALUES(?, ?, 'user', '2026-12-25T01:00:00.000Z', ?)", f"first-{new}", f"thread:import:{new}", json.dumps(first))  # fmt: skip
+
+
+def test_h1_h2_one_message_with_all_of_it_and_each_key_once(lead: Desk, t3: Program) -> None:  # fmt: skip
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    assert wakes(lead.on)
+    assert wakes(lead.on), "they have it"
+    [call] = t3.calls()
+    assert call.startswith(f"thread|send|{ME}|-|From the harness, not from your user.")
+    assert call.endswith("This is a.\nThis is b.")
+    assert wakes(lead.on, "alpha", "b", "c")
+    assert t3.calls()[1].endswith("(`harness desk` has all of it):\nThis is c.")
+
+
+def test_h3_whoever_takes_over_is_woken_for_it_as_well(lead: Desk, writer: Desk, t3: Program) -> None:  # fmt: skip
+    for name in ("alpha", "beta"):
+        lead.on.runs(name, "completed")
+    lead.on.look()
+    assert wakes(lead.on, "alpha", "a") and wakes(lead.on, "beta", "a")
+    assert [call.split("|")[2] for call in t3.calls()] == [ME, "mcp:beta"]
+
+
+@pytest.mark.parametrize("how", ["running", "waiting", "cancelled", "failed", "settled", "archived", "done", "left"])  # fmt: skip
+def test_h4_what_t3_says_now_counts_and_not_the_last_look(
+    how: str, lead: Desk, t3: Program, another: Callable[[str], Machine]
+) -> None:
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    whom = lead.on.id, ME
+    assert who_hears.reach(seen(lead.on), whom).how == WAKE
+    child = {"parentThreadId": "mcp:beta", "relationshipToParent": "subagent"}
+    changes: dict[str, dict[str, Any]] = {
+        "settled": {"settledOverride": "settled"},
+        "archived": {"archivedAt": "2026-12-25T01:00:00.000Z"},
+        "done": {"lineage": child},
+    }
+    if how in changes:
+        lead.on.thread("alpha", own=False, **changes[how])
+        lead.on.runs("alpha", "completed")
+    elif how == "left":
+        moves(lead.on, "alpha", another("two"), "alpha")
+    else:
+        lead.on.runs("alpha", how)
+    assert not wakes(lead.on) and not t3.calls()
+
+
+def test_h4_whoever_is_new_here_after_a_move_is_woken(lead: Desk, t3: Program, another: Callable[[str], Machine]) -> None:  # fmt: skip
+    """It has had no turn here, and all that it had out before waits for it."""
+    moves(another("two"), "alpha", lead.on, "7")
+    whom = lead.on.id, "thread:import:7"
+    assert who_hears.wake(lead.on.config.state, seen(lead.on), whom, {"a": "Now."}, 9)
+    assert t3.calls()[0].endswith("Now.")
+
+
+def test_h5_h6_nobody_is_woken_blindly_or_from_another_machine(
+    lead: Desk, t3: Program, another: Callable[[str], Machine]
+) -> None:
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    two = another("two")
+    two.thread("alpha", own=False)
+    two.runs("alpha", "completed")
+    two.look()
+    lead.on.meets(two)
+    far: Address = (two.id, ME)
+    found = seen(lead.on)
+    assert who_hears.reach(found, far).how == WAKE
+    assert not who_hears.wake(lead.on.config.state, found, far, {"a": "Now."}, 9)
+    lead.on.sql("DROP TABLE orchestration_v2_projection_runs")
+    found = seen(lead.on)
+    assert not who_hears.fresh(found) and found.machines[lead.on.id]
+    assert who_hears.reach(found, (lead.on.id, ME)).how == "unknown"
+    assert not wakes(lead.on) and not t3.calls()
+
+
+def test_h7_what_t3_did_not_take_is_tried_again_after_a_while(
+    lead: Desk, t3: Program, later: Callable[[float], None]
+) -> None:
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    t3.works(False)
+    assert not wakes(lead.on) and not wakes(lead.on)
+    assert len(t3.calls()) == 1 and not who_hears.woken(lead.on.config.state, (lead.on.id, ME))  # fmt: skip
+    later(11 * MIN)
+    t3.works(True)
+    assert wakes(lead.on) and len(t3.calls()) == 2
+
+
+def test_h8_h9_the_first_line_is_up_to_whoever_asks_and_the_time_is_known(lead: Desk, t3: Program) -> None:  # fmt: skip
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    assert who_hears.woken(lead.on.config.state, (lead.on.id, ME)) == 0
+    assert wakes(lead.on, head="What you handed out has come back:")
+    assert "|-|What you handed out has come back:\nThis is a." in t3.calls()[0]
+    assert time.time() - who_hears.woken(lead.on.config.state, (lead.on.id, ME)) < 60
+
+
+def test_h10_whoever_moves_after_that_is_not_woken_again(
+    lead: Desk, t3: Program, another: Callable[[str], Machine]
+) -> None:
+    two = another("two")
+    two.thread("alpha", own=False)
+    two.runs("alpha", "completed")
+    two.look()
+    assert who_hears.wake(two.config.state, seen(two), (two.id, ME), {"a": "Now."}, time.time())  # fmt: skip
+    moves(two, "alpha", lead.on, "7")
+    two.look()
+    lead.on.look()
+    lead.on.meets(two)
+    whom = lead.on.id, "thread:import:7"
+    found, state = seen(lead.on), lead.on.config.state
+    assert who_hears.whose(found, (two.id, ME)) == whom
+    assert who_hears.wake(state, found, whom, {"a": "Now."}, time.time())
+    assert len(t3.calls()) == 1, "it was told there"
+    assert who_hears.wake(state, found, whom, {"b": "More."}, time.time())
+    assert t3.calls()[1].endswith("More.") and "Now." not in t3.calls()[1]
+
+
+def test_h11_two_at_the_same_moment_send_one_message(lead: Desk, t3: Program) -> None:
+    lead.on.runs("alpha", "completed")
+    lead.on.look()
+    state, whom = lead.on.config.state, (lead.on.id, ME)
+    worlds = [seen(lead.on) for _ in range(6)]
+
+    def wakes_(found: desk.World) -> bool:
+        return who_hears.wake(state, found, whom, {"a": "Now."}, time.time())
+
+    with ThreadPoolExecutor(6) as pool:
+        assert any(pool.map(wakes_, worlds))
+    assert len(t3.calls()) == 1
+
+
+# ---- What the machines tell each other ----------------------------------------------------------------------------------
+
+
+def test_who_gave_it_its_work_is_known_everywhere_also_after_it_has_moved(
+    lead: Desk, writer: Desk, another: Callable[[str], Machine]
+) -> None:
+    lead.on.look()
+    two, x, l = another("two"), (lead.on.id, "mcp:beta"), (lead.on.id, ME)  # noqa: E741
+    assert who_hears.leads(seen(lead.on), x) == l
+    moves(lead.on, "beta", two, "beta")
+    lead.on.look()
+    two.look()
+    two.meets(lead.on)
+    new = two.id, "thread:import:beta"
+    for on in (lead.on, two):
+        found = seen(on)
+        assert who_hears.whose(found, x) == new and who_hears.leads(found, new) == l
+        assert found.left[x] and who_hears.same(found, x, new)
+
+
+def test_whoever_is_above_a_lead_that_is_settled_is_known_on_other_machines(
+    lead: Desk,
+    writer: Desk,
+    another: Callable[[str], Machine],
+    later: Callable[[float], None],
+) -> None:
+    """Of threads that are settled a machine says nothing more, unless somebody still works below them."""
+    two = another("two")
+    launched(two, "gamma", "STOCK: counts", "mcp:beta", lead.on.id)
+    launched(lead.on, "delta", "Something else", ME)
+    two.look()
+    lead.on.look()
+    lead.on.meets(two)
+    for name in ("beta", "delta"):
+        lead.on.thread(name, own=False, settledOverride="settled")
+    # Within two minutes it could still be new there.
+    later(5 * MIN)
+    slow(two, 5 * MIN)
+    lead.on.look()
+    lead.on.meets(two)
+    two.here()
+    found = who_hears.of(seen(two), (two.id, "mcp:gamma"))
+    assert found.whom == (lead.on.id, ME)
+    assert found.passed == [((lead.on.id, "mcp:beta"), "settled")]
+    assert (lead.on.id, "mcp:delta") not in seen(two).led
+
+
+def test_a_person_a_move_and_what_nobody_knows_are_told_apart(lead: Desk, another: Callable[[str], Machine]) -> None:  # fmt: skip
+    first = "INSERT INTO orchestration_v2_projection_messages VALUES(?1, 'mcp:' || ?1, 'user', '2026-12-25T01:00:00.000Z', ?2)"
+    names: dict[str, tuple[dict[str, str] | None, dict[str, Any]]] = {
+        "person": ({"createdBy": "user"}, {}),
+        "odd": ({"createdBy": "user"}, {"createdBy": "agent"}),
+        "silent": (None, {}),
+    }
+    for name, (said, of) in names.items():
+        lead.on.thread(name, own=False, **of)
+        if said:
+            lead.on.sql(first, name, json.dumps(said))
+    moves(another("two"), "alpha", lead.on, "9")
+    lead.on.here()
+    begun = desk.begun([*(f"mcp:{name}" for name in names), "thread:import:9"])
+    assert {name.rpartition(":")[2]: who for name, (_, who) in begun.items()} == {
+        **{"person": NOBODY, "odd": None, "silent": None, "9": None}
+    }
+    assert desk.about((lead.on.id, "mcp:person"))[1] is None
+
+
+def test_what_an_older_or_a_damaged_list_leaves_out_takes_nothing_else_away(
+    lead: Desk, another: Callable[[str], Machine], later: Callable[[float], None]
+) -> None:
+    two = another("two")
+    two.look()
+    lead.on.look()
+    lead.on.meets(two)
+    found = seen(lead.on)
+    assert found.machines == {lead.on.id: "", two.id: ""}
+    later(31 * MIN)
+    lead.on.look()
+    found = seen(lead.on)
+    assert "31 min ago" in found.machines[two.id] and not found.machines[lead.on.id]
+    assert who_hears.reach(found, (two.id, ME)).how == "unknown"

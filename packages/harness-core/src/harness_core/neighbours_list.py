@@ -325,6 +325,18 @@ def _desk(said: Any) -> Row:
             "asks": _those(said["asks"], ask),
             "marks": dict(_those([*said["marks"].items()], mark)),
             "heirs": _those(said.get("heirs", []), heir),
+            # Nobody, if a person has begun it.
+            "led": dict(
+                _those(
+                    [*said.get("led", {}).items()],
+                    lambda x: (_id(x[0]), _addresses(x[1]) if x[1] != "" else ""),
+                )
+            ),
+            "left": dict(
+                _those(
+                    [*said.get("left", {}).items()], lambda x: (_id(x[0]), _time(x[1]))
+                )
+            ),
         }
     return {}
 

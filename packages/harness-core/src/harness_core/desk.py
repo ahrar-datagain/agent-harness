@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
 from harness_core import migration_view, neighbours, t3_runs, threads
@@ -41,6 +42,10 @@ KINDS: Final = {
     STUCK: "IS STUCK",
     DONT: "SAYS DON'T",
 }
+STOPPED: Final = "stopped"
+"""What nobody has said: the last turn of a thread has ended with an error."""
+NOBODY: Final[Address] = ("", "")
+"""Who leads a thread that a person has begun."""
 QUIET_S: Final = 600
 """So often at most a turn hears of lines that can wait, and at its beginning."""
 UNREAD_S: Final = 600
@@ -83,6 +88,7 @@ CREATE TABLE IF NOT EXISTS desk_told(
   thread TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, what)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_heirs(old TEXT PRIMARY KEY, new TEXT NOT NULL, at REAL NOT NULL) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS desk_led(thread TEXT PRIMARY KEY, lead TEXT NOT NULL, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_began(thread TEXT PRIMARY KEY, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_past(
   at REAL NOT NULL, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, kind TEXT NOT NULL
@@ -90,7 +96,8 @@ CREATE TABLE IF NOT EXISTS desk_past(
 """
 """`desk_marks` is what a lead of this machine has done with a line or a question. `seen` and `over` are the time of the
 state that was read or taken, by the clock of whoever wrote it, so a newer state counts as new. `first` is when it was read
-first, by the clock here. `desk_heirs` is who leads now in the place of whom. `desk_began` is when a lead has read something of it for the first time. `desk_past` has every state
+first, by the clock here. Who has read it stands in a row of its own (`read_by`). `desk_heirs` is who leads now in the place of whom.
+`desk_led` is who gave each thread its work, and nobody if a person did: once it has moved, T3 keeps nothing of it. `desk_began` is when a lead has read something of it for the first time. `desk_past` has every state
 that was said, so that a thread finds its lead again."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
@@ -117,23 +124,29 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
-_THREAD: Final = f"""
-    SELECT t.title, {
+# Who has launched a thread on the same machine stands nowhere but in its first message.
+_ABOUT: Final = f"""
+    SELECT t.thread_id, t.title, {
     _json(
         "t",
         "delegatedFrom.environmentId",
         "delegatedFrom.threadId",
         "lineage.parentThreadId",
         "lineage.relationshipToParent",
+        "createdBy",
+    )
+}, (SELECT {
+    _json(
+        "m",
+        "createdBy",
+        "senderThreadId",
+        "linkedSender.environmentId",
+        "linkedSender.threadId",
     )
 }
-      FROM {_THREADS} t WHERE t.thread_id = ?
-"""
-# Who has launched a thread on the same machine stands nowhere but in its first message.
-_FIRST: Final = f"""
-    SELECT {_json("m", "createdBy", "senderThreadId", "linkedSender.environmentId", "linkedSender.threadId")}
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.updated_at LIMIT 1
+     WHERE m.thread_id = t.thread_id AND m.role = 'user' ORDER BY m.updated_at LIMIT 1)
+      FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
 # What agents have written to these threads since then, one row for each message.
 _WROTE: Final = f"""
@@ -210,17 +223,32 @@ class World:
     """What all machines have said, as far as it is known here."""
 
     here: str
+    at: float = 0
     lines: list[Line] = field(default_factory=list[Line])
     asks: list[Ask] = field(default_factory=list[Ask])
     marks: dict[str, Mark] = field(default_factory=dict[str, Mark])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
     states: dict[Address, str] = field(default_factory=dict[Address, str])
+    # Of each machine why its list doesn't count right now. Empty if it does.
+    machines: dict[str, str] = field(default_factory=dict[str, str])
+    # When each list was up to date, and when a thread has left for another machine.
+    listed: dict[str, float] = field(default_factory=dict[str, float])
+    left: dict[Address, float] = field(default_factory=dict[Address, float])
+    # Children of T3 that have done their task. A message to one starts a new task.
+    done: set[Address] = field(default_factory=set[Address])
+    # Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known.
+    led: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    # When that was noted, of the threads of this machine.
+    noted: dict[Address, float] = field(default_factory=dict[Address, float])
+    # The same thread at another address. `moved` has whoever took over as well.
+    moves: dict[Address, Address] = field(default_factory=dict[Address, Address])
     # Why nobody can say what the other machines have. Empty if everything was read.
     trouble: str = ""
     # In which repositories a thread works, by the name that they have on every machine.
     repos: dict[Address, Collection[str]] = field(
         default_factory=dict[Address, Collection[str]]
     )
+    projects: dict[Address, str] = field(default_factory=dict[Address, str])
     # Who leads in the place of whom, and since when.
     heirs: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
@@ -233,6 +261,9 @@ class World:
     readings: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+
+    # What `who_hears` puts together once for all its answers.
+    known: Any = field(default=None, repr=False, compare=False)
 
     def now(self, address: Address) -> Address:
         """Where a thread is now, or who leads in its place."""
@@ -280,6 +311,12 @@ def key(thread: str, unit: str) -> str:
     return hashlib.sha256(f"{thread}\n{unit}".encode()).hexdigest()[:16]
 
 
+def read_by(one: Line | Ask, whom: Address) -> str:
+    """The mark that this person has read it. What somebody else has read is still new to them."""
+    name = one.key if isinstance(one, Line) else one.id
+    return f"{name}.{key(*whom)[:SHORT]}"
+
+
 class No(HarnessError):
     """A refusal with a sentence for whoever ran the command. A hook reads this file, and `work` takes long to load."""
 
@@ -301,9 +338,12 @@ def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         yield db
 
 
+_LED: Final = "SELECT 1 FROM sqlite_master WHERE name = 'desk_led'"
+
+
 def _own(state: Path, now: float) -> Row:
     """What the threads of this machine have said, and what its leads have done. What is old says nothing any more."""
-    found: Row = {"lines": [], "asks": [], "marks": {}, "heirs": []}
+    found: Row = {"lines": [], "asks": [], "marks": {}, "heirs": [], "led": {}}
     with migration_view.opened(store(state)) as db:
         if db is None:
             return found
@@ -322,21 +362,33 @@ def _own(state: Path, now: float) -> Row:
         ).fetchone():
             heirs = db.execute("SELECT old, new, at FROM desk_heirs")
             found["heirs"] = [[*row] for row in heirs]
+        if db.execute(_LED).fetchone():
+            led = db.execute("SELECT thread, lead, at FROM desk_led")
+            found["led"] = {id_: (lead, when) for id_, lead, when in led}
     return found
 
 
-def everywhere(state: Path, now: float) -> Row:
-    """For the other machines: what is open, and for some days what is over."""
+def everywhere(
+    state: Path,
+    now: float,
+    names: Collection[str] = (),
+    left: Mapping[str, float] = MappingProxyType({}),
+) -> Row:
+    """For the other machines: what is open, and for some days what is over. And who gave these threads their work, and when
+    those have `left` that are on another machine now."""
     said = _own(state, now)
     asks = [row for row in said["asks"] if not row["over"] or row["over"] > now - OVER_S]  # fmt: skip
     return {
         "lines": sorted(said["lines"], key=lambda row: -row["at"])[:MOST],
         "asks": sorted(asks, key=lambda row: -row["at"])[:MOST],
+        "led": {id_: lead for id_, (lead, _) in said["led"].items() if id_ in names},
+        "left": dict(left),
         # First those of questions, which are six letters. An answer that is missing elsewhere opens its question again.
         "marks": dict(
             sorted(
-                said["marks"].items(), key=lambda one: (len(one[0]) != 6, -one[1][3])
-            )[: 2 * MOST]
+                said["marks"].items(),
+                key=lambda one: (len(one[0].partition(".")[0]) != 6, -one[1][3]),
+            )[: 4 * MOST]
         ),
         "heirs": said["heirs"][:MOST],
     }
@@ -371,6 +423,15 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
         found.repos[machine, id_] = row["repos"]
+        found.projects[machine, id_] = row["project"]
+        if row["finished"]:
+            found.done.add((machine, id_))
+    found.machines[machine] = said["trouble"]
+    found.listed[machine] = at
+    for old, lead in said.get("desk", {}).get("led", {}).items():
+        found.led[machine, old] = neighbours.address(lead) if lead else NOBODY
+    for old, when in said.get("desk", {}).get("left", {}).items():
+        found.left[machine, old] = when + shift
     if machine != found.here:
         _add(found, machine, said.get("desk", {}), shift)
         return
@@ -388,6 +449,15 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
             _part(found, machine, at, json.loads(zlib.decompress(packed)))
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
+            found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"  # fmt: skip
+    heard = db.execute("SELECT id, heard FROM machines").fetchall() if db else ()
+    for machine, at in heard:
+        if machine == found.here or machine not in found.machines:
+            continue
+        # As long as it says nothing new, its last list holds.
+        found.listed[machine] = at
+        if (silent := found.at - at) > neighbours.SILENT_S:
+            found.machines[machine] = f"it was last heard {since(silent)} ago"
 
 
 _TROUBLE: Final = "What agents on other machines have said can't be read here right now ({})."  # fmt: skip
@@ -400,13 +470,18 @@ def _broken() -> tuple[type[Exception], ...]:
 
 def world(state: Path, here: str) -> World:
     """All of it. What other machines have said went through the door of the list when it came."""
-    found = World(here)
+    found = World(here, time.time())
     try:
         with neighbours.opened(state, 0.2) as db:
             _others(found, db)
     except _broken() as exc:
         found.trouble = _TROUBLE.format(type(exc).__name__)
-    _add(found, here, _own(state, time.time()), 0)
+    own = _own(state, found.at)
+    _add(found, here, own, 0)
+    for id_, (lead, when) in own["led"].items():
+        found.led[here, id_] = neighbours.address(lead) if lead else NOBODY
+        found.noted[here, id_] = when
+    found.moves = {**found.moved}
     heirs: dict[Address, Address] = {}
     for _, old, new in sorted(found.heirs):
         # Whoever leads again is nobody's predecessor any more.
@@ -437,22 +512,71 @@ def me() -> Address:
     return here, thread
 
 
+def begun(names: Collection[str]) -> dict[str, tuple[str, Address | None]]:
+    """What these threads of this machine are called, and who gave them their work. `NOBODY`, if a person did. None, if T3
+    can't say it: of a thread that came from another machine it keeps nothing that was before."""
+    here = threads.machine()
+    found: dict[str, tuple[str, Address | None]] = {}
+    with _t3() as db:
+        rows = db.execute(_ABOUT, (json.dumps([*names]),)).fetchall()
+    for name, title, about_, first in rows:
+        lead: Address | None = None
+        machine, thread, parent, relation, made = json.loads(about_ or "[null, null, null, null, null]")  # fmt: skip
+        by, local, there, linked = json.loads(first or "[null, null, null, null]")
+        if machine and thread:
+            lead = machine, thread
+        elif parent and relation == "subagent":
+            lead = here, parent
+        elif name.startswith(CAME):
+            # Its first message is the first one here, from whomever.
+            pass
+        elif by == "agent" and (sender := linked or local):
+            lead = str(there or here), str(sender)
+        elif by == "user" and made != "agent":
+            lead = NOBODY
+        found[name] = threads.one_line(title, 160), lead
+    return found
+
+
+CAME: Final = "thread:import:"
+"""So T3 calls a thread that has come from another machine."""
+
+
+def remember(state: Path, names: Collection[str], now: float) -> None:
+    """Note who gave these threads of this machine their work, as long as T3 can say it."""
+    with migration_view.opened(store(state)) as db:
+        ask = "SELECT thread FROM desk_led"
+        there = db is not None and db.execute(_LED).fetchone()
+        known = {row[0] for row in db.execute(ask)} if db and there else set[str]()
+    if not (new := {*names} - known):
+        return
+    if leads := {name: lead for name, (_, lead) in begun(new).items() if lead}:
+        with writing(state) as db:
+            rows = [(name, "\t".join(x) if x != NOBODY else "", now) for name, x in leads.items()]  # fmt: skip
+            db.executemany("INSERT OR IGNORE INTO desk_led VALUES(?, ?, ?)", rows)
+            # A thread may be open for months. What is older than any of them says nothing any more.
+            db.execute("DELETE FROM desk_led WHERE at < ?", (now - 4 * PAST_S,))
+
+
+def above(state: Path, here: str, names: Collection[str]) -> set[str]:
+    """These threads of this machine, and all others of it that are above somebody, also if they are settled by now."""
+    found = world(state, here)
+    todo = [(here, name) for name in names]
+    todo += [lead for who, lead in found.led.items() if who[0] != here]
+    todo += [one.lead for one in (*found.lines, *found.asks)]
+    todo += [who for _, old, new in found.heirs for who in (old, new)]
+    seen: set[Address] = set()
+    while todo:
+        if (who := todo.pop()) not in seen:
+            seen.add(who)
+            todo += [found.led[who]] if who in found.led else []
+    return {name for machine, name in seen if machine == here}
+
+
 def about(mine: Address) -> tuple[str, Address | None]:
     """What this thread is called, and who gave it its work. Nobody, if a person has begun it."""
-    here, thread = mine
-    with _t3() as db:
-        row = db.execute(_THREAD, (thread,)).fetchone()
-        first = db.execute(_FIRST, (thread,)).fetchone()
-    title = threads.one_line(row[0] if row else "", 160)
-    machine, lead, parent, relation = json.loads(row[1]) if row and row[1] else [None] * 4  # fmt: skip
-    if machine and lead:
-        return title, (machine, lead)
-    if parent and relation == "subagent":
-        return title, (here, parent)
-    by, local, there, linked = json.loads(first[0]) if first and first[0] else [None] * 4  # fmt: skip
-    if by == "agent" and (sender := linked or local):
-        return title, (str(there or here), str(sender))
-    return title, None
+    title, lead = begun([mine[1]]).get(mine[1], ("", None))
+    return title, lead if lead != NOBODY else None
 
 
 def state_of(world_: World, who: Address) -> str:
@@ -578,7 +702,7 @@ def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> No
         # It was said before this thread moved, and nobody writes into the store of another machine.
         _set(state, [(id_, found.at, found.at, "", now)])
         # Nobody has answered it, so nobody is told that.
-        _tell(state, mine[1], [f"answered:{id_}"], now)
+        tell(state, mine[1], [f"answered:{id_}"], now)
         return
     with writing(state) as db:
         db.execute("UPDATE desk_asks SET over = ? WHERE id = ?", (now, id_))
@@ -600,6 +724,11 @@ def _set(state: Path, rows: Collection[tuple[str, float, float, str, float]]) ->
             )
             old = max(row[4] for row in rows) - PAST_S - OVER_S
             db.execute("DELETE FROM desk_marks WHERE at < ?", (old,))
+
+
+def note(state: Path, names: Collection[str], now: float) -> None:
+    """A mark of whoever wants to know on all machines that something has been done."""
+    _set(state, [(name, now, 0.0, "", now) for name in names])
 
 
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip
@@ -630,6 +759,7 @@ def seen(
     """Somebody has read these. Whoever says it leaves out what was read before."""
     rows = [(one.key, one.at, 0.0, "", now) for one in lines]
     rows += [(one.id, one.at, 0.0, "", now) for one in asks]
+    rows += [(read_by(one, lead), one.at, 0.0, "", now) for one in (*lines, *asks)]
     if rows:
         _set(state, rows)
         with writing(state) as db:
@@ -833,17 +963,21 @@ def _for_lead(
         out.append(f"Also open: {more}.")
     seen(state, lead, first, new, now)
     if first:
-        _tell(state, lead[1], ["quiet"], now)
+        tell(state, lead[1], ["quiet"], now)
     return [HEAD, *out]
 
 
-def _tell(state: Path, thread: str, what: Collection[str], now: float) -> None:
+def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:  # fmt: skip
+    """Note that a thread has been told this, and that `over` no longer holds."""
     with writing(state) as db:
+        db.execute(
+            "DELETE FROM desk_told WHERE thread = ? AND what = ?", (thread, over)
+        )
         db.executemany(
             "INSERT OR REPLACE INTO desk_told VALUES(?, ?, ?)",
             [(thread, one, now) for one in what],
         )
-        db.execute("DELETE FROM desk_told WHERE at < ?", (now - 3 * KEPT_S,))
+        db.execute("DELETE FROM desk_told WHERE at < ?", (now - PAST_S - KEPT_S,))
 
 
 def _for_sender(
@@ -881,7 +1015,7 @@ def _for_sender(
             texts.append((f"unread:{line.key}:{line.at}", said))
     out, names = _fits([one for one in texts if one[0] not in told], room)
     if names:
-        _tell(state, mine[1], names, now)
+        tell(state, mine[1], names, now)
     return out
 
 
@@ -910,7 +1044,7 @@ def _led(state: Path, mine: Address, heir: Address, now: float, room: int) -> st
         ask = "SELECT 1 FROM desk_told WHERE thread = ? AND what = ?"
         if len(said) >= room or (db and db.execute(ask, (mine[1], name)).fetchone()):
             return ""
-    _tell(state, mine[1], [name], now)
+    tell(state, mine[1], [name], now)
     return said
 
 

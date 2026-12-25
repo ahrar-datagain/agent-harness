@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import paths, t3_runs
@@ -61,8 +62,9 @@ def _json(row: str, *names: str) -> str:
 
 def began(row: str) -> str:
     """Whether a turn has begun. A message that waits in the queue has none yet, and one that was taken out of it never had."""
-    never = f"json_valid({row}.payload_json) AND json_extract({row}.payload_json, '$.startedAt') IS NULL"
-    return f"CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN NOT coalesce({never}, 0) ELSE 1 END"
+    # SQLite may read the second half of an AND first, and what is no JSON would end the whole question there.
+    never = f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, '$.startedAt') IS NULL ELSE 0 END"
+    return f"CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN NOT {never} ELSE 1 END"
 
 
 # The newest turn that has begun says whether the thread works. Only of a thread without any it is all there is.
@@ -129,6 +131,8 @@ class Look(NamedTuple):
     heard: dict[tuple[str, Address], float]
     # Why T3 could not be read. Empty if it was.
     trouble: str = ""
+    # When something last happened to a thread that has left: that it left.
+    left: Mapping[str, float] = MappingProxyType({})
 
 
 def machine() -> str:
@@ -201,19 +205,21 @@ def look(since: float) -> Look | None:
         )
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
+    left: dict[str, float] = {}
     for row in rows:
         about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
         state, machine_, thread = json.loads(row[5] or "[null, null, null]")
         if state == "departed":
             if isinstance(machine_, str) and isinstance(thread, str):
                 moved[row[0]] = (machine_, thread), str(about[0] or "")
+                left[row[0]] = _seconds(row[6])
             continue
         found.append(_thread(row, about))
     heard: dict[tuple[str, Address], float] = {}
     for to, local, linked, machine_, when in wrote:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
         heard[to, sender] = max(heard.get((to, sender), 0.0), _seconds(when))
-    return Look(here, found, moved, heard)
+    return Look(here, found, moved, heard, left=left)
 
 
 def follow(moved: Mapping[Address, Address], address: Address) -> Address:
