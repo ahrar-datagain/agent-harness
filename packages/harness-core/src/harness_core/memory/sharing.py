@@ -81,7 +81,9 @@ class Screen:
 
     def says(self, text: str) -> bool:
         """Whether a sentence about a note may be given."""
-        return self._rules is not None and not named(self._rules, text)
+        if self._rules is None or notes.credential_lines(text):
+            return False
+        return not named(self._rules, text)
 
 
 class Vouched:

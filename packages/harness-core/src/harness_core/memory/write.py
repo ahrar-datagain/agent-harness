@@ -188,7 +188,7 @@ def add(
     clock: Clock = SYSTEM,
 ) -> Written:
     """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it, and
-    ``seen`` is the number of its text as the writer knows it, if that was read somewhere else."""
+    ``seen`` is the number of its text as the writer knows it, or how that begins."""
     check(draft)
     stores.usable(store)
     new = f"{draft.name}.md"
@@ -201,7 +201,7 @@ def add(
         if not rel.isprintable():
             raise _refuse("memory_replace_name_odd")
         sha = file.sha
-        if seen and sha != seen:
+        if seen and not sha.startswith(seen):
             raise _refuse("memory_note_changed")
     supersedes = ask.claim(rel, sha) if rel else ""
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)

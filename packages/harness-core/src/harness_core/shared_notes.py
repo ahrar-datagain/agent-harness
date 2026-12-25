@@ -159,12 +159,7 @@ def _answer(
     if retires:
         said["retired"] = _retire(config, who, retires)
     store, screen = stores.machine_store(config), sharing.Screen(config)
-    looked = ask.look(config, store, screen=screen)
-    fit, stay = _fit(looked, screen)
-    # Beside the notes and not in them: a machine with an older harness takes no more than it knows there.
-    rels = {one.rel for one in fit if one.retired is not None}
-    marks = {x.rel: x.record._asdict() for x in looked.notes if x.rel in rels}
-    said["marks"] = marks
+    fit, marks, stay = goes = _fit(ask.look(config, store, screen=screen), screen)
     sends, data = list[str](), bytearray()
     lacks = [one for one in fit if one.sha not in have]
     if lacks:
@@ -178,12 +173,29 @@ def _answer(
                 data += file.data
                 sends.append(one.rel)
     said |= {"at": time.time(), "notes": [[*one] for one in fit], "sends": sends}
-    said |= {"stay": stay, "more": len(sends) < len(lacks), "of": digest([*fit])}
+    # Beside the notes and not in them: a machine with an older harness takes no more than it knows there.
+    said |= {"marks": {rel: one._asdict() for rel, one in marks.items()}}
+    said |= {"stay": stay, "more": len(sends) < len(lacks), "of": goes.number}
     return said, bytes(data)
 
 
-def _fit(looked: ask.Folder, screen: sharing.Screen) -> tuple[list[_Note], int]:
-    """The notes that go to every machine, and how many stay. One with a line that looks like a credential stays: here that
+class _Goes(NamedTuple):
+    """What every machine may have."""
+
+    notes: list[_Note]
+    marks: dict[str, retire.Record]
+    """Who has retired one of them, and why, as far as that may be said."""
+    stay: int
+    """How many notes go to nobody."""
+
+    @property
+    def number(self) -> str:
+        """Another one after every change that has to reach the others."""
+        return digest([self.notes, sorted(self.marks.items())])
+
+
+def _fit(looked: ask.Folder, screen: sharing.Screen) -> _Goes:
+    """The notes that go to every machine. One with a line that looks like a credential stays: here that
     line is only left out of answers, and there the whole file would lie."""
     if not looked.steady:
         raise No("somebody is just changing its notes")
@@ -197,7 +209,10 @@ def _fit(looked: ask.Folder, screen: sharing.Screen) -> tuple[list[_Note], int]:
     # On some machines two names that differ only in capital letters are one file. Then the first one goes.
     names = {one.rel.lower(): one for one in reversed(fit)}
     fit = [one for one in fit if names[one.rel.lower()] is one]
-    return fit, len(looked.notes) - len(fit) + looked.withheld + looked.unreadable
+    gone = {one.rel for one in fit if one.retired is not None}
+    marks = {one.rel: one.record for one in looked.notes if one.rel in gone}
+    stay = len(looked.notes) - len(fit) + looked.withheld + looked.unreadable
+    return _Goes(fit, marks, stay)
 
 
 def _plain(rel: str) -> bool:
@@ -252,6 +267,8 @@ def _retire(config: paths.HarnessPaths, who: str, said: Mapping[str, str]) -> Ro
             return {"changed": retire.take(store, rel, file.sha)}
         why = reason(config, said["why"])
         record = retire.record({**said, "machine": who, "why": why})
+        if record is None:
+            raise No("the question can't be read")
         return {"changed": retire.put(store, rel, file.sha, record)}
     except HarnessError as exc:
         return _refused(exc)
@@ -274,8 +291,8 @@ def reached(
     to nobody."""
     kept, stay = shared.kept(config, "notes.json"), 0
     try:
-        fit, stay = _fit(looked, screen)
-        now = digest([*fit])
+        goes = _fit(looked, screen)
+        now, stay = goes.number, goes.stay
     except No:
         now = ""
     me, out = neighbours.name_here(config.state), list[tuple[str, str]]()
@@ -300,21 +317,29 @@ def due(config: paths.HarnessPaths, place: Place) -> None:
         visit(config, place, wait=0)
 
 
+def known(config: paths.HarnessPaths, place: Place, given: str) -> tuple[str, str]:
+    """The note that somebody means, and the number of the text that this machine has of it. If it is not here, it may have
+    come there since the last visit. Nobody changes anything about a note that this machine has never had."""
+    try:
+        rel, file = retire.inside(config, stores.copy_store(config), given)
+    except HarnessError:
+        fresh(config, place)
+        rel, file = retire.inside(config, stores.copy_store(config), given)
+    return rel, file.sha
+
+
 def send(
-    config: paths.HarnessPaths, place: Place, draft: write.Draft, replaces: str
+    config: paths.HarnessPaths,
+    place: Place,
+    draft: write.Draft,
+    replaces: str = "",
+    seen: str = "",
 ) -> tuple[write.Written, bool]:
     """Have the place record a note. Returns what has become of it, and whether it was recorded already. Raises `No` if the
-    place does not answer: then nobody knows whether it has the note, and the same draft can be sent again."""
-    old = dict.fromkeys(_OLD, "")
-    if replaces:
-        try:
-            rel, file = retire.inside(config, stores.copy_store(config), replaces)
-        except HarnessError:
-            # It may have come there since the last visit. Nobody replaces what this machine has never had.
-            visit(config, place, wait=WAIT_S)
-            rel, file = retire.inside(config, stores.copy_store(config), replaces)
-        old = {"replaces": rel, "seen": file.sha}
-    said = {key: getattr(draft, key) for key in _DRAFT} | old
+    place does not answer: then nobody knows whether it has the note, and the same draft can be sent again. `replaces` and
+    `seen` are what `known` has said of the older note."""
+    said = {key: getattr(draft, key) for key in _DRAFT}
+    said |= {"replaces": replaces, "seen": seen}
     added = cast(Row, visit(config, place, wait=WAIT_S, add=said)["added"])
     if code := added.get("code"):
         raise HarnessError(code, detail=added["detail"])
@@ -342,7 +367,14 @@ def retire_there(
     back: bool,
 ) -> bool:
     """Have the place retire this text of this note, or take that back. ``False`` if it was so already. What holds then stands
-    in the copy. After a `No` nobody knows whether it was done, and the same can be asked again."""
+    in the copy.
+
+    First comes an ordinary visit. If the place does not answer that, or has another text by now, nothing is asked of it, and
+    it is certain that nothing was done. After any other `No` nobody knows, and the same can be asked again."""
+    fresh(config, place)
+    origin = stores.copy_store(config).origin
+    if not origin or (rel, sha) not in origin.vouched:
+        raise HarnessError("memory_note_changed")
     form = said._asdict() | {"name": rel, "seen": sha, "back": "yes" if back else ""}
     asks = {key: form[key] for key in _RETIRES}
     done: Row | None = visit(config, place, wait=WAIT_S, retires=asks)["retired"]
@@ -598,8 +630,7 @@ def _make(
         said = {retire.mark(rel, there[rel].sha): one for rel, one in marks.items()}
         for mark, at in _marks(there).items():
             fd = os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=where)
-            files.write_all(fd, retire.text(said.get(mark, retire.Record())))
-            os.close(fd)
+            retire.write(fd, said.get(mark, retire.Record()))
             os.utime(mark, ns=(at, at), dir_fd=where)
         os.fsync(where)
         os.fsync(cast(int, opened))
@@ -615,18 +646,33 @@ def _point(link: Path, state: str) -> None:
     os.replace(temp, link)
 
 
+def _forget(old: Path, new: Path) -> None:
+    """Take out of an older state what the place has taken back since: notes, and what a mark may no longer say. Whoever is
+    still reading there gets the rest, and what was retired in that state stays so."""
+    names = {one.name for one in new.iterdir()}
+    for one in [*old.iterdir()]:
+        if one.name not in names and not one.is_dir():
+            # harness: allow-private-unlink The harness's own copy. All else that lay there is in the new state.
+            one.unlink()
+    marks = Path(folders.AREA) / folders.MARKS
+    for one in [*(old / marks).glob("*")]:
+        now = new / marks / one.name
+        says = now.read_bytes() if now.exists() else retire.text(retire.Record())
+        if _SHA.fullmatch(one.name) and one.read_bytes() != says:
+            at = one.stat()
+            files.atomic_write(one, says, durable=False)
+            os.utime(one, ns=(at.st_atime_ns, at.st_mtime_ns))
+
+
 def _tidy(top: Path, state: str, now: float) -> None:
     """Take away what nobody can be reading any more, and at once what the place has taken back: that can be a name which may
     not lie here."""
     for text in (top / _NEXT).iterdir():
         # harness: allow-private-unlink The text lies in the copy by now.
         text.unlink()
-    names = {one.name for one in (top / state).iterdir()}
     for left in top.glob(f"{_STATE}*"):
-        for one in () if left.is_symlink() else left.iterdir():
-            if one.name not in names and not one.is_dir():
-                # harness: allow-private-unlink A note of the harness's own copy. All else that lay there is in the new state.
-                one.unlink()
+        if left.name != state and not left.is_symlink():
+            _forget(left, top / state)
         if left.name == state or now - left.lstat().st_mtime < KEPT_S:
             continue
         if left.is_dir() and any(

@@ -16,6 +16,7 @@ import dataclasses
 import functools
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -95,7 +96,7 @@ _HINTS: Final = {
     ),
     "memory_note_elsewhere": (
         "This is a copy of a note that another machine has kept for all, and none is set here for that any more. So nothing "
-        "was retired. docs/memory.md says how one is set."
+        "was retired or taken back. docs/memory.md says how one is set."
     ),
     "memory_note_not_shareable": (
         "The note does not pass the leak scan with the private list at the place given, so it cannot be machine-wide. Record it in the project, or take the finding out."
@@ -131,7 +132,7 @@ _HINTS: Final = {
         "The reason names something from the private list, and it would go to every machine. Nothing was retired."
     ),
     "memory_place_too_old": (
-        "The harness of that machine is too old to retire a note from here, so nothing was retired. Update it there first."
+        "The harness of that machine is too old for this, so nothing was retired or taken back. Update it there first."
     ),
     "memory_corner_unusable": "There is something else in place of the folder .harness in the notes folder.",
 }
@@ -409,6 +410,8 @@ def _item(
         "name": seen.note.name,
         "description": seen.note.description,
         "last_changed": _day(seen.at),
+        # Of a note with a line that is left out it would tell whether somebody has guessed that line.
+        "number": seen.sha if not seen.hidden else None,
         "standing": standing,
         "retired": seen.record._asdict() if seen.retired_at is not None else None,
         "replaced_by": [str(one.path) for one in seen.replaced_by],
@@ -424,7 +427,7 @@ def _item(
     wide = "  (machine-wide)" if seen.store.scope == "machine" else ""
     if origin := seen.store.origin:
         wide = f"  (machine-wide, from {origin.name}, {_since(origin.at)} ago)"
-        item |= {"from": origin.name, "asked_at": origin.at, "number": seen.sha}
+        item |= {"from": origin.name, "asked_at": origin.at}
     lines = [
         f"{seen.note.type}  {_day(seen.at)}  {seen.path}{wide}",
         *([f"{standing}: {said}" if standing == "old" else said] if said else []),
@@ -873,7 +876,8 @@ def _add(args: argparse.Namespace) -> int:
         if machine:
             config.ensure_state_dir(target.folder)
             target = stores.machine_store(config, reach.rules)
-        written = write.add(config, target, draft, replaces=args.replaces)
+        old, seen = args.replaces, args.seen
+        written = write.add(config, target, draft, replaces=old, seen=seen)
     old = written.replaced
     code = 0 if old or not args.replaces else 1 if written.confirmed else os.EX_TEMPFAIL
     points = (
@@ -918,6 +922,11 @@ def _add(args: argparse.Namespace) -> int:
     return code
 
 
+def _with(sha: str) -> str:
+    """The copy can have another text by the time somebody repeats a command. Nobody has read that one."""
+    return f", with --seen {sha[:12]}" if sha else ""
+
+
 def _send(
     args: argparse.Namespace, reach: Reach, place: shared.Place, draft: write.Draft
 ) -> int:
@@ -925,12 +934,17 @@ def _send(
     from harness_core import shared, shared_notes
 
     write.ready(draft, reach.rules)
+    replaces, seen = "", args.seen
     try:
-        said, again = shared_notes.send(reach.config, place, draft, args.replaces)
+        if args.replaces:
+            replaces, here = shared_notes.known(reach.config, place, args.replaces)
+            # The place looks first whether it has this very note already, so one that was changed since is for it to refuse.
+            seen = here if here.startswith(seen) else seen
+        said, again = shared_notes.send(reach.config, place, draft, replaces, seen)
     except shared.No as no:
         print(
             f"memory: {place.name} keeps the notes of all machines, and has not said that it took this one: {no}. Run the "
-            "same command again later. Nothing is recorded twice.",
+            f"same command again later{_with(seen)}. Nothing is recorded twice.",
             file=sys.stderr,
         )
         raise HarnessError("memory_place_no_answer") from None
@@ -968,11 +982,12 @@ def _send(
     return code
 
 
-def _named(reach: Reach, given: str) -> tuple[stores.Store, str]:
+def _named(reach: Reach, given: str, scope: str) -> tuple[stores.Store, str]:
     """The one note that somebody named, of those that the caller gets."""
     here: list[tuple[stores.Store, str]] = []
     why = "no_such_note"
-    for store in (*reach.given, reach.machine, reach.copy):
+    wide = () if scope == "project" else (reach.machine, reach.copy)
+    for store in (*reach.given, *wide):
         if store.present:
             try:
                 here.append((store, retire.inside(reach.config, store, given)[0]))
@@ -1003,11 +1018,14 @@ def _record(
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     at = (threads.machine(), thread) if thread else ("", "")
     here = neighbours.name_here(reach.config.state)
-    return retire.Record(stores.caller(), *at, here, args.reason)
+    said = retire.Record(stores.caller(), *at, here, args.reason)
+    # What does not fit there is left out, and never the note.
+    known = said._replace(environment="", thread="")
+    return retire.record(said._asdict()) or known
 
 
 @contextlib.contextmanager
-def _answers(place: shared.Place, back: bool) -> Generator[None]:
+def _answers(place: shared.Place, back: bool, sha: str) -> Generator[None]:
     """Say what is known if the machine that keeps the notes of all does not answer. That is never a success."""
     from harness_core import shared, shared_notes
 
@@ -1021,42 +1039,52 @@ def _answers(place: shared.Place, back: bool) -> Generator[None]:
         why = no
         known = f"So nobody knows whether the note was {what}. The same command says it"
     print(
-        f"memory: {place.name} keeps the notes of all machines, and can't be asked: {why}. {known}. Run it again later.",
+        f"memory: {place.name} keeps the notes of all machines, and can't be asked: {why}. {known}. Run it again later{_with(sha)}.",
         file=sys.stderr,
     )
     raise HarnessError("memory_place_no_answer")
 
 
-def _current(looked: ask.Folder) -> dict[tuple[str, str], bool]:
-    return {(one.rel, one.sha): one.current for one in looked.notes}
+def _stirred(seen: ask.Seen, back: bool) -> tuple[list[str], list[str]]:
+    """The note that holds again because this one was retired, or no longer does because that was taken back. It can only be
+    the one from which this one took over. What happens to any other note is somebody else's work."""
+    old = seen.names
+    if not old:
+        return [], []
+    path = [str(old.path)]
+    if not back:
+        return path if old.current else [], []
+    alone = old.replaced_by == [seen] and old.retired_at is None
+    return [], path if alone and not (old.labelled or old.run) else []
 
 
 def _retire(args: argparse.Namespace) -> int:
-    reach = _reach()
-    if reach.withheld and not reach.given:
-        reach.refuse("Nothing was read or changed.")
-        return 3
+    reach, back = _reach(project=args.scope != "machine"), args.back
     with _hinted(reach.config):
-        store, rel = _named(reach, args.note)
+        try:
+            store, rel = _named(reach, args.note, args.scope)
+        except HarnessError as exc:
+            if exc.code != "memory_note_not_found" or reach.given or not reach.withheld:
+                raise
+            # It may be one of those that this caller does not get. A machine-wide one is for everybody.
+            reach.refuse("Nothing was read or changed.")
+            return 3
         looked = ask.look(reach.config, store)
-        before = _current(looked)
         sha = next((one.sha for one in looked.notes if one.rel == rel), "")
+        if not sha.startswith(args.seen):
+            raise HarnessError("memory_note_changed")
         changed = False
         if sha:
             # Nothing else is ever touched, and nothing is taken back: a mark is about one text of one note. What is said is
             # what holds afterwards, with whatever others did in the meantime.
-            said, back = _record(args, reach, store), args.back
+            said = _record(args, reach, store)
             if store.origin:
                 from harness_core import shared_notes
 
                 if not (place := _place(reach.config)):
                     machine = {"machine": store.origin.name}
                     raise HarnessError("memory_note_elsewhere", detail=machine)
-                with _answers(place, back):
-                    shared_notes.fresh(reach.config, place)
-                    # What others have done since the last visit is not the work of this command.
-                    store = stores.copy_store(reach.config, reach.rules)
-                    before = _current(ask.look(reach.config, store))
+                with _answers(place, back, sha):
                     changed = shared_notes.retire_there(
                         reach.config, place, rel, sha, said, back=back
                     )
@@ -1070,14 +1098,11 @@ def _retire(args: argparse.Namespace) -> int:
         if not looked.steady:
             print(f"memory: {_CHANGING}", file=sys.stderr)
             return os.EX_TEMPFAIL
-        now = {(one.rel, one.sha): one for one in looked.notes}
-        seen = now.get((rel, sha))
-        if seen is None or (seen.retired_at is None) is not args.back:
+        seen = next((x for x in looked.notes if (x.rel, x.sha) == (rel, sha)), None)
+        if seen is None or (seen.retired_at is None) is not back:
             raise HarnessError("memory_note_changed")
-    others = [one for key, one in now.items() if key in before and one is not seen]
-    again = [str(o.path) for o in others if o.current and not before[o.rel, o.sha]]
-    over = [str(o.path) for o in others if not o.current and before[o.rel, o.sha]]
-    points = () if args.back else retire.pointing(store, [rel])
+    again, over = _stirred(seen, back) if changed else ([], [])
+    points = () if back else retire.pointing(store, [rel])
     standing, said = _standing(seen)
     if args.json:
         document = {
@@ -1198,6 +1223,12 @@ def run(argv: Sequence[str]) -> int:
     )
     retired.add_argument("--back", action="store_true", help="take it back")
     retired.add_argument(
+        "--scope",
+        choices=("project", "machine", "all"),
+        default="all",
+        help="where the note is",
+    )
+    retired.add_argument(
         "--reason",
         default="",
         metavar="TEXT",
@@ -1205,9 +1236,22 @@ def run(argv: Sequence[str]) -> int:
     )
     for command in (find, status, add, retired):
         command.add_argument("--json", action="store_true")
+    for command in (add, retired):
+        command.add_argument(
+            "--seen",
+            default="",
+            metavar="NUMBER",
+            help="how the number of the older text begins, as find --json gives it: if the note says something else by now, "
+            "nothing happens",
+        )
     args = cli.parse_args(argv)
     if args.action == "retire" and args.back and args.reason:
         retired.error("--reason says why a note no longer holds. --back takes none")
+    if args.action == "add" and args.seen and not args.replaces:
+        add.error("--seen is about the note that --replaces names")
+    if args.action in ("add", "retire") and args.seen:
+        if not re.fullmatch(r"[0-9a-f]{8,64}", args.seen):
+            cli.error("--seen takes the first 8 to 64 digits of the number")
     # One reading of each policy file and one listing of each folder, however many repositories the workspace has.
     with workspace_policy.command_scope(report_warnings=False), radar.one_look():
         if args.action == "find":

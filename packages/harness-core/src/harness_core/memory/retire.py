@@ -88,9 +88,31 @@ def text(said: Record) -> bytes:
 def put(store: stores.Store, rel: str, sha: str, said: Record | None = None) -> bool:
     """Retire this version. ``False`` if it was retired already, by whomever. Of several at once one wins, and what stands in
     the file is all from that one."""
-    with folders.opened(store) as top, folders.marks(top):
-        path = store.folder / folders.AREA / folders.MARKS / mark(rel, sha)
-        return files.atomic_write(path, text(said or Record()), replace=False)
+    name = mark(rel, sha)
+    # Whoever takes a mark back at this moment looks at its name, and never at this one.
+    fresh = f".{name}.{secrets.token_hex(8)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    with folders.opened(store) as top, folders.marks(top) as where:
+        try:
+            write(os.open(fresh, flags, 0o600, dir_fd=where), said or Record())
+            os.link(fresh, name, src_dir_fd=where, dst_dir_fd=where)
+        except FileExistsError:
+            return False
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                # harness: allow-private-unlink The harness's own file, which only this call knows.
+                os.unlink(fresh, dir_fd=where)
+        os.fsync(where)
+    return True
+
+
+def write(fd: int, said: Record) -> None:
+    """Fill the file of a mark, so that it is there after a power cut too, and close it."""
+    try:
+        files.write_all(fd, text(said))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def read(top: int, name: str) -> Record:

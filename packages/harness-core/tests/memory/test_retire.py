@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -90,6 +91,27 @@ def test_many_at_once_retire_it_once(
             running = [pool.submit(change, store, "plan.md", was) for _ in range(8)]
             assert sorted(one.result() for one in running) == [False] * 7 + [True]
     assert past(config, store) == [] and not marks(store)
+
+
+def test_who_retires_and_who_takes_back_at_once_do_not_disturb_each_other(
+    store: stores.Store,
+) -> None:
+    was = sha(store, "plan.md")
+    ends = time.monotonic() + 1
+
+    def go(change: Any) -> int:
+        done = 0
+        while time.monotonic() < ends:
+            done += change(store, "plan.md", was)
+        return done
+
+    with ThreadPoolExecutor(4) as pool:
+        made = [pool.submit(go, one) for one in (retire.put, retire.take) * 2]
+        put, taken, more, less = (one.result() for one in made)
+    left = put + more - taken - less
+    assert put + more > 10 and left == len(marks(store)) <= 1
+    corner = store.folder / folders.AREA / folders.MARKS
+    assert len([*corner.iterdir()]) == left, "something was left behind"
 
 
 def test_one_caller_takes_it_back_where_every_deletion_succeeds(

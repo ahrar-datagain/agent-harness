@@ -57,7 +57,10 @@ class Seen:
     retired_at: int | None = None
     record: retire.Record = retire.Record()
     """Who has retired it, and why."""
+    names: Seen | None = None
+    """The note that it says it takes over from, if that is there as it was then."""
     replaces: Seen | None = None
+    """The same, as long as nobody has retired the one that says so."""
     replaced_by: list[Seen] = field(default_factory=list["Seen"])
     """The notes that took over from it. More than one stand side by side."""
     unmet: str = ""
@@ -119,19 +122,24 @@ def _settle(folder: Folder) -> None:
     known = {seen.rel: seen for seen in folder.notes}
     for seen in folder.notes:
         seen.retired_at = folder.listing.marks.get(retire.mark(seen.rel, seen.sha))
-        seen.replaces, seen.unmet, seen.behind = None, "", 0
+        seen.names = seen.replaces = None
+        seen.unmet, seen.behind = "", 0
         seen.replaced_by, seen.outdated_by = [], []
     for seen in folder.notes:
-        # Whoever retires the new note by name takes back what it said. One that was itself replaced still counts: the
-        # newest of the three holds, not the oldest.
-        if not seen.supersedes or seen.retired_at is not None:
+        if not seen.supersedes:
             continue
         said = _CLAIM.fullmatch(seen.supersedes)
         sha, rel = said.groups() if said else ("", seen.supersedes)
         old = known.get(rel)
         if old is not None and old is not seen and old.sha == sha:
-            seen.replaces = old
-            old.replaced_by.append(seen)
+            seen.names = old
+        # Whoever retires the new note by name takes back what it said. One that was itself replaced still counts: the
+        # newest of the three holds, not the oldest.
+        if seen.retired_at is not None:
+            continue
+        if seen.names:
+            seen.replaces = seen.names
+            seen.names.replaced_by.append(seen)
             continue
         seen.unmet = rel
         if old is not None and old is not seen:
@@ -165,6 +173,7 @@ def look(
         return Folder(store)
     most, found = store.rules.max_note_bytes, Folder(store, steady=False)
     files: dict[str, folders.File | None] = {}
+    records: dict[str, retire.Record] = {}
     screen = screen or sharing.screen(config, store)
     with folders.opened(store) as top:
         for _ in range(TRIES):
@@ -178,15 +187,17 @@ def look(
                     )
                 except OSError:
                     files[rel] = None  # it is there, and this user cannot read it
+            marks = {
+                rel: retire.mark(rel, file.sha) for rel, file in files.items() if file
+            }
+            records = {
+                rel: retire.read(top, name)
+                for rel, name in marks.items()
+                if name in found.listing.marks
+            }
             found.steady = found.listing == folders.listing(top)
             if found.steady:
                 break
-        marks = {rel: retire.mark(rel, file.sha) for rel, file in files.items() if file}
-        records = {
-            rel: retire.read(top, name)
-            for rel, name in marks.items()
-            if name in found.listing.marks
-        }
     for rel, file in files.items():
         if file is None:
             found.unread += 1

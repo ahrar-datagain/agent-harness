@@ -730,6 +730,10 @@ def test_one_note_is_retired_by_its_name_and_taken_back(
     assert harness_cli.main(["memory", "retire"]) == 2
     both = ["memory", "retire", "release-steps", "--back", "--reason", "x"]
     assert harness_cli.main(both) == 2
+    capsys.readouterr()
+    for number in "abc", "NOT-A-NUMBER":
+        words = ["memory", "retire", "release-steps", "--seen", number]
+        assert harness_cli.main(words) == 2
     world.readers("claude", "shell")
     world.be("codex")
     for argv in (("retire", "release-steps"), ("retire", "release-steps", "--back")):
@@ -923,6 +927,45 @@ def test_a_machine_wide_note_never_gets_old(
         os.utime(folder / f"{name}.md", (at, at))
     answer = json.loads(run(capsys, "find", "compass", "--json")[1])
     assert [r["standing"] for r in answer["results"]] == ["current", "current"]
+
+
+def test_who_gets_no_project_notes_can_still_retire_one_that_is_for_everybody(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = machine_notes(world, "Nobody Known")
+    said = ("--type", "reference", "--description", "For all")
+    run(capsys, "add", "--scope", "machine", "--name", "global-rule", *said)
+    rule, why = folder / "global-rule.md", ("--reason", "It is over")
+    world.readers("claude", "shell")
+    world.be("codex")
+    for note in str(rule), "global-rule":
+        code, out, _ = run(capsys, "retire", note, *why)
+        assert code == 0 and out.startswith(f"retired: {rule}.")
+        assert run(capsys, "retire", note, "--back")[0] == 0
+    # Of a project's own it hears no more than before, also not whether there is one.
+    for note in "release-steps", "no-such-note":
+        code, out, err = run(capsys, "retire", note, *why)
+        assert code == 3 and not out and "Nothing was read or changed." in err
+    # A policy that can't be read closes only the project's.
+    (world.checkout / ".harness.toml").write_text("[memory\n")
+    code, _, err = run(capsys, "retire", "global-rule", *why)
+    assert code == 1 and "--scope machine" in err
+    code, out, _ = run(capsys, "retire", "global-rule", "--scope", "machine", *why)
+    assert code == 0 and out.startswith(f"retired: {rule}.")
+
+
+def test_a_name_that_is_there_twice_is_meant_by_its_scope(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = machine_notes(world, "Nobody Known")
+    said = ("--type", "reference", "--description", "For all")
+    run(capsys, "add", "--scope", "machine", "--name", "release-steps", *said)
+    why = ("--reason", "It is over")
+    code, _, err = run(capsys, "retire", "release-steps", *why)
+    assert code == 1 and "memory_note_ambiguous" in err
+    for scope, at in ("machine", folder), ("project", world.folder):
+        code, out, _ = run(capsys, "retire", "release-steps", "--scope", scope, *why)
+        assert code == 0 and out.startswith(f"retired: {at / 'release-steps.md'}.")
 
 
 def test_no_other_note_names_one_that_is_withheld(

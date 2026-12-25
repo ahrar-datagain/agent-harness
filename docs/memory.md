@@ -68,6 +68,14 @@ harness memory retire NOTE --back         take that back
 back. A machine-wide note needs a reason, because it is gone for every agent on every machine. The reason is one line of at
 most 200 characters without credentials and private names. For a project's own notes it can be left out.
 
+**A command is about the text that you have read.** `find --json` gives the number of each text, and with `--seen NUMBER` (its
+first 8 digits are enough) `retire` and `add --replaces` do nothing if the note says something else by now. If a command fails
+because the other machine didn't answer, it says which number to use when you run it again. A note with a line that is left
+out has no number there.
+
+`--scope project|machine` says which one is meant if a name is there twice. A machine-wide note can be retired by every agent,
+also by one that doesn't get this project's notes.
+
 **To take back a replacement, retire the new note.** The command names the note that is current again because of it.
 
 `retire` and `add --replaces` look again when they are done, and say only what holds then:
@@ -146,7 +154,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | What happens | What it does |
 |---|---|
 | The machine that keeps them doesn't answer | What came last goes on being shown with its age, and the answer says since when and why. `add` ends with 1. Type it again later: nothing is recorded twice, and the answer says all that the first one would have said |
-| It doesn't answer when you retire a note | Nothing was retired, and `retire` says so and ends with 1. If the line breaks off only after it was asked, nobody knows, and that is said too. The same command says later which it was |
+| It doesn't answer when you retire a note | Nothing was retired, and `retire` says so and ends with 1. If the line breaks off only after it was asked, nobody knows, and that is said too. The same command says later which it was: run it with the `--seen NUMBER` that it names, as somebody can have changed the note by then |
 | Somebody has changed the note since it came here | It is not retired, `retire` says so, and the new text is here to be read |
 | Two machines retire the same note at once | One of them does it. The other one hears that it was retired already, by whom and why |
 | The note was replaced before you take it back | It is taken back, and the command names the note that has replaced it and has to go too |
@@ -155,7 +163,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | Nothing has come for more than a day | `harness doctor` says so too |
 | Somebody changes a copy | It is not given any more, `find` says so, and the next visit brings it back |
 | A visit is cut off | What was there before is shown whole, with its true age. The next visit goes on where this one ended |
-| Somebody searches during a visit | The search sees the state before or the one after, never a part. The old one stays for ten minutes, but without a note that was taken back |
+| Somebody searches during a visit | The search sees the state before or the one after, never a part. The old one stays for ten minutes, but without a note that was taken back, and without a reason that may not be said any more |
 | Another machine is set to keep them | If it is this one, its own notes count and the copy no longer does. If none is set any more, the copy is still shown, and it is said that nothing new comes |
 | It no longer lets a machine in | That machine keeps what it has, with the age and the reason |
 | A machine is switched off | It keeps a note that was taken back until it asks again. Nothing can prevent that |

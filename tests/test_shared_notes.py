@@ -766,7 +766,9 @@ def test_what_somebody_has_changed_since_is_not_retired(
     there = notes.place.config.memory_dir / "machine/notes/deploy.md"
     there.write_text(there.read_text() + "Never on a Friday.\n")
     capsys.readouterr()
+    lines = notes.lines
     assert gone(notes.one, "deploy") == 1
+    assert notes.lines == lines + 1, "it knew after the first visit"
     said = capsys.readouterr()
     assert "memory_note_changed" in said.err and "retired: " not in said.out
     # What it says now is here to be read, and holds. Then the same command is right.
@@ -789,13 +791,17 @@ def test_a_place_that_is_away_has_retired_nothing_and_that_is_said(
         gone(notes.place, "first")
     visit(notes)
     asked = ("--back",) if back else ("--reason", "It is over")
+    seen = folders.sha256(copy(notes)["first.md"])[:12]
     notes.reached("sh", "-c", "exit 255")
     lines = notes.lines
     capsys.readouterr()
     assert memory(notes.one, "retire", "first", *asked) == 1
     said = capsys.readouterr()
     what = "taken back" if back else "retired"
-    assert f"no connection. So nothing was {what}. Run it again later." in said.err
+    known = (
+        f"no connection. So nothing was {what}. Run it again later, with --seen {seen}."
+    )
+    assert known in said.err
     assert "memory_place_no_answer" in said.err and not said.out
     assert notes.lines == lines + 1, "it was asked for nothing after that"
     assert current(notes) == {"first.md": not back}
@@ -823,6 +829,150 @@ def test_an_answer_that_gets_lost_is_no_success_and_the_next_one_says_it(
     assert gone(notes.one, "first") == 0
     out = capsys.readouterr().out
     assert out.startswith("was retired already by a person at a terminal on one, bec")
+
+
+def test_a_change_between_the_two_visits_is_seen_by_the_place(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add(notes.place, "deploy")
+    visit(notes)
+    there = notes.place.config.memory_dir / "machine/notes/deploy.md"
+    heard = shared_get.heard
+
+    def busy(line: Any, config: Any, place: Any, question: Any) -> Any:
+        if question.get("retire"):
+            there.write_text(there.read_text() + "Never on a Friday.\n")
+        return heard(line, config, place, question)
+
+    notes.one.patch.setattr("harness_core.shared_notes.heard", busy)
+    capsys.readouterr()
+    assert gone(notes.one, "deploy") == 1
+    said = capsys.readouterr()
+    assert "memory_note_changed" in said.err and not said.out
+    assert not marks(notes) and current(notes) == {"deploy.md": True}
+
+
+@pytest.mark.parametrize("what", ["retire", "replace"])
+def test_a_command_that_is_repeated_is_about_the_text_that_was_seen(
+    notes: World, what: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It fails, somebody changes the note, and the copy has that by the time it is run again. Nobody here has read it."""
+    add(notes.place, "deploy")
+    visit(notes)
+    seen = folders.sha256(copy(notes)["deploy.md"])[:12]
+
+    def again(*more: str) -> int:
+        if what == "retire":
+            return gone(notes.one, "deploy", "It is over", *more)
+        return add(notes.one, "deploy-2", "", "--replaces", "deploy", *more)
+
+    heard = shared_get.heard
+
+    def lost(line: Any, config: Any, place: Any, question: Any) -> Any:
+        if question.get("retire") or question.get("add"):
+            raise shared.No("the line broke off")
+        return heard(line, config, place, question)
+
+    notes.one.patch.setattr("harness_core.shared_notes.heard", lost)
+    capsys.readouterr()
+    assert again() == 1
+    assert f"with --seen {seen}." in capsys.readouterr().err
+    notes.one.patch.setattr("harness_core.shared_notes.heard", heard)
+    there = notes.place.config.memory_dir / "machine/notes/deploy.md"
+    there.write_text(there.read_text() + "Never on a Friday.\n")
+    visit(notes)
+    assert again("--seen", seen) == 1
+    assert "memory_note_changed" in capsys.readouterr().err
+    assert current(notes) == {"deploy.md": True} and not marks(notes)
+    # Whoever has read the new one says so, by the number that `find` gives.
+    memory(notes.one, "find", "deploy", "--json")
+    number = json.loads(capsys.readouterr().out)["results"][0]["number"]
+    assert again("--seen", number[:8]) == 0
+    assert current(notes)["deploy.md"] is False
+
+
+def test_what_others_do_meanwhile_is_not_said_to_be_the_work_of_this_command(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in "good", "other", "early":
+        add(notes.place, name)
+    add(notes.place, "wrong", "", "--replaces", "good")
+    add(notes.place, "late", "", "--replaces", "early")
+    visit(notes)
+    heard, first = shared_get.heard, list[str]()
+
+    def busy(line: Any, config: Any, place: Any, question: Any) -> Any:
+        if question.get("retire") and first:
+            gone(notes.place, first.pop())
+            notes.one.here()
+        return heard(line, config, place, question)
+
+    notes.one.patch.setattr("harness_core.shared_notes.heard", busy)
+    folder = stores.copy_folder(notes.one.config)
+    # Between the first visit and the request somebody retires another note.
+    first.append("other")
+    capsys.readouterr()
+    assert gone(notes.one, "wrong", "It was a mistake") == 0
+    out = capsys.readouterr().out.split("retired: ")[-1]
+    assert out.startswith(str(folder / "wrong.md"))
+    assert (
+        f"current again, because nothing takes its place now: {folder}/good.md" in out
+    )
+    assert "other.md" not in out and "no longer current" not in out
+    # Or this very one: then it was their work that the old one holds again.
+    first.append("late")
+    assert gone(notes.one, "late", "It was a mistake", "--json") == 0
+    said = json.loads("{" + capsys.readouterr().out.split("\n{", 1)[1])
+    assert said["changed"] is False and said["current_again"] == []
+    assert current(notes)["early.md"] is True
+
+
+def test_no_older_state_keeps_what_may_not_be_said_any_more(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in "first", "second", "third":
+        add(notes.place, name)
+    gone(notes.place, "first", "The partner stopped using this")
+    gone(notes.place, "second", "The partner moved on")
+    gone(notes.place, "third", "The partner knows better")
+    visit(notes)
+    config = notes.one.config
+    top, old = stores.copy_folder(config).parent, stores.copy_store(config)
+    # One of them says something else by now, and so it holds.
+    third = notes.place.config.memory_dir / "machine/notes/third.md"
+    third.write_text(third.read_text() + "And more.\n")
+    notes.place.config.leak_denylist.write_text(f"{NAME}\npartner\n")
+    # The place knows at once that the other machine still has it.
+    capsys.readouterr()
+    memory(notes.place, "status")
+    assert "  one has an earlier state" in capsys.readouterr().out
+    visit(notes)
+    held = [x for x in top.rglob("*") if x.is_file() and b"partner" in x.read_bytes()]
+    assert not held
+    memory(notes.place, "status")
+    assert "  one has all of them" in capsys.readouterr().out
+    # Whoever still reads the older state finds the same notes retired as before.
+    looked = ask.look(config, old)
+    assert looked.steady and not any(x.current for x in looked.notes)
+    assert {x.rel for x in looked.notes} == {"first.md", "second.md", "third.md"}
+    assert current(notes)["third.md"] is True
+
+
+def test_a_reason_that_a_later_rule_takes_for_a_credential_is_not_given(
+    notes: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add(notes.place, "first")
+    gone(notes.place, "first")
+    [mark] = marks(notes)
+    row = json.loads(mark.read_text())
+    mark.write_text(json.dumps(row | {"why": "The password is hunter2-Xy9!"}))
+    visit(notes)
+    [copied] = stores.copy_folder(notes.one.config).glob(".harness/retired/*")
+    assert "hunter2" not in copied.read_text() and copied.read_text() != ""
+    for machine in notes.place, notes.one:
+        memory(machine, "find", "first", "--archived")
+        out = capsys.readouterr().out
+        assert "retired on" in out and "hunter2" not in out
 
 
 def test_of_two_machines_at_the_same_moment_one_retires_it(notes: World) -> None:
@@ -908,7 +1058,7 @@ def test_a_place_with_an_older_harness_is_no_success(
     assert gone(notes.one, "first") == 1
     said = capsys.readouterr()
     assert "memory_place_too_old machine=place" in said.err and not said.out
-    assert "so nothing was retired" in said.err
+    assert "so nothing was retired or taken back" in said.err
     assert current(notes) == {"first.md": True, "over.md": False}
     for machine in notes.place, notes.one:
         memory(machine, "find", "over", "--archived")
@@ -930,7 +1080,8 @@ def test_without_a_place_nothing_is_retired_in_a_copy(
     assert gone(notes.one, "first") == 1
     said = capsys.readouterr()
     assert "memory_note_elsewhere machine=place" in said.err
-    assert "nothing was retired" in said.err and current(notes) == {"first.md": True}
+    assert "nothing was retired or taken back" in said.err
+    assert current(notes) == {"first.md": True}
 
 
 def test_a_machine_that_becomes_the_place_has_every_note_once(
