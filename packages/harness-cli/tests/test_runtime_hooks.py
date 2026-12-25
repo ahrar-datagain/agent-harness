@@ -641,6 +641,14 @@ def test_each_entry_that_does_not_run_is_named_with_what_is_lost(
     assert said.endswith("Codex ends SessionStart after 5 seconds, and hears nothing of it if that is too short.")  # fmt: skip
 
 
+def test_each_entry_in_codex_has_words_for_what_is_lost_without_it() -> None:
+    """Whoever adds one says here what Codex doesn't hear without it. Doctor would say nothing about it."""
+    for family in ("radar", "waiting", "scale"):
+        for event in review_hooks.events_for(family, False, True):
+            entry = (family, event)
+            assert entry in review_hooks.UNHEARD or entry == review_hooks.ENDS, entry
+
+
 def test_when_codex_ends_an_entry_is_said_only_of_one_that_it_runs(
     approved: Path, says: Codex, capsys: pytest.CaptureFixture[str]
 ) -> None:
