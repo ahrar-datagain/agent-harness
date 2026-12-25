@@ -93,7 +93,8 @@ class Writer(Desk):
         return json.loads(said)["reading"]
 
     def starts(self, reading: dict[str, Any], ran: str = "", **more: Any) -> str:
-        """The writer sends the call. T3 notes the child, its run, and which model really `ran`."""
+        """The writer sends the call. T3 notes the child, its run, and which model really `ran`. In the first run of a new
+        thread it leaves out which task that is, and it does so in every real store."""
         call = reading["call"]["arguments"]
         text = call.get("task") or call["message"]
         target = call.get("target") or NEON
@@ -118,7 +119,8 @@ class Writer(Desk):
         if thread := about["childThreadId"]:
             by = "claudeAgent" if ran.startswith("claude") else target["providerInstanceId"]  # fmt: skip
             run = {
-                **{"delegatedTaskId": id_, "activeAttemptId": f"a{Writer.n}"},
+                **({"delegatedTaskId": id_} if "message" in call else {}),
+                **{"activeAttemptId": f"a{Writer.n}", "of": id_},
                 "modelSelection": {"instanceId": by, "model": ran or target["model"]},
             }
             self.on.sql(
@@ -147,6 +149,10 @@ class Writer(Desk):
             "UPDATE orchestration_v2_projection_subagents SET status = ?, payload_json = json_set(payload_json, '$.result', ?)"
             " WHERE subagent_id = ?",
             *(status, answer, child),
+        )
+        self.on.sql(
+            "UPDATE orchestration_v2_projection_runs SET status = ?, completed_at = ? WHERE json_extract(payload_json, '$.of') = ?",
+            *(status, stamp(time.time() + 2), child),
         )
 
     def is_read(self, tip: str, word: str, *open_: str) -> dict[str, Any]:
@@ -278,7 +284,7 @@ def test_what_is_no_clear_verdict_counts_as_not_read(
 
 def test_whoever_names_an_open_one_has_not_said_go(named: Writer) -> None:
     tip = named.commits()
-    named.is_read(tip, "GO", "`HIGH app.py:2 · the sum is wrong · every order`")
+    named.is_read(tip, "GO", "- **HIGH** `app.py:2` · the sum is wrong · every order")
     found = read(named.on, tip)
     assert "FIX by gemini-4-neon" in named.hears()
     assert (found := read(named.on, tip)) and not found.ok and found.open == 1
@@ -296,6 +302,13 @@ def test_a_reader_of_the_writers_provider_counts_for_nothing(
     reading = named.ready()
     # The plan was right, and T3 says that another model has read.
     child = named.starts(reading, ran="claude-opus-5-6")
+    # The thread has gone on with the right one since. Nobody can tell which run gave the answer, so that is not enough.
+    more = {"activeAttemptId": "z", "modelSelection": {"instanceId": "antigravity", "model": "gemini-4-neon"}}  # fmt: skip
+    named.on.sql(
+        "INSERT INTO orchestration_v2_projection_runs SELECT 'later', thread_id, ordinal + 1, 'completed', requested_at, ?, ?"
+        " FROM orchestration_v2_projection_runs WHERE json_extract(payload_json, '$.of') = ?",
+        *(stamp(time.time() + 3), json.dumps(more), child),
+    )
     named.ends(child, verdict(reading["id"], "GO", tip))
     assert "can't be shown to be of another provider" in named.hears()
     assert read(named.on, tip) is None
@@ -394,7 +407,7 @@ def test_a_stop_holds_for_one_unit_or_for_all_and_only_its_author_lifts_it(
     assert f'`task_cancel(taskId="{child}")`' in said
     assert named.hears(begins=False) == ""
     named.commits()
-    lead.run("go-on")
+    assert "also stopped by somebody at a shell" in lead.run("go-on")
     assert "Somebody at a shell has stopped it" in named.ready()["why"]
     shell("go-on")
     assert "call" in named.ready()
@@ -414,8 +427,7 @@ def test_nothing_begins_without_a_plan_and_a_group_has_one_reader(
     assert "is read with LISTS" in lead.run()
     found = writer.ready("Both", "--unit", "LISTS")
     assert "call" in found
-    # The group's reader has this commit now, whatever its writer calls it.
-    assert writer.ready()["id"] == found["id"]
+    assert "read together with LISTS" in writer.ready()["why"]
     lead.run("plan", "--nobody", "--unit", "ORDERS")
     writer.commits()
     assert "nobody has to read it" in writer.ready()["why"]
@@ -757,6 +769,130 @@ def test_an_empty_account_is_said_with_the_time_and_nothing_else_is_taken(
     later(200 * MIN)
     named.commits()
     assert "call" in named.ready(), "there is room again"
+
+
+def test_an_empty_account_elsewhere_goes_to_the_lead_because_nobody_knows_until_when(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    named.commits()
+    reading = named.ready()
+    remote = {"environmentId": "environment-two", "threadId": "mcp:far"}
+    far: dict[str, Any] = {"childThreadId": None, "remoteChild": remote}
+    said = "You have reached your quota for this period.\n\nLast message: VERDICT"
+    named.ends(named.starts(reading, **far), said, "failed")
+    assert "The account of its reader is empty" in named.hears()
+    said = lead.run()
+    assert "ORDERS IS STUCK" in said and "nobody knows when there is room again" in said
+    later(1)
+    assert "nobody knows when there is room" in named.ready()["why"]
+    lead.run("go-on", "ORDERS")
+    later(1)
+    reading = named.ready()
+    assert reading["round"] == 1 and "IS STUCK" not in lead.run()
+    # Or another reader. Then nobody has to let anything go on.
+    named.ends(named.starts(reading, **far), "Usage limit reached", "failed")
+    named.hears()
+    later(1)
+    lead.run("plan", "--reader", json.dumps(ASTRA))
+    later(1)
+    assert named.ready()["call"]["arguments"]["target"] == ASTRA
+
+
+def test_a_new_reader_gets_and_may_read_all_of_the_piece(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    base = named.on.git("rev-parse", "HEAD", at=named.folder)
+    (named.folder / "words.json").write_text('{"a": 1}\n')
+    first = named.commits()
+    named.is_read(first, "FIX", HIGH)
+    named.hears()
+    later(1)
+    lead.run("plan", "--reader", json.dumps(ASTRA))
+    later(1)
+    tip = named.commits()
+    text = named.ready()["call"]["arguments"]["task"]
+    assert f"git diff {base} {tip}" in text and "2 files changed" in text
+    # The part that the other one has read is not for everybody either.
+    policy = POLICY.replace('"gpt-6.3-astra"', '"gpt-6.3-astra"\nexclude_paths = ["words.json"]')  # fmt: skip
+    (named.on.root / ".harness.toml").write_text(policy)
+    named.commits()
+    assert "keeps some of these files from codex" in named.run("say", "Done", "--ready")
+
+
+def test_a_call_that_was_not_sent_follows_a_new_plan(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    named.commits()
+    first = named.ready()
+    later(1)
+    lead.run("plan", "--reader", json.dumps(ASTRA))
+    later(1)
+    second = named.ready()
+    assert second["id"] != first["id"]
+    assert second["call"]["arguments"]["target"] == ASTRA
+    later(1)
+    lead.run("plan", "--nobody", "--unit", "ORDERS")
+    assert "nobody has to read it" in named.ready()["why"]
+
+
+def test_whoever_ends_a_reader_after_a_stop_has_not_used_up_a_try(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    named.commits()
+    for _ in range(3):
+        reading = named.ready()
+        named.ends(named.starts(reading), "", "cancelled")
+        assert "it was stopped" in named.hears()
+        later(1)
+    assert "IS STUCK" not in lead.run() and "call" in named.ready()
+
+
+def test_a_reader_that_was_given_up_stays_so_with_the_next_commit(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    first = named.commits()
+    reading = named.ready()
+    child = named.starts(reading)
+    named.hears()
+    later(1)
+    lead.run("go-on", "ORDERS")
+    later(1)
+    named.commits()
+    assert "call" in named.ready()
+    named.ends(child, verdict(reading["id"], "FIX", first, HIGH))
+    assert "FIX" not in named.hears(), "nobody waits for that one any more"
+
+
+def test_the_verdict_goes_to_the_other_machines_at_once(
+    named: Writer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[float] = []
+
+    def spread(_state: Path, now: float) -> None:
+        told.append(now)
+
+    tip = named.commits()
+    reading = named.ready()
+    child = named.starts(reading)
+    monkeypatch.setattr(desk, "spread", spread)
+    named.hears()
+    assert len(told) == 1, "somebody reads it"
+    named.hears()
+    assert len(told) == 1, "nothing is new"
+    named.ends(child, verdict(reading["id"], "GO", tip))
+    named.hears()
+    assert len(told) == 2
+
+
+def test_a_lead_that_rests_is_not_woken_while_the_writer_repairs(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    lead.on.runs("alpha", "completed")
+    tip = named.commits()
+    named.is_read(tip, "FIX", HIGH)
+    named.hears()
+    later(20 * MIN)
+    assert named.reads() == ""
 
 
 def test_a_lead_that_rests_is_woken_only_when_there_is_something_for_it(

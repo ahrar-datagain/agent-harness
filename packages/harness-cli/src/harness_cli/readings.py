@@ -104,7 +104,7 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
     whose = "" if mine[1] else ", whoever leads it"
     named = ", ".join(units) or ("every unit" if whose else "all your units")
     if not stops:
-        still = [unit for unit in units if its.stopped(mine, unit)]
+        still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]  # fmt: skip
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
         out += _answered(state, its, mine, units, now)
         if still:
@@ -112,7 +112,8 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         return {"ok": True, "units": units, "stopped": bool(still)}, out
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]  # fmt: skip
     runs = [one for one in its.readings if one.state == readings.OPEN and one.began]
-    runs = [one for one in runs if its.stopped(its.world.now(one.lead), one.unit)]
+    runs = [one for one in runs if whose or its.world.now(one.lead) == mine]
+    runs = [one for one in runs if not units or one.unit in units]
     if runs and whose:
         out.append("A reader that runs is ended in T3, by the thread that is called `reading` and its ID, or by its writer:")  # fmt: skip
     for one in runs:
@@ -208,7 +209,8 @@ def _refused(repo: Path, policy: consult.ReviewPolicy, target: Row, names: Seque
     may = [one for one in may if one.model == model or one.line.lower() in ("default", catalog.model_line(model))]  # fmt: skip
     if not may:
         return f"the plan names {_who(target)}, and the review policy of this repository doesn't have it. `[[review.allowed_models]]` in its .harness.toml says whom it has."
-    if not any(map(consult.paths_allowed(repo, policy, names), may)):
+    # Of two entries that fit the stricter one counts.
+    if not all(map(consult.paths_allowed(repo, policy, names), may)):
         return f"the review policy of this repository keeps some of these files from {_who(target)}."
     return ""
 
@@ -290,22 +292,19 @@ def ready(
     by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
     step = readings.next_step(its, mine, lead, unit, piece, by, now)
-    if one := step.reading:
-        own = its.world.now(one.writer) == mine and one.writer[0] == mine[0]
-        if one.state == readings.OPEN and not one.began and own:
-            return _again(state, one)
-        return {"id": one.id, "state": one.state}, [step.why]
     if step.why:
-        return {"why": step.why}, [step.why]
+        about = {"id": step.reading.id, "state": step.reading.state} if step.reading else {}  # fmt: skip
+        return about or {"why": step.why}, [step.why]
     if silent := _silent(state, lead, mine[0], now):
         return {"why": "silent"}, [silent]
+    if step.reading:
+        return _again(state, step.reading)
     there = step.target.get("environmentId", mine[0]) != mine[0]
     called = neighbours.name_here(state) if there else ""
     if there and not called:
         return {"why": "way"}, ["The reader is on another machine, and none of them has said how it reaches this one. So no reader begins. `harness machines` shows who knows whom."]  # fmt: skip
     piece = _around(repo, piece, step)
-    given_up = its.renewed(lead, unit, plans=False)
-    id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, given_up, now)  # fmt: skip
+    id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, now)
     if not free:
         return {"id": id_, "why": "taken"}, ["Somebody else has just asked for a reader of this commit. One is enough."]  # fmt: skip
     try:
@@ -316,6 +315,7 @@ def ready(
     except BaseException:
         readings.leave(state, id_)
         raise
+    desk.spread(state, now)
     out = [f"Now it needs its reader, round {step.round} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
     out.append("The verdict comes to you, and nobody has to pass it on.")
     if edits := sum(state_ != "??" for state_, _ in parity.dirty_entries(repo)):

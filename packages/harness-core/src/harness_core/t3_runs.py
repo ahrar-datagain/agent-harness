@@ -274,22 +274,27 @@ def model_at(thread_id: str, instant: Instant) -> ModelAt | None:
     return next(iter(models_at([(thread_id, instant)]).values()), None)
 
 
-_OF_TASK = f"""
+_SINCE = f"""
     SELECT {_MODEL} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE r.thread_id = ?1 AND {_field("r", "$.delegatedTaskId")} = ?2 ORDER BY r.ordinal DESC LIMIT 1
+     WHERE r.thread_id = ?1 AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
+       AND (r.completed_at IS NULL OR julianday(r.completed_at) >= julianday(?2))
+     ORDER BY r.ordinal
 """
 
 
-def model_of_task(thread: str, task: str) -> ModelAt | None:
-    """The model that ran a delegated task in this thread of this machine. The record of the task itself names the one that
-    was asked for, and keeps it when the thread goes on with another one."""
+def models_since(thread: str, instant: float) -> list[ModelAt | None]:
+    """Every model that has worked in this thread of this machine since then, the last one last. None for a run of which T3
+    doesn't say it.
+
+    T3 does not say which run has given the answer that it keeps of a delegated task: the first run of a new thread has no
+    ID of the task, and the record moves on with the thread. So whoever has to be sure looks at all of them."""
     try:
+        when = datetime.fromtimestamp(instant, UTC).isoformat()
         with reader() as db:
             db.set_authorizer(_authorize)
-            row = db.execute(_OF_TASK, (thread, task)).fetchone()
-    except OSError, sqlite3.Error, HarnessError:
-        return None
-    return _model(*row) if row else None
+            return [_model(*row) for row in db.execute(_SINCE, (thread, when))]
+    except OSError, ValueError, OverflowError, sqlite3.Error, HarnessError:
+        return []
 
 
 _THREADS = "orchestration_v2_projection_threads"
@@ -445,14 +450,16 @@ def status() -> str:
 _LIMIT = f"""
     SELECT {_field("e", "$.failure.resetAt")} FROM {_ERRORS} e
      WHERE e.thread_id = ?1 AND e.type='error' AND e.status='failed'
+       AND e.run_id = (SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+                        WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 1)
        AND {_field("e", "$.failure.class")} = 'usage_limit'
      ORDER BY e.updated_at DESC LIMIT 1
 """
 
 
 def full_until(thread: str) -> float | None:
-    """When there is room again on the account whose limit has ended the last work of this thread of this machine. 0 if T3
-    does not know it, and None if it was no limit."""
+    """When there is room again on the account whose limit has ended the last run of this thread of this machine. 0 if T3
+    does not know it, and None if that run did not end with a limit, whatever happened in it before."""
     try:
         with reader(ledger=True) as db:
             db.set_authorizer(_sync_authorize)

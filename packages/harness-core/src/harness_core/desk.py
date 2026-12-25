@@ -873,8 +873,8 @@ def _for_sender(
         if unread and line.ready and line.tip:
             from harness_core import readings
 
-            # The lead hears of it with the verdict.
-            unread = not readings.runs(state, world_, line.tip, now)
+            # The lead hears of it once it is read, or gets no further.
+            unread = not readings.not_yet(state, world_, line.tip, now)
         if unread and (how := state_of(world_, lead)) not in WORKS:
             rests = "your lead rests" if how else "it isn't known here whether your lead rests"  # fmt: skip
             call = message(world_, lead, brings(line.unit, line.ready, line.text, line.short))  # fmt: skip

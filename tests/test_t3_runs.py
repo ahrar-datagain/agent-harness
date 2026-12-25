@@ -79,25 +79,28 @@ def test_lookup(host: Path) -> None:
     assert t3_runs.model_at("t", NOW) is None
 
 
-def test_the_model_of_a_task_is_the_one_of_its_own_run(host: Path) -> None:
-    """A thread goes on with another model. The task that was given to it then has run with that one."""
-    assert t3_runs.model_of_task("t", "task-1") is None
-    run = {"activeAttemptId": "c", "delegatedTaskId": "task-1"}
-    run["modelSelection"] = {"instanceId": "other", "model": "asked"}  # type: ignore[assignment]
+def test_all_models_that_worked_in_a_thread_since_a_moment(host: Path) -> None:
+    first = ("local", "actual", "executed")
+    began = NOW.timestamp()
+    assert t3_runs.models_since("t", began) == [first]
+    assert t3_runs.models_since("t", began + 3600) == []
+    run = {"activeAttemptId": "c"}
+    more = {**run, "modelSelection": {"instanceId": "other", "model": "asked"}}
+    add = "INSERT INTO orchestration_v2_projection_runs VALUES (?,'t',?,?,'',?,?)"
     with closing(sqlite3.connect(host)) as db:
-        db.execute(
-            "INSERT INTO orchestration_v2_projection_runs VALUES ('r2','t',2,'completed','','',?)",
-            (json.dumps(run),),
-        )
+        db.execute(add, ("r2", 2, "running", None, json.dumps(more)))
+        # One that still waits has worked nowhere.
+        db.execute(add, ("r3", 3, "queued", None, json.dumps(more)))
         db.commit()
-    assert t3_runs.model_of_task("t", "task-1") == ("other", "asked", "declared")
+    asked = ("other", "asked", "declared")
+    assert t3_runs.models_since("t", began) == [first, asked]
+    assert t3_runs.models_since("t", began + 3600) == [asked]
     with closing(sqlite3.connect(host)) as db:
-        db.execute(
-            """INSERT INTO orchestration_v2_projection_provider_turns VALUES ('t','c',1,'{"model":"ran"}')"""
-        )
+        done = "2026-01-01T02:00:00.000Z"
+        db.execute(add, ("r4", 4, "completed", done, json.dumps(run)))
         db.commit()
-    assert t3_runs.model_of_task("t", "task-1") == ("other", "ran", "executed")
-    assert t3_runs.model_of_task("other", "task-1") is None
+    assert t3_runs.models_since("t", began + 3600) == [asked, None]
+    assert t3_runs.models_since("other", began) == []
 
 
 def test_missing_or_changed(host: Path) -> None:
@@ -180,6 +183,13 @@ def test_when_an_empty_account_has_room_again(ledger: Path) -> None:
     until = datetime(2026, 1, 2, tzinfo=UTC).timestamp()
     assert t3_runs.full_until("t") == until
     assert t3_runs.full_until("other") is None
+    # It has worked again since, and then something else went wrong.
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES('r2','t',2,'failed','','','{}')"
+        )
+        db.commit()
+    assert t3_runs.full_until("t") is None
     host.unlink()
     assert t3_runs.full_until("t") is None
 

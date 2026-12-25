@@ -57,9 +57,10 @@ one that is open has not said GO, whatever the word before it is.
 | A call was printed and never sent | The writer hears it after 5 minutes, the lead sees it on the line |
 | A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |
 | The reader ends in an error, is stopped, or gives no verdict | It counts as not read, and the writer hears why. After two in a row the lead decides |
-| The reader's account is empty | The writer hears it with the time when there is room again, if T3 knows it. No other account and no other model |
+| The reader's account is empty | The writer hears it with the time when there is room again, and nothing begins before. If nobody knows the time, as with a reader on another machine, the lead decides. No other account and no other model |
+| The lead names another reader after a FIX | The new one reads all of it, and gets the open findings of the first |
 | Three times FIX | The lead gets "stuck", with what is open and the proposal to split |
-| The reader went on with another model | What counts is the one that really read, as T3 has noted it with the run |
+| The reader went on with another model | Every model that has worked on it since has to be of another provider. T3 doesn't say which run gave the answer |
 | A rebase | It is another commit, so it needs a reading. The reader compares both versions |
 | The writer rests, has moved, or another one goes on | Each look at the machine finds the verdict. After a move a new reader gets the old findings |
 | A reader hangs | `harness desk go-on UNIT` gives it up |
