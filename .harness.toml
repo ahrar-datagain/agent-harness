@@ -40,7 +40,7 @@ effort = "xhigh"
 "packages/harness-cli/src/harness_cli/candidate.py" = ["tests/test_candidate.py", "tests/test_candidate_results.py"]
 "packages/harness-core/src/harness_core/candidate.py" = ["tests/test_candidate.py", "tests/test_candidate_results.py", "tests/test_damaged_names.py"]
 "packages/harness-cli/src/harness_cli/desk.py" = ["tests/test_desk.py", "tests/test_desk_lead.py"]
-"packages/harness-core/src/harness_core/desk.py" = ["tests/test_desk.py", "tests/test_desk_lead.py", "tests/test_who_hears_t3.py"]
+"packages/harness-core/src/harness_core/desk.py" = ["tests/test_desk.py", "tests/test_desk_lead.py", "tests/test_who_hears_t3.py", "tests/test_who_waits.py"]
 "packages/harness-core/src/harness_core/who_hears.py" = ["tests/test_who_hears.py", "tests/test_who_hears_t3.py"]
 "packages/harness-cli/src/harness_cli/board.py" = ["tests/test_board.py"]
 "packages/harness-core/src/harness_core/board.py" = ["tests/test_board.py"]
@@ -560,12 +560,12 @@ effort = "xhigh"
   "tests/test_work_settings.py",
   "tests/test_damaged_names.py",
 ]
-"packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_waits.py"]
 "packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py", "tests/test_plan_arrives.py"]
 "packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_who_hears_t3.py", "tests/test_move_order.py", "tests/test_plan_arrives.py"]
 "packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/neighbours_clash.py" = ["tests/test_neighbours_clash.py", "tests/test_neighbours_dates.py", "tests/test_neighbours.py", "tests/test_damaged_names.py"]
-"packages/harness-core/src/harness_core/neighbours_place.py" = ["tests/test_neighbours_place.py", "tests/test_neighbours_doubt.py"]
+"packages/harness-core/src/harness_core/neighbours_place.py" = ["tests/test_neighbours_place.py", "tests/test_neighbours_doubt.py", "tests/test_who_waits.py"]
 "packages/harness-cli/src/harness_cli/place.py" = ["tests/test_neighbours_place.py"]
 "packages/harness-core/src/harness_core/own_changes.py" = ["tests/test_change_shown.py", "tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_neighbours_dates.py"]
 "packages/harness-core/src/harness_core/who_has.py" = ["tests/test_who_has.py"]
@@ -576,7 +576,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/parity.py" = ["tests/test_parity.py", "tests/test_only_the_parents_decide.py"]
 "packages/harness-core/src/harness_core/seams.py" = ["tests/test_seams.py"]
 "tests/check_who_has.py" = ["tests/test_who_has.py"]
-"packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py"]
+"packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py", "tests/test_who_waits.py"]
 "packages/harness-core/src/harness_core/publication.py" = [
   "packages/harness-core/tests/test_board_append.py",
   "packages/harness-core/tests/test_publication_corpus.py",
