@@ -96,6 +96,9 @@ def bring(conf: paths.HarnessPaths) -> Over:
     entries = _rows(conf, "vault", "SELECT * FROM entries ORDER BY name")
     given = _rows(conf, "vault", "SELECT * FROM given ORDER BY until = 0, until, n")
     sites = {row["name"]: row for row in _rows(conf, "vault", "SELECT * FROM sites")}
+    waiting = [*_waiting(conf)]
+    if not entries and not waiting:
+        return over
     values = _opened(conf, "values")
     before = {row["id"]: row for row in _rows(conf, "here", "SELECT * FROM came")}
     n = typed = 0
@@ -122,7 +125,7 @@ def bring(conf: paths.HarnessPaths) -> Over:
                 _came(conf, good[-1]["id"], name)
             if name != entry["name"]:
                 over.others[entry["name"]] = name
-        for id_, said, by, at in _waiting(conf):
+        for id_, said, by, at in waiting:
             came = before.get(id_)
             if said is None:
                 over.lost.append(f"typed-{id_[-6:]}")

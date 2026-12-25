@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode
 
 import pytest
 
+from harness_cli import always
 from harness_cli import main as harness
 from harness_core import (
     actor,
@@ -867,6 +868,14 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
         db.execute("CREATE TABLE later(id INTEGER PRIMARY KEY, what TEXT, row TEXT)")
         row = json.dumps([typed_, ["claude", "beta", "one", project], AT])
         db.execute("INSERT INTO later(what, row) VALUES('take', ?)", (row,))
+    # Each installation does it by itself, and says what is in the way.
+    signs_in = vault_rules.sign_in_file(conf)
+    away = signs_in.rename(conf.state / "away")
+    with pytest.raises(HarnessError, match="vault_nowhere"):
+        always._given(conf)  # pyright: ignore[reportPrivateUsage]
+    away.rename(signs_in)
+    with pytest.raises(HarnessError, match="vault_not_opened"):
+        always._given(conf)  # pyright: ignore[reportPrivateUsage]
     # One can't be opened any more. It is named, and as long as it is nothing is taken away.
     assert harness(["vault", "come-over"]) == 3
     said = capfd.readouterr().out
@@ -897,6 +906,9 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
     assert "Nothing of a value lies on this machine" in capfd.readouterr().out
     assert sorted(row["name"] for row in vault.entries(conf)) == ["mail-key", "shop"]
     assert [one.name for one in (conf.state / "vault").iterdir()] == ["here.sqlite3"]
+    # Where nothing lies, no server is asked.
+    signs_in.unlink()
+    always._given(conf)  # pyright: ignore[reportPrivateUsage]
 
 
 # ---- Where a password may be typed and sent ---------------------------------------------------------------------------

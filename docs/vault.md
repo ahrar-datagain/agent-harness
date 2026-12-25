@@ -225,10 +225,10 @@ at the end of the table. The server writes down every question with the machine 
 
 ## What was given before there was a server
 
-Until 25 December 2026 the harness had a sealed store of its own. `harness vault come-over` on each machine brings what lies
-there to the server and compares every value. You can repeat it: nothing comes twice. What somebody has taken out with
-`harness vault take-out` since then does not come back, because the server has that written down. Whatever else is missing there
-comes once more.
+Until 25 December 2026 the harness had a sealed store of its own. Each installation brings what lies there to the server and
+compares every value, and `harness vault come-over` does the same by hand. You can repeat it: nothing comes twice. What
+somebody has taken out with `harness vault take-out` since then does not come back, because the server has that written down.
+Whatever else is missing there comes once more.
 
 `harness vault come-over --then-delete` looks at all of it again, and takes that store away only if every value was there already.
 If one had to come over first, or can't be opened, it names it and leaves everything. Give the second kind anew, and then delete the

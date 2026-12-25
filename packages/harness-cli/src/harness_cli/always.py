@@ -9,7 +9,6 @@ import json
 import os
 import sqlite3
 import sys
-import time
 from collections.abc import Callable, Iterator
 from contextlib import (
     AbstractContextManager,
@@ -36,6 +35,7 @@ from harness_core import (
     shared_service,
     threads,
     user_timer,
+    vault_over,
     who_hears,
 )
 from harness_core.errors import HarnessError, render
@@ -44,10 +44,10 @@ from harness_core.guard import settings
 from . import compact, hooks, review_hooks, roster_versions
 from .guard import PROBLEMS
 
-_PROJECT: Final = "agent-harness"
-"""As T3 calls the project whose lead answers for the installations."""
 _SILENT: Final = "systemd for this user gave no answer, or said no"
 _WORDS: Final = {
+    "vault_nowhere": "this machine has no sign-in to the vault. `harness vault up` on the machine with the server gives it one",
+    "vault_not_opened": "something in it can't be opened. `harness vault come-over` names it",
     "machine_unnamed": f"{shared.NO_NAME}. This is tried again each night",
     "no_scheduler": _SILENT,
     "history_zone_unset": "nobody knows in which time zone a day ends here, because history.toml has no time_zone",
@@ -147,6 +147,12 @@ def _commits(config: paths.HarnessPaths) -> None:
         shared_service.apply()
 
 
+def _given(config: paths.HarnessPaths) -> None:
+    """What a person has given before there was one vault for all machines. It stays here as well until somebody takes it away."""
+    if vault_over.bring(config).lost:
+        raise HarnessError("vault_not_opened")
+
+
 def _runs(config: paths.HarnessPaths) -> Iterator[str]:
     """What systemd starts. A Mac has another program for that, and there nothing of it is missing."""
     if sys.platform != "linux":
@@ -186,12 +192,7 @@ def models() -> list[str]:
 def _tell(config: paths.HarnessPaths, missing: list[str]) -> None:
     """It lies on the desk of whoever leads the harness, as something that can't wait, until a later run finds nothing missing.
     From there it goes the way of every thread that is stuck, also to another machine. Without T3 only the last line of the
-    installation says it."""
-    if not (here := threads.machine()):
-        return
-    now, mine = time.time(), (here, "harness-installation")
-    world = desk.world(config.state, here)
-    old = [one for one in world.asks if one.sender == mine and not one.over]
+    installation says it. If nobody leads it as far as this machine knows, it is tried again each night."""
     name = neighbours.name_here(config.state) or os.uname().nodename
     why = ""
     if missing:
@@ -202,19 +203,7 @@ def _tell(config: paths.HarnessPaths, missing: list[str]) -> None:
             why = desk.clean(f"{begins}{missing[0][:room]}{ends}", "it")
         except HarnessError:
             why = f"Something is not on after the installation on {name}. To see it: harness skills install"
-        # Whoever works on this repository and of whom nobody knows who leads them: the harness finds the lead for them.
-        world.projects[mine] = _PROJECT
-    whom = who_hears.of(world, mine).whom if why else None
-    if why and not whom:
-        # Nobody leads it as far as this machine knows. It would go to the owner. It is tried again each night.
-        return
-    if [one.text for one in old] == [why] * bool(why):
-        return
-    with desk.writing(config.state) as db:
-        db.executemany("UPDATE desk_asks SET over = ? WHERE id = ?", [(now, one.id) for one in old])  # fmt: skip
-    if whom:
-        desk.say(config.state, mine, whom, "THE INSTALLATION", now, asks={desk.STUCK: (why, "")})  # fmt: skip
-    desk.spread(config.state, now)
+    who_hears.matter(config.state, "harness-installation", "THE INSTALLATION", why)
 
 
 def _one_at_a_time(
@@ -241,13 +230,16 @@ def put(config: paths.HarnessPaths, wait_s: float = 120) -> Ended | None:
 
 
 def _put(config: paths.HarnessPaths) -> Ended:
-    git = {"Git keeps what is fetched": git_packs.keep}
+    parts: dict[str, Callable[[], None]] = {
+        "Git keeps what is fetched": git_packs.keep,
+        "what was given before there was one vault": partial(_given, config),
+    }
     # A change that was cut off stops all others in that file, until the one that it belongs to has had its turn.
     hooks_ = [*_hooks(config)] and [*_hooks(config)]
     # Asked only now, because each new entry can have moved another one, and Codex knows them by their place.
     rows = [one for one in review_hooks.inspect_runtime_hooks(config)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
-    missing = [*hooks_, *said.get(False, []), *_each(git), *_runs(config), *models()]
+    missing = [*hooks_, *said.get(False, []), *_each(parts), *_runs(config), *models()]
     mark = installation.finished(config)
     files.atomic_write(mark, "\n".join(missing).encode())
     with suppress(HarnessError, OSError, sqlite3.Error):
