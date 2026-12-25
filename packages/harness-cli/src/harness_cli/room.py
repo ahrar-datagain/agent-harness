@@ -334,6 +334,22 @@ def run(argv: Sequence[str]) -> int:
         parser.error("--parts goes with --tests")
     if args.on == machines_.ALL and not args.parts:
         parser.error("--on all goes with --parts")
+    if args.bring is not None:
+        # Delivery still uses an atomic rename in case the destination changes during the run.
+        try:
+            if args.bring.is_symlink():
+                parser.error("--bring needs a new or empty folder, not a link")
+            if args.report is not None:
+                folder, report = args.bring.resolve(), args.report.resolve()
+                if report.is_relative_to(folder) or folder.is_relative_to(report):
+                    parser.error("--report and --bring need separate destinations")
+            with suppress(FileNotFoundError), os.scandir(args.bring) as entries:
+                if next(entries, None) is not None:
+                    parser.error("--bring needs a new or empty folder")
+        except OSError as error:
+            parser.error(
+                f"--bring needs a new or empty folder ({type(error).__name__})"
+            )
     if args.report is not None:
         # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
         try:

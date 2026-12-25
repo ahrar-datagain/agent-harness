@@ -545,6 +545,32 @@ class Talk:
         )  # fmt: skip
 
 
+def test_bring_requires_a_new_or_empty_folder_before_dispatch(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(world.repo)
+    out, ran = world.base / "out", world.base / "ran"
+    out.mkdir()
+    taken = out / "file"
+    taken.write_text("keep")
+    link = world.base / "link"
+    link.symlink_to(world.base / "absent")
+    paths.resolve().host_toml.write_text(ROOM + "\n[machines]\n")
+    flags = ["--on", "auto", "--limit", "10s", "--bring"]
+    for target in (out, taken, link, taken / "child"):
+        with pytest.raises(SystemExit) as error:
+            cli.run([*flags, str(target), "--", "touch", str(ran)])
+        assert error.value.code == 2 and "--bring" in capsys.readouterr().err
+        assert not ran.exists() and taken.read_text() == "keep"
+    taken.unlink()
+    with pytest.raises(SystemExit):
+        cli.run([*flags, str(out), "--report", str(taken), "--", "touch", str(ran)])
+    assert not ran.exists() and not taken.exists()
+    command = ["sh", "-c", 'echo result > "$HARNESS_OUT/file"; exit 5']
+    assert cli.run([*flags, str(out), "--", *command]) == 5
+    assert taken.read_text() == "result\n"
+
+
 def test_files_require_a_whole_archive_and_an_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
