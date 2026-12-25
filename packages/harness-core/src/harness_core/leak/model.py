@@ -78,7 +78,7 @@ class Match:
     path: str = field(repr=False)
     value: str = field(repr=False)
     commit: str = ""
-    # That commit has it, but none made this change: a merge has kept what the other side had removed.
+    # That commit is a merge that has kept what one of its sides had taken out.
     brought_back: bool = False
 
 

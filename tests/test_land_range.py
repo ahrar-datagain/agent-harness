@@ -329,13 +329,14 @@ def pushed(day: Day, tips: list[str], previous: str = "0" * 40) -> list[Match]:
     return WorkspaceScan(day.config).review(repo).inspect(out)
 
 
-def bad_merge(day: Day, there: Path, how: str) -> None:
+def bad_merge(day: Day, there: Path, how: str = "-s ours", *others: str) -> str:
     """The line has taken the key out. Whoever merges it keeps the file of the branch all the same."""
     if how == "-s ours":
-        day.git(there, "merge", "-q", "-s", "ours", "--no-edit", "main")
-        return
+        words = ("merge", "-q", "-s", "ours", "--no-edit")
+        day.git(there, *words, *(others or ("main",)))
+        return day.head(there)
     more = "more=1\n" if how == "own side and more" else ""
-    merge(day, there, f"key={KEY}\nport=1\n{more}")
+    return merge(day, there, f"key={KEY}\nport=1\n{more}")
 
 
 @pytest.mark.parametrize("how", ["-s ours", "own side", "own side and more"])
@@ -348,12 +349,12 @@ def test_what_a_merge_brings_back_is_found(day: Day, how: str, removal: str) -> 
         day.publish(line := day.head(day.root))
     if how != "-s ours":
         write(day, there, f"key={KEY}\nport=1\n")
-    bad_merge(day, there, how)
+    bad = bad_merge(day, there, how)
     tip = day.commit(there, "later")
     # Pushed as a new branch, pushed onto the line, and what a release takes along.
     for found in (pushed(day, [tip]), pushed(day, [tip], line)):
         assert [(m.commit, m.brought_back, m.hit.path) for m in found] == [
-            (tip[:12], True, "settings")
+            (bad[:12], True, "settings")
         ]
     rules = leak.Ruleset.local(leak.Denylist.empty())
     said, _ = release_check.history(Repository.at(day.root), line, tip, rules)
@@ -367,28 +368,46 @@ def test_what_a_merge_brings_back_is_found(day: Day, how: str, removal: str) -> 
     assert land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)["applied"]
 
 
-@pytest.mark.parametrize("before", ["the first merge", "the second merge"])
+@pytest.mark.parametrize("before", ["any merge", "one that has the key", "two"])
 def test_a_branch_that_is_published_already_brings_nothing_back_either(
     day: Day, before: str
 ) -> None:
-    """The remote has the key on this branch. It was on the line too, and somebody took it out there."""
-    if before == "the first merge":
-        there, line = cleaned(day)
-        write(day, there, f"key={KEY}\nport=1\n")
+    """The remote has the key on this branch. It was on the line too, and somebody took it out there.
+
+    Nobody told the push where the line is. With `two` it takes the line in twice, once before that and once after.
+    """
+    if before == "any merge":
+        there, _ = cleaned(day)
+        published = write(day, there, f"key={KEY}\nport=1\n")
     else:
-        there = day.folder("b1")
-        day.commit(there, "mine")
         day.publish(write(day, day.root, f"key={KEY}\nport=1\n"))
+        there = day.folder("b1")
+        published = day.commit(there, "mine")
+        day.publish(day.commit(day.root, "more"))
         day.git(there, "merge", "-q", "--no-edit", "main")
-        day.publish(line := write(day, day.root, "key=\n"))
-    pushed_before = day.head(there)
-    bad_merge(day, there, "-s ours")
-    # Without the last fetch of the line nobody here knows that the line has it no more.
-    assert pushed(day, [day.head(there)], pushed_before) == []
-    day.git(day.root, "symbolic-ref", "refs/remotes/origin/HEAD", LINE)
-    (found,) = pushed(day, [day.head(there)], pushed_before)
-    assert (found.commit, found.brought_back) == (day.head(there)[:12], True)
-    assert line in day.git(day.root, "rev-list", "b1").split()
+        if before == "one that has the key":
+            published = day.head(there)
+        day.publish(write(day, day.root, "key=\n"))
+    bad = bad_merge(day, there)
+    (found,) = pushed(day, [bad], published)
+    assert (found.commit, found.brought_back) == (bad[:12], True)
+
+
+@pytest.mark.parametrize("how", ["into the line", "two at once"])
+def test_it_does_not_matter_which_side_of_a_merge_had_the_key(
+    day: Day, how: str
+) -> None:
+    older = day.folder("b0")
+    day.commit(older, "older")
+    there, line = cleaned(day)
+    write(day, there, f"key={KEY}\nport=1\n")
+    if how == "two at once":
+        bad = bad_merge(day, there, "-s ours", "b0", "main")
+    else:
+        words = ("merge", "-q", "-X", "theirs", "--no-edit", "b1")
+        day.git(day.root, *words)
+        bad = day.head(day.root)
+    assert [m.commit for m in pushed(day, [bad], line)] == [bad[:12]]
 
 
 @pytest.mark.parametrize("merged", [False, True])
@@ -412,15 +431,20 @@ def text(first: str = "", key: str = "", last: str = "") -> str:
     return ("\n" * 9).join((first, key, last)) + "\n"
 
 
-@pytest.mark.parametrize("whose", ["the line", "the line, again", "a branch below"])
+@pytest.mark.parametrize(
+    "whose", ["the line", "the line, again", "a branch below", "a branch below, again"]
+)
 @pytest.mark.parametrize("both", [False, True], ids=["one side", "both sides"])
 def test_what_is_still_there_was_not_brought_back(
     day: Day, whose: str, both: bool
 ) -> None:
     """Somebody approved the key on a machine of their own, and published it. `both` changed the file afterwards."""
     line_has, branch_has = "", ""
+    if whose == "a branch below, again":
+        # Both parted long after that.
+        day.publish(write(day, day.root, text("0", KEY, "0")))
     day.publish(write(day, day.root, text("0", "", "0")))
-    if whose != "a branch below":
+    if not whose.startswith("a branch below"):
         day.publish(write(day, day.root, text("0", KEY, "0")))
         line_has = branch_has = KEY
     there = day.folder("b1")
@@ -430,7 +454,7 @@ def test_what_is_still_there_was_not_brought_back(
         day.git(there, "merge", "-q", "--no-edit", "main")
         day.publish(write(day, day.root, text("0", KEY, "0")))
         branch_has = ""
-    elif whose == "a branch below":
+    elif whose.startswith("a branch below"):
         branch_has = KEY
         below = write(day, there, text("0", KEY, "0"))
         day.git(day.root, "update-ref", "refs/remotes/origin/b1", below)
@@ -458,7 +482,7 @@ def test_a_finding_is_named_by_the_commit_that_made_the_change_if_there_is_one(
     day.git(there, "merge", "-q", "-s", "ours", "--no-edit", "main")
     found = "token.github at settings:1:5"
     named = f"commit {day.head(there)[:12]}"
-    assert f"{named} after a merge that brought it back  {found}" in said()
+    assert f"{named} (a merge that brought it back)  {found}" in said()
     write(day, there, "key=\n")
     again = write(day, there, f"key={KEY}\n")
     day.commit(there, "later")
@@ -476,13 +500,6 @@ def test_only_a_merge_asks_more_and_for_many_branches_as_much_as_for_one(
     there, _ = cleaned(day)
     plain, found = asked([day.commit(there, "mine")])
     assert found == 0 and "merge-base" not in plain and plain.count("rev-list") == 1
-    # A merge of two branches that go on from the same published commit joins nothing that could tell more.
-    other = day.folder("b2", "b1")
-    day.commit(other, "other")
-    day.commit(there, "more")
-    day.git(there, "merge", "-q", "--no-edit", "b2")
-    inner, found = asked([day.head(there)])
-    assert found == 0 and sorted(inner) == sorted([*plain, "rev-parse"])
     day.git(there, "merge", "-q", "-s", "ours", "--no-edit", "main")
     bad = day.head(there)
     many = [
@@ -490,7 +507,68 @@ def test_only_a_merge_asks_more_and_for_many_branches_as_much_as_for_one(
         for n in range(30)
     ]
     one = asked(many[:1])
-    more = ["rev-parse", "merge-base", "rev-list", "diff-tree"]
+    more = ["merge-base", "rev-list", "diff-tree"]
     assert one[1] == 1 and sorted(one[0]) == sorted([*plain, *more])
     # The key is one file in all of them, so it is one finding.
     assert asked(many) == one
+    # If the remote has nothing yet, whoever brought the key is in the push too.
+    day.git(day.root, "update-ref", "-d", LINE)
+    whole, found = asked(many[:1])
+    assert found == 1 and sorted(whole) == sorted(plain)
+
+
+@pytest.mark.parametrize("first", ["the older one", "the line"])
+def test_a_branch_from_before_the_key_hides_nothing(day: Day, first: str) -> None:
+    """The branch takes in another one too, and that one started before the key was there."""
+    older = day.folder("b0")
+    day.commit(older, "older")
+    there, _ = cleaned(day)
+    mine = day.commit(there, "mine")
+    if first == "the older one":
+        day.git(there, "merge", "-q", "--no-edit", "b0")
+    bad = bad_merge(day, there)
+    if first == "the line":
+        day.git(there, "merge", "-q", "--no-edit", "b0")
+    tip = day.commit(there, "later")
+    for previous in ("0" * 40, mine):
+        assert [m.commit for m in pushed(day, [tip], previous)] == [bad[:12]]
+    # The older one takes the line in as well, and goes out in the same push.
+    day.git(older, "merge", "-q", "--no-edit", "main")
+    both = [tip, day.head(older)]
+    for tips in (both, both[::-1]):
+        assert [m.commit for m in pushed(day, tips)] == [bad[:12]]
+
+
+def test_two_branches_in_one_push_do_not_answer_for_each_other(day: Day) -> None:
+    """Both take the line in. One of them keeps the key, and only that one is named."""
+    there, _ = cleaned(day)
+    good = day.folder("b2", "b1")
+    day.commit(good, "good")
+    day.git(good, "merge", "-q", "--no-edit", "main")
+    both = [bad_merge(day, there), day.head(good)]
+    for tips in (both, both[::-1]):
+        assert [m.commit for m in pushed(day, tips)] == [both[0][:12]]
+    # It takes the key out again. A branch from before still has it, as the remote does, and has no merge.
+    write(day, there, "key=\n")
+    before = day.folder("b3", day.git(day.root, "rev-parse", "main~1"))
+    both = [day.head(there), day.commit(before, "before")]
+    for tips in (both, both[::-1]):
+        assert pushed(day, tips) == []
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_key_that_a_release_took_out_is_not_brought_back(
+    day: Day, known: bool
+) -> None:
+    """The branch is published already. Which other branches the remote has, nobody told the push."""
+    before = write(day, day.root, f"key={KEY}\n")
+    day.publish(before)
+    there = day.folder("b1")
+    release = day.folder("release")
+    taken = write(day, release, "key=\n")
+    if known:
+        day.git(day.root, "update-ref", "refs/remotes/origin/release", taken)
+    day.git(day.root, "symbolic-ref", "refs/remotes/origin/HEAD", LINE)
+    day.git(there, "merge", "-q", "--no-ff", "-s", "ours", "--no-edit", "release")
+    bad = day.head(there)
+    assert [m.commit for m in pushed(day, [bad], before)] == [bad[:12]]

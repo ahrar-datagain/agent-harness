@@ -209,10 +209,11 @@ change the result. Some Git operations skip this check.
 At `pre-push` the hook reads finished outgoing commits, branch and tag
 names, annotated tags and metadata. It catches skipped commits even if a
 later commit removed the finding. Changes inherited from a merge parent
-are checked in the source commits. A merge can also keep what the other
-side had taken out. No commit shows that as a change, so the check compares
-the end of the push with the published commits that it joins, and names what
-is there again. `harness land` does the same. A value already in the old side
+are checked in the source commits. A merge can also keep what one of its
+sides had taken out. No commit shows that as a change, so the check compares
+each merge with what both sides go on from. It names the merge if the value is
+still there at the end of the push. One more commit that takes it out is
+enough. `harness land` does the same. A value already in the old side
 of the same change is allowed. A first push to a known remote uses its
 tracking refs to narrow the history only if Git fetches from the same
 place it pushes to. An HTTPS and SSH address can name the same place.

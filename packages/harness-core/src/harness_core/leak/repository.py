@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from itertools import combinations
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Final
@@ -331,7 +332,6 @@ class Repository:
         refs: list[str],
         *,
         tracking: Sequence[str] = (),
-        line: str = "",
     ) -> Selection:
         selection = Selection(
             refs=refs, range_hint=positive[0] if len(positive) == 1 else ""
@@ -411,16 +411,12 @@ class Repository:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
         above = self._parents(roots + exclude)
         selection.commits = [*above]
-        if any(len(parents) > 1 for parents in above.values()):
-            # Of a branch that exists there, the remote says only where that one is. So our last fetch tells which commits of
-            # its line a merge has taken in. That leaves nothing out, it only shows where to compare.
-            words = ("rev-parse", "--verify", "--quiet", line + "^{commit}")
-            if line and (seen := self.run(*words, missing=True).decode().split()):
-                above = self._parents([*roots, *exclude, "^" + seen[0]])
-            joined = self._joined(roots, above)
-            # They come first, so that a finding is named by the commit that made the change if there is one.
-            raw = self._changes([" ".join(row) for row in joined])
-            selection.parse(raw, {later: tip for later, tip, _ in joined})
+        kept = self._kept(roots, above)
+        # They come first, so that a finding is named by the commit that made the change if there is one.
+        selection.parse(
+            self._changes([" ".join(row) for row in kept]),
+            [f"{merge} {n}" for n, (_, merge, _, _) in enumerate(kept)],
+        )
         selection.parse(self._changes(selection.commits))
         return selection
 
@@ -430,50 +426,56 @@ class Repository:
         return {commit: parents for commit, *parents in map(str.split, rows)}
 
     def _changes(self, asked: Sequence[str]) -> bytes:
-        how = ("diff-tree", "--stdin", "--root", "-r", "-c", *_RAW)
+        how = ("diff-tree", "--stdin", "--always", "--root", "-r", "-c", *_RAW)
         return self.run(*how, data=lines(asked)) if asked else b""
 
-    def _joined(
+    def _kept(
         self, tips: list[str], above: Mapping[str, list[str]]
-    ) -> list[tuple[str, str, str]]:
-        """What to compare if merges join published commits: a later one of them, the tip, and an earlier one below it.
+    ) -> list[tuple[str, str, str, str]]:
+        """What to compare if a merge can have kept what one of its sides had taken out.
 
-        A merge can keep its own side, and so bring back what the other side had taken out. No commit shows that as a
-        change, because the merge is like its own side, and that one always had it. But the earlier published commit has it,
-        the later one has it no more, and the tip has it again.
+        No commit shows that as a change, because the merge is like its other side, and that one always had it. But what
+        both sides go on from has it, the one side has it no more, and the merge has it again. A later commit can have
+        taken it out for good. So each row is that side, the merge, what both go on from, and an end that has the merge.
         """
-
-        def spread(graph: Mapping[str, list[str]], own: dict[str, int]):
-            """Give each commit the bits of all that lie above it."""
-            bits = defaultdict[str, int](int)
-            for commit, parents in graph.items():
-                for parent in parents:
-                    bits[parent] |= bits[commit] | own.get(commit, 0)
-            return bits
-
-        bits = spread(above, {tip: 1 << n for n, tip in enumerate(tips)})
-        published = [(c, of) for c, of in bits.items() if c not in above]
-        # Right below each tip, where that is more than one.
-        ends = {
-            t: [c for c, of in published if of >> n & 1] for n, t in enumerate(tips)
-        }
-        ends = {tip: own for tip, own in ends.items() if len(own) > 1}
-        if not ends:
-            return []
-        bit = dict.fromkeys(c for own in ends.values() for c in own)
-        bit = {c: 1 << n for n, c in enumerate(bit)}
-        asked = ("merge-base", "--octopus", *bit)
-        common = self.run(*asked, missing=True).decode().split()
-        later = spread(self._parents([*bit, *("^" + c for c in common)]), bit)
-        return [
-            (end, tip, earlier)
-            for tip, own in ends.items()
-            for end in own
-            # What lies below another one of them can be from before, and says nothing.
-            if not any(later[end] & bit[c] for c in own)
-            for earlier in dict.fromkeys([*bit, *common])
-            if later[earlier] & bit[end]
+        pairs = [
+            (merge, sides)
+            for merge, parents in above.items()
+            for sides in combinations(dict.fromkeys(parents), 2)
         ]
+        edge = {c for parents in above.values() for c in parents} - above.keys()
+        # If nothing lies below the range, whoever brought it is in there too.
+        if not pairs or not edge:
+            return []
+        asked = ("merge-base", "--octopus", *sorted(edge))
+        lowest = self.run(*asked, missing=True).decode().split()
+        below = self._parents([*edge, *(f"^{commit}^@" for commit in lowest)])
+        # Each pair has two bits, one for each side, and they are given down to all that lies below.
+        sides, met = defaultdict[str, int](int), defaultdict[str, int](int)
+        for n, (_, (one, other)) in enumerate(pairs):
+            sides[one] |= 1 << 2 * n
+            sides[other] |= 2 << 2 * n
+        first = (1 << 2 * len(pairs)) // 3
+        ends = defaultdict[str, int](int, {tip: 1 << n for n, tip in enumerate(tips)})
+        rows: list[tuple[str, str, str, str]] = []
+        for commit, parents in [*above.items(), *below.items()]:
+            both = sides[commit] & sides[commit] >> 1 & first
+            for parent in parents:
+                sides[parent] |= sides[commit]
+                met[parent] |= both
+                ends[parent] |= ends[commit]
+            # The two sides of these come together here, and nowhere above.
+            new = both & ~met[commit]
+            while new:
+                merge, pair = pairs[new.bit_length() // 2]
+                new ^= 1 << new.bit_length() - 1
+                rows += [
+                    (side, merge, commit, tip)
+                    for side in pair
+                    for n, tip in enumerate(tips)
+                    if ends[merge] >> n & 1
+                ]
+        return rows
 
     def commit_range(self, expr: str) -> Selection:
         parts = expr.split("..")
@@ -497,8 +499,8 @@ class Repository:
 class Change:
     before: list[BlobRef] = field(default_factory=list[BlobRef])
     after: list[BlobRef] = field(default_factory=list[BlobRef])
-    # Only what was in these once is new here: it was taken out, and is there again.
-    once: list[BlobRef] | None = None
+    # Of a merge that can have kept something: the file before one side took it out, and at the end. It must be in both.
+    also: list[list[BlobRef]] = field(default_factory=list[list[BlobRef]])
 
 
 @dataclass
@@ -512,20 +514,19 @@ class Selection:
     direct: list[BlobRef] = field(default_factory=list[BlobRef])
     gitlinks: list[str] = field(default_factory=list[str])
 
-    def parse(self, raw: bytes, tips: Mapping[str, str] = {}) -> None:
+    def parse(self, raw: bytes, names: Sequence[str] = ()) -> None:
         """N parent modes, result mode, N old IDs, result ID, status and raw path.
 
-        With `tips` it is what `Repository._joined` asks for: the later commit with the tip and an earlier one as parents.
+        With `names` it is what `Repository._kept` asks for: one side, with the merge and the two others as parents.
         """
         group = ""
+        name = iter(names)
         rows = iter(raw.split(b"\0"))
         for item in rows:
             if not item:
                 continue
             if not item.startswith(b":"):
-                group = oid(item.decode("ascii"))
-                if tips:
-                    group = f"{tips[group]} since {group}"
+                group = next(name, "") or oid(item.decode("ascii"))
                 continue
             n = len(item) - len(item.lstrip(b":"))
             fields = item[n:].decode("ascii").split()
@@ -538,9 +539,9 @@ class Selection:
                 [] if mode in ("000000", "160000") else [BlobRef(path, oid(value))]
                 for mode, value in zip(modes, ids, strict=True)
             ]
-            if tips:
-                after, once, before = blobs
-                change.once = (change.once or []) + once
+            if names:
+                after, *also, before = blobs
+                change.also = [a + b for a, b in zip(change.also or [[], []], also)]
             else:
                 *old, after = blobs
                 before = [ref for refs in old for ref in refs]

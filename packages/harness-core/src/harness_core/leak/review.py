@@ -131,7 +131,7 @@ class Review:
                 for commit in owners.get((m.source, m.path), ())
             }
             older = [changes[commit].before for commit in required]
-            older += [changes[commit].once or [] for commit in required]
+            older += [refs for commit in required for refs in changes[commit].also]
             old = list(dict.fromkeys(ref for refs in older for ref in refs))
             prior = self.state.evidence()
             scan_git(
@@ -160,10 +160,9 @@ class Review:
                 return {value for path in paths for value in old_values.get(path, ())}
 
             known = {commit: within(changes[commit].before) for commit in required}
-            once = {
-                c: within(refs)
-                for c in required
-                if (refs := changes[c].once) is not None
+            also = {
+                commit: [within(refs) for refs in changes[commit].also]
+                for commit in required
             }
             findings: list[Match] = []
             for match in new:
@@ -173,10 +172,10 @@ class Review:
                     continue
                 value = match.hit.pattern_id, match.value
                 for commit in reversed(affected):
-                    back = commit in once
-                    if value not in known[commit] and (
-                        not back or value in once[commit]
+                    if value not in known[commit] and all(
+                        value in had for had in also[commit]
                     ):
+                        back = bool(also[commit])
                         findings.append(
                             replace(match, commit=commit[:12], brought_back=back)
                         )
@@ -360,7 +359,6 @@ def push_selection(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),
         list(dict.fromkeys(refs)),
-        line=f"refs/remotes/{remote}/HEAD",
         tracking=state.exclusions(repo, remote)
         if shared and remote and negative
         else (),
