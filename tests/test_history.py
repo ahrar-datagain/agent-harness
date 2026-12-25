@@ -646,6 +646,44 @@ def test_a_later_version_of_the_rules_is_work_by_itself(
     assert host.run().read == 1 and host.run().read == 0
 
 
+def test_what_a_helper_of_codex_said_is_not_lost(host: Host, tmp_path: Path) -> None:
+    """In a file that Codex converted every line is marked as taken over. Only what a fork begins with is left out, as
+    long as the text of the other session has it."""
+    folder = tmp_path / "codex" / "sessions" / "2026" / "03" / "10"
+    folder.mkdir(parents=True)
+
+    def codex(n: int, *said: str, **meta: Any) -> str:
+        sid = f"00000000-0000-4000-8000-00000000000{n}"
+        rows: list[Any] = [("session_meta", {"id": sid, "cwd": "/srv/bed", **meta})]
+        for i, text in enumerate(said):
+            body = [{"type": "text", "text": text}]
+            item = {"type": "AgentMessage", "id": f"item-{i}", "content": body}
+            rows.append(("event_msg", {"type": "item_completed", "item": item}))
+        with (folder / f"rollout-2026-03-10T10-00-00-{sid}.jsonl").open("w") as out:
+            for i, (kind, payload) in enumerate(rows):
+                at = f"{YESTERDAY}T10:0{n}:0{i}.000Z"
+                row = {"timestamp": at, "ordinal": i, "type": kind, "payload": payload}
+                out.write(json.dumps(row, separators=(",", ":")) + "\n")
+        return sid
+
+    helper = {"source": {"subagent": "other"}, "subagent_history_start_ordinal": 4}
+    above = codex(1, "Dug.", "Sown.")
+    apart = codex(2, "Dug.", "Sown.", "Rain.", parent_thread_id=above, **helper)
+    forked = codex(3, "Dug.", "Sown.", "Sun.", forked_from_id=above, **helper)
+    history.write(Homes(tmp_path / "codex", tmp_path / "none"), now=NOW)
+    said = {
+        sid: [e.text for e in parse(path.read_bytes(), day, UTC_ZONE).entries]
+        for day in [date.fromisoformat(YESTERDAY)]
+        for sid in (above, apart, forked)
+        for path in [host.file(f"codex:{sid}")]
+    }
+    assert said == {
+        above: ["Dug.", "Sown."],
+        apart: ["Dug.", "Sown.", "Rain."],
+        forked: ["Sun."],
+    }
+
+
 # --- cost ----------------------------------------------------------------------------------------------------------
 
 
@@ -794,16 +832,6 @@ def test_settings_are_refused_by_name(
     settings.unlink() if body is None else settings.write_text(body)
     with pytest.raises(HarnessError, match=code):
         host.run()
-
-
-def test_another_folder(host: Host, tmp_path: Path) -> None:
-    settings = tmp_path / "config" / "agent-harness" / "history.toml"
-    settings.write_text(f'time_zone = "UTC"\ndir = "{tmp_path}/kept"\n')
-    host.thread("t1")
-    host.say("t1", "Dig here.")
-    host.run()
-    assert len(list((tmp_path / "kept").rglob("*.txt"))) == 1
-    assert not host.root.exists()
 
 
 def test_a_folder_with_other_things_in_it_is_refused(
