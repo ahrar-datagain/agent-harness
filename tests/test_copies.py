@@ -2449,7 +2449,7 @@ def test_the_servers_of_submodules_are_asked_too(
 
     def ask(at: Path, *_: object) -> tuple[dict[str, str], list[str]]:
         asked.append(at)
-        return {"origin/main": tip} if at == sub else {}, []
+        return {"origin/main": tip} if at != repo.at else {}, []
 
     monkeypatch.setattr(copies_pieces, "ask_servers", ask)
     copied()
@@ -2476,6 +2476,10 @@ def test_the_servers_of_submodules_are_asked_too(
     assert not asked
     _, state = copied(ask=("work/shop",))
     assert sorted(asked) == [folder / "sub", repo.at, sub]
+    # It is a clone of its own that does not have the commit, so the list says so.
+    its = state["repos"]["~/work/a-folder/sub"]
+    assert its["asked"]["origin/main"][0] == tip
+    assert "has moved origin/main on to" in its["trouble"][0]
     assert [*state["repos"]] == [
         "~/work/a-folder/sub",
         "~/work/shop",
