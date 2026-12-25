@@ -9,6 +9,7 @@ left alone, for all its visitors together."""
 
 import os
 import resource
+import select
 import signal
 import socket
 import sqlite3
@@ -39,11 +40,12 @@ from harness_core.neighbours_list import (
     greeting,
     keep,
     packed,
+    renews,
     take_in,
     text,
     unpacked,
 )
-from harness_core.stays import exchanged
+from harness_core.stays import LOOKS_S, exchanged, touched
 
 VERSION: Final = 1
 PAUSE: Final = 20
@@ -151,7 +153,9 @@ def _called(db: Any, name: str, sure: bool) -> None:
 
 
 def _have(db: Any, now: float) -> Row:
-    """Which parts are here, by the number of each, and who this is."""
+    """Which parts are here, by the number of each, and who this is. Every meeting begins with it, on both sides."""
+    here, gaps = _here(db), dict[str, dict[str, int]]()
+    renews(db, here)
     has: dict[str, Row] = {
         id_: {"name": name, "heard": now - heard, "parts": {}}
         for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")
@@ -159,7 +163,6 @@ def _have(db: Any, now: float) -> Row:
     for machine, name, number in db.execute("SELECT machine, name, number FROM parts"):
         if machine in has:
             has[machine]["parts"][name] = number
-    here, gaps = _here(db), dict[str, dict[str, int]]()
     for machine, name, _, door in doors(db):
         if machine in has and machine != here and door < DOOR:
             gaps.setdefault(machine, {})[name] = door
@@ -502,23 +505,52 @@ def _leaves(state: Path, asked: Asked) -> None:
         neighbours.leaves_over(state)
 
 
+def _comes(source: IO[bytes]) -> bool:
+    """Wait for the next question. False if nobody comes any more, or if this end is not to answer any more: the harness was
+    exchanged, and whoever asks takes a new line, which begins with the new version.
+
+    Between two meetings nothing is left in `source`: the other end says nothing before it has its answer."""
+    until = time.monotonic() + OPEN_S
+    while not exchanged() and time.monotonic() < until:
+        if select.select([source], [], [], LOOKS_S)[0]:
+            return not exchanged()
+    return False
+
+
+def _hands_on(state: Path) -> None:
+    """The harness was exchanged while this one still answered. In what it has taken in, all that only the new version knows is
+    missing. So that one looks here once more, and meets everybody."""
+    now = time.time()
+    with neighbours.writing(state) as db:
+        keep(db, now, news=now)
+    neighbours.notes(state, str(Path.home()))
+    if exchanged() and neighbours.starts(state, now):
+        neighbours.begin()
+
+
 def serve(argv: Sequence[str] = ()) -> int:
     """The other end of a `_Line`, started there over ssh. It answers until nobody comes any more."""
     quietly(LIMIT_S)
     config = paths.resolve()
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     # To begin is not counted. It happens once in ten minutes for each who comes often, and all others wait longer.
-    began, used = time.monotonic(), cpu()
+    began, used, late = time.monotonic(), cpu(), False
     # Whoever has come can leave at any moment.
     with suppress(BrokenPipeError, _Silent):
-        while time.monotonic() - began < LIFE_S and (head := source.read(4)):
+        while time.monotonic() - began < LIFE_S and _comes(source):
+            if not (head := source.read(4)):
+                break
             signal.alarm(LIMIT_S)
-            if not _answer(config, _receive(source, head), source, sink, used):
-                break
-            if exchanged():
-                break
+            try:
+                if not _answer(config, _receive(source, head), source, sink, used):
+                    break
+            finally:
+                # It can happen in the middle of an answer, and before it counts as over some more may come.
+                late |= touched()
             used = cpu()
-            signal.alarm(OPEN_S)
+            signal.alarm(LIMIT_S + OPEN_S)
+    if late:
+        _hands_on(config.state)
     return 0
 
 

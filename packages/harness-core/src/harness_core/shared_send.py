@@ -31,7 +31,7 @@ from harness_core.neighbours_list import digest
 from harness_core.processes import finish_group
 from harness_core.shared import Again, Away, Later, No, Place, Row
 from harness_core.shared_wake import ALIVE_S, OFF_S, mark, wakes, young
-from harness_core.stays import exchanged
+from harness_core.stays import exchanged, rests
 
 LOOKS_S: Final = 3.0
 CALM_S: Final = 10.0
@@ -311,7 +311,7 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
             mark(state, "off").touch(0o600)
             if not stays:
                 return
-            time.sleep(PROJECTS_S)
+            rests(PROJECTS_S)
             continue
         mark(state, "off").unlink(missing_ok=True)
         mark(state, "alive").touch(0o600)
@@ -326,4 +326,4 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
         works = young(mark(state, "asked"), STAYS_S)
         if not works and not stays:
             return
-        time.sleep(LOOKS_S if works else CALM_S)
+        rests(LOOKS_S if works else CALM_S)

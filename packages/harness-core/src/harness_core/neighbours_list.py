@@ -562,6 +562,15 @@ def door_of(said: bytes) -> int:
         return 0
 
 
+def renews(db: Any, machine: str) -> None:
+    """What this machine says of itself has come by no way at all. So it has the door of now, whichever version has written it
+    down here, and keeps its number. What only the new version knows comes with its next look, and then the number is new."""
+    ask = "SELECT name, said FROM parts WHERE machine = ?"
+    old = [row for row in db.execute(ask, (machine,)).fetchall() if door_of(row[1]) < DOOR]  # fmt: skip
+    rows = [(packed(said, said["made"]), machine, name) for name, raw in old for said, why in [_known(name, raw)] if not why]  # fmt: skip
+    db.executemany("UPDATE parts SET said = ? WHERE machine = ? AND name = ?", rows)
+
+
 def doors(db: Any) -> list[tuple[str, str, int, int]]:
     """Every part that is kept, with its number and its door."""
     rows = db.execute("SELECT machine, name, number, said FROM parts").fetchall()

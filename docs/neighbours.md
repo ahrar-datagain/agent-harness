@@ -259,6 +259,7 @@ machines. So any machine may be off.
 
 A machine with an older version drops what it does not know, and passes on the rest. So each part says which version of the
 form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is asked for again from whoever has it without.
+What a machine says of itself has no gap, whichever version wrote it down there.
 
 They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
 answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness

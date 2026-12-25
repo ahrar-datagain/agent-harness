@@ -1150,7 +1150,7 @@ def test_a_commit_from_a_shell_goes_without_any_hook(world: World) -> None:
         pauses.append(seconds)
         world.patch.setattr(shared_send, "LIFE_S", 0)
 
-    world.patch.setattr(time, "sleep", sleeps)
+    world.patch.setattr(shared_send, "rests", sleeps)
     shared_send.reader(stays=True)
     assert ours(a.names()) == {"refs/shared/b/heads/one": oid}
     # Where no place is set it waits, and doesn't end again and again.

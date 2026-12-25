@@ -9,6 +9,8 @@ from typing import Final
 
 SETTLED_S: Final = 5
 """An update writes many files. Whoever begins in the middle of it would have half of each version."""
+LOOKS_S: Final = 1
+"""How often somebody who waits looks. It is one question to the disk."""
 
 
 def _which() -> tuple[int, int, int, float] | None:
@@ -24,8 +26,20 @@ def _which() -> tuple[int, int, int, float] | None:
 _BEGAN = _which()
 
 
-def exchanged() -> bool:
+def touched() -> bool:
+    """Whether an update has begun since. It may not be over yet. Whoever began in the middle of one knows no more either."""
     now = _which()
-    if now is None or _BEGAN is None or now[:3] == _BEGAN[:3]:
-        return False
-    return not 0 <= time.time() - now[3] < SETTLED_S
+    return now is None or _BEGAN is None or now[:3] != _BEGAN[:3]
+
+
+def exchanged() -> bool:
+    """Whether it is over as well, so that somebody else can begin with the new version."""
+    now = _which()
+    return bool(now) and touched() and not 0 <= time.time() - now[3] < SETTLED_S
+
+
+def rests(seconds: float) -> None:
+    """Sleep so long, but no longer than until the harness was exchanged."""
+    until = time.monotonic() + seconds
+    while (left := until - time.monotonic()) > 0 and not exchanged():
+        time.sleep(min(left, LOOKS_S))

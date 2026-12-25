@@ -5,11 +5,13 @@ than eight minutes. The process that tells the others had begun before the updat
 passed on what it knew with a gap."""
 
 import ast
+import contextlib
 import json
 import os
 import re
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 import zlib
@@ -113,7 +115,41 @@ def test_a_process_sees_that_the_harness_was_exchanged(
     assert stays.exchanged()
     # A clock that was set back does not hold it up for good.
     monkeypatch.setattr(time, "time", lambda: at - 1000)
+    assert stays.exchanged() and stays.touched()
+    # Whoever began in the middle of an update, when there was no such file, may have half of each version.
+    monkeypatch.setattr(stays, "_BEGAN", None)
     assert stays.exchanged()
+
+
+def test_an_update_has_begun_before_it_is_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "stays.py"
+    file.write_text("one")
+    monkeypatch.setattr(stays, "__file__", str(file))
+    monkeypatch.setattr(stays, "_BEGAN", stays._which())  # pyright: ignore[reportPrivateUsage]
+    assert not stays.touched()
+    file.rename(tmp_path / "old")
+    assert stays.touched() and not stays.exchanged()
+    file.write_text("one")
+    assert stays.touched() and not stays.exchanged()
+
+
+def test_a_rest_ends_with_the_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[bool] = []
+
+    def exchanged() -> bool:
+        looks.append(True)
+        return len(looks) == 3
+
+    monkeypatch.setattr(stays, "exchanged", exchanged)
+    monkeypatch.setattr(stays, "LOOKS_S", 0.01)
+    began = time.monotonic()
+    stays.rests(60)
+    assert time.monotonic() - began < 30 and len(looks) == 3
+    looks.clear()
+    stays.rests(0.005)
+    assert len(looks) == 1, "and otherwise when the time is over"
 
 
 def test_the_look_ends_after_an_update_and_the_next_one_looks_at_all(
@@ -148,30 +184,99 @@ def test_the_look_ends_after_an_update_and_the_next_one_looks_at_all(
     assert left == {str(a), str(Path.home())}
 
 
+_SERVES = """
+import sys
+from pathlib import Path
+from harness_core import neighbours_meet, stays
+
+stays.__file__, stays.SETTLED_S = sys.argv[1], 0
+stays._BEGAN = stays._which()
+neighbours_meet._answer = lambda *_: Path(sys.argv[2]).open("a").write("one ") > 0
+raise SystemExit(neighbours_meet.serve())
+"""
+
+
+@pytest.mark.parametrize("asks", [False, True], ids=["nobody asks", "somebody asks"])
 def test_whoever_answers_another_machine_ends_after_an_update(
+    one: Machine, tmp_path: Path, asks: bool
+) -> None:
+    """In a process of its own, with an open line, as between two machines."""
+    version, answers = tmp_path / "version", tmp_path / "answers"
+    version.write_text("old")
+    raw = zlib.compress(b"{}")
+    question = len(raw).to_bytes(4) + raw
+    with subprocess.Popen(
+        [sys.executable, "-c", _SERVES, version, answers],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env={**os.environ, "HOME": str(one.home)},
+    ) as there:
+        assert there.stdin and there.stdout
+        try:
+            there.stdin.write(question)
+            there.stdin.flush()
+            until = time.monotonic() + 60
+            while not answers.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            assert answers.read_text() == "one "
+            # An update puts another file in its place.
+            (tmp_path / "new").write_text("new")
+            (tmp_path / "new").rename(version)
+            if asks:
+                with contextlib.suppress(BrokenPipeError):
+                    there.stdin.write(question)
+                    there.stdin.flush()
+            began = time.monotonic()
+            assert there.wait(30) == 0
+            assert time.monotonic() - began < 20, "and not after two minutes"
+        finally:
+            there.kill()
+    # Whoever asks now has the end of the line instead of an answer in the old way, and takes a new one.
+    assert answers.read_text() == "one "
+
+
+def test_what_was_still_taken_in_with_the_old_code_is_asked_for_again(
     one: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answered: list[int] = []
+    state, touched, begun = one.config.state, [False], list[bool]()
+    reads, writes = os.pipe()
+    raw = zlib.compress(b"{}")
 
     def answer(*_: object) -> bool:
-        answered.append(1)
         return True
 
-    def receive(*_: object) -> dict[str, Any]:
-        return {}
+    def news() -> dict[str, Any]:
+        with neighbours.opened(state) as db:
+            return migration_view.kept(db, "news") if db else {}
+
+    def asks(times: int) -> int:
+        for _ in range(times):
+            os.write(writes, len(raw).to_bytes(4) + raw)
+        before = signal.getsignal(signal.SIGALRM)
+        try:
+            return neighbours_meet.serve()
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, before)
 
     monkeypatch.setattr(neighbours_meet, "_answer", answer)
-    monkeypatch.setattr(neighbours_meet, "_receive", receive)
-    monkeypatch.setattr(neighbours_meet, "quietly", lambda _: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
-    monkeypatch.setattr(neighbours_meet, "exchanged", lambda: len(answered) == 2)
-    ends_ = SimpleNamespace(buffer=BytesIO(b"four" * 9))
-    monkeypatch.setattr(sys, "stdin", ends_)
-    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=BytesIO()))  # fmt: skip
-    try:
-        assert neighbours_meet.serve() == 0
-    finally:
-        signal.alarm(0)
-    assert len(answered) == 2, "the answer that was asked for still comes"
+    monkeypatch.setattr(neighbours_meet, "OPEN_S", 1)
+    monkeypatch.setattr(neighbours_meet, "LOOKS_S", 0.05)
+    monkeypatch.setattr(neighbours_meet, "touched", lambda: touched[0])
+    monkeypatch.setattr(neighbours, "begin", lambda: begun.append(True))
+    monkeypatch.setattr(os, "nice", lambda _: 0)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    one.look()
+    before = news()
+    with open(reads, "rb", buffering=0) as source, open(writes, "wb"):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=source))
+        monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=BytesIO()))
+        assert asks(1) == 0
+        assert news() == before and not neighbours.noted(state), "nothing happened"
+        # The update has begun, and does not count as over yet.
+        touched[0] = True
+        assert asks(1) == 0 and not begun
+        assert news() != before
+        assert [note.read_text() for note in neighbours.noted(state)] == [str(Path.home())]  # fmt: skip
 
 
 def test_whoever_brings_commits_to_one_place_ends_after_an_update(
@@ -204,6 +309,43 @@ def test_what_an_older_version_has_left_out_is_asked_for_again(
     assert (
         again == number and said["readings"]["plans"] and door == neighbours_list.DOOR
     )
+
+
+def test_whoever_said_it_before_an_update_says_it_without_a_gap_afterwards(
+    lead: Desk, far: Writer
+) -> None:
+    """The first day of a new version: whatever lies on any machine is from the one before, also what each says of itself."""
+
+    def before(on: Machine, *leaves: str) -> None:
+        with neighbours.writing(on.config.state) as db:
+            rows = db.execute("SELECT said, machine, name FROM parts").fetchall()
+            for raw, *of in rows:
+                said = json.loads(zlib.decompress(raw))
+                for key in ("door", *leaves):
+                    said.pop(key, None)
+                raw = zlib.compress(neighbours_list.text(said).encode())
+                ask = "UPDATE parts SET said = ? WHERE machine = ? AND name = ?"
+                db.execute(ask, (raw, *of))
+
+    def gaps(on: Machine) -> dict[str, Any]:
+        with neighbours.writing(on.config.state) as db:
+            return neighbours_meet._have(db, time.time())["gaps"]  # pyright: ignore[reportPrivateUsage]
+
+    names(lead)
+    lead.on.look()
+    far.on.look()
+    far.on.meets(lead.on)
+    number, _, _ = kept(far.on, lead.on)
+    before(lead.on)
+    before(far.on, "readings")
+    assert "threads" in gaps(far.on)[lead.on.id] and len(gaps(far.on)[lead.on.id]) > 1
+    # Nobody has looked there again: the first one to come may be from another machine.
+    far.on.meets(lead.on)
+    again, said, door = kept(far.on, lead.on)
+    assert again == number and door == neighbours_list.DOOR
+    assert said["readings"]["plans"]
+    # Nothing is asked for again and again either.
+    assert gaps(far.on) == {} == gaps(lead.on)
 
 
 def test_a_gap_that_somebody_passes_on_is_closed_by_whoever_has_none(

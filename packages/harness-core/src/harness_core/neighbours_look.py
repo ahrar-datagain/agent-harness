@@ -1150,7 +1150,8 @@ def _reads(config: paths.HarnessPaths) -> bool:
                     ready = time.monotonic() + pause
                     with neighbours.writing(state) as db:
                         keep(db, time.time(), cost=round(cost, 3))
-            asker.goes()
+            if not old:
+                asker.goes()
             over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and teller.due() == float("inf")):
