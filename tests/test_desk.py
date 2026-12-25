@@ -18,7 +18,7 @@ from tests.test_waiting import ME, MIN, Queue, step
 from tests.test_waiting import queue as queue
 
 import harness_cli
-from harness_core import desk, neighbours, neighbours_list, waiting
+from harness_core import desk, landings, neighbours, neighbours_list, waiting
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -458,8 +458,10 @@ def test_a_dont_is_named_and_what_cannot_be_read_is_said(
 
 
 def test_landing_and_the_candidate_name_an_open_dont_and_go_on(
-    lead: Desk, writer: Desk
+    lead: Desk, writer: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Whether this version has the candidate switched on or not.
+    monkeypatch.setattr(landings, "CANDIDATE_READY", True)
     root, there = lead.on.root, lead.on.home / ".t3/worktrees/project/beta"
     (there / "new.py").write_text("NEW = 1\n")
     lead.on.git("add", "new.py", at=there)
