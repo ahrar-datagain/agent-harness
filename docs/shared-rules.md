@@ -34,6 +34,13 @@ Version 6 tells agents to look in the [daily text](history.md) before
 they ask a person again. It applies only to a session that begins with the
 `History:` line, so where the nightly run is on and for those it is open to.
 
+Version 8 tells agents to look in the [vault](vault.md) before they ask a
+person for a password, a key or an address, to put in what they are given,
+and to use it by its name. An agent that the vault refuses asks its lead. If
+your own instructions forbid agents every password, change that line too, or
+they will go on asking. Install this version of the harness first: an older
+one has no `harness vault`.
+
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
 stays quiet and removal still works for an intact block.

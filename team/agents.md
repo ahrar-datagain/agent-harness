@@ -1,4 +1,4 @@
-<!-- Team rules, version 7 -->
+<!-- Team rules, version 8 -->
 - **Configurability before customization.** Build a shared capability once.
   Before planning, coding or reviewing business behavior, ask what can vary by
   customer, industry, organization, role, jurisdiction or time. Reuse the
@@ -66,3 +66,16 @@
   on after it, because a later message can withdraw an earlier one. Something
   can be missing, so finding nothing does not prove that nothing was said.
   Keep what you read there out of tickets, commits, pages and messages.
+- **What a person has given once.** Run `harness vault` before you ask a
+  person for a password, a key or an address. It lists by name what is
+  there. Ask only for what is not, with T3's `request_secret`. What is typed
+  into that card goes into the vault by itself. A password or key in a
+  message belongs there too. If no hook names it for you, pass it to
+  `request_secret` as its `value`, with `delivery: "file"`. Use it by name:
+  `harness vault run NAME --env VARIABLE -- COMMAND`. Then say whether it
+  worked: `harness vault worked NAME yes`, or `no`. After a `no` ask once for
+  a new one. Never send a person to sign in where the vault has the sign-in.
+  Never write a value into a command, a file, a ticket, a commit, a page or a
+  message. If the vault refuses you, open no card either. Ask your lead to do
+  that step. Sign-in codes, payment, bank and government numbers, and the
+  agents' own sign-ins stay with the person.
