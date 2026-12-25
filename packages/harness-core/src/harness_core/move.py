@@ -1046,6 +1046,8 @@ def send(
                 "and one to spare."
             )
         _led(config, record)
+        if why := _set_words_aside(config, record):
+            raise No(f"What the owner has said there could not be set aside ({why}), and T3 forgets it here after the move.")  # fmt: skip
         note = _note(record, here(config))
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
@@ -1069,6 +1071,16 @@ def _led(config: paths.HarnessPaths, record: Record) -> None:
         record["left"].append(
             f"who gave it its work could not be noted ({reason(error)}), so `harness desk` may not know it after the move"
         )
+
+
+def _set_words_aside(config: paths.HarnessPaths, record: Record) -> str:
+    """What the owner has said there, before anything asks T3. Its list may leave only days after the thread, and by then T3
+    can have forgotten all of it here. Returns what went wrong."""
+    try:
+        words.pack(config.state, record["thread"], here(config), time.time())
+    except _FAILS as error:
+        return reason(error)
+    return ""
 
 
 def _sweep(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
@@ -1319,6 +1331,9 @@ def settle(
         ours = state == "failed" and going.get("handoffId") != record["notice"]
         if record["stage"] == "card" and ours:
             record["why"] = f"T3 could not move it: {going.get('lastError')}"
+        if record["stage"] == "card":
+            # Until a person clicks, somebody can still type something. The next look tries again.
+            _set_words_aside(config, record)
         if state in ("pending", "departing") or record["stage"] in ("card", "done"):
             return record
         why = answer
@@ -1337,6 +1352,8 @@ def _return(config: paths.HarnessPaths, record: Record) -> None:
     """Both sides as they were. What can't be reached now is written down, and done by the next look."""
     _thaw(record, release=False)
     _sweep(config, record)
+    with suppress(*_FAILS):
+        words.stays(config.state, record["thread"])
     if record["stage"] in ("sending", "sent", "leaving", "card", "back"):
         save(config, record, "back")
         if not _clear_there(config, record["machine"], record["move"]):

@@ -31,6 +31,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.history_t3 import ATTACHMENT_ONLY
+from harness_core.move_there import No
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 MESSAGES = "orchestration_v2_projection_messages"
@@ -1091,6 +1092,7 @@ def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
         with_: dict[str, Any] = {"attachments": [{"type": "image", "id": "p1-1"}]} if "mine" in text else {}  # fmt: skip
         world.say("t1", text, "user", stamp(time.time()), createdBy="user", creationSource="web", **with_)  # fmt: skip
         time.sleep(0.003)
+    world.tidy = True
     first, second, _ = noted(world)["names"].values()
     words.note(world.config.state, "t1", [first], matter="The colour", to="working")
     words.note(world.config.state, "t1", [], matter="1", to="waits", said="Which blue?")
@@ -1102,16 +1104,20 @@ def noted(on: World, thread: str = "t1") -> dict[str, Any]:
     return words.listing(on.config.state, thread, on.base / "nowhere")
 
 
+@pytest.mark.parametrize("tidy", [True, False])
 def test_the_list_goes_along_with_its_thread_and_the_old_machine_says_where_it_is(
-    lead: World,
+    lead: World, tidy: bool
 ) -> None:
+    lead.tidy = tidy
     before = noted(lead)
     record = lead.go()
     assert record["words"] == "" and record["stage"] == "done"
     there, old = record["there"], lead.config.state
     said = "\n".join(words.render(noted(lead)))
+    # T3 calls it "Deleted thread" after that, and then its new address says more.
+    called = there if tidy else "title of t1"
     assert said == (
-        'On env-b, in "title of t1": 1 open, 1 of them for the owner, 1 without a note. The list lies there: '
+        f'On env-b, in "{called}": 1 open, 1 of them for the owner, 1 without a note. The list lies there: '
         f'`t3_thread_send(threadId="{there}", environmentId="env-b")`'
     )
     lead.use("b")
@@ -1171,7 +1177,9 @@ def test_a_thread_that_comes_back_has_one_list_and_not_two(lead: World) -> None:
     [name] = [noted(lead, there)["names"][word] for word in noted(lead, there)["bare"]]
     words.note(lead.config.state, there, [name], matter="Mine", to="working")
     back = lead.go(there, to="a")["there"]
-    assert words.render(noted(lead, there))[0].startswith('On env-a, in "title of')
+    assert words.render(noted(lead, there))[0].startswith(
+        f'On env-a, in "{back}": 2 open'
+    )
     lead.use("a")
     found = noted(lead, back)
     assert [(one.title, one.state) for one in found["matters"]] == [
@@ -1316,6 +1324,126 @@ def test_a_line_that_breaks_leaves_the_list_open_here_until_it_has_arrived(
     lead.use("b")
     found = noted(lead, record["there"])
     assert [one.title for one in found["matters"]] == ["The colour", "The speed"]
+
+
+def wrote(on: World, text: str, thread: str = "t1", **more: Any) -> None:
+    on.say(thread, text, "user", stamp(time.time()), createdBy="user", creationSource="web", **more)  # fmt: skip
+    time.sleep(0.003)
+
+
+def test_what_was_typed_last_goes_along_although_nobody_has_read_it(
+    lead: World,
+) -> None:
+    wrote(lead, "And one last thing")
+    there = lead.go()["there"]
+    lead.use("b")
+    said = words.beside(lead.config.state, there, time.time(), True, 9000)
+    assert "And one last thing" in said and "no longer has" not in said
+
+
+def test_until_somebody_clicks_the_words_are_set_aside_again_and_again(
+    lead: World,
+) -> None:
+    """A person confirms the move in T3, days later, and then deletes the old entry. Nobody tells the harness of either."""
+    lead.tidy = False
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+    (lead.base / "a/.t3/userdata/attachments/p2-1.png").touch()
+    wrote(lead, "Like this", attachments=[{"type": "image", "id": "p2-1"}])
+    move.bring_to_an_end(lead.config)
+    # This one comes after the last look here. The hooks of its turn have read it, and T3 gives the text on.
+    wrote(lead, "And quickly")
+    words.beside(lead.config.state, "t1", time.time(), True, 9000)
+    about = {"threadId": "t1", "environmentId": "env-b", "projectId": record["project_id"]}  # fmt: skip
+    assert lead.t3("a", "threadHandoff.start", about)["_tag"] == "Success"
+    lead.clear("a", "t1")
+    texts = words.leaving(lead.config.state, "t1", "a", time.time())["texts"]
+    assert len(texts) == 4 and "no longer has" not in str(texts)
+    [record] = move.bring_to_an_end(lead.config)
+    assert (record["stage"], record["words"]) == ("done", "")
+    lead.use("b")
+    said = words.beside(lead.config.state, record["there"], time.time(), True, 9000)
+    assert "And quickly" in said and "Which blue?" in said
+    assert re.search(r"Like this\n\[Picture on \S+: \S+/p2-1.png\]", said)
+    assert "no longer has" not in said
+
+
+def packed(on: World) -> int:
+    with closing(sqlite3.connect(words.store(on.config.state))) as db:
+        return db.execute("SELECT count(*) FROM packed").fetchone()[0]
+
+
+def test_nothing_is_kept_a_second_time_once_it_has_gone_or_stays(lead: World) -> None:
+    lead.mode = "refuse"
+    seen: list[int] = []
+    lead.before = lambda: seen.append(packed(lead))
+    with pytest.raises(No, match="Not today"):
+        lead.go()
+    assert seen == [3] and packed(lead) == 0
+    lead.mode = ""
+    lead.go()
+    assert seen == [3, 3] and packed(lead) == 0
+
+
+def test_a_thread_whose_words_cannot_be_set_aside_stays_and_says_why(
+    lead: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nothing(*_: object) -> dict[tuple[str, str], str]:
+        return {}
+
+    monkeypatch.setattr(words, "_packed", nothing)
+    lead.before = lambda: pytest.fail("T3 was asked")
+    with pytest.raises(No, match=r"could not be set aside \(.*words_not_set_aside"):
+        lead.go()
+    assert "The colour" in "\n".join(words.render(noted(lead)))
+
+
+def test_words_that_an_older_harness_has_brought_without_a_text_have_it_again(
+    lead: World,
+) -> None:
+    """It wrote down that T3 no longer has them. That is so on the machine they come from, and not here."""
+    there = lead.go()["there"]
+    lead.use("b")
+    state = lead.config.state
+    words.beside(state, there, time.time(), True, 9000)
+    gone = "(T3 no longer has this message)"
+    with closing(sqlite3.connect(words.store(state))) as db:
+        db.execute("UPDATE brought SET said = json_object('text', ?, 'attachments', json('[]'))", (gone,))  # fmt: skip
+        db.commit()
+    said = "\n".join(words.render(words.listing(state, there, lead.base), full=True))
+    assert "Make it blue\nand not green" in said and gone not in said
+    # And one that comes only now.
+    with closing(sqlite3.connect(words.store(state))) as db:
+        db.execute("DELETE FROM brought")
+        db.commit()
+    found = [[there, at, gone] for _, at in words.listing(state, there, lead.base)["bare"]]  # fmt: skip
+    bare = [at for _, at, _ in found]
+    about = {"thread": "old", "matters": [], "bare": bare, "texts": [["old", at, gone] for at in bare]}  # fmt: skip
+    lie = words.store(state).parent / "arrived"
+    (lie / "m9.json").write_text(json.dumps({"move": "m9", "there": there, "at": time.time(), "words": about}))  # fmt: skip
+    said = "\n".join(words.render(words.listing(state, there, lead.base), full=True))
+    assert "What about mine?" in said and gone not in said
+    with closing(sqlite3.connect(words.store(state))) as db:
+        assert db.execute("SELECT count(*) FROM brought").fetchone() == (0,)
+
+
+def test_a_list_that_an_older_harness_has_made_gets_what_came_since(desk: Desk) -> None:
+    """Somebody who only reads has to be enough."""
+    one = desk.says("Blue")
+    assert one in desk.step()
+    at = words.store(desk.state)
+
+    def form() -> tuple[int, int]:
+        with closing(sqlite3.connect(at)) as db:
+            ask = "SELECT count(*) FROM sqlite_schema WHERE name = 'packed'"
+            return db.execute(ask).fetchone()[0], db.execute("PRAGMA user_version").fetchone()[0]  # fmt: skip
+
+    before = form()
+    with closing(sqlite3.connect(at)) as db:
+        db.executescript("DROP TABLE packed; PRAGMA user_version = 0;")
+    assert form() == (0, 0)
+    assert words.brief(desk.state, "", desk.home / "shop", desk.now)
+    assert form() == before == (1, 1)
+    assert one in desk.open()
 
 
 def test_a_list_that_came_twice_is_taken_in_once(lead: World) -> None:

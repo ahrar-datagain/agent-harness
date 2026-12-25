@@ -56,7 +56,8 @@ came, and by that they are told apart. A command such as `/compact` is no word.
 | The owner takes something back | It is a new word about the same matter. The note says that it was taken back |
 | A lead is finished (settled, archived or deleted) | What it has left open comes to whoever leads in the main folder of the project, once, at the start of its next turn. Whoever writes the next note of it has it. If somebody goes on in the old one, its words are its own again. A conversation that was put away has left nothing |
 | The thread moves (`harness move`) | Its list goes along, with every note and with the words in full. The old machine only says where it is. Until it has arrived, it counts as open there |
-| Somebody moves it in T3 without `harness move` | The list stays on the old machine, and all others say so |
+| A person confirms the move days later, or deletes the old entry in T3 | T3 then forgets here all that was said in the thread, and gives on only the text, no picture. So the words are set aside before T3 is asked, and again at each look until the thread has gone. If that isn't possible, the thread stays and says why |
+| Somebody moves it in T3 without `harness move` | The list stays on the old machine, and all others say so. Its words are there as long as nobody deletes the old entry in T3 |
 | Two notes at the same moment | Both count, one after the other |
 | T3 has deleted a message | The matter stays, and says that the words are gone |
 | A password in a message | It is shown nowhere, also not in the list that moves. "The password is wrong on that page" stays as it was said |

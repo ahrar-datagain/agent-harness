@@ -126,6 +126,8 @@ class World:
         # What T3 has no number for in a conversation, as with a message that was taken back from the queue, and what
         # helpers reported to a thread.
         self.loose, self.reports = set[str](), list[str]()
+        # Whether somebody deletes the old entry of a thread as soon as it has gone.
+        self.tidy = False
         tools = base / "tools"
         tools.mkdir()
         for name, text in (("ssh", SSH), ("t3", T3), ("harness", HARNESS)):
@@ -462,10 +464,24 @@ class World:
             return _no("refused", str(error))
         done = going | {"state": "departed", "threadId": new}
         if self.mode == "slow":
-            threading.Timer(1.5, lambda: self.set(name, thread, handoff=done)).start()
+            threading.Timer(1.5, lambda: self._gone(name, thread, done)).start()
             return None
-        self.set(name, thread, handoff=done)
+        self._gone(name, thread, done)
         return None if self.mode == "late" else {"_tag": "Success", "value": done}
+
+    def _gone(self, name: str, thread: str, done: Mapping[str, str]) -> None:
+        self.set(name, thread, handoff=done)
+        if self.tidy:
+            self.clear(name, thread)
+
+    def clear(self, name: str, thread: str) -> None:
+        """Somebody deletes the old entry of a thread that has gone. T3 keeps the entry, and nothing of what was in it."""
+        self.set(name, thread, deletedAt=datetime.now(UTC).isoformat())
+        ask = "UPDATE orchestration_v2_projection_threads SET title = 'Deleted thread' WHERE thread_id = ?"
+        self.ask(name, ask, thread)
+        for what in ("messages", "runs", "turn_items"):
+            ask = f"DELETE FROM orchestration_v2_projection_{what} WHERE thread_id = ?"
+            self.ask(name, ask, thread)
 
     def _carry(self, name: str, thread: str, folder: Path, project: str) -> str:
         other = "b" if name == "a" else "a"

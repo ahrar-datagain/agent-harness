@@ -146,6 +146,8 @@ _WHERE: Final = f"""
      WHERE t.thread_id = k.value
 """
 
+_FORM: Final = 1
+"""One more for each table that comes to these."""
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS threads(
  thread TEXT PRIMARY KEY, read TEXT NOT NULL, shown TEXT NOT NULL, told REAL NOT NULL, leads INTEGER NOT NULL);
@@ -161,6 +163,8 @@ CREATE INDEX IF NOT EXISTS about_word ON about(thread, at);
 CREATE TABLE IF NOT EXISTS heirs(thread TEXT NOT NULL, old TEXT NOT NULL, PRIMARY KEY(thread, old)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS brought(
  thread TEXT NOT NULL, at TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS packed(
+ thread TEXT NOT NULL, at TEXT NOT NULL, of TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at, of)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS arrived(move TEXT PRIMARY KEY, thread TEXT NOT NULL, at TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS went(
  thread TEXT PRIMARY KEY, machine TEXT NOT NULL, there TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID;
@@ -168,9 +172,10 @@ CREATE TABLE IF NOT EXISTS went(
 """`threads.read` is up to when T3 was read, `shown` the last break after which the open words were brought back, and
 `told` when somebody was last asked for a note. `words.at` is the time of the owner's device, and `came` that of T3.
 `closed` is 1 for one that needs no note. `brought` has the text of words that came here with a thread that has moved,
-where T3 may have left them out. `arrived` has the moves that brought a list here, so that none is taken in twice, and
-`went` the threads whose list is on another machine now, or with another thread here if `machine` is empty. What stood here
-stays, and is no longer counted here. `heirs.thread` has read what the finished thread `old` has left open."""
+where T3 may have left them out. `packed` has the text of those of a thread, `of`, that is about to go. `arrived` has the
+moves that brought a list here, so that none is taken in twice, and `went` the threads whose list is on another machine now,
+or with another thread here if `machine` is empty. What stood here stays, and is no longer counted here.
+`heirs.thread` has read what the finished thread `old` has left open."""
 
 type Word = tuple[str, str]
 """A thread, and the time at which it was typed there."""
@@ -237,7 +242,7 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         files.share_sqlite(db)
         db.execute("PRAGMA synchronous=FULL")
         at.chmod(0o600)
-        db.executescript(f"BEGIN IMMEDIATE;{_DDL}")
+        db.executescript(f"BEGIN IMMEDIATE;{_DDL}PRAGMA user_version = {_FORM};")
         try:
             yield db
         except BaseException:
@@ -253,7 +258,17 @@ def _opened(state: Path, wait: float = 1) -> Generator[sqlite3.Connection | None
         yield None
         return
     with _own_errors(), closing(files.open_sqlite(at, timeout=wait)) as db:
-        yield db if db.execute("SELECT 1 FROM sqlite_schema").fetchone() else None
+        if not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
+            yield None
+            return
+        if db.execute("PRAGMA user_version").fetchone()[0] >= _FORM:
+            yield db
+            return
+    # A harness from before has made it, without the tables that came since. Whoever only reads would never get them.
+    with _writing(state, wait):
+        pass
+    with _own_errors(), closing(files.open_sqlite(at, timeout=wait)) as db:
+        yield db
 
 
 class Unread(HarnessError):
@@ -286,7 +301,8 @@ def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
             project=str(project or ""),
             title=threads.one_line(title, 80),
             root=str(root or ""),
-            called=threads.one_line(called, 90),
+            # So T3 calls each one whose entry somebody has deleted, and that names none of them.
+            called="" if called == "Deleted thread" else threads.one_line(called, 90),
             gone=gone,
             left=away == "departed",
             main=not folder and not parent,
@@ -448,7 +464,8 @@ def _texts(
     most: int = 0,
 ) -> Callable[[Word], _Text]:
     """A word that came with a thread from another machine is kept here, because T3 has lost its pictures on the way.
-    With `most` only so many letters of each are read."""
+    With `most` only so many letters of each are read. Of a thread that has gone, T3 forgets everything as soon as somebody
+    deletes its entry here, and then what `pack` has set aside counts."""
     asked = json.dumps(sorted({*words}))
     raw: dict[Word, tuple[str, Sequence[Mapping[str, Any]]]] = {}
     for thread, at, about in t3.execute(_SAID, (asked,)).fetchall():
@@ -460,7 +477,16 @@ def _texts(
         " AND b.at = json_extract(k.value, '$[1]')",
         (asked,),
     ).fetchall():
-        raw[thread, at] = said, json.loads(more)
+        if said != _NO_TEXT:
+            # An older harness has laid that down as the text of words that T3 had forgotten there. Here it may have them.
+            raw[thread, at] = said, json.loads(more)
+    if left := {*words} - raw.keys():
+        for thread, at, said in db.execute(
+            "SELECT p.thread, p.at, p.said FROM json_each(?) k JOIN packed p"
+            " ON p.thread = json_extract(k.value, '$[0]') AND p.at = json_extract(k.value, '$[1]')",
+            (json.dumps(sorted(left)),),
+        ).fetchall():
+            raw[thread, at] = said, []
     return _Texts(raw, on, most).of
 
 
@@ -1158,10 +1184,62 @@ def whole(state: Path, me: str, name: str) -> str:
 # ---- To another machine -------------------------------------------------------------------------------------------------
 
 
+class _Goes(NamedTuple):
+    """What goes along with a thread."""
+
+    matters: list[Matter]
+    bare: list[Word]
+    words: set[Word]
+
+
+def _goes(db: sqlite3.Connection, t3: Any, thread: str, now: float) -> _Goes:
+    held = _held(db, t3, now)
+    matters = [one for one in held.matters if one.thread == thread]
+    bare = [word for word in held.bare if word[0] == thread]
+    return _Goes(matters, bare, {word for one in matters for word in one.words} | {*bare})  # fmt: skip
+
+
+def pack(state: Path, thread: str, on: str, now: float) -> None:
+    """Set aside what was typed in a thread that can go at any moment. Its list can leave days later, and T3 keeps nothing here
+    of what was said in it once somebody deletes the old entry. It gives the text on, but no picture. `on` is what this
+    machine is called. The last time counts. It raises if it is not there afterwards."""
+    if not _any(state):
+        return
+    with _t3() as t3:
+        _take_in(state, t3, thread, now)
+        with _opened(state) as db:
+            if db is None:
+                return
+            goes = _goes(db, t3, thread, now)
+            texts = _texts(db, t3, goes.words, on)
+            before = _packed(db, thread)
+        said = {word: text.whole for word in goes.words if (text := texts(word)) is not _GONE}  # fmt: skip
+        if said == before:
+            return
+        with _writing(state) as db:
+            db.execute("DELETE FROM packed WHERE of = ?", (thread,))
+            db.executemany("INSERT INTO packed VALUES(?, ?, ?, ?)", [(*word, thread, text) for word, text in said.items()])  # fmt: skip
+        with _opened(state) as db:
+            if db is None or _packed(db, thread) != said:
+                raise HarnessError("words_not_set_aside")
+
+
+def _packed(db: sqlite3.Connection, of: str) -> dict[Word, str]:
+    ask = "SELECT thread, at, said FROM packed WHERE of = ?"
+    return {(thread, at): said for thread, at, said in db.execute(ask, (of,))}
+
+
+def stays(state: Path, thread: str) -> None:
+    """It does not go after all. T3 has everything that was typed in it, so nothing is kept a second time."""
+    if _any(state):
+        with _writing(state) as db:
+            db.execute("DELETE FROM packed WHERE of = ?", (thread,))
+
+
 def leaving(state: Path, thread: str, on: str, now: float) -> Row:
     """All that is open in a thread, for the machine it has gone to: each matter with all that was said of it, and the
     owner's words in full, because T3 takes only those of this thread along, and no picture. `on` is what this machine is
-    called. Nothing if there is nothing."""
+    called. Nothing if there is nothing. A word whose text nobody has here any more is left out: T3 over there has it."""
     if not _any(state):
         return {}
     with _t3() as t3:
@@ -1169,27 +1247,28 @@ def leaving(state: Path, thread: str, on: str, now: float) -> Row:
         with _opened(state) as db:
             if db is None:
                 return {}
-            held = _held(db, t3, now)
-            matters = [one for one in held.matters if one.thread == thread]
-            bare = [word for word in held.bare if word[0] == thread]
-            if not matters and not bare:
+            goes = _goes(db, t3, thread, now)
+            if not goes.words and not goes.matters:
                 return {}
-            words = {word for one in matters for word in one.words} | {*bare}
             notes: dict[int, list[tuple[float, str, str]]] = defaultdict(list)
             for matter, at, to, said in db.execute(
                 "SELECT matter, at, state, said FROM notes WHERE matter IN (SELECT value FROM json_each(?)) ORDER BY id",
-                (json.dumps([one.id for one in matters]),),
+                (json.dumps([one.id for one in goes.matters]),),
             ).fetchall():
                 notes[matter].append((at, to, said))
-            texts = _texts(db, t3, words, on)
+            texts = _texts(db, t3, goes.words, on)
     return {
         "thread": thread,
         "matters": [
             {"title": one.title, "words": one.words, "notes": notes[one.id]}
-            for one in matters
+            for one in goes.matters
         ],
-        "bare": [at for _, at in bare],
-        "texts": [[*word, texts(word).whole] for word in sorted(words)],
+        "bare": [at for _, at in goes.bare],
+        "texts": [
+            [*word, texts(word).whole]
+            for word in sorted(goes.words)
+            if texts(word) is not _GONE
+        ],
     }
 
 
@@ -1198,6 +1277,7 @@ def went(state: Path, thread: str, machine: str, there: str, now: float) -> None
     with _writing(state) as db:
         row = (thread, machine, there, now)
         db.execute("INSERT OR REPLACE INTO went VALUES(?, ?, ?, ?)", row)
+        db.execute("DELETE FROM packed WHERE of = ?", (thread,))
 
 
 def _went(
@@ -1254,6 +1334,7 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
         texts = [
             (*here(word), json.dumps({"text": str(text), "attachments": []}))
             for *word, text in gives["texts"]
+            if text != _NO_TEXT
         ]
         bare = [(new, str(at), now) for at in gives["bare"]]
         matters = [
