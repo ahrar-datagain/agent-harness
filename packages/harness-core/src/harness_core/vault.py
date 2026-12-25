@@ -1,0 +1,733 @@
+"""What a person has given once: every agent that may uses it by its name, on every machine, and nobody sees it.
+
+Here are the names, the kinds and the rules, who used what and whether it worked. The values themselves lie in a store
+behind this module, one for each time something was given (`_kept`, `_read`, `_gone`). That is `creds` now, and nothing else
+in here knows it, so another one can take its place.
+
+One machine keeps the vault, and the others ask it over ssh (`keeper` in `[vault]` of host.toml). Without that setting it is
+here. A value comes to the machine that uses it for one use. Of the kinds that say so (`Kind.copy_s`) a sealed copy stays
+there for a while, and is used only while the keeper does not answer.
+
+What this protects from is an accident: a password in a chat, a log, a commit or a copy. All agents run as the same
+user, so one that wants a value gets at it. Kinds that need more than that are known and refused (`Kind.ready`).
+"""
+
+import json
+import os
+import re
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Collection, Generator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
+from urllib.parse import urlsplit
+
+from harness_core import creds, files, host, machines, masked, paths, radar
+from harness_core.errors import HarnessError
+from harness_core.memory import policy, stores
+from harness_core.processes import finish_group
+
+type Row = dict[str, Any]
+
+
+class Kind(NamedTuple):
+    means: str
+    hidden: bool
+    """Whether it has something to hide. Of the others an agent may read everything."""
+    bound: bool
+    """Only for the projects it was given for."""
+    copy_s: int = 0
+    """How long after its last use a machine can go on with it while the keeper does not answer. So long somebody who has
+    been shut out can still use it, too."""
+    ready: bool = True
+    """Whether this vault is safe enough to hold it."""
+
+
+KINDS: Final[dict[str, Kind]] = {
+    "fact": Kind("something to know, such as an address or a customer number", False, True, 86_400),
+    "test-account": Kind("a sign-in to a site for tests", True, False, 86_400),
+    "service-key": Kind("a key or a sign-in for a service", True, True),
+    "unsorted": Kind("from a card without a name, until somebody sorts it", True, True),
+    "live-sign-in": Kind("a sign-in to a site that customers use", True, True, ready=False),
+    "release-key": Kind("a key that only a release may use", True, True, ready=False),
+}  # fmt: skip
+"""The one place that says what each kind allows."""
+USERS: Final = policy.KEEPERS
+"""Who may use the vault if `users` in `[vault]` does not name others."""
+OLDER_S: Final = 7 * 86_400
+"""How long the value before the present one is kept."""
+USES_S: Final = 366 * 86_400
+ANSWER_S: Final = 30.0
+PROTOCOL: Final = 1
+NAME: Final = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,58}[a-z0-9])?")
+FIELD: Final = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_CALL: Final = 'exec "$HOME/.local/bin/harness" vault answer; exit 127'
+_TABLES: Final = """
+    CREATE TABLE IF NOT EXISTS entries(
+        name TEXT PRIMARY KEY, kind TEXT NOT NULL, what TEXT NOT NULL, page TEXT NOT NULL, projects TEXT NOT NULL,
+        n INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS given(
+        name TEXT NOT NULL, n INTEGER NOT NULL, fields TEXT NOT NULL, at INTEGER NOT NULL, agent TEXT NOT NULL,
+        thread TEXT NOT NULL, machine TEXT NOT NULL, chat INTEGER NOT NULL, broken_at INTEGER NOT NULL DEFAULT 0,
+        until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name, n)) STRICT;
+    CREATE TABLE IF NOT EXISTS uses(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, name TEXT NOT NULL, n INTEGER NOT NULL,
+        at INTEGER NOT NULL, agent TEXT NOT NULL, thread TEXT NOT NULL, machine TEXT NOT NULL, project TEXT NOT NULL,
+        what TEXT NOT NULL, worked INTEGER) STRICT;
+    CREATE INDEX IF NOT EXISTS uses_name ON uses(name, id);
+    CREATE INDEX IF NOT EXISTS uses_at ON uses(at);
+    CREATE INDEX IF NOT EXISTS given_until ON given(until) WHERE until > 0;
+"""
+_LATER: Final = """
+    CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, what TEXT NOT NULL, row TEXT NOT NULL) STRICT;
+"""
+"""What a machine still has to tell the keeper: that something was used, and whether it worked."""
+
+
+def _no(code: str, **detail: int | str) -> HarnessError:
+    return HarnessError("vault_" + code, detail=detail)
+
+
+# ---- Who asks, and what the settings say -----------------------------------------------------------------------------
+
+
+class Who(NamedTuple):
+    agent: str
+    """The provider, or ``shell`` for a person at a terminal."""
+    thread: str
+    machine: str
+    project: str
+
+
+def who() -> Who:
+    project = radar.canonical_workspace(Path.cwd()).name
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    return Who(stores.caller(), thread, socket.gethostname(), project)
+
+
+class Settings(NamedTuple):
+    keeper: str
+    users: tuple[str, ...]
+
+
+def settings(conf: paths.HarnessPaths) -> Settings:
+    found = host.settings(conf).get("vault", {})
+    if not isinstance(found, dict):
+        raise _no("settings", key="vault")
+    said = cast(Row, found)
+    if unknown := said.keys() - {"keeper", "users"}:
+        raise _no("settings", key=min(unknown))
+    keeper, users = said.get("keeper", ""), said.get("users", [*USERS])
+    if not isinstance(keeper, str) or (keeper and keeper not in machines.load(conf)):
+        raise _no("settings", key="keeper")
+    if not isinstance(users, list) or not policy.READERS.issuperset(
+        cast(list[Any], users)
+    ):
+        raise _no("settings", key="users")
+    return Settings(keeper, tuple(cast(list[str], users)))
+
+
+def _may(conf: paths.HarnessPaths, me: Who) -> None:
+    users = settings(conf).users
+    if "any" not in users and me.agent not in users:
+        raise _no("not_for_you", agent=me.agent)
+
+
+# ---- The store behind ------------------------------------------------------------------------------------------------
+
+
+def _key(name: str, n: int) -> str:
+    return f"vault:{name}:{n}"
+
+
+def _kept(conf: paths.HarnessPaths, name: str, n: int, values: Row) -> None:
+    creds.put(
+        conf,
+        _key(name, n),
+        scope="vault",
+        label="Held by harness vault",
+        secret_bytes=json.dumps(values).encode(),
+        ttl_days=creds.NO_END,
+        # A keychain of the desktop stays closed for whoever comes over ssh.
+        backend="openssl-sealed",
+    )
+
+
+def _read(conf: paths.HarnessPaths, name: str, n: int) -> dict[str, str]:
+    try:
+        return json.loads(creds.reveal(conf, _key(name, n)))
+    except HarnessError as exc:
+        # The list knows it and the store does not, or cannot open it.
+        raise _no("value_lost", why=exc.code) from None
+
+
+def _gone(conf: paths.HarnessPaths, name: str, n: int) -> None:
+    creds.delete(conf, _key(name, n))
+
+
+# ---- The list ---------------------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def _db(
+    conf: paths.HarnessPaths, name: str = "vault", tables: str = _TABLES
+) -> Generator[sqlite3.Connection]:
+    """One change or one look, whole or not at all."""
+    path = conf.ensure_state_dir(conf.state / "vault") / f"{name}.sqlite3"
+    db = files.open_sqlite(path, write=True, isolation_level=None)
+    try:
+        os.chmod(path, files.FILE_MODE)
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("PRAGMA user_version").fetchone()[0]:
+            for one in tables.split(";"):
+                # harness: allow-loop-io the few statements that make a new list
+                db.execute(one)
+            db.execute(f"PRAGMA user_version={PROTOCOL}")
+        yield db
+        db.execute("COMMIT")
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        db.close()
+
+
+_ONE: Final = """
+    SELECT e.*, g.fields, g.at, g.agent, g.thread, g.machine, g.chat, g.broken_at
+      FROM entries e JOIN given g ON g.name = e.name AND g.n = e.n
+"""
+
+
+def _entry(db: sqlite3.Connection, name: str) -> sqlite3.Row:
+    if not NAME.fullmatch(name):
+        raise _no("name")
+    row = db.execute(_ONE + " WHERE e.name = ?", (name,)).fetchone()
+    if row is None:
+        raise _no("unknown")
+    return row
+
+
+def _in_project(row: sqlite3.Row, me: Who) -> None:
+    if KINDS[row["kind"]].bound and me.project not in json.loads(row["projects"]):
+        raise _no("other_project", project=me.project)
+
+
+def _used(name: str, n: int, me: Who, what: str) -> list[Any]:
+    ref = uuid.uuid4().hex
+    return [ref, name, n, int(time.time()), *me, " ".join(what.split())[:200]]
+
+
+_NOTE_USE: Final = """
+    INSERT INTO uses(ref, name, n, at, agent, thread, machine, project, what) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(ref) DO NOTHING
+"""
+
+
+def _noted(db: sqlite3.Connection, name: str, n: int, me: Who, what: str) -> str:
+    """Written down before anything is given out. If it can't be, nothing is."""
+    row = _used(name, n, me, what)
+    db.execute(_NOTE_USE, row)
+    return row[0]
+
+
+def _tidy(conf: paths.HarnessPaths, db: sqlite3.Connection) -> None:
+    """Older values whose week is over, and uses of more than a year ago."""
+    now = int(time.time())
+    over = "SELECT name, n FROM given WHERE until > 0 AND until <= ?"
+    for name, n in db.execute(over, (now,)).fetchall():
+        _gone(conf, name, n)
+    db.execute("DELETE FROM given WHERE until > 0 AND until <= ?", (now,))
+    db.execute("DELETE FROM uses WHERE at < ?", (now - USES_S,))
+
+
+def _checked_page(page: str) -> str:
+    """An address where a password may be typed: encrypted, or on this machine."""
+    if not page:
+        return ""
+    try:
+        at = urlsplit(page)
+        near = at.hostname in ("localhost", "127.0.0.1", "::1")
+        good = at.scheme == "https" or (at.scheme == "http" and near)
+        good = good and bool(at.hostname) and at.username is None and at.port != 0
+    except ValueError:
+        good = False
+    if not good or not page.isprintable() or " " in page:
+        raise _no("page")
+    return page
+
+
+def _give(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    name, kind = str(said["name"]), str(said["kind"])
+    values, shown = cast(dict[str, str], said["fields"]), {*said["shown"]}
+    if not NAME.fullmatch(name):
+        raise _no("name")
+    if kind not in KINDS:
+        raise _no("kind")
+    if not KINDS[kind].ready:
+        raise _no("not_ready", kind=kind)
+    if not values or not all(FIELD.fullmatch(one) for one in values):
+        raise _no("field")
+    if not all(value.strip() for value in values.values()):
+        raise _no("empty")
+    if len(json.dumps(values).encode()) > 65_536:
+        raise _no("too_large")
+    if shown - values.keys():
+        raise _no("field")
+    if KINDS[kind].hidden == (shown == values.keys()):
+        # A fact with something hidden in it is no fact, and a key of which all may be read is no key.
+        raise _no("hidden" if KINDS[kind].hidden else "fact_hidden")
+    what, page = " ".join(str(said["what"]).split()), _checked_page(str(said["page"]))
+    if not what or not what.isprintable() or len(what) > 200:
+        raise _no("what")
+    if any(value in what or value in page for value in _hidden(values, shown)):
+        raise _no("value_in_words")
+    projects = sorted({*said["projects"]} or {me.project})
+    with _db(conf) as db:
+        _tidy(conf, db)
+        old = db.execute(_ONE + " WHERE e.name = ?", (name,)).fetchone()
+        if old and me.agent != "shell":
+            before = KINDS[old["kind"]]
+            wider = before.bound and not {*projects} <= {*json.loads(old["projects"])}
+            if kind != old["kind"] and old["kind"] != "unsorted" or wider:
+                raise _no("loosened")
+        # A number never comes back, also when the name was taken out meanwhile.
+        most = "SELECT max(n) FROM (SELECT n FROM given WHERE name = ?1 UNION ALL SELECT n FROM uses WHERE name = ?1)"
+        n = db.execute(most, (name,)).fetchone()[0]
+        n, now = (n or 0) + 1, int(time.time())
+        _kept(conf, name, n, values)
+        fields = json.dumps({one: one not in shown for one in sorted(values)})
+        db.execute(
+            "UPDATE given SET until = ? WHERE name = ? AND until = 0",
+            (now + OLDER_S, name),
+        )
+        db.execute(
+            "INSERT INTO given(name, n, fields, at, agent, thread, machine, chat) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, n, fields, now, *me[:3], int(bool(said["chat"]))),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO entries VALUES(?, ?, ?, ?, ?, ?)",
+            (name, kind, what, page, json.dumps(projects), n),
+        )
+    return {"name": name, "new": n == 1}
+
+
+def _hidden(values: Mapping[str, str], shown: Collection[str]) -> list[str]:
+    return [value for one, value in values.items() if one not in shown]
+
+
+def _open(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    with _db(conf) as db:
+        row = _entry(db, str(said["name"]))
+        _in_project(row, me)
+        if not KINDS[row["kind"]].ready:
+            raise _no("not_ready", kind=row["kind"])
+        if row["broken_at"]:
+            raise _no("broken")
+        use = _noted(db, row["name"], row["n"], me, str(said["what"]))
+    values = _read(conf, row["name"], row["n"])
+    hidden = [one for one, is_hidden in json.loads(row["fields"]).items() if is_hidden]
+    more = {"page": row["page"], "use": use, **_copy_for(row, me)}
+    return {"fields": values, "hidden": hidden, **more}
+
+
+def _copy_for(row: sqlite3.Row, me: Who) -> Row:
+    """How long the machine that asks may go on with it on its own, and for which project."""
+    kind = KINDS[row["kind"]]
+    project = me.project if kind.bound else ""
+    return {"n": row["n"], "copy_s": kind.copy_s, "project": project}
+
+
+def _facts(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """What may be read of an entry, also of one that has a password too."""
+    with _db(conf) as db:
+        row = _entry(db, str(said["name"]))
+        _in_project(row, me)
+    open_ = [one for one, hidden in json.loads(row["fields"]).items() if not hidden]
+    if not open_:
+        raise _no("nothing_to_read")
+    values = _read(conf, row["name"], row["n"])
+    return {"fields": {one: values[one] for one in open_}, **_copy_for(row, me)}
+
+
+def _later(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """What was used, also while nobody could tell us, and whether it worked. Saying it twice changes nothing."""
+    now = int(time.time())
+    worked = [(int(bool(ok)), str(ref)) for ref, ok in said["worked"]]
+    broken = [(0 if ok else now, ref) for ok, ref in worked]
+    with _db(conf) as db:
+        db.executemany(_NOTE_USE, said["used"])
+        db.executemany("UPDATE uses SET worked = ? WHERE ref = ?", worked)
+        # Of the value that was used. Somebody may have given another one meanwhile.
+        db.executemany(
+            "UPDATE given SET broken_at = ? WHERE (name, n) = (SELECT name, n FROM uses WHERE ref = ?)",
+            broken,
+        )
+    return {}
+
+
+def _take_out(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    with _db(conf) as db:
+        row = _entry(db, str(said["name"]))
+        name = row["name"]
+        all_ = db.execute("SELECT n FROM given WHERE name = ?", (name,)).fetchall()
+        for (n,) in all_:
+            # The values go first. If this is cut off, the name is still there, and the same command ends it.
+            _gone(conf, name, n)
+        _noted(db, name, max(n for (n,) in all_), me, "taken out")
+        db.execute("DELETE FROM given WHERE name = ?", (name,))
+        db.execute("DELETE FROM entries WHERE name = ?", (name,))
+    return {"name": name}
+
+
+def _back(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """The value before this one is the present one again, and this one goes in a week."""
+    with _db(conf) as db:
+        _tidy(conf, db)
+        row = _entry(db, str(said["name"]))
+        name, n = row["name"], row["n"]
+        older = "SELECT max(n) FROM given WHERE name = ? AND n < ?"
+        before = db.execute(older, (name, n)).fetchone()[0]
+        if before is None:
+            raise _no("no_older")
+        change = "UPDATE given SET until = ? WHERE name = ? AND n = ?"
+        db.execute(change, (int(time.time()) + OLDER_S, name, n))
+        db.execute(change, (0, name, before))
+        db.execute("UPDATE entries SET n = ? WHERE name = ?", (before, name))
+        _noted(db, name, before, me, "the older value again")
+    return {"name": name}
+
+
+_LIST: Final = f"""
+    SELECT o.*, u.at AS used_at, u.agent AS used_by, u.machine AS used_on, u.what AS used_for, u.worked,
+           (SELECT count(*) FROM uses c WHERE c.name = o.name) AS uses,
+           (SELECT max(w.at) FROM uses w WHERE w.name = o.name AND w.n = o.n AND w.worked = 1) AS worked_at
+      FROM ({_ONE}) o LEFT JOIN uses u ON u.id = (SELECT max(x.id) FROM uses x WHERE x.name = o.name)
+     ORDER BY o.name
+"""
+
+
+def _list(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    with _db(conf) as db:
+        rows = [dict(row) for row in db.execute(_LIST)]
+    for row in rows:
+        fields = cast(dict[str, bool], json.loads(row["fields"]))
+        row |= {"fields": fields, "projects": json.loads(row["projects"])}
+    return {"entries": rows}
+
+
+def _uses(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
+    """The newest first. By name, or by machine for the day on which one is stolen."""
+    name, machine = str(said["name"]), str(said["machine"])
+    with _db(conf) as db:
+        rows = db.execute(
+            """SELECT * FROM uses WHERE (?1 = '' OR name = ?1) AND (?2 = '' OR machine = ?2)
+                ORDER BY id DESC LIMIT ?3""",
+            (name, machine, max(1, min(int(said["most"]), 1000))),
+        ).fetchall()
+    return {"uses": [dict(row) for row in rows]}
+
+
+_DO: Final = {
+    "give": _give,
+    "open": _open,
+    "read": _facts,
+    "later": _later,
+    "take-out": _take_out,
+    "back": _back,
+    "list": _list,
+    "uses": _uses,
+}
+
+
+# ---- Here, or on the machine that keeps it --------------------------------------------------------------------------
+
+
+def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
+    me, keeper = who(), settings(conf).keeper
+    if not keeper:
+        _may(conf, me)
+        return _DO[do](conf, me, said)
+    name = str(said.get("name", ""))
+    if do not in ("open", "read"):
+        try:
+            _hand_over(conf, me, keeper)
+            return _far(conf, me, keeper, do, said)
+        finally:
+            if do not in ("list", "uses"):
+                # It is another one now, or none, also if the answer got lost.
+                _forget(conf, name)
+    try:
+        _hand_over(conf, me, keeper)
+        got = _far(conf, me, keeper, do, said)
+    except HarnessError as exc:
+        if exc.code != "vault_keeper_silent":
+            _forget(conf, name)
+            raise
+        if (copy := _copy(conf, me, do, name)) is None:
+            raise
+        if do == "open":
+            used = _used(name, copy["n"], me, str(said["what"]))
+            _put_by(conf, "used", used)
+            copy["use"] = used[0]
+        return copy
+    if got["copy_s"]:
+        _copied(conf, me, do, name, got)
+    return got
+
+
+# A sealed copy, for as long as the keeper said, and only for those who got the value from it.
+
+
+def _copy_key(do: str, name: str) -> str:
+    return f"vault-copy:{do}:{name}"
+
+
+def _lies_here(conf: paths.HarnessPaths, do: str, name: str) -> Row:
+    try:
+        return json.loads(creds.reveal(conf, _copy_key(do, name)))
+    except HarnessError:
+        return {"n": 0, "may": {}}
+
+
+def _copied(conf: paths.HarnessPaths, me: Who, do: str, name: str, got: Row) -> None:
+    old = _lies_here(conf, do, name)
+    may = cast(dict[str, int], old["may"]) if old["n"] == got["n"] else {}
+    may |= {f"{me.agent}/{got['project']}": int(time.time()) + int(got["copy_s"])}
+    creds.put(
+        conf,
+        _copy_key(do, name),
+        scope="vault",
+        label="A copy for harness vault while its keeper is silent",
+        secret_bytes=json.dumps(got | {"may": may}).encode(),
+        ttl_days=creds.MIN_TTL_DAYS,
+        backend="openssl-sealed",
+    )
+
+
+def _copy(conf: paths.HarnessPaths, me: Who, do: str, name: str) -> Row | None:
+    found = _lies_here(conf, do, name)
+    may = cast(dict[str, int], found["may"])
+    if max(may.values(), default=0) <= time.time():
+        _forget(conf, name)
+        return None
+    mine = [may.get(f"{me.agent}/{one}", 0) for one in ("", me.project)]
+    return found if max(mine) > time.time() else None
+
+
+def _forget(conf: paths.HarnessPaths, name: str) -> None:
+    if NAME.fullmatch(name):
+        for do in ("open", "read"):
+            creds.delete(conf, _copy_key(do, name))
+
+
+# What the keeper has to hear is written down here first, so nothing is lost when it does not answer.
+
+
+def _put_by(conf: paths.HarnessPaths, what: str, row: Sequence[Any]) -> None:
+    with _db(conf, "later", _LATER) as db:
+        add = "INSERT INTO later(what, row) VALUES(?, ?)"
+        db.execute(add, (what, json.dumps(row)))
+
+
+def _hand_over(conf: paths.HarnessPaths, me: Who, keeper: str) -> None:
+    """In the order in which it happened, and before anything else is asked: a value that did not work here is not given
+    out again. If the keeper is silent, that is said, and so nobody has to wait for it twice."""
+    if not (conf.state / "vault" / "later.sqlite3").exists():
+        return
+    with _db(conf, "later", _LATER) as db:
+        rows = db.execute("SELECT * FROM later ORDER BY id LIMIT 500").fetchall()
+    if not rows:
+        return
+    said: Row = {"used": [], "worked": []}
+    for row in rows:
+        said[row["what"]].append(json.loads(row["row"]))
+    try:
+        _far(conf, me, keeper, "later", said)
+    except HarnessError as exc:
+        if exc.code == "vault_keeper_silent":
+            raise
+        # Whoever may not use the vault cannot hand anything over either. The next one does.
+        return
+    with _db(conf, "later", _LATER) as db:
+        db.execute("DELETE FROM later WHERE id <= ?", (rows[-1]["id"],))
+
+
+def _far(conf: paths.HarnessPaths, me: Who, keeper: str, do: str, said: Row) -> Row:
+    there = machines.reach(machines.load(conf)[keeper])
+    data = json.dumps({"v": PROTOCOL, "do": do, "who": me, "said": said}).encode()
+    if there.shell:
+        data = f"{_CALL}\n".encode() + data
+    with subprocess.Popen(
+        [*there.reach, there.shell or _CALL],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as process:
+        try:
+            out, _ = process.communicate(data, ANSWER_S)
+        except subprocess.TimeoutExpired:
+            raise _no("keeper_silent", machine=keeper) from None
+        finally:
+            finish_group(process)
+    with suppress(ValueError, IndexError, TypeError, AttributeError):
+        answer = json.loads(out.splitlines()[-1])
+        if "no" in answer:
+            raise HarnessError(str(answer["no"]), detail=answer.get("detail") or {})
+        return cast(Row, answer["yes"])
+    old = process.returncode == 2
+    raise _no("keeper_old" if old else "keeper_silent", machine=keeper)
+
+
+def answer() -> int:
+    """What another machine asks this one, which keeps the vault. Nothing but the answer goes out, and only here."""
+    try:
+        asked = json.load(sys.stdin.buffer)
+        if asked["v"] != PROTOCOL or asked["do"] not in _DO:
+            raise _no("keeper_old")
+        conf, me = paths.resolve(), Who(*(str(one) for one in asked["who"]))
+        _may(conf, me)
+        said: Row = {"yes": _DO[asked["do"]](conf, me, asked["said"])}
+    except HarnessError as exc:
+        said = {"no": exc.code, "detail": dict(exc.detail)}
+    except OSError, sqlite3.Error, ValueError, KeyError, TypeError:
+        said = {"no": "vault_not_understood"}
+    print(json.dumps(said))
+    return 0
+
+
+# ---- What others call -----------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Entry:
+    name: str
+    page: str
+    """Where to sign in. A password is typed only on a page of exactly this origin."""
+    fields: dict[str, str] = field(repr=False)
+    hidden: tuple[str, ...]
+    version: int
+    """Which of the values under this name it is. Whatever was made with another one, such as a kept session, is old."""
+    _use: str
+    _conf: paths.HarnessPaths = field(repr=False)
+
+    def worked(self, ok: bool) -> None:
+        """Say whether the site or service took it. After a no nobody gets it again until somebody gives another one, so
+        no account is locked. Say nothing if nobody can know, for example when the site did not answer."""
+        conf, me, keeper = self._conf, who(), settings(self._conf).keeper
+        if not keeper:
+            _later(conf, me, {"used": [], "worked": [(self._use, ok)]})
+            return
+        _put_by(conf, "worked", (self._use, ok))
+        if not ok:
+            _forget(conf, self.name)
+        with suppress(HarnessError):
+            _hand_over(conf, me, keeper)
+
+
+@contextmanager
+def using(conf: paths.HarnessPaths, name: str, *, what: str) -> Generator[Entry]:
+    """One use. It is written down first, and refused if it may not be. Keep the values out of arguments, output and
+    errors. Whoever leaves without a word on whether it worked has said nothing about the value."""
+    got = _ask(conf, "open", name=name, what=what)
+    hidden = tuple(got["hidden"])
+    yield Entry(name, got["page"], got["fields"], hidden, got["n"], got["use"], conf)
+
+
+def give(
+    conf: paths.HarnessPaths,
+    name: str,
+    *,
+    kind: str,
+    what: str,
+    fields: Mapping[str, str],
+    shown: Collection[str] = (),
+    projects: Collection[str] = (),
+    page: str = "",
+    chat: bool = False,
+) -> Row:
+    """Keep something under a name. What is there already stays for a week. ``shown`` names the fields that agents may
+    read, ``chat`` says that it was typed into a conversation, where it still stands."""
+    more = {"fields": dict(fields), "shown": [*shown], "projects": [*projects]}
+    return _ask(conf, "give", name=name, kind=kind, what=what, page=page, chat=chat, **more)  # fmt: skip
+
+
+def read(conf: paths.HarnessPaths, name: str) -> dict[str, str]:
+    """The fields that agents may read."""
+    return _ask(conf, "read", name=name)["fields"]
+
+
+def entries(conf: paths.HarnessPaths) -> list[Row]:
+    """All of them with their last use, and no value."""
+    return _ask(conf, "list")["entries"]
+
+
+def uses(
+    conf: paths.HarnessPaths, name: str = "", *, machine: str = "", most: int = 50
+) -> list[Row]:
+    return _ask(conf, "uses", name=name, machine=machine, most=most)["uses"]
+
+
+def take_out(conf: paths.HarnessPaths, name: str) -> None:
+    """From the one place where it is. A copy that another machine still has works there only while the keeper is silent,
+    and not longer than its kind says."""
+    _ask(conf, "take-out", name=name)
+
+
+def back(conf: paths.HarnessPaths, name: str) -> None:
+    """The older value again, within a week."""
+    _ask(conf, "back", name=name)
+
+
+class Place(NamedTuple):
+    """Where a command finds a field: in the variable itself, or in a file that the variable names."""
+
+    variable: str
+    field: str = ""
+    file: bool = False
+
+
+def _field(entry: Entry, place: Place) -> str:
+    if place.field:
+        if place.field not in entry.fields:
+            raise _no("no_such_field")
+        return entry.fields[place.field]
+    only = entry.hidden or tuple(entry.fields)
+    if len(only) != 1:
+        raise _no("which_field")
+    return entry.fields[only[0]]
+
+
+def run(
+    conf: paths.HarnessPaths,
+    name: str,
+    command: Sequence[str],
+    places: Sequence[Place],
+    *,
+    limit: float,
+) -> int:
+    """Give it to one command, and take it out of what the command prints."""
+    if not command:
+        raise _no("command")
+    for place in places:
+        creds.variable(place.variable)
+    with (
+        using(conf, name, what=f"command {Path(command[0]).name}") as entry,
+        ExitStack() as stack,
+    ):
+        env = dict(os.environ)
+        for place in places or [Place("VAULT_VALUE")]:
+            value = _field(entry, place)
+            if place.file:
+                made = creds.private_file(conf, value.encode())
+                env[place.variable] = str(stack.enter_context(made))
+            else:
+                env[place.variable] = value
+        hide = [entry.fields[one] for one in entry.hidden]
+        return masked.run(command, env=env, hide=hide, limit=limit)

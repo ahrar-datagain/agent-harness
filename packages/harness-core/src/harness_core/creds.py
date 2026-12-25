@@ -1,4 +1,7 @@
-"""Scoped credential vault and reference registry with 90-day inactivity auto-deletion.
+"""The store that keeps a secret on this machine, and a registry of references to other vaults.
+
+`vault` stands in front of it with names, kinds and rules, and keeps its values here without an end. What is saved here
+directly goes after 90 days without use.
 
 Strict privacy boundaries:
 - Manages ONLY credentials explicitly saved into Harness's own namespace.
@@ -11,6 +14,7 @@ Strict privacy boundaries:
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -21,10 +25,11 @@ import shlex
 import shutil
 import stat
 import subprocess
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import clock, files, fs, paths
+from harness_core import clock, files, fs, masked, paths
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
@@ -34,6 +39,8 @@ SERVICE = "agent-harness-vault"
 DEFAULT_TTL_DAYS = 90
 MIN_TTL_DAYS = 1
 MAX_TTL_DAYS = 365
+NO_END = 36_500
+"""For as long as somebody wants it. A number of days, because an older harness beside this one reads it as one."""
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
 _REF_RE = re.compile(r"^[a-z][a-z0-9+.-]{1,20}://[^\s\x00]{1,512}$")
 _BACKENDS = ("auto", "macos-keychain", "secret-service", "openssl-sealed", "reference")
@@ -416,7 +423,7 @@ def put(
     _valid_name(name)
     scope = _valid_name(scope)
     label = _valid_label(label)
-    _require(MIN_TTL_DAYS <= ttl_days <= MAX_TTL_DAYS, "ttl")
+    _require(MIN_TTL_DAYS <= ttl_days <= MAX_TTL_DAYS or ttl_days == NO_END, "ttl")
     _require((secret_bytes is not None) ^ (ref is not None), "input")
     prune_expired(conf, timer=timer)
     now = _now_s(timer)
@@ -543,6 +550,23 @@ def reveal(
     return secret
 
 
+@contextlib.contextmanager
+def private_file(conf: paths.HarnessPaths, secret: bytes) -> Generator[Path]:
+    """A file that only this user can read, for as long as one command runs."""
+    folder = conf.ensure_state_dir(_creds_dir(conf) / "tmp")
+    path = folder / f".cred-{secrets.token_hex(12)}"
+    try:
+        files.atomic_write(path, secret, mode=files.FILE_MODE, durable=False)
+        yield path
+    finally:
+        _shred_unlink(path, root=conf.state)
+
+
+def variable(name: str) -> str:
+    _require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), "env_var")
+    return name
+
+
 def exec_with_credential(
     conf: paths.HarnessPaths,
     name: str,
@@ -553,28 +577,15 @@ def exec_with_credential(
     timeout: float = 120.0,
     timer: clock.Clock | None = None,
 ) -> int:
-    """Materialize one active Harness credential into an ephemeral 0600 file or env var for a single command."""
+    """Give one active credential to a single command, as a variable or a private file. What it prints is masked."""
     _valid_name(name)
     _require(bool(command), "command")
+    place = variable(env_var or file_env)
     secret = reveal(conf, name, timer=timer)
-    env = dict(os.environ)
-    tmp_file: Path | None = None
-    try:
-        if env_var:
-            _require(bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_var)), "env_var")
-            env[env_var] = secret.decode("utf-8").rstrip("\r\n")
-        else:
-            _require(bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", file_env)), "env_var")
-            tmp_dir = conf.ensure_state_dir(_creds_dir(conf) / "tmp")
-            tmp_file = tmp_dir / f".cred-{secrets.token_hex(12)}"
-            files.atomic_write(tmp_file, secret, mode=files.FILE_MODE, durable=False)
-            env[file_env] = str(tmp_file)
-        with subprocess.Popen(command, env=env, start_new_session=True) as proc:
-            try:
-                proc.wait(timeout=timeout)
-            finally:
-                finish_group(proc)
-            return int(proc.returncode or 0)
-    finally:
-        if tmp_file is not None:
-            _shred_unlink(tmp_file, root=conf.state)
+    env, hide = dict(os.environ), [secret.decode("utf-8", "replace")]
+    if env_var:
+        env[place] = secret.decode("utf-8").rstrip("\r\n")
+        return masked.run(command, env=env, hide=hide, limit=timeout)
+    with private_file(conf, secret) as path:
+        env[place] = str(path)
+        return masked.run(command, env=env, hide=hide, limit=timeout)

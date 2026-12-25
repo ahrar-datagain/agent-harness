@@ -35,6 +35,7 @@ _UTILITY_COMMANDS = {
     "routes": ("harness_cli.workflow", "run_routes"),
     "stats": ("harness_cli.workflow", "run_stats"),
     "eval": ("harness_cli.workflow", "run_eval"),
+    "vault": ("harness_cli.vault", "run"),
     "creds": ("harness_cli.creds", "run"),
     "leak": ("harness_cli.leak", "run"),
     "scale": ("harness_cli.scale", "run"),
@@ -115,7 +116,8 @@ def _usage() -> str:
         f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
-        f"  creds       Scoped ephemeral sealed credentials vault\n"
+        f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
+        f"  creds       The store of this machine behind the vault\n"
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"

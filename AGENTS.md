@@ -47,6 +47,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness reach [BASE..TIP] [--top N]` — The places most like those that a piece of work has changed, where its rule may have been forgotten. [Look at them before you hand in](docs/reach.md). With `START..END --pieces FILE` it is the order for whoever reads [where the pieces of a version meet](docs/seams.md)
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness memory [find|add|retire|status]` — What we know or have decided, as [dated notes](docs/memory.md): a few pointers for a question and its related words, a note recorded in one call, one that no longer holds replaced or retired where it is, with a way back
+- `harness vault [list|give|run|read|take-out|back|uses]` — What a person has [given once](docs/vault.md): passwords, keys and facts, used by name on all machines and never shown. Look here before you ask a person
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
 - `harness commits [status | send | service]` — [Every commit goes to one place by itself](docs/commits.md), on all machines: what has arrived there, and what has not with the reason
@@ -105,7 +106,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)
-- `packages/harness-core/src/harness_core/creds.py` — Scoped ephemeral sealed credentials vault
+- `packages/harness-core/src/harness_core/vault.py` — What a person has given once: names, kinds, rules and uses, in front of the store (`creds.py`: the sealed store of one machine; `masked.py`: a command gets a value, and what it prints is cleaned)
 - `packages/harness-core/src/harness_core/scale.py` — Advisory-only `scale-architect` hooks
 - `packages/harness-cli/src/harness_cli/` — CLI entrypoints (`__init__.py`, `radar.py`, `t3_sync.py`, `onboarding.py`, `team.py`)
 - `integrations/t3-delivery/` — T3 delivery client (`route.mjs`, `driver.mjs`, `install.py`)
@@ -135,6 +136,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
 - The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
+- Passwords, keys and facts that a person gives once: [docs/vault.md](docs/vault.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 - Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)

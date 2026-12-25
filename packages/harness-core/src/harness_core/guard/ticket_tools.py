@@ -236,11 +236,12 @@ def read_program(words: list[str]) -> bool:
             and (
                 (args[0] == "tk" and args[1] in TICKET_READS)
                 or (args[0] == "creds" and args[1] in ("has", "list", "status"))
+                or (args[0] == "vault" and args[1] in ("list", "read", "uses"))
                 or args[:2] == ["hooks", "status"]
                 or args[:3] == ["hooks", "ticket", "status"]
                 or args[:3] == ["hooks", "team", "status"]
             )
-            or args == ["status"]
+            or args in (["status"], ["vault"])
         )
     if program not in (
         name,

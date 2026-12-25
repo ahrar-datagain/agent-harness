@@ -709,6 +709,7 @@ preserve the positions of unrelated trusted handlers.
   stored in metadata, and `harness creds exec` injects them via an ephemeral
   `0600` file shredded on exit. Harness-managed entries inactive for 90 days
   are pruned automatically on access without touching unrelated credentials.
+  What a person gives for all agents and machines belongs into [the vault](vault.md).
 
 ## Boundaries and storage
 

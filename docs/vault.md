@@ -1,0 +1,88 @@
+# The vault: given once, used by name
+
+A person gives a password, a key or a fact once. From then on every agent that may uses it by its name, on every
+machine, and nobody has to ask for it again. What is hidden is never shown to an agent.
+
+## What an agent does
+
+```bash
+harness vault                                                     # what is in it, what for, and whether it works
+harness vault run mail-key --env MAIL_KEY -- ./send-test-mail     # one command gets it, in a variable
+harness vault run git-host --file KEY_FILE=key -- ./fetch         # or in a file that the variable names
+harness vault read shop-admin                                     # the fields that may be read, such as the user
+```
+
+**Look here before you ask a person for anything.** What a person gives, also in a message, goes in here at once, and is
+used by its name from then on.
+
+- What the command prints is read first, and the value is taken out: as it is, and as JSON, HTML, base64, hex or part of
+  an address. A command can still write it into a file or turn it round, so look at what you start.
+- **Never put a value into a command line.** Every program of the machine can read it there.
+- After a sign-in that failed, nobody gets the value again until somebody gives another one. So no account is locked by
+  five agents that try the same wrong password.
+
+## What a person does
+
+```bash
+harness vault give shop-admin --kind test-account --for "the shop's test site" --page https://shop.example/login \
+    --text user=NAME --file password=FILE       # or --stdin password
+harness vault take-out shop-admin               # gone, for every machine
+harness vault back shop-admin                   # the value before this one, within a week
+harness vault uses shop-admin                   # who used it, on which machine and what for
+harness vault uses --machine NAME               # what has to be changed when a machine is stolen
+```
+
+An agent can give and take out too. Only a person at a terminal can open something to more projects than before, or turn
+it into another kind.
+
+**To take something out does not close it.** The password still opens the site until it is changed there.
+
+## Kinds
+
+What each kind allows stands in one place, `KINDS` in `vault.py`.
+
+| Kind | What it is | For which projects | While the keeper is silent |
+| --- | --- | --- | --- |
+| `fact` | Something to know, such as an address or a customer number. All of it may be read | Those it was given for | 24 hours |
+| `test-account` | A sign-in to a site for tests | All | 24 hours |
+| `service-key` | A key or a sign-in for a service | Those it was given for | Not usable |
+| `unsorted` | From a card without a name, until somebody sorts it | Those it was given for | Not usable |
+| `live-sign-in`, `release-key` | A sign-in that customers' sites take, a key that only a release may use | | **Refused so far** |
+
+## One vault for several machines
+
+Without a setting the vault is on the machine where it is used, and nothing else is needed. With several machines one
+keeps it, and the others ask it over ssh. In `host.toml` of each of the others, with a name from `[machines]`:
+
+```toml
+[vault]
+keeper = "NAME"
+users = ["claude", "antigravity", "shell"]   # who may use it. Without this line: claude and shell
+```
+
+**The keeper's own `users` decide.** `codex` is not in the list unless you put it there.
+
+**Set it only when every machine has a harness that knows it.** An older one refuses a `host.toml` with a part that it
+does not know.
+
+If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
+hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over
+at the next contact, before anything else. So for up to 24 hours, and only while the keeper is silent, a machine can still
+use something that was taken out.
+
+## What it protects from, and what not
+
+It keeps values out of conversations, logs, commits and copies. Everything in the store is sealed, with a key that lies in
+a file of the same user.
+
+**It does not stop an agent that wants a value.** All agents of a machine run as the same user, so one that looks for the
+key finds it, and the name of the agent that asks is what it says itself. That is why the vault refuses the two kinds at
+the end of the table. The list of uses shows what was asked for in the usual way.
+
+If the keeper is lost, so is what it held. There is no second copy yet.
+
+## For another store
+
+Three functions of `vault.py` know the store: `_kept`, `_read` and `_gone`. Today that is [`harness
+creds`](coordination.md#continuity-standby-and-credentials). Names, kinds, rules, uses and copies stay as they are when
+another one takes its place.

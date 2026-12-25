@@ -1,0 +1,216 @@
+"""`harness vault`: what a person has given once, used by its name."""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+from harness_core import paths, vault
+from harness_core.errors import HarnessError
+from harness_core.neighbours import since
+from harness_core.threads import one_line
+
+from .creds import split
+
+SAYS: Final[dict[str, str]] = {
+    "vault_not_for_you": "The vault is not open to {agent} here. Who may use it stands in `users` of [vault] in host.toml. Ask your lead"
+    " to do this step.",
+    "vault_unknown": "The vault has nothing under this name. `harness vault` shows what it has. If it isn't there under another name, ask"
+    " the person once, and give it to the vault.",
+    "vault_other_project": "This belongs to other projects, not to {project}. The person who gave it can add the project.",
+    "vault_broken": "It didn't work the last time it was used, so nobody gets it, and no account is locked. Tell the person once that it"
+    " has to be given anew.",
+    "vault_not_ready": "This vault isn't safe enough yet for something of the kind {kind}. Nothing was kept.",
+    "vault_value_lost": "The list has it, but its value cannot be opened ({why}). It has to be given again.",
+    "vault_loosened": "It would be open to more than before. Only a person at a terminal may do that.",
+    "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
+    "vault_kind": "There is no such kind.",
+    "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
+    "vault_empty": "One of the values is empty.",
+    "vault_too_large": "That is more than 64 KB.",
+    "vault_hidden": "Everything in it may be read, so it is a fact: --kind fact.",
+    "vault_fact_hidden": "A fact has nothing to hide. Name its fields with --text, or choose another kind.",
+    "vault_page": "The page has to be a whole https:// address, or http:// on this machine, without a user name in it.",
+    "vault_what": "Say in up to 200 characters what it is for, with --for.",
+    "vault_value_in_words": "What it is for, or the page, has the hidden value in it. Say it without.",
+    "vault_no_older": "There is no older value. It is kept for one week.",
+    "vault_nothing_to_read": "All of it is hidden. Use it with `harness vault run`.",
+    "vault_no_such_field": "It has no field of that name.",
+    "vault_which_field": "It has several fields. Say which one: --env NAME=FIELD.",
+    "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
+    "vault_settings": "The part [vault] in host.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines], and"
+    " `users`, a list of claude, codex, antigravity, shell or any.",
+    "vault_keeper_silent": "{machine}, which keeps the vault, did not answer.",
+    "vault_keeper_old": "The harness on {machine}, which keeps the vault, is older and doesn't know the question.",
+    "vault_not_understood": "The machine that keeps the vault could not do it.",
+    "creds_env_var": "A variable has letters, digits and _, and begins with no digit.",
+    "command_not_found": "There is no such command.",
+    "command_not_allowed": "This command cannot be started.",
+    "command_took_too_long": "The command was ended after {seconds} seconds.",
+}
+
+
+def words(exc: HarnessError) -> str:
+    text = SAYS.get(exc.code)
+    if text is None:
+        return exc.code
+    detail: dict[str, Any] = {"why": "", "machine": "The other machine", **exc.detail}
+    try:
+        return text.format(**detail)
+    except KeyError:
+        return text
+
+
+def _pair(text: str) -> tuple[str, str]:
+    name, sign, value = text.partition("=")
+    if not sign or not name or not value:
+        raise argparse.ArgumentTypeError("expected NAME=VALUE")
+    return name, value
+
+
+def _place(file: bool) -> Any:
+    def place(text: str) -> vault.Place:
+        variable, _, field = text.partition("=")
+        return vault.Place(variable, field, file)
+
+    return place
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(
+        prog="harness vault",
+        description="What a person has given once: passwords, keys and facts, used by name on every machine and never shown."
+        " Without a command: the list.",
+        allow_abbrev=False,
+    )
+    root.add_argument("--json", action="store_true")
+    sub = root.add_subparsers(dest="do")
+
+    def add(name: str, text: str, *, named: bool = True) -> argparse.ArgumentParser:
+        one = sub.add_parser(name, help=text, description=text, allow_abbrev=False)
+        if named:
+            one.add_argument("name")
+        return one
+
+    add("list", "What is in it, what for, who used it last, and whether it works.", named=False)  # fmt: skip
+    give = add("give", "Keep something under a name. A value that is there already stays for a week.")  # fmt: skip
+    kinds = "; ".join(f"{k}: {v.means}" for k, v in vault.KINDS.items() if v.ready)
+    give.add_argument("--kind", required=True, choices=[*vault.KINDS], help=kinds)
+    give.add_argument("--for", dest="what", required=True, help="What it is for, in a few words.")  # fmt: skip
+    give.add_argument("--page", default="", help="Where to sign in with it.")
+    give.add_argument("--project", action="append", default=[], help="Who may use it. This project, if none is named.")  # fmt: skip
+    give.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
+    give.add_argument("--file", type=_pair, action="append", default=[], metavar="FIELD=PATH", help="Something hidden, from a file.")  # fmt: skip
+    give.add_argument("--stdin", metavar="FIELD", help="Something hidden, from the input.")  # fmt: skip
+    give.add_argument("--from-chat", action="store_true", help="It was typed into a conversation, where it still stands.")  # fmt: skip
+    use = add("run", "Give it to one command: harness vault run NAME --env VARIABLE -- COMMAND")  # fmt: skip
+    use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]")  # fmt: skip
+    use.add_argument("--file", type=_place(True), action="append", default=[], metavar="VARIABLE[=FIELD]", help="The variable gets the path of a file.")  # fmt: skip
+    use.add_argument("--limit", type=float, default=600, help="Seconds.")
+    add("read", "Show what agents may read of it.")
+    add("take-out", "Take it out, on every machine.")
+    add("back", "Use the older value again.")
+    used = add("uses", "Who used what, the newest first.", named=False)
+    used.add_argument("name", nargs="?", default="")
+    used.add_argument("--machine", default="")
+    used.add_argument("--most", type=int, default=50)
+    add("answer", "What another machine asks this one. Nobody types this.", named=False)
+    return root
+
+
+def _ago(at: object, now: float) -> str:
+    return f"{since(now - float(str(at)))} ago" if at else ""
+
+
+def _state(row: Mapping[str, Any], now: float) -> str:
+    if row["broken_at"]:
+        return f"DOESN'T WORK, since {since(now - row['broken_at'])}. It has to be given anew"
+    if row["worked_at"]:
+        return f"worked {_ago(row['worked_at'], now)}"
+    return "not tried yet"
+
+
+def show(rows: Sequence[Mapping[str, Any]], now: float) -> list[str]:
+    """What is broken comes first, because somebody has to do something about it."""
+    lines: list[str] = []
+    for row in sorted(rows, key=lambda one: (not one["broken_at"], one["name"])):
+        lines.append(f"{row['name']}: {one_line(row['what'], 200)}")
+        whose = ", ".join(one_line(one, 60) for one in row["projects"])
+        where = f", for {whose}" if vault.KINDS[row["kind"]].bound else ""
+        lines.append(f"  {vault.KINDS[row['kind']].means}{where}. {_state(row, now)}")
+        used = "never used"
+        if row["used_at"]:
+            used = f"last used {_ago(row['used_at'], now)} by {one_line(row['used_by'])} on {one_line(row['used_on'])}"
+            used += f" ({one_line(row['used_for'])}), {row['uses']} in all"
+        chat = ". It was typed into a chat and still stands there" * bool(row["chat"])
+        lines.append(f"  given {_ago(row['at'], now)}, {used}{chat}")
+    return lines or ["The vault is empty."]
+
+
+def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
+    shown = dict[str, str](args.text)
+    hidden = {name: Path(path).expanduser().read_text() for name, path in args.file}
+    if args.stdin:
+        hidden[args.stdin] = sys.stdin.read()
+    if shown.keys() & hidden.keys():
+        raise HarnessError("vault_field")
+    # Whoever types or pastes something ends it with a line end that is no part of it. A key file needs its own.
+    hidden = {k: v if "\n" in v.strip() else v.strip("\r\n") for k, v in hidden.items()}
+    return shown | hidden, [*shown]
+
+
+def _do(args: argparse.Namespace, command: list[str]) -> int:
+    conf, now = paths.resolve(), time.time()
+    if args.do in (None, "list"):
+        rows = vault.entries(conf)
+        print(json.dumps(rows) if args.json else "\n".join(show(rows, now)))
+    elif args.do == "give":
+        fields, shown = _values(args)
+        more: dict[str, Any] = {"projects": args.project, "page": args.page}
+        done = vault.give(conf, args.name, kind=args.kind, what=args.what, fields=fields, shown=shown, chat=args.from_chat, **more)  # fmt: skip
+        new = "is in the vault" if done["new"] else "has a new value. The older one stays for a week"  # fmt: skip
+        print(f"{args.name} {new}.")
+        if args.from_chat and len(fields) > len(shown):
+            print("It still stands in the conversation where it was typed.")
+    elif args.do == "run":
+        return vault.run(conf, args.name, command, [*args.env, *args.file], limit=args.limit)  # fmt: skip
+    elif args.do == "read":
+        found = vault.read(conf, args.name)
+        print(json.dumps(found) if args.json else "\n".join(f"{k}: {v}" for k, v in found.items()))  # fmt: skip
+    elif args.do == "take-out":
+        vault.take_out(conf, args.name)
+        print(f"{args.name} is out of the vault, for every machine. Where it opens something, it still does until it is changed there.")  # fmt: skip
+    elif args.do == "back":
+        vault.back(conf, args.name)
+        print(f"{args.name} has its older value again.")
+    else:
+        rows = vault.uses(conf, args.name, machine=args.machine, most=args.most)
+        if args.json:
+            print(json.dumps(rows))
+        else:
+            how = {None: "", 0: ", it didn't work", 1: ", it worked"}
+            for row in rows:
+                by = f"{one_line(row['agent'])} on {one_line(row['machine'])}, {one_line(row['project'])}"  # fmt: skip
+                print(f"{_ago(row['at'], now)}: {row['name']}, {one_line(row['what'], 200)}, by {by}{how[row['worked']]}")  # fmt: skip
+            print("" if rows else "Nothing has been used.", end="" if rows else "\n")
+    return 0
+
+
+def run(argv: Sequence[str]) -> int:
+    ours, command = split(argv)
+    args = parser().parse_args(ours)
+    if command and args.do != "run":
+        parser().error("only run takes a command behind --")
+    if args.do == "answer":
+        return vault.answer()
+    try:
+        return _do(args, command)
+    except HarnessError as exc:
+        print(words(exc), file=sys.stderr)
+    except OSError, UnicodeDecodeError, subprocess.SubprocessError:
+        print("A file could not be read, or the vault could not be opened.", file=sys.stderr)  # fmt: skip
+    return 3

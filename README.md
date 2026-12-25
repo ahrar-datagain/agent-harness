@@ -279,7 +279,8 @@ and never keep an agent from working.
 | --- | --- |
 | `harness leak protect` | Checks every commit and push of a repository for keys, tokens and private names, and stops it. A person can approve a single exception |
 | `harness leak scan` | The same check on request, for files or a range of commits |
-| `harness creds` | Keeps a password or key for an agent and gives it to one command, without ever printing it. One that nobody uses for 90 days is deleted |
+| [`harness vault`](docs/vault.md) | Keeps what a person has given once: passwords, keys and facts. Every agent that may uses them by name, on every machine, and none of the hidden ones is shown |
+| `harness creds` | The store of one machine behind the vault. What was put there directly and nobody uses for 90 days is deleted |
 
 ### Keeping it tidy and healthy
 
@@ -447,6 +448,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Keep all unfinished work of a machine as text that anyone can open, and bring a piece of it back. | `harness copies` | [A copy of unfinished work](docs/copies.md) |
 | Find the places that a change may have forgotten, before somebody else reads it. | `harness reach` | [Where else does it have to hold?](docs/reach.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |
+| Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
 | Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Continuity and credentials](docs/coordination.md#continuity-standby-and-credentials) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |

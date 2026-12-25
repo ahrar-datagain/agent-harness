@@ -18,6 +18,7 @@ PARTS: Final = (
     "report",
     "room",
     "tools",
+    "vault",
     "waiting",
 )
 

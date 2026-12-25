@@ -12,7 +12,7 @@ from harness_core import creds, paths
 from harness_core.errors import HarnessError
 
 
-def parser() -> argparse.ArgumentParser:
+def parser(command: str = argparse.REMAINDER) -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="harness creds",
         description="Manage Harness-scoped credentials and vault references with 90-day inactivity expiry. Never prints secrets.",
@@ -105,13 +105,29 @@ def parser() -> argparse.ArgumentParser:
         help="Env var holding path to ephemeral 0600 secret file (default: HARNESS_CRED_FILE).",
     )
     p_exec.add_argument("--timeout", type=float, default=120.0)
-    p_exec.add_argument("command", nargs=argparse.REMAINDER)
+    p_exec.add_argument("command", nargs=command)
 
     return root
 
 
+def split(argv: Sequence[str]) -> tuple[list[str], list[str]]:
+    """What is for us, and the command behind the first ``--``."""
+    said = [*argv]
+    at = said.index("--") if "--" in said else len(said)
+    return said[:at], said[at + 1 :]
+
+
 def run(argv: Sequence[str]) -> int:
     args = parser().parse_args(argv)
+    if args.action == "exec":
+        # Options behind the name are ours too, if a -- ends them. Without one they belong to the command.
+        ours, command = split(argv)
+        said, strange = parser("*").parse_known_args(ours)
+        if command and not strange and not said.command:
+            args = said
+            args.command = command
+        elif args.command[:1] == ["--"]:
+            args.command = args.command[1:]
     conf = paths.resolve()
     try:
         if args.action == "put":
@@ -167,13 +183,10 @@ def run(argv: Sequence[str]) -> int:
             print(json.dumps({"pruned": pruned, "count": len(pruned)}, sort_keys=True))
             return 0
         if args.action == "exec":
-            cmd: list[str] = list(args.command)
-            if cmd and cmd[0] == "--":
-                cmd = cmd[1:]
             return creds.exec_with_credential(
                 conf,
                 args.name,
-                cmd,
+                list(args.command),
                 env_var=args.env_var,
                 file_env=args.file_env,
                 timeout=args.timeout,
