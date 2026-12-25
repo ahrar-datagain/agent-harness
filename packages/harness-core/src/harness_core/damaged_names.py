@@ -90,6 +90,16 @@ def _always(repo: Path) -> set[str]:
     return {*_whole(said)}
 
 
+def standing(refs: Mapping[str, str], warned: list[str]) -> dict[str, str]:
+    """Those of these names that stand on a commit.
+
+    Git's list of all names can hold one with only zeros. Git hands it out, and says nothing of it. So `warned` gets that
+    here, as if Git had left it out."""
+    lost = [ref for ref, tip in refs.items() if not tip.strip("0")]
+    warned += [f"warning: ignoring broken ref {ref}" for ref in lost]
+    return {ref: tip for ref, tip in refs.items() if tip.strip("0")}
+
+
 def ways(
     repo: Path, warned: Iterable[str], listed: Container[str], *, decides: bool = False
 ) -> dict[str, Way]:

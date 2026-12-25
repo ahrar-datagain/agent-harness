@@ -528,7 +528,10 @@ def published(
         "refs/heads/master",
         warned=warned,
     )
-    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    refs = damaged_names.standing(
+        {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())},
+        warned,
+    )
     # Without a line of a server its own main takes the place, or nothing does. So that has to be sure.
     served = any(name.startswith("refs/remotes/") for name in refs)
     # Git also speaks of others that it has passed on its way to these.

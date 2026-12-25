@@ -828,6 +828,8 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
 
 
 def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
+    from harness_core import damaged_names
+
     raw = read(
         repo,
         "for-each-ref",
@@ -839,15 +841,11 @@ def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
     )
     if not re.search(rb"^0+\0", raw, re.MULTILINE):
         return raw
-    # The list of all names can hold one that stands on nothing. Git hands it out, and says nothing of it.
-    rows = {row: not row.partition(b"\0")[0].strip(b"0") for row in raw.splitlines()}
-    if warned is not None:
-        warned += [
-            f"warning: ignoring broken ref {os.fsdecode(row.split(b'\0')[1])}"
-            for row, lost in rows.items()
-            if lost
-        ]
-    return b"".join(row + b"\n" for row, lost in rows.items() if not lost)
+    rows = {os.fsdecode(row.split(b"\0")[1]): row for row in raw.splitlines()}
+    tips = {ref: row[: row.index(b"\0")].decode("ascii") for ref, row in rows.items()}
+    said: list[str] = []
+    kept = damaged_names.standing(tips, said if warned is None else warned)
+    return b"".join(rows[ref] + b"\n" for ref in kept)
 
 
 def stood(repo: Path, ref: str) -> str:

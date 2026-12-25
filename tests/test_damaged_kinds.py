@@ -160,6 +160,17 @@ def test_a_name_that_stands_on_nothing_is_like_one_that_git_leaves_out(
     assert listed(repo) == before and not names(repo)
 
 
+def test_a_line_that_stands_on_nothing_counts_from_its_log(repo: Path) -> None:
+    line = git(repo, "rev-parse", LINE)
+    for tip in ("shy", line):
+        git(repo, "update-ref", "--create-reflog", LINE, tip)
+    on_nothing(repo, LINE)
+    assert own_changes.published(repo, [LINE], ()) == ([line], [line])
+    (repo / ".git/logs" / LINE).unlink()
+    with pytest.raises(HarnessError, match="line_unreadable"):
+        own_changes.published(repo, [LINE], ())
+
+
 def test_a_name_that_stands_on_nothing_and_of_which_no_log_speaks(repo: Path) -> None:
     on_nothing(repo, SHY)
     (repo / ".git/logs" / SHY).unlink()

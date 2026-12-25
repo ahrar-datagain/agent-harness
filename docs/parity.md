@@ -71,6 +71,10 @@ says how it comes back:
   where the branch stood. Without its file it can then go back to an older commit
   that Git has packed. The answer says so, and `git fsck` names commits that no
   branch has any more.
+- **In Git's list of all names, a name can have only zeros.** Git shows it like
+  a healthy one, and `git refs verify` finds nothing. The harness takes it for a
+  name that Git cannot read. No fetch works while a branch of the server stands
+  like that, so the command first asks the server whether it has the branch.
 - A name that can hold a secret is not shown. `git refs verify` names it.
 
 The workspace is not ready while there is such a branch. A landing, a close, a
