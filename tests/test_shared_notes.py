@@ -519,8 +519,12 @@ def test_a_note_that_is_taken_back_leaves_the_disk_at_once(notes: World) -> None
     own = stores.copy_folder(config) / "own.md"
     own.write_text("Somebody has put this here\n")
     notes.place.config.leak_denylist.write_text("partner\n")
+    since = int(time.time()) - 300
+    os.utime(store.folder, (since, since))
     visit(notes)
     assert not [*top.rglob("partner.md")]
+    # What is taken out does not keep the rest there any longer.
+    assert store.folder.stat().st_mtime == since
     looked = ask.look(config, store)
     assert looked.steady and [x.rel for x in looked.notes] == ["general.md"]
     assert {*copy(notes)} == {"another.md", "general.md", "own.md"}

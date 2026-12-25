@@ -671,9 +671,14 @@ def _tidy(top: Path, state: str, now: float) -> None:
         # harness: allow-private-unlink The text lies in the copy by now.
         text.unlink()
     for left in top.glob(f"{_STATE}*"):
-        if left.name != state and not left.is_symlink():
+        if left.name == state:
+            continue
+        since = left.lstat()
+        if not left.is_symlink():
             _forget(left, top / state)
-        if left.name == state or now - left.lstat().st_mtime < KEPT_S:
+            # It says for how long nobody new has come there, and that goes on.
+            os.utime(left, ns=(since.st_atime_ns, since.st_mtime_ns))
+        if now - since.st_mtime < KEPT_S:
             continue
         if left.is_dir() and any(
             one.is_dir() and one.name != folders.AREA for one in left.iterdir()

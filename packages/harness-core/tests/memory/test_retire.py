@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -122,13 +123,13 @@ def test_one_caller_takes_it_back_where_every_deletion_succeeds(
     was = sha(store, "plan.md")
     assert retire.put(store, "plan.md", was)
     name, all_saw_it = marks(store)[0].name, Barrier(8, timeout=30)
-    stat, unlink = os.stat, os.unlink
+    opens, unlink = os.open, os.unlink
 
-    def seen(path: Any, **how: Any) -> os.stat_result:
-        info = stat(path, **how)
+    def seen(path: Any, *flags: Any, **how: Any) -> int:
+        opened = opens(path, *flags, **how)
         if path == name:
             all_saw_it.wait()
-        return info
+        return opened
 
     def deleted(path: Any, **how: Any) -> None:
         try:
@@ -136,7 +137,7 @@ def test_one_caller_takes_it_back_where_every_deletion_succeeds(
         except FileNotFoundError:
             pass
 
-    monkeypatch.setattr(os, "stat", seen)
+    monkeypatch.setattr(os, "open", seen)
     monkeypatch.setattr(os, "unlink", deleted)
     with ThreadPoolExecutor(8) as pool:
         asked = [pool.submit(retire.take, store, "plan.md", was) for _ in range(8)]
@@ -158,6 +159,53 @@ def test_one_that_somebody_else_takes_back_at_that_moment_is_no_fault(
 
     monkeypatch.setattr(retire, "_read", late)
     assert not retire.take(store, "plan.md", was) and not marks(store)
+
+
+def test_one_that_is_taken_back_and_retired_again_at_that_moment_is_no_fault(
+    store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three at once: this one takes it back, another one was quicker, and a third one retires it anew."""
+    was = sha(store, "plan.md")
+    assert retire.put(store, "plan.md", was)
+    mine, opens = marks(store)[0], os.open
+
+    def late(path: Any, *flags: Any, **how: Any) -> int:
+        if path != mine.name:
+            return opens(path, *flags, **how)
+        monkeypatch.setattr(os, "open", opens)
+        mine.unlink()
+        try:
+            return opens(path, *flags, **how)
+        finally:
+            assert retire.put(store, "plan.md", was, retire.Record(by="the third"))
+
+    monkeypatch.setattr(os, "open", late)
+    assert not retire.take(store, "plan.md", was)
+    assert retire.record(json.loads(mine.read_text())) == retire.Record("the third")
+
+
+def test_a_link_a_folder_or_a_pipe_in_place_of_a_mark_is_not_taken_away(
+    config: paths.HarnessPaths, store: stores.Store
+) -> None:
+    was = sha(store, "plan.md")
+    assert retire.put(store, "plan.md", was)
+    (mine,) = marks(store)
+    real = mine.rename(mine.with_name("real"))
+    foreign: tuple[tuple[Callable[[], None], Callable[[], None]], ...] = (
+        (lambda: mine.symlink_to(real), mine.unlink),
+        (mine.mkdir, mine.rmdir),
+        (lambda: os.mkfifo(mine), mine.unlink),
+    )
+    for makes, removes in foreign:
+        makes()
+        with pytest.raises(HarnessError, match="memory_mark_not_ours"):
+            retire.take(store, "plan.md", was)
+        assert not retire.put(store, "plan.md", was) and mine in marks(store)
+        assert ask.look(config, store).steady
+        removes()
+    # An older harness made it empty, and that is one of ours.
+    mine.touch()
+    assert retire.take(store, "plan.md", was) and marks(store) == [real]
 
 
 def test_what_a_killed_command_leaves_is_no_mark_and_goes_with_the_next_one(

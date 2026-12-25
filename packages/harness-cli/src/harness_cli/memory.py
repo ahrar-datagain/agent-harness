@@ -410,8 +410,9 @@ def _item(
         "name": seen.note.name,
         "description": seen.note.description,
         "last_changed": _day(seen.at),
-        # Of a note with a line that is left out it would tell whether somebody has guessed that line.
-        "number": seen.sha if not seen.hidden else None,
+        # It would tell whether somebody has guessed a line that is left out, and of a note that is too long not all was
+        # looked through.
+        "number": seen.sha if seen.whole and not seen.hidden else None,
         "standing": standing,
         "retired": seen.record._asdict() if seen.retired_at is not None else None,
         "replaced_by": [str(one.path) for one in seen.replaced_by],

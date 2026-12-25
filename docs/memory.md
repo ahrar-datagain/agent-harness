@@ -71,7 +71,7 @@ most 200 characters without credentials and private names. For a project's own n
 **A command is about the text that you have read.** `find --json` gives the number of each text, and with `--seen NUMBER` (its
 first 8 digits are enough) `retire` and `add --replaces` do nothing if the note says something else by now. If a command fails
 because the other machine didn't answer, it says which number to use when you run it again. A note with a line that is left
-out has no number there.
+out has no number there, and neither has one that is too long to be read whole.
 
 `--scope project|machine` says which one is meant if a name is there twice. A machine-wide note can be retired by every agent,
 also by one that doesn't get this project's notes.

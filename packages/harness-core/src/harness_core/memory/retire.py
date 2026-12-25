@@ -117,19 +117,36 @@ def write(fd: int, said: Record) -> None:
 
 def read(top: int, name: str) -> Record:
     """What stands in a mark. Nothing, if somebody else has written there: the note is retired all the same."""
-    with folders.below(top, f"{folders.AREA}/{folders.MARKS}") as where:
+    with (
+        contextlib.suppress(FileNotFoundError),
+        folders.below(top, f"{folders.AREA}/{folders.MARKS}") as where,
+    ):
         return (where is not None and _read(where, name)) or Record()
+    return Record()
 
 
 def _read(where: int, name: str) -> Record | None:
+    """The mark of this name. None if the harness has not made it so. Raises `FileNotFoundError` if there is none.
+
+    It is opened once, and all that is said is about that file: while others retire and take back, the same name can be another
+    file a moment later."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-    with contextlib.suppress(OSError, ValueError):
+    try:
         fd = os.open(name, flags, dir_fd=where)
-        try:
-            return record(json.loads(os.read(fd, _FILE_MOST)))
-        finally:
-            os.close(fd)
-    return None
+    except FileNotFoundError:
+        raise
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        said = os.read(fd, _FILE_MOST)
+        # An older harness made it empty.
+        return record(json.loads(said)) if said else Record()
+    except OSError, ValueError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def take(store: stores.Store, rel: str, sha: str) -> bool:
@@ -145,7 +162,7 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
         if where is None:
             return False
         try:
-            if not _ours(where, name):
+            if _read(where, name) is None:
                 raise HarnessError("memory_mark_not_ours")
             mine = f"{name}.{secrets.token_hex(8)}"
             os.rename(name, mine, src_dir_fd=where, dst_dir_fd=where)
@@ -153,23 +170,11 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
             return False
         for taken in filter(_TAKEN.fullmatch, os.listdir(where)):
             with contextlib.suppress(FileNotFoundError):
-                if _ours(where, taken):
+                if _read(where, taken) is not None:
                     # harness: allow-private-unlink The harness's own mark. The note it is about stays.
                     os.unlink(taken, dir_fd=where)
         os.fsync(where)
     return True
-
-
-def _ours(where: int, name: str) -> bool:
-    """Whether it is as the harness made it. An older one made it empty."""
-    info = os.stat(name, dir_fd=where, follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode):
-        return False
-    if not info.st_size or _read(where, name) is not None:
-        return True
-    # If somebody has taken it away since, that is what counts.
-    os.stat(name, dir_fd=where, follow_symlinks=False)
-    return False
 
 
 def inside(

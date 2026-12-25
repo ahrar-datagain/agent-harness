@@ -1334,6 +1334,10 @@ def test_a_note_that_was_not_searched_whole_is_said(
     code, out, _ = run(capsys, "find", "cache", "--json")
     answer = json.loads(out)
     assert code == 0 and not answer["complete"] and said in answer["remarks"]
+    # Nobody has looked through all of it, so nobody gets a number to try a guess on.
+    code, out, _ = run(capsys, "find", "long", "--json")
+    (only,) = json.loads(out)["results"]
+    assert only["path"].endswith("/long.md") and only["number"] is None
 
 
 def test_notes_that_keep_changing_are_no_answer(
