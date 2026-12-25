@@ -27,6 +27,7 @@ GONE: Final[tuple[tuple[str, str], ...]] = (
     ("radar", "SessionEnd"),
     ("scale", "PostToolUse"),
     ("scale", "UserPromptSubmit"),
+    ("places", "PreToolUse"),
     ("handed", "Stop"),
     ("handed", "StopFailure"),
 )

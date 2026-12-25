@@ -12,12 +12,14 @@ readers, messages and the checks required by that project.
 
 | Provider | Event | What is said |
 | --- | --- | --- |
+| Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [where a new thread or helper starts](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) |
 | Claude | `PostToolBatch`: once after a step, with all calls in it, also those that failed | what the owner and others have said (`waiting`), what is new about threads that change the same (`others`), why a message that was sent waits (`sent`), that somebody else changes the same file and what an edit has made worse (`same file`), what can become slow with much data (`scale`), a good moment to sum up (`compact`), where a new ticket belongs (`tickets`) |
 | Claude | `UserPromptSubmit` | the same of others, and which migrations concern this turn (`migrations`) |
 | Claude | `Stop`, `StopFailure` | nothing: whoever began the thread hears that its turn is over |
 | Claude | `SessionEnd`, `PostCompact` | nothing: what the session had claimed is free again, and the advice to sum up begins anew |
 
-**Before a command nothing is asked.** If nobody answered there, the person would see a warning at each command. `SessionStart`
+Placement has up to 14 seconds to prepare a checkout and its files. A late answer is discarded because the original call has
+already gone out. Ordinary commands skip this check. `SessionStart`
 takes no address, and the text of `PreCompact` has to be plain, so both still start a program. So does the hook after a card
 (`waiting`): it takes a password away from an agent that is to get none, and that must not depend on whether somebody listens.
 

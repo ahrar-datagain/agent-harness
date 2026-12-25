@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, paths
+from harness_core import files, paths, places
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import Costs, folder
 
@@ -59,6 +59,7 @@ class Limit(NamedTuple):
 
 LIMITS: Final[Mapping[str, Limit]] = {
     STEP: Limit(),
+    "PreToolUse": Limit(soon=14, waits=15, hard=20, tools=places.MATCHER),
     "UserPromptSubmit": Limit(soon=0.4, waits=1),
     # Whoever waits for this thread reads its last words right after.
     "Stop": Limit(soon=3, waits=4),
@@ -212,7 +213,7 @@ class Front:
                     self.costs.part(row["part"], row["ms"], late)
                     if "said" not in row:
                         continue
-                    if asked.answered and row["said"]:
+                    if asked.answered and row["said"] and asked.event != "PreToolUse":
                         self.late[asked.who].append((time.time(), row["said"]))
                     elif not asked.answered:
                         asked.texts += [row["said"]] if row["said"] else []

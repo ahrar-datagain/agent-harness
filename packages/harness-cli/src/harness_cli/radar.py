@@ -34,12 +34,6 @@ def hook_entry(
     return review_hooks.entry("radar", event, root, is_codex, acp)
 
 
-def places_entry(
-    event: str, root: Path, is_codex: bool, acp: bool = False
-) -> settings.Registration:
-    return review_hooks.entry("places", event, root, is_codex, acp)
-
-
 def waiting_entry(
     event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
@@ -310,8 +304,7 @@ def run_radar(argv: Sequence[str]) -> int:
         # What waits in T3's queue comes and goes with it, in entries of its own.
         first = review_hooks.manage("radar", hook_entry, hook_opts, config)
         second = review_hooks.manage("waiting", waiting_entry, hook_opts, config)
-        third = review_hooks.manage("places", places_entry, hook_opts, config)
-        return max(first, second, third)
+        return max(first, second)
 
     ws = _resolve_ws(ws_arg, config)
     actor = radar.current_actor()

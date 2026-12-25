@@ -18,7 +18,6 @@ from harness_core import compact as compact_core
 from harness_core import (
     handed,
     paths,
-    places,
     radar,
     scale,
     vault_rules,
@@ -34,7 +33,7 @@ from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
 from .probes import Check
 
-Feature = Literal["scale", "ux", "radar", "waiting", "handed", "places"]
+Feature = Literal["scale", "ux", "radar", "waiting", "handed"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
@@ -42,9 +41,8 @@ _MODULES: dict[Feature, str] = {
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
     "handed": "harness_core.handed",
-    "places": "harness_core.places",
 }
-_BESIDE: Final = ("waiting", "handed", "places")
+_BESIDE: Final = ("waiting", "handed")
 """These belong where the radar is, and can be new there."""
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
@@ -111,8 +109,7 @@ def entry(
     handler: dict[str, Any] = {
         "type": "command",
         "command": command,
-        # What a new thread needs has to come to its machine first.
-        "timeout": places.LIMIT_S if feature == "places" else limit(event),
+        "timeout": limit(event),
     }
     if is_codex and feature == "radar":
         handler["statusMessage"] = f"Agent Harness radar ({event})"
@@ -131,8 +128,6 @@ def entry(
             sends = waiting.SENDS if acp or is_codex else ()
             tools = (*sends, waiting.CARD, waiting.CALLS)
             spec["matcher"] = f"^.*({'|'.join(tools)})$"
-        if feature == "places":
-            spec["matcher"] = places.MATCHER
     return settings.Registration(
         native(event),
         # Codex has two of these for one event, so each is known by the whole of its name.
@@ -194,9 +189,6 @@ def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str
         return waiting.ACP_EVENTS if acp else waiting.EVENTS
     if feature == "handed":
         return handed.OTHER_EVENTS if acp or is_codex else handed.EVENTS
-    if feature == "places":
-        # Neither Codex nor Antigravity lets a hook change a call.
-        return () if acp or is_codex else places.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
     events = scale.ACP_EVENTS if acp else scale.EVENTS
@@ -589,7 +581,7 @@ def _until_then(
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
-    family: Literal["radar", "scale", "compact", "waiting", "handed", "places"],
+    family: Literal["radar", "scale", "compact", "waiting", "handed"],
     repair: bool,
     says: Callable[[], _Codex],
 ) -> tuple[Check, bool]:
@@ -604,7 +596,6 @@ def _runtime_check(
     # The waiting messages come and go with the radar.
     of = {
         "waiting": "radar hooks",
-        "places": "radar hooks",
         "radar": "radar hooks",
         "handed": "handed hooks",
     }
@@ -892,8 +883,8 @@ def inspect_runtime_hooks(
             )
             continue
         says = partial(ask, target.path.parent)
-        for family in ("radar", "waiting", "scale", "compact", "handed", "places"):
-            if family in ("compact", "places") and target.provider != "claude":
+        for family in ("radar", "waiting", "scale", "compact", "handed"):
+            if family == "compact" and target.provider != "claude":
                 continue
             if family == "handed" and target.provider == "claude":
                 # That is asked of the listener.

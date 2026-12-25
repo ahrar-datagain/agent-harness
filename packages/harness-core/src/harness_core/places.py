@@ -1,10 +1,7 @@
 """Where a new thread or helper starts. A named machine, a shared checkout or any doubt leaves the call as written."""
 
-import json
 import os
 import subprocess
-import sys
-import time
 from collections import Counter
 from collections.abc import Collection, Mapping
 from contextlib import suppress
@@ -32,10 +29,7 @@ type Row = dict[str, Any]
 
 LAUNCH: Final = "t3_thread_launch"
 DELEGATE: Final = "delegate_task"
-EVENTS: Final = ("PreToolUse",)
 MATCHER: Final = f"^mcp__t3-code__({LAUNCH}|{DELEGATE})$"
-LIMIT_S: Final = 15
-"""How long the call may be held up. Mostly it takes about two seconds, and T3 needs longer than that to begin a thread."""
 TRIP_S: Final = 11.0
 PER_AGENT: Final = 0.35
 """The processors that a running agent uses for its own commands: 22 agents used seven on 25 December 2026."""
@@ -138,7 +132,7 @@ def _answer(call: Row, row: Row) -> Row | None:
     if not row["change"]:
         return None
     said = {
-        "hookEventName": EVENTS[0],
+        "hookEventName": "PreToolUse",
         "updatedInput": call | row["change"],
         "additionalContext": row["line"],
     }
@@ -440,17 +434,3 @@ def _fetch(repo: Path, branch: str) -> None:
             capture_output=True,
             timeout=4,
         )
-
-
-# --- the hook ---------------------------------------------------------------------------------------------------------
-
-
-def hook() -> None:
-    """Before an agent of Claude opens a thread. It never stops the call: at worst it says nothing."""
-    with suppress(HarnessError, OSError, ValueError, KeyError, TypeError):
-        payload: object = json.loads(sys.stdin.buffer.read())
-        thread = os.environ.get("T3CODE_THREAD_ID", "")
-        if thread and isinstance(payload, dict):
-            said = decide(paths.resolve(), cast(Row, payload), thread, time.time())
-            if said:
-                print(json.dumps(said))

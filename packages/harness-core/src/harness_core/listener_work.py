@@ -77,6 +77,16 @@ def _joined(texts: Iterable[str]) -> str:
     return "\n\n".join(filter(None, texts))
 
 
+def _places(ask: Ask) -> str | Row:
+    """Only before a launch or delegation. No answer leaves the call alone."""
+    from harness_core import paths, places
+
+    thread = os.environ.get("T3CODE_THREAD_ID")
+    if not thread:
+        return ""
+    return places.decide(paths.resolve(), ask.payload, thread, time.time()) or ""
+
+
 def _waiting(ask: Ask) -> str:
     """What the owner and others have said meanwhile, and all else that a thread reads between two steps."""
     from harness_core import waiting
@@ -246,6 +256,7 @@ def _dear(ask: Ask) -> str:
 
 
 PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
+    "PreToolUse": (("places", _places),),
     "PostToolBatch": (
         ("commands", _commands),
         ("waiting", _waiting),
