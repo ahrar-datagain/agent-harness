@@ -1104,6 +1104,12 @@ def noted(on: World, thread: str = "t1") -> dict[str, Any]:
     return words.listing(on.config.state, thread, on.base / "nowhere")
 
 
+def leaves(on: World, thread: str) -> dict[str, Any]:
+    """Its list, as a move takes it along."""
+    words.pack(on.config.state, thread, on.here, time.time())
+    return words.leaving(on.config.state, thread, time.time())
+
+
 @pytest.mark.parametrize("tidy", [True, False])
 def test_the_list_goes_along_with_its_thread_and_the_old_machine_says_where_it_is(
     lead: World, tidy: bool
@@ -1195,7 +1201,7 @@ def test_the_same_address_again_does_not_count_anything_twice(lead: World) -> No
     lies = state / "words/arrived"
     lies.mkdir(parents=True)
     lead.use("b")
-    list_ = words.leaving(lead.config.state, record["there"], time.time())
+    list_ = leaves(lead, record["there"])
     lead.use("a")
     about = {"move": "m2", "there": "t1", "words": list_, "at": time.time()}
     (lies / "m2.json").write_text(json.dumps(about))
@@ -1285,7 +1291,7 @@ def test_what_needed_nothing_over_there_is_not_open_again_after_the_way_back(
     lead.use("b")
     [name] = [noted(lead, there)["names"][word] for word in noted(lead, there)["bare"]]
     words.note(lead.config.state, there, [name], nothing=True)
-    list_ = words.leaving(lead.config.state, there, time.time())
+    list_ = leaves(lead, there)
     lead.use("a")
     lies = lead.config.state / "words/arrived"
     lies.mkdir()
