@@ -2670,7 +2670,6 @@ def evaluation_producers(
     history: Sequence[sqlite3.Row] | None = None,
     *,
     work_id: str | None = None,
-    generation: int | None = None,
     _runs: RunModels | None = None,
 ) -> EvaluationProducers:
     """Every contributor excludes its aliases. Writers, submitters and this capture also exclude families.
@@ -2681,11 +2680,10 @@ def evaluation_producers(
     from harness_core import work
 
     wid = str(capture["work_id"]) if work_id is None else work_id
-    gen = int(capture["contract_gen"]) if generation is None else generation
     rows = (
         history
         if history is not None
-        else work.producer_history(config, workspace, wid, gen)
+        else work.producer_history(config, workspace, wid)
         if wid
         else []
     )
@@ -3966,41 +3964,6 @@ def verify_capture_artifacts_on_disk(
     return (len(errors) == 0, errors)
 
 
-def _active_protected_receipt_ids(
-    config: paths.HarnessPaths, workspace: Path
-) -> set[str]:
-    """Read receipt IDs referenced by active work contracts so retention never evicts required evidence."""
-    work_db = config.state / "work" / (radar.workspace_id(workspace) + ".sqlite3")
-    if not work_db.is_file():
-        return set()
-    try:
-        conn = files.open_sqlite(work_db, timeout=0.5)
-    except sqlite3.Error as exc:
-        raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
-    try:
-        tables = {
-            str(r[0])
-            for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        protected: set[str] = set()
-        if "proof_attempts" in tables and "work_items" in tables:
-            rows = conn.execute(
-                """SELECT DISTINCT pa.evidence_ref
-                   FROM proof_attempts pa
-                   JOIN work_items wi ON wi.id = pa.work_id
-                   WHERE wi.status NOT IN ('done', 'landed', 'closed_unverified')
-                     AND pa.evidence_ref != ''"""
-            ).fetchall()
-            protected.update(str(r[0]) for r in rows if r[0])
-        return protected
-    except sqlite3.Error as exc:
-        raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
-    finally:
-        conn.close()
-
-
 def _delete_captures(conn: sqlite3.Connection, kind: str, stale: Iterable[str]) -> None:
     """The store keeps verdicts independently of these rows, including for older callers."""
     v = _VERDICT_TABLES[kind]
@@ -4016,7 +3979,6 @@ def _prune_visual_receipts(
     workspace: Path,
     now: int,
 ) -> None:
-    protected = _active_protected_receipt_ids(config, workspace)
     cutoff = now - RETENTION_DAYS * 86400
     expired_rows = conn.execute(
         "SELECT visual_id FROM visual_receipts WHERE created_at < ? AND state != 'started'",
@@ -4031,10 +3993,9 @@ def _prune_visual_receipts(
            ) WHERE rn > ?""",
         (MAX_VISUAL_RECEIPTS,),
     ).fetchall()
-    stale_ids = (
-        {str(r["visual_id"]) for r in expired_rows}
-        | {str(r["visual_id"]) for r in overflow_rows}
-    ) - protected
+    stale_ids = {str(r["visual_id"]) for r in expired_rows} | {
+        str(r["visual_id"]) for r in overflow_rows
+    }
     if stale_ids:
         _remove_artifacts(
             config, visual_proof_dir(config, workspace), stale_ids, "vis-"
@@ -4768,7 +4729,6 @@ def is_authenticated_capture_pass(
         )
     except HarnessError as exc:
         if exc.code in (
-            "work_contract_changed",
             "work_provenance_incomplete",
             "review_dispatch_mismatch",
         ):
@@ -5551,28 +5511,6 @@ def standing_rejection(
     return verdict if verdict.stands or (own and not holds) else None
 
 
-def invariant_spec_digest(
-    *,
-    kind: str,
-    unit: str = "",
-    route: str = "",
-    observation_key: str = "",
-    spec: Mapping[str, Any] | None = None,
-) -> str:
-    """Canonical SHA-256 digest binding a contract invariant definition to its evaluated walkthrough result."""
-    clean_route = _normalize_visual_route(route) if route.strip() else ""
-    payload = {
-        "kind": kind.strip().lower(),
-        "unit": unit.strip().lower(),
-        "route": clean_route,
-        "observation_key": observation_key.strip(),
-        "spec": dict(spec or {}),
-    }
-    return _sha256_bytes(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    )[:24]
-
-
 @dataclass(frozen=True)
 class CaptureSnapshot:
     record: dict[str, Any]
@@ -6037,11 +5975,6 @@ def compute_walkthrough_manifest_sha(
                 "kind": str(a.get("kind", "")),
                 "ok": bool(a.get("ok")),
                 "unit": str(a.get("unit", "")),
-                **(
-                    {"contract_invariant_digest": str(a["contract_invariant_digest"])}
-                    if a.get("contract_invariant_digest")
-                    else {}
-                ),
             }
             for a in assertions
         ],
@@ -6171,7 +6104,6 @@ def _prune_walkthrough_receipts(
     workspace: Path,
     now: int,
 ) -> None:
-    protected = _active_protected_receipt_ids(config, workspace)
     cutoff = now - RETENTION_DAYS * 86400
     expired_rows = conn.execute(
         "SELECT walkthrough_id FROM walkthrough_receipts WHERE created_at < ? AND state != 'started'",
@@ -6186,10 +6118,9 @@ def _prune_walkthrough_receipts(
            ) WHERE rn > ?""",
         (MAX_WALKTHROUGH_RECEIPTS,),
     ).fetchall()
-    stale_ids = (
-        {str(r["walkthrough_id"]) for r in expired_rows}
-        | {str(r["walkthrough_id"]) for r in overflow_rows}
-    ) - protected
+    stale_ids = {str(r["walkthrough_id"]) for r in expired_rows} | {
+        str(r["walkthrough_id"]) for r in overflow_rows
+    }
 
     # Enforce aggregate byte budget across unprotected finished walkthrough artifact directories.
     root = walkthrough_proof_dir(config, workspace)
@@ -6206,7 +6137,7 @@ def _prune_walkthrough_receipts(
                 if wid in stale_ids:
                     continue
                 running_bytes += _dir_size_bytes(area, wid)
-                if running_bytes > MAX_WALKTHROUGH_STORE_BYTES and wid not in protected:
+                if running_bytes > MAX_WALKTHROUGH_STORE_BYTES:
                     stale_ids.add(wid)
 
     if stale_ids:
@@ -6974,7 +6905,6 @@ def lookup_fresh_walkthrough_receipt(
                 )
         except HarnessError as exc:
             if exc.code not in (
-                "work_contract_changed",
                 "work_provenance_incomplete",
                 "review_dispatch_mismatch",
             ):

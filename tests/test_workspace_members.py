@@ -443,13 +443,13 @@ def test_a_landing_brings_the_commit_of_a_submodule_and_waits_until_it_stands_th
         # Its item is judged by what the root names. That does not stand there yet.
         again = types(3, *apply)
         assert again.startswith("ALREADY APPLIED") and f"Run `{update}`." in again
-        spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
-        assert spec["item"]["status"] == "in_progress"
+        its = work.read_item(cfg, root, ACTOR, item)
+        assert its["status"] == "in_progress"
     subprocess.run(shlex.split(update), check=True, capture_output=True, timeout=20)
     assert git(comp, "rev-parse", "HEAD") == new
     assert types(0, *apply).startswith("ALREADY APPLIED")
-    spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
-    assert spec["item"]["status"] == "landed"
+    its = work.read_item(cfg, root, ACTOR, item)
+    assert its["status"] == "landed"
 
 
 def landed_with_a_submodule(

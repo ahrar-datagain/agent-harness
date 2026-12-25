@@ -488,7 +488,6 @@ def _work(
             "scope_json",
             "last_receipt_id",
             "last_tree_sha",
-            "active_contract_gen",
         )
     )
     # Match the partial work_active_summary index. Ordering by id alone
@@ -586,7 +585,6 @@ def _work(
                 dict(
                     id=item["id"],
                     status=item["status"],
-                    generation=item["active_contract_gen"],
                 )
             )
             if item["thread_id"]:

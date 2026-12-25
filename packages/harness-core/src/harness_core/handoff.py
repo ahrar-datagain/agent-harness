@@ -318,8 +318,6 @@ def _open_work(
             r[0]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        columns = {r[1] for r in db.execute("PRAGMA table_info(work_items)")}
-        generation = "active_contract_gen" if "active_contract_gen" in columns else "0"
         # start can also be a rebind. Only a terminal event ends a verification interval.
         lifecycle = (
             """(SELECT kind FROM work_events WHERE id=(
@@ -333,7 +331,7 @@ def _open_work(
             for r in db.execute(
                 f"""
             SELECT id, thread_id, title, status, synced, last_receipt_id, last_tree_sha,
-                   {generation} AS generation, {lifecycle} AS lifecycle
+                   {lifecycle} AS lifecycle
             FROM work_items w WHERE status NOT IN ('done','landed','closed_unverified')
             AND (?1 IS NULL OR id IN (SELECT value FROM json_each(?1)))
             ORDER BY updated_at DESC,id DESC""",
@@ -351,49 +349,7 @@ def _open_work(
             )
             if event in ("land", "done", "closed_unverified"):
                 item["last_receipt_id"] = item["last_tree_sha"] = ""
-            if full:
-                item.update(criteria=[], evaluation=None)
-        if full and any(r["generation"] for r in rows):
-            _contracts(db, rows, now)
         return rows
-
-
-def _contracts(db: sqlite3.Connection, rows: list[Row], now: int) -> None:
-    by_id = {r["id"]: r for r in rows if r["generation"]}
-    # Indexed top-one lookups inside one statement keep old attempts out of memory.
-    for result in db.execute(
-        """
-        SELECT w.id, k.scope_digest, k.status AS contract_status, c.code, c.text, c.required,
-               c.proof_class, c.invariant_id, p.evidence_kind, p.evidence_ref, p.ok,
-               a.expires_at AS waived_until
-        FROM work_items w
-        LEFT JOIN work_contracts k ON k.work_id=w.id AND k.generation=w.active_contract_gen
-        LEFT JOIN work_criteria c ON c.work_id=k.work_id AND c.generation=k.generation
-        LEFT JOIN proof_attempts p ON p.rowid=(
-          SELECT rowid FROM proof_attempts WHERE work_id=c.work_id AND generation=c.generation
-          AND criterion_code=c.code ORDER BY created_at DESC,rowid DESC LIMIT 1)
-        LEFT JOIN proof_waivers a ON a.rowid=(
-          -- Even after ANALYZE, seek this criterion's newest live group and break ties by rowid.
-          SELECT MAX(rowid) FROM proof_waivers INDEXED BY proof_waivers_lookup
-          WHERE work_id=c.work_id AND generation=c.generation
-          AND criterion_code=c.code AND revoked_at=0 AND expires_at>?
-          GROUP BY created_at ORDER BY created_at DESC LIMIT 1)
-        WHERE w.status NOT IN ('done','landed','closed_unverified') AND w.active_contract_gen>0
-        ORDER BY w.id,c.code""",
-        (now,),
-    ):
-        row = dict(result)
-        item = by_id[row.pop("id")]
-        item["contract_status"] = row.pop("contract_status") or "missing"
-        item["scope_digest"] = row.pop("scope_digest")
-        if row["code"]:
-            ok = row.pop("ok")
-            row["proof"] = (
-                "waived"
-                if row["waived_until"]
-                else ("pending" if ok is None else "proved" if ok else "failed")
-            )
-            item["criteria"].append(row)
 
 
 def _evidence(
@@ -443,30 +399,6 @@ def _evidence(
                 not 0 <= row["age_seconds"] <= receipts.DEFAULT_RECEIPT_MAX_AGE_S
             )
             head["receipt"] = row
-        active = {item["id"]: item for item in items if item["generation"]}
-        if active:
-            scope = {k: v["generation"] for k, v in active.items()}
-            columns = {
-                r["name"] for r in db.execute("PRAGMA table_info(walkthrough_receipts)")
-            }
-            source = (
-                "w.evaluator_identity_source"
-                if "evaluator_identity_source" in columns
-                else "''"
-            )
-            for record in db.execute(
-                f"""
-                SELECT w.work_id,w.walkthrough_id,w.tree_sha,w.environment,w.state,w.ok,
-                       w.review_verdict,{source} AS evaluator_identity_source,
-                       w.cross_provider,w.certified_eligible,w.updated_at
-                FROM json_each(?) j JOIN walkthrough_receipts w ON w.rowid=(
-                  SELECT rowid FROM walkthrough_receipts WHERE work_id=j.key AND contract_gen=j.value
-                  ORDER BY created_at DESC,attempt_seq DESC,rowid DESC LIMIT 1)""",
-                (json.dumps(scope),),
-            ):
-                row = dict(record)
-                row["evaluator_identity_source"] = receipts.identity_source(record)
-                active[row.pop("work_id")]["evaluation"] = row
     return heads
 
 
@@ -737,9 +669,7 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
         "Parity compares local tracking refs. Confirm remote freshness before transfer."
     )
     section("Installed harness and source HEAD", state["runtime"])
-    section(
-        "Open work, contracts, proof and evaluation", [*state["work"], *state["tasks"]]
-    )
+    section("Open work", [*state["work"], *state["tasks"]])
     rows.append(
         "Recorded proof and evaluation are historical. Recheck current coverage before completion."
     )

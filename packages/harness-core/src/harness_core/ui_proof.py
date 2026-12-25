@@ -4026,16 +4026,6 @@ def evaluate_typed_assertions(
                         else f"Independent calculation mismatch ({unit or 'value'}): observed={dec_a}, expected={dec_e}.",
                     }
                 )
-    inv_digests = {
-        str(r.get("id", "")).strip().upper(): str(r["contract_invariant_digest"])
-        for r in assertions
-        if str(r.get("id", "")).strip() and r.get("contract_invariant_digest")
-    }
-    if inv_digests:
-        for res_item in results:
-            dig = inv_digests.get(str(res_item.get("id", "")).strip().upper())
-            if dig:
-                res_item["contract_invariant_digest"] = dig
     return results
 
 
@@ -4636,7 +4626,6 @@ def capture_walkthrough_proof(
     observations_spec: Sequence[Mapping[str, Any]] = (),
     assertions_spec: Sequence[Mapping[str, Any]] = (),
     work_id: str = "",
-    contract_gen: int = 0,
     environment: str = "local",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -4770,82 +4759,14 @@ def capture_walkthrough_proof(
             detail={"count": len(prepared_steps), "max": _MAX_WALKTHROUGH_STEPS},
         )
 
-    # Canonicalize work_id (resolving Colophon keys like `DEMO-77` -> canonical `work_items.id`),
-    # bind active contract generation, and merge required contract invariants into walkthrough assertions!
-    eff_work_id = work_id.strip()
-    eff_contract_gen = int(contract_gen)
-    contract_spec_for_wt: dict[str, Any] | None = None
+    # The item by its own ID, also where its ticket was given.
+    eff_work_id, its_files = work_id.strip(), list[str]()
     if eff_work_id:
         from harness_core import work as work_mod
 
-        contract_spec_for_wt = work_mod.get_contract_spec(
-            config, ws, actor, work_id=eff_work_id
-        )
-        eff_work_id = str(contract_spec_for_wt["item"]["id"])
-        active_gen = int(contract_spec_for_wt["generation"])
-        if eff_contract_gen and eff_contract_gen != active_gen:
-            raise HarnessError(
-                "work_contract_changed", detail={"generation": active_gen}
-            )
-        eff_contract_gen = active_gen
-    elif eff_contract_gen:
-        raise HarnessError("work_item_not_found")
-
-    # Always evaluate contract invariants FIRST from the immutable contract (bound by canonical
-    # `contract_invariant_digest`). Flow or policy assertions that reuse a contract invariant's ID
-    # are REJECTED loudly so an author can never shadow a contract invariant with a trivial check!
-    eff_assertions: list[dict[str, Any]] = []
-    contract_inv_ids: set[str] = set()
-    if contract_spec_for_wt is not None:
-        for inv in cast(
-            list[dict[str, Any]], contract_spec_for_wt.get("invariants", [])
-        ):
-            inv_id = str(inv.get("id", "")).strip().upper()
-            inv_spec = dict(cast(Mapping[str, Any], inv.get("spec") or {}))
-            inv_kind = str(inv.get("kind", "")).strip().lower()
-            inv_unit = str(inv.get("unit", "")).strip()
-            inv_route = str(inv.get("route", "")).strip()
-            inv_obs = str(inv.get("observation_key", "")).strip()
-            inv_dig = receipts.invariant_spec_digest(
-                kind=inv_kind,
-                unit=inv_unit,
-                route=inv_route,
-                observation_key=inv_obs,
-                spec=inv_spec,
-            )
-            merged_inv: dict[str, Any] = dict(inv_spec)
-            merged_inv["id"] = inv_id or str(inv.get("id", ""))
-            merged_inv["kind"] = inv_kind
-            merged_inv["label"] = str(inv.get("label") or merged_inv["id"])
-            merged_inv["contract_invariant_digest"] = inv_dig
-            if inv_unit:
-                merged_inv["unit"] = inv_unit
-            if inv_route:
-                merged_inv["route"] = inv_route
-            if inv_obs and not merged_inv.get("observation"):
-                merged_inv["observation"] = inv_obs
-            if inv_id:
-                contract_inv_ids.add(inv_id)
-            eff_assertions.append(merged_inv)
-
-    for source_label, extra_list in (
-        ("policy", [dict(a) for a in policy.assertions]),
-        ("flow", [dict(a) for a in assertions_spec]),
-    ):
-        for a_dict in extra_list:
-            aid = str(a_dict.get("id", "")).strip().upper()
-            if aid and aid in contract_inv_ids:
-                raise HarnessError(
-                    "contract_invariant_id_collision",
-                    detail={
-                        "id": aid,
-                        "source": source_label,
-                        "hint": "Flow/policy assertions cannot reuse a contract invariant ID; contract invariants are evaluated automatically from the contract.",
-                    },
-                )
-            # Strip any caller-forged digest on non-contract assertions.
-            a_dict.pop("contract_invariant_digest", None)
-            eff_assertions.append(a_dict)
+        its = work_mod.read_item(config, ws, actor, eff_work_id)
+        eff_work_id, its_files = str(its["id"]), cast(list[str], its["files"])
+    eff_assertions = [dict(a) for a in (*policy.assertions, *assertions_spec)]
 
     has_reload = any(step["action"] == "reload" for step in prepared_steps)
     for index, assertion in enumerate(eff_assertions, start=1):
@@ -4882,9 +4803,7 @@ def capture_walkthrough_proof(
     )
 
     # The close of an item looks only at walkthroughs of the repositories it touches.
-    about = list(raw_paths)
-    if contract_spec_for_wt and not about:
-        about = cast(list[str], contract_spec_for_wt["item"]["files"])
+    about = list(raw_paths) or its_files
     target_repo, repo_key = _resolve_repo_for_capture(
         ws, repo_filter, among=receipts.files_by_repository(ws, about).keys() - {""}
     )
@@ -4937,7 +4856,7 @@ def capture_walkthrough_proof(
     certified_eligible = (not no_sandbox) and bool(runtime.get("playwright_trusted"))
 
     ts = int(time.time()) if now is None else now
-    wid_seed = f"wt:{fp.repo}:{fp.tree_sha}:{eff_work_id}:{eff_contract_gen}:{ts}:{secrets.token_hex(4)}"
+    wid_seed = f"wt:{fp.repo}:{fp.tree_sha}:{eff_work_id}:0:{ts}:{secrets.token_hex(4)}"
     walkthrough_id = "wt-" + hashlib.sha256(wid_seed.encode("utf-8")).hexdigest()[:16]
     out_dir = receipts.walkthrough_proof_dir(config, ws) / walkthrough_id
     files.ensure_private_dir(out_dir, base=config.state)
@@ -4955,7 +4874,6 @@ def capture_walkthrough_proof(
         base_url=eff_base_url,
         routes=unique_routes,
         work_id=eff_work_id,
-        contract_gen=eff_contract_gen,
         environment=environment,
         version_url=eff_version_url,
         effective_role=effective_role,
@@ -5143,54 +5061,6 @@ def capture_walkthrough_proof(
         certified_eligible=certified_eligible,
         now=ts,
     )
-    # Phase 4.3: Automatically record walkthrough proof attempts (both pass AND fail!) for matching
-    # `walkthrough` / `api_calc` criteria on the bound active contract so a newer failed walkthrough
-    # immediately invalidates earlier passes, while passing runs only prove criteria whose declared
-    # `invariant_id` / `route` requirements actually passed.
-    auto_proof_attempts: list[dict[str, Any]] = []
-    auto_proof_warnings: list[str] = []
-    if eff_work_id and eff_contract_gen > 0:
-        from harness_core import work as work_mod
-
-        try:
-            spec = work_mod.get_contract_spec(config, ws, actor, work_id=eff_work_id)
-            if int(spec.get("generation", 0) or 0) == eff_contract_gen:
-                contract_invs_by_id = {
-                    str(i.get("id", "")).strip().upper(): i
-                    for i in cast(list[dict[str, Any]], spec.get("invariants", []))
-                    if str(i.get("id", "")).strip()
-                }
-                wt_codes: list[str] = []
-                for c in cast(list[dict[str, Any]], spec.get("criteria", [])):
-                    pclass = str(c.get("proof_class", ""))
-                    if pclass not in ("walkthrough", "api_calc"):
-                        continue
-                    if not overall_ok:
-                        wt_codes.append(str(c["code"]))
-                        continue
-                    sat_ok, _ = work_mod.walkthrough_satisfies_criterion(
-                        final_rec, c, contract_invs_by_id
-                    )
-                    if sat_ok:
-                        wt_codes.append(str(c["code"]))
-                if wt_codes and ((not overall_ok) or certified_eligible):
-                    att = work_mod.record_proof_attempt(
-                        config,
-                        ws,
-                        actor,
-                        work_id=eff_work_id,
-                        criterion_codes=wt_codes,
-                        evidence_kind="walkthrough",
-                        evidence_ref=walkthrough_id,
-                        ok=overall_ok,
-                        note="auto-attached by harness ui walkthrough",
-                        allow_cross_thread=True,
-                        now=ts,
-                    )
-                    auto_proof_attempts.append(att)
-        except HarnessError as exc:
-            auto_proof_warnings.append(f"auto_proof_attempt skipped: {exc.code}")
-
     telemetry.record(
         config,
         ws,
@@ -5213,8 +5083,6 @@ def capture_walkthrough_proof(
         "artifact_dir": str(out_dir),
         "deployment_errors": deployment_errors,
         "receipt": final_rec,
-        "auto_proof_attempts": auto_proof_attempts,
-        "auto_proof_warnings": auto_proof_warnings,
     }
 
 
@@ -5225,7 +5093,6 @@ def evaluate_walkthrough_gate(
     repo_key: str,
     tree_sha: str,
     work_id: str = "",
-    contract_gen: int | None = None,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
     require_deployed: Collection[str] = (),
@@ -5273,7 +5140,6 @@ def evaluate_walkthrough_gate(
             repo=repo_key,
             tree_sha=tree_sha,
             work_id=work_id,
-            contract_gen=contract_gen,
         )
         if tree_sha.strip()
         else None
@@ -5315,7 +5181,6 @@ def evaluate_walkthrough_gate(
         repo=repo_key,
         tree_sha=tree_sha,
         work_id=work_id,
-        contract_gen=contract_gen,
         tree_commits=tree_commits,
         require_deployed=require_deployed,
         policy_base_url=policy.base_url,

@@ -754,7 +754,6 @@ def _close_after_apply(
     there can be none of that name. `repeat` is the command for this very landing again.
     """
     asked = {
-        "require_proof": opts.require_proof,
         "require_walkthrough": opts.require_walkthrough,
         "require_evaluator": opts.require_evaluator,
         "expected_environment": opts.expected_environment,
@@ -966,7 +965,7 @@ def _item_status(
 ) -> str | None:
     """The status an item has now. Empty where there is no such item, None where nobody can tell."""
     try:
-        item = work.get_contract_spec(config, ws, actor, work_id=work_id)["item"]
+        item = work.read_item(config, ws, actor, work_id)
     except HarnessError as exc:
         return "" if exc.code == "work_item_not_found" else None
     except sqlite3.Error, OSError:
@@ -1012,7 +1011,6 @@ def _landing_command(
         ("--check-callers", opts.check_callers),
         ("--require-visual", opts.require_visual),
         ("--require-visual-review", opts.require_visual_review),
-        ("--require-proof", opts.require_proof),
         ("--require-walkthrough", opts.require_walkthrough),
         ("--require-evaluator", opts.require_evaluator),
         ("--json", opts.json),
@@ -1181,11 +1179,6 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         help="Also require a passing multimodal visual review verdict on the Visual Proof Receipt.",
     )
     cli.add_argument(
-        "--require-proof",
-        action="store_true",
-        help="Require active work-item acceptance contract criteria to be satisfied before landing.",
-    )
-    cli.add_argument(
         "--require-walkthrough",
         action="store_true",
         help="Require a fresh sandboxed live QA walkthrough receipt with passing assertions.",
@@ -1303,7 +1296,6 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             require_visual=opts.require_visual,
             require_visual_review=opts.require_visual_review,
             work_id=opts.work_id,
-            require_proof=opts.require_proof,
             require_walkthrough=opts.require_walkthrough,
             require_evaluator=opts.require_evaluator,
             expected_environment=opts.expected_environment,
@@ -1439,18 +1431,6 @@ def _defaults_without_workspace(project: str, command: str) -> str:
     )
 
 
-def _approver_refused(exc: HarnessError, as_json: bool) -> int:
-    """A person reads the sentence. A script reads the tokens."""
-    if "caller_was" not in exc.detail:
-        raise exc
-    hint = work.approver_remedy(exc)
-    if as_json:
-        print(json.dumps({"ok": False, "code": exc.code, **exc.detail, "hint": hint}))
-    else:
-        print(f"{exc}. {hint}")
-    return 1
-
-
 def _ticket_answer(
     exc: colophon_tickets.TicketCallError, ruleset: leak.Ruleset | None
 ) -> str:
@@ -1511,14 +1491,11 @@ def _print_ticket_warnings(res: dict[str, Any]) -> None:
         )
 
 
-# The work actions that act on a named item and take `--allow-cross-thread`. A waiver is not one: it is
-# another party's by design, and refuses the option.
+# The work actions that act on a named item and take `--allow-cross-thread`.
 _OVERRIDE_ACTIONS: Final = (
     "start",
     "verify",
     "submit",
-    "spec",
-    "prove",
     "land",
     "done",
 )
@@ -1541,25 +1518,12 @@ def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
     """What a person can do at a closed work item: the sentence, then each way on with its command.
 
     The commands carry the item's own ID and ticket key and nothing that was typed. Each is one that
-    works for the item as it is: proof is for a criterion, so an item with no contract is told how to give
-    it one; an item is started again from its ticket, so one whose ticket was never made is told how to
-    give it the ticket first, and only an item with neither is told to start a new one.
+    works for the item as it is: an item is started again from its ticket, so one whose ticket was never
+    made is told how to give it the ticket first, and only an item with neither is told to start a new one.
     """
     work_id = str(exc.detail.get("work_id", ""))
     ticket = str(exc.detail.get("ticket", ""))
-    ways = [
-        (
-            "To add proof to it, with the criterion's code and one of --receipt ID, "
-            "--walkthrough ID, --visual ID or --manual",
-            f"harness work prove {work_id} --criterion=CODE",
-        )
-        if exc.detail.get("contract")
-        else (
-            "It has no criterion to add proof to. To give it one, with a code, the class of proof "
-            "it needs (test, visual, walkthrough, api_calc or manual) and its text",
-            f'harness work spec {work_id} --ac "CODE|CLASS|TEXT"',
-        )
-    ]
+    ways: list[tuple[str, str]] = []
     if ticket:
         ways.append(
             (
@@ -1590,17 +1554,13 @@ def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
 
 
 def _print_proof(res: Mapping[str, Any]) -> None:
-    """What the proof matcher says about a criterion's receipt, and what a rejected review was given.
+    """What a rejected review was given.
 
     These lines can name paths of this checkout. They are printed here and are in no
     reason, record or ticket: a decision carries them only for the command that asks
     with `on_screen` (`work.FOR_THE_SCREEN`).
     """
     decision = cast(dict[str, Any], res.get("decision") or {})
-    told = cast(dict[str, dict[str, Any]], decision.get("verification_proof") or {})
-    for code, row in told.items():
-        if row.get("code") and row.get("message"):
-            print(f"    {code}: {row['message']}")
     held = cast(dict[str, dict[str, Any]], decision.get("rejected_reviews") or {})
     for review_id, row in held.items():
         given = ", ".join(row["given"]) or "paths it did not record"
@@ -1710,11 +1670,6 @@ def _say_unrecorded(res: dict[str, Any]) -> None:
         print(
             "  The hand-in is not recorded: this session could not write the harness state."
         )
-
-
-def _say_closed_item(res: Mapping[str, Any]) -> None:
-    if res["closed_item"]:
-        print(f"  {res['closed_item']}")
 
 
 def _older_comments(
@@ -1875,154 +1830,15 @@ def _run_work(
     )
     subm_p.add_argument("--note", default="")
     subm_p.add_argument("--strict", action="store_true")
-    subm_p.add_argument("--require-proof", action="store_true")
     subm_p.add_argument("--require-walkthrough", action="store_true")
     subm_p.add_argument("--require-evaluator", action="store_true")
     subm_p.add_argument("--allow-cross-thread", action="store_true")
     subm_p.add_argument("--no-comment", action="store_true")
 
-    spec_p = sub.add_parser(
-        "spec",
-        parents=[sub_common],
-        help="View or define versioned acceptance criteria, invariants, and visual/spec references on a work item.",
-    )
-    spec_p.add_argument("work_id", nargs="?", default="")
-    spec_p.add_argument(
-        "--ac",
-        action="append",
-        help="Acceptance criterion text (or 'proof_class:text' / 'CODE|proof_class|text'). Repeatable.",
-    )
-    spec_p.add_argument(
-        "--proof-class",
-        default="test",
-        choices=("test", "visual", "walkthrough", "api_calc", "manual"),
-        help="Default proof class for --ac entries (default: test).",
-    )
-    spec_p.add_argument(
-        "--optional",
-        action="store_true",
-        help="Mark newly added --ac entries as optional.",
-    )
-    spec_p.add_argument(
-        "--invariant-file",
-        type=Path,
-        default=None,
-        help="JSON file containing typed invariant definitions (list or {invariants/assertions: [...]}).",
-    )
-    spec_p.add_argument(
-        "--from-file",
-        type=Path,
-        default=None,
-        help="JSON file containing {criteria, invariants, references}.",
-    )
-    spec_p.add_argument(
-        "--screenshot",
-        action="append",
-        help="Approved reference screenshot file path (repeatable).",
-    )
-    spec_p.add_argument(
-        "--spec-url",
-        action="append",
-        help="Approved Colophon or design spec URL (repeatable).",
-    )
-    spec_p.add_argument(
-        "--preview-url",
-        action="append",
-        help="Approved preview/QA URL reference (repeatable).",
-    )
-    spec_p.add_argument(
-        "--ref",
-        action="append",
-        help="Explicit reference as 'kind:uri' (repeatable).",
-    )
-    spec_p.add_argument(
-        "--approved-by",
-        default="",
-        help="A label for the approver. A weaker contract needs a caller that has not worked on "
-        "this item in any role.",
-    )
-    spec_p.add_argument("--source-ref", default="")
-    spec_p.add_argument(
-        "--replace",
-        action="store_true",
-        help="Replace prior generation criteria/invariants/references instead of merging.",
-    )
-    spec_p.add_argument("--allow-cross-thread", action="store_true")
-
-    prove_p = sub.add_parser(
-        "prove",
-        parents=[sub_common],
-        help="Record an immutable proof attempt linking evidence to contract acceptance criteria.",
-    )
-    prove_p.add_argument("work_id", nargs="?", default="")
-    prove_p.add_argument(
-        "--ac",
-        action="append",
-        help="Criterion code(s) (repeatable or comma-separated, e.g. AC-1,AC-2).",
-    )
-    prove_p.add_argument(
-        "--criterion",
-        action="append",
-        default=[],
-        metavar="CODE",
-        help="One criterion code, exactly as the contract has it, also with a comma in it (repeatable).",
-    )
-    prove_p.add_argument(
-        "--walkthrough", default="", help="Walkthrough receipt ID (wt-...)."
-    )
-    prove_p.add_argument(
-        "--visual", default="", help="Visual proof receipt ID (vis-...)."
-    )
-    prove_p.add_argument(
-        "--receipt", default="", help="Verification receipt ID (rcpt-...)."
-    )
-    prove_p.add_argument(
-        "--manual",
-        action="store_true",
-        help="Record manual proof (ONLY valid for proof_class=manual criteria).",
-    )
-    prove_p.add_argument(
-        "--fail",
-        action="store_true",
-        help="Record a failed proof attempt (invalidates earlier passing attempts).",
-    )
-    prove_p.add_argument("--candidate-sha", default="")
-    prove_p.add_argument("--env", default="")
-    prove_p.add_argument("--deployed-frontend-sha", default="")
-    prove_p.add_argument("--deployed-backend-sha", default="")
-    prove_p.add_argument("--deployment-id", default="")
-    prove_p.add_argument("--note", default="")
-    prove_p.add_argument("--allow-cross-thread", action="store_true")
-
-    waive_p = sub.add_parser(
-        "waive",
-        parents=[sub_common],
-        help="Grant or revoke an expiring waiver for a specific acceptance criterion.",
-    )
-    waive_p.add_argument("work_id", nargs="?", default="")
-    waive_p.add_argument(
-        *("--ac", "--criterion"),
-        default="",
-        help="Criterion code to waive, exactly as the contract has it (e.g. AC-2).",
-    )
-    waive_p.add_argument(
-        "--approved-by",
-        default="",
-        help="A label for the approver. The caller itself must not have worked on this item in "
-        "any role. On an item from before roles were recorded, only its stored owner and "
-        "contract authors are known.",
-    )
-    waive_p.add_argument(
-        "--reason", default="", help="Concrete justification for waiver."
-    )
-    waive_p.add_argument("--ttl", default="24h", help="Expiry duration (default: 24h).")
-    waive_p.add_argument("--revoke", default="", help="Revoke an existing waiver ID.")
-    waive_p.add_argument("--allow-cross-thread", action="store_true")
-
     ctx_p = sub.add_parser(
         "context",
         parents=[sub_common],
-        help="Build a compact structural Context Pack (contract, routes, schemas, callers, tests, visual/evidence gaps).",
+        help="Build a compact structural Context Pack (routes, schemas, callers, tests, visual/evidence gaps).",
     )
     ctx_p.add_argument("targets", nargs="*", help="Optional target file paths.")
     ctx_p.add_argument(
@@ -2107,7 +1923,6 @@ def _run_work(
     land_p.add_argument("--transition", default="")
     land_p.add_argument("--note", default="")
     land_p.add_argument("--keep-resources", action="store_true")
-    land_p.add_argument("--require-proof", action="store_true")
     land_p.add_argument("--require-walkthrough", action="store_true")
     land_p.add_argument("--require-evaluator", action="store_true")
     land_p.add_argument("--env", dest="expected_environment", default="")
@@ -2121,14 +1936,13 @@ def _run_work(
     done_p = sub.add_parser(
         "done",
         parents=[sub_common],
-        help="Mark work item done (enforcing contract & walkthrough proof gates) and release Radar claims/locks."
+        help="Mark work item done (enforcing the walkthrough gate) and release Radar claims/locks."
         + _CLOSE_STATES,
     )
     done_p.add_argument("work_id", nargs="?", default="")
     done_p.add_argument("--transition", default="")
     done_p.add_argument("--note", default="")
     done_p.add_argument("--keep-resources", action="store_true")
-    done_p.add_argument("--require-proof", action="store_true")
     done_p.add_argument("--require-walkthrough", action="store_true")
     done_p.add_argument("--require-evaluator", action="store_true")
     done_p.add_argument("--env", dest="expected_environment", default="")
@@ -2216,7 +2030,6 @@ def _run_work(
         in (
             "start",
             "submit",
-            "spec",
             "land",
             "done",
             "sync",
@@ -2452,241 +2265,12 @@ def _run_work(
             )
             for fw in cast(list[str], v.get("flaky_warnings", [])):
                 print(f"  [FLAKY] {fw}")
-            if res["not_tested"]:
-                print(f"  {res['not_tested']}")
             proof = v.get("verification_proof")
             if res["ok"] and proof and proof["grade"] is None:
                 radar_cli.print_unproved(proof)
             if not res["work_id"] and (told := _kept_around(ws, actor)):
                 print(f"  For no work item. {told}")
         return 0 if res["ok"] else 3
-
-    if action == "spec":
-        has_mutations = bool(
-            opts.ac
-            or opts.invariant_file is not None
-            or opts.from_file is not None
-            or opts.screenshot
-            or opts.spec_url
-            or opts.preview_url
-            or opts.ref
-            or opts.replace
-        )
-        if not has_mutations:
-            spec = work.get_contract_spec(config, ws, actor, work_id=opts.work_id)
-            if as_json:
-                print(json.dumps(spec, indent=2))
-            else:
-                print(work.format_contract_spec_text(spec))
-            return 0
-
-        criteria_list: list[dict[str, Any]] = []
-        invariants_list: list[dict[str, Any]] = []
-        references_list: list[dict[str, Any]] = []
-
-        if opts.from_file is not None:
-            if not opts.from_file.is_file():
-                print(f"Contract file not found: {opts.from_file}")
-                return 2
-            raw_doc = json.loads(opts.from_file.read_text(encoding="utf-8"))
-            if isinstance(raw_doc, dict):
-                doc_map = cast(dict[str, Any], raw_doc)
-                criteria_list.extend(
-                    cast(list[dict[str, Any]], doc_map.get("criteria") or [])
-                )
-                invariants_list.extend(
-                    cast(
-                        list[dict[str, Any]],
-                        doc_map.get("invariants") or doc_map.get("assertions") or [],
-                    )
-                )
-                references_list.extend(
-                    cast(list[dict[str, Any]], doc_map.get("references") or [])
-                )
-
-        if opts.invariant_file is not None:
-            if not opts.invariant_file.is_file():
-                print(f"Invariant file not found: {opts.invariant_file}")
-                return 2
-            raw_inv = json.loads(opts.invariant_file.read_text(encoding="utf-8"))
-            if isinstance(raw_inv, list):
-                invariants_list.extend(cast(list[dict[str, Any]], raw_inv))
-            elif isinstance(raw_inv, dict):
-                inv_map = cast(dict[str, Any], raw_inv)
-                invariants_list.extend(
-                    cast(
-                        list[dict[str, Any]],
-                        inv_map.get("invariants") or inv_map.get("assertions") or [],
-                    )
-                )
-
-        valid_classes = {"test", "visual", "walkthrough", "api_calc", "manual"}
-        for raw_ac in opts.ac or ():
-            entry = str(raw_ac).strip()
-            code = ""
-            pclass = str(opts.proof_class)
-            text = entry
-            if "|" in entry:
-                parts = [p.strip() for p in entry.split("|", 2)]
-                if len(parts) == 3 and parts[1].lower() in valid_classes:
-                    code, pclass, text = parts[0], parts[1].lower(), parts[2]
-            elif ":" in entry:
-                prefix, rest = entry.split(":", 1)
-                if prefix.strip().lower() in valid_classes and rest.strip():
-                    pclass, text = prefix.strip().lower(), rest.strip()
-            criteria_list.append(
-                {
-                    "code": code,
-                    "text": text,
-                    "proof_class": pclass,
-                    "required": not bool(opts.optional),
-                }
-            )
-
-        for sp in opts.screenshot or ():
-            references_list.append({"kind": "screenshot", "uri": str(sp).strip()})
-        for su in opts.spec_url or ():
-            references_list.append({"kind": "spec_url", "uri": str(su).strip()})
-        for pu in opts.preview_url or ():
-            references_list.append({"kind": "preview_url", "uri": str(pu).strip()})
-        for rf in opts.ref or ():
-            if ":" in str(rf):
-                rk, ru = str(rf).split(":", 1)
-                references_list.append({"kind": rk.strip(), "uri": ru.strip()})
-            else:
-                references_list.append({"kind": "doc", "uri": str(rf).strip()})
-
-        try:
-            res = work.define_contract(
-                config,
-                ws,
-                actor,
-                work_id=opts.work_id,
-                criteria=criteria_list,
-                invariants=invariants_list,
-                references=references_list,
-                approved_by=opts.approved_by,
-                source_ref=opts.source_ref,
-                replace=opts.replace,
-                allow_cross_thread=opts.allow_cross_thread,
-                ruleset=ruleset,
-            )
-        except HarnessError as exc:
-            return _approver_refused(exc, as_json)
-        res = radar_cli.typed_here(res, ws, config)
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            saved = work.get_contract_spec(config, ws, actor, work_id=res["work_id"])
-            if saved["generation"] != res["generation"]:
-                raise HarnessError("work_contract_changed")
-            print(work.format_contract_spec_text(saved))
-            if res.get("ticket_mark") == "waiting":
-                print(
-                    "  Its ticket does not know of this contract yet, so nobody on another machine does."
-                    " `harness work sync` tells it."
-                )
-            _say_closed_item(res)
-        return 0
-
-    if action == "prove":
-        ev_kind = ""
-        ev_ref = ""
-        if opts.walkthrough:
-            ev_kind, ev_ref = "walkthrough", opts.walkthrough
-        elif opts.visual:
-            ev_kind, ev_ref = "visual", opts.visual
-        elif opts.receipt:
-            ev_kind, ev_ref = "receipt", opts.receipt
-        elif opts.manual:
-            ev_kind, ev_ref = "manual", ""
-        else:
-            print("Provide one of --walkthrough, --visual, --receipt, or --manual.")
-            return 2
-        res = work.record_proof_attempt(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            criterion_codes=[*_split_csv(opts.ac), *opts.criterion],
-            evidence_kind=ev_kind,
-            evidence_ref=ev_ref,
-            candidate_sha=opts.candidate_sha,
-            deployed_frontend_sha=opts.deployed_frontend_sha,
-            deployed_backend_sha=opts.deployed_backend_sha,
-            deployment_id=opts.deployment_id,
-            environment=opts.env,
-            ok=not opts.fail,
-            note=opts.note,
-            allow_cross_thread=opts.allow_cross_thread,
-        )
-        res = radar_cli.typed_here(res, ws, config)
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            codes_s = ", ".join(cast(list[str], res.get("criterion_codes", [])))
-            passed = bool(res.get("passed", False))
-            tag = "OK" if passed else "FAIL"
-            print(
-                f"work prove ({res['work_id']} v{res['generation']}): {tag} "
-                f"[{ev_kind}:{ev_ref or 'manual'}] -> {codes_s}"
-            )
-            _say_closed_item(res)
-        return 0 if bool(res.get("passed", False)) else 3
-
-    if action == "waive":
-        if opts.allow_cross_thread:
-            refused = (
-                "A waiver is always another thread's act, so --allow-cross-thread has nothing "
-                "to allow here. Run the command without it."
-            )
-            # One object under --json, like every other refusal of these commands.
-            print(
-                _refusal_object("work_waive_takes_no_override", refused)
-                if as_json
-                else refused
-            )
-            return 2
-        if opts.revoke:
-            res = work.revoke_waiver(config, ws, opts.revoke)
-            res = radar_cli.typed_here(res, ws, config)
-            if as_json:
-                print(json.dumps(res, indent=2))
-            else:
-                print(
-                    f"Waiver {opts.revoke}: {'revoked' if res['revoked'] else 'not found / already revoked'}"
-                )
-                _say_closed_item(res)
-            return 0 if res["revoked"] else 2
-        if not opts.ac or not opts.reason:
-            print(
-                "Provide --ac and --reason from a distinct approver thread (or --revoke <waiver_id>)."
-            )
-            return 2
-        ttl_s = locks.parse_ttl_seconds(opts.ttl)
-        try:
-            res = work.grant_waiver(
-                config,
-                ws,
-                actor,
-                work_id=opts.work_id,
-                criterion_code=opts.ac,
-                approved_by=opts.approved_by,
-                reason=opts.reason,
-                ttl_seconds=ttl_s,
-            )
-        except HarnessError as exc:
-            return _approver_refused(exc, as_json)
-        res = radar_cli.typed_here(res, ws, config)
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            print(
-                f"Granted waiver {res['waiver_id']} for {res['work_id']} v{res['generation']} "
-                f"{res['criterion_code']} (approved_by={res['approved_by']})"
-            )
-            _say_closed_item(res)
-        return 0
 
     if action == "context":
         ctx = context_pack.build_work_context(
@@ -2792,7 +2376,6 @@ def _run_work(
                 reviewer_model=opts.reviewer_model,
                 note=opts.note,
                 strict=opts.strict,
-                require_proof=opts.require_proof,
                 require_walkthrough=opts.require_walkthrough,
                 require_evaluator=opts.require_evaluator,
                 allow_cross_thread=opts.allow_cross_thread,
@@ -2861,7 +2444,6 @@ def _run_work(
             "note": opts.note,
             "transition": opts.transition,
             "release_resources": not opts.keep_resources,
-            "require_proof": opts.require_proof,
             "require_walkthrough": opts.require_walkthrough,
             "require_evaluator": opts.require_evaluator,
             "expected_environment": opts.expected_environment,
@@ -3168,7 +2750,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "--work-id",
         default="",
-        help="Optional work item ID whose contract & references ground the review/evaluation.",
+        help="Optional work item ID that the review/evaluation is about.",
     )
     cli.add_argument(
         "--screenshots",
@@ -3685,7 +3267,6 @@ def run_ui(argv: Sequence[str]) -> int:
     wt_p.add_argument(
         "--work", dest="work_id", default="", help="Work item ID to bind."
     )
-    wt_p.add_argument("--contract-gen", type=int, default=0)
     wt_p.add_argument("--env", dest="environment", default="local")
     wt_p.add_argument("--version-url", default="")
     wt_p.add_argument("--expected-frontend-sha", default="")
@@ -3875,7 +3456,6 @@ def run_ui(argv: Sequence[str]) -> int:
                 list[dict[str, Any]], flow_doc.get("assertions") or []
             ),
             work_id=opts.work_id or str(flow_doc.get("work_id") or ""),
-            contract_gen=opts.contract_gen,
             environment=opts.environment
             if opts.environment != "local"
             else str(flow_doc.get("environment") or "local"),

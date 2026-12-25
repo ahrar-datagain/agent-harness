@@ -2636,7 +2636,6 @@ def land_branch(
     require_visual: bool = False,
     require_visual_review: bool = False,
     work_id: str = "",
-    require_proof: bool = False,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
     expected_environment: str = "",
@@ -2687,7 +2686,6 @@ def land_branch(
             landed={repo_key: commit},
             lands_on={repo_key: state["line"]} if state["line"] else None,
             before_deployment=True,
-            require_proof=require_proof,
             require_walkthrough=require_walkthrough,
             require_evaluator=require_evaluator,
             expected_environment=expected_environment,
@@ -3056,8 +3054,8 @@ def land_branch(
     if cached_receipt and not verification_proof:
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
-    if cached_receipt and (run_tests or require_proof):
-        if proof_plan.settings_unproved(cached_receipt, gap_only=not require_proof):
+    if cached_receipt and run_tests:
+        if proof_plan.settings_unproved(cached_receipt, gap_only=True):
             missing_tests_error = (
                 verification_proof.get("message")
                 or "Verification settings do not establish proof."
@@ -3201,12 +3199,7 @@ def land_branch(
 
     completion_decision: dict[str, Any] | None = None
     missing_work_id_error = ""
-    if require_proof and not work_id.strip():
-        missing_work_id_error = (
-            "--require-proof requires explicit --work <work_id> "
-            "(will not silently evaluate an unrelated active work item)."
-        )
-    elif work_id.strip() and not absent:
+    if work_id.strip() and not absent:
         if not source_tree_sha:
             missing_work_id_error = (
                 f"Could not resolve git tree SHA for {source_label} ({source_sha[:12]}) "
@@ -3270,20 +3263,12 @@ def land_branch(
         and source_tree_sha
         and predicted_tree_sha != source_tree_sha
         and work_id.strip()
-        and (
-            require_proof
-            or require_walkthrough
-            or require_evaluator
-            or (
-                completion_decision is not None
-                and int(completion_decision.get("contract_gen", 0) or 0) > 0
-            )
-        )
+        and (require_walkthrough or require_evaluator)
     ):
         integrated_tree_drift_error = (
             f"Target ref {target_ref} advanced: predicted integrated tree ({predicted_tree_sha[:12]}) "
             f"differs from verified branch tip ({source_tree_sha[:12]}). "
-            "Rebase and re-verify on the updated target before applying contracted work."
+            "Rebase and re-verify on the updated target before applying it."
         )
 
     verdict = "READY"

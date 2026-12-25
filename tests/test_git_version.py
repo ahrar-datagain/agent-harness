@@ -250,16 +250,6 @@ def test_proof_that_git_cannot_read_names_it(git_is: Says, version: str) -> None
     said = proof_plan.unread_tree()
     assert (f"has Git {OLD}." in said) == (version == OLD)
     assert "heck repository access." in said
-    told = work._no_proof(  # pyright: ignore[reportPrivateUsage]
-        "`harness verify item`",
-        proof_plan.GIT_UNAVAILABLE,
-        {"receipt_id": "rcpt-1"},
-    )
-    assert (f"has Git {OLD}." in told) == (version == OLD)
-    # To run it again is of use only with the newer one.
-    assert told.endswith(
-        ("Then run" if version == OLD else "Run") + " `harness verify item`."
-    )
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])

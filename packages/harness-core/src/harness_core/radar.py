@@ -1825,9 +1825,6 @@ def snapshot(
         config, ws, cfg["session_step_budget"] if advisory else None
     )
     work_summary = work_mod.read_summary(config, ws)
-    contract_pointer = work_mod.read_recovery_pointer(
-        config, ws, thread_id=self_thread or ""
-    )
     active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
@@ -1921,7 +1918,6 @@ def snapshot(
         ],
         **summaries,
         "work": work_summary,
-        "contract_pointer": contract_pointer,
         "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
     }
@@ -2104,7 +2100,6 @@ def build_brief(
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     team = cast(dict[str, Any] | None, data["team"])
     work_summary = cast(dict[str, Any] | None, data.get("work"))
-    contract_pointer = cast(dict[str, Any] | None, data.get("contract_pointer"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
@@ -2244,7 +2239,6 @@ def build_brief(
         and not (team and (advisory or team["decisions"]))
         and not data.get("team_deferred")
         and not work_summary
-        and not contract_pointer
     ):
         return "", data
 
@@ -2326,12 +2320,6 @@ def build_brief(
             lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
     elif data.get("team_deferred"):
         lines.append(TEAM_DEFERRED)
-    if contract_pointer:
-        lines.append(
-            f"Active contract {contract_pointer['work_id']} v{contract_pointer['generation']}: "
-            f"{contract_pointer['unresolved_count']}/{contract_pointer['required_count']} required criteria unresolved, "
-            f"{contract_pointer['reference_count']} approved ref(s). Run `harness work context`."
-        )
     if work_summary and work_summary.get("active_count"):
         unsync = (
             f", {work_summary['unsynced']} pending sync"

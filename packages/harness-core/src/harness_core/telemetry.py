@@ -338,10 +338,8 @@ def summarize(
             "landed": 0,
             "colophon_synced": 0,
             "sync_coverage_pct": None,
-            "contracts_defined": 0,
             "done_blocked": 0,
             "closed_unverified": 0,
-            "proof_attempts": 0,
         },
         "reviews": {
             "consults_routed": 0,
@@ -560,16 +558,16 @@ def summarize(
             base_params,
         ).fetchone()
 
-        # 5. Unified work & Colophon sync coverage + V3.3 contract & proof telemetry
+        # 5. Unified work & Colophon sync coverage
         work_rows = conn.execute(
             f"SELECT kind, meta FROM events "
             f"WHERE {base_where} AND kind IN ("
             f"'work_started', 'work_submitted', 'work_landed', "
-            f"'work_contract_updated', 'work_done_blocked', 'work_closed_unverified', 'work_proof_attempt')",
+            f"'work_done_blocked', 'work_closed_unverified')",
             base_params,
         ).fetchall()
         w_started = w_submitted = w_landed = w_synced = 0
-        w_contracts = w_done_blocked = w_closed_unverified = w_proof_attempts = 0
+        w_done_blocked = w_closed_unverified = 0
         for r in work_rows:
             k = str(r["kind"])
             m = _parse_meta(r["meta"])
@@ -585,14 +583,10 @@ def summarize(
                 w_landed += 1
                 if bool(m.get("colophon_synced", False)):
                     w_synced += 1
-            elif k == "work_contract_updated":
-                w_contracts += 1
             elif k == "work_done_blocked":
                 w_done_blocked += 1
             elif k == "work_closed_unverified":
                 w_closed_unverified += 1
-            elif k == "work_proof_attempt":
-                w_proof_attempts += 1
         w_total_ops = w_started + w_submitted + w_landed
 
         # 5b. Cross-provider consults & review receipts
@@ -733,10 +727,8 @@ def summarize(
             "landed": w_landed,
             "colophon_synced": w_synced,
             "sync_coverage_pct": _pct(w_synced, w_total_ops),
-            "contracts_defined": w_contracts,
             "done_blocked": w_done_blocked,
             "closed_unverified": w_closed_unverified,
-            "proof_attempts": w_proof_attempts,
         },
         "reviews": {
             "consults_routed": r_consults,
@@ -880,10 +872,8 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         wk.get("started")
         or wk.get("submitted")
         or wk.get("landed")
-        or wk.get("contracts_defined")
         or wk.get("done_blocked")
         or wk.get("closed_unverified")
-        or wk.get("proof_attempts")
     ):
         sync_s = (
             f", colophon-sync {wk['sync_coverage_pct']}%"
@@ -891,10 +881,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
             else ""
         )
         ct_parts: list[str] = []
-        if wk.get("contracts_defined"):
-            ct_parts.append(f"contracts={wk['contracts_defined']}")
-        if wk.get("proof_attempts"):
-            ct_parts.append(f"proofs={wk['proof_attempts']}")
         if wk.get("done_blocked"):
             ct_parts.append(f"blocked={wk['done_blocked']}")
         if wk.get("closed_unverified"):
