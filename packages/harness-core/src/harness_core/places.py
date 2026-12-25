@@ -30,6 +30,7 @@ from harness_core import (
     shared,
     threads,
 )
+from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 from harness_core.neighbours_list import World
 from harness_core.places_files import Stays
@@ -46,6 +47,8 @@ PER_AGENT: Final = 0.35
 """The processors that a running agent uses for its own commands: 22 agents used seven on 25 December 2026."""
 NEAR: Final = 0.1
 """If another machine has only so little less to do than this one, the way there isn't worth it."""
+BUSY: Final = 1.0
+"""From here on every processor has something to do, and the machine has no more room."""
 FULL: Final = 97
 TIGHT: Final = 90
 """From so many percent of a limit an account counts as used up, or as nearly so."""
@@ -186,6 +189,7 @@ def _place(
     placed: Collection[Row],
     now: float,
 ) -> Row:
+    rules = places_files.rules(config)
     own, model = threads.about(thread)
     wanted = str(call.get("projectId") or own)
     mine = next(
@@ -226,12 +230,23 @@ def _place(
             return "by the settings here it gets nothing of this project"
         return ""
 
-    nots = {id_: not_there(id_) for id_ in load if id_ != here}
+    nots = {
+        id_: not_there(id_) if id_ in load else "it has an older harness"
+        for id_ in all_.offers
+        if id_ != here
+    }
     able = [id_ for id_, why in nots.items() if not why]
     full = (
         instance not in all_.offers[here]["providers"]
         or _used(all_.offers[here], instance, name, now) >= FULL
     )
+    late = {id_ for id_ in able if all_.offers[id_]["last"]}
+    others = {*able, *({here} & load.keys() if not full else ())} - late
+    if any(worth(id_) < BUSY for id_ in others):
+        nots |= dict.fromkeys(
+            late, "it is the last choice, and there is room elsewhere"
+        )
+        able = [id_ for id_ in able if id_ not in late]
     # Of two that are as good as each other the one with more memory.
     best = min(
         able,
@@ -247,8 +262,12 @@ def _place(
     project = neighbours_place.project_of(all_.offers[best], ids)
     assert project, "a machine without it is not among them"
     text = str(call.get("message") or "")
-    git = {repo: repo for repo in repos.values()}
-    parcel = places_files.named(text, Path(folder), git, Path.home())
+    parcel = places_files.named(
+        text, Path(folder), repos.values(), Path.home(), rules.shut
+    )
+    beside = [*parcel.files, *parcel.own]
+    if beside and Catalog().instances.get(instance) != "claudeAgent":
+        raise Stays(f"only a thread on Claude takes files along ({beside[0].name})")
     ref, origin = str(strategy.get("baseRef") or ""), strategy.get("startFromOrigin")
     asked: Row = {
         **{"project": project["id"], "key": places_trip.key(now)},

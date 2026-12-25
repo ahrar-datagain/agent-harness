@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -757,3 +758,43 @@ def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
     assert not opens(message=f"See {one.root}/app.py")
     assert opens(message="All is in the commit")
     assert not opens(message="Stay", environmentId=one.id)
+
+    # Out of a folder that is shut only that goes which its patterns name, also by a link or with the whole folder.
+    kept, notes = one.home / "kept", one.home / "notes"
+    (kept / "open").mkdir(parents=True)
+    (kept / "open/plan.md").write_text("the plan")
+    (kept / "access.md").write_text("only here")
+    (notes / "way.md").symlink_to(kept / "access.md")
+    (notes / ".env").write_text("A=1")
+    (notes / "key.txt").write_text("ghp_" + "a1B2c3D4e5F6" * 3)
+    said = one.config.host_toml
+    said.parent.mkdir(parents=True, exist_ok=True)
+    said.write_text('[places.shut]\n"~/kept" = ["open/**/*.md"]\n')
+    assert opens(message=f"See {kept}/open/plan.md.")
+    assert (two.home / "kept/open/plan.md").read_text() == "the plan"
+    never = ("kept/access.md", "kept", "notes/way.md", "notes/.env", "notes/key.txt")
+    for name in never:
+        assert not opens(message=f"See {one.home}/{name}."), name
+        assert name == "kept" or not (two.home / name).exists()
+    # Settings that can't be understood let nobody go.
+    said.write_text("[places]\nclosed = true\n")
+    assert not opens(message="All is in the commit")
+    said.unlink()
+    # Files go along only with a thread on Claude.
+    (notes / "list.md").write_text("a list")
+    with monkeypatch.context() as other:
+        kinds = SimpleNamespace(instances={"claudeAgent": "codex"})
+        other.setattr(places, "Catalog", lambda: kinds)
+        assert not opens(message=f"See {notes}/list.md")
+        assert opens(message="All is in the commit")
+    # The last choice gets a thread only once nobody else has room.
+    two.config.host_toml.parent.mkdir(parents=True, exist_ok=True)
+    two.config.host_toml.write_text("[places]\nlast = true\n")
+    monkeypatch.setattr(neighbours_look, "ALL_S", 0.001)
+    for busy, goes in (60, False), (100, True):
+        for machine, much in (two, 0), (one, busy):
+            monkeypatch.setattr(neighbours_place, "_busy", lambda much=much: much)
+            machine.look()
+        one.meets(two)
+        monkeypatch.setattr(machines, "load", load)
+        assert bool(opens(message="All is in the commit")) == goes, busy

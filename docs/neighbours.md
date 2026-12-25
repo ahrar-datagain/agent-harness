@@ -243,7 +243,20 @@ If anything is missing or takes longer than 15 seconds, the call goes out as it 
 take = false
 ```
 
-`not_here` in `[machines.NAME]` holds here too: a project named there doesn't go to that machine.
+`last = true` there makes a machine the last choice: it gets a thread only once no other one has room, for example because it may
+go to sleep. `not_here` in `[machines.NAME]` holds here too: a project named there doesn't go to that machine.
+
+**What never leaves this machine** stands in its `host.toml` as well, each with the patterns of what may go all the same:
+
+```toml
+[places.shut]
+"~/Documents/shop/access" = ["notes/**/*.md"]
+"~/Documents/shop/PASSWORDS.md" = []
+```
+
+A thread whose message names something of that stays, also if it names the whole folder or a link that leads in there. The same holds
+for `.env` files and for a file in which a password or a key stands: the line says which file, never what stands in it. And files go
+along only with a thread on Claude. If `[places]` has something in it that can't be understood, nobody goes.
 
 ## What counts as the same place
 

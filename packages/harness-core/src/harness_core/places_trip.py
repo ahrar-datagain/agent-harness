@@ -34,7 +34,15 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID
-from harness_core.places_files import AREAS, LARGEST, File, Parcel, mark
+from harness_core.places_files import (
+    AREAS,
+    LARGEST,
+    File,
+    Parcel,
+    Stays,
+    has_secret,
+    mark,
+)
 from harness_core.processes import finish_group
 from harness_core.shared import No
 from harness_core.trip import Machine
@@ -84,11 +92,12 @@ def go(
             shared.say(sink, said)
             answer = _heard(name, line)
             silent.cancel()
+            # Before anything is there: with a password in one of them nothing goes.
+            raw = _packed([goods[int(n)] for n in answer["wants"]])
             bring = partial(_bring, config, name, way, asked, stores, limit)
             # Each of them is another repository, so they don't meet.
             for came in [some.submit(bring, str(id_)) for id_ in answer["lacks"]]:
                 came.result()
-            raw = _packed([goods[int(n)] for n in answer["wants"]])
             shared.say(sink, {"size": len(raw)})
             with suppress(BrokenPipeError):
                 files.write_all(sink, raw)
@@ -157,10 +166,16 @@ def _heard(name: str, line: subprocess.Popen[bytes]) -> Row:
 
 
 def _packed(some: list[File]) -> bytes:
+    """The files in one piece. Raises `Stays` if a password or a key stands in one of them, and says only in which."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz", compresslevel=1) as tar:
         for n, one in enumerate(some):
-            tar.add(one.at, arcname=str(n), recursive=False)
+            data = one.at.read_bytes()
+            if has_secret(data):
+                raise Stays(f"a password or a key stands in {one.name[-80:]}")
+            about = tar.gettarinfo(one.at, arcname=str(n))
+            about.size = len(data)
+            tar.addfile(about, io.BytesIO(data))
     return raw.getvalue()
 
 

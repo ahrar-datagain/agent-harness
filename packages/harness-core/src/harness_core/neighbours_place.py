@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from harness_core import host, migration_view, neighbours, neighbours_list, own_changes
+from harness_core import migration_view, neighbours, neighbours_list, own_changes
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import GOES_ON, SETTINGS, World
@@ -79,13 +79,15 @@ def _used(catalog: Catalog, instance: str) -> dict[str, list[float]]:
     }
 
 
-def takes(config: HarnessPaths) -> bool:
-    """Whether agents of other machines may be put here. Every machine says it for itself, and each one does unless its
-    host.toml has `take = false` in `[places]`. In that part with any other word nobody is put here."""
-    with suppress(HarnessError):
-        said = host.settings(config).get("places", {})
-        return said == {} or said == {"take": True}
-    return False
+def _taken(config: HarnessPaths) -> dict[str, bool]:
+    """Whether agents of other machines may be put here, and whether only if no other one has room. Every machine says it for
+    itself. Where that can't be understood, nobody is put there."""
+    from harness_core import places_files
+
+    with suppress(HarnessError, places_files.Stays):
+        said = places_files.rules(config)
+        return {"takes": said.take, "last": said.last}
+    return {"takes": False, "last": False}
 
 
 def offer(
@@ -131,7 +133,7 @@ def offer(
         "providers": ready,
         "links": links,
         "cores": os.cpu_count() or 1,
-        "takes": takes(config),
+        **_taken(config),
         "used": {instance: _used(catalog, instance) for instance in ready},
     }
     return has, known, [git for git in all_ if git not in known]
