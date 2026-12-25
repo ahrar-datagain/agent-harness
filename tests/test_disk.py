@@ -35,6 +35,7 @@ from harness_core import (
     paths,
     radar,
     room,
+    stopped,
     trip,
     waiting,
 )
@@ -52,6 +53,12 @@ DAYS = """305.0 359.6 349.1 357.8 357.8 338.6 338.5 340.4 340.4 346.4 346.2 266.
 122.0 110.0 110.0 104.4 104.4 109.3 109.4 103.3 103.6 83.1 80.1 66.1 65.9 136.0 135.8 109.4 110.2 104.3 107.0 102.1
 102.4 99.7 99.9 96.9 97.0 92.7 92.8 86.3 86.3 78.4 77.5 68.8 68.6 52.0 51.7 163.6 163.7 167.6 167.8 177.3 177.4 188.2
 188.2 186.5 186.4 185.9 185.9 185.7 185.6 180.3 180.2 158.0 157.7 129.4 129.3 87.8 87.2 56.0 55.6 43.7"""
+
+
+@pytest.fixture(autouse=True)
+def nobody_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Else every invented machine would leave a process behind that sleeps for minutes."""
+    monkeypatch.setenv(stopped.OFF, "off")
 
 
 @pytest.fixture
