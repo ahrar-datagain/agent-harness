@@ -605,10 +605,11 @@ def _lock(
         os.close(fd)
 
 
-def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
-    """Whether somebody holds the exclusive lock at this moment, in this process or another. For a reader: it needs
-    no right to write, creates nothing, and a missing file means that nobody holds it. It takes a shared lock for an
-    instant, so whoever takes the exclusive one should wait a moment instead of trying once."""
+def lock_is_held(lock_path: str | os.PathLike[str], *, or_shared: bool = False) -> bool:
+    """Whether somebody holds the exclusive lock at this moment, in this process or another, and with ``or_shared``
+    whether anybody holds the lock in either way. For a reader: it needs no right to write, creates nothing, and a
+    missing file means that nobody holds it. It takes a shared lock for an instant (an exclusive one with
+    ``or_shared``), so whoever takes the lock should wait a moment instead of trying once."""
     try:
         fd = os.open(lock_path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
     except FileNotFoundError:
@@ -616,7 +617,8 @@ def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
     except OSError as exc:
         raise os_error("state_lock", exc, paths=[lock_path]) from None
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_EX if or_shared else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
     except OSError as exc:

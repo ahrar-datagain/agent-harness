@@ -164,6 +164,11 @@ class HarnessPaths:
         return self.config / "history.toml"
 
     @property
+    def disk_toml(self) -> Path:
+        """Whose which folder of this machine is."""
+        return self.config / "disk.toml"
+
+    @property
     def leak_denylist(self) -> Path:
         return self.config / "leak-denylist.txt"
 

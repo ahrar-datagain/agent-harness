@@ -7,12 +7,14 @@ folders are among those.
 
 A file with several names counts once, and so does a folder that is mounted in two places."""
 
+import hashlib
 import os
 import re
 import stat
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -21,7 +23,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import disk, files, host, paths
 from harness_core.errors import HarnessError
 
-__all__ = ["CLOSED", "HELD", "NOBODY", "Rule", "last", "look", "rules"]
+__all__ = ["CLOSED", "HELD", "NOBODY", "Rule", "last", "look", "owners", "rules"]
 
 NOBODY: Final = "Nobody claims this"
 CLOSED: Final = "Can't be read by this user"
@@ -32,6 +34,8 @@ LIMIT_S: Final = 20 * 60
 DEEP: Final = 6
 """Folders are kept by name down to here, below the root and below the home folder. Deeper ones count for them."""
 SHOWN: Final = 40
+_DOCKER_S: Final = 60.0
+"""Docker counts in a service of its own, on which the limits of this run have no hold."""
 _LEAST: Final = 50 << 20
 _SKIPPED: Final = ("CloudStorage", "Mobile Documents")
 """A Mac shows there what lies on a server. Asking for it can wait for the network, and it takes no space here."""
@@ -46,14 +50,18 @@ class Rule(NamedTuple):
 
 
 RULES: Final = (
-    Rule(SYSTEM, "no", ("/", "~/.local")),
+    Rule(
+        SYSTEM,
+        "no",
+        (
+            *("/", "~/.local/bin", "~/.local/lib", "~/.local/opt"),
+            "~/.local/share/claude",
+        ),
+    ),
     Rule(
         NOBODY,
         "",
-        (
-            *("~", "~/.local/share", "~/.local/state"),
-            *("/srv", "/home", "/Users", "/data", "/mnt", "/media"),
-        ),
+        (*("~", "/srv", "/home", "/Users", "/data", "/mnt", "/media"),),
     ),
     Rule("T3", "no", ("~/.t3", "~/.t3-*")),
     Rule("Claude", "no", ("~/.claude",)),
@@ -107,59 +115,76 @@ class _Node(NamedTuple):
     git: bool
 
 
+def owners(config: paths.HarnessPaths) -> dict[str, str]:
+    """What `[owners]` in disk.toml says of this machine: whose a folder is. It is a file of its own, because an older
+    harness beside this one refuses host.toml with a part that it does not know."""
+    raw = host.read(config.disk_toml)
+    try:
+        said: Any = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
+        named: Any = said.pop("owners", {})
+        if said or not all(
+            isinstance(name, str) and name.strip() and at.startswith(("/", "~/"))
+            for at, name in named.items()
+        ):
+            raise ValueError
+    except ValueError, AttributeError:
+        raise HarnessError("disk_settings_invalid", paths=[config.disk_toml]) from None
+    return cast(dict[str, str], named)
+
+
 def rules(config: paths.HarnessPaths) -> list[Rule]:
-    """The rules of the harness, the projects of T3, and what `[disk.owners]` in host.toml says of this machine."""
+    """The rules of the harness, the projects of T3, and a person's own words."""
     from harness_core import threads
 
-    said: Any = host.settings(config).get("disk", {})
-    table = cast(dict[str, Any], said) if isinstance(said, dict) else {"": said}
-    named = table.get("owners", {})
-    owners = cast(dict[str, Any], named) if isinstance(named, dict) else {"": named}
-    if table.keys() - {"owners"} or not all(
-        isinstance(name, str) and name.strip() and at.startswith(("/", "~/"))
-        for at, name in owners.items()
-    ):
-        raise HarnessError("disk_settings_invalid")
     found = [*RULES]
     projects, _ = threads.for_work()
     for _, at in projects:
         # The home folder as a project would claim all that nobody claims.
         if Path(at) not in (config.home, Path("/")):
-            found.append(Rule(f"Project {Path(at).name}", "partly", (at,)))
-    for at, name in owners.items():
+            found.append(_project(at, config.home))
+    for at, name in owners(config).items():
         found.append(Rule(name, "partly", (at,)))
     return found
+
+
+def _project(at: str, home: Path) -> Rule:
+    """By its whole path: many projects have a folder with the same name in them."""
+    inside = at.startswith(f"{home}/")
+    return Rule(f"Project ~{at[len(str(home)) :]}" if inside else f"Project {at}", "partly", (at,))  # fmt: skip
 
 
 def _matcher(
     config: paths.HarnessPaths, some: Iterable[Rule]
 ) -> Callable[[str], Rule | None]:
     """The rule for exactly this folder. A later one wins, so a person's own word counts most."""
-    exact: dict[str, Rule] = {}
-    wild: list[tuple[re.Pattern[str], Rule]] = []
-    for rule in some:
+    exact: dict[str, tuple[int, Rule]] = {}
+    wild: list[tuple[int, re.Pattern[str], Rule]] = []
+    for number, rule in enumerate(some):
         for at in rule.paths:
             text = str(config.home) + at[1:] if at.startswith("~") else at
+            text = text.rstrip("/") or "/"
             if "*" in text:
-                parts = map(re.escape, text.split("*"))
-                wild.append((re.compile("[^/]*".join(parts)), rule))
+                form = "[^/]*".join(map(re.escape, text.split("*")))
+                wild.append((number, re.compile(form), rule))
             else:
-                exact[text.rstrip("/") or "/"] = rule
+                exact[text] = number, rule
 
     def rule_for(path: str) -> Rule | None:
-        if found := exact.get(path):
-            return found
-        return next((rule for form, rule in wild if form.fullmatch(path)), None)
+        found = [(number, rule) for number, form, rule in wild if form.fullmatch(path)]
+        if path in exact:
+            found.append(exact[path])
+        return max(found, key=lambda one: one[0])[1] if found else None
 
     return rule_for
 
 
 def _roots(home: Path) -> list[tuple[str, str]]:
-    """Where to begin, and what to leave out of the names. A Mac keeps all that can change on a disk of its own."""
+    """Where to begin, and what that is called. The home folder can be a link, and a Mac keeps all that can change on a disk
+    of its own."""
     data = "/System/Volumes/Data"
     if sys.platform == "darwin" and os.path.isdir(data):
-        return [(data + str(home), data), (data, data)]
-    return [(str(home), ""), ("/", "")]
+        return [(data + os.path.realpath(home), str(home)), (data, "")]
+    return [(os.path.realpath(home), str(home)), ("/", "")]
 
 
 class _Walk:
@@ -172,8 +197,8 @@ class _Walk:
         self.newest: list[float] = []
         self.files = 0
         self.closed: list[str] = []
-        # Folders whose number is too small, because time ran out below them.
-        self.cut: set[int] = set()
+        self.cut = False
+        self.device = 0
         self._linked: set[tuple[int, int]] = set()
         self._entered: set[tuple[int, int]] = set()
 
@@ -181,23 +206,30 @@ class _Walk:
         inside = path == self.home or path.startswith(self.home + "/")
         return path[len(self.home) :].count("/") if inside else path.count("/")
 
-    def go(self, start: str, prefix: str) -> None:
+    def go(self, start: str, called: str) -> None:
+        if self.cut:
+            return
         try:
             info = os.lstat(start)
         except OSError:
             return
-        name = start[len(prefix) :] or "/"
-        stack = [(start, self._node(name, -1, info), True)]
+        self.device = self.device or info.st_dev
+        # The same place under its other name, if the home folder is a disk of its own or a link.
+        if (info.st_dev, info.st_ino) in self._entered:
+            return
+        cut = len(start.rstrip("/"))
+        stack = [(start, self._node(called or "/", -1, info), True)]
         while stack:
-            path, at, kept = stack.pop()
             if self.ends():
-                self.cut.update(node for _, node, _ in [*stack, (path, at, kept)])
+                self.cut = True
                 return
+            path, at, kept = stack.pop()
+            named = called + path[cut:].rstrip("/")
             try:
                 with os.scandir(path) as entries:
-                    self._folder(entries, info.st_dev, path, prefix, at, kept, stack)
+                    self._folder(entries, info.st_dev, named, at, kept, stack)
             except OSError:
-                self.closed.append(path[len(prefix) :])
+                self.closed.append(named)
 
     def _node(self, name: str, above: int, info: os.stat_result) -> int:
         self._entered.add((info.st_dev, info.st_ino))
@@ -210,14 +242,12 @@ class _Walk:
         self,
         entries: Iterable[os.DirEntry[str]],
         device: int,
-        path: str,
-        prefix: str,
+        named: str,
         at: int,
         kept: bool,
         stack: list[tuple[str, int, bool]],
     ) -> None:
         size, newest = 0, self.newest[at]
-        named = path[len(prefix) :].rstrip("/")
         deeper = kept and self._deep(named) < DEEP
         for entry in entries:
             if kept and entry.name == ".git":
@@ -231,7 +261,7 @@ class _Walk:
                 continue
             if inside:
                 key = (info.st_dev, info.st_ino)
-                if entry.name in _SKIPPED or deeper and key in self._entered:
+                if entry.name in _SKIPPED or key in self._entered:
                     continue
                 if deeper:
                     node = self._node(f"{named}/{entry.name}", at, info)
@@ -261,44 +291,60 @@ def look(
     roots: Iterable[tuple[str, str]] | None = None,
     now: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """Read the disk once, keep what it says, and return it."""
+    """Read the disk once, keep what it says, and return it. Only one at a time: two would read all of it twice."""
+    files.ensure_private_dir(disk.folder(config))
+    try:
+        with files.exclusive_lock(disk.folder(config) / ".look", timeout_s=0):
+            return _look(config, limit_s, [*(roots or _roots(config.home))], now)
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            raise
+        raise HarnessError("disk_look_at_work") from None
+
+
+def _look(
+    config: paths.HarnessPaths,
+    limit_s: float,
+    roots: list[tuple[str, str]],
+    now: Callable[[], float],
+) -> dict[str, Any]:
     began = now()
     some = rules(config)
     walk = _Walk(config.home, began, lambda: now() - began > limit_s)
-    places = [*(roots or _roots(config.home))]
-    for start, prefix in places:
-        walk.go(start, prefix)
+    for start, called in roots:
+        walk.go(start, called)
     size, used, free = disk.space(config)
-    said = _sorted(config, walk, some)
-    owners = cast(list[dict[str, Any]], said["owners"])
-    open_ = held(os.stat(places[0][0]).st_dev)
-    if open_:
-        owners.append(_row(HELD, "yes", open_))
-    docker = next((row for row in owners if row["owner"] == DOCKER), None)
-    # Its folders belong to root. What it says of itself is better than nothing, and no better than that.
-    if (told := docker_says()) > (docker["size"] if docker else 0):
-        owners[:] = [row for row in owners if row is not docker]
-        owners.append(_row(DOCKER, "partly", told) | {"told": True})
-    owners.sort(key=lambda row: -row["size"])
-    closed = max(0, used - sum(row["size"] for row in owners))
-    said |= {"at": round(began), "took": round(now() - began, 1), "files": walk.files}
-    said |= {"size": size, "used": used, "free": free, "closed": closed}
-    said |= {"cut": bool(walk.cut)}
+    rows = _sorted(config, walk, some)
+    if open_ := held(walk.device):
+        rows.append(_row(HELD, "yes", open_))
+    # Where its folders are closed to this user, what Docker says of itself is better than nothing, and no better.
+    own = next(rule.paths for rule in RULES if rule.owner == DOCKER)
+    left = limit_s - (now() - began)
+    if not walk.cut and left > 0 and {*own} & {*walk.closed}:
+        if told := docker_says(min(_DOCKER_S, left)):
+            rows = [row for row in rows if row["owner"] != DOCKER]
+            rows.append(_row(DOCKER, "partly", told) | {"told": True})
+    rows.sort(key=lambda row: -row["size"])
+    closed = max(0, used - sum(row["size"] for row in rows))
+    said: dict[str, Any] = {"at": round(began), "took": round(now() - began, 1)}
+    said |= {"files": walk.files, "size": size, "used": used, "free": free}
+    said |= {"cut": walk.cut, "closed": closed, "owners": rows}
     # The outermost ones are enough, and the largest is not known.
     said["closed_folders"] = sorted(walk.closed, key=lambda p: (p.count("/"), p))[:200]
-    files.ensure_private_dir(disk.folder(config))
     files.update_state(disk.folder(config) / "look.json", lambda _: said)
-    sizes = {row["owner"]: row["size"] for row in owners}
-    cut = [row["owner"] for row in owners if row["cut"]] + [CLOSED] * bool(walk.cut)
-    sums = {"at": round(began), "used": used, "owners": {**sizes, CLOSED: closed}}
-    disk.note(config, now(), {**sums, "cut": cut})
+    sizes = {row["owner"]: row["size"] for row in rows} | {CLOSED: closed}
+    by = repr((RULES, sorted(owners(config).items())))
+    sums: dict[str, Any] = {"at": round(began), "used": used}
+    sums |= {"cut": walk.cut, "owners": sizes}
+    sums["rules"] = hashlib.sha256(by.encode()).hexdigest()[:12]
+    disk.note(config, now(), sums)
     return said
 
 
 def _row(owner: str, again: str, size: int = 0) -> dict[str, Any]:
     return {
         **{"owner": owner, "again": again, "size": size},
-        **{"cut": False, "newest": 0.0, "folders": list[Any]()},
+        **{"newest": 0.0, "folders": list[Any]()},
     }
 
 
@@ -319,7 +365,7 @@ def held(device: int, proc: Path = Path("/proc")) -> int:
     return sum(seen.values())
 
 
-def docker_says(limit_s: float = 120) -> int:
+def docker_says(limit_s: float) -> int:
     """What Docker says it takes, or zero where there is none or this user may not ask."""
     try:
         done = subprocess.run(
@@ -338,7 +384,7 @@ def docker_says(limit_s: float = 120) -> int:
 
 def _sorted(
     config: paths.HarnessPaths, walk: _Walk, some: Iterable[Rule]
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     """Every folder's own size goes to the owner of the nearest rule above it."""
     rule_for = _matcher(config, some)
     system, nobody = RULES[0], RULES[1]
@@ -351,28 +397,27 @@ def _sorted(
         above = whose[node.above] if node.above >= 0 else None
         if found is None and node.git and above is nobody:
             # Somebody's project, though T3 does not know it.
-            found = Rule(f"Project {Path(node.path).name}", "partly", ())
+            found = _project(node.path, config.home)
         whose.append(found or above or system)
     for at in range(len(walk.nodes) - 1, -1, -1):
         above = walk.nodes[at].above
         if above >= 0 and whose[above].owner == whose[at].owner:
             whole[above] += whole[at]
             newest[above] = max(newest[above], newest[at])
-    owners: dict[str, dict[str, Any]] = {}
+    found_: dict[str, dict[str, Any]] = {}
     for at, node in enumerate(walk.nodes):
         rule = whose[at]
-        row = owners.setdefault(
+        row = found_.setdefault(
             rule.owner,
             _row(rule.owner, rule.again),
         )
         row["size"] += walk.sizes[at]
-        row["cut"] = row["cut"] or at in walk.cut
         row["newest"] = max(row["newest"], walk.newest[at])
         row["folders"].append((whole[at], node.path, round(newest[at])))
-    for row in owners.values():
+    for row in found_.values():
         row["newest"] = round(row["newest"])
         row["folders"] = _largest(row["folders"])
-    return {"owners": [*owners.values()]}
+    return [*found_.values()]
 
 
 def _largest(rows: list[tuple[int, str, int]]) -> list[dict[str, Any]]:

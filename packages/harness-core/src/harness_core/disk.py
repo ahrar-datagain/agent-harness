@@ -11,7 +11,6 @@ busy day after it is no alarm. What goes within 24 hours counts by itself only i
 tried on 49 days of a machine that got tight three times (`tests/test_disk.py` has them)."""
 
 import os
-import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
@@ -19,7 +18,7 @@ from statistics import median
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import files, host, paths
-from harness_core.errors import HarnessError, render
+from harness_core.errors import HarnessError
 
 __all__ = [
     "GB",
@@ -32,7 +31,6 @@ __all__ = [
     "others",
     "read",
     "space",
-    "told",
     "words",
 ]
 
@@ -51,8 +49,6 @@ _CLEARED: Final = 0.05
 """When this part of the disk has become free from one day to the next, somebody has cleaned up."""
 WARN_DAYS: Final = 5
 _LOOKS: Final = 60
-ERRORS: Final = (OSError, HarnessError, ValueError, KeyError, TypeError)
-"""What can go wrong with a record that something else has changed."""
 
 type Level = Literal["", "soon", "now"]
 type Reading = tuple[float, int]
@@ -170,7 +166,7 @@ def gb(size: float) -> str:
 
 def words(date: Date, size: int, free: int, need: int = 0) -> str:
     """How it stands, in two sentences at most."""
-    what = " for its next update" if date.floor == need else ""
+    what = " for its next update" if need and date.floor == need else ""
     who = "T3 needs" if what else "should stay free"
     amount = f"{gb(date.floor)} GB"
     keeps = f"{who} {amount}{what}" if what else f"{amount} {who}"
@@ -179,90 +175,85 @@ def words(date: Date, size: int, free: int, need: int = 0) -> str:
         return f"{said}, and {keeps}."
     if date.a_day < GB / 2 or date.days > 60:
         return f"{said}."
-    days = "less than a day" if date.days < 1 else f"about {date.days:.0f} days"
+    n = round(date.days)
+    days = "less than a day" if date.days < 1 else f"about {n} day{'s'[: n > 1]}"
     return f"{said}. {gb(date.a_day)} GB go in a day, so in {days} it is too full: {keeps}."
 
 
 def grown(looks: Sequence[Mapping[str, Any]]) -> tuple[float, dict[str, int]]:
     """What each owner took since a look about a week ago, or since the oldest that is a day away. The first number says
-    how many days that is, and is zero if there is nothing to compare."""
-    if not looks:
+    how many days that is, and is zero if there is nothing to compare.
+
+    A look for which the time ran out is compared with none: nobody knows which of its numbers are whole. Neither is one
+    by other rules, because there the same folder can have had another owner."""
+    if not looks or looks[-1].get("cut"):
         return 0.0, {}
     last = looks[-1]
-    before = [row for row in looks if last["at"] - row["at"] >= 0.8 * DAY]
+    before = [
+        row
+        for row in looks
+        if last["at"] - row["at"] >= 0.8 * DAY
+        and not row.get("cut")
+        and row.get("rules") == last.get("rules")
+    ]
     if not before:
         return 0.0, {}
     then = min(before, key=lambda row: abs(last["at"] - row["at"] - 7 * DAY))
-    # What time ran out for is smaller than it really is, then or now. It says nothing about growth.
-    unsure = {*last.get("cut", ()), *then.get("cut", ())}
-    of = {
-        name: size - then["owners"].get(name, 0)
-        for name, size in last["owners"].items()
-        if name not in unsure
-    }
+    of = {name: n - then["owners"].get(name, 0) for name, n in last["owners"].items()}
     return (last["at"] - then["at"]) / DAY, of
 
 
-def others(config: paths.HarnessPaths) -> list[str]:
-    """What else is nearly full: any other disk of this machine, or the number of files that the disk can hold."""
-    found: list[str] = []
-    seen = {os.stat(config.home).st_dev}
-    home = os.statvfs(config.home)
-    if home.f_files and home.f_favail < home.f_files * _LEAST:
-        found.append("The disk can take hardly any more files, however small.")
+def others(
+    config: paths.HarnessPaths, mounts: Path = Path("/proc/self/mounts")
+) -> list[str]:
+    """What else is nearly full: any other disk of this machine, or the number of files that a disk can hold."""
+    home = os.stat(config.home).st_dev
+    disks = {home: ("The disk", os.statvfs(config.home))}
     try:
-        mounts = Path("/proc/self/mounts").read_text().splitlines()
+        rows = mounts.read_text().splitlines()
     except OSError:
-        return found
-    for row in mounts:
+        rows = []
+    for row in rows:
         source, at, kind, *_ = row.split(" ")
         at = at.replace("\\040", " ")
         # A Windows disk stands there as 9p. Loop devices are always full, because nothing is ever written to them.
         real = source.startswith("/dev/") and not source.startswith("/dev/loop")
-        if not (real or kind in ("9p", "drvfs") or at == "/dev/shm"):
+        if real or kind in ("9p", "drvfs") or at == "/dev/shm":
+            with suppress(OSError):
+                disks.setdefault(os.stat(at).st_dev, (at, os.statvfs(at)))
+    found: list[str] = []
+    for device, (name, said) in disks.items():
+        if said.f_flag & os.ST_RDONLY:
             continue
-        with suppress(OSError):
-            device, said = os.stat(at).st_dev, os.statvfs(at)
-            if device in seen or not said.f_blocks:
-                continue
-            seen.add(device)
-            if (
-                said.f_bavail < said.f_blocks * _LEAST
-                and not said.f_flag & os.ST_RDONLY
-            ):
-                free = gb(said.f_bavail * said.f_frsize)
-                found.append(
-                    f"{at} has {free} of {gb(said.f_blocks * said.f_frsize)} GB free."
-                )
+        if said.f_files and said.f_favail < said.f_files * _LEAST:
+            found.append(f"{name} can take hardly any more files, however small.")
+        if device != home and said.f_bavail < said.f_blocks * _LEAST:
+            free, size = said.f_bavail * said.f_frsize, said.f_blocks * said.f_frsize
+            found.append(f"{name} has {gb(free)} of {gb(size)} GB free.")
     return found
 
 
 def paused(config: paths.HarnessPaths) -> bool:
-    """Whether somebody holds the pause file of this machine. Then nothing heavy starts, and a look is heavy."""
+    """Whether somebody holds the pause file of this machine. Then nothing heavy starts, and a look is heavy. The file is
+    always there. Only its lock says something, and whoever pauses takes a shared one (`docs/room.md`)."""
     room: Any = host.settings(config).get("room", {})
     file: Any = (
         cast(dict[str, Any], room).get("pause_file") if isinstance(room, dict) else None
     )
-    return isinstance(file, str) and host.place(config, file).exists()
-
-
-def told(config: paths.HarnessPaths) -> str:
-    """The same line for whoever has come for something else. It keeps nothing and never fails."""
-    try:
-        return line(config, keep=False)
-    except ERRORS as exc:
-        return f"Disk warning · {render(exc)}"
+    if not isinstance(file, str) or not file.startswith(("/", "~/")):
+        return False
+    return files.lock_is_held(host.place(config, file), or_shared=True)
 
 
 def line(
-    config: paths.HarnessPaths, now: float | None = None, *, keep: bool = True
+    config: paths.HarnessPaths, said: Mapping[str, Any], now: float, *, keep: bool
 ) -> str:
-    """One line for the start of a session, or nothing if nobody has to do anything."""
-    now = time.time() if now is None else now
-    said = read(config)
-    # On a full disk nothing can be kept, and a session that may only read keeps nothing either. Both say the same.
-    with suppress(OSError, HarnessError):
-        said = note(config, now) if keep else said
+    """Whether the disk is too full, or soon is, by what was `read` of it. Nothing if nobody has to do anything."""
+    rows = said["free"]
+    if keep and (not rows or not 0 <= now - rows[-1][0] < EVERY_S):
+        # On a full disk nothing can be kept, and a session that may only read keeps nothing either. Both say the same.
+        with suppress(OSError, HarnessError):
+            said = note(config, now)
     size, _, free = space(config)
     rows = cast(list[Reading], said["free"])
     date = judge(rows, size, free, floor(config, size), now)

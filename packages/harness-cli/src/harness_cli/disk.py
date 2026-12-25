@@ -13,8 +13,9 @@ from harness_core import disk, disk_cleaners, disk_look, disk_night, paths
 from harness_core.errors import HarnessError, render
 
 _HINTS = {
-    "disk_settings_invalid": 'In host.toml, [disk.owners] says whose a folder is, for example "~/archive" = "Old papers". '
-    "Nothing else belongs into [disk]. See docs/disk.md.",
+    "disk_settings_invalid": 'In disk.toml, [owners] says whose a folder is, for example "~/archive" = "Old papers". '
+    "Nothing else belongs into this file. See docs/disk.md.",
+    "disk_look_at_work": "Somebody looks at this disk already. `harness disk` shows it when it is done.",
     "disk_not_installed": "The timer calls the installed harness, so set it up with it: ~/.local/bin/harness disk hourly --apply",
     "disk_unit_foreign": "A file with the name of our timer or its service was not written by this command. Look at it first.",
     "disk_timer_on": "The timer could not be switched off, or nobody could say whether it is. Its files are still there. "
@@ -117,6 +118,8 @@ def _run(args: argparse.Namespace) -> int:
         return _hourly(args, config)
     if args.command == "cleaned":
         return _cleaned(args, config)
+    # A wrong setting is said now, and not by a look in the middle of the night.
+    disk_look.owners(config)
     if args.command == "look":
         disk_look.look(config, limit_s=max(0.0, args.minutes * 60))
     now = time.time()
@@ -185,7 +188,7 @@ def _show(
     since = f"in {days:.0f} days" if days else "grown"
     print(f"\n{'GB':>6}  {since:>10}  {'again?':<7} whose")
     for row in rows:
-        size = f"{'>' if row['cut'] else ''}{disk.gb(row['size'])}"
+        size = f"{'>' if last['cut'] else ''}{disk.gb(row['size'])}"
         name = row["owner"] + (", by its own word" if row.get("told") else "")
         print(f"{size:>6}  {_more(of, row['owner']):>10}  {row['again']:<7} {name}")
         if row["owner"] == disk_look.NOBODY:
@@ -204,9 +207,10 @@ def _show(
         if shown:
             print(f"{'':>27}  {shown}{more}")
     _cleaners(config, now)
-    if any(row["cut"] for row in last["owners"]):
+    if last["cut"]:
         print(
-            "\n> means at least: the time ran out before all of it was read. `harness disk look --minutes 60` reads on longer."
+            "\n> The time ran out, so every number means at least, and owners can be missing. "
+            "`harness disk look --minutes 60` reads on longer."
         )
     print(
         '\nagain? says whether it can be made or fetched again. The folders of one owner: harness disk --owner "NAME"'

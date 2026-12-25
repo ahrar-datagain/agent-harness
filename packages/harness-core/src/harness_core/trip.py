@@ -40,7 +40,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from harness_core import content, fs, parts, paths, results, tools
+from harness_core import content, disk_said, fs, parts, paths, results, tools
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 from harness_core.room import Room
@@ -102,6 +102,8 @@ CODE: Final = (
     "clock",
     "content",
     "disk",
+    "disk_cleaners",
+    "disk_said",
     "errors",
     "files",
     "fs",
@@ -114,6 +116,7 @@ CODE: Final = (
     "run_service",
     "tools",
     "trip",
+    "user_timer",
 )
 
 # All that is said through a shell there. Everything a caller typed goes through the line, as data. The new folder
@@ -646,7 +649,9 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
             )
             return look_here(paths.resolve(), Size(*job["look"]))
         except HarnessError as error:
-            return {"unreachable": error.code, "obstacle": error.code}
+            # A Mac gives nothing to runs, and its disk can be full all the same.
+            full = disk_said.told(paths.resolve(), keep=False)
+            return {"unreachable": error.code, "obstacle": error.code, "disk": full}
     trouble, stop = list[str](), Stop()
     turn: parts.Turn | None = None
     if job["shared"]:

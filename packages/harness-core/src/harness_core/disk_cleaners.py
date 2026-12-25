@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Final, cast
 
-from harness_core import disk, files, paths, threads
+from harness_core import disk, files, paths
 from harness_core.errors import HarnessError
 
 __all__ = ["amount", "read", "report", "retire", "trouble"]
@@ -49,7 +49,8 @@ def report(
     """Keep what a cleaner says at the end of a run. `could` is what it left, though its rules would let it go."""
     if not NAME.fullmatch(name) or not every > 0:
         raise HarnessError("disk_cleaner_invalid")
-    why = threads.one_line(refused, 200)
+    why = " ".join(refused.split())
+    why = f"{why[:199]}…" if len(why) > 200 else why
 
     def keep(said: Any) -> Any:
         if name not in said and len(said) >= MOST:

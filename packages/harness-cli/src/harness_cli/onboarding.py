@@ -357,6 +357,26 @@ def _history_checks() -> list[Check]:
     return [text, Check("workspace", "workspace.history_timer", "you", message, step)]
 
 
+def _disk_checks() -> list[Check]:
+    """The hourly run that watches the disk, only where it is set up."""
+    from harness_core import disk_night
+
+    try:
+        timer = disk_night.timer()
+    except HarnessError as exc:
+        timer = exc.code
+    if timer in ("none", "ok"):
+        return []
+    words = {
+        "old": "The timer that watches the disk is not as this version writes it.",
+        "off": "The timer that watches the disk is switched off or does not run.",
+        "elsewhere": "The timer that watches the disk looks in other folders than this session does.",
+    }
+    message = words.get(timer, f"The timer that watches the disk: {timer}.")
+    step = "Run harness disk hourly --apply."
+    return [Check("workspace", "workspace.disk_timer", "you", message, step)]
+
+
 def _worktree_check(
     ws: Path, config: paths.HarnessPaths, project: dict[str, Any]
 ) -> Check:
@@ -930,6 +950,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
 
     checks.append(ui_policy_check(ws))
     checks.extend(_history_checks())
+    checks.extend(_disk_checks())
     checks.extend(_notes_checks(ws, config))
 
     # 5. Verification tooling / check setup

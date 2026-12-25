@@ -1,9 +1,12 @@
 """How full the disk is, who has taken it, and who hears of it. All names and folders are invented."""
 
 import errno
+import fcntl
 import json
 import os
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -12,15 +15,18 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import onboarding
 from harness_core import (
     disk,
     disk_cleaners,
     disk_look,
     disk_night,
+    disk_said,
     files,
     paths,
     radar,
     room,
+    trip,
 )
 from harness_core.errors import HarnessError
 
@@ -53,6 +59,10 @@ def _free(monkeypatch: pytest.MonkeyPatch, free: float, size: float = 581) -> No
         return said
 
     monkeypatch.setattr(disk, "space", space)
+
+
+def _line(config: paths.HarnessPaths, now: float) -> str:
+    return disk.line(config, disk.read(config), now, keep=True)
 
 
 def _level(rows: list[tuple[float, float]], size: float = 581, floor: int = 29) -> str:
@@ -139,32 +149,67 @@ def test_the_floor_is_what_the_machine_needs_next(
         file.truncate(54 * GB)
     assert disk.floor(config, 1000 * GB) == round(54 * GB * 1.05) + (256 << 20)
     _free(monkeypatch, 56)
-    said = disk.line(config, NOW)
+    said = _line(config, NOW)
     assert "56 of 581 GB are free, and T3 needs 57 GB for its next update." in said
     _free(monkeypatch, 300)
-    assert disk.line(config, NOW + DAY) == ""
+    assert _line(config, NOW + DAY) == ""
 
 
 def test_another_disk_that_is_full_is_said_too(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Free blocks and free files, of 1,000 each of 1 GB, and whether it is only for reading.
+    disks = {
+        "boot": (10, 900, 0),
+        "many small files": (900, 10, 0),
+        "well": (900, 900, 0),
+        "a disc": (0, 0, os.ST_RDONLY),
+        "no count of files": (900, 0, 0),
+    }
+    stat, statvfs = os.stat, os.statvfs
+
+    class Said:
+        def __init__(self, at: Path, number: int) -> None:
+            blocks, more, self.f_flag = disks[at.name]
+            self.f_blocks, self.f_frsize, self.f_bavail = 1000, GB, blocks
+            self.f_files = 0 if at.name == "no count of files" else 1000
+            self.f_favail, self.st_dev = more, -number
+
+    known = {
+        str(tmp_path / name): Said(tmp_path / name, number)
+        for number, name in enumerate(disks, 1)
+    }
+
+    def asked(at: Any, *more: Any, **named: Any) -> Any:
+        return known.get(str(at)) or stat(at, *more, **named)
+
+    def asked_too(at: Any) -> Any:
+        return known.get(str(at)) or statvfs(at)
+
+    monkeypatch.setattr(os, "stat", asked)
+    monkeypatch.setattr(os, "statvfs", asked_too)
+    home = disk.others(config, tmp_path / "missing")
+    mounts = tmp_path / "mounts"
+    rows = [f"/dev/x {at.replace(' ', '\\040')} ext4 rw 0 0\n" for at in known]
+    rows.append(f"/dev/loop1 {tmp_path / 'boot'} squashfs rw 0 0\n")
+    mounts.write_text("".join(rows))
+    assert disk.others(config, mounts) == [
+        *home,
+        f"{tmp_path / 'boot'} has 10 of 1000 GB free.",
+        f"{tmp_path / 'many small files'} can take hardly any more files, however small.",
+    ]
+
+
+def test_a_full_disk_beside_the_first_is_reason_enough(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    said = disk.others(config)
-    monkeypatch.setattr(disk, "_LEAST", 1.0)
-    # Every disk has less than all of it free. The one with the home folder has a line of its own.
-    more = disk.others(config)
-    assert len(more) > len(said) and all(
-        " GB free." in row or "files" in row for row in more
-    )
-    monkeypatch.setattr(disk, "_LEAST", 0.05)
     _free(monkeypatch, 580)
 
     def boot(_: object) -> list[str]:
         return ["/boot has 0.1 of 1.0 GB free."]
 
     monkeypatch.setattr(disk, "others", boot)
-    assert (
-        disk.line(config, NOW) == "Disk: /boot has 0.1 of 1.0 GB free. Tell your user."
-    )
+    assert _line(config, NOW) == "Disk: /boot has 0.1 of 1.0 GB free. Tell your user."
 
 
 # --- the readings ----------------------------------------------------------------------------------------------------
@@ -195,10 +240,10 @@ def test_the_line_says_how_much_since_when_and_who_grew(
 ) -> None:
     for day, free in enumerate((160, 130, 88, 56)):
         _free(monkeypatch, free)
-        looks: dict[str, Any] = {"at": NOW + day * DAY, "used": 0, "cut": []}
+        looks: dict[str, Any] = {"at": NOW + day * DAY, "used": 0, "cut": False}
         owners = {"T3": (40 + 5 * day) * GB, "Codex": 40 * GB, "Claude": day * GB}
         disk.note(config, NOW + day * DAY, looks | {"owners": owners})
-    said = disk.line(config, NOW + 3 * DAY)
+    said = _line(config, NOW + 3 * DAY)
     assert said.startswith(
         "Disk: 56 of 581 GB are free. 32 GB go in a day, so in less than a day it is too full: "
         "29 GB should stay free."
@@ -215,13 +260,13 @@ def test_a_session_that_may_only_read_says_the_same(
     _free(monkeypatch, 200)
     disk.note(config, NOW)
     _free(monkeypatch, 20)
-    full = disk.line(config, NOW + 60)
+    full = _line(config, NOW + 60)
     folder = disk.folder(config)
     for path in (*folder.iterdir(), folder):
         path.chmod(0o500 if path.is_dir() else 0o400)
     try:
-        assert disk.line(config, NOW + 60) == full
-        assert disk_night.told(config, NOW + 2 * DAY).startswith("Disk: 20 of 581 GB")
+        assert _line(config, NOW + 60) == full
+        assert disk_said.told(config, NOW + 2 * DAY).startswith("Disk: 20 of 581 GB")
     finally:
         folder.chmod(0o700)
     assert len(disk.read(config)["free"]) == 1
@@ -235,10 +280,14 @@ def test_a_full_disk_is_said_though_nothing_can_be_kept(
 
     _free(monkeypatch, 0)
     monkeypatch.setattr(files, "atomic_write", full)
-    assert disk_night.told(config, NOW).startswith("Disk: 0 of 581 GB are free, and 29")
+    assert disk_said.told(config, NOW).startswith("Disk: 0 of 581 GB are free, and 29")
 
 
 # --- the look --------------------------------------------------------------------------------------------------------
+
+
+def _of(said: dict[str, Any], owner: str) -> dict[str, Any]:
+    return next(row for row in said["owners"] if row["owner"] == owner)
 
 
 def _nothing(*_: object) -> int:
@@ -263,7 +312,7 @@ class Whole:
 
     def look(self, **over: Any) -> dict[str, Any]:
         prefix = str(self.root)
-        roots = [(f"{prefix}/people/ann", prefix), (prefix, prefix)]
+        roots = [(f"{prefix}/people/ann", "/people/ann"), (prefix, "")]
         return disk_look.look(self.config, roots=roots, **over)
 
     def sizes(self) -> dict[str, int]:
@@ -323,27 +372,57 @@ def test_a_repository_is_a_project_with_all_that_lies_in_it(whole: Whole) -> Non
     whole.file("/people/ann/Documents/garden/beans/.git/HEAD", 1)
     whole.file("/people/ann/Documents/garden/beans/file", 400)
     whole.file("/people/ann/Documents/loose", 200)
-    assert whole.sizes() == {"Project garden": 400, disk_look.NOBODY: 200}
+    assert whole.sizes() == {
+        "Project ~/Documents/garden": 400,
+        disk_look.NOBODY: 200,
+    }
+
+
+def test_two_projects_with_the_same_name_stay_two(
+    whole: Whole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    whole.file("/people/ann/one/garden/.git/objects/x", 200)
+    whole.file("/people/ann/two/garden/file", 300)
+    from harness_core import threads
+
+    at = str(whole.config.home / "two/garden")
+
+    def known() -> tuple[list[tuple[str, str]], list[Any]]:
+        return [("garden", at)], []
+
+    monkeypatch.setattr(threads, "for_work", known)
+    sizes = whole.sizes()
+    assert sizes["Project ~/one/garden"] == 200
+    assert sizes["Project ~/two/garden"] == 300
 
 
 def test_a_person_says_whose_a_folder_is(whole: Whole) -> None:
     whole.file("/people/ann/old/papers", 400)
     whole.file("/srv/checks/data", 500)
-    toml = whole.config.host_toml
+    whole.file("/people/ann/.codex/session", 600)
+    whole.file("/people/ann/.t3-old/session", 700)
+    toml = whole.config.disk_toml
     toml.parent.mkdir(parents=True)
-    toml.write_text('[disk.owners]\n"~/old" = "Old papers"\n"/srv/*" = "Checks"\n')
-    assert whole.sizes() == {"Checks": 500, "Old papers": 400}
+    # A person's word counts more than a rule, exact or not.
+    toml.write_text(
+        '[owners]\n"~/old/" = "Old papers"\n"/srv/*/" = "Checks"\n"~/.cod*" = "Of mine"\n"~/.t3-*" = "Of mine"\n'
+    )
+    assert whole.sizes() == {"Of mine": 1300, "Checks": 500, "Old papers": 400}
 
 
 @pytest.mark.parametrize(
-    "text", ['[disk]\nowner = 1\n', 'disk = 5\n', '[disk.owners]\n"old" = "x"\n', '[disk.owners]\n"~/old" = 5\n']
+    "text", ['owner = 1\n', 'owners = 5\n', '[owners]\n"old" = "x"\n', '[owners]\n"~/old" = 5\n', '[owners\n']
 )  # fmt: skip
-def test_a_wrong_setting_is_refused(whole: Whole, text: str) -> None:
-    toml = whole.config.host_toml
+def test_a_wrong_setting_is_said_at_once(
+    whole: Whole, text: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    toml = whole.config.disk_toml
     toml.parent.mkdir(parents=True)
     toml.write_text(text)
     with pytest.raises(HarnessError, match="disk_settings_invalid"):
         whole.look()
+    assert harness_cli.main(["disk"]) == 1
+    assert "[owners] says whose a folder is" in capsys.readouterr().err
 
 
 def test_what_cannot_be_read_has_a_size_and_a_name(
@@ -363,26 +442,54 @@ def test_what_cannot_be_read_has_a_size_and_a_name(
     assert disk.read(whole.config)["looks"][-1]["owners"][disk_look.CLOSED] > 280 * GB
 
 
-def test_a_look_that_runs_out_of_time_says_what_is_missing(whole: Whole) -> None:
+def test_a_look_that_runs_out_of_time_is_compared_with_none(whole: Whole) -> None:
     whole.file("/people/ann/.codex/file", 300)
     whole.file("/usr/file", 300)
     clock = iter(range(1000))
     said = whole.look(limit_s=3, now=lambda: float(next(clock)))
-    assert any(row["cut"] for row in said["owners"])
-    # It is compared with nothing, neither what was cut then nor what is cut now.
-    looks: list[Any] = [
-        {"at": 0, "owners": {"T3": 5, "Codex": 9, "Claude": 1}, "cut": ["Codex"]},
-        {
-            "at": 7 * DAY,
-            "owners": {"T3": 9, "Codex": 50, "Claude": 0},
-            "cut": ["Claude"],
-        },
-    ]
-    assert disk.grown(looks) == (7.0, {"T3": 4})
+    assert said["cut"] and disk.read(whole.config)["looks"][-1]["cut"]
+    assert not whole.look()["cut"]
+
+    def row(day: int, codex: int, **more: Any) -> dict[str, Any]:
+        base = {"at": day * DAY, "owners": {"Codex": codex}, "cut": False, "rules": "a"}
+        return base | more
+
+    whole_, cut = [row(0, 5), row(7, 9)], row(6, 1, cut=True)
+    assert disk.grown([*whole_, row(8, 12)]) == (8.0, {"Codex": 7})
+    assert disk.grown([whole_[0], cut, whole_[1]]) == (7.0, {"Codex": 4})
+    assert disk.grown([*whole_, cut]) == (0.0, {})
+    # By other rules the same folder can have had another owner.
+    assert disk.grown([row(0, 5, rules="b"), row(7, 9)]) == (0.0, {})
+
+
+def test_only_one_looks_at_a_time(
+    whole: Whole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    whole.look()
+    with (disk.folder(whole.config) / ".look").open() as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(HarnessError, match="disk_look_at_work"):
+            whole.look()
+        # The timer comes back in an hour.
+        assert disk_night.hourly(whole.config, lambda: time.time() + 9 * DAY) is None
+
+
+def test_a_home_folder_that_is_a_link_counts_once(whole: Whole) -> None:
+    whole.file("/people/ann/.codex/file", 300)
+    (whole.root / "people/ann").rename(whole.root / "elsewhere")
+    (whole.root / "people/ann").symlink_to(whole.root / "elsewhere")
+    prefix = str(whole.root)
+    roots = [(f"{prefix}/elsewhere", "/people/ann"), (prefix, "")]
+    said = disk_look.look(whole.config, roots=roots)
+    sizes = {row["owner"]: row["size"] >> 10 for row in said["owners"]}
+    assert 300 <= sizes["Codex"] < 320 and sizes[disk_look.SYSTEM] < 100
 
 
 def test_docker_is_asked_because_its_folders_are_closed(
-    whole: Whole, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    whole: Whole,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     program = tmp_path / "bin" / "docker"
     program.parent.mkdir()
@@ -390,12 +497,19 @@ def test_docker_is_asked_because_its_folders_are_closed(
     program.chmod(0o755)
     monkeypatch.setenv("PATH", str(program.parent), prepend=os.pathsep)
     monkeypatch.setattr(disk_look, "docker_says", _docker_says)
+    if os.geteuid() == 0:
+        pytest.skip("root may read everything")
+    shut = whole.file("/var/lib/docker/file").parent
+    # Whoever can read its folders has the better number, and it isn't asked.
+    assert "told" not in _of(whole.look(), "Docker")
+    shut.chmod(0)
+    request.addfinalizer(lambda: shut.chmod(0o700))
     said = whole.look()
-    docker = next(row for row in said["owners"] if row["owner"] == "Docker")
+    docker = _of(said, "Docker")
     assert docker["size"] == round(59.312e9) and docker["told"]
     assert said["closed"] < 281 * GB - round(59e9)
     program.write_text("#!/bin/sh\nexit 1\n")
-    assert all(row["owner"] != "Docker" for row in whole.look()["owners"])
+    assert "told" not in _of(whole.look(), "Docker")
 
 
 def test_a_deleted_file_that_is_still_open_counts_once(tmp_path: Path) -> None:
@@ -430,58 +544,98 @@ def _at(hour: int) -> float:
 
 @pytest.mark.parametrize(
     ("hours_ago", "hour", "due"),
-    [
-        (None, 14, True),
-        (24, 3, True),
-        (24, 14, False),
-        (2, 3, False),
-        (31, 14, False),
-        (73, 14, True),
-    ],
+    [(24, 3, True), (24, 14, False), (2, 3, False), (31, 14, False), (73, 14, True)],
 )
-def test_the_look_belongs_in_the_night(
-    hours_ago: float | None, hour: int, due: bool
-) -> None:
-    now = _at(hour)
-    looks = [] if hours_ago is None else [{"at": now - hours_ago * 3600}]
-    assert disk_night.due({"looks": looks}, now) is due
+def test_the_look_belongs_in_the_night(hours_ago: float, hour: int, due: bool) -> None:
+    assert disk_night.due(_at(hour) - hours_ago * 3600, _at(hour)) is due
 
 
-def test_no_look_while_somebody_holds_the_pause_file(
-    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _free(monkeypatch, 300)
-    seen: list[object] = []
+@pytest.fixture
+def looks(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """When a look was begun, without one."""
+    seen: list[float] = []
 
-    def looked(*_: object, **__: object) -> dict[str, Any]:
-        seen.append(1)
+    def looked(*_: object, now: Callable[[], float]) -> dict[str, Any]:
+        seen.append(now())
         return {}
 
     monkeypatch.setattr(disk_look, "look", looked)
-    pause = tmp_path / "pause"
-    pause.touch()
-    config.host_toml.parent.mkdir(parents=True)
-    config.host_toml.write_text(f'[room]\npause_file = "{pause}"\n')
-    assert disk_night.hourly(config) is None and not seen
-    # The free space was read all the same.
-    assert len(disk.read(config)["free"]) == 1
-    pause.unlink()
-    disk_night.hourly(config)
-    assert seen
+    return seen
 
 
-def test_a_timer_that_has_stopped_is_said(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _free(monkeypatch, 300)
-    disk.note(config, NOW, {"at": NOW, "used": 0, "owners": {}, "cut": []})
-    assert disk_night.told(config, NOW + 5 * DAY) == ""
+def _set_up(when: float) -> None:
     units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
     units.mkdir(parents=True)
     for name, text in disk_night.units().items():
         (units / name).write_text(text)
-    assert disk_night.told(config, NOW + 2 * DAY) == ""
-    assert "has not come since" in disk_night.told(config, NOW + 5 * DAY)
+        os.utime(units / name, (when, when))
+
+
+def test_the_first_look_waits_for_the_night_too(
+    config: paths.HarnessPaths, looks: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 300)
+    noon = _at(12)
+    _set_up(noon)
+    disk_night.hourly(config, lambda: noon + 600)
+    assert not looks
+    disk_night.hourly(config, lambda: noon + 15 * 3600)
+    assert len(looks) == 1
+    # A machine that is off every night gets one by day after three days.
+    disk_night.hourly(config, lambda: noon + 73 * 3600)
+    assert len(looks) == 2
+
+
+def test_no_look_while_somebody_holds_the_pause_file(
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    looks: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _free(monkeypatch, 300)
+    pause = tmp_path / "pause"
+    config.host_toml.parent.mkdir(parents=True)
+    config.host_toml.write_text(f'[room]\npause_file = "{pause}"\n')
+    with pause.open("w") as file:
+        fcntl.flock(file, fcntl.LOCK_SH)
+        # `docs/room.md` has people take a shared one, so that several can pause at once.
+        assert disk.paused(config)
+        assert disk_night.hourly(config, lambda: _at(3)) is None and not looks
+    # The free space was read all the same.
+    assert len(disk.read(config)["free"]) == 1
+    # The file is always there. Only its lock says something.
+    assert pause.exists() and not disk.paused(config)
+    disk_night.hourly(config, lambda: _at(3))
+    assert looks
+    config.host_toml.write_text('[room]\npause_file = "off"\n')
+    assert not disk.paused(config)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_timer_that_has_stopped_is_said(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch, first: bool
+) -> None:
+    _free(monkeypatch, 300)
+    if not first:
+        disk.note(config, NOW, {"at": NOW, "used": 0, "owners": {}, "cut": False})
+    assert disk_said.told(config, NOW + 5 * DAY) == ""
+    _set_up(NOW)
+    assert disk_said.told(config, NOW + 2 * DAY) == ""
+    said = disk_said.told(config, NOW + 5 * DAY)
+    assert "has not come since" in said
+    # Another machine hears the same.
+    assert disk_said.told(config, NOW + 5 * DAY, keep=False) == said
+
+
+@pytest.mark.parametrize("state", ["none", "ok", "off", "old", "elsewhere"])
+def test_the_doctor_says_that_the_timer_stands_still(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    monkeypatch.setattr(disk_night, "timer", lambda: state)
+    checks = onboarding._disk_checks()  # pyright: ignore[reportPrivateUsage]
+    # A machine without one has not asked for it.
+    assert len(checks) == (state not in ("none", "ok"))
+    assert all(one.code == "workspace.disk_timer" for one in checks)
 
 
 def test_the_timer_calls_the_installed_harness(config: paths.HarnessPaths) -> None:
@@ -511,6 +665,49 @@ def test_a_session_and_other_machines_hear_of_a_full_disk(
     assert room.look(config)["disk"].startswith(said)
 
 
+def test_a_machine_that_gives_nothing_to_runs_says_it_too(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 20)
+
+    def refused(*_: object) -> None:
+        raise HarnessError("room_no_manager")
+
+    class Asked:
+        silence = 0.0
+
+        def receive(self) -> tuple[bytes, bytes]:
+            job = {"look": [1, 1, 1], "silence": 1.0, "tools": []}
+            return b"j", json.dumps(job).encode()
+
+    monkeypatch.setattr(trip, "look_here", refused)
+    line: Any = Asked()
+    said = trip._answer(line, Path("/"), threading.Event())  # pyright: ignore[reportPrivateUsage]
+    assert said["unreachable"] == "room_no_manager"
+    assert said["disk"].startswith("Disk: 20 of 581 GB")
+
+
+def test_one_session_start_reads_little_and_writes_once_an_hour(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 300)
+    disk_said.told(config, NOW)
+    reads: list[object] = []
+    read = files.read_state
+
+    def counted(path: Any, **more: Any) -> Any:
+        reads.append(path)
+        return read(path, **more)
+
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("written")
+
+    monkeypatch.setattr(files, "read_state", counted)
+    monkeypatch.setattr(files, "update_state", never)
+    assert disk_said.told(config, NOW + 1200) == ""
+    assert len(reads) == 2
+
+
 def test_asking_another_machine_leaves_nothing_there(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -525,7 +722,7 @@ def test_a_broken_record_is_said_and_stops_nothing(
     _free(monkeypatch, 300)
     disk.note(config, NOW)
     (disk.folder(config) / "record.json").write_text("{")
-    assert "state_file_invalid" in disk_night.told(config, NOW)
+    assert "state_file_invalid" in disk_said.told(config, NOW)
 
 
 # --- those who clean up ------------------------------------------------------------------------------------------------
@@ -546,7 +743,7 @@ def test_a_cleaner_that_only_reports_for_weeks_is_said(
     assert _says(config, 0.5, could=70 * GB) == []
     said = "broom has removed nothing for 49 days, though 70 GB could go"
     assert _says(config, 49, could=70 * GB) == [said]
-    told = disk_night.told(config, NOW + 49 * DAY)
+    told = disk_said.told(config, NOW + 49 * DAY)
     assert told == f"Disk: A clean-up needs somebody: {said}."
     # Once it has removed something it is well, whatever it had to leave.
     assert _says(config, 50, removed=GB, could=69 * GB) == []
@@ -630,7 +827,7 @@ def test_the_command_shows_the_last_look(
             {"path": path, "size": round(size * GB), "newest": NOW} for path in folders
         ]
         base = {"owner": owner, "again": "no", "size": round(size * GB)}
-        return base | {"cut": False, "newest": NOW, "folders": of} | more
+        return base | {"newest": NOW, "folders": of} | more
 
     said = {
         "at": time.time(),
@@ -640,8 +837,9 @@ def test_the_command_shows_the_last_look(
         "closed_folders": ["/root", "/srv/checks"],
         "owners": [
             row(disk_look.NOBODY, 20, home, f"{home}/a", f"{home}/a/b", "/srv/x"),
-            row("Codex", 12, f"{home}/.codex", cut=True),
+            row("Codex", 12, f"{home}/.codex"),
         ],
+        "cut": True,
     }
     files.ensure_private_dir(disk.folder(config))
     (disk.folder(config) / "look.json").write_text(json.dumps(said))
@@ -650,7 +848,7 @@ def test_the_command_shows_the_last_look(
     out = capsys.readouterr().out
     assert "has never removed anything. It refuses: busy" in out
     assert "~/a\n" in out and "~/a/b" not in out and "/srv/x" in out
-    assert "   >12" in out and "> means at least" in out
+    assert "   >12" in out and "every number means at least" in out
     assert "255" in out and "/root, /srv/checks" in out
     assert harness_cli.main(["disk", "--owner", "cod"]) == 0
     assert "~/.codex, newest file" in capsys.readouterr().out
@@ -668,7 +866,7 @@ def test_the_command_really_looks(
     prefix = str(whole.root)
 
     def roots(_: Path) -> list[tuple[str, str]]:
-        return [(prefix, prefix)]
+        return [(prefix, "")]
 
     monkeypatch.setattr(disk_look, "_roots", roots)
     assert harness_cli.main(["disk", "look", "--minutes", "1"]) == 0

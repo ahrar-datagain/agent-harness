@@ -33,19 +33,22 @@ Looked at 25 Dec 03:10: 10,134,190 files in 412 s
 
 - **Each folder counts once,** for the owner of the nearest rule above it. T3's checkouts are not T3's records.
 - **"Nobody claims this"** is what no rule names. That is where to look first. Give a folder an owner in
-  `~/.config/agent-harness/host.toml`, and it gets a line of its own:
+  `~/.config/agent-harness/disk.toml`, and it gets a line of its own. Your word counts more than a rule of the harness, and of
+  two lines for one folder the lower one:
 
   ```toml
-  [disk.owners]
+  [owners]
   "~/archive" = "Old papers"
   "/srv/*" = "Databases for checks"
   ```
 
-- Projects need no rule: T3 knows its own, and any other folder with a Git repository counts as one.
+- Projects need no rule: T3 knows its own, and any other folder with a Git repository counts as one. Each has its whole path as
+  its name.
 - **"Can't be read by this user"** has a size all the same: what the disk says is taken, without what the look has found.
-- **Docker** keeps its folders to itself, so it is asked (`docker system df`), if this user may ask.
+- **Docker** keeps its folders to itself on most machines. Only there it is asked (`docker system df`), for a minute at most.
 - **"Deleted, but a program still has it open"** comes back when that program ends.
-- `>` means at least: the time ran out before all of it was read. Such a number is not compared with last week's.
+- `>` means at least: the time ran out before the whole disk was read. Then it stands at every number, and the look is compared
+  with no other. Neither is one that went by other rules.
 - `again?` says whether it can be made or fetched again. It is no permission to delete.
 
 ## When somebody hears of it
@@ -61,10 +64,10 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 
 - **First at the start of every session on that machine,** and in `harness brief`. When somebody has to act now, the line asks
   the session to tell its user.
-- **On all other machines in `harness machines`.**
+- **On all other machines in `harness machines`,** also of a machine that gives nothing to runs, such as a Mac.
 - **Any other disk of the machine** with less than 5 % free is named too, and a disk that can hardly take any more files.
 - **If the look every night doesn't come any more,** that is said after three days. A timer that has stopped looks just like a
-  disk on which nothing happens.
+  disk on which nothing happens. `harness doctor` says how the timer stands.
 
 A clean-up by hand ends the days that count, and one busy day after it is no rate yet. Tried on 49 days of a real machine
 (`tests/test_disk.py` has them), it spoke two to three days before each of the three times. Once it spoke for nothing: when
@@ -92,8 +95,10 @@ One that finds nothing to remove is well, however long that lasts.
 ## What it costs
 
 A look is one process at the lowest priority. It took 48 seconds for 2.9 million files on a busy machine and ends after 20
-minutes at the latest. It runs between 1 and 6 at night by the clock of the machine, by day only if it was missed for three
-days, and not at all while somebody holds the `pause_file` of [`[room]`](room.md). Kept are 30 days of readings and the sums of 60 looks, below `~/.local/state/agent-harness/disk/`.
+minutes at the latest. It runs between 1 and 6 at night by the clock of the machine, the first one too, and by day only if it was
+missed for three days. It doesn't begin while somebody holds the `pause_file` of [`[room]`](room.md), and never beside another
+look. Kept are 30 days of readings and the sums of 60 looks, below `~/.local/state/agent-harness/disk/`. A session start reads
+two small files, and takes a reading of its own only if the last one is an hour old.
 
 ## What it doesn't do
 

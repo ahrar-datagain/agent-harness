@@ -12,7 +12,6 @@ from harness_core.errors import HarnessError
 # Whoever adds a part to the file adds its name here. A name that is not known is most likely a misspelled one,
 # and passing over it would mean that its settings do not hold, without a word.
 PARTS: Final = (
-    "disk",
     "helpers",
     "machines",
     "model_versions",
