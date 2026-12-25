@@ -938,7 +938,9 @@ def test_what_the_last_fetch_saw_there_is_no_proof(repo: Repo, since: str) -> No
     assert "two:1:" in repo.git(*push, ok=1)
 
 
-@pytest.mark.parametrize("name", ["heads/main", "tags/v1"])
+@pytest.mark.parametrize(
+    "name", ["heads/main", "tags/v1", os.fsdecode(b"heads/caf\xe9")]
+)
 def test_what_went_on_there_is_no_reason_to_look_through_all(
     repo: Repo, name: str
 ) -> None:

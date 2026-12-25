@@ -450,10 +450,12 @@ class Repository:
             }
             try:
                 with within(ASK_S):
-                    rows = git(self.root, *words, env=env).decode().splitlines()
+                    rows = git(self.root, *words, env=env).splitlines()
+                # A name there can have any bytes. Before it stands where it is now.
+                there = [row.rsplit(b" ", 2)[1].decode("ascii") for row in rows]
+                return self._parents([*asked, *("^" + commit for commit in there)], env)
             except LeakError:
                 return None
-            return self._parents([*asked, *("^" + row.split()[2] for row in rows)], env)
 
     def _changes(self, asked: Sequence[str]) -> bytes:
         how = ("diff-tree", "--stdin", "--always", "--root", "-r", "-c", *_RAW)
