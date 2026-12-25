@@ -79,7 +79,7 @@ on, and goes forward or back from there.
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |
 | Files with secrets by their name or folder, such as `.env`, `.netrc`, `.kube/config` or a key ([the list](../packages/harness-core/src/harness_core/secret_files.py)), and notes with a password in them | **No.** Each is named with the reason and the line in it, before the thread leaves and on arrival. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |
-| What Git ignores | No, unless `--notes` names it |
+| What Git ignores | No, unless `--notes` names it. Files with secrets by their name are named like those above, and folders that are ignored as a whole are counted: nobody looks into them. Other files are not named |
 | The content of a submodule | No, `git submodule update --init` fetches it. Commits that lie only in there keep the thread here |
 | A password in the conversation | **It goes along**, as part of the conversation. The command says which kind and when it was written |
 | Pictures in the conversation | No. T3 takes only text, the newest 2,000 messages |
