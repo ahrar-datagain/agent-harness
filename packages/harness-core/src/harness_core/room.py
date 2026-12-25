@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, host, paths
+from harness_core import disk, files, host, paths
 from harness_core.errors import HarnessError
 from harness_core.run_service import (
     GIB,
@@ -237,12 +237,14 @@ def set_up(config: paths.HarnessPaths) -> None:
 
 def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
+    # Others see it here, also of a machine on which nobody ever begins a session.
+    full = {"disk": disk.told(config)}
     try:
-        return Room(config).view(size)
+        return Room(config).view(size) | full
     except HarnessError as error:
         if error.code != "room_not_set":
             raise
-        return {"not_set": proposal(config), "obstacle": error.code}
+        return {"not_set": proposal(config), "obstacle": error.code} | full
 
 
 def _online() -> frozenset[int]:

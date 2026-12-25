@@ -101,6 +101,7 @@ CODE: Final = (
     "_verify_plugins/harness_results",
     "clock",
     "content",
+    "disk",
     "errors",
     "files",
     "fs",

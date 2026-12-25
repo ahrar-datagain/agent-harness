@@ -27,6 +27,7 @@ _UTILITY_COMMANDS = {
     "roster": ("harness_cli.roster", "run"),
     "run": ("harness_cli.room", "run"),
     "machines": ("harness_cli.room", "machines"),
+    "disk": ("harness_cli.disk", "run"),
     "move": ("harness_cli.move", "run"),
     "copies": ("harness_cli.copies", "run"),
     "reach": ("harness_cli.reach", "run"),
@@ -100,6 +101,7 @@ def _usage() -> str:
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
         f"  machines    Who has room on this machine, who waits, and what is idle\n"
+        f"  disk        Who has taken the disk of this machine, and in how many days it is full (look, hourly)\n"
         f"  move        Take a thread or a project to another machine, or see what stands where and what is on its way\n"
         f"  copies      Keep all unfinished work of this machine as text that anyone can open, with a list of what is missing\n"
         f"  commits     Every commit goes to one place by itself: what is there, and send it now (status, send)\n"

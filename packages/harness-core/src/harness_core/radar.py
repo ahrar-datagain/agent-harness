@@ -2180,10 +2180,13 @@ def build_brief(
     except (OSError, HarnessError, ValueError) as exc:
         reminders.append("Handoff warning · " + render(exc))
 
-    from harness_core import history_night, line_versions
+    from harness_core import disk_night, history_night, line_versions
 
     if wrong := line_versions.trouble(config):
         reminders.append(wrong)
+    # A full disk stops every agent on the machine. It comes first, because a brief is cut after ten lines.
+    if full := disk_night.told(config, time.time() if now is None else now):
+        reminders.insert(0, full)
 
     reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.

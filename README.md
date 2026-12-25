@@ -286,6 +286,7 @@ and never keep an agent from working.
 | Command | What it offers |
 | --- | --- |
 | `harness doctor` | Is everything set up here, and what is missing? |
+| `harness disk` | Who has taken the disk of this machine, what nobody claims, and in how many days it is full. Whoever begins a session there hears of it in time |
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
 | `harness skills` · `rules` | Links the skills for all three agents · checks the shared rules |
 | `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |

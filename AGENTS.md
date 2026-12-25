@@ -39,6 +39,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
 - `harness roster [versions | upgrade | use | back | pin | release | allow | noted]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
 - `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE|here|any|all --commit REV --tests --parts N] -- COMMAND` / `harness machines [--set-up]` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
+- `harness disk [--owner TEXT | look | hourly]` — [Who has taken the disk of this machine](docs/disk.md), what nobody claims, how much came in a week and in how many days it is full. Whoever begins a session there is told in time
 - `harness move [thread --to MACHINE | project FOLDER --to MACHINE | back | finish]` — Take a [T3 thread or a project to another machine](docs/move.md) with its conversation, code, open work and notes, and show what stands where
 - `harness copies [write [PROJECT…] | status | back PROJECT NAME --to FOLDER]` — Keep [all unfinished work of this machine](docs/copies.md) as text that anyone can open, without secrets, and a list that says what is missing, and bring a piece of it back into a clone
 - `harness reach [BASE..TIP] [--top N]` — The places most like those that a piece of work has changed, where its rule may have been forgotten. [Look at them before you hand in](docs/reach.md)
@@ -86,6 +87,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/calm_git.py` — Git in a checkout where somebody works: all that Git would start there (hooks, filters, watchers, diff and signature programs), switched off
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write (`secret_files.py`: the one list of file names that say that a file holds secrets)
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
+- `packages/harness-core/src/harness_core/disk.py` — In how many days the disk is full, and the words about it (`disk_look.py`: one look at all folders and whose they are; `disk_night.py`: the hourly run)
 - `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go, `spread.py` shares one set between several
 - `packages/harness-core/src/harness_core/move.py` — A thread that moves: the record, the way there and back (`move_there.py`: the other end, sent along; `move_code.py`: its code on this side; `move_t3.py`: the one request to T3; `move_projects.py`: whole projects and the table)
 - `packages/harness-core/src/harness_core/copies.py` — The copy of unfinished work: one run, and what holds wherever it ends (`copies_pieces.py`: what counts as unfinished; `hidden_files.py`: changes that `git status` was told not to show; `copies_allowed.py`: the one rule for what may go along, and `open_file.py` the one way to read an open file; `copies_compare.py`: which lines changed; `copies_text.py`: what people read; `copies_back.py`: the way back)
@@ -129,6 +131,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
 - The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)
 - What is left of a clash: marks in a file, and answers that Git fills in unasked: [docs/clashes.md](docs/clashes.md)
+- Whose the disk is, when it is full and who hears of it: [docs/disk.md](docs/disk.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 
