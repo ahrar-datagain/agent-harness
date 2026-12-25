@@ -179,6 +179,10 @@ for and the branch that has the file read it. It stays red when the file lands, 
 tickets like `SHOP-438` and thread IDs can be told apart like that. With other words compare for yourself what the
 list says.
 
+**Where nobody can read something, a person gives no number either.** A damaged branch, a file that nobody can open or
+a line that is not here can have the very number. So `give` stops for the same reasons as `next`, with exit 3, and says
+the same reason and what to do. Repair that first, then give the number. Only for missing settings `give` does not wait.
+
 Nothing is written either if a line is no number with somebody it is for, if one line has several numbers, if a number
 is there for two or is a placeholder, or if it is far above the last one on the line: a number is never free again, so
 one digit too many would stay.

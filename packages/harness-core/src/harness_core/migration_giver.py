@@ -393,24 +393,24 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
         # harness: allow-loop-io a repository has one folder of migrations, or a few
         locks.remember_numbers(config, main, name, numbers)
     locks.bring_back(config, ws, main, key, slots)
-    maps = view.last(config.state, main, git) if do == "give" else []
-    if do in ("next", "give") and folder not in [m["folder"] for m in maps]:
+    m: Row = {}
+    if do in ("next", "give"):
         try:
             maps = migration_map.read(config, ws, main)
-            known = folder in [m["folder"] for m in maps]
-            why = "" if known else migration_map.hidden(main)
+            found = [one for one in maps if one["folder"] == folder]
+            why = "" if found else migration_map.hidden(main)
         except HarnessError as exc:
             raise NoNumber(migration_map.unclear(main, exc)) from None
-        if not known:
+        if not found:
             none = f"no branch there has a folder of migrations {folder!r}"
             raise NoNumber(why or none)
+        (m,) = found
+        if m["unsure"]:
+            raise NoNumber(m["next"])
     if do != "list":
         ids = frozenset(asked["ids"])
         actor = radar.Actor(asked["who"], asked["provider"], True, observed=ids)
         if do == "next":
-            m = next(m for m in maps if m["folder"] == folder)
-            if m["unsure"]:
-                raise NoNumber(m["next"])
             wish = asked["wish"]
             wish["checkout"] += f" on {far}"
             wish["written"] = own.get(folder, ())
@@ -420,7 +420,7 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
                 raise NoNumber(str(exc)) from None
         elif do == "give":
             rows = [r | {"owner": f"{view.at(r)} on {far}"} for r in asked["open"]]
-            more = dict(by=asked["by"], rest=asked["rest"], at=(main, key, folder))
+            more = dict(by=asked["by"], rest=asked["rest"], at=(main, m))
             row = locks.give_migrations(
                 config, ws, actor, asked["page"], files_there=rows, **more
             )

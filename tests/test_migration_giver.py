@@ -1087,6 +1087,10 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     why = f"not clear, Git cannot read the branch shy: `mv {file} "
     assert not said["ok"] and said["next"].startswith(why)
     assert b.map()["next"].startswith(why) and not pair.slots()
+    # A person who gives one hears the same, and the other machine is not even asked.
+    asked = pair.asked()
+    assert give(b, "lead", "1158 = me")["why"] == said["next"]
+    assert pair.asked() == asked
     # And the other way round.
     file.unlink()
     b.git("update-ref", "refs/heads/shy", "main")
@@ -1095,10 +1099,17 @@ def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
     said = ask(b, b.repo, "y")
     why = "giver says: not clear, Git cannot read the branch coy: `mv "
     assert not said["ok"] and said["next"].startswith(why)
+    refused = give(b, "lead", "1158 = me")
+    # What `next` says after that is how to go on without one.
+    assert not refused["ok"] and said["next"].startswith(refused["why"] + ". Go on ")
     (a.repo / ".git/refs/heads/coy").write_text("1" * 40 + "\n")
     said = ask(b, b.repo, "y")
     why = "giver says: not clear, app: the commit of refs/heads/coy (111111111111) is"
     assert not said["ok"] and said["next"].startswith(why)
+    refused = give(b, "lead", "1158 = me")
+    # What `next` says after that is how to go on without one.
+    assert not refused["ok"] and said["next"].startswith(refused["why"] + ". Go on ")
+    assert not pair.slots()
 
 
 @pytest.mark.parametrize("alone", [False, True], ids=["", "the only one"])

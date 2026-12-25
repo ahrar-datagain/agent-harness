@@ -959,6 +959,7 @@ def test_the_repository_and_the_folder_above_it_share_one_ledger(world: World) -
         assert [slot["revision"] for slot in kept] == ["1158", "1159", "1160"]
 
 
+REST: dict[str, Any] = {"rest": True}
 DAMAGE: dict[str, Callable[[Path], object]] = {
     "empty": lambda file: file.write_bytes(b""),
     "words": lambda file: file.write_text("hello\n"),
@@ -2040,6 +2041,56 @@ def test_what_makes_no_sense_gives_nothing(world: World, line: str, why: str) ->
     assert not refused["ok"] and why in refused["why"] and not refused["given"]
     assert not locks.list_migrations(world.config, world.repo)
     assert world.map()["next"] == "1158"
+
+
+@pytest.mark.parametrize(
+    "damage", ["branch", "commit", "checkout", "folder", "file", "line"]
+)
+def test_a_person_gives_no_number_where_next_gives_none(
+    world: World, damage: str
+) -> None:
+    """What nobody can read can have the very number. The same reason stands there, and the same way out."""
+    at = world.branch("team/shy")
+    if damage == "checkout":
+        world.git("checkout", "-q", "--detach", at=at)
+    world.add(at, "1158_shy", "UPDATE a SET b = 1")
+    store = world.repo / ".git"
+    file = {
+        "checkout": store / "worktrees/shy/HEAD",
+        "folder": store / "refs/heads/team",
+        "file": at / FOLDER / "1158_shy.py",
+        "line": world.repo / ".harness.toml",
+    }.get(damage, store / "refs/heads/team/shy")
+    if damage == "file":
+        world.write("1159_open", text("1159", "1158"), at)
+        file = file.with_name("1159_open.py")
+    elif damage != "line":
+        shutil.rmtree(at)
+    mode, was = file.stat().st_mode, b"" if file.is_dir() else file.read_bytes()
+    if damage in ("folder", "file"):
+        file.chmod(0)
+    else:
+        file.write_bytes(
+            {"commit": b"1" * 40 + b"\n", "line": was.replace(b"main", b"mian")}.get(
+                damage, b""
+            )
+        )
+    why = ask(world, world.repo, "me")["next"]
+    assert why.startswith("not clear")
+    # Neither `rest` nor a number that nobody has seen changes that.
+    for line, more in (("1158 = me", {}), ("1170 = me", {}), ("1158 = me", REST)):
+        refused = give(world, "lead", line, **more)
+        assert not refused["ok"] and refused["why"] == why, refused
+        assert not refused["given"] and not refused["done"]
+    file.chmod(mode)
+    assert not locks.list_migrations(world.config, world.repo)
+    if was:
+        file.write_bytes(was)
+    given = give(world, "lead", "1158 = me", "1170 = me", rest=True)
+    assert given["ok"] and given["given"] == {"1170": "me"}
+    # Of a checkout whose folder is gone nobody knows whose it is.
+    has = "left" if damage == "checkout" else "done"
+    assert [*given[has]] == ["1158"]
 
 
 def test_a_page_goes_in_before_there_are_settings(world: World) -> None:
