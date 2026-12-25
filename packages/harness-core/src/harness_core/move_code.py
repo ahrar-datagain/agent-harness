@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Final
 
+from harness_core import parity
 from harness_core.move_there import (
     AREA,
     KEPT,
@@ -171,7 +172,11 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
         )
     for sub in submodules(repo):
         # harness: allow-loop-io one entry per submodule that is checked out
-        if run_git(sub, "rev-list", "--max-count=1", *_ANY_WORK, "--not", "--remotes"):
+        work, pushed = (
+            run_git(sub, "rev-parse", *what).split()
+            for what in (_ANY_WORK, ["--remotes"])
+        )
+        if parity.outside(sub, work, pushed):
             raise No(
                 f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first."
             )
@@ -363,13 +368,9 @@ def _alone(
     repo: Path, tips: Iterable[str], held: Iterable[str]
 ) -> dict[str, frozenset[str]]:
     """The commits behind `tips` that nothing in `held` reaches."""
-    line = "".join(f"{one}\n" for one in tips)
-    if not line:
-        return {}
-    line += "".join(f"^{one}\n" for one in held)
-    rows = run_git(repo, "rev-list", "--parents", "--stdin", data=line).splitlines()
-    parents = frozenset(up for one in rows for up in one.split()[1:])
-    return {one.split()[0]: parents for one in rows}
+    found = parity.outside(repo, [*tips], [*held])
+    parents = frozenset(up for above in found.values() for up in above)
+    return dict.fromkeys(found, parents)
 
 
 def pack(

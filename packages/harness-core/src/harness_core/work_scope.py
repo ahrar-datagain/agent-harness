@@ -306,9 +306,8 @@ def _unshared(
 
     def has(stores: Sequence[Path], head: str, commit: str) -> bool | None:
         for store in stores:
-            asked = ("rev-list", "-1", commit, "^" + head, "--")
             try:
-                return not parity.read(store, *asked)
+                return not parity.outside(store, [commit], [head])
             except HarnessError:
                 # It lacks one of the two.
                 continue
@@ -1335,7 +1334,7 @@ def _submodule(inside: Path, named: str, part: Part) -> tuple[Open, list[str]]:
     if head != named:
         found, ways = "behind", ("--name-only", "--no-renames", "--no-ext-diff", "-z")
         try:
-            more = parity.read(inside, "rev-list", "-1", head, "^" + named, "--")
+            more = parity.outside(inside, [head], [named])
             files = parity.read(
                 *(inside, "diff", "--ignore-submodules=none", *ways),
                 *(head, named, "--"),

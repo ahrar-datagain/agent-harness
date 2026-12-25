@@ -671,12 +671,7 @@ def _ancestry(
             for row in found.decode("ascii").splitlines()
             if " commit " in row
         )
-    data = git_lines([*sorted(heads), "^" + base])
-    rows = parity.read(repo, "rev-list", "--parents", "--stdin", data=data)
-    graph: Graph = {}
-    for row in rows.decode("ascii").splitlines():
-        commit, *parents = row.split()
-        graph[commit] = parents
+    graph = parity.outside(repo, sorted(heads), [base])
     published = heads - graph.keys()
     published.update({r.source_oid for r in mapped if r.commit in published})
     return graph, published

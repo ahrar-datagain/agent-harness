@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Never
 
-from harness_core import leak, matrix, rules, skills
+from harness_core import leak, matrix, parity, rules, skills
 from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, oid
@@ -576,7 +576,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     if args.base and base != args.base:
         raise ValueError
     candidate = resolve(repo, args.candidate)
-    behind = int(repo.run("rev-list", "--count", f"{candidate}..{base}"))
+    behind = len(parity.outside(repo.root, [base], [candidate]))
     checker = checker_version(repo, base, candidate)
     report.update(
         checker=checker,

@@ -332,6 +332,30 @@ def test_unpushable_or_empty_range_stops_before_exports(
     assert not slow.called
 
 
+@pytest.mark.parametrize("behind", [0, 9_999], ids=["right clock", "clock behind"])
+def test_a_candidate_on_top_of_main_lacks_nothing_of_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    behind: int,
+) -> None:
+    """Whoever made it had a clock that was behind. No merge and no rebase would help against that."""
+    local = Repo(tmp_path)
+    local.add("guide", "one")
+    local.commit()
+    local.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    tip = local.git("rev-parse", "HEAD")
+    made = int(local.git("log", "-1", "--format=%ct"))
+    local.env["GIT_COMMITTER_DATE"] = f"@{made - behind} +0000"
+    for step in range(9):
+        said = ("-p", tip, "-m", f"step {step}")
+        tip = local.git("commit-tree", "HEAD^{tree}", *said)
+    monkeypatch.chdir(local.root)
+    assert main(["release", "check", "--candidate", tip, "--json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["behind"] == 0 and "rebase" not in str(report["holds"])
+
+
 @pytest.mark.parametrize("size", [20, 21, 75])
 def test_human_findings_have_a_complete_json_view(
     size: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

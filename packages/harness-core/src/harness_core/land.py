@@ -869,10 +869,16 @@ def plan(
             *(source, "^" + target, *(["^" + base] if base else [])),
         ],
     )
-    behind_p = _run_git(repo, ["rev-list", "--count", f"{source}..{target}"])
-    if commits_p.returncode or behind_p.returncode:
+    if commits_p.returncode:
         raise _unreadable(repo)
     rows = [row.split() for row in commits_p.stdout.splitlines()]
+    above = {commit: parents for commit, _, *parents in rows}
+    try:
+        known = parity.overlooked(repo, above, [target, *filter(None, [base])])
+        behind = len(parity.outside(repo, [target], [source]))
+    except HarnessError:
+        raise _unreadable(repo) from None
+    rows = [row for row in rows if row[0] not in known]
     commits = [(row[0], row[1]) for row in rows]
     # The given base, unless the target holds the first commits after it as they are.
     if base and rows and rows[0][2:] != [shared]:
@@ -971,7 +977,7 @@ def plan(
         # A source that took back what was landed changes the target and not its own fork.
         files = sorted({*files, *changes})
     return Incoming(
-        *(target, source, fork, since, int(behind_p.stdout), linear, commits, there),
+        *(target, source, fork, since, behind, linear, commits, there),
         *(fresh, steps, tree, conflicts, clashing, error, changes, files),
         {path: commit for path, commit in arrives.items() if commit},
         _inspect_range_migrations(repo, since, source, target),
@@ -2021,24 +2027,29 @@ def _taken_back(repo: Path, at: str, rows: Sequence[landings.Landing], tip: str)
     """
     if not rows or (not rows[1:] and at == rows[0].commit):
         return ""
-    since = rows[-1].onto or rows[-1].commit + "^@"
+    began = rows[-1]
+    since = began.onto or began.commit + "^@"
+    parents: dict[str, list[str]] = {}
+    messages: dict[str, str] = {}
     try:
         raw = parity.read(
             repo,
             *("rev-list", "--topo-order", "--no-commit-header"),
             *("--format=%H %P%n%B%x00", at, tip, "--not", since, "--"),
         )
+        for entry in raw.decode(errors="replace").split("\0\n")[:-1]:
+            ids, _, message = entry.partition("\n")
+            commit, *above = ids.split()
+            parents[commit], messages[commit] = above, message
+        # Of an older record only its own commit counts, so what is below it changes nothing.
+        before = [began.onto] if began.onto else []
+        for commit in parity.overlooked(repo, parents, before):
+            del parents[commit], messages[commit]
     except HarnessError:
         return (
             "Git could not say whether a later commit took back what was landed as"
             f" {rows[0].commit[:12]}."
         )
-    parents: dict[str, list[str]] = {}
-    messages: dict[str, str] = {}
-    for entry in raw.decode(errors="replace").split("\0\n")[:-1]:
-        ids, _, message = entry.partition("\n")
-        commit, *above = ids.split()
-        parents[commit], messages[commit] = above, message
     names = sorted(parents)
 
     def reach(start: str, found: set[str]) -> set[str]:

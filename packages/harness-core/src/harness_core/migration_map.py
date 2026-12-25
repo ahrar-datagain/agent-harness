@@ -1016,8 +1016,12 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         return []
     # Plain folders. With a pattern Git looks into every folder of every commit, which takes thirty times as long.
     if tips := {p.commit for p in look.places} - {""}:
-        tips |= {"^" + tip for *_, tip in look.lines}
+        ends = [tip for *_, tip in look.lines]
+        tips |= {"^" + tip for tip in ends}
         look.history = _log(look, "--sparse", "--", *sorted(folders), tips=tips)
+        above = {commit: about.parents for commit, about in look.history.items()}
+        for commit in parity.overlooked(repo, above, ends):
+            del look.history[commit]
     people = _people(config, ws, look)
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []

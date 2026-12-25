@@ -337,6 +337,21 @@ def test_a_branch_that_the_line_has_taken_in_is_only_behind(world: World) -> Non
     assert not open_rows(world.map()) and not world.said()
 
 
+@pytest.mark.parametrize("behind", [0, 9_999], ids=["right clock", "clock behind"])
+def test_an_earlier_state_of_the_line_is_open_nowhere(
+    world: World, behind: int
+) -> None:
+    """Whoever changed it on the line had a clock that was behind. What is on the line goes by no date."""
+    world.add(world.repo, "1158_next", "CREATE TABLE next (id int)")
+    world.branch("one", "main")
+    world.clock -= behind
+    for number in range(9):
+        world.add(world.repo, "1158_next", f"CREATE TABLE next_{number} (id int)")
+    world.publish("qa")
+    world.clock += behind
+    assert not open_rows(world.map()) and not world.said()
+
+
 def test_two_real_numbers_for_one_migration_are_red(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
     world.add(one, "1158_same", "CREATE TABLE bills (id int)")
@@ -482,7 +497,7 @@ def test_git_is_asked_as_often_for_200_branches_as_for_one(
         counts.append((looked, len(asked)))
         asked.clear()
         monkeypatch.undo()
-    assert counts[0] == counts[1] and counts[0][0] == 5, counts
+    assert counts[0] == counts[1] and counts[0][0] == 6, counts
 
 
 def test_the_owner_is_who_brought_it_in_and_never_a_joining_line(world: World) -> None:

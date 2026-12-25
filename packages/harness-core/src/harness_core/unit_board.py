@@ -146,6 +146,9 @@ def _graph(repo: Path, base: str, tips: set[str]) -> dict[str, Row]:
         if mark != ">":
             raise ValueError
         graph[oid(commit)] = dict(tree=oid(tree), parents=[oid(p) for p in parents])
+    above = {commit: node["parents"] for commit, node in graph.items()}
+    for commit in parity.overlooked(repo, above, [base]):
+        del graph[commit]
     return graph
 
 
@@ -193,17 +196,8 @@ def _comparison(
         return
     if local and remote_tip:
         try:
-            header["ahead"], header["behind"] = map(
-                int,
-                parity.read(
-                    repo,
-                    "rev-list",
-                    "--left-right",
-                    "--count",
-                    local + "..." + remote_tip,
-                    "--",
-                ).split(),
-            )
+            counts = parity.ahead_behind(repo, local, remote_tip)
+            header["ahead"], header["behind"] = counts
         except _READ_ERRORS:
             board.issue("remote", "tracking_failed", header)
             return

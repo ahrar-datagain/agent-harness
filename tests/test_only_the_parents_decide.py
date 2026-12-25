@@ -15,7 +15,16 @@ import pytest
 from tests.check_who_has import ACTOR, Day
 from tests.test_close_parity import config as config
 
-from harness_core import parity, paths
+from harness_core import (
+    candidate,
+    land,
+    move_code,
+    parity,
+    paths,
+    radar,
+    unit_board,
+    work_scope,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines
 
@@ -116,6 +125,130 @@ def test_a_fix_that_was_taken_back_and_made_again_is_not_on_the_line(
     line = day.head(day.root)
     assert line != tip
     assert parity.patch_matches(day.root, line, {tip}) == {tip}
+
+
+@BEHIND
+def test_the_board_counts_only_what_the_line_lacks(day: Day, behind: int) -> None:
+    old, line, tip = merged(day, behind)
+    day.git(day.root, "branch", "published", old)
+
+    def told() -> list[int]:
+        """How far the root is ahead of the line and behind it, and how far each branch is ahead."""
+        board = unit_board.observe(day.config, day.root)
+        (header,) = board["repos"]
+        assert not header["warnings"]
+        units = {row["branch"]: row["ahead"] for row in board["units"]}
+        return [header["ahead"], header["behind"], units["published"], units["b1"]]
+
+    assert told() == [0, 0, 0, 2]
+    day.publish(tip)
+    assert told() == [0, 2, 0, 0]
+    day.publish(line)
+    day.git(day.root, "merge", "-q", "--ff-only", "b1")
+    assert told() == [2, 0, 0, 0]
+
+
+@BEHIND
+def test_a_branch_lands_whatever_a_clock_said(day: Day, behind: int) -> None:
+    day.commit(day.root, "old")
+    there = day.folder("b1")
+    line = go_on(day, behind)
+    mine = day.commit(there, "mine")
+    comes = land.plan(day.root, line, mine)
+    assert comes.linear and [commit for commit, _ in comes.commits] == [mine]
+    assert comes.behind == 9
+    day.land("b1")
+
+
+@BEHIND
+def test_a_landing_counts_only_what_the_root_really_has_more(
+    day: Day, behind: int
+) -> None:
+    _, line, tip = merged(day, behind)
+    late = day.commit(day.folder("late", line), "late")
+    assert land.plan(day.root, tip, late).behind == 2
+
+
+@BEHIND
+@pytest.mark.parametrize("record", ["of now", "of an older version"])
+def test_a_landing_did_not_bring_what_was_there_before_it(
+    day: Day, behind: int, record: str
+) -> None:
+    """The branch lands twice, and in between it takes in one that began before all that."""
+    old = day.commit(day.root, "old")
+    day.commit(day.folder("side"), "aside")
+    go_on(day, behind)
+    there = day.folder("b1")
+    day.commit(there, "mine")
+    day.land("b1")
+    if record == "of an older version":
+        # That one has only its short list, and it does not say where the root stood before.
+        with radar.open_db(day.config, day.root, write=True) as db:
+            db.execute("DELETE FROM landed")
+    day.git(there, "merge", "-q", "--no-edit", "side")
+    day.land("b1")
+    day.git(day.root, "revert", "--no-edit", old)
+    report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
+    assert report["ok"] and not [x for x in report["warnings"] if "took back" in x]
+
+
+def around(day: Day) -> Path:
+    """Another repository that has this one as its submodule, as it is published now."""
+    at = day.at / "around"
+    git(day.at, "init", "-q", str(at))
+    git(at, "config", "user.name", "Writer")
+    git(at, "config", "user.email", "writer@example.org")
+    file = ("-c", "protocol.file.allow=always")
+    day.git(at, *file, "submodule", "--quiet", "add", str(day.root), "sub")
+    day.git(at, "commit", "-qm", "with it")
+    return at
+
+
+@BEHIND
+def test_an_older_commit_of_a_submodule_is_neither_new_nor_unknown(
+    day: Day, behind: int
+) -> None:
+    first = day.head(day.root)
+    old = day.commit(day.root, "old")
+    now = go_on(day, behind)
+    at = around(day)
+    line, inside = day.head(at), at / "sub"
+    # It is only behind, so nobody has changed it here.
+    day.git(inside, "checkout", "-q", old)
+    part = work_scope.Part("sub", inside, now, ["item"], [])
+    said = work_scope._submodule(inside, now, part)  # pyright: ignore[reportPrivateUsage]
+    assert said == ("behind", [])
+    # And whoever closes an item by it hears nothing: the line names a later one.
+    day.git(inside, "checkout", "-q", first)
+    day.git(at, "commit", "-qam", "another one")
+    asked = (at, at.name, ["sub/item"], day.head(at), line, {"sub": old}, [at])
+    assert [*work_scope._unshared(*asked)] == []  # pyright: ignore[reportPrivateUsage]
+
+
+@BEHIND
+def test_a_published_source_is_nobodys_open_work(day: Day, behind: int) -> None:
+    old, line, tip = merged(day, behind)
+    mine = day.git(day.root, "rev-parse", f"{tip}^1")
+    graph, published = candidate._ancestry(  # pyright: ignore[reportPrivateUsage]
+        day.root, line, {old, tip}, [], set()
+    )
+    assert (graph.keys(), published) == ({tip, mine}, {old})
+
+
+@BEHIND
+def test_a_move_leaves_nothing_behind_that_was_pushed(day: Day, behind: int) -> None:
+    old = day.commit(day.root, "old")
+    there = day.folder("b1")
+    line = go_on(day, behind)
+    # The folder has been at both of these commits, and the line has them.
+    day.git(there, "merge", "-q", "--ff-only", "main")
+    row = {"path": there, "name": "repo", "named": list[str]()}
+    row |= dict.fromkeys(("commit", "open", "staged"), line)
+    assert move_code.stays(row, []) == []
+    at = around(day)
+    day.git(at / "sub", "branch", "earlier", old)
+    found = move_code._open_work(at, day.head(at))  # pyright: ignore[reportPrivateUsage]
+    assert found.keys() == {"open", "staged"}
 
 
 def branches(day: Day, number: int, base: str) -> list[str]:

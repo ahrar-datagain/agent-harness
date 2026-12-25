@@ -2716,7 +2716,7 @@ def test_what_took_a_landing_back_is_found_by_the_sentence_that_git_writes(
     read = parity.read
 
     def silent(repo: Path, *args: str, **named: Any) -> bytes:
-        if args[0] == "rev-list" and "--topo-order" in args:
+        if args[0] == "rev-list" and "--no-commit-header" in args:
             raise HarnessError("leak_git_failed")
         return read(repo, *args, **named)
 
