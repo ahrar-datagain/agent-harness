@@ -8,6 +8,7 @@ it leaves no marks behind, so whoever looks for marks takes the join for finishe
 import contextlib
 import os
 import shlex
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -24,9 +25,14 @@ _LOOKS_AT: Final = 8000
 
 def memory(repo: Path) -> str:
     """A line where Git fills in earlier answers and nobody has said that it should. Nothing where somebody decided it."""
-    asked = ("rev-parse", "--path-format=absolute", "--git-path", "rr-cache")
-    folder = Path(os.fsdecode(git(repo, *asked)).removesuffix("\n"))
-    if not folder.is_dir() or git(repo, "config", "--get", SETTING, missing=True):
+    from harness_core import radar
+
+    store = radar.git_folder(repo) or repo / ".git"
+    with contextlib.suppress(OSError):  # Only a linked worktree has it.
+        store /= (store / "commondir").read_text().strip()
+    if not (store / "rr-cache").is_dir():
+        return ""
+    if git(repo, "config", "--get", SETTING, missing=True):
         return ""
     off = shlex.join(("git", "-C", str(repo), "config", SETTING, "false"))
     return (
@@ -46,13 +52,17 @@ def memories(repos: Sequence[Path]) -> list[str]:
     return found
 
 
-def marks(content: bytes) -> list[int]:
-    """The line where each clash begins that is still marked. One kind of mark alone is none: `=======` also underlines."""
+def clashes(content: bytes) -> list[tuple[int, bytes]]:
+    """Each clash that is still marked: the line where it begins, and all of it.
+
+    One kind of mark alone is none. `=======` also underlines a heading.
+    """
     if _ORDER[0] not in content or b"\0" in content[:_LOOKS_AT]:
         return []
-    found: list[int] = []
+    found: list[tuple[int, bytes]] = []
+    lines = content.split(b"\n")
     began = awaited = 0
-    for number, line in enumerate(content.split(b"\n"), 1):
+    for number, line in enumerate(lines):
         head, rest = line[:7], line[7:8]
         if head not in _ORDER or rest not in (b"", b" ", b"\r"):
             continue
@@ -61,37 +71,53 @@ def marks(content: bytes) -> list[int]:
         elif awaited and head == _ORDER[awaited]:
             awaited += 1
             if awaited == len(_ORDER):
-                found.append(began)
+                found.append((began + 1, b"\n".join(lines[began : number + 1])))
                 awaited = 0
     return found
 
 
 def brought(repo: Path, before: str, after: str) -> list[tuple[str, int]]:
-    """The files that have more marked clashes in `after` than in `before`, and the lines. Both are commits or trees.
+    """The clashes that are in `after` and were nowhere in `before`: the file and the line. Both are commits or trees.
 
-    Git looks for the opening mark in what was added, in one question however many files there are.
+    One that only moved, in its file or with it, is not new. Git looks for the marks in what was added or taken away, in
+    one question however many files there are.
     """
     asked = ("diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames")
-    only = ("--no-ext-diff", "--no-textconv", "--diff-filter=AMT", "-G^<{7}([ \r]|$)")
+    only = ("--no-ext-diff", "--no-textconv", "-G^(<{7}|>{7})([ \r]|$)")
     said = git(repo, *asked, *only, before, after).split(b"\0")
-    rows = [
-        (os.fsdecode(path), *meta.split()[2:4])
-        for meta, path in zip(said[::2], said[1::2], strict=False)
-        if meta.split()[1].startswith(b"100")
-    ]
-    if not rows:
+    old: list[bytes] = []
+    new: list[tuple[str, bytes]] = []
+    for meta, path in zip(said[::2], said[1::2], strict=False):
+        was, now, was_oid, now_oid, _ = meta.removeprefix(b":").split()
+        if was.startswith(b"100"):
+            old.append(was_oid)
+        if now.startswith(b"100"):
+            new.append((os.fsdecode(path), now_oid))
+    if not new:
         return []
-    oids = [oid for _, old, new in rows for oid in (old, new) if oid.strip(b"0")]
-    out = git(repo, "cat-file", "--batch", data=b"\n".join(oids) + b"\n")
-    held: dict[bytes, list[int]] = {}
+    held = _read(repo, {*old, *(oid for _, oid in new)})
+    there = Counter(text for oid in old for _, text in held[oid])
+    found: list[tuple[str, int]] = []
+    for path, oid in new:
+        for line, text in held[oid]:
+            if there[text]:
+                there[text] -= 1
+            else:
+                found.append((path, line))
+    return found
+
+
+def _read(repo: Path, oids: set[bytes]) -> dict[bytes, list[tuple[int, bytes]]]:
+    asked = sorted(oids)
+    out = git(repo, "cat-file", "--batch", data=b"\n".join(asked) + b"\n")
+    held: dict[bytes, list[tuple[int, bytes]]] = {}
     at = 0
-    for oid in oids:
+    for oid in asked:
         end = out.index(b"\n", at)
-        size = int(out[at:end].split()[2])
-        held[oid] = marks(out[end + 1 : end + 1 + size])
+        header = out[at:end].split()
+        if len(header) != 3:
+            raise HarnessError("leak_git_failed")
+        size = int(header[2])
+        held[oid] = clashes(out[end + 1 : end + 1 + size])
         at = end + size + 2
-    return [
-        (path, line)
-        for path, old, new in rows
-        for line in held[new][len(held.get(old, ())) :]
-    ]
+    return held

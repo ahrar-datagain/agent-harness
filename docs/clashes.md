@@ -37,25 +37,31 @@ an error, `arch.conflict_marks`, in files of every kind: code, lists, JSON, SQL 
 
 | Where | What it looks at |
 | --- | --- |
-| `harness verify`, `harness land check` | The files that you name, as they are in the checkout |
+| `harness land check`, `harness verify` | What is new in the files that you name, as they are in the checkout |
 | `harness land BRANCH` | What the branch adds to the line |
 | `harness candidate accept`, `preview` | What the unit brings |
-| `harness sensors` | The files that you name, also marks that were there before |
+| `harness sensors`, and the tests of a landing (`--run-tests`) | All of each file, also marks that were there before |
 
-All but the last leave out what was there already. One kind of mark alone is no clash: a row of seven `=` also stands under a
-heading. While you solve a clash, the notes after each save don't speak of it.
+An old clash that only moved is not new, also when its file has another name now. One kind of mark alone is no clash: a row of
+seven `=` also stands under a heading. While you solve a clash, the notes after each save don't speak of it.
 
 **If such marks belong into a file,** as in test data or on a page about Git, name it in `ignore_globs` of
-`.harness-sensors.json`. That switches off all code sensors for this file.
+`.harness-sensors.json`, in the repository or in the folder around several. That switches off all code sensors for this file.
 
-**What it doesn't see:** marks of another length (`conflict-marker-size` in `.gitattributes`), files that Git takes for binary,
-and a clash that was solved wrongly. For the last one there are only the tests and a reader.
+**What it doesn't see:**
+
+- marks of another length (`conflict-marker-size` in `.gitattributes`), and marks of which one kind was already deleted
+- files that Git takes for binary, also those that `.gitattributes` calls so
+- a clash that was open on the line before, if only the text between its marks changed
+- a clash that was solved wrongly. For that there are only the tests and a reader
 
 ## Why the harness doesn't remember answers itself
 
-Measured on 25 December 2026 with 1,904 merges of one project in three and a half days:
+Measured on 25 December 2026 with 1,904 merges in the two repositories of one project, in three and a half days:
 
-- **A clash that comes back costs seconds,** because the scripts that put a line together already repeat the answer.
+- **A clash that comes back costs seconds when the merge is made,** because the scripts that put a line together already repeat
+  the answer. What it costs to write such scripts and to read a repeated merge again was not measured.
 - **They come back because the same branch is merged again,** onto another line. That was so for half of all merges.
-- **Equal files are not always the same question.** In 15 of 2,274 cases the same three versions of a file were solved in
-  another way the second time. One of the first answers still had marks in it.
+- **Equal files are not always the same question.** In 31 of 2,715 cases the same three versions of a file were solved in
+  another way the next time, and one of the first answers still had marks in it. The true share is higher, because many of the
+  equal answers were copied by a script. Among commits that were copied one by one it was 19 of 156.

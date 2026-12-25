@@ -94,34 +94,58 @@ def ask(
 def test_only_all_three_marks_in_their_order_are_a_clash(
     content: str, lines: list[int]
 ) -> None:
-    assert clash_left.marks(content.encode()) == lines
+    assert [line for line, _ in clash_left.clashes(content.encode())] == lines
+
+
+def other(n: int) -> str:
+    return OPEN.replace("mill", f"mill {n}")
 
 
 def test_a_commit_answers_for_what_it_brings_and_for_nothing_else(repo: Path) -> None:
     before = commit(
-        repo, {"old.txt": OPEN, "two.txt": OPEN, "gone.txt": OPEN, "moved.txt": OPEN}
+        repo,
+        {
+            "old.txt": other(1),
+            "two.txt": other(2),
+            "moved.txt": other(3),
+            "swap.txt": other(4),
+            "half.txt": f"{A} HEAD\n",
+        },
     )
     git(repo, "mv", "moved.txt", "there.txt")
-    git(repo, "rm", "-q", "gone.txt")
     after = commit(
         repo,
         {
-            "old.txt": "more above\n" + OPEN,
-            "two.txt": OPEN + "between\n" + OPEN,
-            "a name with ü and\nline.sql": OPEN,
+            "old.txt": "more above\n" + other(1),
+            "again.txt": other(3),
+            "two.txt": other(5) + "between\n" + other(2),
+            "swap.txt": "x\n" + other(6).replace("topic", "a1b2c3 (more)"),
+            "half.txt": f"{A} HEAD\n{B}\n{C} topic\n",
+            "a name with ü and\nline.sql": other(7),
             "picture.png": b"\0" + OPEN.encode(),
-            "list.json": "[\n" + OPEN + "]\n",
+            "list.json": "[\n" + other(8) + "]\n",
             "heading.md": f"Title\n{B}\n",
         },
     )
     assert sorted(clash_left.brought(repo, before, after)) == [
         ("a name with ü and\nline.sql", 2),
+        ("half.txt", 1),
         ("list.json", 3),
-        ("there.txt", 2),
-        ("two.txt", 9),
+        ("swap.txt", 3),  # The old clash is solved and a new one is open.
+        ("there.txt", 2),  # The old one is there twice now.
+        ("two.txt", 2),  # The new one stands above the old one.
     ]
     assert clash_left.brought(repo, after, before + "^") == []
     assert clash_left.brought(repo, after, after) == []
+
+
+def test_a_submodule_that_became_a_file_is_a_file(repo: Path) -> None:
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},part")
+    git(repo, "commit", "-qm", "a part")
+    before = git(repo, "rev-parse", "HEAD")
+    git(repo, "rm", "-q", "--cached", "part")
+    after = commit(repo, {"part": OPEN})
+    assert clash_left.brought(repo, before, after) == [("part", 2)]
 
 
 def test_a_thousand_files_are_as_many_questions_as_one(
@@ -164,9 +188,16 @@ def test_the_check_of_named_files_finds_new_marks_in_any_kind_of_file(
     code, said = ask(capsys, repo, "land-check", *names)
     found = {(f["path"], f["line"]) for f in said["sensor_findings"]}
     assert code and found == expected | {("app.py", 1)}, said
+    # Solving the old one does not pay for a new one, and the line is that of the new one.
+    (repo / "old.txt").write_text(other(1) + "x\n")
+    code, said = ask(capsys, repo, "land-check", "old.txt")
+    assert code and [f["line"] for f in said["sensor_findings"]] == [2]
+    (repo / "old.txt").write_text(other(1) + OPEN)
+    code, said = ask(capsys, repo, "land-check", "old.txt")
+    assert code and [f["line"] for f in said["sensor_findings"]] == [2]
     # `harness sensors` compares with nothing, so there the old ones are named too.
     code, said = ask(capsys, repo, "sensors", *names)
-    assert code and len(said["findings"]) == 4
+    assert code and len(said["findings"]) == 5
 
 
 def test_a_landing_and_a_hand_in_refuse_a_branch_with_marks(
@@ -206,8 +237,50 @@ def test_marks_that_belong_there_can_be_named(
     assert ask(capsys, repo, *way)[0] == 0
 
 
-def test_git_fills_in_by_itself_only_where_the_folder_is_and_that_is_said(
+def test_the_folder_around_several_repositories_can_name_them_too(
     repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    around = tmp_path / "around"
+    around.mkdir()
+    api = repo.rename(around / "api")
+    git(api, "remote", "set-url", "origin", str(api))
+    branch(api, "data", {"samples/clash.txt": OPEN})
+    way = ("candidate", "preview", "data", "--source", "api=data")
+    land = ("land", "data", "--repo", "api", "--into", "main")
+    assert ask(capsys, around, *way)[1]["code"] == "candidate_clash_left"
+    assert ask(capsys, around, *land)[1]["sensor_findings"]
+    allow = json.dumps({"ignore_globs": ["api/samples/*"]})
+    (around / sensors.CONFIG).write_text(allow)
+    code, said = ask(capsys, around, *way)
+    assert code == 0, said
+    assert not ask(capsys, around, *land)[1]["sensor_findings"]
+
+
+def test_a_migration_that_is_chained_again_hides_no_clash_and_adds_none(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def revision(name: str, down: str) -> dict[str, str | bytes]:
+        text = f"revision = '{name}'\ndown_revision = {down}\n"
+        return {f"alembic/versions/{name}.py": text}
+
+    apart = "far\n" * 30
+    commit(repo, {**revision("001", "None"), "gone.txt": OPEN, "shared.txt": apart})
+    branch(repo, "bad", {**revision("002b", "'001'"), "shared.txt": apart + other(1)})
+    branch(repo, "good", revision("002c", "'001'"))
+    commit(repo, {**revision("002a", "'001'"), "gone.txt": "solved\n"})
+    commit(repo, {"shared.txt": OPEN + apart})
+    for name, marked in (("bad", [("shared.txt", 38)]), ("good", [])):
+        said = ask(capsys, repo, "land", name, "--into", "main")[1]
+        assert said["migrations"]["rechain_needed"], said
+        left = [f for f in said["sensor_findings"] if f["rule"] == RULE]
+        assert [(f["path"], f["line"]) for f in left] == marked, name
+
+
+def test_git_fills_in_by_itself_only_where_the_folder_is_and_that_is_said(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     branch(repo, "one", {"tools.txt": "lathe\n"})
     commit(repo, {"tools.txt": "mill\n"})
@@ -225,6 +298,11 @@ def test_git_fills_in_by_itself_only_where_the_folder_is_and_that_is_said(
     git(repo, "reset", "-q", "--hard", "HEAD~1")
     # This is what the line is about: solved, and no mark left that a script could find.
     assert again() == "lathe\nmill\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(clash_left, "git", None)
+        plain = tmp_path / "plain"
+        git(repo, "clone", "-q", str(repo), str(plain))
+        assert not clash_left.memory(plain), "Git is asked only where the folder is."
     side = tmp_path / "side"
     git(repo, "worktree", "add", "-q", "--detach", str(side))
     said = clash_left.memory(repo)

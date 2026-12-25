@@ -272,15 +272,23 @@ def clash_finding(path: str, line: int) -> SensorFinding:
     )
 
 
-def clashes_brought(repo: Path, before: str, after: str) -> list[SensorFinding]:
-    """The rule for what a commit brings, in files of every kind. What was there before is not its doing."""
-    cfg = load_config(repo)
-    if CLASH in cfg.disabled_rules:
+def clashes_brought(
+    workspace: Path, repo: Path, before: str, after: str
+) -> list[SensorFinding]:
+    """The rule for what a commit brings, in files of every kind. What was there before is not its doing.
+
+    The folder around several repositories can have settings too, and names a file from there.
+    """
+    said = [("", load_config(repo))]
+    if workspace != repo and repo.is_relative_to(workspace):
+        prefix = repo.relative_to(workspace).as_posix() + "/"
+        said.append((prefix, load_config(workspace)))
+    if any(CLASH in cfg.disabled_rules for _, cfg in said):
         return []
     return [
         clash_finding(path, line)
         for path, line in clash_left.brought(repo, before, after)
-        if not cfg.ignores(path)
+        if not any(cfg.ignores(prefix + path) for prefix, cfg in said)
     ]
 
 
@@ -1115,8 +1123,8 @@ def scan_paths(
             touched_migrations.append(rel)
         if CLASH not in cfg.disabled_rules:
             with contextlib.suppress(OSError):  # As with the text below.
-                left = clash_left.marks(full.read_bytes())
-                findings.extend(clash_finding(rel, line) for line in left)
+                left = clash_left.clashes(full.read_bytes())
+                findings.extend(clash_finding(rel, line) for line, _ in left)
         suffix = full.suffix.lower()
         if suffix not in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"):
             continue

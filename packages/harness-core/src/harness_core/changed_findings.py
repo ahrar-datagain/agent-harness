@@ -243,11 +243,16 @@ def _sensor_rows(
 ) -> Iterable[Occurrence]:
     sources: dict[str, list[str]] = {}
     nodes: dict[str, dict[int, list[str]]] = {}
+    marked: dict[str, dict[int, bytes]] = {}
     for finding in sensors.scan_paths(root, files, config=cfg):
         path = finding.path
-        # A file with such marks need not be Python, nor text that can be read.
-        if finding.rule.startswith("arch.alembic") or finding.rule == sensors.CLASH:
+        if finding.rule.startswith("arch.alembic"):
             signature = finding.message
+        elif finding.rule == sensors.CLASH:
+            # Such a file need not be Python, nor text that can be read.
+            if path not in marked:
+                marked[path] = dict(clash_left.clashes((root / path).read_bytes()))
+            signature = marked[path][finding.line].decode("latin-1")
         else:
             if path not in sources:
                 source = (root / path).read_text()
@@ -571,7 +576,7 @@ def compare(
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
                 marked = {
-                    p for p in selected if clash_left.marks((repo / p).read_bytes())
+                    p for p in selected if clash_left.clashes((repo / p).read_bytes())
                 }
                 source_prior = {
                     name: ref

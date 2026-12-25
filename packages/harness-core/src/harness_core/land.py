@@ -1096,19 +1096,21 @@ def _fetch_content(repo: Path, source: str) -> str:
 
 
 def _scan_commit_sensors(
-    repo: Path, target_sha: str, source_sha: str, changed_files: list[str]
+    ws: Path,
+    repo: Path,
+    source_sha: str,
+    changed_files: list[str],
+    comes: tuple[str, str],
 ) -> tuple[list[dict[str, Any]], str]:
     """Run AST sensors on existing committed files from `source_sha` via one batched `git archive` call.
 
-    The marks of a clash are looked for in every file, and only in what is not on `target_sha` already.
+    The marks of a clash are looked for in files of every kind, in what `comes` between two commits or trees.
 
     Returns `(findings, scan_error)`. Distinguishes scanner failures from clean scans so deleted files
     or archive errors can never silently bypass verification.
     """
     try:
-        clashes = [
-            f.to_dict() for f in sensors.clashes_brought(repo, target_sha, source_sha)
-        ]
+        clashes = [f.to_dict() for f in sensors.clashes_brought(ws, repo, *comes)]
     except HarnessError as exc:
         return [], f"Git could not compare {source_sha[:12]} ({exc.code})."
     scannable = [
@@ -2928,7 +2930,16 @@ def land_branch(
     sensor_findings, sensor_scan_error = (
         ([], "")
         if absent
-        else _scan_commit_sensors(repo, target_sha, left or source_sha, comes.changes)
+        else _scan_commit_sensors(
+            ws,
+            repo,
+            left or source_sha,
+            comes.changes,
+            # Whether revisions are chained again changes nothing in a clash.
+            (target_sha, predicted_tree_sha)
+            if predicted_tree_sha
+            else (comes.fork, source_sha),
+        )
     )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.
