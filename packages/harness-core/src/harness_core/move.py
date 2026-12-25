@@ -49,7 +49,7 @@ from harness_core import (
 )
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
-from harness_core.move_there import No, read, run_git
+from harness_core.move_there import No, printable, read, run_git
 from harness_core.processes import finish_group
 from harness_core.trip import Machine
 
@@ -66,6 +66,7 @@ _CARRY_S: Final = 1800.0
 _DAY_S: Final = 86400.0
 SPARE: Final = 1 << 30
 DELETED: Final = "it was deleted"  # The one reason not to try again to tell a lead.
+GOES_ALONG: Final = " goes along as open work, and such files hold secrets"
 # T3 sends no more of a conversation than this.
 _MOST_MESSAGES: Final = 2000
 _LARGEST_TEXT: Final = 1 << 26
@@ -732,7 +733,9 @@ def look(
     for row, (alone, said) in zip(rows, ignored, strict=True):
         record["unseen"] += said
         record["kept"] |= {
-            str(Path(row["path"], one)): "Git ignores it, and such files hold secrets"
+            printable(
+                f"{row['path']}/{one}"
+            ): "Git ignores it, and such files hold secrets"
             for one in alone
             if secret_files.by_path(one)
         }
@@ -804,6 +807,9 @@ def look(
         for path, title in now["below"].items()
         if Path(path).is_dir()
     ]
+    # What is only said, and leads to no file any more.
+    for key in ("left", "unseen", "stashes", "used"):
+        record[key] = [printable(one) for one in record[key]]
     for row in rows:
         row["home"] = str(_absolute(row["home"], there["home"]))
     return cast(list[dict[str, Any]], there["repos"])
@@ -905,7 +911,7 @@ def _searched(record: Record, folder: Path) -> list[str]:
             text, why = withheld(path)
             ids |= move_code.ids_in([text])
             if why:
-                kept[str(path)] = why
+                kept[printable(str(path))] = why
             elif root in record["notes"] and root not in goes:
                 goes.append(root)
     # Notes that are held back altogether are not there afterwards, so nobody hears of a place for them.
@@ -942,10 +948,7 @@ def _open_secrets(row: Mapping[str, Any]) -> list[str]:
     lies = run_git(repo, "ls-files", "-mo", "--exclude-standard", "-z")
     lies += "\0" + run_git(repo, "diff", "--cached", "--name-only", "-z")
     names = sorted({one for one in lies.split("\0") if secret_files.by_path(one)})
-    return [
-        f"{row['name']}/{one} goes along as open work, and such files hold secrets"
-        for one in names
-    ]
+    return [f"{row['name']}/{one}{GOES_ALONG}" for one in names]
 
 
 def withheld(path: Path) -> tuple[str, str]:
@@ -1064,7 +1067,7 @@ def _pack_notes(record: Record, into: Path) -> Path | None:
     with tarfile.open(into, "w") as tar:
         for name, root in roots:
             for path in _walk(root):
-                if str(path) in record["kept"]:
+                if printable(str(path)) in record["kept"]:
                     continue
                 inside = "" if path == root else f"/{path.relative_to(root)}"
                 with suppress(FileNotFoundError):  # Gone since we looked.

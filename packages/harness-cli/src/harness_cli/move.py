@@ -12,7 +12,7 @@ from urllib.parse import unquote
 
 from harness_core import machines, move, move_projects, move_there, paths
 from harness_core.errors import HarnessError
-from harness_core.move_there import No
+from harness_core.move_there import No, printable
 
 _CELL: Final = {
     "": "-",
@@ -283,18 +283,30 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
     print(f"If it is declined: harness move back {record['move']}")
 
 
+def _few(said: list[str], record: Mapping[str, Any]) -> list[str]:
+    """As many of a long list as the thread hears over there, and where all of it is."""
+    most = move_there.NAMED
+    if len(said) <= most:
+        return said
+    whole = paths.resolve().state / "moves" / f"{record['move']}.json"
+    return [*said[:most], f"and {len(said) - most} more of these, all in {whole}"]
+
+
 def _remarks(record: Mapping[str, Any]) -> list[str]:
     said = [
         f"The conversation goes along with a {one}" for one in record.get("secrets", [])
     ]
-    said += [
-        f"stays here: {one[0]} ({one[1]})" for one in record.get("kept", {}).items()
-    ]
+    kept = record.get("kept", {}).items()
+    said += _few([f"stays here: {one} ({why})" for one, why in kept], record)
     if record.get("kept"):
         said.append(
             "whatever is needed there of the files that stay here has to be brought over, by the thread or by a person"
         )
-    for key in ("unseen", "items", "left", "stashes", "used", "newer"):
+    left = record.get("left", [])
+    said += _few([one for one in left if one.endswith(move.GOES_ALONG)], record)
+    said += record.get("unseen", []) + record.get("items", [])
+    said += [one for one in left if not one.endswith(move.GOES_ALONG)]
+    for key in ("stashes", "used", "newer"):
         said += record.get(key, [])
     if record.get("untold"):
         again = ". The next `harness move` tries again"
@@ -309,7 +321,8 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
             said.append(
                 f"{one['other']} file(s) of {one['from']} are different there. Yours lie in {one['beside']}"
             )
-    return said
+    # Also what an older version has noted.
+    return [printable(one) for one in said]
 
 
 def _told(record: Mapping[str, Any]) -> None:
@@ -326,13 +339,14 @@ def _show(record: Mapping[str, Any]) -> None:
     arrived = cast(dict[str, Any], record.get("arrived") or {})
     for one in arrived.get("repos", []):
         right = "" if one["right"] else " (NOT the commit that was looked at)"
+        branch = printable(one["branch"] or "no branch")
         print(
-            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
+            f"  {one['name']}: {branch} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
         )
     if arrived:
-        print(f"  folder there: {arrived['folder']}")
+        print(f"  folder there: {printable(arrived['folder'])}")
     why = move_there.old_paths(arrived.get("paths", []))
-    for one in [*_remarks(record), *why]:
+    for one in [*_remarks(record), *map(printable, why)]:
         print(f"- {one}")
     if record.get("lead"):
         print(f"It was a helper. {move.for_a_lead([record])}")
@@ -349,7 +363,7 @@ def _finish(config: paths.HarnessPaths, name: str) -> None:
         _told(record)
         return
     told = move_there.arrive({"move": move.named(name)}, cast(Any, None))
-    print(f"Complete: {told['folder']}\n{move_there.hello(told)}")
+    print(f"Complete: {printable(told['folder'])}\n{move_there.hello(told)}")
 
 
 # --- projects and the look -------------------------------------------------------------------------------------------------
@@ -381,7 +395,7 @@ def _show_project(name: str, told: Mapping[str, Any]) -> None:
     if told["stays"]:
         print("Not copied. Put them there yourself if the project needs them:")
         for one in told["stays"][:20]:
-            print(f"  {one}")
+            print(f"  {printable(one)}")
         if len(told["stays"]) > 20:
             print(f"  and {len(told['stays']) - 20} more, all of them with --json")
 

@@ -61,6 +61,7 @@ PLACES = """
 @pytest.mark.parametrize("path", PLACES.split())
 def test_a_folder_that_says_so(path: str) -> None:
     assert secret_files.by_path(path)
+    assert secret_files.by_path(f"{path}\n")
 
 
 @pytest.mark.parametrize(
