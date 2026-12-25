@@ -134,7 +134,9 @@ def check(data: dict[str, Any], code: str) -> dict[str, Any]:
 
 
 def snapshot(base: Path) -> dict[Path, tuple[int, int]]:
-    return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns) for p in base.rglob("*")}
+    # Only which commands are used is written down at every one of them.
+    found = (p for p in base.rglob("*") if "called" not in p.parts)
+    return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns) for p in found}
 
 
 def test_empty_home(home: Path, capsys: pytest.CaptureFixture[str]) -> None:

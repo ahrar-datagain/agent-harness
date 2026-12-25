@@ -28,7 +28,7 @@ migrations gets nothing. Where there are more folders than fit, the last line sa
 | --- | --- |
 | `harness migration status` | Before yours, yours, after yours, the next free number, and all that does not fit with yours. |
 | `harness migration status --all` | Everything that does not fit, and every state of every open migration with its owner, place, tables and functions. |
-| `harness migration status --json` | The same for a program: `maps` has the map, `migrations` the reservations. |
+| `harness migration status --json` | The same for a program: `maps` has the map, `migrations` the reservations, `unread` the repositories that Git cannot open. |
 
 **The next free number in these texts is an estimate.** It is as old as the reading, and somebody else can take it. Only
 `harness migration next` gives you one.
@@ -50,7 +50,8 @@ Only folders called `alembic/versions` or `migrations/versions` count. Each has 
 - A folder that is on no line and not at the top of a worktree, until somebody takes a number in it with `--dir`.
 - The name of a table or function that a migration computes. Such files are listed under `computed` in the JSON.
 
-What could not be read is said under "Not read", for example a file that is no Python or a worktree that is gone.
+What could not be read is said under "Not read", for example a file that is no Python or a worktree that is gone. If Git
+cannot open one repository of several, a line `NOT READ` names it with the reason and what to do, and the others are shown.
 
 ## What belongs together
 
@@ -122,6 +123,12 @@ It reserves nothing, exits with 3 and says why:
 - **Nobody can read a file or a folder of migrations, in any worktree.** It can have any number, whatever its name says.
   The same holds where the number is computed, and where a file cannot be parsed and does not say one number in plain
   text. Open, repair or remove it.
+- **Git cannot read a branch or a line**, for example because its file is empty after the power went off. Git leaves it out
+  of every list, so its numbers would be given out a second time. The answer names it and mostly the command that brings
+  it back ([what that does](parity.md)). The same holds for a branch whose commit is gone, and for a worktree on no
+  branch whose own `HEAD` is damaged: only that has its commits. If something is wrong that nobody can name, the answer
+  says so, and `git refs verify` can say more. The machine that gives the numbers says all this of its own branches too,
+  before it calls a folder of migrations one that it does not have.
 - The list of numbers or the reservations cannot be read, or somebody holds them.
 - Nobody can tell what to follow: your branch or the lines have two ends, two migrations follow each other, a file on
   your branch does not say what it follows, or two files in your folder have one revision. Repair that, or say what to
@@ -172,6 +179,10 @@ for and the branch that has the file read it. It stays red when the file lands, 
 tickets like `SHOP-438` and thread IDs can be told apart like that. With other words compare for yourself what the
 list says.
 
+**Where nobody can read something, a person gives no number either.** A damaged branch, a file that nobody can open or
+a line that is not here can have the very number. So `give` stops for the same reasons as `next`, with exit 3, and says
+the same reason and what to do. Repair that first, then give the number. Only for missing settings `give` does not wait.
+
 Nothing is written either if a line is no number with somebody it is for, if one line has several numbers, if a number
 is there for two or is a placeholder, or if it is far above the last one on the line: a number is never free again, so
 one digit too many would stay.
@@ -209,6 +220,8 @@ All numbers that are known here go along with every question, also with those of
 that somebody numbered without asking counts there too. The answer brings a copy of the whole list. If the list is ever
 lost there, the next question from here brings it back: every number, and whose the open ones are. A number that was
 given back shortly before can stand there as reserved again. That costs a gap and nothing else.
+
+**What nobody can read here holds up a number here**, whatever the other machine says: it cannot know of it.
 
 **If it can't be reached, there is no number.** The answer says so, exits with 3 and tells you how to go on: with a
 placeholder that is free here, or, in a project without placeholders, under any name until you join it. Then ask again.
@@ -251,9 +264,10 @@ know. Until the table is there, the next number is shown as not clear and none i
 
 One file for each repository in `~/.local/state/agent-harness/migrations`, shared by all its worktrees: what each
 migration says, by its Git ID, and the last map. So only what is new is parsed again. If this file is broken, the next
-reading makes it anew. A turn reads it and asks Git nothing. If it is more than a minute old, one reader starts in the
-background, however many turns ask, and the next turn has the result. The reader is ended after a minute, whatever it is
-doing.
+reading makes it anew. A turn reads only its checkout's summary and asks Git nothing. One background reader per machine
+collects requests for maps over three minutes old and starts at most once in three minutes. It has a minute to work.
+It reuses the committed migration trees of unchanged tips and checks files on disk again. A turn points out local changes
+since that reading. For the current map use `harness migration status`. Allocation always checks the repository itself.
 
 The first `status` or `next` in a repository begins the map. A turn begins it by itself only where the folder is at the
 top of the repository.

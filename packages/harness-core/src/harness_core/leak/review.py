@@ -94,10 +94,9 @@ class Review:
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
             cache = cache_for(stack) if use_cache else None
-            before: dict[str, list[BlobRef]] = {}
+            changes = selection.changes
             after = list(selection.direct)
-            for commit, change in selection.changes.items():
-                before[commit] = change.before
+            for change in changes.values():
                 after.extend(change.after)
             records = self.state.evidence()
             scan_git(
@@ -114,14 +113,14 @@ class Review:
                 evidence=records,
             )
             new = self.filter(records.matches)
-            if not new or not before:
+            if not new or not changes:
                 return new
 
             # Equal object IDs at different paths or in different commits
             # must be compared to the appropriate set of old versions.
             sources = {m.source for m in new if m.value}
             owners: dict[tuple[str, str], list[str]] = defaultdict(list)
-            for commit, change in selection.changes.items():
+            for commit, change in changes.items():
                 for ref in change.after:
                     if ref.sha in sources:
                         owners[ref.sha, records.token("path", ref.path)].append(commit)
@@ -129,11 +128,11 @@ class Review:
                 commit
                 for m in new
                 if m.value
-                for commit in owners.get((m.source, m.path), ())
+                for commit in owners.get((m.source, m.file), ())
             }
-            old = list(
-                dict.fromkeys(ref for commit in required for ref in before[commit])
-            )
+            older = [changes[commit].before for commit in required]
+            older += [refs for commit in required for refs in changes[commit].also]
+            old = list(dict.fromkeys(ref for refs in older for ref in refs))
             prior = self.state.evidence()
             scan_git(
                 self.rules,
@@ -144,32 +143,47 @@ class Review:
                 evidence=prior,
             )
             old_values: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
-            # Partial reads cannot establish prior exemptions. A present
-            # but unreadable archive must not hide a new finding either.
-            incomplete: set[str] = set()
             for m in prior.matches:
                 if m.hit.pattern_id == "scan.object_missing":
                     raise LeakError("leak_missing_history", rule="G.2")
-                if m.hit.pattern_id.startswith("scan."):
-                    incomplete.add(m.source)
-            for m in prior.matches:
-                if m.value and m.source not in incomplete:
-                    old_values[m.source, m.path].add((m.hit.pattern_id, m.value))
-            known: dict[str, set[tuple[str, str]]] = defaultdict(set)
-            for commit in required:
-                for ref in before[commit]:
-                    known[commit].update(
-                        old_values.get((ref.sha, records.token("path", ref.path)), ())
-                    )
+                if m.value:
+                    old_values[m.source, m.file].add((m.hit.pattern_id, m.value))
+
+            def files(refs: list[BlobRef]) -> dict[str, set[tuple[str, str]]]:
+                """What was in each file, by its path."""
+                found = defaultdict[str, set[tuple[str, str]]](set)
+                for ref in refs:
+                    path = records.token("path", ref.path)
+                    found[path] |= old_values.get((ref.sha, path), set())
+                return found
+
+            known = {commit: files(changes[commit].before) for commit in required}
+            also = {
+                commit: [files(refs) for refs in changes[commit].also]
+                for commit in required
+            }
             findings: list[Match] = []
             for match in new:
-                affected = owners.get((match.source, match.path))
+                affected = owners.get((match.source, match.file))
                 if not affected:
                     findings.append(match)
                     continue
+                value = match.hit.pattern_id, match.value
                 for commit in reversed(affected):
-                    if (match.hit.pattern_id, match.value) not in known[commit]:
-                        findings.append(replace(match, commit=commit[:12]))
+                    was = known[commit]
+                    if value not in was[match.file] and all(
+                        value in had[match.file] for had in also[commit]
+                    ):
+                        back = bool(also[commit])
+                        findings.append(
+                            replace(
+                                match,
+                                commit=commit[:12],
+                                brought_back=back,
+                                moved=not back
+                                and any(value in values for values in was.values()),
+                            )
+                        )
                         break
             return findings
 
@@ -318,16 +332,8 @@ def repository_review(
     )
 
 
-def push_selection(
-    repo: Repository,
-    remote: str,
-    raw: bytes,
-    known: bool,
-    state: State,
-    *,
-    shared: bool,
-) -> Selection:
-    """Use only the supplied ref input and this receiver's tracking namespace."""
+def push_selection(repo: Repository, raw: bytes, address: str) -> Selection:
+    """Use only the supplied ref input, and what the remote at this address says that it has."""
     refs: list[str] = []
     positive: list[str] = []
     negative: list[str] = []
@@ -344,13 +350,10 @@ def push_selection(
             continue
         positive.append(tip)
         refs.extend([local, dest])
-        if known:
-            negative.append(previous)
+        negative.append(previous)
     return repo.revisions(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),
         list(dict.fromkeys(refs)),
-        tracking=state.exclusions(repo, remote)
-        if shared and remote and negative
-        else (),
+        address=address,
     )

@@ -1,0 +1,436 @@
+"""What the listener does behind its front: the parts that have something to say to an agent, in programs that have everything
+loaded already.
+
+A worker does one thing after the other and has the environment of whoever asks, as a hook of its own would have. So the code of
+the parts needs to know nothing of the listener. It remembers nothing from one question to the next."""
+
+import functools
+import gc
+import importlib
+import json
+import os
+import pkgutil
+import re
+import resource
+import signal
+import socket
+import sys
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
+from zoneinfo import ZoneInfo
+
+type Row = dict[str, Any]
+
+DEAR_MS: Final = 20
+"""If a step costs more than this for an hour, whoever leads the harness hears of it."""
+FEW: Final = 50
+"""So many steps an hour needs before its number says anything."""
+FRESH_AFTER: Final = 2_000
+"""After so many questions a worker makes room for a new one, so nothing can pile up in it."""
+LONG_MS: Final = 600_000
+"""How far back a step can have begun if this agent has not been heard before."""
+
+_EDITS: Final = frozenset(("Edit", "MultiEdit", "Write"))
+_BEHIND: Final = re.compile(r"\bbackground(?:ed)?\b.{0,40}\bID\b", re.S)
+"""How Claude says that a command goes on in the background."""
+
+
+class Ask(NamedTuple):
+    event: str
+    payload: Row
+    state: Path
+    # How long the step can have taken.
+    spent: int
+    deadline: float
+    later: list[Callable[[], str]]
+
+
+# ---- The parts of a step ------------------------------------------------------------------------------------------------
+
+
+def calls(ask: Ask) -> Iterator[Row]:
+    """Each call of a step, in the form in which a hook for a single tool gets it."""
+    rows: object = ask.payload.get("tool_calls")
+    around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
+    for row in cast(list[object], rows) if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        call = cast(Row, row)
+        said = call.get("tool_response")
+        if call.get("tool_name") == "Bash":
+            text = said if isinstance(said, str) else json.dumps(said)
+            asked = call.get("tool_input")
+            asked = cast(Row, asked) if isinstance(asked, dict) else {}
+            on = asked.get("run_in_background") or _BEHIND.search(text[:300])
+            said = {"stdout": text, "interrupted": False, "backgroundTaskId": bool(on)}
+        yield {**around, **call, "hook_event_name": "PostToolUse", "tool_response": said, "duration_ms": ask.spent}  # fmt: skip
+
+
+def edits(ask: Ask) -> list[Row]:
+    """The calls of a step that have changed a file by its name. One that was refused has changed nothing."""
+    return [call for call in calls(ask) if call.get("tool_name") in _EDITS and not str(call.get("tool_response")).startswith("<tool_use_error>")]  # fmt: skip
+
+
+def _joined(texts: Iterable[str]) -> str:
+    return "\n\n".join(filter(None, texts))
+
+
+def _places(ask: Ask) -> str | Row:
+    """Only before a launch or delegation. No answer leaves the call alone."""
+    from harness_core import paths, places
+
+    thread = os.environ.get("T3CODE_THREAD_ID")
+    if not thread:
+        return ""
+    return (
+        places.decide(paths.resolve(), ask.payload, thread, time.time(), ask.deadline)
+        or ""
+    )
+
+
+def _waiting(ask: Ask) -> str:
+    """What the owner and others have said meanwhile, and all else that a thread reads between two steps."""
+    from harness_core import waiting
+
+    return waiting.at_event(ask.event, ask.payload, ask.state, ask.later)
+
+
+def _notices(ask: Ask) -> str:
+    return _joined(read() for read in ask.later)
+
+
+def _sent(ask: Ask) -> str:
+    """Why a message waits that this step has sent."""
+    from harness_core import waiting
+
+    return _joined(waiting.after_sent(call, ask.state) for call in calls(ask))
+
+
+def _same(ask: Ask) -> str:
+    """That somebody else changes the same file, and what an edit has made worse."""
+    from harness_core import radar
+
+    return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))  # fmt: skip
+
+
+def _slow(ask: Ask) -> str:
+    """What can become slow with much data: in what was just written, or in what the person asks for."""
+    from harness_core import scale
+
+    if ask.event == "UserPromptSubmit":
+        return scale.context(ask.event, ask.payload, ask.state / "scale")
+    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))  # fmt: skip
+
+
+def _migrations(ask: Ask) -> str:
+    """Which migrations of others concern this turn. And it says that there may be a new commit."""
+    from harness_core import migration_view, shared_wake
+
+    shared_wake.at_event(ask.state)
+    return migration_view.at_event(ask.event, ask.payload, ask.state)
+
+
+def _others(ask: Ask) -> str:
+    """What is new about threads that change the same things. What has changed something is noted for them: an edit with the
+    folder of its file, and a shell command with its own folder, because it can have changed anything."""
+    from harness_core import neighbours
+
+    if ask.event != "PostToolBatch":
+        return neighbours.at_event(ask.payload, ask.state)
+    changed = {str(call["tool_input"].get("file_path")).rpartition("/")[0]: call for call in edits(ask) if isinstance(call.get("tool_input"), dict)}  # fmt: skip
+    changed |= {"": call for call in calls(ask) if call.get("tool_name") == "Bash"}
+    around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
+    asks = [*changed.values()] or [{**around, "tool_name": "Read"}]
+    return _joined(neighbours.at_event(call, ask.state) for call in asks)
+
+
+def _point(ask: Ask) -> str | Row:
+    """The last commit, for the time after a summary, and that this is a good moment for one if the context is long."""
+    from harness_core import compact
+
+    return compact.after_step(calls(ask), ask.state / "compact") or ""
+
+
+def _tickets(ask: Ask) -> str:
+    """Where a ticket that was just opened may belong."""
+    from harness_core import compact
+
+    now = datetime.now(UTC).timestamp()
+    return _joined(compact.opened(call, now) for call in calls(ask))
+
+
+_own: tuple[tuple[int, int], Row] = ((0, 0), {})
+
+
+def _set(ask: Ask) -> Row:
+    """`[listener]` of host.toml: what only this machine wants. It is read again when the file has changed."""
+    global _own
+    from harness_core import host, paths
+
+    config = paths.resolve()
+    try:
+        info = config.host_toml.stat()
+    except FileNotFoundError:
+        return {}
+    if _own[0] != (now := (info.st_mtime_ns, info.st_size)):
+        found: object = host.settings(config).get("listener")
+        _own = now, cast(Row, found) if isinstance(found, dict) else {}
+    return _own[1]
+
+
+def _commands(ask: Ask) -> str:
+    """CPU spent by the agent's own completed commands, separate from the checks."""
+    from harness_core import listener_cpu
+
+    return listener_cpu.at_event(ask.state, ask.payload, ask.event, _set(ask))
+
+
+def _leftovers(ask: Ask) -> str:
+    """What the commands of this step have left running. Another program of this machine stops it."""
+    from harness_core import host, leftovers, paths
+
+    program: object = _set(ask).get("leftovers")
+    if not isinstance(program, list) or not any(call.get("tool_name") == "Bash" for call in calls(ask)):  # fmt: skip
+        return ""
+    config = paths.resolve()
+    argv = [str(host.place(config, one)) if str(one).startswith("~/") else str(one) for one in cast(list[str], program)]  # fmt: skip
+    named = (ask.payload.get("session_id"), ask.payload.get("agent_id"))
+    session, agent = (one if isinstance(one, str) else "" for one in named)
+    return leftovers.after_step(session, agent, argv)
+
+
+def _clock(ask: Ask) -> str:
+    """The time, once after each step, in the zone that this machine names."""
+    if not isinstance(zone := _set(ask).get("clock"), str):
+        return ""
+    now = datetime.now(ZoneInfo(zone))
+    utc = now.astimezone(UTC)
+    day = "" if utc.date() == now.date() else f"{utc:%Y-%m-%d} "
+    return f"now {now:%H:%M:%S %Z %Y-%m-%d} ({day}{utc:%H:%M:%S}Z)"
+
+
+def _ended(ask: Ask) -> str:
+    """Whoever has begun this thread hears that its turn is over, and its last words. It never says anything here."""
+    from harness_core import handed_turns, neighbours, waiting
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
+    if me and not inside and neighbours.switched_on():
+        handed_turns.at_end(ask.event, ask.payload, ask.state, me, time.time())
+    return ""
+
+
+def _released(ask: Ask) -> str:
+    """What a session has claimed is free again after its end."""
+    from harness_core import radar
+
+    return radar.context(ask.event, ask.payload, ask.state / "radar")
+
+
+def _summed_up(ask: Ask) -> str:
+    """After a summary the advice to make one begins anew."""
+    from harness_core import compact
+
+    if not (ask.state / "compact/disabled").exists():
+        compact.handle(ask.event, ask.payload, ask.state / "compact", compact.SOFT, compact.STRIDE, [])  # fmt: skip
+    return ""
+
+
+def _dear(ask: Ask) -> str:
+    """Once an hour: whether our own checks have become expensive. One line on one desk, at most once a day."""
+    from harness_core import listener_cost, who_hears
+
+    rows = [*listener_cost.cost(ask.state).items()][-2:-1]
+    told = listener_cost.folder(ask.state) / "told"
+    ms, _, steps = listener_cost.per_step([row for _, row in rows])
+    if steps < FEW:
+        return ""
+    if ms <= DEAR_MS:
+        if told.exists():
+            who_hears.matter(ask.state, "listener", "OUR CHECKS", "")
+        return ""
+    with suppress(FileNotFoundError):
+        if time.time() - told.stat().st_mtime < 86_400:
+            return ""
+    parts = sorted(rows[0][1]["parts"].items(), key=lambda one: -one[1][1])
+    most = f", most of it in `{parts[0][0]}`" if parts else ""
+    why = f"Our own checks cost {ms:.0f} ms of processor for each step of an agent{most}. It should stay under {DEAR_MS}. See: harness listener"  # fmt: skip
+    who_hears.matter(ask.state, "listener", "OUR CHECKS", why)
+    told.touch(0o600)
+    return ""
+
+
+PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
+    "PreToolUse": (("places", _places),),
+    "PostToolBatch": (
+        # Costs nothing, and a busy step would lose it otherwise.
+        ("clock", _clock),
+        ("waiting", _waiting),
+        ("commands", _commands),
+        ("sent", _sent),
+        ("same file", _same),
+        ("others", _others),
+        ("scale", _slow),
+        ("compact", _point),
+        ("tickets", _tickets),
+        ("leftovers", _leftovers),
+        ("notices", _notices),
+    ),
+    "UserPromptSubmit": (
+        ("clock", _clock),
+        ("waiting", _waiting),
+        ("commands", _commands),
+        ("scale", _slow),
+        ("migrations", _migrations),
+        ("others", _others),
+        ("notices", _notices),
+    ),
+    "Stop": (("turn ended", _ended),),
+    "StopFailure": (("turn ended", _ended),),
+    "SessionEnd": (("released", _released),),
+    "PostCompact": (("compact", _summed_up),),
+    "Hour": (("dear", _dear),),
+}
+"""What is said at each event, the most important first. A new part goes in here and nowhere else."""
+
+
+# ---- The program --------------------------------------------------------------------------------------------------------
+
+
+def load() -> None:
+    """Everything of ours, once. A new release writes over these files, and nothing may be read from them after that."""
+    import harness_core
+
+    for one in pkgutil.iter_modules(harness_core.__path__):
+        if not one.name.startswith("_"):
+            importlib.import_module(f"harness_core.{one.name}")
+
+
+def _forgets() -> list[Callable[[], None]]:
+    """What the code keeps for the short life of a hook. Here it would grow old, so it goes after each question."""
+    return [
+        one.cache_clear
+        for name, module in [*sys.modules.items()]
+        if name.startswith("harness_core.")
+        for one in vars(module).values()
+        if isinstance(one, functools._lru_cache_wrapper)  # pyright: ignore[reportPrivateUsage]
+    ]
+
+
+def _spent() -> float:
+    """Processor of this program and of what it has started and waited for, in milliseconds."""
+    its = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (time.process_time() + its.ru_utime + its.ru_stime) * 1000
+
+
+def _apart(said: str | Row) -> tuple[str, Row]:
+    """The text for the agent, which is put together with those of the others, and all else of an answer."""
+    if isinstance(said, str):
+        return said, {}
+    inside = {**cast(Row, said.get("hookSpecificOutput") or {})}
+    text = inside.pop("additionalContext", "")
+    inside.pop("hookEventName", None)
+    return text, {**said, "hookSpecificOutput": inside}
+
+
+def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
+    from harness_core import inbox, paths
+
+    for name, value in head["env"].items():
+        if value:
+            os.environ[name] = value
+        else:
+            os.environ.pop(name, None)
+    said_: object = json.loads(body)
+    payload = cast(Row, said_) if isinstance(said_, dict) else {}
+    since = head.get("since")
+    spent = LONG_MS if since is None else min(int(since * 1000), LONG_MS)
+    ask = Ask(
+        head["event"],
+        payload,
+        paths.resolve().state,
+        spent,
+        head.get("deadline", float("inf")),
+        [],
+    )
+    told: list[tuple[str, str]] = []
+    for name, part in PARTS.get(head["event"], ()):
+        began, said = _spent(), cast("str | Row", "")
+        try:
+            said = part(ask)
+        except Exception as exc:
+            # One that fails takes nothing from the others.
+            print(f"{name} not said ({type(exc).__name__}).", file=sys.stderr)
+        text, more = _apart(said)
+        says({"part": name, "ms": round(_spent() - began, 3), "said": text, "more": more})  # fmt: skip
+        if text:
+            told.append((name, text))
+    if told:
+        says({"ready": True})
+        began = _spent()
+        inbox.record_texts(payload, [(name, len(text)) for name, text in told])
+        says({"part": "counts", "ms": round(_spent() - began, 3)})
+
+
+def _work(line: socket.socket) -> None:
+    from harness_core import files
+
+    def says(row: Row | int) -> None:
+        try:
+            line.sendall(json.dumps(row).encode() + b"\n")
+        except OSError:
+            # The front has ended, and nobody is left to hear it.
+            os._exit(0)
+
+    forgets, before = _forgets(), _spent()
+    says(os.getpid())
+    with files.reuse_readers(), line.makefile("rb") as asks:
+        for n, row in enumerate(asks, 1):
+            head: Row = json.loads(row)
+            try:
+                _does(head, asks.read(head["n"]), says)
+            except Exception as exc:
+                print(f"{head['event']} not answered ({type(exc).__name__}).", file=sys.stderr)  # fmt: skip
+            for forget in forgets:
+                forget()
+            with suppress(ChildProcessError):
+                # Those that nobody waits for would stay in the list of processes.
+                while (ended := os.wait4(-1, os.WNOHANG))[0]:
+                    cost = ended[2].ru_utime + ended[2].ru_stime
+                    says({"part": "background", "ms": round(cost * 1000, 3)})
+            now = _spent()
+            goes = n >= FRESH_AFTER
+            says({"end": round(now - before, 3), "goes": goes})
+            if goes:
+                return
+            before = now
+
+
+def nurse(line: socket.socket) -> None:
+    """Loads everything once, and then only makes workers of itself. The front closes the line, and all of them end."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    load()
+    gc.collect()
+    gc.freeze()
+    # Its workers have no other parent, and nobody asks how they ended.
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    while True:
+        said, given, _, _ = socket.recv_fds(line, 1, 1)
+        if not said:
+            return
+        if os.fork():
+            os.close(given[0])
+            continue
+        try:
+            line.close()
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+            os.setsid()
+            _work(socket.socket(fileno=given[0]))
+        except BaseException as exc:
+            print(f"A worker ended ({type(exc).__name__}).", file=sys.stderr)
+        finally:
+            os._exit(0)

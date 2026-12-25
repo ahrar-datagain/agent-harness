@@ -30,6 +30,10 @@ for example `api root behind=1`. If a line is named but the checkout
 cannot be compared with it, the brief says `behind unknown`. With no
 line, the brief omits that phrase. JSON reports `upstream_behind: null`
 in both cases. A measured zero stays zero in JSON.
+What a branch or the line lacks goes by the parents of the commits, never by
+their dates. `git log A..B` goes by the dates. So after a machine whose clock
+was behind has made commits, it can name some that `A` has, and the numbers
+here are lower.
 A task folder that holds some of a workspace's repositories
 is told about those. `harness radar` counts the files of the other checkouts
 in one line, `Other checkouts`. `parity_unowned_dirty` is one finding for
@@ -50,6 +54,53 @@ If Git cannot compare patches, the full scan reports
 `parity_patch_unavailable` with the affected names and a retry command.
 Those topics stay in place. The scan still reports dirty paths and owners,
 and cleanup can still use proven ancestry for independent branches.
+
+**A branch that Git cannot read is not one that is not there.** Its file can be
+empty after the power went off. Git then leaves the branch out of every list,
+and none of its commands repairs it while that file is there. The scan names it
+(`parity_name_unreadable`, or `parity_line_missing` where it is the line) and
+says how it comes back:
+
+- **Mostly with one command.** It keeps the file as `.git/damaged-…` and takes
+  the branch from Git's log, or fetches the line again. If a step fails, for
+  example because the server does not answer or has the branch no more, it puts
+  the damaged file back, so that nobody takes the line for one that is not here.
+  Two people can run the same command, also after somebody has gone on working:
+  whoever finds the branch healthy changes nothing. If only the right to read the file is missing, it is a
+  `chmod`. A second file such as `main 2`, which a copying program has made, gets
+  a name that Git allows if it has a commit.
+- **Without a command where one could lose work:** if Git's log does not say
+  where the branch stood. Without its file it can then go back to an older commit
+  that Git has packed. The answer says so, and `git fsck` names commits that no
+  branch has any more.
+- **In Git's list of all names, a name can have only zeros.** Git shows it like
+  a healthy one, and `git refs verify` finds nothing. The harness takes it for a
+  name that Git cannot read. No fetch works while a branch stands like that, so
+  one of the server also goes back to where it stood by Git's log. The next
+  fetch moves it on.
+- A name that can hold a secret is not shown. `git refs verify` names it.
+
+The workspace is not ready while there is such a branch. A landing, a close, a
+hand-in stops only where it depends on it: as its source,
+as its line, or as the branch that the root is on. None of them goes on with
+another line in its place.
+
+**Of some damage Git says nothing**: a folder of branches that nobody may open, or
+a damaged table of all names. Then nobody knows which branches are missing
+(`parity_names_unreadable`). A landing or a close goes on if every branch that it
+needs is there. A clean-up, a hand-over and a migration number wait.
+`git refs verify` can say more. The harness asks it itself, once for each
+repository, and a second time if something is wrong. That takes a few
+milliseconds, and up to 0.4 seconds with 35,000 names. Hooks don't ask it.
+
+**A sentence of Git that the harness does not know closes nothing.** Most are
+about something else, for example a file such as `.git/ORIG_HEAD`. `harness
+radar` shows it. Only a migration number waits until somebody has looked, because
+one that is given twice is with other people before anybody sees it.
+
+Two things are known and not covered, with no real case so far: a folder below
+`.git/worktrees` that nobody may open, of which Git says nothing at all, and the
+branch that a repository with Git's `reftable` format is on.
 
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. An old claim without checkout
@@ -102,8 +153,7 @@ inherit the entire workspace's unpublished work.
 
 A submission saves its commit in each repository. A later hand-in replaces the
 previous result, even if a new uncommitted fix means there is no commit to save.
-An applied landing or a published candidate can identify the commit that took the
-source's place. A candidate prepared only for testing does not count.
+An applied landing can identify the commit that took the source's place.
 
 `harness work done` judges those results together. Another person's later commit
 or edit, even in the same file, does not hold a published result open. If the line
@@ -220,7 +270,9 @@ refused too, though nothing of the item is missing:
 
 The close goes through without somebody else's commits, and names the files in which the line
 lacks something of them. Wherever a refusal sends somebody to publish commits from before the
-start or from another branch, it names them, and prints a `git log` to look whose they are. The
+start or from another branch, it names them, and prints the command that lists what is known of
+each of them: `harness radar who --commit`
+([what its lines say](neighbours.md#whose-is-this-commit-harness-radar-who---commit)). The
 way on is to publish them too, or a hand-in without them, or the unverified close. In the usual
 case the parent branch was landed and then removed with its worktree, and the line got this
 item's change alone. That takes one step, and the commits stay in: once that landing is published
@@ -309,6 +361,12 @@ both ways to say it: `--repo=.` and `--repo=./NAME`. Earlier versions wrote the 
 for both. An open item is still read right, by its checkout. Receipts, migration numbers
 and landings from then count for the workspace. Settings by folder name apply to both.
 
+**One repository of a workspace can be broken**, for example because its `.git` file leads to a folder that is gone.
+Whatever only shows something names it and shows the others all the same: `harness radar`, `harness brief`, `harness radar
+units`, `harness migration status` and who works where. Whatever changes something by the whole workspace, such as
+`harness gc`, refuses all of it. In the program the first is `parity.apart` (or `parity.usable`), the second
+`parity.checked_workspace`.
+
 `--workspace` can name a linked checkout of a repository, or the command can run in one.
 A landing means its repository then, with the root checkout, the settings, the items and
 the records of it. That linked checkout stays, also when it is the source: a landing does
@@ -352,7 +410,7 @@ if it has not moved again.
 | `repo_not_found`, `repo_required`, `repo_is_submodule` | The repository has to be named, or another one | The names there are |
 | `no_merge_base` | Source and target have no common commit | A branch from the target, and `git cherry-pick` |
 | `history_cut` | A shallow clone, cut before the common commit | `git fetch --unshallow` |
-| `git_cannot_read` | An object is missing or cannot be opened. That is never read as "not there" | `git fsck --connectivity-only` names it |
+| `git_cannot_read` | An object is missing or cannot be opened, or the file of a branch is damaged. That is never read as "not there" | `git fsck --connectivity-only` names the object. For a branch, the command that brings it back is printed |
 | `git_no_answer` | Git took longer than the limit | The same command again |
 
 Nothing has changed in these cases. A shallow root is refused in any case. The history
@@ -642,7 +700,8 @@ line such as `qa`, or on the line named by policy, supplies the local tip.
 When the local line is strictly behind, landing first catches up, so the
 board uses the cached remote tip. A known local line still works without
 a remote. Shallow history or an unresolved explicit line leaves the
-comparison unknown.
+comparison unknown. A branch that Git cannot read is one of the unknowns
+(`name_unreadable`), and no other line is measured against in its place.
 
 When both counts are positive, the local and cached lines have diverged.
 The board still measures each topic against the cached remote tip.

@@ -68,6 +68,7 @@ HIGH_CONFIDENCE_SENSOR_RULES: Final[frozenset[str]] = frozenset(
         "arch.n_plus_one_loop",
         "arch.hardcoded_customer_branch",
         "arch.broad_git_stage",
+        "arch.conflict_marks",
     }
 )
 
@@ -339,7 +340,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
     try:
         conn.execute("PRAGMA busy_timeout=5000")
         if write:
-            conn.execute("PRAGMA journal_mode=WAL")
+            files.share_sqlite(conn)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
             # Serialize column checks with the ALTERs on concurrent first use.
@@ -521,7 +522,7 @@ def _files_digest(workspace: Path, sorted_targets: Sequence[str]) -> str:
     h = hashlib.sha256()
     for rel in sorted_targets:
         full = ws / rel
-        h.update(rel.encode("utf-8"))
+        h.update(os.fsencode(rel))
         h.update(b"\0")
         try:
             if full.is_file() and not full.is_symlink():
@@ -1429,6 +1430,7 @@ def save_receipt(
     run_tests: bool = True,
     unselected_importers: int | None = None,
     proof_plan: dict[str, Any] | None = None,
+    failed_in: Collection[str] = (),
     now: int | None = None,
 ) -> dict[str, Any]:
     """Persist a verification attempt and step history in one SQLite transaction."""
@@ -1444,6 +1446,8 @@ def save_receipt(
             if ok and not run_tests
             else {"version": 1, "reason": "unknown"}
         )
+    if failed_in:
+        proof_plan = proof_plan | {"failed_in": sorted(failed_in)}
     plan_json = json.dumps(_stored_plan(proof_plan), separators=(",", ":"))
 
     step_rows = [
@@ -1529,6 +1533,10 @@ def save_receipt(
         return _row_to_receipt(row)
 
 
+# The steps that run tests.
+_TESTERS: Final = frozenset({"pytest-mapped", "node-test"})
+
+
 def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
     """Return True iff the receipt recorded at least one executed passing test step."""
     if rec.get("ok") is False or not rec.get("run_tests"):
@@ -1546,12 +1554,115 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
             continue
         if step.get("ok") is not True:
             return False
-        if name in ("pytest-mapped", "node-test") and (
+        if name in _TESTERS and (
             step.get("status") != "passed" or not step.get("plan_hash")
         ):
             return False
         tested = True
     return tested
+
+
+def tests_given(rec: Mapping[str, Any], repo: str = "") -> set[str]:
+    """The test files that a run was given, as each step names them from its repository. If it passed, all of them ran.
+
+    With them the name of each step that runs tests: an older build has not always recorded which.
+    """
+    found: set[str] = set()
+    for step in cast(list[dict[str, Any]], rec.get("steps") or []):
+        if step.get("name") in _TESTERS and repo in ("", step.get("repo")):
+            found.add(step["name"])
+            did = cast(dict[str, Any], step.get("execution") or {})
+            if count := did.get("selected_count"):
+                found.update(did.get("selected") or step["command"][-count:])
+    return found
+
+
+def failed_on(
+    config: paths.HarnessPaths,
+    places: Mapping[Path, str],
+    tree: str,
+    changed: Collection[str],
+) -> dict[str, Any] | None:
+    """The newest failed run on this content that was given one of these files, and that no later one has made good.
+
+    A later one has if it passed, and was given all that the failed one was: its files and its tests. Where nobody can
+    name these files, it needs all of `changed`. What failed in whole files, only a run that reads whole files makes good.
+
+    `places` are the folders that keep runs of this repository, each with the path that the repository has there. A run
+    in a folder around several can have failed for another of them alone. In one store the later row is the later run.
+    Between two only the clock can say, and in the same second the failure counts.
+
+    The answer has in `again` what a run needs to make it good, and in `whole` whether it has to read whole files.
+    """
+    failed: list[dict[str, Any]] = []
+    passed: list[dict[str, Any]] = []
+    for place, member in places.items():
+        with open_db(config, place) as conn:
+            if conn is None:
+                continue
+            columns = [
+                row["name"] for row in conn.execute("PRAGMA table_info(receipts)")
+            ]
+            several = "instr(trees_json, :tree)" if "trees_json" in columns else "0"
+            rows = conn.execute(
+                f"SELECT rowid AS n, * FROM receipts WHERE tree_sha=:tree OR {several}",
+                {"tree": tree},
+            ).fetchall()
+        inside, over = f"{member}/" if member else "", ("", member, *_above(member))
+        for row in rows:
+            run = _row_to_receipt(row)
+            named = {str(one) for one in run["targets"]}
+            given = {
+                "" if one in over else one.removeprefix(inside)
+                for one in named
+                if one in over or one.startswith(inside)
+            }
+            tests = tests_given(run, member)
+            whole = not run["policy_hash"].startswith("quick-")
+            run |= {"at": (place, row["n"]), "whole": whole}
+            if run["ok"]:
+                passed.append(run | {"given": given, "tests": tests})
+                continue
+            plan: dict[str, Any] = run["proof_plan"] or {}
+            blamed = plan.get("failed_in")
+            if member and blamed is not None and {"", member}.isdisjoint(blamed):
+                continue
+            # It was given one of them by its name, or a folder above it.
+            if named and all(given.isdisjoint(("", x, *_above(x))) for x in changed):
+                continue
+            named_all = bool(given) and "" not in given
+            bad = {
+                one.get("name")
+                for one in run["steps"]
+                if one.get("ok") is not True and member in ("", one.get("repo"))
+            }
+            # These two compare lines in a run that is not whole. All other steps are the same in both.
+            compared = run["sensor_findings"] or bad & {"ruff-format", "ruff-check"}
+            failed.append(
+                run
+                | {
+                    "whole": whole and bool(compared or not bad),
+                    "files": given if named_all else {*changed},
+                    "named": named_all,
+                    "tests": tests,
+                }
+            )
+
+    def good(bad: dict[str, Any], run: dict[str, Any]) -> bool:
+        (place, n), (there, m) = bad["at"], run["at"]
+        had = run["given"] if bad["named"] else run["given"] | run["tests"]
+        return (
+            (m > n if place == there else run["created_at"] > bad["created_at"])
+            and (run["whole"] or not bad["whole"])
+            and bad["tests"] <= run["tests"]
+            and bad["files"] <= had
+        )
+
+    left = [bad for bad in failed if not any(good(bad, run) for run in passed)]
+    if not left:
+        return None
+    newest = max(left, key=lambda run: run["created_at"])
+    return newest | {"again": sorted((newest["files"] | newest["tests"]) - _TESTERS)}
 
 
 def receipt_refusal(
@@ -2559,7 +2670,6 @@ def evaluation_producers(
     history: Sequence[sqlite3.Row] | None = None,
     *,
     work_id: str | None = None,
-    generation: int | None = None,
     _runs: RunModels | None = None,
 ) -> EvaluationProducers:
     """Every contributor excludes its aliases. Writers, submitters and this capture also exclude families.
@@ -2570,11 +2680,10 @@ def evaluation_producers(
     from harness_core import work
 
     wid = str(capture["work_id"]) if work_id is None else work_id
-    gen = int(capture["contract_gen"]) if generation is None else generation
     rows = (
         history
         if history is not None
-        else work.producer_history(config, workspace, wid, gen)
+        else work.producer_history(config, workspace, wid)
         if wid
         else []
     )
@@ -3855,41 +3964,6 @@ def verify_capture_artifacts_on_disk(
     return (len(errors) == 0, errors)
 
 
-def _active_protected_receipt_ids(
-    config: paths.HarnessPaths, workspace: Path
-) -> set[str]:
-    """Read receipt IDs referenced by active work contracts so retention never evicts required evidence."""
-    work_db = config.state / "work" / (radar.workspace_id(workspace) + ".sqlite3")
-    if not work_db.is_file():
-        return set()
-    try:
-        conn = files.open_sqlite(work_db, timeout=0.5)
-    except sqlite3.Error as exc:
-        raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
-    try:
-        tables = {
-            str(r[0])
-            for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        protected: set[str] = set()
-        if "proof_attempts" in tables and "work_items" in tables:
-            rows = conn.execute(
-                """SELECT DISTINCT pa.evidence_ref
-                   FROM proof_attempts pa
-                   JOIN work_items wi ON wi.id = pa.work_id
-                   WHERE wi.status NOT IN ('done', 'landed', 'closed_unverified')
-                     AND pa.evidence_ref != ''"""
-            ).fetchall()
-            protected.update(str(r[0]) for r in rows if r[0])
-        return protected
-    except sqlite3.Error as exc:
-        raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
-    finally:
-        conn.close()
-
-
 def _delete_captures(conn: sqlite3.Connection, kind: str, stale: Iterable[str]) -> None:
     """The store keeps verdicts independently of these rows, including for older callers."""
     v = _VERDICT_TABLES[kind]
@@ -3905,7 +3979,6 @@ def _prune_visual_receipts(
     workspace: Path,
     now: int,
 ) -> None:
-    protected = _active_protected_receipt_ids(config, workspace)
     cutoff = now - RETENTION_DAYS * 86400
     expired_rows = conn.execute(
         "SELECT visual_id FROM visual_receipts WHERE created_at < ? AND state != 'started'",
@@ -3920,10 +3993,9 @@ def _prune_visual_receipts(
            ) WHERE rn > ?""",
         (MAX_VISUAL_RECEIPTS,),
     ).fetchall()
-    stale_ids = (
-        {str(r["visual_id"]) for r in expired_rows}
-        | {str(r["visual_id"]) for r in overflow_rows}
-    ) - protected
+    stale_ids = {str(r["visual_id"]) for r in expired_rows} | {
+        str(r["visual_id"]) for r in overflow_rows
+    }
     if stale_ids:
         _remove_artifacts(
             config, visual_proof_dir(config, workspace), stale_ids, "vis-"
@@ -4657,7 +4729,6 @@ def is_authenticated_capture_pass(
         )
     except HarnessError as exc:
         if exc.code in (
-            "work_contract_changed",
             "work_provenance_incomplete",
             "review_dispatch_mismatch",
         ):
@@ -5440,93 +5511,6 @@ def standing_rejection(
     return verdict if verdict.stands or (own and not holds) else None
 
 
-def invariant_spec_digest(
-    *,
-    kind: str,
-    unit: str = "",
-    route: str = "",
-    observation_key: str = "",
-    spec: Mapping[str, Any] | None = None,
-) -> str:
-    """Canonical SHA-256 digest binding a contract invariant definition to its evaluated walkthrough result."""
-    clean_route = _normalize_visual_route(route) if route.strip() else ""
-    payload = {
-        "kind": kind.strip().lower(),
-        "unit": unit.strip().lower(),
-        "route": clean_route,
-        "observation_key": observation_key.strip(),
-        "spec": dict(spec or {}),
-    }
-    return _sha256_bytes(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    )[:24]
-
-
-@dataclass(frozen=True)
-class CaptureSnapshot:
-    record: dict[str, Any]
-    latest_id: str
-    dispatch: dict[str, Any] | None
-
-
-def get_capture_snapshots(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    ids: Sequence[str],
-    *,
-    walkthrough: bool,
-) -> dict[str, CaptureSnapshot]:
-    """Load referenced captures and their current scope and assignment in one read transaction."""
-    if not ids:
-        return {}
-    kind = "walkthrough" if walkthrough else "visual"
-    key = f"{kind}_id"
-    table = f"{kind}_receipts"
-    order = (
-        "created_at DESC, attempt_seq DESC, rowid DESC"
-        if walkthrough
-        else "created_at DESC, rowid DESC"
-    )
-    scope = (
-        "AND work_id=r.work_id AND contract_gen=r.contract_gen" if walkthrough else ""
-    )
-    decode = _row_to_walkthrough_receipt if walkthrough else _row_to_visual_receipt
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return {}
-        try:
-            conn.execute("BEGIN")
-            rows = conn.execute(
-                f"""SELECT r.*, (
-                       SELECT {key} FROM {table}
-                       WHERE repo=r.repo AND tree_sha=r.tree_sha {scope}
-                       ORDER BY {order} LIMIT 1
-                   ) AS latest_id
-                   FROM json_each(?) ids JOIN {table} r ON r.{key}=ids.value""",
-                (json.dumps(list(dict.fromkeys(ids))),),
-            ).fetchall()
-            assignments = {
-                row["dispatch_id"]: dict(row)
-                for row in conn.execute(
-                    """SELECT d.* FROM json_each(?) ids JOIN review_dispatches d
-                       ON d.dispatch_id=ids.value""",
-                    (
-                        json.dumps(
-                            sorted({r["dispatch_id"] for r in rows if r["dispatch_id"]})
-                        ),
-                    ),
-                )
-            }
-            return {
-                r[key]: CaptureSnapshot(
-                    decode(r), r["latest_id"], assignments.get(r["dispatch_id"])
-                )
-                for r in rows
-            }
-        except sqlite3.Error as exc:
-            raise HarnessError("receipt_read_failed") from exc
-
-
 def lookup_fresh_visual_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5541,7 +5525,6 @@ def lookup_fresh_visual_receipt(
     require_cross_provider: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
-    _snapshot: CaptureSnapshot | None = None,
     _producers: EvaluationProducers | None = None,
     _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
@@ -5552,15 +5535,7 @@ def lookup_fresh_visual_receipt(
     `(repo, tree_sha)` stands across re-captures until a newer independent pass (`tree_verdicts`).
     """
     ts = int(time.time()) if now is None else now
-    if _snapshot and _snapshot.latest_id != _snapshot.record["visual_id"]:
-        return None, [
-            f"Visual receipt was superseded by newer visual {_snapshot.latest_id}."
-        ]
-    rec = (
-        _snapshot.record
-        if _snapshot
-        else latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
-    )
+    rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
     if rec is None:
         return None, [
             f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."
@@ -5579,9 +5554,7 @@ def lookup_fresh_visual_receipt(
     if rec["review_verdict"] == "pass" and _visual_manifest_matches(rec):
         problem = _verdict_problem(
             rec,
-            _snapshot.dispatch
-            if _snapshot
-            else get_review_dispatch(config, workspace, rec["dispatch_id"]),
+            get_review_dispatch(config, workspace, rec["dispatch_id"]),
             _producers,
         )
     if rec["review_verdict"] == "fail":
@@ -5788,32 +5761,6 @@ def identity_source(row: sqlite3.Row) -> str:
     return "legacy_unknown"
 
 
-def latest_evaluator_source(
-    config: paths.HarnessPaths, workspace: Path, work_id: str, generation: int
-) -> str:
-    """Read only attribution for the current spec, never a certification decision."""
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return "none"
-        columns = {
-            r["name"] for r in conn.execute("PRAGMA table_info(walkthrough_receipts)")
-        }
-        if not columns:
-            return "none"
-        source = (
-            "evaluator_identity_source"
-            if "evaluator_identity_source" in columns
-            else "''"
-        )
-        row = conn.execute(
-            f"""SELECT review_verdict, {source} AS evaluator_identity_source
-            FROM walkthrough_receipts WHERE work_id=? AND contract_gen=?
-            ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
-            (work_id, generation),
-        ).fetchone()
-        return identity_source(row) if row else "none"
-
-
 def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
     return {
         **_source_fields(row),
@@ -5926,11 +5873,6 @@ def compute_walkthrough_manifest_sha(
                 "kind": str(a.get("kind", "")),
                 "ok": bool(a.get("ok")),
                 "unit": str(a.get("unit", "")),
-                **(
-                    {"contract_invariant_digest": str(a["contract_invariant_digest"])}
-                    if a.get("contract_invariant_digest")
-                    else {}
-                ),
             }
             for a in assertions
         ],
@@ -6060,7 +6002,6 @@ def _prune_walkthrough_receipts(
     workspace: Path,
     now: int,
 ) -> None:
-    protected = _active_protected_receipt_ids(config, workspace)
     cutoff = now - RETENTION_DAYS * 86400
     expired_rows = conn.execute(
         "SELECT walkthrough_id FROM walkthrough_receipts WHERE created_at < ? AND state != 'started'",
@@ -6075,10 +6016,9 @@ def _prune_walkthrough_receipts(
            ) WHERE rn > ?""",
         (MAX_WALKTHROUGH_RECEIPTS,),
     ).fetchall()
-    stale_ids = (
-        {str(r["walkthrough_id"]) for r in expired_rows}
-        | {str(r["walkthrough_id"]) for r in overflow_rows}
-    ) - protected
+    stale_ids = {str(r["walkthrough_id"]) for r in expired_rows} | {
+        str(r["walkthrough_id"]) for r in overflow_rows
+    }
 
     # Enforce aggregate byte budget across unprotected finished walkthrough artifact directories.
     root = walkthrough_proof_dir(config, workspace)
@@ -6095,7 +6035,7 @@ def _prune_walkthrough_receipts(
                 if wid in stale_ids:
                     continue
                 running_bytes += _dir_size_bytes(area, wid)
-                if running_bytes > MAX_WALKTHROUGH_STORE_BYTES and wid not in protected:
+                if running_bytes > MAX_WALKTHROUGH_STORE_BYTES:
                     stale_ids.add(wid)
 
     if stale_ids:
@@ -6717,7 +6657,6 @@ def lookup_fresh_walkthrough_receipt(
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
     _history: Sequence[sqlite3.Row] | None = None,
-    _snapshot: CaptureSnapshot | None = None,
     _runs: RunModels | None = None,
     _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
@@ -6732,21 +6671,13 @@ def lookup_fresh_walkthrough_receipt(
     running at the application's address. Without them no deployment is asked for.
     """
     ts = int(time.time()) if now is None else now
-    if _snapshot and _snapshot.latest_id != _snapshot.record["walkthrough_id"]:
-        return None, [
-            f"Walkthrough receipt was superseded by newer walkthrough {_snapshot.latest_id}."
-        ]
-    rec = (
-        _snapshot.record
-        if _snapshot
-        else latest_walkthrough_receipt(
-            config,
-            workspace,
-            repo=repo,
-            tree_sha=tree_sha,
-            work_id=work_id,
-            contract_gen=contract_gen,
-        )
+    rec = latest_walkthrough_receipt(
+        config,
+        workspace,
+        repo=repo,
+        tree_sha=tree_sha,
+        work_id=work_id,
+        contract_gen=contract_gen,
     )
     if rec is None:
         return None, [
@@ -6850,11 +6781,7 @@ def lookup_fresh_walkthrough_receipt(
             producers = evaluation_producers(
                 config, workspace, rec, _history, _runs=_runs
             )
-            assignment = (
-                _snapshot.dispatch
-                if _snapshot
-                else get_review_dispatch(config, workspace, rec["dispatch_id"])
-            )
+            assignment = get_review_dispatch(config, workspace, rec["dispatch_id"])
             problem = _verdict_problem(rec, assignment, producers)
             independent = not problem
             if problem:
@@ -6863,7 +6790,6 @@ def lookup_fresh_walkthrough_receipt(
                 )
         except HarnessError as exc:
             if exc.code not in (
-                "work_contract_changed",
                 "work_provenance_incomplete",
                 "review_dispatch_mismatch",
             ):

@@ -55,6 +55,16 @@ def record_hook(
                 size += len(step.get("systemMessage", {}).get("systemMessage", ""))
         if not size and not skipped_busy:
             return
+        record_texts(payload, [(hook, size)], skipped_busy)
+    except Exception:
+        print("Harness hook text count unavailable.", file=sys.stderr)
+
+
+def record_texts(
+    payload: Any, sizes: list[tuple[str, int]], skipped_busy: bool = False
+) -> None:
+    """All texts of one answer share the same workspace and transaction."""
+    try:
         from harness_core import paths, radar, telemetry
 
         data = cast(Object, payload) if isinstance(payload, dict) else {}
@@ -66,9 +76,8 @@ def record_hook(
         )
         actor = radar.Actor(label, "hook", False)
         kind = "hook_busy" if skipped_busy else "hook_text"
-        telemetry.record(
-            config, workspace, actor, kind, rule=hook, count=size, strict=True
-        )
+        rows = [dict(kind=kind, rule=hook, count=size) for hook, size in sizes]
+        telemetry.record_many(config, workspace, actor, rows, strict=True)
     except Exception:
         print("Harness hook text count unavailable.", file=sys.stderr)
 

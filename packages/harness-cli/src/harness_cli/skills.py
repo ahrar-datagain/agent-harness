@@ -1631,6 +1631,13 @@ def _left_open(
     return kept_issues(kept.Kept(unfinished=left), homes, display)
 
 
+def _always() -> bool:
+    """What an installation ends with. Returns whether something of it is missing."""
+    from . import always
+
+    return always.show(paths.resolve())
+
+
 def _install_release(
     args: argparse.Namespace, found: bundle.Reference, store: bundle.Store | None
 ) -> int:
@@ -1649,7 +1656,8 @@ def _install_release(
         print(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
         )
-        return 0
+        # What belongs to the machine and not to an agent comes all the same.
+        return 3 if not args.dry_run and _always() else 0
     report = release_homes(
         found, store, homes, repair=not args.dry_run, display=scanner.display
     )
@@ -1658,6 +1666,8 @@ def _install_release(
         print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
         return 3
     blocked = False
+    # So whoever installs a release sees at the end what came of it, however many lines there are.
+    placed = there = left = begun = 0
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
         name = scanner.display(report.names[row.skill])
@@ -1668,22 +1678,39 @@ def _install_release(
             release=True,
         )
         blocked |= needs_user
+        # With something unexpected in the way the skill was placed all the same, and what came is kept.
+        if row.state == "ok" or row.reason == "skill_kept_unexpected":
+            there += row.action == "none"
+            placed += row.action != "none"
+        elif needs_user:
+            left += 1
+        elif row.reason == "skill_pending":
+            begun += 1
+        else:
+            placed += 1
         print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
     for home, name in report.retired:
         blocked = True
+        left += 1
         print(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
             f"{RETIRED.what} {RETIRED.fix} [{RETIRED.code}]"
         )
     for item in _left_open(homes, report.names, scanner.display):
         blocked = True
+        left += 1
         print(f"{item.what} {item.fix} [{item.code}]")
     if report.found.closed:
         print(SHUT)
     print(
         f"Skills come from the installed release {(report.found.revision or '')[:12]}. "
-        "Installing a new release updates them."
+        f"{placed} {'would be placed' if args.dry_run else 'placed now'}, {there} were there already, "
+        f"{left} left as they are. "
+        + (f"{begun} begun earlier would be ended first. " if begun else "")
+        + "After the next installation run harness skills install again."
     )
+    if not args.dry_run:
+        blocked |= _always()
     if blocked:
         return 3
     count = len(report.names)

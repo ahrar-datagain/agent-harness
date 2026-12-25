@@ -69,8 +69,8 @@ repository too:
 | A reserved migration number | seen, and closed by whoever has it |
 | An open work item about one of its files, or without files | shown, with the command to go on |
 
-A work item stays in the folder it was started for, because its files, contract
-and proof are named from there. Go on with it there:
+A work item stays in the folder it was started for, because its files
+are named from there. Go on with it there:
 `harness work --workspace=FOLDER status`. A project with several repositories
 was always a workspace of its own, so it sees only the claims.
 
@@ -92,7 +92,7 @@ Until then:
 
 - **Whatever decides or writes by a setting stops** with
   `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
-  `land`, `consult`, `candidate`, `gc --fix`, `ui capture` and
+  `land`, `consult`, `gc --fix`, `ui capture` and
   `ui walkthrough`, `migration next` and `give`, `work start`, `verify`,
   `submit`, `land` and `done`.
   `work start` stops with `--project` too, because an item started in doubt
@@ -154,6 +154,8 @@ nothing runs in `workspace_policy.only_shows()`.
   like. See [everybody's migrations](migrations.md#settings).
 - `[neighbours]` accepts `ignore`, the files that everybody touches. Who shares one of them is told nothing. See
   [who works where](neighbours.md#files-that-everybody-touches).
+- `[copies]` accepts `lines`, `old`, `paths`, `file_mb` and `piece_mb`: what counts as finished and how much goes into the
+  [copy of unfinished work](copies.md#settings).
 - `[pull_requests]` accepts `trouble_hours`, `quiet_days` and `review_days`: after how long without anything from us an
   open pull request of ours counts as [forgotten](pull-requests.md). From `old_days` on they stand in one line together.
 - `[walks]` accepts `recordings`: `"colophon"` (default) keeps the recordings

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import secrets
 import stat
 from dataclasses import dataclass, field
@@ -138,6 +139,8 @@ class Change:
     refilling: bool = False
     removing: bool = False
     removal_applied: bool = False
+    # Somebody has begun to take it out, and that was cut off.
+    leaving: bool = False
 
     @property
     def record(self) -> Path:
@@ -210,15 +213,74 @@ class Change:
 
 
 def _handlers(group: dict[str, files.JSON], event: str, container: str) -> files.JSON:
-    # Recognize the old grouped ACP form as well. A valid ownership receipt is
-    # still required before either form may be updated or removed.
+    # Only what belongs to a tool has a group with a matcher there. Recognize the old grouped ACP form as well. A valid
+    # ownership receipt is still required before either form may be updated or removed.
     if (
         container != "hooks"
-        and event in ("SessionStart", "PreInvocation")
+        and event not in ("PreToolUse", "PostToolUse")
         and "hooks" not in group
     ):
         return [group]
     return group.get("hooks")
+
+
+def _program(group: files.JSON) -> str:
+    """What a foreign entry starts: a script by its path, without the last word, which can be the name of the event. Of anything
+    else the whole command, because a shared last word or a shared Python says nothing."""
+    commands = re.findall(r'(?<="command":")(?:[^"\\]|\\.)*', compact(group))
+    if len(commands) != 1:
+        return ""
+    head = commands[0].rpartition(" ")[0]
+    return head if re.search(r"/[^ ]*\.(?:py|sh|js|mjs|rb|pl)(?: |$)", head) else commands[0]  # fmt: skip
+
+
+def _place(hooks: dict[str, files.JSON], groups: list[dict[str, files.JSON]]) -> int:
+    """Where a new entry of ours goes for Codex, which knows each one by its place too: behind all others, so that what a
+    person has approved stays approved. Only a program that puts itself at the end again and again would move ours each time.
+    It stands behind ours in two lists or more, and before ours in none. Ours goes before it."""
+    before, behind = set[str](), dict[str, set[str]]()
+    for event, rows in hooks.items():
+        rows = rows if isinstance(rows, list) else []
+        ours = [n for n, one in enumerate(rows) if "# agent-harness-" in compact(one)]
+        for n, one in enumerate(rows):
+            if ours and n not in ours and (program := _program(one)):
+                if n < ours[-1]:
+                    before.add(program)
+                else:
+                    behind.setdefault(program, set()).add(event)
+    last = {one for one, events in behind.items() if len(events) > 1} - before
+    place = len(groups)
+    while place and _program(groups[place - 1]) in last:
+        place -= 1
+    return place
+
+
+def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
+    """Write one value for the whole file if the file doesn't have it at all. One that is there stays, whatever it says."""
+    info, raw = _snapshot(path)
+    change = Change(path, state, info, raw, raw, forget=True)
+    # One that was cut off left its draft there. Nobody could write this file again before that is gone.
+    record = files.read_state(change.record, default={})
+    if isinstance(record, dict) and isinstance(stage := record.get("stage"), str):
+        draft = record.get("draft")
+        change.planned_stage = PlannedStage(stage, draft=draft if isinstance(draft, str) else None)  # fmt: skip
+    text = (raw or b"").decode("utf-8-sig")
+    bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
+    blank = not text.strip(" \t\r\n")
+    root: Any = {} if blank else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)  # fmt: skip
+    if not isinstance(root, dict):
+        raise ValueError
+    if missing := name not in root:
+        text, new = bom + text, compact(name) + ": " + compact(value)
+        if blank:
+            change.splice(text, len(bom), len(text), "{" + new + "}\n")
+        else:
+            members = _members(text, start := _skip(text, len(bom)))
+            at = next(reversed(members.values())).end if members else start + 1
+            change.splice(text, at, at, (",\n  " if members else "") + new)
+    if missing or change.planned_stage:
+        change.save()
+    return missing
 
 
 def _validate(
@@ -316,6 +378,7 @@ def plan(
         raise Edited
     # Keep the existing ownership checks for receipts written before phases.
     phase = record.get("phase", "in_place")
+    change.leaving = phase == "removing"
     if phase in ("planned", "updating", "removing"):
         stage = record.pop("stage", None)
         draft = record.pop("draft", None)
@@ -361,6 +424,17 @@ def plan(
         index = indexes[0]
         change.slot = index
         existing = compact(groups[index])
+        proof = digest(existing.encode())
+        if (
+            registration
+            and not remove
+            and value == existing
+            and proof not in (record.get("digest"), record.get("previous"))
+        ):
+            # To the letter what would be written here now. Settings that somebody has copied to another machine have no record
+            # there, or an old one. Only that is made anew. All that is around it stays if the entry is taken out one day.
+            record = {"digest": proof, "depth": 3, "slot": (slot := index)}
+            change.receipt = record
         if (
             digest(existing.encode())
             not in (record.get("digest"), record.get("previous"))
@@ -378,24 +452,26 @@ def plan(
             or not isinstance(entries[0], dict)
         ):
             raise Edited
-        change.existing = str(entries[0]["command"])
+        # An entry that asks the listener has an address instead.
+        change.existing = str(entries[0].get("command") or entries[0]["url"])
         change.status = "current" if value == existing else "outdated"
         current = containers[-1][1][index]
         if not remove:
             # The digest proves ownership even when a neighbour was inserted.
             # Codex also ties trust to the position in the array.
             if codex and slot != index:
-                # Opt-in reminders can follow a byte-equivalent group. Only the local
-                # ownership receipt moves. Trust still comes from the live provider.
-                if (
-                    registration
-                    and value == existing
-                    and digest(existing.encode()) == record.get("digest")
+                if not registration or digest(existing.encode()) != record.get(
+                    "digest"
                 ):
-                    change.receipt = {**record, "slot": index}
+                    change.status = "moved"
                     return change
-                change.status = "moved"
-                return change
+                # Opt-in reminders follow the group that is still byte for byte ours. Trust still comes from the live
+                # provider, and an update asks for it anew at any place. So nothing has to be taken out first, which
+                # would move others.
+                record = {**record, "slot": index}
+                if value == existing:
+                    change.receipt = record
+                    return change
             if value != existing:
                 change.splice(text, current.start, current.end, value)
                 change.receipt = {
@@ -462,6 +538,10 @@ def plan(
         change.splice(text, span.start, span.end, value)
         change.refilling = True
         depth = 3
+    elif codex and (at := _place(root.get(container, {}), groups)) < len(groups):
+        slot, depth = at, 3
+        start = containers[-1][1][slot].start
+        change.splice(text, start, start, value + ",")
     else:
         slot = len(groups)
         if depth < 3:

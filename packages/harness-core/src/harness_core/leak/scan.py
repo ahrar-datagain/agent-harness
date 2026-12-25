@@ -410,8 +410,9 @@ class Scanner:
                         if suffix == "message" and prefix.startswith("commit:")
                         else prefix.split(":")[0] + ":" + suffix
                     )
+                file, place = (self.evidence.token("path", p) for p in (prefix, path))
                 self.evidence.matches.append(
-                    Match(hit, source, self.evidence.token("path", path), value, commit)
+                    Match(hit, source, file, place, value, commit)
                 )
 
     def result(self) -> ScanResult:

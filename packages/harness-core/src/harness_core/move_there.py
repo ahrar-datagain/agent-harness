@@ -51,7 +51,7 @@ _QUOTED: Final = 4000
 _LEAST: Final = 1000
 _ASKED: Final = 500
 _UNANSWERED: Final = 4
-_NAMED: Final = 10
+NAMED: Final = 10
 # A session start gives its hooks five seconds, and Radar needs some of them.
 _HOOK_S: Final = 2.5
 _OWN: Final = (
@@ -86,8 +86,10 @@ def run_git(
     env: Mapping[str, str] | None = None,
     check: bool = True,
 ) -> str:
-    """Git without hooks, questions and settings of the caller's own environment."""
+    """Git without hooks, questions and settings of the caller's own environment. And only what a commit says itself of
+    its parents counts, as in `leak.repository.offline`, which a file that is sent along can't ask."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    clean |= {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null/none"}
     clean |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
     verb = next((one for one in args if one[:1] != "-" and "=" not in one), "")
     fixed = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0")
@@ -96,20 +98,21 @@ def run_git(
     try:
         done = subprocess.run(
             [*argv, "-C", str(repo), *args],
-            input=data,
+            # As bytes: a path can have a letter in it that Python would take for the end of a line.
+            input=None if data is None else data.encode(errors="surrogateescape"),
             stdin=subprocess.DEVNULL if data is None else None,
             capture_output=True,
-            text=True,
-            errors="surrogateescape",
             env=clean,
             timeout=_GIT_S,
         )
     except subprocess.TimeoutExpired:
         raise No(f"{repo.name}: git {verb} took too long.") from None
     if check and done.returncode:
-        why = (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+        error = done.stderr.decode(errors="surrogateescape").strip()
+        why = (error.splitlines() or ["no reason given"])[-1]
         raise No(f"{repo.name}: git {verb} failed ({why[:200]}).")
-    return done.stdout.rstrip("\n") if not done.returncode else ""
+    said = done.stdout.decode(errors="surrogateescape")
+    return said.rstrip("\n") if not done.returncode else ""
 
 
 def place(text: str) -> Path:
@@ -129,6 +132,19 @@ def _t3() -> Path:
 def _private(folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     return folder
+
+
+def printable(name: str) -> str:
+    """A name in a line of text, as everything that a move says or notes has it. Nothing in it can end the line, and no
+    output refuses it: Linux takes any byte in a name, and Python keeps one that is no UTF-8 as half a character."""
+
+    def shown(one: str) -> str:
+        code = ord(one)
+        if 0xDC80 <= code <= 0xDCFF:
+            return f"\\x{code - 0xDC00:02x}"
+        return one.encode("unicode_escape", "surrogatepass").decode("ascii")
+
+    return "".join(one if one.isprintable() else shown(one) for one in name)
 
 
 def write(path: Path, value: object) -> None:
@@ -363,7 +379,7 @@ def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
     try:
         done = subprocess.run(
             [_t3_tool(), "thread", "send", thread, "-"],
-            input=text.encode(),
+            input=text.encode(errors="backslashreplace"),
             capture_output=True,
             timeout=40,
         )
@@ -552,7 +568,8 @@ def work_tree(folder: Path) -> str:
     index = Path(run_git(folder, "rev-parse", "--absolute-git-dir")) / "index"
     own = index.with_name(f"harness-move-look.{os.getpid()}")
     try:
-        shutil.copyfile(index, own)
+        # With its time, or Git takes a file for unchanged that was written again in the second it was staged.
+        shutil.copy2(index, own)
         env = {"GIT_INDEX_FILE": str(own)}
         run_git(folder, "add", "--all", env=env)
         return run_git(folder, "write-tree", env=env)
@@ -667,8 +684,9 @@ def _lay_notes(
             # harness: allow-loop-io one entry per folder of notes that was named
             _lay(stage / "notes" / str(number), target, beside, move)
             count = sum(1 for _ in _files(beside))
-            row = {"from": one, "to": str(target), "other": count}
-            told.append(row | ({"beside": str(beside)} if count else {}))
+            row = {"from": printable(one), "to": printable(str(target))}
+            row |= {"other": count, **({"beside": str(beside)} if count else {})}
+            told.append(row)
     return told
 
 
@@ -839,6 +857,7 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "repos": repos,
             "laid": _lay_notes(note, stage, folder),
             "stashes": note.get("stashes", []),
+            "unseen": note.get("unseen", []),
             "items": note.get("items", []),
             "kept": note.get("kept", {}),
             "last": note.get("last", ""),
@@ -852,6 +871,17 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
         write(_done(move), told)
         _over(move)
     return told
+
+
+def words(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
+    """Lay down what the owner has said in this thread and what is open of it. The harness here takes it in at the
+    thread's next step. One that is too old for that leaves the file for the next one."""
+    # Each folder by itself, because `mkdir` makes those above with everybody's rights.
+    file = _private(_private(state() / "words") / "arrived") / f"{job['move']}.json"
+    about = {key: job[key] for key in ("move", "there", "words")}
+    write(file, about | {"at": time.time()})
+    file.chmod(0o600)
+    return {}
 
 
 def _environment() -> str:
@@ -1105,6 +1135,67 @@ def time_of(at: object) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
+def _number(at: object, role: str, text: str) -> str:
+    """A message as one number, the same on both machines. One whose end T3 has cut off is another one there."""
+    when = time_of(at)
+    about = f"{when.timestamp():.3f}" if when else str(at)
+    return hashlib.sha256(
+        f"{about}\0{role}\0{text}".encode(errors="replace")
+    ).hexdigest()[:16]
+
+
+def spoken(thread: str, until: float) -> dict[str, Any]:
+    """All that was said in this one thread, as T3 here has it at this moment: a number for each message, made of its time,
+    its sender and its text, and how many pictures and notices of T3 itself there are. `gone` is `deleted` or `departed`.
+    Raises `No` if that can't be read until then (`time.monotonic`), so that nobody takes a part for the whole.
+
+    T3 marks an entry as deleted before it clears what was said in it. Both are read from one state of the store, so without
+    the mark all of it was still there."""
+    found: dict[str, Any] = {"said": [], "pictures": 0, "notices": 0, "gone": ""}
+    store = _t3() / "userdata/statev2.sqlite"
+    messages = "SELECT created_at, role, payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ?"
+    entry = (
+        "SELECT deleted_at IS NOT NULL, json_extract(payload_json, '$.handoff.state')"
+        " FROM orchestration_v2_projection_threads WHERE thread_id = ? AND json_valid(payload_json)"
+    )
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True, timeout=5)
+        ) as db:
+            db.set_progress_handler(lambda: time.monotonic() > until, 10_000)
+            db.execute("BEGIN")
+            deleted, state = db.execute(entry, (thread,)).fetchone() or (True, "")
+            found["gone"] = (
+                "deleted" if deleted else "departed" if state == "departed" else ""
+            )
+            for at, role, raw in db.execute(messages, (thread,)):
+                one = json.loads(raw)
+                if time.monotonic() > until:
+                    raise No(f"its conversation on {here()} is too long to compare")
+                found["pictures"] += len(one.get("attachments") or [])
+                text = str(one.get("text") or "")
+                if one.get("notification") or one.get("delegatedCompletion"):
+                    found["notices"] += 1
+                elif text.strip():
+                    found["said"].append(_number(at, role, text))
+    except (sqlite3.Error, ValueError, AttributeError) as error:
+        why = f"T3 on {here()} can't be read ({type(error).__name__})"
+        raise No(why) from None
+    return found
+
+
+def _spoken(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
+    """The same for whoever compares it with the old entries. One that can't be read holds up no other one."""
+    found: dict[str, Any] = {}
+    until = time.monotonic() + job["seconds"]
+    for thread in job["threads"]:
+        try:
+            found[thread] = spoken(thread, until)
+        except No as no:
+            found[thread] = {"why": str(no)}
+    return {"threads": found}
+
+
 def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int, str]]:
     """The answers among (role, time, text), each with its place. T3's reports about helpers are none, also those of an
     earlier move."""
@@ -1262,6 +1353,7 @@ def hello(told: Mapping[str, Any]) -> str:
         f"{one['name']} on {one['branch'] or 'no branch'} at {one['commit'][:10]}, {one['open']} open file(s)"
         for one in told["repos"]
     )
+    where = printable(where)
     lead: Mapping[str, Any] = told.get("lead") or {}
     more = [one["said"] for one in told["repos"] if one["said"]]
     if items := told.get("items"):
@@ -1278,14 +1370,16 @@ def hello(told: Mapping[str, Any]) -> str:
             )
     if kept := told.get("kept"):
         named = [f"{path} ({why})" for path, why in kept.items()]
-        rest = len(named) - _NAMED
+        rest = len(named) - NAMED
         if rest > 0:
-            named[_NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
+            named[NAMED:] = [f"and {rest} more, all in {_done(told['move'])}"]
         more.append(
-            f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}."
+            f"These files did NOT come along and still lie on {told['from']}: {', '.join(named)}. Whatever you need of "
+            "them has to be brought over, by you or by a person."
         )
+    more += [f"{one}." for one in told.get("unseen", [])]
     more += [f"{one}." for one in old_paths(told["paths"])]
-    lists = " ".join(more)
+    lists = " ".join(map(printable, more))
     if len(lists) > _LISTS:
         lists = (
             f"{lists[:_LISTS]} […this list was cut. All of it: {_done(told['move'])}]"
@@ -1439,6 +1533,8 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
     "look": look,
     "project": project,
     "tell": tell,
+    "words": words,
+    "spoken": _spoken,
 }
 
 

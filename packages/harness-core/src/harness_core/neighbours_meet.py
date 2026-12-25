@@ -9,6 +9,7 @@ left alone, for all its visitors together."""
 
 import os
 import resource
+import select
 import signal
 import socket
 import sqlite3
@@ -28,18 +29,23 @@ from harness_core import files, migration_view, neighbours, paths, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
+    DOOR,
     LARGEST,
     REPOSITORY,
     Asked,
     compare,
+    door_of,
+    doors,
     files_beside,
     greeting,
     keep,
     packed,
+    renews,
     take_in,
     text,
     unpacked,
 )
+from harness_core.stays import LOOKS_S, exchanged, touched
 
 VERSION: Final = 1
 PAUSE: Final = 20
@@ -147,7 +153,9 @@ def _called(db: Any, name: str, sure: bool) -> None:
 
 
 def _have(db: Any, now: float) -> Row:
-    """Which parts are here, by the number of each, and who this is."""
+    """Which parts are here, by the number of each, and who this is. Every meeting begins with it, on both sides."""
+    here, gaps = _here(db), dict[str, dict[str, int]]()
+    renews(db, here)
     has: dict[str, Row] = {
         id_: {"name": name, "heard": now - heard, "parts": {}}
         for id_, name, heard in db.execute("SELECT id, name, heard FROM machines")
@@ -155,7 +163,16 @@ def _have(db: Any, now: float) -> Row:
     for machine, name, number in db.execute("SELECT machine, name, number FROM parts"):
         if machine in has:
             has[machine]["parts"][name] = number
-    return {"v": VERSION, "id": _here(db), "name": my_name(db), "machines": has}
+    for machine, name, _, door in doors(db):
+        if machine in has and machine != here and door < DOOR:
+            gaps.setdefault(machine, {})[name] = door
+    return {
+        "v": VERSION,
+        "id": here,
+        "name": my_name(db),
+        "machines": has,
+        "gaps": gaps,
+    }
 
 
 def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
@@ -179,14 +196,18 @@ def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
 
 
 def _lacks(db: Any, theirs: Row, now: float) -> list[list[Any]]:
-    """The parts here of which the other one has an older number or none."""
-    has = theirs["machines"]
+    """The parts here of which the other one has an older number or none, or the same one with a gap that is none here."""
+    has, gaps = theirs["machines"], theirs.get("gaps", {})
     rows = db.execute("SELECT machine, name, number, at, said FROM parts").fetchall()
     return [
         [machine, name, number, now - at, said.hex()]
         for machine, name, number, at, said in rows
         if machine != theirs["id"]
-        and number > has.get(machine, {}).get("parts", {}).get(name, 0)
+        for known in [has.get(machine, {}).get("parts", {}).get(name, 0)]
+        if number > known
+        or number == known
+        and name in (gap := gaps.get(machine, {}))
+        and door_of(said) > gap[name]
     ]
 
 
@@ -296,7 +317,9 @@ class _Line:
                     now = time.time()
                     new |= _take(db, theirs, done["rows"], mine["id"], now)
             rest = min(max(0.0, float(done.get("rest", 0))), RARELY_S)
-            return {"id": id_, "rest": rest}, new
+            # It could still say what it has, but not keep what it was given.
+            problem = threads.one_line(done.get("refused"))
+            return {"id": id_, "rest": rest, "problem": problem}, new
         finally:
             late.cancel()
 
@@ -430,6 +453,7 @@ class Teller:
         problem, began = "", time.time()
         try:
             about, new = self._talk(name, row)
+            problem = about["problem"]
             if new:
                 self.new.set()
         except _Myself:
@@ -469,7 +493,11 @@ class Teller:
         except BaseException:
             line.close()
             raise
-        self.open[name] = line
+        if found[0]["problem"]:
+            # The other end has said why, and is gone.
+            line.close()
+        else:
+            self.open[name] = line
         return found
 
 
@@ -484,21 +512,63 @@ def _leaves(state: Path, asked: Asked) -> None:
         neighbours.leaves_over(state)
 
 
+def _comes(source: IO[bytes]) -> bool:
+    """Wait for the next question. False if nobody comes any more, or if this end is not to answer any more: the harness was
+    exchanged, and whoever asks takes a new line, which begins with the new version.
+
+    Between two meetings nothing is left in `source`: the other end says nothing before it has its answer."""
+    until = time.monotonic() + OPEN_S
+    while not exchanged() and time.monotonic() < until:
+        if select.select([source], [], [], LOOKS_S)[0]:
+            return not exchanged()
+    return False
+
+
+def _hands_on(state: Path) -> None:
+    """The harness was exchanged while this one still answered. In what it has taken in, all that only the new version knows is
+    missing. So that one looks here once more, and meets everybody."""
+    now = time.time()
+    with neighbours.writing(state) as db:
+        keep(db, now, news=now)
+    neighbours.notes(state, str(Path.home()))
+    if exchanged() and neighbours.starts(state, now):
+        neighbours.begin()
+
+
 def serve(argv: Sequence[str] = ()) -> int:
     """The other end of a `_Line`, started there over ssh. It answers until nobody comes any more."""
     quietly(LIMIT_S)
     config = paths.resolve()
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     # To begin is not counted. It happens once in ten minutes for each who comes often, and all others wait longer.
-    began, used = time.monotonic(), cpu()
+    began, used, late = time.monotonic(), cpu(), False
     # Whoever has come can leave at any moment.
     with suppress(BrokenPipeError, _Silent):
-        while time.monotonic() - began < LIFE_S and (head := source.read(4)):
-            signal.alarm(LIMIT_S)
-            if not _answer(config, _receive(source, head), source, sink, used):
+        while time.monotonic() - began < LIFE_S and _comes(source):
+            if not (head := source.read(4)):
                 break
+            signal.alarm(LIMIT_S)
+            try:
+                if not _answer(config, _receive(source, head), source, sink, used):
+                    break
+            except (HarnessError, OSError, sqlite3.Error) as exc:
+                # On a disk without any room nothing can be written, so no meeting comes about. This much can still be said.
+                from harness_core import disk_said
+
+                # Whoever has left, and a store that is only busy, say nothing of the disk.
+                if isinstance(exc, BrokenPipeError) or "locked" in str(exc):
+                    raise
+                if not (why := disk_said.alarm(config, time.time(), alone=True)):
+                    raise
+                _send(sink, {"v": VERSION, "refused": f"{neighbours.FULL} {why}"})
+                break
+            finally:
+                # It can happen in the middle of an answer, and before it counts as over some more may come.
+                late |= touched()
             used = cpu()
-            signal.alarm(OPEN_S)
+            signal.alarm(LIMIT_S + OPEN_S)
+    if late:
+        _hands_on(config.state)
     return 0
 
 
@@ -546,6 +616,13 @@ def _answer(
         rest = min(max(0.0, until - now) + ALONE * (cpu() - used), RARELY_S)
         keep(db, now, answers=now + rest)
     _send(sink, {"rest": rest, "rows": rows})
+    # Where nobody works just now, a lead may rest that somebody waits for. Whoever has come waits no longer. In the middle of
+    # an update that is left to the look that comes after it: this process has the old code, and what it loads now is new.
+    if not touched():
+        from harness_core import handed, stopped
+
+        stopped.tells(state, time.time())
+        handed.at_look(state)
     return True
 
 

@@ -51,6 +51,7 @@ __all__ = [
     "open_private_append",
     "read_bytes",
     "read_state",
+    "share_sqlite",
     "shared_lock",
     "sweep_stale_temps",
     "update_state",
@@ -604,10 +605,11 @@ def _lock(
         os.close(fd)
 
 
-def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
-    """Whether somebody holds the exclusive lock at this moment, in this process or another. For a reader: it needs
-    no right to write, creates nothing, and a missing file means that nobody holds it. It takes a shared lock for an
-    instant, so whoever takes the exclusive one should wait a moment instead of trying once."""
+def lock_is_held(lock_path: str | os.PathLike[str], *, or_shared: bool = False) -> bool:
+    """Whether somebody holds the exclusive lock at this moment, in this process or another, and with ``or_shared``
+    whether anybody holds the lock in either way. For a reader: it needs no right to write, creates nothing, and a
+    missing file means that nobody holds it. It takes a shared lock for an instant (an exclusive one with
+    ``or_shared``), so whoever takes the lock should wait a moment instead of trying once."""
     try:
         fd = os.open(lock_path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
     except FileNotFoundError:
@@ -615,7 +617,8 @@ def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
     except OSError as exc:
         raise os_error("state_lock", exc, paths=[lock_path]) from None
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_EX if or_shared else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
     except OSError as exc:
@@ -753,6 +756,17 @@ def may_write(path: Path) -> bool:
     )
 
 
+def stored_text(raw: bytes) -> str:
+    """Text as a store of ours has it. The name of a file that is not UTF-8 comes with half characters. SQLite takes those
+    out of JSON as they are, but Python would refuse the whole answer. What is really damaged stays an error of the store."""
+    import sqlite3
+
+    try:
+        return raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        raise sqlite3.OperationalError("a text in the store is damaged") from None
+
+
 def open_sqlite(
     path: Path,
     *,
@@ -773,9 +787,11 @@ def open_sqlite(
     import sqlite3
 
     def connect(name: str) -> sqlite3.Connection:
-        return sqlite3.connect(
+        db = sqlite3.connect(
             name, uri=True, timeout=timeout, isolation_level=isolation_level
         )
+        db.text_factory = stored_text
+        return db
 
     if write:
         return connect(path.as_uri() + "?mode=rwc")
@@ -787,6 +803,99 @@ def open_sqlite(
         db.deserialize(whole)
     db.execute("PRAGMA query_only=ON")
     return db
+
+
+_readers = threading.local()
+
+
+@contextlib.contextmanager
+def reuse_readers() -> Generator[None]:
+    """Keep idle listener connections. No transaction may span questions."""
+    held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] = {}
+    _readers.held = held
+    try:
+        yield
+    finally:
+        del _readers.held
+        for _, db in held.values():
+            db.close()
+
+
+@contextlib.contextmanager
+def connection(
+    at: Path,
+    wait: float,
+    connect: Callable[[], sqlite3.Connection] | None = None,
+    *,
+    write: bool = False,
+) -> Generator[sqlite3.Connection]:
+    """One idle connection per store name and wait policy. Recheck the physical file, including after replacement.
+    Nested readers have their own connection. A read-only copy in memory must never be reused."""
+    held: dict[tuple[str, float], tuple[os.stat_result, sqlite3.Connection]] | None = (
+        getattr(_readers, "held", None)
+    )
+    make = connect or (
+        lambda: open_sqlite(
+            at, timeout=wait, write=write, isolation_level=None if write else "DEFERRED"
+        )
+    )
+    if held is None or (
+        not connect
+        and (at.parent.name == "migrations" or not may_write(at) or not at.exists())
+    ):
+        with contextlib.closing(make()) as db:
+            yield db
+        return
+    key = ("T3" if connect else f"{write}:{at}", wait)
+    info = at.stat()
+    old = held.pop(key, None)
+    if old and not os.path.samestat(old[0], info):
+        old[1].close()
+        old = None
+    db = old[1] if old else make()
+    try:
+        yield db
+        db.rollback()
+        db.row_factory = None
+        if key not in held:
+            held[key] = info, db
+    finally:
+        if key not in held or held[key][1] is not db:
+            db.close()
+
+
+def share_sqlite(db: sqlite3.Connection) -> str:
+    """Let others read this store while one writes (WAL), and say which mode it has now.
+
+    The first writer of a new store has to be alone for this one step. SQLite refuses it at once if it is not: the step
+    already reads when it wants to write, and there SQLite's own waiting never applies. So several sessions that open
+    a new store in the same moment wait here, together no longer than this connection waits for anything else."""
+    import sqlite3
+
+    begun, pause, allowed = time.monotonic(), 0.001, None
+    try:
+        while True:
+            try:
+                # harness: allow-loop-io one step of one connection, until it goes through
+                return str(db.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+            except sqlite3.OperationalError as error:
+                if getattr(error, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
+                    raise
+                if allowed is None:
+                    # harness: allow-loop-io one step of one connection, until it goes through
+                    allowed = int(db.execute("PRAGMA busy_timeout").fetchone()[0])
+                left = begun + allowed / 1000 - time.monotonic()
+                if left <= 0:
+                    raise
+            time.sleep(min(pause, left))
+            pause = min(2 * pause, 0.05)
+            # The next try can also wait inside SQLite, for whoever writes just then.
+            left = max(0.0, begun + allowed / 1000 - time.monotonic())
+            # harness: allow-loop-io one step of one connection, until it goes through
+            db.execute(f"PRAGMA busy_timeout={int(left * 1000)}")
+    finally:
+        if allowed is not None:
+            db.execute(f"PRAGMA busy_timeout={allowed}")
 
 
 def _settled_store(path: Path) -> bytes | None:

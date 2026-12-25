@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from harness_cli.discovery import agent_home
-from harness_core import history, history_find, history_night
+from harness_core import history, history_find, history_night, paths, room
 from harness_core.errors import HarnessError
 from harness_core.history_days import shown
 from harness_core.history_known import UNREADABLE
@@ -58,10 +58,11 @@ _HINTS = {
     "t3_run_source_missing": "T3's file was not found, or it is not a plain file of this user.",
     "t3_run_schema": "This T3 version stores messages in another shape. Nothing was written, and the text so far is untouched.",
     "state_lock_busy": "Another history run is at work.",
+    "history_paused": "Somebody holds the room of this machine, for example a release. The nightly run tries it again.",
 }
 # The usual exit status for "try again later".
 _AGAIN = 75
-_LATER = ("history_changing", "history_first_run")
+_LATER = ("history_changing", "history_first_run", "history_paused")
 _SNIPPET = 220
 
 
@@ -94,6 +95,11 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         "--new-secrets",
         action="store_true",
         help="start a new list of known secrets, because the old one is lost",
+    )
+    write.add_argument(
+        "--gives-way",
+        action="store_true",
+        help="what the timer calls: begin nothing while somebody holds the room of this machine",
     )
     find = actions.add_parser(
         "find",
@@ -180,6 +186,8 @@ def _night(good: object) -> str:
 
 
 def _write(args: argparse.Namespace) -> int:
+    if args.gives_way and room.paused(paths.resolve()):
+        raise HarnessError("history_paused")
     if args.new_secrets:
         history.may_begin_a_list()
         print(

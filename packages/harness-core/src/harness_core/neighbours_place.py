@@ -12,8 +12,9 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from harness_core import migration_view, neighbours, neighbours_list, own_changes
 from harness_core.errors import HarnessError
@@ -21,6 +22,9 @@ from harness_core.neighbours import Row
 from harness_core.neighbours_list import GOES_ON, SETTINGS, World
 from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
+
+if TYPE_CHECKING:
+    from harness_core.catalog import Catalog
 
 FRESH_S: Final = 900
 """A machine that was not heard for so long may have changed more than the list says, and its room as well."""
@@ -64,7 +68,30 @@ def _base(git: Path) -> tuple[str, bool]:
     return name, there
 
 
+def _used(catalog: Catalog, instance: str) -> dict[str, list[float]]:
+    """How much of each limit of the account is used, in percent, and when that limit begins anew. 0 where nobody knows."""
+    said = catalog.usage_limits(instance) or {}
+    return {
+        one.get("id", one["kind"]): [round(one["usedPercent"]), at]
+        for one in said.get("windows", ())
+        for reset in [one.get("resetsAt")]
+        for at in [datetime.fromisoformat(reset).timestamp() if reset else 0.0]
+    }
+
+
+def _taken(config: HarnessPaths) -> dict[str, bool]:
+    """Whether agents of other machines may be put here, and whether only if no other one has room. Every machine says it for
+    itself. Where that can't be understood, nobody is put there."""
+    from harness_core import places_files
+
+    with suppress(HarnessError, places_files.Stays):
+        said = places_files.rules(config)
+        return {"takes": said.take, "last": said.last}
+    return {"takes": False, "last": False}
+
+
 def offer(
+    config: HarnessPaths,
     projects: Iterable[tuple[str, str]],
     links: list[str],
     ids: Mapping[str, str],
@@ -81,10 +108,10 @@ def offer(
         repos, bases = list[str](), Counter[tuple[str, bool]]()
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
-                bases[_base(git)] += 1
                 all_[str(git)] = None
                 # One that cannot be read says so in the look, and the others of the project count.
-                with suppress(HarnessError):
+                with suppress(HarnessError, OSError, ValueError):
+                    bases[_base(git)] += 1
                     if str(git) not in known and (
                         ids.get(str(git)) or str(git) not in failed
                     ):
@@ -95,14 +122,19 @@ def offer(
         about = {"id": id_, "base": base, "server": server}
         found.append({**about, "repos": sorted(filter(None, repos))})
     disk = os.statvfs(Path.home())
+    catalog = Catalog()
+    ready = catalog.ready()
     has: Row = {
         # Rounded, so that not every look says something new.
         "busy": round(_busy() / 5) * 5,
         "memory": _memory(),
         "disk": disk.f_bavail * disk.f_frsize // _GIB,
         "projects": found,
-        "providers": Catalog().ready(),
+        "providers": ready,
         "links": links,
+        "cores": os.cpu_count() or 1,
+        **_taken(config),
+        "used": {instance: _used(catalog, instance) for instance in ready},
     }
     return has, known, [git for git in all_ if git not in known]
 
@@ -200,7 +232,7 @@ def _alike(all_: World, some: Collection[Address], what: str) -> list[Address]:
 # ---- Which machine ------------------------------------------------------------------------------------------------------
 
 
-def _project(said: Row, ids: Collection[str]) -> Row | None:
+def project_of(said: Row, ids: Collection[str]) -> Row | None:
     """The project there that has the same repositories, or most of them."""
 
     def fits(one: Row) -> float:
@@ -210,14 +242,14 @@ def _project(said: Row, ids: Collection[str]) -> Row | None:
     return best if best and fits(best) >= 0.5 else None
 
 
-def _why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) -> str:
+def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) -> str:
     """Why a machine can take no new work now. Empty if it can."""
     said, heard = all_.offers.get(id_, {}), all_.machines[id_][2]
     if id_ != here and now - heard > FRESH_S:
         return f"last heard {neighbours.since(now - heard)} ago"
     if not said:
         return "it says nothing of its room yet"
-    if not _project(said, ids):
+    if not project_of(said, ids):
         return "the project is not there"
     if not said["providers"]:
         return "no provider is signed in"
@@ -235,7 +267,7 @@ def _machines(all_: World, here: str, ids: Collection[str], now: float) -> list[
     rows: list[Row] = []
     for id_, (name, *_) in all_.machines.items():
         said = all_.offers.get(id_, {})
-        about = {"id": id_, "name": name, "not": _why_not(all_, id_, here, ids, now)}
+        about = {"id": id_, "name": name, "not": why_not(all_, id_, here, ids, now)}
         keys = ("busy", "memory", "providers")
         rows.append(about | {key: said[key] for key in keys if key in said})
     # Ten more in a hundred are no difference between two machines. Then the free memory decides.
@@ -308,7 +340,7 @@ def place(
     if able:
         # Two that change the same are best on one machine.
         at = next((id_ for id_ in beside if id_ in able), able[0])
-        project = _project(all_.offers[at], ids)
+        project = project_of(all_.offers[at], ids)
         assert project, "a machine without it cannot take it"
         answer["start"] = _start(at, project, answer["held"], asked)
     return answer
@@ -329,9 +361,10 @@ def _machine(all_: World, id_: str) -> tuple[str, float, float]:
 def _who(all_: World, who: Address, held: Mapping[str, Collection[str]]) -> Row:
     row, (name, _, heard) = all_.people[who], _machine(all_, who[0])
     keep = ("title", "ticket", "state", "last", "finished", "branch")
-    parent = row["parent"] if (who[0], row["parent"]) in all_.people else ""
+    above = all_.people.get((who[0], row["parent"]))
     return {
-        **{**{key: row[key] for key in keep}, "parent": parent},
+        **{**{key: row[key] for key in keep}, "parent": row["parent"] if above else ""},
+        **({"parent_state": above["state"]} if above else {}),
         **{"environment": who[0], "thread": who[1], "machine": name, "heard": heard},
         "holds": {file: sorted(places) for file, places in held.items()},
     }
@@ -366,11 +399,11 @@ def _start(at: str, project: Row, held: Sequence[Row], asked: Row) -> Row:
 def _way(one: Row) -> str:
     """How to reach whoever has it. A message to a child that is done would give it a new task."""
     if not one["finished"]:
-        return neighbours.send(one["environment"], one["thread"])
+        return neighbours.send(one["environment"], one["thread"], one["state"])
     on = f' on the branch "{one["branch"]}"' if one["branch"] else ""
     said = f"it is done, and its work is not published yet{on}"
     if one["parent"]:
-        said += f". Ask the one it worked for: {neighbours.send(one['environment'], one['parent'])}"
+        said += f". Ask the one it worked for: {neighbours.send(one['environment'], one['parent'], one.get('parent_state', ''))}"
     return said
 
 

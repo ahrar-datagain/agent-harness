@@ -28,10 +28,8 @@ configuration file in its common directory. Existing hooks and
 `core.hooksPath` stay in place. Moving the project keeps its protection.
 After moving agent-harness, [repair the check](#repair-or-remove-the-check).
 
-The first time you enable protection it trusts that existing tracking
-branches belong to the configured remote. If you just changed the
-remote address, run `harness leak scan --range HEAD` before enabling
-protection to check the branch's entire available history.
+What a remote has already is not looked through again. To check the whole
+history of a branch once, run `harness leak scan --range HEAD`.
 
 ## Which Git it needs
 
@@ -209,17 +207,32 @@ change the result. Some Git operations skip this check.
 At `pre-push` the hook reads finished outgoing commits, branch and tag
 names, annotated tags and metadata. It catches skipped commits even if a
 later commit removed the finding. Changes inherited from a merge parent
-are checked in the source commits. A value already in the old side of
-the same change is allowed. A first push to a known remote uses its
-tracking refs to narrow the history only if Git fetches from the same
-place it pushes to. An HTTPS and SSH address can name the same place.
-Each push address is remembered separately. Once a remote has used
-several destinations, the check relies on the previous tip each receiver
-advertises. A new branch may need a longer check because the tracking
-refs are shared. A new address triggers a full walk of the available
-history. Old tracking tips left over from an address
-change are excluded from that shortcut. A shallow repository only has
-its local history. Protect submodules separately.
+are checked in the source commits. A merge can also keep what one of its
+sides had taken out. No commit shows that as a change, so the check compares
+each merge with what both sides go on from. It names the merge if the value is
+still there at the end of the push. One more commit that takes it out is
+enough. `harness land` does the same. A value that was in the same file before
+the change is allowed. In another file it counts as new, also if the file only
+got another name: an approval holds for one file.
+
+Of a branch that is there already, the remote has just said how far it goes.
+For a new one the check asks the remote itself what it has, once for each push.
+That takes one or two seconds, changes nothing in your repository and never
+asks for a password. What your last fetch saw is not used, because somebody can
+have deleted or replaced a branch there since. It plays no part either whether
+you have pushed to this address before. With several push addresses, each is
+asked for itself.
+
+If there is no answer, all of the history is looked through. The check says why:
+
+- The remote took longer than 20 seconds. If there was only much to get, run
+  `git fetch` and push again.
+- Git could not read from it. If it wants a password or a key each time, save
+  the sign-in.
+- A rule in your Git settings (`insteadOf`) sends every fetch from this address
+  somewhere else, for example to a mirror.
+
+A shallow repository only has its local history. Protect submodules separately.
 
 These are local checks against accidents. `--no-verify` can skip them.
 Other hooks can still run after a veto. Remote Git LFS contents, other
@@ -255,8 +268,8 @@ If the local record is damaged, stop other checks and run `git rev-parse
 to you and have mode 0700. Restore `harness-leak/state.json` from a
 trusted backup for this repository. Without a backup, disconnect the
 checks as described below, move the damaged folder aside, and repeat the
-initial setup before committing or pushing. Starting over forgets approvals
-and remote history. Review the preview again.
+initial setup before committing or pushing. Starting over forgets approvals.
+Review the preview again.
 
 To disconnect the checks, run `harness leak unprotect` in the project.
 This keeps approvals and configuration for reuse under `harness-leak/`

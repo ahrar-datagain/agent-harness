@@ -107,7 +107,7 @@ def _open_store(
     try:
         conn.execute("PRAGMA busy_timeout=5000")
         if write:
-            conn.execute("PRAGMA journal_mode=WAL")
+            files.share_sqlite(conn)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
             try:
@@ -501,7 +501,10 @@ def allocate_migration(
     migration_map.settings_of(workspace)
     main = radar.canonical_workspace(repo)
     ws = radar.canonical_workspace(workspace)
-    maps = migration_map.read(config, ws, main, also=folder)
+    try:
+        maps = migration_map.read(config, ws, main, also=folder)
+    except HarnessError as exc:
+        return refuse(migration_map.unclear(main, exc))
     found = next(m for m in maps if m["folder"] == folder)
     if found["unsure"]:
         return refuse(found["next"])
@@ -672,17 +675,21 @@ def give_migrations(
     rest: bool = False,
     repo_rel: str = "",
     versions_dir: str = "alembic/versions",
-    at: tuple[Path, str, str] | None = None,
+    at: tuple[Path, dict[str, Any]] | None = None,
     files_there: Iterable[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """Write down numbers that a person has given out. From then on they are reservations like those of `next`.
 
-    All of them or none: `left` says who has the others, and `rest` gives the rest. What has a file is `done`. For
-    another machine that asks, `at` is the repository and its folder, and `files_there` are files that only it has."""
+    All of them or none: `left` says who has the others, and `rest` gives the rest. What has a file is `done`. Where `next`
+    gives none because nobody can read something, a person gives none either: it can have the very number. For another
+    machine that asks, `at` is the repository and its map, and `files_there` are files that only it has."""
     from harness_core import migration_giver, migration_map
     from harness_core import migration_view as view
 
-    repo, key, folder = at or _resolve_migration_repo(workspace, repo_rel, versions_dir)
+    if at:
+        repo, key, folder = at[0], at[1]["repo"], at[1]["folder"]
+    else:
+        repo, key, folder = _resolve_migration_repo(workspace, repo_rel, versions_dir)
     wanted, given, done, left = (dict[str, str]() for _ in range(4))
     why = free = ""
     try:
@@ -690,8 +697,13 @@ def give_migrations(
             raise ValueError(f"{versions_dir} is no folder in there")
         migration_map.settings_of(workspace)
         main, ws = map(radar.canonical_workspace, (repo, workspace))
-        maps = migration_map.read(config, ws, main, also=folder)
+        try:
+            maps = [at[1]] if at else migration_map.read(config, ws, main, also=folder)
+        except HarnessError as exc:
+            raise ValueError(migration_map.unclear(main, exc)) from None
         m = next(m for m in maps if m["folder"] == folder)
+        if m["unsure"]:
+            raise ValueError(m["next"])
         if migration_giver.giver(config):
             more = {"page": [*page], "by": by, "rest": rest}
             there = migration_giver.give(config, main, m, actor, **more)

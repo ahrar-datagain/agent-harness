@@ -41,6 +41,7 @@ type Doubt = Literal[
     "handed in",
     "not named",
     "not pushed",
+    "unreadable",
     "unknown",
 ]
 
@@ -53,7 +54,8 @@ class WorkElsewhere(NamedTuple):
     what it was, or something is not published and can be the item's (local where there is
     no remote to publish it to), or nothing shows that the last hand-in was the same. Or
     it is a submodule's own commit that nobody else gets: the line of the repository above
-    does not name it, or no remote branch has it, or nobody here can tell (unknown).
+    does not name it, or no remote branch has it, or nobody here can tell (unreadable
+    where a remote branch is damaged, and else unknown).
     `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
     them, and `commit` where the work is in none. A folder and the files are not named,
     because this is stored.
@@ -272,13 +274,15 @@ class Unshared(NamedTuple):
     # The submodule in the repository that is landed which it is, or in which it is.
     path: str
     commit: str
-    why: Literal["not named", "not pushed", "unknown"]
+    why: Literal["not named", "not pushed", "unreadable", "unknown"]
     # What the repository above names for it. Empty where it has no such submodule there.
     named: str
     # Where to ask its remote. None where it has to be brought here first.
     store: Path | None
     # The line of the submodule itself, where that has the commit.
     own_line: str = ""
+    # What to do about the remote branches that nobody can read.
+    way: str = ""
 
 
 def _unshared(
@@ -306,9 +310,8 @@ def _unshared(
 
     def has(stores: Sequence[Path], head: str, commit: str) -> bool | None:
         for store in stores:
-            asked = ("rev-list", "-1", commit, "^" + head, "--")
             try:
-                return not parity.read(store, *asked)
+                return not parity.outside(store, [commit], [head])
             except HarnessError:
                 # It lacks one of the two.
                 continue
@@ -317,11 +320,12 @@ def _unshared(
     def own_line(part: Part, stores: Sequence[Path], commit: str) -> str:
         setting = parity.line_override(parity.policy(ws), part.repo.name)
         for store in stores:
+            broken: dict[str, parity.Way] = {}
             try:
-                refs, _ = parity.ref_inventory(store)
+                refs, _ = parity.ref_inventory(store, broken=broken)
             except HarnessError:
                 continue
-            line, _ = parity.resolve_line(refs, {}, "", setting)
+            line, _ = parity.resolve_line(refs, {}, "", setting, broken)
             if line in refs and has(stores, refs[line], commit):
                 return line
         return ""
@@ -344,12 +348,16 @@ def _unshared(
                 return
             part = there
         commit = part.commit
-        pushed = land.pushed(stores, commit)
-        if pushed is None:
+        broken: dict[str, parity.Way] = {}
+        pushed = land.pushed(stores, commit, broken)
+        if broken:
+            way = ". ".join(map(str, broken.values()))
+            yield Unshared(part.key, top, commit, "unreadable", commit, first, way=way)
+        elif pushed is None:
             # Then nobody can say what is in it either.
             yield Unshared(part.key, top, commit, "unknown", commit, None)
             return
-        if not pushed:
+        elif not pushed:
             yield Unshared(part.key, top, commit, "not pushed", commit, first)
         for store in stores:
             try:
@@ -369,10 +377,12 @@ type StartHeads = dict[str, list[str]]
 
 
 def _line_now(ws: Path, main: Path, branch: str) -> str:
-    """The commit on the line of this repository, as of the last fetch or push. Empty without one."""
-    refs, upstreams = parity.ref_inventory(main)
+    """The commit on the line of this repository, as of the last fetch or push. Empty without one, and where nobody can
+    read it."""
+    broken: dict[str, parity.Way] = {}
+    refs, upstreams = parity.ref_inventory(main, broken=broken)
     override = parity.line_override(parity.policy(ws), main.name)
-    line, _ = parity.resolve_line(refs, upstreams, branch, override)
+    line, _ = parity.resolve_line(refs, upstreams, branch, override, broken)
     return refs.get(line or "", "")
 
 
@@ -586,20 +596,6 @@ def _fixed(
         return row.commit
     if not pin:
         return ""
-    # A combined build need never have reached its recorded ref. This checks
-    # whether the pair exists as a release, not which line this item requires.
-    pairs = [p for p in records.published if p.source_oid == pin and p.line]
-    if pairs:
-        refs, _ = parity.ref_inventory(repo)
-        destinations = {
-            parity.REMOTE + p.line.removeprefix(parity.REMOTE) for p in pairs
-        }
-        if len(destinations) != 1:
-            raise HarnessError("parity_scope_unknown")
-        if head := refs.get(destinations.pop()):
-            held = parity.reached(repo, head, {p.commit for p in pairs})
-            if release := next((p.commit for p in pairs if p.commit in held), None):
-                return release
     return pin
 
 
@@ -617,12 +613,14 @@ def _history(
     with radar.open_db(config, root) as db:
         history = landings.read(db, sorted(keys)) if db is not None else {}
     repos = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
-    return {
-        key: (
-            landings.settled(repos[key], records) if key in repos else records
-        ).for_item(str(item.get("id", "")))
-        for key, records in history.items()
-    }
+    known = dict[str, landings.Records]()
+    for key, records in history.items():
+        try:
+            there = landings.settled(repos[key], records) if key in repos else records
+        except parity.Damaged as exc:
+            raise unclear(key, exc.way) from exc
+        known[key] = there.for_item(str(item.get("id", "")))
+    return known
 
 
 def results(
@@ -679,6 +677,11 @@ class UnclearSource(HarnessError):
         self.why = why
 
 
+def unclear(key: str, way: parity.Way | str) -> UnclearSource:
+    """Which commit it is depends on a name that Git cannot read."""
+    return UnclearSource(key, f"item_source_unclear: {key}. {way}.")
+
+
 def _places(repo: Row, here: str, sources: Sequence[dict[str, str]]) -> list[_Folder]:
     """The caller, every bound folder as it stands now, and each former branch."""
     live = {
@@ -704,12 +707,6 @@ def _places(repo: Row, here: str, sources: Sequence[dict[str, str]]) -> list[_Fo
     return list(result)
 
 
-# What Git writes into its log about a move that makes the commit it moves to.
-_MADE = re.compile(
-    r"(commit( \([\w-]+\))?|revert|am"
-    r"|(rebase|pull)\b.* \((pick|reword|edit|squash|fixup|continue|merge)\)): "
-    r"|cherry-pick: (?!fast-forward$)|(merge|pull)\b.*: Merge made by "
-)
 # About a rebase, which makes all that lies above the commit it names.
 _REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
 # About a branch that got its log from another one, which it names.
@@ -746,8 +743,15 @@ def _around(
     return _Around(spans, mine - {""}, given, tips)
 
 
-def _branch(here: Path) -> str:
-    branch = parity.read(here, "symbolic-ref", "-q", "HEAD", missing=True)
+def _branch(here: Path, key: str) -> str:
+    try:
+        branch = parity.read(here, "symbolic-ref", "-q", "HEAD", missing=True)
+    except HarnessError:
+        broken: dict[str, parity.Way] = {}
+        parity.ref_inventory(here, broken=broken)
+        if way := broken.get(parity.stands_on(here)):
+            raise unclear(key, way) from None
+        raise
     return os.fsdecode(branch).strip().removeprefix("refs/heads/")
 
 
@@ -777,23 +781,11 @@ class _History:
             .decode("ascii")
             .splitlines()
         )
-        data = lines([*names, *("^" + b for b in bottom)])
-        raw = parity.read(
-            repo,
-            "rev-list",
-            "--parents",
-            "--timestamp",
-            "--topo-order",
-            "--stdin",
-            data=data,
-        )
-        for row in raw.decode("ascii").splitlines():
-            when, commit, *parents = row.split()
-            self.times[commit] = int(when)
+        self.parents, self.times = parity.history(repo, names, bottom)
+        for commit, parents in self.parents.items():
             mask = self.reach.get(commit, 0)
             if not mask:
                 raise HarnessError("parity_scan_failed")
-            self.parents[commit] = parents
             for parent in parents:
                 self.reach[parent] = self.reach.get(parent, 0) | mask
         for base in bottom:
@@ -962,7 +954,7 @@ class _Comparisons:
         A move to a commit that was there does not say who made that. A merge makes only its
         own, and a rebase what it put above the commit that it names and had not found there.
         """
-        made = {after for _, after, _, why in moves if _MADE.match(why)}
+        made = {after for _, after, _, why in moves if parity.makes(why)}
         for before, after, _, why in moves:
             for onto in _REBASED.findall(why):
                 new = _below(self.graph, after).keys()
@@ -1208,7 +1200,7 @@ def check_submission(
         here = ws / part.repo.relative_to(root)
         if not os.path.lexists(here / ".git"):
             continue
-        branch = _branch(here)
+        branch = _branch(here, key)
         add_source(checked, key, str(here), branch)
         if any((s["checkout"], s["branch"]) != (str(here), branch) for s in scope[key]):
             pending[key] = (part, here)
@@ -1220,6 +1212,10 @@ def check_submission(
         unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=ws),
         only=[part.repo for part, _ in pending.values()],
     )
+    for repo in snap["repos"]:
+        # What it is measured by, or where work of the item can be that is not in this folder.
+        for way in repo["damaged"].values():
+            raise unclear(repo["repo"], way)
     if not snap["complete"] or len(snap["repos"]) != len(pending):
         raise HarnessError("parity_scan_failed")
     for repo in snap["repos"]:
@@ -1328,7 +1324,7 @@ def _submodule(inside: Path, named: str, part: Part) -> tuple[Open, list[str]]:
     if head != named:
         found, ways = "behind", ("--name-only", "--no-renames", "--no-ext-diff", "-z")
         try:
-            more = parity.read(inside, "rev-list", "-1", head, "^" + named, "--")
+            more = parity.outside(inside, [head], [named])
             files = parity.read(
                 *(inside, "diff", "--ignore-submodules=none", *ways),
                 *(head, named, "--"),
@@ -1397,6 +1393,7 @@ def _member_issues(
     can_publish: bool,
     escape: str,
     by_commit: str,
+    asks: str,
     issues: list[Row],
     warnings: list[Row],
     elsewhere: list[WorkElsewhere],
@@ -1552,12 +1549,14 @@ def _member_issues(
         unverified = escape and f"close unverified with a reason using `{escape}`"
         said = ""
         if others:
-            log = shlex.join(["git", "-C", str(root), "log", f"{label}..{commit}"])
+            # The whole range: whose each of them is, only a person can say.
+            since = f"{label.removeprefix(parity.REMOTE)}..{commit[:12]}"
+            who = ["harness", "radar", "who", "--commit", since, "--work=" + asks]
             without = f", or {unverified}" if unverified else ""
             said = (
                 " With it come commits from before the start or from another branch that"
                 f" {label} does not have: {titles(others)}. Look whose they are with"
-                f" `{log}`. What is the item's own among them has to be published too."
+                f" `{shlex.join(who)}`. What is the item's own among them has to be published too."
                 " If their branch was landed and removed since, leave them in: have the lead"
                 " publish that landing too, and close again."
                 f" If they are somebody else's, hand in a commit without them{without}."
@@ -1729,6 +1728,11 @@ def _member_issues(
                     " No remote branch of it that is known here has that commit, so nobody"
                     f" else can check {name} out. Have the lead push it. Where somebody"
                     f" pushed it from another folder, `{asks}` makes that known here."
+                )
+            elif sub.why == "unreadable":
+                how = (
+                    " Nobody here can tell whether a remote branch of it has that commit."
+                    f" {sub.way}."
                 )
             elif sub.why == "unknown":
                 how = (
@@ -1997,7 +2001,7 @@ def close_projection(
         try:
             repo_path = held[name].repo
             parity.checked_checkout(repo_path, main=repo_path)
-            initial[repo_path] = parity.read_refs(repo_path)
+            initial[repo_path] = parity.read_refs(repo_path, decides=True)
             records = history.get(name, landings.Records())
             result = _fixed(repo_path, name, scope[name], records, item, said)
             if result:
@@ -2094,6 +2098,7 @@ def close_projection(
                 can_publish=can_publish and repo["line_source"] != "approved",
                 escape=escape,
                 by_commit=by_commit,
+                asks=str(item.get("id", "")),
                 issues=issues,
                 warnings=warnings,
             )

@@ -2,31 +2,65 @@
 
 import argparse
 import io
+import json
 import os
+import re
 import shlex
+import shutil
 import sys
-from collections.abc import Callable
-from contextlib import redirect_stdout
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import redirect_stdout, suppress
+from functools import cache, partial
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
-from harness_core import paths, radar, scale, waiting
+from harness_core import (
+    handed,
+    paths,
+    radar,
+    scale,
+    vault_rules,
+    vault_take,
+    waiting,
+)
+from harness_core.errors import HarnessError, render
 from harness_core.guard import codex, settings
+from harness_core.installation import runs_from_installed
 
 from . import hooks
 from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
 from .probes import Check
 
-Feature = Literal["scale", "ux", "radar", "waiting"]
+Feature = Literal["scale", "ux", "radar", "waiting", "handed"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
     "ux": "harness_core.ux.hooks",
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
+    "handed": "harness_core.handed",
 }
+_BESIDE: Final = ("waiting", "handed")
+"""These belong where the radar is, and can be new there."""
+ASKS_A_PERSON: Final = frozenset(("codex",))
+"""These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
+writes there. Only a command does that somebody has typed for it."""
+
+
+def why(exc: BaseException) -> str:
+    """Without the path of a file or a name, because it goes to the desk of a lead on another machine."""
+    if isinstance(exc, settings.Edited):
+        return "somebody has changed an entry of ours there, or put it there twice"
+    return str(exc) if isinstance(exc, settings.Unsafe) else render(exc)
+
+
+def shut_off(file: Path) -> bool:
+    """Whether a person has switched off all hooks in these settings. That stays, and nothing is missing then."""
+    with suppress(OSError, ValueError, AttributeError):
+        return json.loads(file.read_text("utf-8-sig")).get("disableAllHooks") is True
+    return False
 
 
 def marker_name(feature: Feature) -> str:
@@ -63,6 +97,10 @@ def entry(
     ]
     if acp:
         argv.append("acp")
+    if feature == "waiting" and event == "PostToolUse":
+        # Whose hook it is. It takes the file of a card away from whoever is to get no value, and nothing else tells it who
+        # that is: Codex gives its hooks no sign of itself.
+        argv.append("antigravity" if acp else "codex" if is_codex else "claude")
     if not all(s.isprintable() for s in argv):
         raise ValueError
     # Whatever runs after every step ends in the shell nearly always, before Python starts.
@@ -87,7 +125,9 @@ def entry(
             spec["matcher"] = "^(write_file|edit_file)$"
         if feature == "waiting":
             # Each provider puts something of its own before the name of T3's tool.
-            spec["matcher"] = f"^.*({'|'.join((*waiting.SENDS, waiting.CALLS))})$"
+            sends = waiting.SENDS if acp or is_codex else ()
+            tools = (*sends, waiting.CARD, waiting.CALLS)
+            spec["matcher"] = f"^.*({'|'.join(tools)})$"
     return settings.Registration(
         native(event),
         # Codex has two of these for one event, so each is known by the whole of its name.
@@ -140,10 +180,15 @@ def bind(
 
 
 def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
+    if not acp and not is_codex and feature in ("scale", "radar", "handed"):
+        # Claude asks the listener for all else (`harness_cli.listener`).
+        return () if feature == "handed" else ("SessionStart",)
     if feature == "waiting":
         if is_codex:
             return waiting.CODEX_EVENTS
         return waiting.ACP_EVENTS if acp else waiting.EVENTS
+    if feature == "handed":
+        return handed.OTHER_EVENTS if acp or is_codex else handed.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
     events = scale.ACP_EVENTS if acp else scale.EVENTS
@@ -159,7 +204,10 @@ def for_home(
     dry: bool,
     *,
     acp: bool = False,
+    approved_stay: bool = False,
 ) -> bool:
+    """`approved_stay`: what a person has approved in Codex keeps its words, and Codex isn't asked. Only what isn't there yet
+    comes, behind all that is."""
     root = config.state / feature
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
@@ -194,6 +242,8 @@ def for_home(
                 spec = bind(build(ev, root, is_codex, acp), runtime)
                 print(settings.compact({spec.container: {spec.event: [spec.entry]}}))
         return True
+    if approved_stay := approved_stay and is_codex:
+        order = tuple(ev for ev in order if changes[ev].status != "outdated")
     if action in ("add", "remove"):
         for ev in order:
             change = plan(ev)
@@ -210,10 +260,10 @@ def for_home(
         return True
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print(
-            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar') else ''} show."
+            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar', 'handed') else ''} show."
         )
         return False
-    if not is_codex:
+    if not is_codex or approved_stay:
         print(
             f"{len(order)} entries registered. Requires a session loading these user settings."
         )
@@ -320,11 +370,220 @@ def manage(
     return 0 if good and visited else 3
 
 
+def _argv(command: str) -> list[str]:
+    return shlex.split(command.split("\nexec ", 1)[1])
+
+
+def _starts(command: str, family: str) -> bool:
+    """Whether what an entry of ours starts is still there. Only for one that is proven to be written by the harness."""
+    try:
+        argv = _argv(command)
+        python, module = Path(argv[0]), Path(argv[6], "harness_core", f"{family}.py")
+    except IndexError, ValueError:
+        return False
+    return (
+        python.is_file()
+        and os.access(python, os.X_OK)
+        and module.is_file()
+        and os.access(module, os.R_OK)
+    )
+
+
+ANSWER_S: Final = 10.0
+UNHEARD: Final[Mapping[tuple[str, str], str]] = {
+    ("radar", "SessionStart"): "what it should know when a session begins",
+    ("radar", "PostToolUse"): "that somebody else changes the same file",
+    (
+        "waiting",
+        "AfterStep",
+    ): "what the owner says and which messages wait, while it works",  # fmt: skip
+    ("waiting", "PostToolUse"): "why a message that it has sent waits",
+    ("scale", "SessionStart"): "after a summary what it was told before",
+    ("scale", "UserPromptSubmit"): "which migrations of others concern it",
+    ("scale", "PostToolUse"): "that an edit can become slow with much data",
+}
+"""What does not reach an agent without this entry."""
+ENDS: Final = ("radar", "SessionEnd")
+LATER: Final = "Whoever began a thread hears ten minutes later that its turn has ended, and without its last words."  # fmt: skip
+"""What is lost without `handed`. It tells the agent itself nothing, so this is no line of `UNHEARD`."""
+_TRUST: Final = {"trusted": "", "managed": "", "untrusted": "new", "modified": "new"}
+
+
+class _Codex(NamedTuple):
+    """What Codex itself says of the entries in its file. `rows` is None where nobody knows, and `why` says why it reads none
+    of them."""
+
+    rows: Mapping[str, tuple[str, bool]] | None = None
+    """For each place, such as `post_tool_use:0:0`, whether a person has to approve it, and whether it is switched on."""
+    off: bool = False
+    why: str = ""
+
+
+def _ask_codex(config: paths.HarnessPaths, home: Path) -> _Codex:
+    """Only Codex knows what a person has approved. It is asked about a copy, so nothing there is touched."""
+    try:
+        said = codex.of_a_copy(home, config.state / "codex-asked", timeout=ANSWER_S)
+        rows = dict[str, tuple[str, bool]]()
+        listed: object = said["hooks"]
+        if not isinstance(listed, list):
+            raise ValueError
+        for row in cast(list[dict[str, Any]], listed):
+            _, at, place = str(row["key"]).rpartition("hooks.json:")
+            if not at or not isinstance(row["enabled"], bool):
+                raise ValueError
+            rows[place] = _TRUST[row["trustStatus"]], row["enabled"]
+        # Whatever is wrong with one entry, also one of somebody else, it then reads none of the file.
+        wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
+        wrong += [str(x["message"]) for x in said.get("errors", [])]
+    except (*PROBLEMS, KeyError, TypeError, AttributeError):
+        return _Codex()
+    return _Codex(rows, bool(said.get("disabled")), wrong[0] if wrong else "")
+
+
+def _unheard(family: str, events: Sequence[str]) -> str:
+    """What Codex misses without these entries, as a sentence."""
+    said = [UNHEARD[family, ev] for ev in events if (family, ev) in UNHEARD]
+    out = f" So Codex doesn't hear {', or '.join(said)}." if said else ""
+    if any((family, ev) == ENDS for ev in events):
+        out += " What a session has claimed stays claimed after its end."
+    if family == "handed" and events:
+        out += f" {LATER}"
+    return out
+
+
+def _place(change: settings.Change, wanted: settings.Registration) -> str:
+    event = "".join(f"_{x.lower()}" if x.isupper() else x for x in wanted.event)
+    return f"{event.removeprefix('_')}:{change.slot}:0"
+
+
+def _group(change: settings.Change, wanted: settings.Registration) -> dict[str, Any]:
+    raw = json.loads((change.before or b"").decode("utf-8-sig"))
+    return raw[wanted.container][wanted.event][change.slot]
+
+
+def _differs(change: settings.Change, wanted: settings.Registration) -> str:
+    """How an entry of ours that is there differs from what this version would write."""
+    group = _group(change, wanted)
+    old: dict[str, Any] = group["hooks"][0]
+    new: dict[str, Any] = wanted.entry["hooks"][0]
+    limit = old.get("timeout")
+    how = {
+        f"may take {limit} seconds instead of {new.get('timeout')}"
+        if limit
+        else "has no time limit": limit != new.get("timeout"),
+        "is for other tools": group.get("matcher") != wanted.entry.get("matcher"),
+        "starts another command": old["command"] != new["command"],
+        "shows other words": old.get("statusMessage") != new.get("statusMessage"),
+        "is in the middle of a change": change.planned_stage is not None,
+    }
+    return " and ".join(text for text, is_so in how.items() if is_so)
+
+
+def _for_a_person(
+    code: str,
+    name: str,
+    family: str,
+    command: str,
+    entries: Mapping[str, tuple[settings.Change, settings.Registration]],
+    says: _Codex,
+) -> Check:
+    """All entries of one family where a person has to approve each: what stands there, whether it runs, and what an agent
+    misses if it doesn't. It can wait only for what a person alone can change. What is broken counts."""
+    gone = [ev for ev, (change, _) in entries.items() if not change.existing]
+    there = {ev: pair for ev, pair in entries.items() if ev not in gone}
+    cut = [ev for ev, (change, _) in entries.items() if change.planned_stage]
+    differ = {ev: _differs(*pair) or "is written in another way" for ev, pair in there.items() if pair[0].status != "current" or pair[0].planned_stage}  # fmt: skip
+    dead = [ev for ev, (change, wanted) in there.items() if change.existing != wanted.entry["hooks"][0]["command"] and not _starts(change.existing or "", family)]  # fmt: skip
+    never_there = not there and not cut
+    rows: Mapping[str, tuple[str, bool]] | None = says.rows if there else {}
+    seen = {ev: (rows or {}).get(_place(*pair)) for ev, pair in there.items()}
+    # All that follows is about those that would start.
+    asks = rows is not None and not says.off and not says.why
+    unseen = [ev for ev in there if asks and not seen[ev] and ev not in dead]
+    new = [ev for ev, row in seen.items() if asks and row and row[0] and ev not in dead]
+    off = [ev for ev, row in seen.items() if asks and row and not row[0] and not row[1] and ev not in dead]  # fmt: skip
+    text: list[str] = []
+    if never_there:
+        text.append(f"{name} is not set up: {', '.join(gone)}.")
+    elif differ or gone:
+        said = [f"{ev} {how}" for ev, how in differ.items()] + [f"{ev} is not there" for ev in gone]  # fmt: skip
+        text.append(f"{name} is not what this version would write: {', '.join(said)}.")
+    else:
+        text.append(f"{name} has its {len(there)} entries.")
+    if cut:
+        text.append("A change was cut off, and until it is finished no other entry of the harness can be changed there.")  # fmt: skip
+    if dead:
+        text.append(f"{', '.join(dead)} no longer starts.")
+    silent = [*gone, *dead]
+    if says.why and there:
+        text.append(f"Codex can't read its file and runs none of them: {says.why.split('hooks.json: ')[-1]}.")  # fmt: skip
+    elif says.off and there:
+        text.append("All hooks are switched off in Codex.")
+    elif rows is None:
+        text.append("Codex didn't say whether they are approved.")
+    if (says.why or says.off) and there:
+        silent = [*entries]
+    if unseen:
+        text.append(f"Codex doesn't see {', '.join(unseen)}.")
+    if new:
+        text.append(f"Not approved in Codex yet: {', '.join(new)}.")
+    if off:
+        text.append(f"A person has switched off {', '.join(off)} in Codex, and that stays so.")  # fmt: skip
+    silent += [ev for ev in (*unseen, *new, *off) if ev not in silent]
+    if silent:
+        text[-1] += _unheard(family, [ev for ev in entries if ev in silent])
+    if not cut and asks:
+        text += _until_then({ev: there[ev] for ev in differ if ev not in silent})
+    broken = bool(cut or dead or unseen or (gone and not never_there) or (says.why and there))  # fmt: skip
+    waits = bool(differ or gone or new or (says.off and there))
+    if not broken and not waits:
+        if rows is None:
+            return Check("agents", code, "unknown", " ".join(text), "See it in Codex under /hooks.", note=True)  # fmt: skip
+        if not off:
+            text.append("All of them are approved in Codex.")
+        return Check("agents", code, "ok", " ".join(text))
+    step = "A person approves each one in Codex under /hooks."
+    if says.why and there:
+        step = "Correct hooks.json of Codex, then run harness doctor again."
+    elif differ or gone:
+        step = (
+            f"Codex asks you to approve each entry, so no repair changes one. To {'finish' if cut else 'change'} them, run "
+            f"{command}, then approve them in Codex under /hooks."
+        )
+    elif says.off:
+        step = "Whoever wants them switches hooks on in Codex."
+    elif unseen:
+        step = "See in Codex under /hooks what it says of them."
+    return Check("agents", code, "you", " ".join(text), step, note=not broken)
+
+
+def _until_then(
+    entries: Mapping[str, tuple[settings.Change, settings.Registration]],
+) -> list[str]:
+    """What does not work as long as these stay as they are, although Codex runs each of them."""
+    other: list[str] = []
+    short: list[str] = []
+    for ev, (change, wanted) in entries.items():
+        new: dict[str, Any] = wanted.entry["hooks"][0]
+        limit = _group(change, wanted)["hooks"][0].get("timeout")
+        if change.existing != new["command"]:
+            other.append(ev)
+        elif limit and limit < new["timeout"]:
+            short.append(f"{ev} after {limit} seconds")
+    text: list[str] = []
+    if other:
+        text.append(f"{', '.join(other)} starts another version than the installed one, so Codex hears nothing of what is new since.")  # fmt: skip
+    if short:
+        text.append(f"Codex ends {', '.join(short)}, and hears nothing of it if that is too short.")  # fmt: skip
+    return text
+
+
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
-    family: Literal["radar", "scale", "compact", "waiting"],
+    family: Literal["radar", "scale", "compact", "waiting", "handed"],
     repair: bool,
+    says: Callable[[], _Codex],
 ) -> tuple[Check, bool]:
     from . import compact
 
@@ -335,10 +594,16 @@ def _runtime_check(
     name = f"{label} {family}"
     cli = '"$HOME/.local/bin/harness" '
     # The waiting messages come and go with the radar.
-    command = cli + ("radar hooks" if family in ("radar", "waiting") else family)
+    of = {
+        "waiting": "radar hooks",
+        "radar": "radar hooks",
+        "handed": "handed hooks",
+    }
+    command = cli + of.get(family, family)
     fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
     show = command + " show --agent " + binary
     changed = False
+
     try:
         runtime = installed_runtime(config.home, family)
     except (OSError, ValueError) as error:
@@ -358,31 +623,53 @@ def _runtime_check(
             else events_for(family, acp, binary == "codex")
         )
 
-        def plan(event: str) -> settings.Change:
+        def wanted(event: str) -> settings.Registration:
             if family == "compact":
                 spec = compact.entry(
                     event, root, conf, (path.parent / "projects").resolve()
                 )
             else:
                 spec = entry(family, event, root, binary == "codex", acp)
-            return settings.plan(path, root / event, registration=bind(spec, runtime))
+            return bind(spec, runtime)
+
+        def plan(event: str) -> settings.Change:
+            return settings.plan(path, root / event, registration=wanted(event))
 
         plans = {ev: plan(ev) for ev in events}
         absent = not any(c.existing or c.planned_stage for c in plans.values())
-        if absent and family != "waiting":
+        # Only these can be new where the radar is. An entry of theirs somewhere else is no new one.
+        astray = family in _BESIDE and marker_name(family).encode() in (
+            plans[events[0]].before or b""
+        )
+        if absent and (family not in _BESIDE or astray):
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
+        leaving = any(c.leaving for c in plans.values())
+        gone = [ev for ev, c in plans.items() if not c.existing]
+        if family == "handed" and leaving:
+            # Somebody was taking it out, and a repair would bring it back.
+            text = f"{name}: taking it out was cut off."
+            if gone:
+                text += f" Not there: {', '.join(gone)}."
+            if any(c.planned_stage for c in plans.values()):
+                text += " Until it is finished no other entry of the harness can be changed there."
+            step = f"Run {command} remove --agent {binary}. No repair does that."
+            return Check("agents", code, "you", text, step), False
         if any(c.disabled or c.status == "moved" for c in plans.values()) or (
             family == "compact" and (root / "disabled").exists()
         ):
             return Check(
                 "agents", code, "you", f"{name} disabled or moved.", show
             ), False
+        if binary in ASKS_A_PERSON:
+            entries = {ev: (change, wanted(ev)) for ev, change in plans.items()}
+            return _for_a_person(code, name, family, fix, entries, says()), False
         problems = [
             ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
         ]
-        if problems and repair:
+        # Of an entry that somebody has copied from another machine only our own record is missing.
+        if repair and any(problems or (c.receipt for c in plans.values())):
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
                     good = compact.for_home(config, path, "add", False, conf)
@@ -433,10 +720,133 @@ def _runtime_check(
         ), changed
 
 
+def _knows_whose(command: str, wanted: settings.Registration) -> bool:
+    """Whether an entry of ours says whose hook it is, and starts a version that goes by it. An older one asks what is around
+    it, and around a hook of Codex nothing says that it is Codex. Nobody changes an entry there without a person."""
+    argv, new = _argv(command), _argv(wanted.entry["hooks"][0]["command"])
+    module = Path(argv[6], "harness_core", "vault_take.py")
+    return argv[7:] == new[7:] and vault_take.KNOWS_WHOSE.encode() in module.read_bytes()  # fmt: skip
+
+
+def _codex_elsewhere(config: paths.HarnessPaths, looked: Path) -> list[str]:
+    """What else runs Codex here, in a folder that nobody has looked into. T3 can give each account one of its own, and an
+    approval counts only for the path of the file that it was given for."""
+
+    def same(folder: str) -> bool:
+        path = Path(folder)
+        path = config.home.joinpath(*path.parts[1:]) if path.parts[:1] == ("~",) else path  # fmt: skip
+        return path.resolve() == looked.resolve()
+
+    usual = config.home / ".codex"
+    out = ["~/.codex"] if usual.is_dir() and not same(str(usual)) else []
+    file = agent_home(config.home, "T3CODE_HOME") / "userdata/settings.json"
+    if not os.path.lexists(file):
+        return out
+    try:
+        said = cast(dict[str, dict[str, Any]], json.loads(file.read_text("utf-8")))
+        # How T3 wrote it before it knew more than one account.
+        rows = {name: {"driver": name, "config": row} for name, row in said.get("providers", {}).items()}  # fmt: skip
+        # A project can switch on an account that is off for all others.
+        again = {name for one in said.get("projectSettingsOverrides", {}).values() for name, row in one.get("providerInstances", {}).items() if row.get("enabled")}  # fmt: skip
+        for name, row in [*rows.items(), *said.get("providerInstances", {}).items()]:
+            conf = cast(dict[str, Any], row.get("config") or {})
+            off = False in (row.get("enabled"), conf.get("enabled")) and name not in again  # fmt: skip
+            if row.get("driver") != "codex" or off:
+                continue
+            apart = conf.get("shadowHomePath") or "CODEX_HOME" in json.dumps(row.get("environment"))  # fmt: skip
+            apart = apart or (conf.get("setupMode") == "managed" and name != "codex")
+            if apart or not same(str(conf.get("homePath") or usual)):
+                out.append(f'"{name}" of T3')
+    except (*PROBLEMS, AttributeError, TypeError):
+        out.append("T3, whose settings can't be read")
+    return out
+
+
+def _card_stays(
+    config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
+) -> str | None:
+    """Why the file of a card is not taken away from the agent that opened it. Empty if it is, None if nobody can say."""
+    acp, event = target.provider == "antigravity", "PostToolUse"
+    root = config.state / "waiting"
+    wanted = entry("waiting", event, root, target.provider == "codex", acp)
+    try:
+        change = settings.plan(target.path, root / event, registration=wanted)
+    except PROBLEMS:
+        return "the hook for it was edited, or its file can't be read"
+    if not change.existing:
+        return "the hook for it is not set up"
+    if not _starts(change.existing, "vault_take"):
+        return "the hook for it starts a version that is gone, or one that doesn't know the vault yet"
+    if not _knows_whose(change.existing, wanted):
+        return "the hook for it is an older one that can't tell whose it is"
+    matcher = _group(change, wanted).get("matcher", ".*")
+    named = [f"mcp__t3-code__{tool}" for tool in (waiting.CARD, waiting.CALLS)]
+    if not all(re.search(matcher, name) for name in named):
+        return "the hook for it is an older one that doesn't run after each card"
+    if change.disabled:
+        return "all hooks are switched off"
+    if target.provider not in ASKS_A_PERSON:
+        return ""
+    codex_says = says()
+    if codex_says.rows is None:
+        return None
+    if codex_says.off or codex_says.why:
+        return "it runs no hooks at all"
+    if (row := codex_says.rows.get(_place(change, wanted))) is None:
+        return "it doesn't see the hook for it"
+    if row[0]:
+        return "nobody has approved the hook for it"
+    return "" if row[1] else "a person has switched off the hook for it"
+
+
+def _cards(
+    config: paths.HarnessPaths, target: hooks.Destination, says: Callable[[], _Codex]
+) -> Check:
+    """Whether an agent in `never` of vault.toml really gets no value out of a card that it opens. A person has said so, and
+    only one hook sees to it. So this counts, also where only a person can put it right. Of Codex it says that all is well
+    only if Codex itself has said so, for each folder in which it can run here."""
+    # Several profiles of T3 can have Antigravity, and each has a line of its own.
+    which = [target.provider, *target.name.split("T3 Antigravity ")[1:]]
+    check = partial(Check, "agents", f"vault.never.{'.'.join(which)}")
+    why, name = _card_stays(config, target, says), target.name
+    others = _codex_elsewhere(config, target.path.parent) if target.provider == "codex" else []  # fmt: skip
+    if why == "" and not others:
+        text = f"{name} gets no value out of a card that it opens."
+        if target.provider in ASKS_A_PERSON:
+            text += " That counts for threads begun since the hook was approved: one that was open before runs without it until Codex starts anew."  # fmt: skip
+        return check("ok", text)
+    apart = f" Nobody has looked into the folder of {' and '.join(others)}." if others else ""  # fmt: skip
+    if why == "":
+        text = f"Nobody knows whether {name} can read what a person types into a card that it opens. In {target.path.parent} it can't.{apart}"  # fmt: skip
+        return check("unknown", text, "Type no password into a card of Codex there.")  # fmt: skip
+    add = f'"$HOME/.local/bin/harness" radar hooks add --agent {target.provider}'
+    if target.provider in ASKS_A_PERSON:
+        add += ", then approve them in Codex under /hooks"
+    if why is None:
+        text = f"Nobody knows whether {name} can read what a person types into a card that it opens: it didn't say whether the hook for it is approved.{apart}"  # fmt: skip
+        return check("unknown", text, "See it in Codex under /hooks.")
+    text = f"{name} CAN READ what a person types into a card that it opens, although it is to get no value (never in vault.toml): {why}.{apart}"  # fmt: skip
+    return check("you", text, f"Type no password there until this is put right. Run {add}.")  # fmt: skip
+
+
+def _nowhere(config: paths.HarnessPaths, provider: str) -> Check:
+    """The same for one that has no folder where the doctor looks. Nothing holds it back once it runs here."""
+    binary = {"antigravity": "agy"}.get(provider, provider)
+    others = _codex_elsewhere(config, agent_home(config.home, "CODEX_HOME")) if provider == "codex" else []  # fmt: skip
+    text = f"Nobody knows whether {provider} can read what a person types into a card that it opens (never in vault.toml): it has no folder where the doctor looks."  # fmt: skip
+    if others:
+        text += f" There is {' and '.join(others)}."
+    step = f'Once it runs here, run "$HOME/.local/bin/harness" radar hooks add --agent {provider} before anybody types a password into its cards.'  # fmt: skip
+    return Check("agents", f"vault.never.{provider}", "unknown", text, step, note=not (others or shutil.which(binary)))  # fmt: skip
+
+
 def inspect_runtime_hooks(
     config: paths.HarnessPaths, *, repair: bool = False
 ) -> tuple[list[Check], list[str]]:
-    """Inspect opted-in homes only. Registration verification does not grant provider trust."""
+    """Inspect opted-in homes only. Registration verification does not grant provider trust.
+
+    A repair changes nothing where a person has to approve it (`ASKS_A_PERSON`). There it says what differs, and which
+    command changes that."""
     checks: list[Check] = []
     changes: list[str] = []
     try:
@@ -451,11 +861,10 @@ def inspect_runtime_hooks(
                 "Check the configured provider directories.",
             )
         ], []
+    # Asked at most once for each home, and only if something of ours stands there.
+    ask = cache(partial(_ask_codex, config))
+    homes = [one for one in homes if one.provider != "antigravity" or one.name.startswith("T3 Antigravity ")]  # fmt: skip
     for target in homes:
-        if target.provider == "antigravity" and not target.name.startswith(
-            "T3 Antigravity "
-        ):
-            continue
         if not os.path.lexists(target.path):
             continue
         try:
@@ -473,19 +882,37 @@ def inspect_runtime_hooks(
                 )
             )
             continue
-        for family in ("radar", "waiting", "scale", "compact"):
+        says = partial(ask, target.path.parent)
+        for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
                 continue
-            shown = "radar" if family == "waiting" else family
-            if (
-                f"agent-harness-{shown}-" not in text
-                and f"from harness_core.{shown} import hook" not in text
-            ):
+            if family == "handed" and target.provider == "claude":
+                # That is asked of the listener.
                 continue
-            check, changed = _runtime_check(config, target, family, repair)
+            there = {one for one in ("radar", family) if f"agent-harness-{one}-" in text or f"from harness_core.{one} import hook" in text}  # fmt: skip
+            # These two belong where the radar is. Without it, entries of theirs can be left.
+            if not there or (family not in _BESIDE and family not in there):  # fmt: skip
+                continue
+            check, changed = _runtime_check(config, target, family, repair, says)
             checks.append(check)
             if changed:
                 changes.append(
                     f"Re-registered {target.name} {family} hooks with the installed runtime."
                 )
+        ours = "agent-harness-" in text and runs_from_installed(config, Path(__file__))
+        if target.provider == "claude" and ours:
+            from . import listener
+
+            checks.append(listener.check(config, target, repair))
+    try:
+        never = vault_rules.lists(config)["never"]
+    except HarnessError:
+        text = "Nobody knows which agents are to get no value: vault.toml can't be read, or has something in it that isn't known."  # fmt: skip
+        checks.append(Check("agents", "vault.never", "you", text, f"Correct {config.vault_toml}."))  # fmt: skip
+        never = ()
+    for target in homes:
+        if target.provider in never:
+            checks.append(_cards(config, target, partial(ask, target.path.parent)))
+    seen = {target.provider for target in homes}
+    checks += [_nowhere(config, one) for one in ("claude", "codex", "antigravity") if one in never and one not in seen]  # fmt: skip
     return checks, changes

@@ -1,0 +1,602 @@
+"""Where else a change may have to hold: the places most like those that a piece of work has changed.
+
+A rule is written at the doors that somebody thought of. The one that was forgotten is mostly a relative of a changed one:
+it handles the same rare things. So this looks for relatives, by the names in the code.
+
+A place is a function, a method, a class without its methods, or a value at the top of a file. Everything is read from
+commits and nothing from the checkout. Git is asked the same few questions, whatever the size of the change.
+
+How good it is, was measured on repairs that had to be made after somebody read a piece (docs/reach.md). It is a search
+for likeness and proves nothing. So whoever shows a list says as well what it cannot see (`UNSEEN`)."""
+
+import math
+import os
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Final, NamedTuple
+
+from harness_core import calm_git, screen
+from harness_core.errors import HarnessError
+
+type Key = tuple[str, str]
+"""A place: its file and its name."""
+type Lines = tuple[int, int]
+"""A first and a last line, counted from 1."""
+
+SHOWN: Final = 20
+"""So many places are shown first. The measured figures are for this number."""
+ASKED: Final = 3
+"""So many of the names that are new in several places are shown."""
+MANY: Final = 100
+"""A piece that has changed more places than this is hardly one piece."""
+UNSEEN: Final = (
+    "what is in a text of its own (SQL, templates, settings), in another repository or in other languages",
+    "a place that has no rare name in common with the changed ones, such as a table that nobody thought of",
+    "what two answers tell together, and what is wrong inside a place that you have changed yourself",
+    "a single method in TypeScript and JavaScript: there a class is one place",
+)
+
+HINTS: Final = {
+    "reach_commit_unknown": "Git does not know one of these commits here. Fetch it first, or name another one.",
+    "reach_no_common_commit": "These two have no commit in common, so nobody can say what was changed.",
+    "reach_nothing_above": "No commit to look at: the second one has nothing that the first one doesn't have. Commit your work first, or "
+    "turn the two around if they are the wrong way round.",
+    "reach_no_repository": "Git finds no checkout here.",
+    "reach_no_start": "Nobody knows here where this work began. Say it: harness reach BASE..HEAD",
+    "leak_git_failed": "Git gave no answer. If this checkout was fetched without all files (a partial clone), fetch them first.",
+}
+"""What a person can do, for each refusal."""
+
+_CODE: Final = tuple("py pyi ts tsx mts cts js jsx mjs cjs".split())
+_TEST: Final = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|__mocks__|e2e|fixtures|node_modules|vendor|dist|build)/"
+    r"|(?:^|/)(?:test_[^/]*|conftest)\.pyi?$|_test\.py$|\.(?:test|spec|stories|d|min|generated)\.[cm]?[jt]sx?$"
+)
+LARGEST: Final = 2_000_000
+"""A larger file is data or was made by a program."""
+
+# What stands only in a text is marked with this, so that nobody is shown it: it can be a password.
+_TOLD: Final = "\x01"
+# A longer one is data and no name. Each of these patterns takes a sign once, however long the line is.
+_NAME: Final = re.compile(r"(?<![\w$])\x01?[A-Za-z_$][\w$]{3,63}+(?![\w$])")
+_WORD: Final = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]{3,63}+(?![\w$])")
+_CAMEL: Final = re.compile(r"[a-z][A-Z]")
+# `ask(`, `ask<Bill>(`, `@ask` and what FastAPI is given to ask: `Depends(ask)`.
+_CALL: Final = re.compile(
+    r"\b(?:Depends|Security)\(\s*+([A-Za-z_]\w{3,63}+)|@([A-Za-z_]\w{3,63}+)"
+    r"|(?<![\w$])([A-Za-z_$][\w$]{3,63}+)(?:<[^<>()\n]{1,80}>)?\("
+)
+_PYTHON: Final = re.compile(r"\s*(?:async +def|def|class) +(\w+)")
+_BLOCK: Final = re.compile(
+    r"(?:if|elif|else|try|except|finally|with|for|while|match|async)\b"
+)
+_VALUE: Final = re.compile(r"([A-Za-z_]\w*) *(?::[^=]+)?=(?!=)")
+_SCRIPT: Final = re.compile(
+    r"(?:export +)?(?:default +)?(?:declare +)?(?:abstract +)?(?:async +)?"
+    r"(?:function\*?|class|interface|type|enum|const|let|var|namespace) +([A-Za-z_$][\w$]*)"
+)
+_ROUTE: Final = re.compile(
+    r"([A-Za-z_$][\w$]*\.(?:get|post|put|patch|delete|use|all)\(\s*[\"'`][^\"'`\s]*)"
+)
+
+# Remarks and texts in the order in which they stand, so that a quote in a remark, or `#` in a text, is what it is. One that
+# nobody closes ends with its line, or with the file.
+_PLAIN_PYTHON: Final = re.compile(
+    r"""\#[^\n]*+
+    |\"{3}[^"\\]*+(?:(?:\\.|"(?!""))[^"\\]*+)*+(?:"{3}|\Z)
+    |'{3}[^'\\]*+(?:(?:\\.|'(?!\'\'))[^'\\]*+)*+(?:'{3}|\Z)
+    |"[^"\\\n]*+(?:\\.[^"\\\n]*+)*+(?:"|(?=\n)|\Z)
+    |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)""",
+    re.S | re.X,
+)
+# A template can hold texts and templates of its own in `${…}`. And `/` begins a pattern only behind a sign after which nothing
+# can be divided. Each number is a limit, so that a long line without an end is not read again from every sign in it.
+_PLAIN_SCRIPT: Final = re.compile(
+    r"""//[^\n]*+
+    |/\*[^*]*+(?:\*(?!/)[^*]*+)*+(?:\*/|\Z)
+    |"[^"\\\n]*+(?:\\.[^"\\\n]*+)*+(?:"|(?=\n)|\Z)
+    |'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+(?:'|(?=\n)|\Z)
+    |`(?:[^`\\$]++|\\.|\$\{(?:[^{}`"'\\]|"[^"\\\n]{0,200}+"|'[^'\\\n]{0,200}+'|`[^`\\]{0,300}+`|\{[^{}`"'\\]{0,300}+\}){0,200}+\}|\$)*+(?:`|\Z)
+    |(?P<before>(?:=>|[(,=:\[!&|?{;]|\breturn\b)\s*+)/(?![*/])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.){0,99}+\]){1,499}+/""",
+    re.S | re.X,
+)
+# The lines of the files themselves have a sign before them, so none of them begins like this.
+_HUNK: Final = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
+
+# A name in more places than this says nothing about what a place is for. These and the weights below were chosen on one half
+# of the measured repairs, and the figures come from the other half. Whoever changes one of them measures again.
+_RARE: Final = 40
+_USUAL: Final = 150
+_CALLED: Final = 60
+_RELATIVES: Final = 25
+_WEIGHTS: Final = {"relative": 1.0, "rare": 1.0, "lines": 1.0, "calls": 0.5}
+_SAME_FILE: Final = 0.3
+
+
+class Place(NamedTuple):
+    path: str
+    name: str
+    line: int
+    names: frozenset[str]
+    told: frozenset[str]
+    """Those of the names that stand only in texts here."""
+
+
+class Found(NamedTuple):
+    """A place that was not changed. `like` is the changed one that it is most like, and `shares` are the rarest names that
+    both have. Whether it calls what is new in the others is not said: that made no difference (docs/reach.md)."""
+
+    path: str
+    name: str
+    line: int
+    like: str
+    like_path: str
+    shares: tuple[str, ...]
+
+
+class Reach(NamedTuple):
+    base: str
+    tip: str
+    commits: int
+    changed: list[Place]
+    places: int
+    files: int
+    new: list[tuple[str, int]]
+    """Names that the change brings into places, with the number of places. The rule is perhaps one of them."""
+    found: list[Found]
+    """All that have something rare in common, the likeliest first."""
+
+
+def is_program(path: str) -> bool:
+    """Tests as well, and what a program has made."""
+    return path.rpartition(".")[2].lower() in _CODE
+
+
+def is_code(path: str) -> bool:
+    return is_program(path) and not _TEST.search(path)
+
+
+def _is_python(path: str) -> bool:
+    return path.lower().endswith((".py", ".pyi"))
+
+
+def _words(found: re.Match[str]) -> str:
+    """Nothing of a remark. Of a sentence only what looks like a name in the code, such as a table in a query. What follows
+    a text on its last line never comes to stand at the start of that line, where the next place would begin."""
+    if found.lastgroup:
+        # Of a pattern nothing, and what stands before it stays.
+        return found[found.lastgroup] + '""'
+    said = found[0]
+    lines = said.count("\n")
+    if said[0] in "#/":
+        return "\n" * lines
+    some: list[str] = _WORD.findall(said)
+    if lines or " " in said:
+        some = [one for one in some if "_" in one or _CAMEL.search(one)]
+    # Each line of the text still has something on it: it belongs to the place around it.
+    return '"' + " ".join([_TOLD + one for one in some]) + '"' + '\n "' * lines
+
+
+def _plain(path: str, text: str) -> str:
+    """The text without remarks and sentences, each line where it was."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", " ")
+    rule = _PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT
+    return rule.sub(_words, text)
+
+
+def _brackets(line: str) -> int:
+    """How many more are opened than closed."""
+    return sum(line.count(one) for one in "([{") - sum(map(line.count, ")]}"))
+
+
+def _python(lines: Sequence[str]) -> list[tuple[int, str]]:
+    """The first line of each place and its name. Decorators belong to what stands below them. What belongs to no place,
+    such as imports, has no name."""
+    found: list[tuple[int, str]] = []
+    # The class around a method, or a block such as `if` or `try` at the top, which has no name. How far its lines are
+    # indented is known from the first one. And the first decorator of what comes next.
+    # Before that the brackets of `class Desk(` or `if (` have to be closed again.
+    inside: str | None = None
+    body, above, depth, brackets = 0, 0, 0, 0
+    for n, line in enumerate(lines, 1):
+        if line[:1] in ("", " ", "\t") and (inside is None and not above):
+            continue
+        # The second one is a line inside a text, see `_words`.
+        if brackets > 0 and line[:1] in (" ", "\t", ")", "]", "}"):
+            brackets += _brackets(line)
+            continue
+        if line.startswith(' "'):
+            continue
+        bare = line.lstrip()
+        # Also the rest of a value or of a call that goes over several lines.
+        if not bare or bare[0] in ")]}":
+            continue
+        indent = len(line[: len(line) - len(bare)].expandtabs())
+        if indent and inside is not None and not body:
+            body = indent
+        if indent not in (0, body) or above and indent > depth:
+            continue
+        if bare[0] == "@":
+            above, depth = above or n, indent
+            inside = inside if indent else None
+            continue
+        named = _PYTHON.match(line)
+        if indent and named:
+            found.append((above or n, f"{inside}.{named[1]}" if inside else named[1]))
+        elif indent:
+            # What stands below a method belongs to the class again.
+            if found[-1][1] != inside:
+                found.append((n, inside or ""))
+        else:
+            inside, body, brackets = None, 0, 0
+            if named:
+                if bare.startswith("class"):
+                    inside, brackets = named[1], _brackets(line)
+                found.append((above or n, named[1]))
+            elif _BLOCK.match(bare):
+                inside, brackets = "", _brackets(line)
+                found.append((n, ""))
+            else:
+                value = _VALUE.match(line)
+                found.append((n, value[1] if value else ""))
+        above = 0
+    return found
+
+
+def _script(lines: Sequence[str], raw: Sequence[str]) -> list[tuple[int, str]]:
+    found: list[tuple[int, str]] = []
+    above = 0
+    for n, line in enumerate(lines, 1):
+        # Also what goes on with the line above: `> = {`, `| "other"`.
+        if not line or line[0] in " \t)]}>|&?:.=":
+            continue
+        if line[0] == "@":
+            above = above or n
+            continue
+        name = ""
+        if named := _SCRIPT.match(line):
+            name = named[1]
+        elif line.startswith("export default"):
+            name = "default"
+        elif route := _ROUTE.match(raw[n - 1]):
+            name = re.sub(r"\(\s*[\"'`]", " ", route[1])
+        found.append((above or n, name))
+        above = 0
+    return found
+
+
+class File(NamedTuple):
+    lines: list[str]
+    """Without remarks and sentences."""
+    places: list[tuple[Place, list[Lines]]]
+    """With the lines of each. Those with one name are one place: a property and its setter, or a function for two systems."""
+
+
+def read(path: str, text: str) -> File:
+    """Every place of a file."""
+    lines = _plain(path, text).split("\n")
+    raw = () if _is_python(path) else text.removeprefix("\ufeff").split("\n")
+    starts = _python(lines) if _is_python(path) else _script(lines, raw)
+    ends = [*(n - 1 for n, _ in starts[1:]), len(lines)][: len(starts)]
+    found: dict[str, tuple[int, list[Lines], set[str]]] = {}
+    for (n, name), end in zip(starts, ends, strict=True):
+        if not name:
+            continue
+        # Empty lines and remarks between two places belong to none of them.
+        while end > n and not lines[end - 1].strip():
+            end -= 1
+        _, at, words = found.setdefault(name, (n, [], set()))
+        at.append((n, end))
+        words.update(_NAME.findall("\n".join(lines[n - 1 : end])))
+    places: list[tuple[Place, list[Lines]]] = []
+    for name, (n, at, words) in found.items():
+        told = {one[1:] for one in words if one[0] == _TOLD}
+        code = {one for one in words if one[0] != _TOLD}
+        names = code | told
+        # A table of test files is left out like the files themselves.
+        tests = sum(one.startswith("test_") for one in names)
+        if tests < 3 or 2 * tests < len(names):
+            one = Place(path, name, n, frozenset(names), frozenset(told - code))
+            places.append((one, at))
+    return File(lines, places)
+
+
+def _commit(repo: Path, said: str) -> str:
+    asked = ("rev-parse", "--verify", "--quiet", "--end-of-options", said + "^{commit}")
+    if found := calm_git.look(repo, *asked, missing=True).decode().strip():
+        return found
+    raise HarnessError("reach_commit_unknown")
+
+
+def texts(repo: Path, blobs: Sequence[tuple[str, str]]) -> Iterator[tuple[str, str]]:
+    """The text of each of these files, one after the other. One question to Git for all of them."""
+    asked = "".join(f"{blob}\n" for _, blob in blobs).encode()
+    raw = calm_git.look(repo, "cat-file", "--batch", data=asked) if blobs else b""
+    at = 0
+    for path, _ in blobs:
+        head = raw.index(b"\n", at)
+        said = raw[at:head].split()
+        # Two words say that it is not here.
+        size = int(said[2]) if len(said) == 3 else -1
+        if 0 <= size <= LARGEST:
+            yield path, raw[head + 1 : head + 1 + size].decode(errors="replace")
+        at = head + size + 2
+
+
+def programs(
+    repo: Path, tip: str, counts: Callable[[str], bool] = is_code
+) -> list[tuple[str, str]]:
+    """Each program file of this commit with its blob."""
+    found: list[tuple[str, str]] = []
+    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", tip).split(b"\0"):
+        said, _, name = row.partition(b"\t")
+        path = os.fsdecode(name)
+        if row and counts(path):
+            mode, _, blob, size = said.decode().split()
+            if mode.startswith("100") and int(size) <= LARGEST:
+                found.append((path, blob))
+    return found
+
+
+class _Change(NamedTuple):
+    path: str
+    """After the change."""
+    old: str
+    new: str
+    """The blobs before and after it."""
+    hunks: list[tuple[Lines, Lines]]
+    """The lines before and after it. Where one side has none, its last line is before its first."""
+
+
+def _changes(
+    repo: Path, base: str, tip: str, counts: Callable[[str], bool]
+) -> list[_Change]:
+    # Only programs, so that nobody waits for the difference of a large file of data. A renamed file is still the same.
+    plain = ("-r", "-z", "--raw", "--no-abbrev", "-p", "-U0", "-M", "--no-color")
+    only = [f":(icase)*.{ending}" for ending in _CODE]
+    raw = calm_git.look(repo, "diff-tree", *plain, base, tip, "--", *only)
+    # First comes the list with exact names, then the patch in the same order.
+    head, _, patch = raw.partition(b"\0\0")
+    said = iter(head.split(b"\0"))
+    files: list[tuple[str, str, str, bool]] = []
+    for row in said:
+        if not row:
+            continue
+        old_mode, mode, old, new, kind = row.decode().lstrip(":").split()
+        name = was = next(said)
+        if kind[0] in "RC":
+            name = next(said)
+        # What is a link or another repository has no lines. A file that became one is there twice in the patch.
+        old, new = (
+            blob if m.startswith("100") else ""
+            for m, blob in ((old_mode, old), (mode, new))
+        )
+        # What was a test, or no program, is new as a whole.
+        moved_in = was != name and not counts(os.fsdecode(was))
+        one = os.fsdecode(name), "" if moved_in else old, new, moved_in
+        files += [one] * (1 + (kind[0] == "T"))
+    found: dict[str, _Change] = {}
+    parts = re.split(rb"^diff --git .*$", patch, flags=re.M)[1:]
+    for (path, old, new, moved_in), part in zip(files, parts, strict=True):
+        if not counts(path):
+            continue
+        one = found.setdefault(path, _Change(path, old, new, []))
+        if moved_in:
+            one.hunks.append(((1, 0), (1, LARGEST)))
+            continue
+        for hunk in _HUNK.finditer(part):
+            a, b, c, d = (int(n) if n is not None else 1 for n in hunk.groups())
+            one.hunks.append(((a, a + b - 1), (c, c + d - 1)))
+    return list(found.values())
+
+
+class Changed(NamedTuple):
+    """What the lines between two commits belong to."""
+
+    places: dict[Key, Place]
+    before: dict[Key, Place]
+    """All places of the changed files as they were."""
+    names: set[str]
+    """All that stands in the changed lines, before and after."""
+    calls: set[str]
+    """What is called in the new lines."""
+
+
+def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
+    others = list(others)
+    return any(a <= d and c <= b for a, b in some for c, d in others)
+
+
+def changed(
+    repo: Path, base: str, tip: str, counts: Callable[[str], bool] = is_code
+) -> Changed:
+    """The places in which one of the changed lines lies. Of lines that are only gone it is the place that had them.
+    `counts` says which files are looked at."""
+    changes = _changes(repo, base, tip, counts)
+    sides = [
+        dict(texts(repo, [one for one in some if one[1]]))
+        for some in (
+            [(one.path, one.old) for one in changes],
+            [(one.path, one.new) for one in changes],
+        )
+    ]
+    found = Changed({}, {}, set(), set())
+    for one in changes:
+        old, new = (read(one.path, side.get(one.path, "")) for side in sides)
+        found.before.update({(one.path, place.name): place for place, _ in old.places})
+        lines = [after for _, after in one.hunks if after[1] >= after[0]]
+        gone = [was for was, after in one.hunks if after[1] < after[0]]
+        had = {place.name for place, at in old.places if _meet(gone, at)}
+        found.places.update(
+            {
+                (one.path, place.name): place
+                for place, at in new.places
+                if place.name in had or _meet(lines, at)
+            }
+        )
+        fresh = "\n".join(line for a, b in lines for line in new.lines[a - 1 : b])
+        was = "\n".join(
+            line for (a, b), _ in one.hunks for line in old.lines[a - 1 : b]
+        )
+        found.calls.update(
+            word for some in _CALL.findall(fresh) for word in some if word
+        )
+        found.names.update(
+            word.removeprefix(_TOLD) for word in _NAME.findall(f"{fresh}\n{was}")
+        )
+    return found
+
+
+class _Names:
+    """How rare each name is, and in which places it stands."""
+
+    def __init__(self, places: Mapping[Key, Place]) -> None:
+        self.places = places
+        self.count = Counter(name for one in places.values() for name in one.names)
+        # In a small project a name that stands in 40 places is not rare.
+        self.most = min(max(len(places) // 10, 8), len(places) - 1)
+        self.weight = {
+            name: math.log(len(places) / count) for name, count in self.count.items()
+        }
+        self.at = defaultdict[str, list[Key]](list)
+        for key, one in places.items():
+            for name in one.names:
+                if self.count[name] <= _USUAL:
+                    self.at[name].append(key)
+
+    def rare(self, names: Iterable[str], most: int) -> set[str]:
+        most = min(most, self.most)
+        return {name for name in names if 1 < self.count[name] <= most}
+
+    def shared(self, names: Iterable[str], power: int = 1) -> dict[Key, float]:
+        """How much of these names each place has."""
+        found = defaultdict[Key, float](float)
+        # Always in the same order, so that the same question has the same answer to the last digit.
+        for name in sorted(names):
+            for key in self.at[name]:
+                found[key] += self.weight[name] ** power
+        return found
+
+
+def _ordered(
+    names: _Names, changed: Sequence[Place], lines: Iterable[str]
+) -> tuple[list[Key], dict[Key, Place]]:
+    """The places that were not changed, the likeliest first, and to which changed one each is most like."""
+    own = {(one.path, one.name) for one in changed}
+    files = {one.path for one in changed}
+    signs: dict[str, dict[Key, float]] = {
+        "rare": names.shared(
+            names.rare({n for one in changed for n in one.names}, _RARE)
+        ),
+        "lines": names.shared(names.rare(lines, _USUAL)),
+        "calls": names.shared(
+            names.rare({one.name.rpartition(".")[2] for one in changed}, _CALLED)
+        ),
+    }
+    relative, like = defaultdict[Key, float](float), dict[Key, tuple[float, Place]]()
+    for one in changed:
+        near = {
+            key: much / math.sqrt(len(names.places[key].names) + 30)
+            for key, much in names.shared(names.rare(one.names, _USUAL), 2).items()
+            if key not in own
+        }
+        closest = sorted(near, key=lambda key: (-near[key], key))[:_RELATIVES]
+        for n, key in enumerate(closest):
+            relative[key] += 1 / (3 + n)
+        for key, much in near.items():
+            if key not in like or much > like[key][0]:
+                like[key] = much, one
+    signs["relative"] = relative
+    score = defaultdict[Key, float](float)
+    for sign, found in signs.items():
+        others = {key: much for key, much in found.items() if key not in own}
+        most = max(others.values(), default=0)
+        for key, much in others.items():
+            score[key] += _WEIGHTS[sign] * much / most
+    for key in score:
+        score[key] += _SAME_FILE * (key[0] in files)
+    order = sorted(score, key=lambda key: (-score[key], key))
+    return order, {key: one for key, (_, one) in like.items()}
+
+
+def _code(one: Place) -> frozenset[str]:
+    """What the place names itself. In a text it can also say that it does NOT ask something."""
+    return one.names - one.told
+
+
+def _brought(names: _Names, work: Changed) -> list[tuple[str, int]]:
+    """What several changed places call now and did not name before, with the number of places. Only what the project itself
+    defines and what is not in use everywhere: that is where a new rule is asked."""
+    defined = {key[1].rpartition(".")[2] for key in names.places}
+    calls = names.rare(work.calls, _USUAL) & defined
+    places = Counter[str]()
+    for key, one in work.places.items():
+        had = _code(work.before[key]) if key in work.before else frozenset[str]()
+        places.update(_code(one) & calls - had - {one.name.rpartition(".")[2]})
+    several = [(name, n) for name, n in places.items() if n > 1]
+    # Of those in as many places the rarest comes first.
+    return sorted(several, key=lambda row: (-row[1], names.count[row[0]], row[0]))
+
+
+def compare(
+    places: Mapping[Key, Place], work: Changed
+) -> tuple[list[tuple[str, int]], list[Found]]:
+    """What is new in several of the changed places, and all others that have something rare in common with them."""
+    names = _Names(places)
+    new = _brought(names, work)
+    order, like = _ordered(names, list(work.places.values()), work.names)
+    asked = [name for name, _ in new[:ASKED]]
+    # A name that stands only in texts can be a password, and is shown to nobody.
+    shown = {name for one in places.values() for name in _code(one)}
+
+    def found(key: Key) -> Found:
+        one, relative = places[key], like.get(key)
+        both = one.names & relative.names & shown if relative else frozenset[str]()
+        shares = sorted(
+            names.rare(both, _USUAL), key=lambda name: (names.count[name], name)
+        )
+        return Found(
+            *(one.path, one.name, one.line),
+            *((relative.name, relative.path) if relative else ("", "")),
+            tuple(shares[:4]),
+        )
+
+    # What the piece asks now is no place that forgot to ask it.
+    return new, [found(key) for key in order if key[1] not in asked]
+
+
+def why(one: Found) -> str:
+    """In what it is like a changed place, for people. The names come from the project."""
+    if not one.like:
+        return "has a name in common with the changed lines."
+    said = f"like {screen.name(one.like)}"
+    if one.like_path != one.path:
+        said += f" in {screen.name(one.like_path)}"
+    if one.shares:
+        said += ", both have " + ", ".join(map(screen.name, one.shares))
+    return said + "."
+
+
+def look(repo: Path, base: str, tip: str) -> Reach:
+    """The places that are most like those changed between two commits. Only what lies above their common one counts."""
+    tip = _commit(repo, tip)
+    asked = calm_git.look(repo, "merge-base", _commit(repo, base), tip, missing=True)
+    if not asked:
+        raise HarnessError("reach_no_common_commit")
+    base = asked.decode().strip()
+    if base == tip:
+        raise HarnessError("reach_nothing_above")
+    count = int(calm_git.look(repo, "rev-list", "--count", tip, "^" + base))
+    work = changed(repo, base, tip)
+    if not work.places:
+        return Reach(base, tip, count, [], 0, 0, [], [])
+    files = programs(repo, tip)
+    places = {
+        (path, one.name): one
+        for path, text in texts(repo, files)
+        for one, _ in read(path, text).places
+    }
+    own = list(work.places.values())
+    return Reach(base, tip, count, own, len(places), len(files), *compare(places, work))

@@ -1,5 +1,8 @@
 """Scoped credential vault and reference registry with 90-day inactivity auto-deletion.
 
+What a person has given once for all machines is not here but in `vault`, on one server for all.
+Nothing here can list, run or delete that.
+
 Strict privacy boundaries:
 - Manages ONLY credentials explicitly saved into Harness's own namespace.
 - Never scans, imports, harvests, or deletes unrelated personal credentials.
@@ -11,6 +14,8 @@ Strict privacy boundaries:
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -21,10 +26,12 @@ import shlex
 import shutil
 import stat
 import subprocess
+import time
+from collections.abc import Collection, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import clock, files, fs, paths
+from harness_core import clock, files, fs, masked, paths, stopping
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
@@ -277,7 +284,8 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     return res.stdout
 
 
-def _shred_unlink(path: Path, *, root: Path) -> None:
+def shred(path: Path, *, root: Path) -> None:
+    """Remove a file in ``root``, and write over it first."""
     if not os.path.lexists(path):
         return
     with fs.SafeDir.open(path.parent, root=root) as parent:
@@ -339,7 +347,7 @@ def _backend_get(conf: paths.HarnessPaths, backend: str, name: str) -> bytes:
 
 def _backend_delete(conf: paths.HarnessPaths, backend: str, name: str) -> None:
     if backend == "openssl-sealed":
-        _shred_unlink(_blob_path(conf, name), root=conf.state)
+        shred(_blob_path(conf, name), root=conf.state)
     elif backend == "macos-keychain" and shutil.which("security"):
         _run_cmd(["security", "delete-generic-password", "-s", SERVICE, "-a", name])
     elif backend == "secret-service" and shutil.which("secret-tool"):
@@ -359,6 +367,7 @@ def prune_expired(
     conf: paths.HarnessPaths, *, timer: clock.Clock | None = None
 ) -> list[str]:
     """Delete ONLY Harness-managed credentials inactive for >= ttl_days (default 90 days)."""
+    sweep(conf)
     index_file = _index_path(conf)
     if not os.path.lexists(index_file):
         return []
@@ -543,6 +552,74 @@ def reveal(
     return secret
 
 
+_GUARD = 'cat >/dev/null; rm -f -- "$0"'
+"""Waits until nobody holds its input any more, which also happens when we are killed, and then removes the file."""
+_FRESH_S = 60
+
+
+@contextlib.contextmanager
+def _private_file(conf: paths.HarnessPaths, secret: bytes) -> Generator[Path]:
+    """A file that only this user can read, for as long as one command runs. It is gone afterwards, whatever ends us:
+    after a signal by our own hand (`run_with`), after a kill by the guard, and after a power cut by the next `sweep`."""
+    path = _tmp(conf) / f".cred-{secrets.token_hex(12)}"
+    with subprocess.Popen(
+        ["/bin/sh", "-c", _GUARD, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ):
+        try:
+            files.atomic_write(path, secret, mode=files.FILE_MODE, durable=False)
+            # Whoever holds this lock is alive, however long the command takes.
+            with path.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                yield path
+        finally:
+            shred(path, root=conf.state)
+
+
+def _tmp(conf: paths.HarnessPaths) -> Path:
+    return conf.ensure_state_dir(_creds_dir(conf) / "tmp")
+
+
+def sweep(conf: paths.HarnessPaths) -> None:
+    """Remove the files of commands whose harness and guard are both gone, as after a power cut."""
+    if not (_creds_dir(conf) / "tmp").exists():
+        return
+    old = time.time() - _FRESH_S
+    for path in _tmp(conf).glob(".*"):
+        with contextlib.suppress(OSError, HarnessError):
+            if path.lstat().st_mtime > old:
+                continue
+            with path.open("rb") as left:
+                fcntl.flock(left, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shred(path, root=conf.state)
+
+
+def variable(name: str) -> str:
+    _require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), "env_var")
+    return name
+
+
+def run_with(
+    conf: paths.HarnessPaths,
+    command: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    files_: Mapping[str, bytes],
+    hide: Collection[str],
+    limit: float,
+) -> int:
+    """Give values to one command: in variables, and in files whose paths stand in variables. What it prints is masked."""
+    all_ = {**os.environ, **env}
+    # Whoever asks us to end from here on, ends us only after the files are gone.
+    with stopping.listening() as stop, contextlib.ExitStack() as open_:
+        for name, value in files_.items():
+            all_[name] = str(open_.enter_context(_private_file(conf, value)))
+        return masked.run(command, env=all_, hide=hide, limit=limit, stop=stop)
+
+
 def exec_with_credential(
     conf: paths.HarnessPaths,
     name: str,
@@ -553,28 +630,12 @@ def exec_with_credential(
     timeout: float = 120.0,
     timer: clock.Clock | None = None,
 ) -> int:
-    """Materialize one active Harness credential into an ephemeral 0600 file or env var for a single command."""
+    """Give one active credential to a single command, as a variable or a private file. What it prints is masked."""
     _valid_name(name)
     _require(bool(command), "command")
+    place = variable(env_var or file_env)
     secret = reveal(conf, name, timer=timer)
-    env = dict(os.environ)
-    tmp_file: Path | None = None
-    try:
-        if env_var:
-            _require(bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_var)), "env_var")
-            env[env_var] = secret.decode("utf-8").rstrip("\r\n")
-        else:
-            _require(bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", file_env)), "env_var")
-            tmp_dir = conf.ensure_state_dir(_creds_dir(conf) / "tmp")
-            tmp_file = tmp_dir / f".cred-{secrets.token_hex(12)}"
-            files.atomic_write(tmp_file, secret, mode=files.FILE_MODE, durable=False)
-            env[file_env] = str(tmp_file)
-        with subprocess.Popen(command, env=env, start_new_session=True) as proc:
-            try:
-                proc.wait(timeout=timeout)
-            finally:
-                finish_group(proc)
-            return int(proc.returncode or 0)
-    finally:
-        if tmp_file is not None:
-            _shred_unlink(tmp_file, root=conf.state)
+    hide = [secret.decode("utf-8", "replace")]
+    env = {place: secret.decode("utf-8").rstrip("\r\n")} if env_var else {}
+    files_ = {} if env_var else {place: secret}
+    return run_with(conf, command, env=env, files_=files_, hide=hide, limit=timeout)

@@ -51,7 +51,7 @@ from harness_core.history_state import (
     look,
     settings,
 )
-from harness_core.history_text import Doc, Said, changed, key_of, label
+from harness_core.history_text import Doc, Entry, Said, changed, key_of, label
 
 __all__ = ["BUSY", "Going", "Report", "forget", "may_begin_a_list", "write"]
 
@@ -59,6 +59,7 @@ __all__ = ["BUSY", "Going", "Report", "forget", "may_begin_a_list", "write"]
 BUSY: Final = ("history_source_busy", "state_lock_busy")
 # After how many sources the state is stored. It only saves work: what is not noted is read again.
 _NOTED_AT_ONCE: Final = 200
+_LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
 
 
 @dataclass(slots=True)
@@ -175,14 +176,16 @@ def _tidy(config: Settings, days: Days) -> None:
 
 @dataclass(slots=True)
 class _Job:
-    """One source to read. ``threads`` are T3's live threads for a session, and ``above`` the keys of all texts that can
-    hold a piece of it under the same id."""
+    """One source to read. ``threads`` are T3's live threads for a session, ``above`` the keys of their texts, and ``forked``
+    those of all texts from which a fork can have what it begins with."""
 
     name: str
     rev: str
     source: Source | None = None
     threads: list[str] = field(default_factory=list[str])
     above: set[str] = field(default_factory=set[str])
+    forked: set[str] = field(default_factory=set[str])
+    begun: datetime | None = None
     # A session that T3 ran and has no thread for. Nothing of it is written.
     alone: bool = False
 
@@ -343,7 +346,8 @@ class _Run:
         for child, parent in history_t3.children().items():
             _note(state.helpers, child, [parent])
         jobs = [
-            _Job(tid, _revision(rev)) for tid, rev in history_t3.revisions().items()
+            _Job(tid, _revision("t3", rev))
+            for tid, rev in history_t3.revisions().items()
         ]
         # Somebody deleted the threads of these sessions in T3, and nobody wants them back. T3 knows them without their files.
         deleted: set[str] = set()
@@ -357,7 +361,8 @@ class _Run:
             live = [tid for tid, gone in links.items() if not gone]
             if links and not live:
                 continue
-            rev = _revision([history_sessions.mark(source), sorted(links.items())])
+            of = [history_sessions.mark(source), sorted(links.items())]
+            rev = _revision(sid.partition(":")[0], of)
             jobs.append(_Job(sid, rev, source, live))
         self.here |= {job.key for job in jobs}
         self.files = self.days.walk()
@@ -424,10 +429,11 @@ class _Run:
                 continue
             job.alone = session.by_t3 and not job.threads
             job.above = {key_of(name) for name in job.threads}
+            job.begun = session.begun
             # The one it was forked from can be a fork itself, and T3 can have the words of each.
             fork = state.forks.get(job.key)
-            while fork and fork not in job.above:
-                job.above |= {fork, *state.links.get(fork, [])}
+            while fork and fork not in job.forked:
+                job.forked |= {fork, *state.links.get(fork, [])}
                 fork = state.forks.get(fork)
             yield job, session.said(job.source, self.days.zone, job.threads)
 
@@ -435,9 +441,8 @@ class _Run:
 
     def _write(self, job: _Job, raw: Said) -> None:
         state, key, said = self.state, job.key, self._clean(raw)
-        if job.above and said.entries:
-            told = self._told(job.above)
-            said.entries = [e for e in said.entries if same(e) not in told]
+        if job.above | job.forked and said.entries:
+            said.entries = self._own(job, said.entries)
         try:
             # What somebody brought back, or this run has just learned, can still stand in the files. It is a note in what
             # is compared with them.
@@ -457,14 +462,32 @@ class _Run:
         if self.report.read % _NOTED_AT_ONCE == 0:
             self._save()
 
-    def _told(self, above: Iterable[str]) -> set[tuple[str, str, str]]:
-        """The pieces that stand in these texts: T3's thread of a session, or the session it was forked from."""
-        found: set[tuple[str, str, str]] = set()
-        texts = (self.files.get(key, {}) for key in above)
-        for path in (path for files in texts for path in files.values()):
+    def _own(self, job: _Job, entries: Sequence[Entry]) -> list[Entry]:
+        """What nothing proves to stand in another text already.
+
+        T3 has the pieces of its own thread under the same id. A fork begins with all that the other one had until then, and
+        only there the same id and words are the same message: Codex can number them in each file from the first one on. Who
+        said it does not count, because in a helper's file what somebody typed above looks like a brief."""
+        told = set(map(same, self._texts(job.above)))
+        had: dict[tuple[str, str], datetime] = {}
+        for e in self._texts(job.forked):
+            key, _, words = same(e)
+            had[key, words] = min(e.at, had.get((key, words), e.at))
+        # The text knows whole seconds.
+        begun = job.begun.replace(microsecond=0) if job.begun else _LONG_AGO
+        own: list[Entry] = []
+        for e in sorted(entries, key=lambda e: e.at):
+            key, _, words = same(e)
+            copied = not own and had.get((key, words), begun) < begun
+            if not copied and same(e) not in told:
+                own.append(e)
+        return own
+
+    def _texts(self, keys: Iterable[str]) -> Iterator[Entry]:
+        """What stands in the text of these sources now."""
+        for path in chain.from_iterable(self.files.get(k, {}).values() for k in keys):
             with suppress(Damaged):
-                found.update(map(same, self._clean(self.days.read(path)).entries))
-        return found
+                yield from self._clean(self.days.read(path)).entries
 
     def _gone(self) -> None:
         """A source that is no more: its text stays and says so. If somebody removed files of it, nobody can write them
@@ -491,8 +514,9 @@ class _Run:
                 state.read.pop(key, None)
 
 
-def _revision(of: object) -> str:
-    return key_of(json.dumps([history_rules.VERSION, of]))
+def _revision(name: str, of: object) -> str:
+    """``name`` is the program that the source comes from."""
+    return key_of(json.dumps([history_rules.VERSIONS[name], of]))
 
 
 def _drop(state: State, key: str) -> None:

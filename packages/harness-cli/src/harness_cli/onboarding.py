@@ -7,6 +7,7 @@ describe the last observation, changes only the work of this invocation.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -23,9 +24,12 @@ from typing import Any, cast
 
 from harness_core import (
     catalog,
+    clash_left,
     colophon_tickets,
     gc,
-    line_versions,
+    git_packs,
+    git_version,
+    host,
     parity,
     paths,
     proof_plan,
@@ -47,7 +51,14 @@ from harness_core.skills.snapshot import Visit
 from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
-from .probes import Check, agent_checks, git_checks, git_version_check, t3_check
+from .probes import (
+    Check,
+    agent_checks,
+    git_checks,
+    git_packs_check,
+    git_version_check,
+    t3_check,
+)
 
 VALIDATE = "Run uv run harness skills validate for details."
 RETRY = "Run uv run harness onboard."
@@ -326,9 +337,12 @@ def _history_checks() -> list[Check]:
         "unknown" if found.state == "unknown" else "fix" if found.bad else "ok",
         found.what or "The daily text of what was said is kept up.",
         ""
-        if found.state in ("good", "running", "stopped")
+        if found.state in ("good", "running", "stopped", "new")
         else "Run harness history status.",
     )
+    # On a Mac something else starts the nightly run. If it does not come, the text itself says so.
+    if sys.platform == "darwin":
+        return [text]
     try:
         timer = history_night.timer()
     except HarnessError as exc:
@@ -344,6 +358,39 @@ def _history_checks() -> list[Check]:
     message = words.get(timer, f"The timer of the daily text: {timer}.")
     step = "Run harness history nightly --apply."
     return [text, Check("workspace", "workspace.history_timer", "you", message, step)]
+
+
+def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
+    """Whether the vault answers, is open and has a copy, only where this machine has a sign-in for it."""
+    from harness_core import vault_server
+
+    if not (found := vault_server.health(config)):
+        return []
+    good, message = found
+    step = "" if good else "Run harness vault up on the machine that keeps it."
+    return [Check("t3", "t3.vault", "ok" if good else "you", message, step)]
+
+
+def _disk_checks() -> list[Check]:
+    """The hourly run that watches the disk, only where it is set up."""
+    from harness_core import disk_night
+
+    try:
+        timer = disk_night.timer()
+    except HarnessError as exc:
+        timer = exc.code
+    if timer in ("none", "ok"):
+        return []
+    words = {
+        "old": "The timer that watches the disk is not as this version writes it.",
+        "off": "The timer that watches the disk is switched off or does not run.",
+        "elsewhere": "The timer that watches the disk looks in other folders than this session does.",
+    }
+    message = words.get(timer, f"The timer that watches the disk: {timer}.")
+    step = "Run harness disk hourly --apply."
+    if timer not in words:
+        step = "Run harness disk hourly. It says which file to look at."
+    return [Check("workspace", "workspace.disk_timer", "you", message, step)]
 
 
 def _worktree_check(
@@ -518,9 +565,8 @@ def run_sync_check() -> Check:
 def line_versions_check() -> Check | None:
     """Tell when a person has to look after the model versions."""
     code = "t3.line_versions"
-    if not line_versions.switched_on():
-        wrong = line_versions.trouble()
-        return Check("t3", code, "you", wrong) if wrong else None
+    if wrong := host.trouble(paths.resolve()):
+        return Check("t3", "machine.settings", "you", wrong)
     snapshot = catalog.Catalog()
     try:
         look = version_trials.view(snapshot)
@@ -626,9 +672,7 @@ def ui_policy_check(workspace: Path) -> Check:
 def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
     code = "workspace.session_budget"
     try:
-        team, legacy = radar.measure_session(
-            config, parity.checked_workspace(workspace)
-        )
+        team = radar.measure_session(config, parity.checked_workspace(workspace))
     except OSError, sqlite3.Error, HarnessError, ValueError, KeyError:
         return Check(
             "workspace",
@@ -638,7 +682,7 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
             "Run harness brief to check this workspace.",
             note=True,
         )
-    warning = max(team.used, legacy.used) * 5 >= team.limit * 4
+    warning = team.used * 5 >= team.limit * 4
 
     def usage(meter: read_budget.Budget) -> str:
         return (
@@ -650,7 +694,7 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
         "workspace",
         code,
         "you" if warning else "ok",
-        f"Team board uses {usage(team)}. Task list uses {usage(legacy)}.",
+        f"Team board uses {usage(team)}.",
         "Review the workload and harness radar config --session-step-budget."
         if warning
         else "",
@@ -717,6 +761,17 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                     note=True,
                 )
             )
+
+    for repo in repos:
+        with contextlib.suppress(HarnessError):  # Said below, with all else.
+            # harness: allow-loop-io one question for each repository
+            if gone := git_packs.lost(repo):
+                code = "workspace.lost_commits"
+                checks.append(Check("workspace", code, "you", str(gone), gone.way))
+    checks.extend(
+        Check("workspace", "workspace.clash_memory", "you", said, clash_left.PAGE)
+        for said in clash_left.memories(repos)
+    )
 
     # 1. Nested .git trap. A submodule is a part of the root and no trap.
     unread = ""
@@ -908,6 +963,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
 
     checks.append(ui_policy_check(ws))
     checks.extend(_history_checks())
+    checks.extend(_disk_checks())
     checks.extend(_notes_checks(ws, config))
 
     # 5. Verification tooling / check setup
@@ -1032,6 +1088,8 @@ def inspect(
 ) -> Inspection:
     result = Inspection()
     result.checks.append(git_version_check())
+    if git_version.here():
+        result.checks.append(git_packs_check())
     verified = None
     root = None
     try:
@@ -1315,6 +1373,9 @@ def onboard(
 
 def line(item: Check) -> str:
     note = " (optional)" if item.note and item.state != "ok" else ""
+    if note and item.state == "you" and item.code.startswith("hooks.") and (item.code.endswith(".codex.runtime") or item.code.startswith("hooks.handed.")):  # fmt: skip
+        # It holds up nothing here, but something is missing until somebody has approved it or switched it on.
+        note = " (waits for a person)"
     return f"[{item.state}]{note} {item.message} {item.next}".rstrip()
 
 
@@ -1456,6 +1517,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.append(run_sync_check())
         result.checks.append(run_names_check())
+        result.checks.extend(_vault_checks(cfg))
         if versions := line_versions_check():
             result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(

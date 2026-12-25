@@ -7,15 +7,15 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from heapq import merge
 from itertools import groupby
-from typing import Any
+from typing import Any, Final
 
-from harness_core import journal
 from harness_core.errors import HarnessError
 
 from . import contract, database, history, model
 from .model import Family, canonical, require
 from .storage import ZERO, Compare, Unchanged
 
+PAGE_BYTES: Final = 4 * 1024 * 1024
 PAGE = f"""SELECT {history.DETAILS},
  (SELECT max(child) FROM edge WHERE parent=x.p AND child<=:hi)
  FROM ev x WHERE x.p>:after AND x.p<=:hi ORDER BY x.p"""
@@ -214,7 +214,7 @@ def _check(
     )
 
 
-def verify(store: contract.Store, page_bytes: int = journal.PAGE_BYTES) -> Report:
+def verify(store: contract.Store, page_bytes: int = PAGE_BYTES) -> Report:
     require(type(page_bytes) is int and page_bytes > 0)
     problems: list[Problem] = []
     through = examined = pages = 0

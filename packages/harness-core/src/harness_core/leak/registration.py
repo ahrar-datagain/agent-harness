@@ -11,70 +11,16 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from harness_core import files
 
 from .model import Evidence, LeakError
-from .repository import Repository, git, oid
+from .repository import Repository, git
 
 INCLUDE = "harness-leak/hooks.config"
 REMOVE = f"git config --local --fixed-value --unset-all include.path {INCLUDE}"
 EVENTS = ("commit-msg", "pre-push")
 OWNER = "agent-harness.leak.v1"
-
-
-def _place(address: str) -> tuple[str, ...] | None:
-    """Compare Git's effective endpoints, never their login credentials."""
-    if not address or any(c in address for c in "\r\n\t"):
-        return None
-    if "://" not in address:
-        if ":" not in address or address.index(":") > address.find("/") >= 0:
-            return ("file", address)
-        # Git's scp shorthand, including a login and an optional leading slash.
-        alias, _, path = address.partition(":")
-        if not alias or path.startswith(":"):
-            return None
-        address = "ssh://" + alias + "/" + path.removeprefix("/")
-    try:
-        parts = urlsplit(address)
-        scheme = parts.scheme
-        host = parts.hostname
-        port = parts.port
-    except ValueError:
-        return None
-    if parts.query or parts.fragment or "%" in parts.path:
-        return None
-    if scheme == "file" and not parts.netloc:
-        return ("file", parts.path)
-    defaults = {
-        "http": 80,
-        "https": 443,
-        "ssh": 22,
-        "git+ssh": 22,
-        "ssh+git": 22,
-        "git": 9418,
-    }
-    if not host or scheme not in defaults or any(c.isspace() for c in host):
-        return None
-    path = parts.path.removeprefix("/").removesuffix("/").removesuffix(".git")
-    if any(segment in ("", ".", "..") for segment in path.split("/")):
-        return None
-    service = "" if port is None or port == defaults[scheme] else f"{scheme}:{port}"
-    return ("network", host.lower(), service, path)
-
-
-def same_receiver(repo: Repository, name: str, destination: str) -> bool:
-    """Recheck at push time. A fetch can add tips after the last protection run."""
-    target = _place(destination)
-    if target is None:
-        return False
-    fetches = [
-        place
-        for remote, place, kind in _endpoints(repo)
-        if name == remote and kind == "fetch"
-    ]
-    return len(fetches) == 1 and _place(fetches[0]) == target
 
 
 def probe(program: Path) -> bool:
@@ -197,8 +143,6 @@ class State:
     strict: bool = False
     identity: str = ""
     terms: list[str] = field(default_factory=list[str])
-    remotes: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    stale: list[str] = field(default_factory=list[str])
     approvals: dict[str, Approval] = field(default_factory=dict[str, Approval])
 
     def evidence(self) -> Evidence:
@@ -206,65 +150,6 @@ class State:
 
     def identity_token(self, person: tuple[str, str] | None) -> str:
         return self.evidence().token("identity", *person) if person else ""
-
-    def remote(self, name: str, address: str) -> tuple[str, str]:
-        evidence = self.evidence()
-        return evidence.token("remote", name), evidence.token(
-            "address", *(_place(address) or ("unknown", address))
-        )
-
-    def _tracking(self, repo: Repository) -> list[tuple[str, str, str]]:
-        # set-url retains refs/remotes. A passed push (including a dry
-        # run) establishes the new address, but proves nothing about those
-        # old tips. Never use them as exclusions for the new receiver.
-        evidence = self.evidence()
-        result: list[tuple[str, str, str]] = []
-        rows = repo.run(
-            "for-each-ref",
-            "--format=%(objectname) %(refname:strip=2)",
-            "--",
-            "refs/remotes/",
-        )
-        for row in rows.splitlines():
-            raw, _, path = row.partition(b" ")
-            name, slash, _ = path.partition(b"/")
-            if slash:
-                remote = evidence.token("remote", os.fsdecode(name))
-                tip = oid(raw.decode("ascii"))
-                result.append((remote, tip, evidence.token("tracking", remote, tip)))
-        return result
-
-    def remember(
-        self, repo: Repository, current: list[tuple[str, str]], *, initial: bool = False
-    ) -> None:
-        changed: set[str] = set()
-        for name, address in current:
-            known = self.remotes.setdefault(name, [])
-            if address not in known:
-                known.append(address)
-                changed.add(name)
-        if changed and not initial:
-            self.stale = sorted(
-                set(self.stale).union(
-                    fingerprint
-                    for remote, _, fingerprint in self._tracking(repo)
-                    if remote in changed
-                )
-            )
-
-    def exclusions(self, repo: Repository, remote: str) -> list[str]:
-        key = self.evidence().token("remote", remote)
-        # Multiple receivers share a single tracking namespace. Even if
-        # fetch now matches push, the tips may belong to another receiver.
-        # Each receiver's own advertised previous tip is still authoritative.
-        if len(self.remotes.get(key, ())) > 1:
-            return []
-        stale = set(self.stale)
-        return [
-            tip
-            for name, tip, fingerprint in self._tracking(repo)
-            if name == key and fingerprint not in stale
-        ]
 
 
 def private(repo: Repository) -> Path:
@@ -290,27 +175,14 @@ def _digest(value: files.JSON) -> str:
 def _decode(doc: files.JSON) -> State:
     if not isinstance(doc, dict) or doc["owner"] != OWNER:
         raise ValueError
-    terms, remotes, approvals = doc["terms"], doc["remotes"], doc["approvals"]
-    if (
-        not isinstance(terms, list)
-        or not isinstance(remotes, dict)
-        or not isinstance(approvals, dict)
-    ):
-        raise ValueError
-    stale = doc.get("stale", [])
-    if not isinstance(stale, list):
+    terms, approvals = doc["terms"], doc["approvals"]
+    if not isinstance(terms, list) or not isinstance(approvals, dict):
         raise ValueError
     state = State(
-        stale=[_digest(t) for t in stale],
         key=_digest(doc["key"]),
         strict=_flag(doc["strict"]),
         identity=_digest(doc["identity"]) if doc["identity"] != "" else "",
         terms=[_digest(t) for t in terms],
-        # Earlier installations recorded only one address per name.
-        remotes={
-            _digest(k): [_digest(t) for t in v] if isinstance(v, list) else [_digest(v)]
-            for k, v in remotes.items()
-        },
     )
     for identifier, item in approvals.items():
         if not isinstance(item, dict):
@@ -352,10 +224,12 @@ def load(repo: Repository) -> State | None:
 
 
 def save(repo: Repository, state: State) -> None:
-    files.atomic_write(
-        private(repo) / "state.json",
-        json.dumps(asdict(state), sort_keys=True).encode() + b"\n",
-    )
+    path = private(repo) / "state.json"
+    # What only another version knows stays as it is. An older one needs its list of remotes, also if it is empty.
+    there = files.read_state(path)
+    assert isinstance(there, dict)
+    doc = {"remotes": {}, **there, **asdict(state)}
+    files.atomic_write(path, json.dumps(doc, sort_keys=True).encode() + b"\n")
 
 
 def included(repo: Repository) -> bool:
@@ -422,22 +296,3 @@ def remove(repo: Repository) -> None:
         repo.run(
             "config", "--local", "--fixed-value", "--unset-all", "include.path", INCLUDE
         )
-
-
-def _endpoints(repo: Repository) -> list[tuple[str, str, str]]:
-    # remote -v includes pushurl and Git's insteadOf/pushInsteadOf rewrites.
-    result: list[tuple[str, str, str]] = []
-    for line in os.fsdecode(repo.run("remote", "-v")).splitlines():
-        name, _, rest = line.partition("\t")
-        address, _, suffix = rest.rpartition(" ")
-        if name and suffix in ("(push)", "(fetch)"):
-            result.append((name, address, suffix[1:-1]))
-    return result
-
-
-def addresses(repo: Repository, state: State) -> list[tuple[str, str]]:
-    return [
-        state.remote(name, address)
-        for name, address, kind in _endpoints(repo)
-        if kind == "push"
-    ]

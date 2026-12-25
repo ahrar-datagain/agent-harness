@@ -180,14 +180,7 @@ install its frozen workspace before running it. Set an appropriate job timeout.
 Do not run an untrusted pull request with private evidence or credentials.
 
 The CLI checks consistency and integrity, including the existence of evidence.
-It cannot authenticate the claim inside an arbitrary artifact. For an existing
-private decision workflow, wrap the project's independent journey verifier in
-[UXJourneyVerifier](../packages/harness-core/src/harness_core/ux/release.py).
-Provide the trusted workflow, the opaque deployment revision for the selected
-commit and a mapping of case IDs to private receipt IDs. Pass that wrapper to
-`check_journey`. It requires the original verifier and the UX check to agree on
-the actual receipt bytes, operator and reviewer. Existing authority, time,
-scope, independent calculations and coverage checks still apply.
+It cannot authenticate the claim inside an arbitrary artifact.
 
 ## Optional reminders and planning rules
 

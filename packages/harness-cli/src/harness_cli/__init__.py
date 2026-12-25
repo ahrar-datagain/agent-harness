@@ -2,8 +2,11 @@
 
 import json
 import sys
+import time
 from collections.abc import Sequence
+from contextlib import suppress
 from importlib import import_module
+from io import TextIOWrapper
 
 from harness_core.errors import HarnessError, value_free_main
 
@@ -19,16 +22,21 @@ _PRIMARY_COMMANDS = {
 }
 
 _UTILITY_COMMANDS = {
-    "candidate": ("harness_cli.candidate", "run"),
+    "desk": ("harness_cli.desk", "run"),
+    "handed": ("harness_cli.handed", "run"),
     "ui": ("harness_cli.workflow", "run_ui"),
     "consult": ("harness_cli.workflow", "run_consult"),
     "roster": ("harness_cli.roster", "run"),
     "run": ("harness_cli.room", "run"),
     "machines": ("harness_cli.room", "machines"),
+    "disk": ("harness_cli.disk", "run"),
     "move": ("harness_cli.move", "run"),
+    "copies": ("harness_cli.copies", "run"),
+    "reach": ("harness_cli.reach", "run"),
     "routes": ("harness_cli.workflow", "run_routes"),
     "stats": ("harness_cli.workflow", "run_stats"),
     "eval": ("harness_cli.workflow", "run_eval"),
+    "vault": ("harness_cli.vault", "run"),
     "creds": ("harness_cli.creds", "run"),
     "leak": ("harness_cli.leak", "run"),
     "scale": ("harness_cli.scale", "run"),
@@ -39,6 +47,8 @@ _UTILITY_COMMANDS = {
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "run"),
     "history": ("harness_cli.history", "run"),
+    "commits": ("harness_cli.commits", "run"),
+    "listener": ("harness_cli.listener", "run"),
     "memory": ("harness_cli.memory", "run"),
 }
 
@@ -47,16 +57,10 @@ _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 _COMPAT_COMMANDS = {
     "verify-changed": ("harness_cli.radar", "run_verify_changed"),
     "land-check": ("harness_cli.radar", "run_land_check"),
-    "task": ("harness_cli.workflow", "run_task"),
     "team": ("harness_cli.team", "run"),
     "tk": ("harness_tickets.cli", "run"),
-    "board": ("harness_core.publication", "board_main"),
-    "status": ("harness_cli.status", "run"),
-    "check": ("harness_cli.check", "run"),
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.release_check", "run"),
-    "decision": ("harness_cli.decision_verify", "run"),
-    "records": ("harness_cli.records", "run"),
     "ux": ("harness_cli.ux", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "guard": ("harness_cli.guard", "run"),
@@ -66,6 +70,8 @@ _COMPAT_COMMANDS = {
 # Nobody types these. Another machine of the same owner starts them over ssh.
 _BETWEEN_MACHINES = {
     "neighbours": ("harness_core.neighbours_meet", "serve"),
+    "handed-there": ("harness_core.handed", "serve"),
+    "places-there": ("harness_core.places_trip", "serve"),
 }
 
 _COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
@@ -88,20 +94,27 @@ def _usage() -> str:
         f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
         f"\n"
         f"Utilities & inspection:\n"
-        f"  candidate   Prepare the accepted work together and show the exact test and release commits\n"
+        f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close), and who reads what is ready (plan, stop), and what became of the words of the owner (open, note)\n"
+        f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
         f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
         f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
         f"  machines    Who has room on this machine, who waits, and what is idle\n"
+        f"  disk        Who has taken the disk of this machine, and in how many days it is full (look, hourly)\n"
         f"  move        Take a thread or a project to another machine, or see what stands where and what is on its way\n"
+        f"  copies      Keep all unfinished work of this machine as text that anyone can open, with a list of what is missing\n"
+        f"  commits     Every commit goes to one place by itself: what is there, and send it now (status, send)\n"
+        f"  listener    What our own checks cost for each step of an agent, and whether the program that does them answers\n"
+        f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
         f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
         f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
         f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"
         f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
-        f"  creds       Scoped ephemeral sealed credentials vault\n"
+        f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
+        f"  creds       The store of this machine behind the vault\n"
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
@@ -112,6 +125,20 @@ def _usage() -> str:
         f"\n"
         f"Compatibility / opt-in: {{{compat}}}"
     )
+
+
+def _called(argv: Sequence[str]) -> None:
+    """Somebody needs this command. The time of its file is that of the last call, to the hour. `since` is when it began."""
+    from harness_core import files, paths
+
+    with suppress(HarnessError, OSError):
+        if (its := paths.resolve().state / "called").parent.is_dir() and {*argv[:1]} & _COMMANDS.keys() and not {"-h", "--help", "--dry-run"} & {*argv}:  # fmt: skip
+            if not its.is_dir():
+                files.ensure_private_dir(its, base=its.parent)
+                (its / "since").touch()
+            last = its / argv[0]
+            if not last.is_file() or time.time() - last.stat().st_mtime > 3_600:
+                last.touch()
 
 
 def _dispatch(argv: Sequence[str]) -> int:
@@ -181,7 +208,13 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     given = sys.argv[1:] if argv is None else argv
+    for stream in (sys.stdout, sys.stderr):
+        # The name of a file need not be UTF-8, and printing it must not end the command.
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
     status = value_free_main(lambda: _dispatch(given))
+    if status != 2:
+        _called(given)
     # 2 is a command that does not exist like this. And these two say it themselves.
     says_it = {"doctor", "onboard"}.intersection(given[:1])
     if status not in (0, 2, 130) and not says_it:

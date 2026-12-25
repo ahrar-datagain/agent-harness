@@ -20,12 +20,13 @@ import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import radar
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import offline
+from harness_core.leak.repository import git, offline
 
 _SKIP_DIRS: Final[frozenset[str]] = frozenset(
     {
@@ -130,6 +131,10 @@ _FE_API_CALL_RE: Final = re.compile(
 )
 _FE_API_PREFIX_RE: Final = re.compile(
     r"""(['"`])(/api/v[0-9]+/[A-Za-z0-9_./:${}?=&%-]+)\1"""
+)
+# A file often says its address once and puts the rest behind it: `${BASE}/runs/${id}`.
+_FE_BASE_RE: Final = re.compile(
+    r"""^(?:export )?const (\w+)(?:: string)? =\s+["'`](/api/[^"'`$]*)["'`]""", re.M
 )
 _FETCH_METHOD_OPT_RE: Final = re.compile(
     r"""\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]""",
@@ -1932,6 +1937,8 @@ def _normalize_fe_call_path(raw: str) -> str | None:
         return None
     # Replace JS template literal expressions `${...}` with `{param}`
     text = re.sub(r"\$\{[^}]+\}", "{param}", text)
+    # What is put in right behind a word or another value is a question, as in `/orders${query}`.
+    text = re.sub(r"(?<=[A-Za-z0-9_}])\{param\}$", "", text)
     # Skip obvious static files / wildcards / single-char paths
     low = text.lower()
     if low.endswith(
@@ -2041,6 +2048,7 @@ def check_route_callers(
     backend_ref: str = "",
     base_ref: str = "",
     preloaded_sources: dict[str, tuple[dict[str, str], dict[str, str]]] | None = None,
+    name_closest: bool = True,
 ) -> dict[str, Any]:
     """Cross-repo FE↔BE contract drift check: flag frontend API call sites not backed by mounted backend routes.
 
@@ -2199,10 +2207,14 @@ def check_route_callers(
                 and "axios." not in text
             ):
                 continue
+            bases = dict(_FE_BASE_RE.findall(text))
             for lineno, line in enumerate(text.splitlines(), start=1):
                 ls = line.lstrip()
                 if ls.startswith(("//", "*", "/*")):
                     continue
+                line = re.sub(
+                    r"\$\{([^{}`]*)\}", lambda m: bases.get(m[1], "${x}"), line
+                )
                 found_calls: list[tuple[str, str]] = []  # (method_or_empty, raw_path)
                 opt_method_m = _FETCH_METHOD_OPT_RE.search(line)
                 opt_method = opt_method_m.group(1).upper() if opt_method_m else ""
@@ -2242,8 +2254,9 @@ def check_route_callers(
                         if dkey in seen_drift:
                             continue
                         seen_drift.add(dkey)
+                        # Of all that is done here this takes by far the longest.
                         closest = difflib.get_close_matches(
-                            norm, sorted_backend_paths, n=2, cutoff=0.45
+                            norm, sorted_backend_paths if name_closest else (), 2, 0.45
                         )
                         empty_methods: set[str] = set()
                         removed_hit, _removed_methods = (
@@ -2281,6 +2294,67 @@ def check_route_callers(
         "removed_backend_routes": sorted(removed_routes),
         "duration_ms": duration_ms,
     }
+
+
+# What a line has in it that names an address or calls one, in words that Git and Python both read.
+_TOUCHES: Final = (
+    r"""/api/|fetch\(|APIRouter|FastAPI\(|include_router|@[A-Za-z_]+\.(get|post|put|patch|delete|api_route)\("""
+    r"""|\.(get|post|put|patch|delete)\( *["'`]/|export .*(GET|POST|PUT|PATCH|DELETE)"""
+)
+
+
+def broken_by(workspace: Path, changed: Mapping[Path, Sequence[str]]) -> list[dict[str, Any]]:  # fmt: skip
+    """The calls of a screen for which the server has no address any more, or none yet, since these files were changed.
+    What was broken before stays unsaid: nobody can mend it here, and a part of it is only read wrongly."""
+    from harness_core import changed_findings
+
+    now: dict[str, Any] = {}
+    before: dict[str, Any] = {}
+    plain = "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only"
+    for repo, label in _select_repos(workspace, ""):
+        files = changed.get(repo)
+        if not files or not (base := changed_findings.base_of(repo)):
+            continue
+        touched = git(repo, "--literal-pathspecs", "diff", *plain, "-G", _TOUCHES, base, "--", *files)  # fmt: skip
+        new = git(repo, "--literal-pathspecs", "ls-files", "-oz", "--", *files)
+        texts = ((repo / os.fsdecode(one)).read_text(errors="replace") for one in new.split(b"\0") if one)  # fmt: skip
+        if touched or any(re.search(_TOUCHES, text) for text in texts):
+            now = now or load_workspace_source_snapshot(workspace, include_schemas=False)  # fmt: skip
+            before[label] = tuple(
+                {path: text for path, text in here.items() if path not in files}
+                | {path: text for path, text in was.items() if path in files}
+                for here, was in zip(
+                    now[label], _read_git_ref_sources(repo, base), strict=True
+                )  # fmt: skip
+            )
+    if not before:
+        return []
+
+    def look(at: dict[str, Any]) -> tuple[dict[Any, dict[str, Any]], set[str]]:
+        calls = check_route_callers(workspace, preloaded_sources=at, name_closest=False)["broken_callers"]  # fmt: skip
+        rows = scan_routes(workspace, preloaded_sources=at)["routes"]
+        name = itemgetter("repo", "file", "method", "call_path")
+        return {name(one): one for one in calls}, {row["path"] for row in rows}
+
+    def meant(call: str, paths: set[str]) -> bool:
+        # What a program puts in at run time can be any word, or a question behind the address.
+        shape = re.escape(call).replace(re.escape("{param}"), "[^/]*")
+        return any(re.fullmatch(shape, path) for path in paths)
+
+    def place(repo: str, file: str) -> str:
+        return f"{repo}/{file}" if (workspace / repo / file).is_file() else file
+
+    (broken, here), (known, had) = look(now), look(now | before)
+    return [
+        one | {"file": place(one["repo"], one["file"])}
+        for key, one in broken.items()
+        if key not in known
+        and (
+            one["allowed_methods"]
+            or meant(key[3], had - here)
+            or not meant(key[3], here)
+        )
+    ]
 
 
 def _format_schema_lines(

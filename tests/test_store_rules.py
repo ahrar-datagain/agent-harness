@@ -151,8 +151,7 @@ def _started(cfg: paths.HarnessPaths, ws: Path) -> str:
 
 
 def _status(cfg: paths.HarnessPaths, ws: Path, wid: str) -> str:
-    item = work.get_contract_spec(cfg, ws, WRITER, work_id=wid)["item"]
-    return str(item["status"])
+    return str(work.read_item(cfg, ws, WRITER, wid)["status"])
 
 
 def _older_close(
@@ -195,19 +194,23 @@ def test_an_older_version_does_not_close_what_was_refused_here(
         assert "deployment_unproven" in " ".join(refused["reasons"])
     else:
         refused = work.submit_work(
-            cfg, ws, WRITER, work_id=wid, publish_comment=False, require_proof=True
+            cfg,
+            ws,
+            WRITER,
+            work_id=wid,
+            publish_comment=False,
+            require_walkthrough=True,
         )
     assert not refused["ok"]
     with pytest.raises(sqlite3.IntegrityError, match="a deployment is required"):
         _older_close(cfg, ws, wid)
     # Settings that ask for none any more take the mark away with the next answer.
     (ws / ".harness.toml").write_text("")
-    again = work.done_work(cfg, ws, WRITER, work_id=wid, require_proof=True)
+    again = work.done_work(cfg, ws, WRITER, work_id=wid, require_walkthrough=True)
     assert not again["ok"]
     _older_close(cfg, ws, wid)
 
 
-MANUAL = [{"code": "AC-1", "text": "Look at it", "proof_class": "manual"}]
 STAGE = REQUIRED.replace("origin/main", "origin/stage")
 
 
@@ -238,9 +241,7 @@ def _unmark(cfg: paths.HarnessPaths, ws: Path) -> None:
 @pytest.mark.parametrize(
     "asked",
     [
-        "a hand-in from the wrong folder",
         "a landing whose source is not committed",
-        "a close while the line is not fetched",
         "a landing while the private names cannot be read",
     ],
 )
@@ -306,14 +307,6 @@ ACTS: dict[str, Act] = {
     "wait": lambda c, w, i: work.await_deployment(
         *(c, w, NOBODY), work_id=i, landed_sha="", landed_repo="", environment=""
     ),
-    "contract": lambda c, w, i: work.define_contract(c, w, NOBODY, work_id=i),
-    "proof": lambda c, w, i: work.record_proof_attempt(
-        *(c, w, NOBODY), work_id=i, evidence_kind="manual"
-    ),
-    "waiver": lambda c, w, i: work.grant_waiver(
-        *(c, w, NOBODY), work_id=i, criterion_code="AC-1", reason="Seen"
-    ),
-    "waiver back": lambda c, w, _: work.revoke_waiver(c, w, "none"),
     "sync": lambda c, w, _: work.sync_work(c, w, NOBODY),
     "landing": lambda c, w, i: land.land_branch(
         *(c, w, NOBODY, "gone"), apply=True, work_id=i
@@ -322,7 +315,7 @@ ACTS: dict[str, Act] = {
 # What only looks says nothing about the workspace, and writes nothing.
 LOOKS: dict[str, Act] = {
     "status": lambda c, w, _: work.status_work(c, w, WRITER),
-    "contract": lambda c, w, i: work.get_contract_spec(c, w, WRITER, work_id=i),
+    "item": lambda c, w, i: work.read_item(c, w, WRITER, i),
     "decision": lambda c, w, i: work.evaluate_completion_decision(
         c, w, WRITER, work_id=i
     ),
@@ -347,7 +340,6 @@ def test_whatever_acts_on_an_item_marks_the_workspace_before_anything_ends_it(
     for text in ("", "[land"):
         settings.write_text(text)
         assert [n for n, act in ACTS.items() if leaves_a_mark(act)] == [], text
-        assert work.define_contract(cfg, ws, WRITER, work_id=wid, criteria=MANUAL)
     settings.write_text(REQUIRED)
     assert [n for n, act in ACTS.items() if not leaves_a_mark(act)] == []
     assert [n for n, act in LOOKS.items() if leaves_a_mark(act)] == []

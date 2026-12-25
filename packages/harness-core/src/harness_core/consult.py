@@ -28,10 +28,12 @@ from typing import Any, Final, cast
 
 from harness_core import (
     catalog,
+    change_shown,
     leak,
     paths,
     processes,
     radar,
+    readings,
     receipts,
     t3_runs,
     telemetry,
@@ -443,6 +445,45 @@ def _resolve_line(
     ), result
 
 
+def paths_allowed(
+    workspace: Path, policy: ReviewPolicy, target_paths: Sequence[str]
+) -> Callable[[ModelSpec], bool]:
+    """Whether the policy lets a model read these paths."""
+    # Match both the caller's coordinate system and the owning container's.
+    # A directory target also covers files explicitly excluded below it.
+    covered: set[str] = set()
+    selected: set[str] = set()
+    if any(m.exclude_paths for m in policy.allowed_models):
+        canonical = radar.canonical_workspace(workspace)
+        prefix = PurePosixPath()
+        if policy.root is not None and canonical.is_relative_to(policy.root):
+            prefix = PurePosixPath(
+                canonical.relative_to(policy.root).as_posix().casefold()
+            )
+        for raw in target_paths:
+            path = PurePosixPath(raw.replace("\\", "/").casefold())
+            if path.is_absolute() or ".." in path.parts or not path.parts:
+                raise HarnessError("consult_invalid_target_path")
+            for candidate in {path, prefix / path}:
+                selected.add(str(candidate))
+                covered.update(str(parent) for parent in candidate.parents)
+
+    def path_allowed(model: ModelSpec) -> bool:
+        for excluded in model.exclude_paths:
+            if (
+                excluded in selected
+                or excluded in covered
+                or any(
+                    str(parent) in selected
+                    for parent in PurePosixPath(excluded).parents
+                )
+            ):
+                return False
+        return True
+
+    return path_allowed
+
+
 def pick_reviewer_target(
     workspace: Path,
     *,
@@ -478,37 +519,7 @@ def pick_reviewer_target(
     )
     prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
 
-    # Match both the caller's coordinate system and the owning container's.
-    # A directory target also covers files explicitly excluded below it.
-    covered: set[str] = set()
-    selected: set[str] = set()
-    if any(m.exclude_paths for m in policy.allowed_models):
-        canonical = radar.canonical_workspace(workspace)
-        prefix = PurePosixPath()
-        if policy.root is not None and canonical.is_relative_to(policy.root):
-            prefix = PurePosixPath(
-                canonical.relative_to(policy.root).as_posix().casefold()
-            )
-        for raw in target_paths:
-            path = PurePosixPath(raw.replace("\\", "/").casefold())
-            if path.is_absolute() or ".." in path.parts or not path.parts:
-                raise HarnessError("consult_invalid_target_path")
-            for candidate in {path, prefix / path}:
-                selected.add(str(candidate))
-                covered.update(str(parent) for parent in candidate.parents)
-
-    def path_allowed(model: ModelSpec) -> bool:
-        for excluded in model.exclude_paths:
-            if (
-                excluded in selected
-                or excluded in covered
-                or any(
-                    str(parent) in selected
-                    for parent in PurePosixPath(excluded).parents
-                )
-            ):
-                return False
-        return True
+    path_allowed = paths_allowed(workspace, policy, target_paths)
 
     # One snapshot per decision. Exact pins do not depend on a T3 installation.
     snapshot = None
@@ -1245,7 +1256,7 @@ def _item_in_play(
     )
     return "", (
         f"This review is routed for no work item: the caller {which}. So the brief"
-        " carries no item's contract, and nothing is said about whether a pass can count"
+        " names no item, and nothing is said about whether a pass can count"
         " as an item's evaluation. Name the item: `--work-id <ID>`."
     )
 
@@ -1271,8 +1282,11 @@ def build_consult_packet(
     screenshot_paths: Sequence[str] = (),
     ruleset: leak.Ruleset | None = None,
     env: Mapping[str, str] | None = None,
+    since: str = "",
 ) -> dict[str, Any]:
-    """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload."""
+    """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload.
+
+    The change it shows begins after the commit `since`, or else where the branch began."""
     ws = workspace.resolve()
     policy = load_policy(ws)
     is_evaluate = mode == "evaluate"
@@ -1286,11 +1300,11 @@ def build_consult_packet(
             raise HarnessError("walkthrough_receipt_not_found")
 
     # The one item this is about, chosen before anything is read of it: its files, its
-    # contract in the brief, its producers and what is said of a pass are all of that item.
+    # producers and what is said of a pass are all of that item.
     # It is the one the caller names, by its ID or by a walkthrough of it. Else it is the
     # newest of the caller's open items, and for a code review the one its paths belong to.
-    def contract_of(wid: str) -> dict[str, Any] | None:
-        return work.get_contract_spec(config, ws, actor, work_id=wid) if wid else None
+    def item_of(wid: str) -> dict[str, Any] | None:
+        return work.read_item(config, ws, actor, wid) if wid else None
 
     # Read once: an item closed between two reads would be the newest in one of them and
     # missing in the other.
@@ -1298,16 +1312,16 @@ def build_consult_packet(
     named = bool(work_id.strip()) or wt_rec is not None
     by_paths = mode == "review" and not named
     no_item = ""
-    contract_spec_ctx: dict[str, Any] | None = None
+    its_item: dict[str, Any] | None = None
     if named:
-        contract_spec_ctx = contract_of(
+        its_item = item_of(
             work_id.strip() or (str(wt_rec["work_id"]) if wt_rec else "")
         )
     elif mine and not by_paths:
-        contract_spec_ctx = contract_of(str(mine[0]["id"]))
+        its_item = item_of(str(mine[0]["id"]))
     own_files: list[str] = []
-    if contract_spec_ctx and (named or is_evaluate):
-        own_files = contract_spec_ctx["item"]["files"]
+    if its_item and (named or is_evaluate):
+        own_files = its_item["files"]
 
     if raw_paths:
         scope: set[str] = set()
@@ -1325,14 +1339,11 @@ def build_consult_packet(
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
     if by_paths:
         chosen, no_item = _item_in_play(mine, targets)
-        contract_spec_ctx = contract_of(chosen)
-    eff_work_id = str(contract_spec_ctx["item"]["id"]) if contract_spec_ctx else ""
-    generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
+        its_item = item_of(chosen)
+    eff_work_id = str(its_item["id"]) if its_item else ""
 
     high_risk = match_high_risk_paths(targets, policy)
-    active_work = (
-        _work_in_hand(contract_spec_ctx["item"], ruleset) if contract_spec_ctx else None
-    )
+    active_work = _work_in_hand(its_item, ruleset) if its_item else None
     review_ctx = gather_review_context(ws, targets, ruleset=ruleset)
     review_ctx["active_work"] = active_work
     expected_repo_trees: set[tuple[str, str]] = set()
@@ -1387,9 +1398,7 @@ def build_consult_packet(
         # A capture is of everything that lies in a repository, and not of the item's
         # files alone. The close asks for one of the trees it judges. Paths that are
         # typed and are none of the item's ask for something else.
-        subject = work.close_subject(
-            config, ws, cast(dict[str, Any], contract_spec_ctx)["item"]
-        )
+        subject = work.close_subject(config, ws, cast(dict[str, Any], its_item))
         if subject.unread:
             raise work.LocalRefusal("evaluation_not_asked", subject.unread)
         judged = set(subject.judged.items())
@@ -1403,14 +1412,12 @@ def build_consult_packet(
             ws,
             trees=expected_repo_trees,
             work_id=eff_work_id,
-            contract_gen=generation,
         )
         if wt_rec is None:
             raise HarnessError("walkthrough_receipt_not_found")
     if wt_rec is not None and (
         (wt_rec["repo"], wt_rec["tree_sha"]) not in expected_repo_trees
         or wt_rec["work_id"] != eff_work_id
-        or wt_rec["contract_gen"] != generation
     ):
         raise HarnessError("walkthrough_scope_mismatch")
 
@@ -1422,8 +1429,8 @@ def build_consult_packet(
     # The routing scope can be broader than the exact fingerprint a receipt
     # certifies. Never narrow away auto-discovered visual paths or work files.
     routing_paths = set(fp_targets_vis)
-    if contract_spec_ctx:
-        routing_paths.update(contract_spec_ctx["item"].get("files", ()))
+    if its_item:
+        routing_paths.update(its_item.get("files", ()))
     if review_ctx.get("architecture_excerpt"):
         routing_paths.add(review_ctx["primary_architecture_doc"])
     # Whoever asks for an evaluation is excluded by its IDs when the verdict is
@@ -1455,11 +1462,7 @@ def build_consult_packet(
     # A review of screenshots evaluates no item, whoever gives it: the item's producers
     # have no say in who looks at them.
     pictures = bool(force_visual or visual_receipt_id.strip())
-    judged = (
-        cast(dict[str, Any], contract_spec_ctx["item"])
-        if mode == "review" and contract_spec_ctx
-        else None
-    )
+    judged = its_item if mode == "review" else None
     item_judges = (
         work.item_producers(config, ws, eff_work_id)
         if judged and not pictures
@@ -1508,6 +1511,8 @@ def build_consult_packet(
             clean_context = ""
 
     review_packet_text = ""
+    if since and not targets:
+        raise work.LocalRefusal("consult_from_without_files", "`--from` says from which commit on the files are compared, so name them.")  # fmt: skip
     if targets:
         lc = radar.land_check(
             config,
@@ -1519,12 +1524,16 @@ def build_consult_packet(
             review_packet=True,
             include_reviewer_suggestion=False,
         )
-        lc_leaks = cast(list[dict[str, Any]], lc.get("leak_hits", []))
-        leak_hits.extend(lc_leaks)
-        if not lc_leaks:
+        try:
             review_packet_text = radar.build_review_packet(
-                ws, {**lc, "consult_target": pick}, context=review_ctx
+                ws,
+                {**lc, "consult_target": pick},
+                context=review_ctx,
+                since=since,
+                rules=ruleset if ruleset is not None else leak.Ruleset.local(),
             )
+        except change_shown.Held as exc:
+            leak_hits.extend(exc.hits)
 
     is_second_opinion = mode == "second-opinion"
     # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local
@@ -1601,6 +1610,10 @@ def build_consult_packet(
     _add_line(
         "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
     )
+    if not is_second_opinion:
+        _add_line("")
+        _add_line("## How You Write a Finding")
+        _add_line(f"{readings.FORMED} {readings.FORM}")
 
     arch_docs = cast(list[str], review_ctx["architecture_docs"])
     if arch_docs:
@@ -1879,48 +1892,6 @@ def build_consult_packet(
 
     dispatch_record: dict[str, Any] | None = None
     walkthrough_ctx: dict[str, Any] | None = None
-    if contract_spec_ctx and int(contract_spec_ctx.get("generation", 0)) > 0:
-        _add_line("")
-        _add_line(
-            f"## Immutable Work Contract (`{eff_work_id}` v{contract_spec_ctx['generation']})"
-        )
-        for c in cast(list[dict[str, Any]], contract_spec_ctx.get("criteria", []))[:20]:
-            req_s = "REQUIRED" if c["required"] else "OPTIONAL"
-            extra_c: list[str] = []
-            if c.get("route"):
-                extra_c.append(f"route={c['route']}")
-            if c.get("invariant_id"):
-                extra_c.append(f"invariant={c['invariant_id']}")
-            extra_s = f", {', '.join(extra_c)}" if extra_c else ""
-            _add_line(
-                f"- `{c['code']}` [{req_s}, proof={c['proof_class']}{extra_s}]: {c['text']}"
-            )
-        inv_items = cast(list[dict[str, Any]], contract_spec_ctx.get("invariants", []))
-        if inv_items:
-            _add_line(
-                "- **Required Typed Invariants (verify against raw observations):**"
-            )
-            for inv in inv_items[:15]:
-                u_part = f", unit={inv['unit']}" if inv.get("unit") else ""
-                r_part = f", route={inv['route']}" if inv.get("route") else ""
-                spec_s = json.dumps(inv.get("spec", {}), sort_keys=True)
-                _add_line(
-                    f"  - `{inv['id']}` ({inv['kind']}{u_part}{r_part}): {inv['label']} — `{spec_s}`"
-                )
-        for ref_item in cast(
-            list[dict[str, Any]], contract_spec_ctx.get("references", [])
-        )[:8]:
-            uri = str(ref_item["uri"])
-            if uri.startswith(("http://", "https://")):
-                _add_line(
-                    f"- Reference `{ref_item['id']}` ({ref_item['kind']}, {ref_item['label']}): {uri}"
-                )
-            else:
-                _add_line(
-                    f"- Reference `{ref_item['id']}` ({ref_item['kind']}, {ref_item['label']}): `{uri}`",
-                    scan_line=f"- Reference `{ref_item['id']}` ({ref_item['kind']}, {ref_item['label']}): `<APPROVED_LOCAL_REF>`",
-                )
-
     if wt_rec is not None:
         wt_arts_ok, wt_art_errs = receipts.verify_walkthrough_artifacts_on_disk(wt_rec)
         walkthrough_ctx = {
@@ -2044,7 +2015,6 @@ def build_consult_packet(
                     "tree_sha": capture["tree_sha"],
                     "manifest_sha": capture["manifest_sha"],
                     "work_id": capture.get("work_id", ""),
-                    "contract_gen": capture.get("contract_gen", 0),
                 }
                 command = [
                     "harness",

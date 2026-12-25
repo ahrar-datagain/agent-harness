@@ -10,9 +10,17 @@ from pathlib import Path
 from typing import Any, Final, cast
 from urllib.parse import unquote
 
-from harness_core import machines, move, move_projects, move_there, paths
+from harness_core import (
+    machines,
+    move,
+    move_entry,
+    move_projects,
+    move_rest,
+    move_there,
+    paths,
+)
 from harness_core.errors import HarnessError
-from harness_core.move_there import No
+from harness_core.move_there import No, printable
 
 _CELL: Final = {
     "": "-",
@@ -102,6 +110,9 @@ def run(argv: Sequence[str]) -> int:
     except No as no:
         print(json.dumps({"no": str(no)}) if args.json else str(no), file=sys.stderr)
         return 1
+    finally:
+        # Whatever is still open then goes on by itself.
+        move_rest.begin(config)
 
 
 def _time(text: str) -> float:
@@ -124,7 +135,7 @@ def _run(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
         case "finish":
             _finish(config, args.move)
         case "go":
-            _told(move.go(config, args.move, args.wait, _say))
+            _told(config, move.go(config, args.move, args.wait, _say))
         case _:
             _look(config, as_json=args.json)
     return 0
@@ -155,7 +166,7 @@ def _thread(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(record))
     elif record["stage"] in ("done", "leaving"):
-        _told(record)
+        _told(config, record)
     else:
         _show_waiting(record, own=threads[0] == own)
     return 0
@@ -196,12 +207,15 @@ def _several(
         print(json.dumps(said))
         return 1 if stayed or open_there else 0
     print(f"{len(done) + len(open_there)} of {len(threads)} are on {args.to} now.")
+    old = move_entry.about(config, done)
     for record in done:
         print(
             f"\n“{record['title']}”, until now {record['thread']}\n    {move.address(record)}"
         )
         for remark in _remarks(record):
             print(f"  - {remark}")
+        if said := old.get(record["move"]):
+            print(f"  - {said}")
     if helpers := [one for one in done if one.get("lead")]:
         print(f"\n{move.for_a_lead(helpers)}")
     for record in gone:
@@ -210,7 +224,7 @@ def _several(
             _show_waiting(record, own=False)
         elif record["stage"] == "leaving":
             print(f"\n“{record['title']}”:")
-            _told(record)
+            _told(config, record)
     for one, why in open_there.items():
         print(f"\nNOT complete: {one}\n{why}")
     for one, why in stayed.items():
@@ -219,6 +233,14 @@ def _several(
 
 
 def _one(
+    config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
+) -> move.Record:
+    # From the first look to the last step nobody else touches it.
+    with move.at_it(config, thread):
+        return _one_way(config, args, thread, own)
+
+
+def _one_way(
     config: paths.HarnessPaths, args: argparse.Namespace, thread: str, own: str
 ) -> move.Record:
     _, free = move.target(config, args.to)
@@ -278,25 +300,42 @@ def _show_waiting(record: Mapping[str, Any], *, own: bool) -> None:
     else:
         print(
             f"Everything is ready on {name}. A person confirms it: right-click the thread in T3, “Continue on another "
-            f"machine…”, {name}, and the project with {where}. After that `harness move` shows its new address."
+            f"machine…”, {name}, and the project with {where}. After that `harness move` shows its new address, and when the "
+            "old entry in T3 can be deleted."
         )
     print(f"If it is declined: harness move back {record['move']}")
+
+
+def _few(said: list[str], record: Mapping[str, Any]) -> list[str]:
+    """As many of a long list as the thread hears over there, and where all of it is."""
+    most = move_there.NAMED
+    if len(said) <= most:
+        return said
+    whole = paths.resolve().state / "moves" / f"{record['move']}.json"
+    return [*said[:most], f"and {len(said) - most} more of these, all in {whole}"]
 
 
 def _remarks(record: Mapping[str, Any]) -> list[str]:
     said = [
         f"The conversation goes along with a {one}" for one in record.get("secrets", [])
     ]
-    said += [
-        f"stays here: {one[0]} ({one[1]})" for one in record.get("kept", {}).items()
-    ]
-    for key in ("items", "left", "stashes", "used", "newer"):
+    kept = record.get("kept", {}).items()
+    said += _few([f"stays here: {one} ({why})" for one, why in kept], record)
+    if record.get("kept"):
+        said.append(
+            "whatever is needed there of the files that stay here has to be brought over, by the thread or by a person"
+        )
+    left = record.get("left", [])
+    said += _few([one for one in left if one.endswith(move.GOES_ALONG)], record)
+    said += record.get("unseen", []) + record.get("items", [])
+    said += [one for one in left if not one.endswith(move.GOES_ALONG)]
+    for key in ("stashes", "used", "newer", "unread"):
         said += record.get(key, [])
     if record.get("untold"):
-        again = ". The next `harness move` tries again"
+        again = ". It is told as soon as that is possible"
         said.append(
             f"its lead “{record['lead']['title']}” was NOT told where it is now: {record['untold']}"
-            + ("" if record["untold"] == move.DELETED else again)
+            + ("" if record["untold"] == move_rest.DELETED else again)
         )
     for one in record.get("laid", []):
         if one["to"] != one["from"]:
@@ -305,12 +344,15 @@ def _remarks(record: Mapping[str, Any]) -> list[str]:
             said.append(
                 f"{one['other']} file(s) of {one['from']} are different there. Yours lie in {one['beside']}"
             )
-    return said
+    # Also what an older version has noted.
+    return [printable(one) for one in said]
 
 
-def _told(record: Mapping[str, Any]) -> None:
+def _told(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
     if record["stage"] == "done":
         _show(record)
+        for said in move_entry.about(config, [record]).values():
+            print(said)
     else:
         print(
             "T3 is still moving it. `harness move` shows how it ends, and completes it."
@@ -322,30 +364,29 @@ def _show(record: Mapping[str, Any]) -> None:
     arrived = cast(dict[str, Any], record.get("arrived") or {})
     for one in arrived.get("repos", []):
         right = "" if one["right"] else " (NOT the commit that was looked at)"
+        branch = printable(one["branch"] or "no branch")
         print(
-            f"  {one['name']}: {one['branch'] or 'no branch'} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
+            f"  {one['name']}: {branch} at {one['commit'][:10]}{right}, {one['open']} open file(s)"
         )
     if arrived:
-        print(f"  folder there: {arrived['folder']}")
+        print(f"  folder there: {printable(arrived['folder'])}")
     why = move_there.old_paths(arrived.get("paths", []))
-    for one in [*_remarks(record), *why]:
+    for one in [*_remarks(record), *map(printable, why)]:
         print(f"- {one}")
     if record.get("lead"):
         print(f"It was a helper. {move.for_a_lead([record])}")
-    print(
-        "Nobody can write to the old address any more. Its folder here is as it was, and can go."
-    )
+    print("Nobody can write to the old address any more. Its folder here is as it was.")
 
 
 def _finish(config: paths.HarnessPaths, name: str) -> None:
     if (config.state / "moves" / f"{name}.json").exists():
-        record = move.settle(config, move.record_of(config, name))
+        record = move.finish(config, name)
         if record.get("untold"):
             move.tell_leads(config, [record], shown=True)
-        _told(record)
+        _told(config, record)
         return
     told = move_there.arrive({"move": move.named(name)}, cast(Any, None))
-    print(f"Complete: {told['folder']}\n{move_there.hello(told)}")
+    print(f"Complete: {printable(told['folder'])}\n{move_there.hello(told)}")
 
 
 # --- projects and the look -------------------------------------------------------------------------------------------------
@@ -377,7 +418,7 @@ def _show_project(name: str, told: Mapping[str, Any]) -> None:
     if told["stays"]:
         print("Not copied. Put them there yourself if the project needs them:")
         for one in told["stays"][:20]:
-            print(f"  {one}")
+            print(f"  {printable(one)}")
         if len(told["stays"]) > 20:
             print(f"  and {len(told['stays']) - 20} more, all of them with --json")
 
@@ -421,14 +462,16 @@ def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
     # What is not over, and the latest of the others. `--json` has them all.
     over = [one for one in moves if one["stage"] in ("done", "stayed")]
     hidden = over[:-_ROWS]
-    for one in moves:
-        if one not in hidden:
-            _row(one)
+    seen = [one for one in moves if one not in hidden]
+    gone = [one for one in seen if one["stage"] in ("done", "gone")]
+    old = move_entry.about(config, gone)
+    for one in seen:
+        _row(one, old.get(one["move"], ""))
     if hidden:
         print(f"And {len(hidden)} older moves: harness move --json")
 
 
-def _row(one: Mapping[str, Any]) -> None:
+def _row(one: Mapping[str, Any], old: str) -> None:
     title = one.get("title") or one["thread"]
     when = time.strftime("%d %b %H:%M", time.localtime(one["at"]))
     match one["stage"]:
@@ -436,11 +479,15 @@ def _row(one: Mapping[str, Any]) -> None:
             said = f"is on {one['machine']}: {move.address(one)}\n    old address {one['thread']}"
             if one.get("owes"):
                 said += f"\n    {one['owes']} can't be reached. Something of it still lies there"
+            for what in one.get("unread") or ():
+                said += f"\n    {printable(what)}"
         case "stayed":
             said = f"stayed here. {one.get('why', '')}"
         case stage:
             said = f"to {one['machine']}: {_STAGE[stage]}. {one.get('why', '')}"
     print(f"{when}  {one['move']}  {title} {said}".rstrip())
+    if old and old not in said:  # Or the reason has it already.
+        print(f"    {old}")
 
 
 __all__ = ["run"]

@@ -224,6 +224,8 @@ class Outcome:
     ended: bool = False
     removed: bool = False
     looked: bool = False
+    cpu_us: int | None = None
+    peak_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """What `ENDINGS` does not allow is a ValueError, whoever says it. A signal is a negative exit code."""
@@ -250,10 +252,15 @@ class Outcome:
         said = cls(**row)
         if not (0 <= said.waited_s < math.inf and 0 <= said.ran_s < math.inf):
             raise ValueError
+        if (said.cpu_us or 0) < 0 or (said.peak_bytes or 0) < 0:
+            raise ValueError
         return said
 
 
-OUTCOME: Final = Outcome("lost").to_dict() | {"exit_code": (0, None)}
+USAGE: Final = ("cpu_us", "peak_bytes")
+OUTCOME: Final = Outcome("lost").to_dict() | {
+    key: (0, None) for key in ("exit_code", *USAGE)
+}
 
 
 def nothing(ending: Ending, reason: str = "", waited: float = 0.0) -> Outcome:
@@ -774,7 +781,7 @@ def _outcome(
         why = record["reason"] if record is not None else run.refused
         return Outcome("not_started", reason=why)
     if record is not None:
-        said = Outcome(**{key: record[key] for key in _RECORD})
+        said = Outcome(**{key: record[key] for key in (*_RECORD, *USAGE)})
         if said.outcome != "cancelled" or stopped:
             return said
         ending = "not_started" if said.never_began else "lost"
@@ -802,6 +809,7 @@ def _record(fd: int) -> dict[str, Any] | None:
         ) as stream:
             row = json.load(stream)
             said = {key: row[key] for key in _RECORD}
+            said.update({key: row.get(key) for key in USAGE})
             Outcome.read(Outcome("lost").to_dict() | said)
             return said | {"over": row["over"] is True}
     except OSError, ValueError, KeyError, TypeError:

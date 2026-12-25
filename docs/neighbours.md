@@ -38,6 +38,9 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
     about it, nothing more is said of it. A talk from before it began does not count.
   - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never answered comes
     first. No hook and no other machine waits for it: only the one process that looks here asks Git.
+- **Whoever waits for a person is named without an address**, for an answer or for the click that moves them. T3 refuses a
+  message to a turn that waits, and a thread that has ended its turn would begin another one past the question, or stay
+  where it is. It reads its own line once it goes on, and `harness radar` has the address again then.
 - **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
   other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then
   those who were at it last.
@@ -65,7 +68,118 @@ nobody waits for an answer.
 | `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
 | `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
+| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit), here and at the shared place: where it was made and lies, who handed it in, which landing brought it. With `--get` [it comes here](#a-commit-from-another-machine---get) |
 | `harness brief` | The other machines in one line, and what is not settled yet |
+
+## Whose is this commit: `harness radar who --commit`
+
+```
+harness radar who --commit origin/main..05ad472a8fce --work=EX-2
+
+bd57aaf  24 Dec 15:03  Writer  Read the pins once
+    Made on 'b1'. On 'b3', 'b2'.
+    24 Dec 15:05     EX-1 handed it in, open, ticket last seen as 'In Review'.
+    24 Dec 15:11     EX-3 handed it in, open. It was already there when EX-3 started.
+    24 Dec 15:17     EX-2, which asks, handed it in, open. It was already there when EX-2 started.
+    24 Dec 15:23     Landing fdd3dae of 'b1', made from bd57aaf. On 'main'.
+05ad472  24 Dec 15:15  Writer  Sort the slots by time
+    Made on 'b2'. On 'b2'.
+    24 Dec 15:17     EX-2, which asks, handed it in, open.
+    This list knows no more of it. Look at the branches and the author, and run this on the other machines.
+```
+
+A refused close prints this command for commits that are not the item's own. It takes commits and ranges as `git log`
+does in the folder where you are. `--work` names the item that asks, by its ticket or its ID, so nobody is sent back to
+themselves. Git goes by the dates of the commits: if a clock was behind, `git log A..B` can name some that `A` has. This
+list doesn't.
+
+**It lists facts and draws no conclusion.** Whoever reads them says who has to publish the commit. Every rule that tried
+to say it named the wrong item on some ordinary day.
+
+| What it says | Where that is from |
+| --- | --- |
+| Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase, a pick or a landing makes a commit of its own. If 'b1' is not among the branches after it, it was most likely amended, rebased or reset since |
+| On 'main', 'b3' | The branches that have it now, here and at the server as of the last fetch: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
+| Git has it under 'refs/lead/x' | The list knows no branch that has it, only this name. Of all such names it says one: first a folder without a branch ("HEAD in …"), then a tag or what a lead keeps, then what T3 keeps for itself |
+| EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
+| It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
+| Its last hand-in, from …, is not known to have it | That item has handed in again since. Usually it amended the commit |
+| Landing fdd3dae of 'b1' | What was landed, for which item, and one branch where the result is now, the published line before all others. The time is when that was written down first. A landing that began on top of the commit is not shown |
+| time not stored | An older version landed it, and wrote down no time. These come last |
+| may have brought it | Nobody knows if the commit was there before that landing. Where it began is not written down or not in Git here, or the history here was fetched in part |
+
+- **It never says that something did not happen.** Git throws commits away, the store forgets, and there are other
+  machines. If the list knows no more of a commit, its branches or its other name, the author and those machines are the
+  way to whoever made it.
+- **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
+  commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
+  write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
+  store, and a branch, a tag or a folder that Git itself cannot read, with the command that
+  [brings it back](parity.md). Of such a branch the list still says what was made there, because its log is another
+  file. The list also asks `git refs verify`, for damage of which Git itself says nothing. Only what is older than the
+  commit by more than a day is left out. So much the clocks of two machines can differ.
+- If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
+  repository. Then the list says so, and which command names what is lost.
+- **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is
+  another, for threads that have that one alone. So ask there as well, with `--workspace`. Of the landings in a
+  repository the store keeps the last 250 or so, and versions from before 24 December kept the last one alone.
+- A submodule counts as a part of the repository that names it. Its own commits are not listed.
+- Known, and left as it is: of a commit that was made on two branches in the same second, the list names one. Git's log
+  doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward".
+- Commits of a range of which the same is known stand together. A long range begins with those of which the store says
+  something, and every part says how much it leaves out. `--json` has all of it.
+
+### A commit from another machine: `--get`
+
+Where a machine is [the shared place](commits.md) for the commits of all, the command asks there too. So the number
+of a commit is enough, on whichever machine it was made, and a short one works:
+
+```
+harness radar who --commit 3a18edd95c5e --get
+
+On big, where the commits of all machines lie:
+3a18edd  25 Dec 07:40  Writer  Sort the slots by time
+    From small: branch 't3/slots'. Thread “The slots”, running: `t3_thread_send(threadId="…", environmentId="…")`.
+It came here just now, whole, under refs/harness/got/3a18edd95c5e…. No branch and no file has changed. Look at it with:
+    git -C /home/me/project show 3a18edd95c5e
+    git -C /home/me/project log 3a18edd95c5e
+    git -C /home/me/project diff origin/main...3a18edd95c5e
+```
+
+| What to type after `--commit` | What it is |
+| --- | --- |
+| `3a18edd95c5e` | This commit, wherever it was made |
+| `small:t3/slots` | A branch by its machine, as it is at the shared place now |
+| `small:refs/harness/open/shop-1a2b3c4d` | The newest snapshot of what is open in that folder there and not committed yet |
+
+Several go in one command. A range is refused with `--get`: its last commit brings the others.
+
+- **Without `--get` it only says whose it is,** and whether it is here. With it, a commit comes here with all commits
+  before it and all their files. A name keeps it, because [Git can lose one without](git-packs.md). It gets none where a
+  branch or a tag here, or the published line, has it. A later commit of the same line takes the place of that name. To let
+  one go: `git update-ref -d refs/harness/got/COMMIT`. If the line breaks off after some of several, those are kept.
+- **"Whole" means that Git here has found every object** of that very commit and of all commits before it. If something is
+  missing, all of it comes once more. If that doesn't help, nothing is kept and the command says so. In a shallow clone
+  nothing is ever called whole.
+- **What it doesn't bring:** the content of a submodule and of files in Git LFS. Of a submodule ask for its own commit.
+- **"Open work of the folder"** is a snapshot. Its message says what is not in it. **"As it was until"** is what a branch
+  had before a rebase or an amend.
+- **If the shared place doesn't answer,** the command says why, lists what is known here, and ends with 1. The same if it
+  couldn't look into something there. It asks for 30 seconds at most.
+- **If a few digits begin one commit here and another one there,** it takes neither and asks for more digits.
+
+**The place decides who gets what, and never the question.** It hands out what a name there holds that is meant for others:
+branches, open work, what a branch had before, and what is published. What only T3's own snapshots, a tag or the stash hold
+is not there for anybody, also not by its number.
+
+| Who asks | What it gets |
+| --- | --- |
+| A machine in `[machines]` of the place | All that, if the machine that made it lets it go on to that one ([who may have what](commits.md)) |
+| A machine in `[helpers]`, or one that the place doesn't know | Branches of this harness's own repository, and no word on who works there |
+
+On 613 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
+into. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again
+after a change.
 
 ## Before a thread is opened: `harness work place`
 
@@ -92,7 +206,70 @@ machine. Every other one is named with the reason. Whether an account is used up
 stands there in quotes and is no instruction. The model is left to whoever starts it. No machine that can't take the
 thread ever gets a call.
 
+**`notifyOnCompletion` wakes you once, when the first turn of the thread ends, and never again.** For all that comes later
+the thread has to say something, and if it can't, [the desk notices](desk.md#seen-from-outside).
+
 What is left unpublished on the branch of a settled thread is not in it.
+
+### A new thread goes to the machine with the most room
+
+When a Claude agent opens a thread with `t3_thread_launch` or asks for a helper with `delegate_task`, the harness looks for a
+machine with room. The agent reads one line about where the work went and why. An explicit choice of machine always stands.
+
+**A helper needs its own checkout** (`isolation: "worktree"`). If the caller left out `target.environmentId`, the harness can
+fill in that field and `target.projectId`. T3 still owns the task. The parent sees the helper in Lineage and receives its answer
+or failure. Use the original `taskId` here for `task_status` or `task_cancel`. A waiting call still waits as requested.
+
+T3 starts a remote helper from the other project's default branch. Before sending the files, the harness checks that this
+would give it the same commit as a local helper in each repository. A different or unknown start keeps it here. The branch
+can still move between this check and T3's fetch. If the peer fetches from the caller's exact SSH address and repository,
+the caller checks its branch directly. Other remotes share the time left in the 11-second trip after the peer answers.
+
+A helper on an unpublished branch can therefore stay here even when another machine has room. Once an hour at most,
+the caller hears why. For independent work, `t3_thread_launch` with a worktree can send an exact starting commit.
+In a project with several repositories, the helper can leave out a repository excluded by `not_here` if the task
+doesn't name it. Every remaining repository must be present with the same starting commit.
+
+| It goes to | It stays where it is called |
+| --- | --- |
+| The machine with the least to do for each of its processors: how long programs wait there, and how many agents run. What was put there in the last minute counts | A call with `environmentId`: whoever names a machine means it |
+| Only where the project is, T3 is linked, 4 GB of memory and 10 GB of disk are free, and the provider is signed in with less than 97 % of its limit used. From 90 % on another machine is preferred | A thread without a checkout of its own (`workspaceStrategy` is not `worktree`): it is to work in this very folder |
+| Only if that machine has clearly less to do than this one | A task that names files which are in no commit, somebody's worktree, settings of this machine, or more than 20 MB or 2,000 files |
+
+**What it needs goes along**, over ssh and mostly within a second:
+
+- For a new thread, the commit that it would begin from here. There it is called `refs/harness/start/…` for a day.
+- The files outside of the repositories that the message names, such as a brief in `/dev/shm` or in the home folder, to the same place.
+  If the home folder has another name there, the message is changed to fit. A file that is there with something else in it is never
+  written over: then the thread stays. Only the rules and tools of the project and of the home folder may differ, and there each machine
+  keeps its own.
+- What the new thread writes there stays there. It says in a message what it has found.
+
+If anything is missing or takes longer than 15 seconds, the call goes out as it was written.
+
+**Codex and Antigravity** don't let a hook change a call. Their agents ask `harness work place`.
+
+**A machine that is to get no agents of others** says so in its own `host.toml`, and one with an older harness gets none either:
+
+```toml
+[places]
+take = false
+```
+
+`last = true` there makes a machine the last choice: it gets a thread only once no other one has room, for example because it may
+go to sleep. `not_here` in `[machines.NAME]` holds here too: a project named there doesn't go to that machine.
+
+**What never leaves this machine** stands in its `host.toml` as well, each with the patterns of what may go all the same:
+
+```toml
+[places.shut]
+"~/Documents/shop/access" = ["notes/**/*.md"]
+"~/Documents/shop/PASSWORDS.md" = []
+```
+
+A thread whose message names something of that stays, also if it names the whole folder or a link that leads in there. The same holds
+for `.env` files and for a file in which a password or a key stands. The line says which file without quoting its contents.
+These rules apply to every provider. If `[places]` has something in it that can't be understood, nobody goes.
 
 ## What counts as the same place
 
@@ -121,7 +298,9 @@ for a moment would else meet everybody. The number comes from 1,111 commits on t
 files than that, and between two looks lies much less than a commit.
 
 **What is published is nobody's open change**, on all machines as soon as one of them knows it. The lines are `live` and
-`qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote.
+`qa` from the [settings of the migrations](migrations.md#settings), and `main` or `master` of every remote. Only the
+parents of the commits decide what a line has. Git goes by their dates as well, and after a clock that was behind it calls
+some published commits open.
 
 **What a branch began from is not its own**, whoever made it. Work that is finished and not published yet, and whose
 thread is settled, belongs to nobody here.
@@ -134,12 +313,17 @@ of the radar say it. In a worktree of its own, what nobody has claimed belongs t
 A repository that a worktree only links to is such a shared folder.
 
 A settled, archived or deleted thread holds nothing. A thread that has moved to another machine keeps what it made, under
-its new address.
+its new address, also once somebody has settled or deleted its old entry in T3. Whoever was told of it before is not told
+again. Each machine follows the 2,000 threads that have left it last.
 
 ## Several machines
 
 Each machine keeps the whole list. When two of them meet, each gives the other what it lacks, also what it knows of third
 machines. So any machine may be off.
+
+A machine with an older version drops what it does not know, and passes on the rest. So each part says which version of the
+form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is asked for again from whoever has it without.
+What a machine says of itself has no gap, whichever version wrote it down there.
 
 They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
 answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
@@ -147,6 +331,11 @@ radar` names it with the reason, and its threads stay in the list with the time 
 
 A repository or a folder in which Git fails is left alone in the same way. What was last read of it goes on, and `harness
 radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
+
+**If the file of a branch is damaged**, for example empty after the power went off, its thread keeps the changes that it
+had. Git itself then calls every file in that folder new, and none of that counts. `harness radar` names the folder with
+`branch_unreadable`. In the folder itself `harness brief` and `harness radar` have the command that
+[brings the branch back](parity.md).
 
 **From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
 size, and about ten where a look is expensive.** Measured between three machines at a load of 35 to 55, with a small
@@ -222,12 +411,18 @@ while people worked there. An edit waited 34 seconds on average. The same comman
 through a copy of the list of the first machine that met nobody, before and after the change: 5.6 and 7.8 % of one
 processor, and 34 and 10 seconds until an edit was seen.
 
+**It also goes on with [what is left of a move](move.md#when-the-old-entry-in-t3-may-go)**, and as long as something of one is
+open it stays, or begins again. A machine that does not answer a move does not hold up the looks or the exchange, and the
+other way round.
+
 The process remembers what Git has said: which commits are open, and for each open file what has changed in it. It asks
 again for a file once somebody has written it, for all of a folder once its branch has moved or its `.gitattributes`
 have changed, and for everything after somebody has set the clock. What a thread was told is kept for a week, and read
 only if it begins again.
 
-The process ends a minute after the last edit, and after ten minutes in any case, so that a new harness takes over.
+The process ends a minute after the last edit, and after ten minutes in any case. As soon as another version of the harness
+lies there it ends within seconds, and the next one looks at everything once more. The same goes for whoever answers another
+machine, and for whoever brings commits to one place.
 
 ## What it does not see
 

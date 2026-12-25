@@ -134,7 +134,7 @@ def _ask(
 def _here(config: paths.HarnessPaths, main: Path) -> dict[str, list[str]]:
     """The numbers of each folder that this machine has in its own list."""
     ledger = locks.db_path(config, main)
-    return view.numbers(ledger) if ledger.is_file() else {}
+    return view.numbers(ledger, wait=5) if ledger.is_file() else {}
 
 
 def _said(asked: Row, out: bytes) -> Row:
@@ -270,10 +270,17 @@ def give(
     return _ask(config, main, "give", actor, open=rows, folder=m["folder"], **more)
 
 
-def mains(config: paths.HarnessPaths, ws: Path, only: str) -> list[Path]:
-    """The repositories of a workspace that have migrations. Mostly that is one."""
+def mains(
+    config: paths.HarnessPaths, ws: Path, only: str, shown: bool = False
+) -> list[Path]:
+    """The repositories of a workspace that have migrations. Mostly that is one. For what is only `shown`, one that cannot
+    be opened hides none of the others."""
     ws = radar.canonical_workspace(ws)
-    some = {m["repo"] for m in migration_map.of_workspace(config, ws, only)}
+    if shown:
+        maps, _ = migration_map.each(config, ws, only)
+    else:
+        maps = migration_map.of_workspace(config, ws, only)
+    some = {m["repo"] for m in maps}
     repos = dict.fromkeys(radar.repo_owner(r) or r for r in parity.members(ws))
     return [repo for repo in repos if radar.repo_key(repo, ws) in some]
 
@@ -386,18 +393,24 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
         # harness: allow-loop-io a repository has one folder of migrations, or a few
         locks.remember_numbers(config, main, name, numbers)
     locks.bring_back(config, ws, main, key, slots)
-    maps = view.last(config.state, main, git) if do == "give" else []
-    if do in ("next", "give") and folder not in [m["folder"] for m in maps]:
-        maps = migration_map.read(config, ws, main)
-        if folder not in [m["folder"] for m in maps]:
-            raise NoNumber(f"no branch there has a folder of migrations {folder!r}")
+    m: Row = {}
+    if do in ("next", "give"):
+        try:
+            maps = migration_map.read(config, ws, main)
+            found = [one for one in maps if one["folder"] == folder]
+            why = "" if found else migration_map.hidden(main)
+        except HarnessError as exc:
+            raise NoNumber(migration_map.unclear(main, exc)) from None
+        if not found:
+            none = f"no branch there has a folder of migrations {folder!r}"
+            raise NoNumber(why or none)
+        (m,) = found
+        if m["unsure"]:
+            raise NoNumber(m["next"])
     if do != "list":
         ids = frozenset(asked["ids"])
         actor = radar.Actor(asked["who"], asked["provider"], True, observed=ids)
         if do == "next":
-            m = next(m for m in maps if m["folder"] == folder)
-            if m["unsure"]:
-                raise NoNumber(m["next"])
             wish = asked["wish"]
             wish["checkout"] += f" on {far}"
             wish["written"] = own.get(folder, ())
@@ -407,7 +420,7 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
                 raise NoNumber(str(exc)) from None
         elif do == "give":
             rows = [r | {"owner": f"{view.at(r)} on {far}"} for r in asked["open"]]
-            more = dict(by=asked["by"], rest=asked["rest"], at=(main, key, folder))
+            more = dict(by=asked["by"], rest=asked["rest"], at=(main, m))
             row = locks.give_migrations(
                 config, ws, actor, asked["page"], files_there=rows, **more
             )

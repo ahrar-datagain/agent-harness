@@ -21,8 +21,14 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import (
+    board,
+    desk,
+    disk_said,
     files,
+    handed,
+    handed_turns,
     migration_view,
+    move_rest,
     neighbours,
     neighbours_clash,
     neighbours_place,
@@ -30,14 +36,19 @@ from harness_core import (
     paths,
     pulls,
     pulls_ask,
+    readings,
+    stopped,
     threads,
     waiting,
+    words,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
+    DOOR,
     GOES_ON,
+    HANDED,
     REPOSITORY,
     SAME_S,
     SETTINGS,
@@ -71,6 +82,7 @@ from harness_core.neighbours_meet import (
     my_name,
     quietly,
 )
+from harness_core.stays import exchanged
 from harness_core.threads import Address
 
 ALL_S: Final = 60
@@ -314,6 +326,17 @@ def _repository(
         for tree in parity.worktrees(main)
         if "prunable" not in tree
     ]
+    # A branch that Git cannot read counts from where it stood last.
+    lost = {
+        one.branch: parity.stood(main, one.branch)
+        for one in checkouts
+        if not one.head and parity.stands_on_damaged(Path(one.folder))
+    }
+    there = own_changes.here(main, {*lost.values()} - {""})
+    checkouts = [
+        one._replace(head=lost[one.branch]) if lost.get(one.branch) in there else one
+        for one in checkouts
+    ]
     open_ = [checkout for checkout in checkouts if checkout.folder in asked.theirs]
     said = {*asked.open.get(id_, ())}
     done = memory.published(main, tips, now)
@@ -323,7 +346,7 @@ def _repository(
     found = memory.commits(main, [c.head for c in open_], tips)
     logs: dict[str, own_changes.Log] = {}
     beside = parity.store(main) / "logs"
-    for ref in parity.ref_inventory(main)[0]:
+    for ref in {**parity.ref_inventory(main)[0], **lost}:
         if ref.startswith("refs/heads/"):
             logs[ref] = memory.log(beside / ref)
     for checkout in checkouts:
@@ -352,6 +375,10 @@ def _repository(
     for checkout, one in zip(open_, of_each, strict=True):
         last: Row = before.get(checkout.folder, {})
         loose = asked.loose.get(checkout.folder, {})
+        if not checkout.head and checkout.branch in lost:
+            # Nobody knows where it stood. What it had made then goes on.
+            own_[checkout.folder] = last
+            continue
         own_[checkout.folder] = {
             key: [
                 mine.first,
@@ -649,11 +676,57 @@ class _Look:
         offer = self.offer(kept)
         linked = self.linked(kept, pulls_)
         more = {"offer": offer["said"], "linked": linked}
+        more["full"] = disk_said.alarm(self.config, self.now)
         more["pulls"] = pulls_ask.said(forgotten)
         try:
             more["waits"] = waiting.everywhere(state)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which messages wait in T3's queue")
+        led = {*(one.id for one in seen.threads), *seen.moved}
+        try:
+            led = desk.above(state, seen.machine, led)
+            if desk.remember(state, led, now):
+                led = desk.above(state, seen.machine, led)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not note who gave the threads their work")
+        stops: list[Row] = []
+        try:
+            stops = stopped.read(seen.threads, state, now)
+        except OSError, ValueError, sqlite3.Error, HarnessError:
+            broken.add(desk.NO_STOPS)
+        try:
+            more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
+        except OSError, sqlite3.Error, HarnessError:
+            # Who has stopped goes along with it, so that is missing as well.
+            broken |= {"could not read what lies on the desks of the leads", desk.NO_STOPS}  # fmt: skip
+        out: Row = {}
+        try:
+            out["jobs"] = handed.everywhere(state, now)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what was handed out")
+        try:
+            out["turns"] = handed_turns.everywhere(state, seen.threads, heard, now)
+        except OSError, ValueError, sqlite3.Error, HarnessError:
+            broken.add("could not read how the turns of threads have ended")
+        try:
+            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now)  # fmt: skip
+        except OSError, ValueError, sqlite3.Error, HarnessError:
+            broken.add("could not read which ends the threads have read")
+        try:
+            readings.look_all(state, now)
+            more["readings"] = readings.everywhere(state, now)
+        except ValueError, OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read which commits readers have")
+        try:
+            more["words"] = words.everywhere(state, now)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what became of the owner's words")
+        try:
+            more["board"] = board.everywhere(self.config, now)
+        except ValueError, OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what the board shows (see `harness desk board`)")
+        with suppress(OSError):
+            more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in (state / "called").iterdir()}  # fmt: skip
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
@@ -662,7 +735,7 @@ class _Look:
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
-            news = _say_all(db, work, repos, short, heard, cannot_, more)
+            news = _say_all(db, work, repos, short, heard, cannot_, more, out)
             here = {"id": seen.machine}
             keep(
                 db, now, here=here, heard=heard, repos=short, failed=self.failed, due=[]
@@ -715,7 +788,7 @@ class _Look:
             wanted = [one for one in projects if one[1] not in off]
             with self.step():
                 said, ids, unread = neighbours_place.offer(
-                    wanted, links, last["ids"], self.failed
+                    self.config, wanted, links, last["ids"], self.failed
                 )
         except ERRORS:
             # Then this machine is named as one that says nothing of its room. The list does not wait for it.
@@ -743,13 +816,21 @@ class _Look:
             "unread": [],
             "whose": [],
         }
+        out: list[Row] | None = None
+        with suppress(OSError, sqlite3.Error, HarnessError):
+            out = handed.everywhere(self.config.state, self.now)
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
             if "threads" not in last:
                 # What was known here cannot be read either. The others still know it.
                 return False
-            said = {THREADS: {**last, "trouble": seen.trouble}}
+            # A full disk is one reason why T3 cannot be read. Then no session begins there that would hear of it.
+            full = disk_said.alarm(self.config, self.now, alone=True)
+            said = {THREADS: {**last, "trouble": seen.trouble, "full": full}}
+            if out is not None:
+                # A command says its end without T3.
+                said[HANDED] = own(db, seen.machine).get(HANDED, (0, {}))[1] | {"jobs": out}  # fmt: skip
             news = bool(say(db, seen.machine, said, self.now, 0 if number else 1))
             keep(db, self.now, here={"id": seen.machine})
             if news:
@@ -886,13 +967,19 @@ class _Look:
         """What a folder holds, and what is in no commit there. If something inside was named, only that repository is
         read again, and one that has failed. `read` has the ones that were."""
 
+        last = before.get("links", []), before.get("checkouts", [])
+
         def holds() -> tuple[list[str], list[list[str]]]:
-            found = own_changes.checkouts(Path(at))
-            inside = [[os.path.realpath(one), str(git)] for one, git in found]
+            known: dict[str, str] = dict(last[1])
+            inside: list[list[str]] = []
+            for one, git in own_changes.checkouts(Path(at)):
+                where = os.path.realpath(one)
+                # Of one that is broken, perhaps only for a moment, the last goes on.
+                was = str(git) if git.is_dir() else known.get(where, str(git))
+                inside.append([where, was])
             return own_changes.linked(Path(at)), inside
 
         inside = [one for one in named if one.is_relative_to(at)]
-        last = before.get("links", []), before.get("checkouts", [])
         links, checkouts = self.tries(f"{at}/", holds, last)
         loose: Row = {}
         many: dict[str, float] = {}
@@ -954,6 +1041,7 @@ def _say_all(
     heard: Row,
     unread: Sequence[tuple[str, str]],
     more: Row,
+    out: Row,
 ) -> bool:
     """Put what was read into parts. True if one has changed that others should know soon."""
     here, now = work.seen.machine, work.now
@@ -965,7 +1053,9 @@ def _say_all(
         last = before.get(names[git], (0, {}))[1]
         new[names[git]] = work.part(git, repo, last.get("people", {}))
     # A part that is no more is said to be empty, so that nobody keeps the last one.
-    new |= {name: {} for name in before.keys() - {*names.values(), THREADS}}
+    new |= {name: {} for name in before.keys() - {*names.values(), THREADS, HANDED}}
+    # What could not be read stays as it was known last.
+    new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
 
     def about(t: threads.Thread) -> Row:
@@ -997,15 +1087,20 @@ def _say_all(
         **more,
     }
     changed = say(db, here, {**new, THREADS: said}, now)
-    # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one.
+    # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one. That somebody
+    # waits for a person is rare, and as long as it stands nobody gets their address.
     calm = {
         id_: {k: v for k, v in row.items() if k not in ("state", "last")}
+        | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()
     }
-    mark = digest({**said, "threads": calm, "offer": {}})
-    news = bool(changed - {THREADS}) or mark != migration_view.kept(db, "mark").get(
-        "mark"
-    )
+    # That a disk is too full is news. How many GB are left is not. The same goes for what somebody has read.
+    full = bool(said.get("full"))
+    quiet: Row = {**new[HANDED], "read": [], "made": 0}
+    mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, HANDED: quiet})  # fmt: skip
+    news = bool(changed - {THREADS, HANDED}) or mark != migration_view.kept(
+        db, "mark"
+    ).get("mark")
     keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})
     return news
 
@@ -1018,17 +1113,21 @@ def reader() -> None:
     quietly(LIMIT_S)
     config = paths.resolve()
     state, lock = config.state, files_beside(config.state) / "look.lock"
+    # A move whose thread has gone can wait for a machine that was away, and nobody runs a command for that.
+    moves, more = move_rest.Rest(config), False
     try:
         # Somebody from another machine may just be looking. That is over soon.
         with files.exclusive_lock(lock, timeout_s=ANSWER_S):
-            more = _reads(config)
+            more = _reads(config, moves)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             with suppress(*neighbours.broken()), neighbours.writing(state) as db:
                 cannot(db, "this machine", exc.code)
-        return
     if more and neighbours.starts(state, time.time()):
         neighbours.begin()
+    # A step of a move that is under way holds up nobody: the next look goes on beside it, and leaves that move alone.
+    signal.alarm(move_rest.LONGEST_S)
+    moves.ends()
 
 
 def _spent() -> float:
@@ -1037,11 +1136,16 @@ def _spent() -> float:
     return time.thread_time() + used.ru_utime + used.ru_stime
 
 
-def _reads(config: paths.HarnessPaths) -> bool:
+def _reads(config: paths.HarnessPaths, moves: move_rest.Rest) -> bool:
     """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
     nobody else knows."""
     state = config.state
     _whole(state)
+    with neighbours.writing(state) as db:
+        if migration_view.kept(db, "door").get("door") != DOOR:
+            # After an update the others may have what an older version has dropped here, so each is met soon.
+            now = time.time()
+            keep_all(db, now, {"door": DOOR, "news": now})
     teller, memory, asker = Teller(config), Memory(), pulls_ask.Asker(config)
     # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
     stays = files.open_sqlite(neighbours.store(state))
@@ -1053,12 +1157,16 @@ def _reads(config: paths.HarnessPaths) -> bool:
             signal.alarm(LIMIT_S)
             neighbours.alive(state)
             now = time.monotonic()
+            old = exchanged()
             if neighbours.handed_over(state):
                 teller.new.set()
             if teller.new.is_set() and now >= next_:
                 teller.new.clear()
                 before = time.thread_time()
                 memory.git = compare_here(state)
+                # Another machine may have brought that somebody has stopped.
+                stopped.tells(state, time.time())
+                handed.at_look(state)
                 cost = time.thread_time() - before
                 compared += cost
                 next_ = time.monotonic() + ALONE * cost
@@ -1069,9 +1177,11 @@ def _reads(config: paths.HarnessPaths) -> bool:
                 cost = _spent() - before
                 compared += cost
                 rests = time.monotonic() + min(LINES * cost, ALL_S)
-            if now >= ready:
+            if now >= ready and not old:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
+                    stopped.tells(state, time.time())
+                    handed.at_look(state)
                     last = time.monotonic()
                 if asked or not teller.due():
                     teller.go()
@@ -1083,10 +1193,16 @@ def _reads(config: paths.HarnessPaths) -> bool:
                     ready = time.monotonic() + pause
                     with neighbours.writing(state) as db:
                         keep(db, time.time(), cost=round(cost, 3))
-            asker.goes()
-            over = now - began > LIFE_S and not asker.busy()
+            if not old:
+                asker.goes()
+                moves.goes()
+            # A step of a move that is under way holds up nobody: it ends outside of this one's lock.
+            over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
-            if over or (idle and teller.due() == float("inf")):
+            if over or (idle and not moves.open() and teller.due() == float("inf")):
+                if old:
+                    # What this one has seen it could only say in the old way. So whoever comes next looks once more.
+                    neighbours.notes(state, str(Path.home()))
                 neighbours.leaves(state)
                 # Whoever noted something in this moment took this one for alive.
                 waits = neighbours.noted(state) or neighbours.handed_over(state)
@@ -1099,6 +1215,8 @@ def _reads(config: paths.HarnessPaths) -> bool:
         neighbours.leaves(state)
         raise
     finally:
+        # What follows can take a minute, and no other move is begun meanwhile.
+        moves.over = True
         asker.ends()
         teller.ends()
         stays.close()
@@ -1108,4 +1226,5 @@ def _reads(config: paths.HarnessPaths) -> bool:
     if left:
         # Whoever begins next knows nothing of it.
         neighbours.leaves_over(state)
-    return left or bool(neighbours.noted(state)) or teller.due() < float("inf")
+    more = bool(neighbours.noted(state)) or moves.open()
+    return left or more or teller.due() < float("inf")

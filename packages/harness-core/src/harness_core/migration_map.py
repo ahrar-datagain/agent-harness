@@ -15,7 +15,6 @@ import os
 import re
 import signal
 import sqlite3
-import sys
 import time
 import warnings
 from collections import defaultdict
@@ -27,6 +26,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     files,
+    git_packs,
     locks,
     parity,
     paths,
@@ -264,6 +264,8 @@ class _Look:
     away: set[str] = field(default_factory=set[str])
     # Of each branch: where it stands, and when it got which commit, and whether that made the branch.
     logs: Row = field(default_factory=dict[str, Any])
+    # Per folder, a shared tree and just the differences of each immutable tip.
+    trees: Row = field(default_factory=dict[str, Any])
     # What the line means, which ref it is and where that stands. The last one is the furthest ahead.
     lines: list[tuple[str, str, str]] = field(
         default_factory=list[tuple[str, str, str]]
@@ -442,6 +444,11 @@ def _on_disk(
 def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
     """Read one folder of migrations on every line, in every branch and in every worktree, and all numbers in it."""
     trees: dict[str, Files | None] = {"": {}}
+    past = look.kept.get("trees", {}).get(folder, {})
+    base: Files = past.get("base", {})
+    tips: Row = past.get("tips", {})
+    current: Row = {}
+    look.trees[folder] = {"base": base, "tips": current}
     texts: dict[str, bytes] = {}
     with object_batch(look.repo) as batch:
 
@@ -452,10 +459,34 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
 
         def tree(commit: str) -> Files:
             if commit not in trees:
-                raw = ask(f"{commit}:{folder}", "tree")
-                if raw is None and ask(commit, "commit") is None:
-                    raise HarnessError("leak_git_failed", detail={"reason": "gone"})
-                trees[commit] = None if raw is None else _tree(raw, len(commit) // 2)
+                if commit in tips:
+                    diff = current[commit] = tips[commit]
+                    trees[commit] = None if diff is None else base
+                    if diff:
+                        changed, gone = diff
+                        other = base | changed
+                        for name in gone:
+                            other.pop(name, None)
+                        trees[commit] = other
+                else:
+                    raw = ask(f"{commit}:{folder}", "tree")
+                    if raw is None and ask(commit, "commit") is None:
+                        raise HarnessError("leak_git_failed", detail={"reason": "gone"})
+                    found = trees[commit] = (
+                        None if raw is None else _tree(raw, len(commit) // 2)
+                    )
+                    current[commit] = None
+                    if found is not None:
+                        if not base and not tips and len(current) == 1:
+                            base.update(found)
+                        current[commit] = (
+                            []
+                            if found == base
+                            else [
+                                {k: v for k, v in found.items() if base.get(k) != v},
+                                sorted(base.keys() - found.keys()),
+                            ]
+                        )
             return trees[commit] or {}
 
         held = {label: tree(commit) for label, _, commit in look.lines}
@@ -552,6 +583,11 @@ class _Folder:
         self.above: dict[State, set[str]] = {}
         self.of = {state: self._row(state) for state in (*self.line, *self.open)}
         self.rows = [*self.of.values()]
+        self.by_number: dict[str, set[State]] = defaultdict(set)
+        self.on: dict[State, set[str]] = {}
+        for state, row in self.of.items():
+            self.by_number[state[0]].add(state)
+            self.on[state] = set(row["places"])
 
     def _history(self) -> list[tuple[str, str]]:
         first = _written_on(self.look)
@@ -704,6 +740,7 @@ class _Folder:
                 self.links[state].add(taken[state[0]])
         self.later = {state: _reach(self.links, state) for state in self.of}
         self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
+        before = to.copy()
         for state in self.open:
             row = self.of[state]
             for twin in self.line:
@@ -713,7 +750,8 @@ class _Folder:
                     where = self.line[twin]
                     self.warn("out", row, row["places"], to=twin[0], where=where)
         still = [s for s in self.open if not self.of[s]["out"]]
-        self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
+        if to != before:
+            self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
         rows = [self.of[s] for s in still]
         by_number: dict[str, list[State]] = defaultdict(list)
         for state in (*self.line, *still):
@@ -757,19 +795,27 @@ class _Folder:
 
     def _before(self, state: State) -> set[State]:
         """All that a migration follows: on the lines and on its own branches, or else wherever it is."""
-        on = {*self.of[state]["places"]}
-        near, at = defaultdict[str, set[State]](set), defaultdict[str, set[State]](set)
-        for one, row in self.of.items():
-            here = not row["places"] or on & {*row["places"]}
-            (near if here else at)[one[0]].add(one)
-        for old, new in self.to.items():
-            # It has another number on the line by now.
-            at[old] |= near[new]
-        # A number can also be there again for something else.
-        at |= near
+        on = self.on[state]
+
+        def near(number: str) -> set[State]:
+            return {
+                s
+                for s in self.by_number.get(number, ())
+                if not self.on[s] or not on.isdisjoint(self.on[s])
+            }
+
+        seen: set[str] = set()
         found, ahead = set[State](), [*state[3]]
         while ahead:
-            fresh = at.pop(ahead.pop(), set[State]())
+            number = ahead.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            fresh = near(number)
+            if not fresh and number not in self.to.values():
+                fresh.update(self.by_number.get(number, ()))
+                if number in self.to:
+                    fresh.update(near(self.to[number]))
             found |= fresh
             ahead += [up for one in fresh for up in one[3]]
         return found
@@ -905,8 +951,11 @@ def _dropped(
         for place in r["places"]:
             said.setdefault((key(r), place), {**about, "place": place})
     found: list[Row] = []
+    where: dict[str, list[str]] = defaultdict(list)
+    for r in still:
+        where[key(r)].append(f"{r['number']} on {view.at(r)}")
     for (name, place), about in said.items():
-        others = [f"{r['number']} on {view.at(r)}" for r in still if key(r) == name]
+        others = where[name]
         old = about["at"] < now - DROPPED_S or (others and place not in here)
         if not (old or name in published or (name, place) in has):
             now_ = [*dict.fromkeys(others)]
@@ -973,6 +1022,19 @@ def read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str = "") -> li
     raise AssertionError
 
 
+def _names(repo: Path) -> tuple[dict[str, str], list[str]]:
+    """The branches and lines, and what nobody can read of them: such a branch can have any number, and so can a checkout
+    that is on none. What is in a stash never counts.
+
+    A number that is given twice goes to other people before anybody sees it. So here, and nowhere else, also a sentence
+    of Git counts that nobody knows."""
+    broken: dict[str, parity.Way] = {}
+    remarks: list[str] = []
+    refs, _ = parity.ref_inventory(repo, broken=broken, decides=True, remarks=remarks)
+    shut = [str(way) for ref, way in broken.items() if ref != "refs/stash"]
+    return refs, shut + remarks
+
+
 def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[Row]:
     from harness_core.migration_giver import giver
 
@@ -1002,8 +1064,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         unread.append(f"what was kept ({_code(exc)})")
     with workspace_policy.only_shows():
         settings = settings_of(ws)
-    look = _Look(repo, settings, unread, known, kept)
-    refs, _ = parity.ref_inventory(repo)
+    refs, shut = _names(repo)
+    unread += shut
+    look = _Look(repo, settings, unread, known, kept, unsure=shut)
     trees = parity.worktrees(repo)
     _find_lines(look, refs, trees[0])
     _find_places(look, refs, trees)
@@ -1016,8 +1079,12 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         return []
     # Plain folders. With a pattern Git looks into every folder of every commit, which takes thirty times as long.
     if tips := {p.commit for p in look.places} - {""}:
-        tips |= {"^" + tip for *_, tip in look.lines}
+        ends = [tip for *_, tip in look.lines]
+        tips |= {"^" + tip for tip in ends}
         look.history = _log(look, "--sparse", "--", *sorted(folders), tips=tips)
+        above = {commit: about.parents for commit, about in look.history.items()}
+        for commit in parity.overlooked(repo, above, ends):
+            del look.history[commit]
     people = _people(config, ws, look)
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []
@@ -1131,7 +1198,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             computed=folder.computed,
         )
         fresh = copy.get("at", 0) > began - 60
-        number = copy["next"].get(name) if there and fresh else ""
+        # That machine does not know what nobody can read here.
+        sure = there and fresh and not look.unsure
+        number = copy["next"].get(name) if sure else ""
         maps.append(m | {"next": number or view.free(m, seen)})
     if workspace_policy.doubt(ws):
         problem = "nobody knows which settings hold here, so this map is not kept"
@@ -1141,6 +1210,27 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         m["unread"] += [problem] if problem else []
         m["seconds"] = round(time.time() - began, 2)
     return maps
+
+
+def hidden(repo: Path) -> str:
+    """Why a branch here can have a folder or a number that nobody sees. Empty where each of them can be read."""
+    _, shut = _names(repo)
+    if shut:
+        return f"not clear, {shut[0]}"
+    gone = git_packs.lost(repo)
+    return f"not clear, {gone} {gone.way}".rstrip(".") if gone else ""
+
+
+def unclear(repo: Path, exc: HarnessError) -> str:
+    """Why nobody can tell a number where Git failed at the map: which commit is gone, if it is one that has a name."""
+    if exc.code != "leak_git_failed":
+        raise exc
+    if exc.detail.get("reason") == "timeout":
+        return "not clear, Git did not answer in time. Ask again"
+    with suppress(HarnessError):
+        if why := hidden(repo):
+            return why
+    return f"not clear. {parity.unreadable(repo)}".rstrip(".")
 
 
 def is_open(slot: Row) -> bool:
@@ -1164,7 +1254,7 @@ def _keep(
         with radar.open_db(config, ws) as settings:
             quiet = not radar.effective_settings(settings)["enabled"]
         rows: Row = {
-            "at:" + p.checkout: [view.part(m, p.name) for m in maps]
+            "at:" + p.checkout: [view.for_turn(m, p.name) for m in maps]
             for p in look.places
             if p.checkout
         }
@@ -1175,7 +1265,9 @@ def _keep(
         rows["reserved"] = {
             m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
         }
-        rows["look"] = dict(maps=maps, logs=look.logs, reader=view.READER)
+        rows["look"] = dict(
+            maps=maps, logs=look.logs, trees=look.trees, reader=view.READER
+        )
         facts_ = [(view.READER, oid, json.dumps(look.facts[oid])) for oid in look.used]
         with view.writing(config.state, store) as db:
             newer = "SELECT 1 FROM kept WHERE name = 'look' AND at > ?"
@@ -1208,19 +1300,37 @@ def of_workspace(
     only: str = "",
     git: Path | None = None,
 ) -> list[Row]:
-    """The maps of every repository of a workspace that has migrations, or of one of them."""
+    """The maps of every repository of a workspace that has migrations, or of one of them. Whoever changes something by
+    them needs all of them, so one that cannot be opened is refused. `each` is for whoever only shows them."""
+    maps, broken = each(config, ws, only, git)
+    for exc in broken.values():
+        raise exc
+    return maps
+
+
+def each(
+    config: paths.HarnessPaths, ws: Path, only: str = "", git: Path | None = None
+) -> tuple[list[Row], dict[Path, parity.Broken]]:
+    """These maps, and the repositories that Git cannot read, each with the reason. Any other trouble, such as a setting
+    that makes no sense, is refused all the same."""
     ws = radar.canonical_workspace(ws)
-    found: list[Row] = []
     # Where only a worktree of a repository lies here, the map is that of the repository, by either name.
     names: dict[Path, set[str]] = {}
     for at in parity.members(ws):
         main = radar.repo_owner(at) or at
         called = {n for one in (at, main) for n in (one.name, radar.repo_key(one, ws))}
         names.setdefault(main, {""}).update(called)
-    for repo, called in names.items():
-        if only in called and git in (None, parity.store(repo)):
-            found += read(config, ws, repo)
-    return found
+    asked = (repo for repo, called in names.items() if only in called)
+
+    def maps(repo: Path) -> list[Row]:
+        # Where `.git` is a folder, only reading in it shows whether Git can.
+        return read(config, ws, repo) if git in (None, parity.store(repo)) else []
+
+    found, broken = parity.apart(asked, maps)
+    for exc in broken.values():
+        if not isinstance(exc, HarnessError) or exc.code != "leak_git_failed":
+            raise exc
+    return [m for some in found.values() for m in some], broken
 
 
 def reader() -> None:
@@ -1237,18 +1347,22 @@ def reader() -> None:
     signal.signal(signal.SIGALRM, late)
     signal.alarm(READER_S)
     os.nice(19)
-    folder = Path(sys.argv[2])
     config = paths.resolve()
-    ((_, git),) = view.checkouts(folder)
-    lock = view.store(config.state, git).with_suffix(".lock")
-    files.ensure_private_dir(lock.parent, base=config.state)
+    root = config.state / "migrations"
     try:
-        with files.exclusive_lock(lock, timeout_s=0):
-            with suppress(*_ERRORS):
-                refresh_if_old(config, radar.canonical_workspace(folder))
-            of_workspace(
-                config, radar.resolve_workspace(folder, config=config), git=git
-            )
+        with files.exclusive_lock(root / "reading.lock", timeout_s=0):
+            for note in sorted(root.glob("*.pending"), key=lambda p: p.stat().st_mtime):
+                # Each repository gets a turn, even if the last one used the rest of the minute.
+                folder = Path(os.fsdecode(note.read_bytes()))
+                note.unlink(missing_ok=True)
+                for _, git in view.checkouts(folder):
+                    if view.store(config.state, git).with_suffix(".pending") != note:
+                        continue
+                    with suppress(*_ERRORS):
+                        refresh_if_old(config, radar.canonical_workspace(folder))
+                    each(
+                        config, radar.resolve_workspace(folder, config=config), git=git
+                    )
     except HarnessError as exc:
         # Another one reads already.
         if exc.code != "state_lock_busy":

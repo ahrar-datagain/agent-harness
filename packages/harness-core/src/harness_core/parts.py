@@ -26,6 +26,7 @@ from harness_core.errors import HarnessError
 from harness_core.run_service import (
     ENDINGS,
     OUTCOME,
+    USAGE,
     Outcome,
     Stop,
     elapsed,
@@ -458,6 +459,8 @@ class Gathered:
             worst,
             exit_code=codes[0] if codes else worst.exit_code,
             run=found.run,
+            cpu_us=None,
+            peak_bytes=None,
             waited_s=found.waited_s,
             ended=found.ended and all(end.ended for end in ends),
             looked=all(end.looked for end in ends),
@@ -467,7 +470,7 @@ class Gathered:
         """All parts as one run. `rest` are the tests without a result."""
         seen = results.judge(self.rows)
         failed = {*seen["not_passed"]}
-        told = ("outcome", "exit_code", "reason", "waited_s", "ran_s")
+        told = ("outcome", "exit_code", "reason", "waited_s", "ran_s", *USAGE)
 
         good = {
             name for what, name in self.rows if what in ("passed", "skipped")

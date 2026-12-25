@@ -23,14 +23,16 @@ from harness_core import files, migration_view, neighbours, t3_runs, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
-EVENTS: Final = ("PostToolBatch", "PostToolUse")
-"""Claude: once after all calls that ran side by side, and after a message was sent."""
+EVENTS: Final = ("PostToolUse",)
+"""Claude: after a card, which must not depend on whether the listener is there. What waits for a thread is brought by the listener, after each step."""
 ACP_EVENTS: Final = ("PostToolUse",)
 """Antigravity takes no text after a tool. It is kept for the next call of the model, which `scale` brings along."""
 STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = (STEP, "PostToolUse")
 SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
+CARD: Final = "request_secret"
+"""What a person types into this one goes into the vault (`vault_take`)."""
 CALLS: Final = "tool_call"
 """T3's own tool for those of its tools that an agent has not loaded. It has their name and what they are given."""
 EVERY_S: Final = 20
@@ -145,6 +147,11 @@ def _reader() -> Generator[Any]:
         raise Closed("t3_run_source_missing") from None
 
 
+def titles(ids: Collection[str]) -> dict[str, str]:
+    with _reader() as db:
+        return dict(db.execute(_TITLES, (json.dumps([*ids]),)).fetchall())
+
+
 def _seconds(text: object) -> float:
     with suppress(TypeError, ValueError):
         return datetime.fromisoformat(str(text)).timestamp()
@@ -153,6 +160,8 @@ def _seconds(text: object) -> float:
 
 def _queue(db: Any, thread: str) -> tuple[list[One], str]:
     """What waits for a thread, the oldest first, and the turn that runs there."""
+    if not db.execute(f"SELECT 1 FROM {_RUNS} INDEXED BY {_RUNS}_thread_status_idx WHERE thread_id=? AND status='queued' LIMIT 1", (thread,)).fetchone():  # fmt: skip
+        return [], ""
     found: list[One] = []
     for run, at, message, about in db.execute(_QUEUE, (thread,)).fetchall():
         held, later, ready, by, sender, machine, there, *alone, with_, first = json.loads(about)  # fmt: skip
@@ -392,9 +401,53 @@ TAIL: Final = (
 )
 
 
-def _look(
-    state: Path, me: str, room: int, now: float, always: bool, first: bool
-) -> str:
+def _desk(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import desk
+
+    return desk.between(state, me, now, begins, room)
+
+
+def _builds_on(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import desk
+
+    return desk.builds_on(state, me, now, begins, room)
+
+
+def _readings(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import readings
+
+    return readings.between(state, me, now, begins, room)
+
+
+def _handed(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import handed
+
+    return handed.between(state, me, now, begins, room)
+
+
+def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import words
+
+    return words.beside(state, me, now, begins, room)
+
+
+# What the owner has said comes first.
+BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
+    _words,
+    _readings,
+    _desk,
+    _handed,
+    _builds_on,
+)
+"""What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
+state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as
+shown only what it returns. One that fails takes nothing from the others."""
+
+
+def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool, told: list[str], later: list[Callable[[], str]] | None = None) -> str:  # fmt: skip
+    """What waits for this thread. What the others of `BESIDE` say goes into `told`: it counts as read there by then, so it is
+    said also if something goes wrong here after that. What waits is only noted here at the end, and comes again."""
+    began = time.monotonic()
     before, _ = _looked(state, me)
     if not first and 0 <= now - before < EVERY_S:
         return ""
@@ -444,6 +497,32 @@ def _look(
             # Last of all. If the time is over before, nothing counts as shown that nobody has read.
             if shown or "shown" in kept:
                 kept["shown"] = shown
+        left = room - sum(len(text) + 2 for text in [*said, *out])
+
+        def notices() -> str:
+            start = time.monotonic() if later is not None else began
+            try:
+                for tell in BESIDE:
+                    if time.monotonic() - start > migration_view.LIMIT_S / 2:
+                        break
+                    with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+                        space = left - sum(len(text) + 2 for text in told)
+                        if space > 0 and (text := tell(state, me, now, first, space)):
+                            told.append(text)
+            except migration_view.Late:
+                # Earlier notices already count as read.
+                pass
+            return "\n\n".join(told)
+
+        if later is None:
+            notices()
+        else:
+
+            def after() -> str:
+                with _kept(state, me) as locked:
+                    return notices() if locked is not None else ""
+
+            later.append(lambda: _in_time(after))
     return "\n\n".join([*said, *out])
 
 
@@ -468,7 +547,12 @@ def _helper(payload: Mapping[str, Any]) -> bool:
     )
 
 
-def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
+def at_event(
+    event: str,
+    payload: Mapping[str, Any],
+    state: Path,
+    later: list[Callable[[], str]] | None = None,
+) -> str:
     """For a hook of a T3 thread. Whatever goes wrong or takes long here, the turn goes on without this text."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
     if not me or _helper(payload) or not neighbours.switched_on():
@@ -476,25 +560,58 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     always = event in ("PostToolBatch", "PreInvocation", STEP)
     begins = event == "UserPromptSubmit" or payload.get("invocationNum") == 0
     room = ROOM["claude" if event == "PostToolBatch" else ""]
-    return _in_time(lambda: _look(state, me, room, time.time(), always, begins))
+
+    def said() -> str:
+        mine, told = "", list[str]()
+        try:
+            mine = _look(state, me, room, time.time(), always, begins, told, later)
+            mine = "\n\n".join(filter(None, (mine, _started(payload, state, me))))
+        except Exception, migration_view.Late:
+            # Both count as read by now. Whatever goes wrong after that must not take them along.
+            if not mine and not told:
+                raise
+        return "\n\n".join(filter(None, [mine, *told]))
+
+    return _in_time(said)
+
+
+_ELSEWHERE: Final = re.compile(r"\b(swctl run --name|nohup|setsid|systemd-run)\s")
+
+
+def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
+    """Whether a shell command has just started something that goes on without whoever started it. It is said once."""
+    calls: object = payload.get("tool_calls") or [payload]
+    for call in cast(list[object], calls) if isinstance(calls, list) else ():
+        _, args = _asked(cast(Row, call)) if isinstance(call, dict) else ("", {})
+        command = args.get("command")
+        if isinstance(command, list):
+            command = " ".join(map(str, cast(list[object], command)))
+        if isinstance(command, str) and _ELSEWHERE.search(command):
+            from harness_core import handed
+
+            return handed.hint(state, me, time.time()) if "harness handed" not in command else ""  # fmt: skip
+    return ""
 
 
 # ---- Whoever has sent one -----------------------------------------------------------------------------------------------
 
 
-def _answer(said: object, deep: int = 0) -> Row:
+_SENT: Final = frozenset({"delivery", "threadId"})
+
+
+def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
     """What T3 has answered, however the provider hands it on."""
     if isinstance(said, dict):
         row = cast(Row, said)
-        if "delivery" in row and "threadId" in row:
+        if has <= row.keys():
             return row
         said = [*row.values()]
     if isinstance(said, str) and said.lstrip()[:1] in ("{", "["):
         with suppress(ValueError, RecursionError):
-            return _answer(json.loads(said), deep + 1) if deep < 5 else {}
+            return _answer(json.loads(said), deep + 1, has) if deep < 5 else {}
     if isinstance(said, list) and deep < 5:
         for one in cast(list[object], said):
-            if found := _answer(one, deep + 1):
+            if found := _answer(one, deep + 1, has):
                 return found
     return {}
 
@@ -535,8 +652,11 @@ def _why(before: list[One], me: str, mode: object, now: float) -> str:
     return "T3 does not say why. Most often its turn has only just begun"
 
 
-SEES: Final = "The recipient sees it at its next step, you need do nothing. If it must become part of the turn now, this call does it:"
-MAY: Final = "Whether the recipient sees it before its turn ends cannot be known here. This call makes it part of the turn now:"
+_NOW: Final = "Only if it cannot wait, this call makes it part of the turn now. It fails if the recipient has taken it in meanwhile:"
+SEES: Final = f"The recipient sees it at its next step, you need do nothing. {_NOW}"
+MAY: Final = (
+    f"Whether the recipient sees it before its turn ends cannot be known here. {_NOW}"
+)
 
 
 OWN: Final = "It gets a turn of its own after the present one, and cannot be made part of that. You need do nothing."
@@ -605,6 +725,14 @@ def _elsewhere(state: Path, machine: str, thread: str) -> bool:
             said = own(db, machine).get(THREADS, (0, {}))[1]
             return thread in said.get("waits", {}).get("reads", ())
     return False
+
+
+def after_sent(payload: Mapping[str, Any], state: Path) -> str:
+    """The same for the listener. What went through T3's own `tool_call` has a hook of its own, together with the cards."""
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    if not me or not str(payload.get("tool_name")).endswith(SENDS) or not neighbours.switched_on():  # fmt: skip
+        return ""
+    return _in_time(lambda: _sent(payload, state, me, time.time()))
 
 
 # ---- For all machines ---------------------------------------------------------------------------------------------------
@@ -681,19 +809,24 @@ def brief(rows: Collection[Row], now: float, most: int = 3) -> list[str]:
 def hook() -> None:
     """After a step of Claude or Codex, and after a message was sent. It can only say something, and never stops anything."""
     event, state = sys.argv[2], Path(sys.argv[3]).parent
-    acp = sys.argv[4:] == ["acp"]
+    # Behind it stands whose hook it is, where that counts (`review_hooks.entry`).
+    acp = sys.argv[4:5] == ["acp"]
+    agent = "".join(sys.argv[5 if acp else 4 :][:1])
     payload: Row = {}
     with suppress(ValueError, RecursionError):
         said: object = json.load(sys.stdin.buffer)
         payload = cast(Row, said) if isinstance(said, dict) else {}
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    text = ""
+    later = text = ""
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
+    elif (asked := _asked(payload))[0].endswith(CARD):
+        got = [payload.get("tool_response"), payload.get("result")]
+        later = text = _card(asked[1], got, payload, agent)
     elif me and neighbours.switched_on():
-        text = _in_time(lambda: _sent(payload, state, me, time.time()))
-        if acp and text and not _helper(payload):
-            _in_time(lambda: _later(state, me, text))
+        later = text = _in_time(lambda: _sent(payload, state, me, time.time()))
+    if acp and later and not _helper(payload) and neighbours.switched_on():
+        _in_time(lambda: "" if tell(state, me, later) else "")
     from harness_core import inbox
 
     if acp:
@@ -703,10 +836,28 @@ def hook() -> None:
         inbox.emit("waiting", payload, inbox.context(name, False, text))
 
 
-def _later(state: Path, me: str, text: str) -> str:
-    """Antigravity reads it at the next call of the model, which comes right after this one."""
-    with _kept(state, me) as kept:
-        if kept is not None:
-            kept["notes"] = [*kept.get("notes", []), text][-3:]
-            _next(state, me, time.time(), False)
+def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:
+    from harness_core import vault_take
+
+    # Antigravity names the folders of its window, and the hook runs in none of them.
+    folders = cast(list[object], payload.get("workspacePaths") or [""])
+    for one in ("files", "file", "secretRef"):
+        # A provider can have a status of its own around it, so that alone is not the answer of the card.
+        if got := _answer(said, has=frozenset({"status", one})):
+            return vault_take.card(
+                args, got, str(payload.get("cwd") or folders[0]), agent
+            )
     return ""
+
+
+def tell(state: Path, me: str, text: str) -> bool:
+    """Say something to this thread at its next step: from a program of ours beside it that has just finished, or because
+    Antigravity takes no text after a tool and reads it at the next call of the model, which comes right after."""
+    for _ in range(30 if me else 0):
+        with _kept(state, me) as kept:
+            if kept is not None:
+                kept["notes"] = [*kept.get("notes", []), text][-3:]
+                _next(state, me, time.time(), False)
+                return True
+        time.sleep(0.1)
+    return False

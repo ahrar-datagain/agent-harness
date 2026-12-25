@@ -79,8 +79,8 @@ def look(
     for all of them together, and three in each checkout that nothing else keeps.
     """
     root, head = Path(repo["path"]), repo["head_oid"]
-    made = defaultdict[str, list[landings.Landing | landings.Published]](list)
-    for row in records.made:
+    made = defaultdict[str, list[landings.Landing]](list)
+    for row in records.begun:
         made[row.source_oid].append(row)
     branches = [b for b in branches if b["oid"] in made]
     if not branches:
@@ -88,14 +88,14 @@ def look(
     trees: dict[str, str] = {}
     try:
         moves = _moves(repo, branches)
-        ids = {i for x in records.made for i in (x.source_oid, x.commit, x.onto)}
+        ids = {i for x in records.begun for i in (x.source_oid, x.commit, x.onto)}
         ids |= {i for x in moves.values() for after, had in x for i in (after, *had)}
         held = parity.reached(root, head, ids - {""}, trees=trees)
     except HarnessError, OSError, ValueError:
         # That is no "no", so what is known to have landed is named all the same.
-        done = {x.source_oid for x in (*records.landed, *records.published)}
+        done = {x.source_oid for x in records.landed}
         return [Left(b, [], "", _UNSAID, []) for b in branches if b["oid"] in done]
-    rows = [x for x in records.made if x.commit in held]
+    rows = [x for x in records.begun if x.commit in held]
     # The newest landing first: there is not always the time for all of them.
     applied = [
         x.source_oid
@@ -160,11 +160,9 @@ def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
     return found
 
 
-def _unproven(rows: Sequence[landings.Landing | landings.Published]) -> str:
+def _unproven(rows: Sequence[landings.Landing]) -> str:
     """Why these rows do not say that the source was landed here and is finished with."""
-    if any(isinstance(x, landings.Published) for x in rows):
-        return "It was published together with others, and not landed here."
-    if any(isinstance(x, landings.Landing) and (x.applied or x.older) for x in rows):
+    if any(x.applied or x.older for x in rows):
         return _OLDER
     return (
         "That landing was cut off. To land it again finishes it, and removes nothing."
@@ -175,7 +173,7 @@ def _lost(
     root: Path,
     head: str,
     trees: Mapping[str, str],
-    rows: Sequence[landings.Landing | landings.Published],
+    rows: Sequence[landings.Landing],
     sources: Mapping[str, tuple[str, list[_Move]]],
     workspace: Path,
 ) -> dict[str, str]:

@@ -1,4 +1,4 @@
-"""Manage opt-in compaction checkpoints and logical-point advice for Claude Code."""
+"""Manage compaction checkpoints and logical-point advice for Claude Code."""
 
 import argparse
 import json
@@ -20,6 +20,8 @@ MARKER = "agent-harness-compact-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from harness_core.compact import hook; hook()"
 DEFAULTS = {"soft": 250_000, "step": 75_000}
 RESERVE = 33_000
+WINDOW = 700_000
+"""When Claude sums up a conversation, where its settings don't say it. A smaller window of a model counts first."""
 
 
 def entry(
@@ -171,7 +173,7 @@ def for_home(
         print("Missing, changed or interrupted. Inspect harness compact show.")
         return False
     print(
-        f"Four entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
+        f"Three entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
     )
     configured = windows(path)
     for name, window in configured:

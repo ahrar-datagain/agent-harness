@@ -217,28 +217,6 @@ def unescape(value: str) -> str:
     return _ESCAPED.sub(r"\1", value)
 
 
-_ENTITY = re.compile(
-    r"\\[\\&]|&(?:#(?:[0-9]{1,7}|[Xx][0-9a-fA-F]{1,6})|[A-Za-z][A-Za-z0-9]*);"
-)
-
-
-def decode_entities(prose: str) -> str:
-    """Decode once in visible prose, after all offset-based markup decisions."""
-    if "&" not in prose:
-        return prose
-    import html.entities
-
-    def decode(match: re.Match[str]) -> str:
-        value = match[0]
-        if value[0] == "\\":
-            return value[1:]
-        if value.startswith("&#"):
-            return html.unescape(value)
-        return html.entities.html5.get(value[1:], value)
-
-    return _ENTITY.sub(decode, prose)
-
-
 def _regions(text: str) -> list[Span]:
     initial = sorted(_structure(text), key=lambda item: item.start)
     if "<!--" not in text:

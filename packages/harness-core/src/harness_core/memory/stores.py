@@ -26,10 +26,11 @@ import contextlib
 import json
 import os
 import re
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, cast
+from typing import Any, Final, cast
 
 from harness_core import actor, files, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
@@ -60,6 +61,32 @@ _UNSAFE: Final = {
 
 
 @dataclass(frozen=True)
+class Origin:
+    """The machine that keeps the machine-wide notes of all, as far as this one has heard from it."""
+
+    name: str
+    at: float
+    """When it has said last which notes hold. 0: never."""
+    why: str = ""
+    """Why it has said nothing since."""
+    vouched: frozenset[tuple[str, str]] = frozenset()
+    """The notes that it has screened, each with the number of its text. No other file in the copy is given."""
+
+    @property
+    def behind(self) -> str:
+        """What has to be known of a copy when that machine could not be asked. Empty where all is well."""
+        if not self.why:
+            return ""
+        from harness_core import neighbours
+
+        known = f"for {neighbours.since(time.time() - self.at)}" if self.at else "ever"
+        return (
+            f"{self.name} keeps the notes of all machines, and has given none {known}: {self.why}. What it has said since is"
+            " not in this answer"
+        )
+
+
+@dataclass(frozen=True)
 class Store:
     scope: str
     """``project`` or ``machine``."""
@@ -79,6 +106,15 @@ class Store:
     gives away: neither what is in it, nor where its main checkout is."""
     base: Path | None = None
     """No name on the way from here down to ``folder`` may be a link. Without it only ``folder`` itself may not."""
+    origin: Origin | None = None
+    """The other machine whose notes these are. What is here is a copy, and nobody changes it here."""
+    link: Path | None = None
+    """The path that leads to ``folder``, where that is another one after every change."""
+
+    @property
+    def path(self) -> Path:
+        """Where people find these notes, also tomorrow."""
+        return self.link or self.folder
 
     @property
     def why(self) -> str:
@@ -350,6 +386,57 @@ def machine_store(
             rules=policy or MemoryPolicy(),
             base=config.state,
         )
+
+
+def copied(config: paths.HarnessPaths) -> dict[str, Any]:
+    """What the other machine has said about the notes of which a copy lies here (`shared_notes`). Nothing, if that cannot
+    be read: the next visit writes it anew."""
+    with contextlib.suppress(OSError, HarnessError):
+        said: object = files.read_state(copy_folder(config).parent / "said.json")
+        if isinstance(said, dict):
+            return cast(dict[str, Any], said)
+    return {}
+
+
+def copy_folder(config: paths.HarnessPaths) -> Path:
+    """Where people find the copy. It is a link to its newest state, each of which is a folder beside it."""
+    return config.memory_dir / "machine" / "copy" / "notes"
+
+
+def _keeper(config: paths.HarnessPaths) -> tuple[str | None, str]:
+    """The other machine that is set to keep the notes of all, or why there is none. None for the name if it is this one:
+    then its own notes are those of all, and no copy counts."""
+    # Only for whoever asks for these notes.
+    from harness_core import machines, neighbours
+
+    try:
+        name = machines.keeper(machines.load(config))
+    except HarnessError as exc:
+        return "", f"host.toml here is wrong ({exc.code})"
+    if name and name == neighbours.name_here(config.state):
+        return None, ""
+    return name, "" if name else "no machine is set any more to keep them"
+
+
+def copy_store(config: paths.HarnessPaths, policy: MemoryPolicy | None = None) -> Store:
+    """The machine-wide notes that another machine keeps for all, as they were at its last whole answer."""
+    said, link = copied(config), copy_folder(config)
+    name, why = _keeper(config)
+    from_, at = str(said.get("from", "")), said.get("at", 0)
+    store = Store("machine", link, False, rules=policy or MemoryPolicy())
+    store = replace(store, base=config.state, link=link)
+    if name is None or not (at or name):
+        return store
+    if not at:
+        why = str(said.get("why", "")) or "it has not been asked yet"
+        return replace(store, origin=Origin(name, 0, why))
+    if name and name != from_:
+        why = f"now {name} is set to keep them, and has not answered yet"
+    vouched = frozenset((str(rel), str(sha)) for rel, sha, *_ in said["notes"])
+    origin = Origin(from_, at, why or str(said.get("why", "")), vouched)
+    folder = link.parent / str(said["in"])
+    with files.open_dir_below(folder, base=config.state) as opened:
+        return replace(store, folder=folder, present=opened is not None, origin=origin)
 
 
 def roots(workspace: Path) -> list[Path]:

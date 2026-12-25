@@ -16,8 +16,8 @@ session. Video review alone does not open a browser.
 
 Version 4 adds [Scale Architect](../skills/scale-architect/SKILL.md).
 Trace substantial changes through the full workflow and check costs as
-data grows. The optional [hooks and evidence checks](scale.md) have
-their own setup. Adding rules never installs hooks.
+data grows. [Hooks and evidence checks](scale.md) come with the
+installation. Adding rules never installs hooks.
 
 Version 5 makes host Chrome the default for ordinary work and tests.
 When the user or project has already selected the host, skip the recording
@@ -32,7 +32,17 @@ it there for frontend work. The choice of a browser stays as it was.
 
 Version 6 tells agents to look in the [daily text](history.md) before
 they ask a person again. It applies only to a session that begins with the
-`History:` line, so where the nightly run is on and for those it is open to.
+`History:` line, so where the daily text has settings and for those it is open to.
+
+Version 8 tells agents to look in the [vault](vault.md) before they ask a
+person for a password, a key or an address, to put in what they are given,
+and to use it by its name. An agent that the vault refuses asks its lead. If
+your own instructions forbid agents every password, change that line too, or
+they will go on asking. Install this version of the harness first: with an
+older one, which has no `harness vault`, agents ask as before.
+
+Version 9 names the command that [signs in](vault.md#sign-in-with-a-name) with a name of the
+vault and hands over the session.
 
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
@@ -71,7 +81,7 @@ uv run harness onboard
 uv run harness doctor
 ```
 
-`onboard` also installs or repairs skill links. For rules it updates only an intact, older block and names each change. It never adds the first block. `doctor` reports what it finds. Start a new agent session to pick up changes.
+`onboard` also installs or repairs skill links. For rules it updates only an intact, older block and names each change. It never adds the first block. `harness doctor --fix` updates such a block in the same way. `doctor` reports what it finds. Start a new agent session to pick up changes.
 
 ## Remove the rules
 

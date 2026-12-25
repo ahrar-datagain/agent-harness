@@ -1,5 +1,0 @@
-{
-"15.r.store-stale":[{"operation":"create","expected_revision":0,"sequence":1},{"operation":"invalidate","expected_revision":1,"sequence":2},{"operation":"append","expected_revision":1,"sequence":3}],
-"15.g.store-retry":[{"operation":"create","expected_revision":0,"sequence":1},{"operation":"retry","expected_revision":0,"sequence":1}],
-"15.n.store-partial":[{"operation":"create","expected_revision":0,"sequence":1},{"operation":"fragment","expected_revision":1,"sequence":2},{"operation":"rebuild","expected_revision":1,"sequence":2}]
-}

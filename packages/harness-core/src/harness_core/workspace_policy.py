@@ -45,9 +45,11 @@ TABLES = frozenset(
         "handoff",
         "verify",
         "memory",
+        # Of a command that is gone. A project that still has it must not lose all its other settings.
         "candidate",
         "migrations",
         "neighbours",
+        "copies",
         "pull_requests",
         "walks",
     }
@@ -662,6 +664,7 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             except HarnessError as exc:
                 if exc.detail.get("reason") not in {
                     "unresolved_remote_line",
+                    "unreadable_remote_line",
                     "ref_inventory_unavailable",
                     "missing_repository_scope",
                 }:
@@ -679,10 +682,6 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import handoff_interval
 
             handoff_interval.validate_handoff(doc["handoff"])
-        if "candidate" in doc:
-            from harness_core import candidate_results
-
-            candidate_results.validate(doc["candidate"])
         if "migrations" in doc:
             from harness_core import migration_map
 
@@ -691,6 +690,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import neighbours
 
             neighbours.validate(doc["neighbours"])
+        if "copies" in doc:
+            from harness_core import copies_allowed
+
+            copies_allowed.validate(doc["copies"])
         if "pull_requests" in doc:
             from harness_core import pulls
 

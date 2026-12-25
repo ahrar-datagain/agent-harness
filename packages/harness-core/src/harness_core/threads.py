@@ -6,10 +6,13 @@ import json
 import os
 import re
 import sqlite3
+import time
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import paths, t3_runs
@@ -24,6 +27,7 @@ HEARD_S: Final = 86_400
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _RUNS: Final = "orchestration_v2_projection_runs"
+_REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _PROJECTS: Final = "projection_projects"
 _LINKS: Final = "peer_environment_links"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
@@ -35,8 +39,11 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     ),
     _RUNS: {
         **dict.fromkeys(("thread_id", "status", "requested_at"), "TEXT"),
-        **{"completed_at": "TEXT", "ordinal": "INTEGER"},
+        **{"completed_at": "TEXT", "ordinal": "INTEGER", "payload_json": "TEXT"},
     },
+    _REQUESTS: dict.fromkeys(
+        ("thread_id", "kind", "status", "created_at", "payload_json"), "TEXT"
+    ),
     _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), "TEXT"),
 }
 # Not every T3 has these. Without them only the advice for new work knows less.
@@ -51,6 +58,8 @@ _INDEXES: Final = {
     # Only what somebody wrote to a thread is in this one. Its own answers are the many.
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+    # Without it each thread would cost a look at all questions that were ever asked.
+    _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
 
 
@@ -59,8 +68,31 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
-# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says
-# where it went.
+def began(row: str) -> str:
+    """Whether a turn has begun. A message that waits in the queue has none yet, and one that was taken out of it never had."""
+    # SQLite may read the second half of an AND first, and what is no JSON would end the whole question there.
+    never = f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, '$.startedAt') IS NULL ELSE 0 END"
+    return f"CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN NOT {never} ELSE 1 END"
+
+
+# The newest turn that has begun says whether the thread works. Only of a thread without any it is all there is.
+_LATEST: Final = f"""
+    coalesce((SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+               WHERE x.thread_id = o.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1),
+             (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
+"""
+# T3 has a word for a turn that waits for a person, and never uses it: with a question open the turn is `running`, or it is
+# over already. It is over if the agent asks and ends its turn. With `message` a turn that runs goes on without the answer. A
+# question of an earlier turn stays open for weeks, and its thread has gone on since.
+_ASKED: Final = f"""
+    EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
+             WHERE q.thread_id = o.thread_id AND q.status = 'pending' AND q.kind = 'user_input'
+               AND CASE WHEN r.status = 'running' THEN coalesce({_json("q", "responseCapability.type")}, '') <> 'message'
+                        ELSE r.status IN ('completed', 'interrupted')
+                             AND q.created_at >= coalesce({_json("r", "startedAt")}, r.requested_at) END)
+"""
+# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says where it
+# went. Most often somebody closes that old entry soon, and T3 still says it then, also of a deleted one.
 _OPEN: Final = f"""
     WITH open AS MATERIALIZED (
       SELECT t.thread_id, t.project_id, t.title,
@@ -68,13 +100,12 @@ _OPEN: Final = f"""
              {_json("t", "handoff.state", "handoff.environmentId", "handoff.threadId")} gone,
              {_json("t", "updatedAt")} updated
         FROM {_THREADS} t
-       WHERE {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
-         AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
+       WHERE {_json("t", "handoff.state")} = 'departed' OR {_json("t", "archivedAt")} IS NULL
+         AND {_json("t", "deletedAt")} IS NULL AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
-           r.status, r.requested_at, r.completed_at
+           CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END, r.requested_at, r.completed_at
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
-      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = (
-           SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id)
+      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}
 """
 _HEARD: Final = f"""
     SELECT m.thread_id, {_json("m", "senderThreadId")} here, {_json("m", "linkedSender.threadId")} there,
@@ -109,6 +140,18 @@ class Thread(NamedTuple):
     ticket: str
 
 
+RESTS: Final = frozenset(("completed", "interrupted", "new"))
+"""How T3 calls the last turn of a thread that rests. One that has just moved has had no turn at its new place."""
+WAITS: Final = "waiting"
+"""Who waits for a person: for the answer to a question, or for the click that moves them. After the click, a message to them
+keeps them here, and what they do before it stays behind."""
+CLICK_S: Final = 86_400
+"""A card that nobody has pressed for so long counts as forgotten, and its thread as one that rests."""
+
+_MOVED: Final = 2000
+"""So many threads that have left are followed, those that left last. T3 keeps the entry of each one for ever."""
+
+
 class Look(NamedTuple):
     machine: str
     threads: list[Thread]
@@ -118,6 +161,8 @@ class Look(NamedTuple):
     heard: dict[tuple[str, Address], float]
     # Why T3 could not be read. Empty if it was.
     trouble: str = ""
+    # When something last happened to a thread that has left: that it left, or that somebody closed its old entry.
+    left: Mapping[str, float] = MappingProxyType({})
 
 
 def machine() -> str:
@@ -169,6 +214,27 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
     )
 
 
+def _going() -> set[str]:
+    """Which threads rest here only until they are gone, as `harness move` has written it down. T3 itself knows nothing of a
+    card before somebody has pressed it."""
+    # Hooks ask as well, and all of `move` would take them a fifth of their time.
+    from harness_core import move_there
+
+    since, going, files = time.time() - CLICK_S, set[str](), list[Path]()
+    with suppress(OSError, HarnessError):
+        files += (paths.resolve().state / "moves").glob("*.json")
+    for file in files:
+        # One can go meanwhile, or be damaged, and all others count.
+        with suppress(OSError):
+            # What was written longer ago is over, so of a thousand moves only the last few are read.
+            its = move_there.read(file) if file.stat().st_mtime > since else {}
+            leaves = its.get("stage") in ("sending", "sent", "leaving", "card")
+            at = its.get("at")
+            if leaves and isinstance(at, int | float) and at > since:
+                going.add(str(its.get("thread")))
+    return going
+
+
 def look(since: float) -> Look | None:
     """All of it at one moment, with the messages since then. None if there is no T3 here."""
     if not (here := machine()):
@@ -190,27 +256,38 @@ def look(since: float) -> Look | None:
         )
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
+    left: dict[str, float] = {}
+    going = _going() if rows else set[str]()
     for row in rows:
         about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
         state, machine_, thread = json.loads(row[5] or "[null, null, null]")
         if state == "departed":
             if isinstance(machine_, str) and isinstance(thread, str):
                 moved[row[0]] = (machine_, thread), str(about[0] or "")
+                left[row[0]] = _seconds(row[6])
             continue
-        found.append(_thread(row, about))
+        one = _thread(row, about)
+        if one.state in RESTS and (one.id in going or state in ("pending", "departing")):  # fmt: skip
+            one = one._replace(state=WAITS)
+        found.append(one)
+    last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
+    moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
     heard: dict[tuple[str, Address], float] = {}
     for to, local, linked, machine_, when in wrote:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
         heard[to, sender] = max(heard.get((to, sender), 0.0), _seconds(when))
-    return Look(here, found, moved, heard)
+    return Look(here, found, moved, heard, left=left)
 
 
 def follow(moved: Mapping[Address, Address], address: Address) -> Address:
-    """Where a thread is now, however often it moved."""
-    seen = {address}
-    while (then := moved.get(address)) and then not in seen:
-        seen.add(address := then)
-    return address
+    """Where a thread is now, however often it moved. T3 gives it a new ID each time, also on its way back, so this comes to
+    an end. If a list of another machine leads in a circle all the same, a thread stays under the address that it has."""
+    now, seen = address, {address}
+    while then := moved.get(now):
+        if then in seen:
+            return address
+        seen.add(now := then)
+    return now
 
 
 def _tables(said: object) -> list[dict[str, Any]]:
@@ -276,3 +353,21 @@ def for_work() -> tuple[list[tuple[str, str]], list[str]]:
                     WHERE deleted_at IS NULL AND archived_at IS NULL AND workspace_root <> ''"""
     links = ask(_LINKS, f"SELECT environment_id FROM {_LINKS} ORDER BY environment_id")
     return [(a, b) for a, b in ask(_PROJECTS, projects)], [id_ for (id_,) in links]
+
+
+def about(thread: str) -> tuple[str, dict[str, Any]]:
+    """The project of one thread of this machine, by its ID, and the model that it works with. Empty if it isn't here."""
+    names = ("thread_id", "project_id", "payload_json")
+    columns: dict[str, Mapping[str, str]] = {_THREADS: {one: "TEXT" for one in names}}
+    asked = f"""SELECT t.project_id, {_json("t", "modelSelection")} FROM {_THREADS} t WHERE t.thread_id = ?"""
+    with suppress(OSError, sqlite3.Error, HarnessError, ValueError):
+        with t3_runs.table_reader(
+            columns, {}, functions=("json_valid", "json_extract")
+        ) as db:
+            row = db.execute(asked, (thread,)).fetchone()
+        if row:
+            model: object = json.loads(row[1] or "{}")
+            return str(row[0]), cast(dict[str, Any], model) if isinstance(
+                model, dict
+            ) else {}
+    return "", {}

@@ -17,36 +17,39 @@ harness history nightly                     # shows the timer; --apply writes it
 **This text is for reading and searching. Something can be missing in it.** The source has the last word:
 T3, or the session's file while it exists. Finding nothing does not prove that nothing was said.
 
-## Set it up
+## Its settings
 
-Create `history.toml` in the harness's configuration folder (`~/.config/agent-harness`):
+Each installation switches it on where systemd is, and writes the time zone of the machine down. The first run comes the next
+night. **On a Mac** write the file yourself, and have launchd start `harness history write` once a day. Everything but the time
+zone has a default in `history.toml`, in the harness's configuration folder (`~/.config/agent-harness`):
 
 ```toml
 time_zone = "Europe/Berlin"     # required: it decides where a day ends
 dir = "~/notes/history"         # optional: the default is history-text/ in the harness's state folder
 nightly = "06:00"               # optional: when the nightly run starts, in time_zone
-readers = ["claude", "shell"]   # optional, and this is the default: who may search. Also codex, antigravity, any
+readers = ["any"]               # who may search. Without this line: claude and shell
 ```
 
 `readers` says who gets an answer from `find`, sees what `forget` would remove, reads in `status` which sources have
 gaps, and hears of the text at session start, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
-holds what was said for every client, so other providers get it only if you name them. This decides what the
+holds what was said for every client. An installation that writes this file lets every provider read it. This decides what the
 command hands out, not who can open the files: every agent runs as the same user.
 
-Then run `harness history write` once. The first run reads everything and can take an hour. You can stop it at
+The first run reads everything and can take an hour. `harness history write` begins it at once. You can stop it at
 any time with Ctrl+C, and the next run goes on. **Until one run has gone through every source, `find` shows
 nothing** and says so: a password can stand in the text by then that only a later source names as one. After
-that, `harness history nightly --apply` keeps the text up to date.
+that, the nightly run keeps the text up to date. It gives way to [heavy work](room.md) that has the machine for itself, and
+comes again later.
 
 `time_zone` cannot change once text exists. To change it, choose a new `dir` and write the text again.
 
 ## How agents come upon it
 
-Where the nightly run is switched on, every session begins with one line: that there is such a text, up
+Where there are settings, every session begins with one line: that there is such a text, up
 to which night, and the command to search it. A [lead's hand-off](coordination.md) carries the same line,
 and the [shared rules](shared-rules.md) tell agents who see it to look there before they ask a
-person again. Without the nightly run nothing is said, and nothing to an agent that
-[`readers`](#set-it-up) leaves out.
+person again. Without settings nothing is said, and nothing to an agent that
+[`readers`](#its-settings) leaves out.
 
 ## What lies in the folder
 
@@ -129,7 +132,7 @@ the list of known secrets is lost, or if T3 stores its messages in another shape
 
 The timer belongs to the systemd of this user. It has the lowest priority and a limit of two hours. If T3
 is busy, the run ends with status 75 and is tried again after 20 minutes, three times. With another
-scheduler, call `harness history write` once a night. The line at session start then stays away.
+scheduler, such as launchd on a Mac, call `harness history write` once a night. The line at session start is there too.
 
 ## What the text may hold
 
@@ -189,6 +192,8 @@ source is gone could come back in the clear. Bring back a good copy. If there is
 source had named that is gone is not known any more.
 
 When a new version of the harness knows more kinds of secrets, the next run goes through all files once.
+When it takes other words from a source or compares them in another way, the next run reads the sources again:
+only those of T3, Codex or Claude if just the part for that one changed, otherwise all.
 
 ## What goes in
 
@@ -215,10 +220,20 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 - lines that somebody typed outside T3 in a session of T3. Claude marks them. Codex does not, so in a
   session that T3 began they are missing.
 
-A message that T3's thread already has, or one of the sessions from which this one was forked, with the same id,
-speaker and words, is not written again. Otherwise it stands twice. A session that T3 ran without a thread is
-left out, and `status` counts it. A thread deleted in T3 does not come back through its session or the helpers
-of that one, also if a file between them is gone. What was written of them before counts as gone, like the thread.
+What T3's thread of a session already has, with the same id, speaker and words, is not written again.
+
+A fork begins with all that the other session had until then. That is left out too, as long as the text of the
+other one has it: with the same id and words, and from before the fork began. From the first message on that is
+not there, everything is written. Codex also marks what it copied for a helper, but in older files it marks
+everything, also what the helper said. So nothing is left out for that mark. In doubt a message stands twice,
+and none is missing.
+
+What a helper of Claude inside T3 remarks between two steps is missing if T3 does not have it. Its brief and
+its report are there.
+
+A session that T3 ran without a thread is left out, and `status` counts it. A thread deleted in T3 does not
+come back through its session or the helpers of that one, also if a file between them is gone. What was
+written of them before counts as gone, like the thread.
 
 ## Forgetting
 

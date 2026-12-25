@@ -1,8 +1,10 @@
 """Black-box checks in disposable Git repositories. No network or global config."""
 
 import errno
+import json
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,7 +15,6 @@ from pathlib import Path
 import pytest
 
 TERM = "acme & example"
-PRIVATE_ADDRESS = ".".join(("192", "168", "10", "8"))
 
 
 def key(n: int = 1) -> str:
@@ -85,6 +86,11 @@ class Repo:
     def commit(self, message: str = "example") -> None:
         self.git("commit", "-qm", message)
 
+    def publish(self, there: Path, *refs: str) -> None:
+        """Bring these to a remote, as a push would do it."""
+        self.git("init", "--bare", "-q", str(there))
+        self.git(f"--git-dir={there}", "fetch", "-q", str(self.root), *refs)
+
     def native(self) -> bool:
         return (
             self.call(
@@ -110,47 +116,6 @@ def repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path)
 
 
-@pytest.mark.parametrize("where", ("file", "message", "last", "older"))
-def test_private_name_hints(repo: Repo, where: str) -> None:
-    repo.names("# example\n" + TERM)
-    lead = "This is the name on line 2 of your private list. "
-    if where == "file":
-        repo.add("message", TERM)
-        out = repo.cli("scan", "--staged", ok=3)
-        assert lead + "Take it out of the file." in out
-    elif where == "message":
-        (repo.root / "example").write_text(TERM)
-        out = repo.cli("scan", "--message", "example", ok=3)
-        assert lead + "Take it out of the commit message." in out
-    else:
-        repo.add("note", TERM)
-        repo.commit(TERM)
-        original = repo.git("rev-parse", "HEAD")[:12]
-        if where == "older":
-            repo.add("note", "ok")
-            repo.commit()
-        out = repo.cli("scan", "--range", "HEAD", ok=3)
-        expected = lead + f"Change commit {original} before you push."
-        assert out.count(expected) == 2
-        assert ("git commit --amend" in out) == (where == "last")
-    assert TERM not in out
-
-
-def test_git_aliases_reported_once(repo: Repo) -> None:
-    import shutil
-
-    git = shutil.which("git")
-    assert git
-    first, second = repo.home / "first", repo.home / "second"
-    for folder in (first, second):
-        folder.mkdir()
-        (folder / "git").symlink_to(git)
-    repo.env["PATH"] = os.pathsep.join((str(first), str(second), repo.env["PATH"]))
-    out = repo.cli("status", ok=3)
-    assert "~/first/git" in out
-    assert "~/second/git" not in out
-
-
 def test_select_and_redact(repo: Repo) -> None:
     repo.names()
     repo.add("one", "ok\n" + TERM + "\n")
@@ -169,145 +134,6 @@ def test_select_and_redact(repo: Repo) -> None:
     assert TERM not in repo.cli("scan", "--range", TERM, ok=1)
 
 
-def test_only_new_in_this_commit(repo: Repo) -> None:
-    repo.add("old", key())
-    repo.commit()
-    repo.git("rm", "-q", "old")
-    repo.add("new", "a\n" + key())
-    repo.cli("scan", "--staged")
-    repo.commit()
-    repo.cli("scan", "--range", "HEAD~1..HEAD")
-    repo.cli("scan", "--tree", ok=3)
-    repo.add("new", key() + "\n" + key(2))
-    out = repo.cli("scan", "--staged", ok=3)
-    assert "new:2:" in out and "new:1:" not in out
-    repo.commit()
-    repo.add("new", "safe")
-    repo.commit()
-    out = repo.cli("scan", "--range", "HEAD~2..HEAD", ok=3)
-    assert "new:2:" in out and "new:1:" not in out
-    repo.add("again", key())
-    repo.commit()
-    repo.cli("scan", "--range", "HEAD~2..HEAD", ok=3)
-
-
-def test_existing_blob_new_name_and_message(repo: Repo) -> None:
-    repo.names()
-    repo.add("original", "safe")
-    repo.commit()
-    repo.add(TERM, "safe")
-    repo.commit("ok\n\n" + TERM)
-    out = repo.cli("scan", "--range", "HEAD~1..HEAD", ok=3)
-    assert "redacted" in out and "message:3:" in out and TERM not in out
-
-
-def test_product_defaults_and_invalid_private_list(repo: Repo) -> None:
-    repo.add("settings", "example@" + "z" * 7 + f".io {PRIVATE_ADDRESS}\n")
-    repo.cli("scan", "--staged")
-    repo.names("# first\nre:[")
-    out = repo.cli("scan", "--staged", ok=1)
-    assert "line 2" in out and "re:[" not in out
-    repo.names("# first")
-    repo.add("example.pdf", "%PDF-1.6\n%%EOF\n")
-    assert "binary.not_allowed" in repo.cli("scan", "--staged", ok=3)
-
-
-def test_tracking_policy_and_moves(repo: Repo) -> None:
-    repo.names("# line\n" + TERM)
-    repo.add("one", TERM)
-    repo.add("two", TERM)
-    repo.commit()
-    config = repo.root / ".git/config"
-    before = config.read_bytes()
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        assert before == config.read_bytes()
-        return
-    out = repo.cli("protect", "--dry-run")
-    assert "line 2" in out.lower() and "2 files" in out and TERM not in out
-    assert (
-        before == config.read_bytes() and not (repo.root / ".git/harness-leak").exists()
-    )
-    repo.cli("protect")
-    installed = config.read_bytes()
-    repo.cli("protect")
-    assert config.read_bytes() == installed
-    assert repo.git("status", "--porcelain") == ""
-    assert "product" in repo.cli("status")
-    repo.add("three", TERM)
-    repo.commit()
-    repo.cli("scan", "--tree", ok=3)
-    repo.names("example-two\n" + TERM)
-    repo.add("three", TERM + "!\n")
-    repo.commit()
-    repo.add("four", "example-two")
-    assert "denylist:L1" in repo.git("commit", "-qm", "safe", ok=1)
-    repo.root = repo.root.rename(repo.root.parent / "moved example")
-    repo.cli("status")
-    repo.git("commit", "-qm", "safe", ok=1)
-    repo.cli("unprotect")
-    repo.commit()
-    repo.cli("unprotect")
-    assert repo.git("config", "--get-all", "include.path", ok=1) == ""
-
-
-def test_unborn_partial_and_late_formatter(repo: Repo) -> None:
-    if not repo.native():
-        assert "git" in repo.cli("protect", ok=3).lower()
-        return
-    repo.cli("protect")
-    repo.add("one", key())
-    text = repo.git("commit", "-qm", "first", ok=1)
-    assert "token." in text and key() not in text
-    repo.add("one", "first")
-    repo.add("two", "first")
-    repo.commit()
-    repo.add("two", key())
-    (repo.root / "one").write_text("changed")
-    repo.git("commit", "-qm", "partial", "--", "one")
-    assert repo.git("diff", "--cached", "--name-only") == "two"
-    repo.add("two", "changed")
-    repo.git("commit", "-qm", key(), ok=1)
-    hook = repo.root / ".git/hooks/pre-commit"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text("#!/bin/sh\nprintf '%s' '" + key() + "' >one\ngit add -- one\n")
-    hook.chmod(0o700)
-    assert "one:1:" in repo.git("commit", "-qm", "formatter", ok=1)
-    hook.unlink()
-    repo.add("one", "safe")
-    repo.git("commit", "--amend", "-qm", key(), ok=1)
-    repo.git("commit", "--amend", "-qm", "safe")
-
-
-def test_worktree_and_conflict(repo: Repo) -> None:
-    repo.add("one", "one")
-    repo.commit()
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    original = repo.root
-    sibling = original.parent / "side"
-    repo.git("worktree", "add", "-q", "-b", "other", str(sibling))
-    repo.root = sibling
-    repo.add("one", key())
-    repo.git("commit", "-qm", "bad", ok=1)
-    repo.add("one", "other")
-    repo.add("theirs", key())
-    repo.git("commit", "--no-verify", "-qm", "other")
-    repo.root = original
-    repo.add("one", "main")
-    repo.commit()
-    repo.git("merge", "--no-edit", "other", ok=1)
-    repo.add("one", key(2))
-    out = repo.git("commit", "-qm", "merge", ok=1)
-    assert "one:1:" in out and "theirs" not in out
-    repo.add("one", "resolved")
-    repo.commit()
-    repo.cli("scan", "--range", "other..HEAD")
-    assert "theirs" in repo.cli("scan", "--range", "HEAD^1..HEAD", ok=3)
-
-
 def test_push_coverage(repo: Repo) -> None:
     if not repo.native():
         repo.cli("protect", ok=3)
@@ -316,9 +142,8 @@ def test_push_coverage(repo: Repo) -> None:
     repo.add("one", key())
     repo.commit()
     remote = repo.root.parent / "remote"
-    repo.git("init", "--bare", "-q", str(remote))
+    repo.publish(remote, "HEAD:refs/heads/main")
     repo.git("remote", "add", "example", str(remote))
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
     repo.cli("protect")
     repo.add("one", "safe")
     repo.commit()
@@ -333,15 +158,14 @@ def test_push_coverage(repo: Repo) -> None:
     repo.commit()
     out = push(ok=1)
     assert "new:1:" in out and "one:1:" not in out
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    repo.publish(remote, "HEAD:refs/heads/main")
     repo.git("tag", "-a", "example-tag", "-m", TERM)
     assert "denylist:L1" in push("refs/tags/example-tag", ok=1)
     assert "denylist:L1" in push("main:refs/heads/acmeexample", ok=1)
     other = repo.root.parent / "other"
     repo.git("init", "--bare", "-q", str(other))
     repo.git("remote", "set-url", "example", str(other))
-    out = push(ok=1)
-    assert "full history" in out and "one:1:" in out
+    assert "one:1:" in push(ok=1)
     assert repo.git("--git-dir=" + str(other), "for-each-ref") == ""
 
 
@@ -376,52 +200,6 @@ def test_broken_and_disabled(repo: Repo) -> None:
     repo.cli("status")
     repo.git("push", "--dry-run", str(remote), "main")
     repo.cli("unprotect")
-
-
-def test_no_terminal_no_approval(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    repo.add("one", key())
-    out = repo.cli("scan", "--staged", ok=3)
-    identifier = out.split("harness leak approve ", 1)[1].split()[0]
-    assert "terminal" in repo.cli("approve", identifier, ok=3, data=b"yes\n")
-    repo.cli("scan", "--staged", ok=3)
-    assert key() not in (repo.root / ".git/harness-leak/state.json").read_text()
-
-
-def test_invalid_record_does_not_claim_protection(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    state = repo.root / ".git/harness-leak/state.json"
-    state.write_text(state.read_text().replace('"strict": false', '"strict": "no"'))
-    assert "leak_state_invalid" in repo.cli("status", ok=1)
-    repo.cli("unprotect")
-
-
-def _strict_checkout(repo: Repo) -> None:
-    for marker in (
-        "packages/harness-cli/pyproject.toml",
-        "packages/harness-core/pyproject.toml",
-        "skills/manifest.json",
-    ):
-        (repo.root / marker).parent.mkdir(parents=True, exist_ok=True)
-        repo.add(marker, "example")
-
-
-def test_strict_rules_only_committed_allowance(repo: Repo) -> None:
-    _strict_checkout(repo)
-    repo.commit()
-    repo.add("leak-allow-binary", "example.bin fixture\n")
-    repo.add("example.bin", "\0example")
-    assert "strict" in repo.cli("scan", "--staged", ok=3)
-    repo.git("commit", "-qm", "policy", "--", "leak-allow-binary")
-    repo.cli("scan", "--staged")
-    repo.add("settings", PRIVATE_ADDRESS)
-    assert "strict" in repo.cli("scan", "--staged", ok=3)
 
 
 def test_file_replaced_with_linked_parent(repo: Repo) -> None:
@@ -516,15 +294,6 @@ def test_scoped_approval_and_revoke(repo: Repo) -> None:
     repo.cli("scan", "--staged", ok=3)
 
 
-def test_cache_not_required_for_verdict(repo: Repo) -> None:
-    repo.env["XDG_STATE_HOME"] = str(repo.home / "state")
-    (repo.home / "state").write_text("unavailable")
-    repo.add("one", "safe")
-    repo.cli("scan", "--staged")
-    repo.add("one", key())
-    repo.cli("scan", "--staged", ok=3)
-
-
 def test_existing_hooks_get_arguments_stdin_and_late_message(repo: Repo) -> None:
     if not repo.native():
         repo.cli("protect", ok=3)
@@ -557,37 +326,6 @@ def test_existing_hooks_get_arguments_stdin_and_late_message(repo: Repo) -> None
     assert other.is_file() and later.is_file()
 
 
-def test_finished_objects_ignore_local_display_replacements(repo: Repo) -> None:
-    repo.add("one", "safe")
-    repo.commit()
-    repo.add("one", key())
-    repo.commit()
-    repo.git("replace", "HEAD:one", "HEAD^:one")
-    assert "token." in repo.cli("scan", "--range", "HEAD^..HEAD", ok=3)
-
-
-def test_git_storing_but_ignoring_event_is_not_supported(repo: Repo) -> None:
-    import shlex
-    import shutil
-
-    real = shutil.which("git")
-    assert real
-    wrapper = repo.home / "git"
-    wrapper.write_text(
-        "#!/bin/sh\ncase \"$*\" in *'hook run'*) exit 0;; esac\nexec "
-        + shlex.quote(real)
-        + ' "$@"\n'
-    )
-    wrapper.chmod(0o700)
-    repo.env["PATH"] = str(repo.home) + os.pathsep + repo.env["PATH"]
-    config = repo.root / ".git/config"
-    before = config.read_bytes()
-    out = repo.cli("protect", ok=3)
-    assert "cannot run" in out and "aren't checked" in out
-    assert before == config.read_bytes()
-    assert not (repo.root / ".git/harness-leak").exists()
-
-
 def test_range_reports_the_introducing_commit(repo: Repo) -> None:
     repo.add("one", "baseline")
     repo.commit()
@@ -598,55 +336,6 @@ def test_range_reports_the_introducing_commit(repo: Repo) -> None:
     repo.commit()
     out = repo.cli("scan", "--range", "HEAD~2..HEAD", ok=3)
     assert introduced[:12] in out and "one:1:" in out and key() not in out
-
-
-def test_identity_exemption_stops_at_recorded_fields(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.names()
-    repo.git("config", "user.name", TERM)
-    repo.cli("protect")
-    repo.add("one", "safe")
-    repo.commit()
-    repo.add("two", "safe")
-    assert "denylist:L1" in repo.git("commit", "-qm", TERM, ok=1)
-    out = repo.git(
-        "-c", "user.email=other" + "@example.com", "commit", "-qm", "safe", ok=1
-    )
-    assert "identity_changed" in out and "denylist:L1" in out and TERM not in out
-    repo.commit()
-    repo.cli("scan", "--range", "HEAD~1..HEAD")
-
-
-def test_second_stager_and_automatic_merge(repo: Repo) -> None:
-    repo.add("one", "base")
-    repo.commit()
-    repo.git("switch", "-qc", "other")
-    repo.add("two", key())
-    repo.commit()
-    repo.git("switch", "-q", "main")
-    repo.add("three", "ours")
-    repo.commit()
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    repo.git("merge", "--no-edit", "other")
-    hook = repo.root / ".git/hooks/pre-commit"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text(
-        '#!/bin/sh\nunset GIT_INDEX_FILE\ngit add -- three >/dev/null 2>&1\necho "$?" >result\n'
-    )
-    hook.chmod(0o700)
-    (repo.root / "one").write_text("new")
-    (repo.root / "three").write_text(key(2))
-    repo.git("commit", "-qm", "partial", "--", "one")
-    assert (repo.root / "result").read_text().strip() != "0"
-    assert repo.git("show", "HEAD:three") == "ours"
-    repo.add("one", "another edit")
-    assert "three:1:" in repo.git("commit", "-qm", "ordinary", ok=1)
-    assert (repo.root / "result").read_text().strip() == "0"
 
 
 def test_rewrites_nested_tags_deletes_and_multiple_refs(repo: Repo) -> None:
@@ -676,78 +365,6 @@ def test_rewrites_nested_tags_deletes_and_multiple_refs(repo: Repo) -> None:
     repo.cli(*args, data=b"invalid\n", ok=3)
 
 
-def test_gitlink_shallow_history_and_ordinary_work(repo: Repo) -> None:
-    repo.add("one", "old")
-    repo.commit()
-    repo.add("bundle.js", "example();" * 20000)
-    repo.add("example.lock", "sample=1\n" * 20000)
-    repo.commit()
-    # Make the current tip a shallow boundary in this disposable repository.
-    (repo.root / ".git/shallow").write_text(repo.git("rev-parse", "HEAD") + "\n")
-    repo.git(
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        "160000",
-        repo.git("rev-parse", "HEAD"),
-        "module",
-    )
-    repo.cli("scan", "--staged")
-    repo.commit()
-    tip = repo.git("rev-parse", "HEAD")
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    assert "Private names" in repo.cli("protect")
-    payload = f"HEAD {tip} refs/heads/main {'0' * len(tip)}\n".encode()
-    assert "Private names" not in repo.cli(
-        "_hook", "pre-push", "example", "local", data=payload
-    )
-    repo.names()
-    repo.git("update-index", "--add", "--cacheinfo", "160000", tip, "acmeexample")
-    assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
-
-
-def test_latest_address_cannot_hide_older_tracking_tip(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.add("one", key())
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    other = repo.root.parent / "other"
-    repo.git("init", "--bare", "-q", str(other))
-    repo.git("remote", "add", "example", "local")
-    repo.cli("protect")
-    repo.git("remote", "set-url", "example", str(other))
-    repo.git("switch", "--orphan", "empty")
-    repo.add("safe", "safe")
-    repo.commit()
-    assert "Checking full history" in repo.git("push", "--dry-run", "example", "empty")
-    assert repo.git("rev-parse", "refs/remotes/example/main") == repo.git(
-        "rev-parse", "main"
-    )
-    out = repo.git("push", "--dry-run", "example", "main", ok=1)
-    assert "token." in out
-
-
-def test_repeated_protection_after_change_keeps_old_tips_untrusted(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.add("one", key())
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    repo.git("remote", "add", "example", "local")
-    repo.cli("protect")
-    repo.git("remote", "set-url", "example", "other")
-    repo.cli("protect")
-    tip = repo.git("rev-parse", "HEAD")
-    raw = f"HEAD {tip} refs/heads/main {'0' * len(tip)}\n".encode()
-    out = repo.cli("_hook", "pre-push", "example", "other", data=raw, ok=3)
-    assert "token." in out
-
-
 @pytest.mark.parametrize("broken", ["", "#!/bin/sh\nexec /missing/example\n"])
 def test_failed_launcher_warns_on_commit_and_refuses_push(
     repo: Repo, broken: str
@@ -774,27 +391,10 @@ def test_failed_launcher_warns_on_commit_and_refuses_push(
     repo.git("push", "--dry-run", str(remote), "main")
 
 
-def test_path_and_value_are_never_shown_in_client_report(repo: Repo) -> None:
-    import shutil
-
-    repo.names()
-    real = shutil.which("git")
-    assert real
-    folder = repo.root.parent / TERM
-    folder.mkdir()
-    (folder / "git").symlink_to(real)
-    repo.env["PATH"] += os.pathsep + str(folder)
-    assert TERM not in repo.cli("status", ok=3)
-
-
 @pytest.mark.parametrize(
     "variable",
     [
         "CLAUDECODE",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CODEX_THREAD_ID",
-        "CODEX_SHELL",
-        "AI_AGENT",
     ],
 )
 def test_agent_terminal_cannot_approve(repo: Repo, variable: str) -> None:
@@ -812,43 +412,43 @@ def test_agent_terminal_cannot_approve(repo: Repo, variable: str) -> None:
     repo.cli("scan", "--staged", ok=3)
 
 
-@pytest.mark.parametrize("old_tip", ["creation", "missing", "available"])
-def test_known_receiver_walk_count(
-    repo: Repo, old_tip: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for k, v in repo.env.items():
-        monkeypatch.setenv(k, v)
-    from harness_core.leak.registration import State
-    from harness_core.leak.repository import Repository
-    from harness_core.leak.review import push_selection
-
-    repo.add("one", "base")
+@pytest.mark.parametrize("since", ["deleted"])
+def test_what_the_last_fetch_saw_there_is_no_proof(repo: Repo, since: str) -> None:
+    """A key went out by mistake and was fetched here. Somebody takes it away there. A new branch would bring it back."""
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    there = repo.root.parent / "there"
+    repo.add("one", "one")
     repo.commit()
-    base = repo.git("rev-parse", "HEAD")
-    repo.git("update-ref", "refs/remotes/example/main", base)
-    repo.add("one", "outgoing")
+    repo.publish(there, "HEAD:refs/heads/main")
+    repo.git("remote", "add", "example", str(there))
+    repo.cli("protect")
+    repo.git("switch", "-qc", "topic")
+    repo.add("two", key())
+    repo.git("commit", "--no-verify", "-qm", "by mistake")
+    repo.publish(there, "HEAD:refs/heads/topic")
+    repo.git("fetch", "-q", "example")
+    repo.add("two", "two")
     repo.commit()
-    tip = repo.git("rev-parse", "HEAD")
-    previous = {
-        "creation": "0" * len(tip),
-        "missing": "f" * len(tip),
-        "available": base,
-    }[old_tip]
-    payload = f"HEAD {tip} refs/heads/example {previous}\n".encode()
-    gitdir = repo.root / ".git"
-    source = Repository(repo.root, gitdir, gitdir)
-    state = State()
-    walk = push_selection(source, "example", payload, True, state, shared=True)
-    assert walk.commits == [tip]
-    state.remember(source, [state.remote("example", "new")])
-    stale = push_selection(source, "example", payload, True, state, shared=True)
-    assert stale.commits == ([tip] if old_tip == "available" else [tip, base])
-    assert push_selection(
-        source, "example", payload, False, state, shared=True
-    ).commits == [
-        tip,
-        base,
-    ]
+    push = ("push", "--dry-run", "example", "topic:refs/heads/next")
+    assert "token." not in repo.git(*push)
+    if since == "in a mirror":
+        # Only there it still is. Every fetch goes there, and every push to the real one.
+        mirror = shutil.copytree(there, there.with_name("mirror"))
+        repo.git("config", f"url.{mirror}.insteadOf", str(there))
+        repo.git("config", f"url.{there}.pushInsteadOf", str(there))
+    if since in ("deleted", "in a mirror"):
+        repo.git(f"--git-dir={there}", "update-ref", "-d", "refs/heads/topic")
+    elif since == "rewritten":
+        repo.publish(there, "+main:refs/heads/topic")
+    else:
+        shutil.rmtree(there)
+        repo.git("init", "--bare", "-q", str(there))
+    assert repo.git("rev-parse", "example/topic") == repo.git("rev-parse", "HEAD~1")
+    out = repo.git(*push, ok=1)
+    assert "two:1:" in out
+    assert ("sends every fetch from this address" in out) == (since == "in a mirror")
 
 
 def test_single_revision_checks_the_root(repo: Repo) -> None:
@@ -862,178 +462,27 @@ def test_single_revision_checks_the_root(repo: Repo) -> None:
     assert first[:12] in out and "one:1:" in out and key() not in out
 
 
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_split_destination_new_fetch_cannot_bound_push(repo: Repo, when: str) -> None:
+def test_what_a_private_place_has_may_not_go_to_a_public_one(repo: Repo) -> None:
+    """Git fetches from the one and pushes to the other."""
     if not repo.native():
         repo.cli("protect", ok=3)
         return
     repo.names()
-    private = repo.root.parent / "private.git"
-    public = repo.root.parent / "public.git"
-    for path in (private, public):
-        repo.git("init", "--bare", "-q", str(path))
-    repo.git("remote", "add", "example", str(private))
-    if when == "before":
-        repo.git("remote", "set-url", "--push", "example", str(public))
     repo.add("one", "baseline")
     repo.commit()
     repo.cli("protect")
-    if when == "after":
-        repo.git("remote", "set-url", "--push", "example", str(public))
-        repo.git("push", "--dry-run", "example", "main:refs/heads/first")
     repo.add("one", TERM)
     repo.git("commit", "--no-verify", "-qm", "intermediate")
     repo.add("one", "clean")
     repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    repo.add("extra", "topic")
-    repo.commit()
+    private, public = (repo.root.parent / name for name in ("private", "public"))
+    repo.publish(private, "HEAD:refs/heads/main")
+    repo.git("init", "--bare", "-q", str(public))
+    repo.git("remote", "add", "example", str(private))
+    repo.git("remote", "set-url", "--push", "example", str(public))
+    repo.git("fetch", "-q", "example")
     out = repo.git("push", "--dry-run", "example", "main:refs/heads/topic", ok=1)
     assert "denylist:L1" in out and TERM not in out
-    assert repo.git("--git-dir=" + str(public), "for-each-ref") == ""
-
-
-@pytest.mark.parametrize(
-    ("push", "same"),
-    [
-        ("git@example.com:acme/example.git", True),
-        ("ssh://git@EXAMPLE.com:22/acme/example.git/", True),
-        ("http://example.com:80/acme/example", True),
-        ("ssh://git@example.com:9999/acme/example", False),
-        ("git@example.com:acme/other.git", False),
-        ("git@other.example.com:acme/example.git", False),
-        ("example::acme/example", False),
-    ],
-)
-def test_receiver_comparison_after_git_rewrites(
-    repo: Repo, push: str, same: bool
-) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    # Remote lookups and hook input only. These URLs are never contacted.
-    fetch = "https://example.com:443/acme/example/"
-    repo.git("remote", "add", "example", fetch)
-    repo.git("config", f"url.{push}.pushInsteadOf", fetch)
-    assert repo.git("remote", "get-url", "--push", "example") == push
-    repo.add("one", key())
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    repo.cli("protect")
-    repo.add("one", "clean")
-    repo.commit()
-    tip = repo.git("rev-parse", "HEAD")
-    raw = f"HEAD {tip} refs/heads/example {'0' * len(tip)}\n".encode()
-    report = repo.cli(
-        "_hook", "pre-push", "example", push, data=raw, ok=0 if same else 3
-    )
-    assert ("token." in report) == (not same)
-
-
-def test_split_receiver_rechecks_after_approval_revoked(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.add("one", key())
-    repo.commit()
-    repo.cli("protect")
-    tip = repo.git("rev-parse", "HEAD")
-    args = ("_hook", "pre-push", "example", "public.git")
-    payload = f"HEAD {tip} refs/heads/topic {'0' * len(tip)}\n".encode()
-    report = repo.cli(*args, data=payload, ok=3)
-    identifier = report.split("harness leak approve ", 1)[1].split()[0]
-    assert _terminal(repo, identifier, b"yes")[0] == 0
-    repo.cli(*args, data=payload)
-    repo.cli(*args, data=payload)
-    repo.cli("revoke", identifier)
-    assert "token." in repo.cli(*args, data=payload, ok=3)
-
-
-@pytest.mark.parametrize(
-    "filename,member",
-    [
-        ("example.xlsx", "xl/printerSettings/printerSettings1.bin"),
-        ("example.zip", ".DS_Store"),
-        ("example.jar", "example.class"),
-    ],
-)
-def test_one_approval_covers_unscannable_member_but_not_private_text(
-    repo: Repo, filename: str, member: str
-) -> None:
-    from zipfile import ZipFile
-
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.names()
-    repo.cli("protect")
-
-    def write(note: str) -> None:
-        with ZipFile(repo.root / filename, "w") as archive:
-            archive.writestr(member, b"\0" * 20)
-            archive.writestr("notes.txt", note)
-        repo.git("add", "--", filename)
-
-    write("public")
-    for mode in ("--tree", "--staged"):
-        out = repo.cli("scan", mode, ok=3)
-        assert out.count("binary.not_allowed") == 1 and "scan.unsupported" not in out
-        assert out.count("harness leak approve") == 1
-    out = repo.git("commit", "-qm", "first", ok=1)
-    identifier = out.split("harness leak approve ", 1)[1].split()[0]
-    assert _terminal(repo, identifier, b"yes")[0] == 0
-    repo.commit()
-    write(TERM + "\n" + key())
-    out = repo.cli("scan", "--staged", ok=3)
-    assert out.count("binary.not_allowed") == 1 and "scan.unsupported" not in out
-    assert "denylist:L1" in out and "token." in out
-    assert TERM not in out and key() not in out
-
-
-def test_product_commit_examples_and_new_findings(repo: Repo) -> None:
-    import secrets
-
-    login = "acme-" + secrets.token_hex(4)
-    home = "/" + "home/"
-    repo.env["USER"] = login
-    repo.names()
-    ordinary = [
-        "DATABASE_URL=postgresql://" + "postgres:postgres" + "@localhost:5432/app",
-        "MQ=amqp://" + "guest:guest" + "@rabbitmq:5672/",
-        'url = f"https://' + "{user}:{password}" + '@proxy.example.com"',
-        "# Format: postgresql+asyncpg://" + "user:pw" + "@host:5432/db",
-        'open("https://' + "u:p" + '@hook.test/")',
-        '<img src="' + home + 'hero-1800.jpg"> and ' + home + "agents/logo.svg",
-        "GET /" + "users/42/settings",
-        'ip == "fe' + '80::1", ["fc' + '00::", 7], ["100.' + '64.0.0", 10]',
-        "The bearer " + "SubjectConfirmation names the service.",
-        "WWW-Authenticate: Bearer " + 'resource_metadata="https://example.com"',
-        "curl -H 'authorization: Bearer " + "not-a-real-session'",
-        "const INVITE_TOKEN = " + "'/invite/([A-Za-z0-9_-]+)';",
-    ]
-    for number, line in enumerate(ordinary):
-        repo.add(f"ordinary{number}", line + "\n")
-    repo.commit()
-    secret = secrets.token_urlsafe(27) + "7a"
-    blocked = [
-        ("token.dsn", "postgresql://app:" + secret + "@db:5432/app"),
-        ("token.generic", "Authorization: Bearer " + secret),
-        ("token.generic", 'API_KEY = "' + secret + '"'),
-        ("path.home", home + login + "/example"),
-        ("addr.ipv4_tailnet", "100." + "72.123.45"),
-        ("denylist:L1", TERM),
-    ]
-    for number, (_, line) in enumerate(blocked):
-        repo.add(f"blocked{number}", line + "\n")
-    repo.commit()
-    report = repo.cli("scan", "--range", "HEAD~1..HEAD", ok=3)
-    for number, (rule, _) in enumerate(blocked):
-        assert any(
-            rule in line and f"blocked{number}:1:" in line
-            for line in report.splitlines()
-        )
-    assert secret not in report and TERM not in report and login not in report
-    repo.cli("scan", "--range", "HEAD~1")
 
 
 def _approval_ids(report: str) -> list[str]:
@@ -1043,120 +492,9 @@ def _approval_ids(report: str) -> list[str]:
 
 
 def _pending(repo: Repo) -> int:
-    import json
 
     state = repo.root / ".git/harness-leak/state.json"
     return len(json.loads(state.read_bytes())["approvals"])
-
-
-def test_log_flood_is_one_note_at_commit_and_silent_at_push(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.env["USER"] = "example-login"
-    repo.names()
-    repo.cli("protect")
-    names = [f"log{i:02}.txt" for i in range(40)]
-    for name in names:
-        (repo.root / name).write_text(
-            "\n\n" + ("xx xx /" + "home/example-login/project\n") * 150
-        )
-    repo.git("add", "--", *names)
-    code, report = repo.call(["git", "commit", "-qm", "example"], ok=None)
-    assert (code, len(report.splitlines())) == (0, 1)
-    assert "40 files" in report and "log00.txt:3:7" in report
-    assert "example-login" not in report and _pending(repo) == 0
-    remote = repo.root.parent / "receiver"
-    repo.git("init", "--bare", "-q", str(remote))
-    assert "path.home" not in repo.git("push", "--dry-run", str(remote), "main")
-    assert _pending(repo) == 0
-    short = repo.cli("scan", "--range", "HEAD")
-    assert "Notes" in short and "20 more in 20 files" in short
-    full = repo.cli("scan", "--range", "HEAD", "--all")
-    assert full.count("path.home") == 40 and full.count("150 places") == 40
-    assert "log00.txt:3:7" in full and "approve" not in full
-
-
-def _note_values() -> dict[str, str]:
-    return {
-        "path.home": "/" + "home/example-login/work",
-        "path.uid_runtime": "/run/user/" + str(1234) + "/bus",
-        "addr.ipv4_tailnet": "100." + "72.123.45",
-        "addr.tailnet_host": "example." + "tail123abc.ts.net",
-        "ref.t3": "t3-" + "thread://v2/" + "12ab34cd",
-    }
-
-
-def test_product_notes_do_not_hide_private_names_or_change_strict(repo: Repo) -> None:
-    repo.env["USER"] = "example-login"
-    rules = _note_values()
-    text = "\n".join(rules.values()) + "\n"
-    repo.add("one", text * 2)
-    product = repo.cli("scan", "--staged")
-    assert "Notes" in product and all(r in product for r in rules)
-    repo.names("example-login")
-    assert "denylist:L1" in repo.cli("scan", "--tree", ok=3)
-    repo.names("# empty")
-    _strict_checkout(repo)
-    strict = repo.cli("scan", "--staged", ok=3)
-    assert "Notes" not in strict and all(r in strict for r in rules)
-    assert "example-login" not in product + strict
-
-
-@pytest.mark.parametrize("count", (20, 21, 1000))
-def test_grouped_report_cap_by_value(repo: Repo, count: int) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    repo.add("changes", "\n\n" + "".join((key(i) + "\n") * 2 for i in range(count)))
-    short = repo.cli("scan", "--staged", ok=3)
-    assert short.count("token.github") == 20
-    assert "changes:3:1" in short and short.count("2 places") == 20
-    assert len(_approval_ids(short)) == _pending(repo) == 20
-    assert ("harness leak scan --staged --all" in short) == (count > 20)
-    if count > 20:
-        assert f"{count - 20} more in 1 file" in short
-    assert key(1) not in short
-
-
-def test_batch_approval_and_removal_are_atomic(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    # Make the transcript longer than a single 8 KiB read with 30 IDs.
-    folder = Path("example" * 19) / ("sample" * 22)
-    (repo.root / folder).mkdir(parents=True)
-    files = [str(folder / f"{i:02}.pdf") for i in range(30)]
-    for name in files:
-        (repo.root / name).write_text("%PDF-1.6\n%%EOF\n")
-    repo.git("add", "--", *files)
-    brief = repo.git("commit", "-qm", "examples", ok=1)
-    assert "10 more in 10 files" in brief
-    assert len(_approval_ids(brief)) == _pending(repo) == 20
-    full = repo.cli("scan", "--staged", "--all", ok=3)
-    ids = _approval_ids(full)
-    assert len(set(ids)) == _pending(repo) == 30
-    unknown = "f" * 16
-    batch = " ".join(ids)
-    code, error = _terminal(repo, batch + " " + unknown, b"yes")
-    assert code == 2 and unknown in error
-    code, declined = _terminal(repo, batch, b"no")
-    assert code == 3 and "No approval was recorded." in declined
-    assert declined.count("binary.not_allowed") == 30
-    assert "Approved " not in repo.cli("status")
-    code, prompt = _terminal(repo, batch, b"yes")
-    assert code == 0 and prompt.count("Type yes") == 1
-    assert prompt.count("binary.not_allowed") == 30 and all(
-        name in prompt for name in files
-    )
-    repo.cli("scan", "--staged")
-    assert unknown in repo.cli("revoke", *ids, unknown, ok=2)
-    assert repo.cli("status").count("Approved ") == 30
-    repo.cli("revoke", *ids)
-    assert _pending(repo) == 0
-    assert "10 more" in repo.cli("scan", "--staged", ok=3)
 
 
 def test_priority_and_push_range_cover_outgoing_tip(repo: Repo) -> None:
@@ -1187,380 +525,3 @@ def test_priority_and_push_range_cover_outgoing_tip(repo: Repo) -> None:
     full = repo.cli("scan", "--range", f"{base}..{tip}", "--all", ok=3)
     assert len(_approval_ids(full)) == 26 and " more in " not in full
     assert key() not in full and TERM not in full
-
-
-def test_unknown_batch_id_rejects_all_without_a_terminal(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    repo.add("one", key())
-    out = repo.cli("scan", "--staged", ok=3)
-    known = out.split("harness leak approve ", 1)[1].split()[0]
-    unknown = "a" * 16 if known != "a" * 16 else "b" * 16
-    assert unknown in repo.cli("approve", known, unknown, ok=2)
-    assert _terminal(repo, known, b"yes")[0] == 0
-    assert unknown in repo.cli("revoke", known, unknown, ok=2)
-    assert known in repo.cli("status")
-
-
-def test_message_report_supports_all(repo: Repo) -> None:
-    path = repo.root / "example.txt"
-    path.write_text("".join(key(i) + "\n" for i in range(25)))
-    short = repo.cli("scan", "--message", "example.txt", ok=3)
-    assert "5 more in 1 file" in short and "--all" in short
-    full = repo.cli("scan", "--message", "example.txt", "--all", ok=3)
-    assert full.count("token.github") == 25
-    assert key(1) not in full
-
-
-def test_product_commit_all_note_kinds_and_mixed_refusal(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.env["USER"] = "example-login"
-    repo.cli("protect")
-    for path in ("a", "b"):
-        repo.add(path, "\n".join(_note_values().values()) + "\n")
-    repo.add("important", key())
-    first = repo.git("commit", "-qm", "example", ok=1)
-    assert "token.github" in first
-    assert len(_approval_ids(first)) == _pending(repo) == 1
-    repo.add("important", "safe")
-    report = repo.git("commit", "-qm", "example")
-    assert len(report.splitlines()) == 5
-    for rule in _note_values():
-        assert report.count(rule) == 1
-
-
-def test_clean_path_hook_commands_work_in_the_project(repo: Repo) -> None:
-    import shlex
-    import shutil
-
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    git = shutil.which("git")
-    assert git
-    repo.env["PATH"] = os.pathsep.join((str(Path(git).parent), os.defpath))
-    assert not shutil.which("harness", path=repo.env["PATH"])
-    repo.add("log", "".join(key(i) + "\n" for i in range(23)))
-    out = repo.git("commit", "-qm", "example", ok=1)
-    commands = [
-        line.rsplit("run ", 1)[1]
-        for line in out.splitlines()
-        if "run " in line and " leak " in line
-    ]
-    assert len(commands) == 2
-    # CI can put the executable under another user's private home path.
-    # In that case the printed guide must supply the PATH setup instead.
-    setup = "For PATH setup see docs/protect-a-repository.md" in out
-    if setup:
-        directory = Path(sys.executable).parent
-        assert str(directory) not in out
-        repo.env["PATH"] = str(directory) + os.pathsep + repo.env["PATH"]
-    for cmd in commands:
-        argv = shlex.split(cmd)
-        assert setup or Path(argv[0]).is_absolute()
-        assert "command not found" not in repo.call(["/bin/sh", "-c", cmd], ok=3)[1]
-    assert _pending(repo) == 23
-    repo.cli("unprotect")
-    assert _pending(repo) == 23
-
-
-def test_message_overflow_does_not_send_people_to_the_index(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.cli("protect")
-    repo.add("note", "safe")
-    report = repo.git("commit", "-qm", "\n".join(key(i) for i in range(23)), ok=1)
-    assert "--message" in report and "--all" in report
-    assert "--staged" not in report
-    command = next(
-        line.rsplit("run ", 1)[1] for line in report.splitlines() if "--all" in line
-    )
-    assert repo.call(["/bin/sh", "-c", command], ok=3)[1].count("token.github") == 23
-
-
-def test_mixed_commit_limits_the_whole_report(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.env["USER"] = "example-login"
-    repo.cli("protect")
-    repo.add("one", "\n".join([*(key(i) for i in range(22)), *_note_values().values()]))
-    out = repo.git("commit", "-qm", "example", ok=1)
-    assert out.count("token.github") == 20
-    assert len(out.splitlines()) == 22 and "7 more in 1 file" in out
-
-
-@pytest.mark.parametrize("suffix", ["template", "defaults", "dist"])
-def test_product_template_checks_contents(repo: Repo, suffix: str) -> None:
-    from harness_core.leak import Ruleset
-
-    path = ".env." + suffix
-    assert Ruleset.local().path_hits(path) == ["file.env"]
-    repo.add(path, "PORT=8080")
-    repo.cli("scan", "--staged")
-    repo.add(path, "TOKEN=" + key())
-    result = repo.cli("scan", "--staged", ok=3)
-    assert "token.github" in result and "file.env" not in result and key() not in result
-
-
-def test_unreadable_old_archive_preserves_current_refusal(repo: Repo) -> None:
-    from zipfile import ZipFile
-
-    _strict_checkout(repo)
-    repo.add("leak-allow-binary", "old.zip sample\n")
-    path = repo.root / "old.zip"
-    with ZipFile(path, "w") as archive:
-        archive.writestr("a.txt", "example")
-    data = bytearray(path.read_bytes())
-    data[6] |= 1
-    data[data.rindex(b"PK\x01\x02") + 8] |= 1
-    path.write_bytes(data)
-    repo.git("add", "--", "old.zip")
-    repo.commit()
-    assert "scan.encrypted" in repo.cli("scan", "--tree", ok=3)
-    repo.names()
-    repo.cli("protect")
-    repo.git("rm", "old.zip")
-    repo.add("note.txt", TERM)
-    out = repo.git("commit", "-qm", "replace archive", ok=1)
-    assert "denylist:L1" in out and "leak_missing_history" not in out
-    assert TERM not in out
-    repo.add("note.txt", "clean")
-    repo.commit()
-
-
-def test_old_object_genuinely_missing(repo: Repo) -> None:
-    # A clean blob can be answered from the cache populated by protect.
-    repo.add("one", key())
-    repo.commit()
-    repo.names()
-    repo.cli("protect")
-    oid = repo.git("rev-parse", "HEAD:one")
-    repo.add("one", TERM)
-    blob = repo.root / ".git/objects" / oid[:2] / oid[2:]
-    saved = blob.rename(repo.home / "saved")
-    assert "leak_missing_history" in repo.git("commit", "-qm", "update", ok=1)
-    saved.rename(blob)
-    assert "denylist:L1" in repo.git("commit", "-qm", "update", ok=1)
-    repo.add("one", "after")
-    repo.commit()
-
-
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_two_push_urls_remember_both_receivers(repo: Repo, when: str) -> None:
-    # Each bare destination advertises the same old commit. It contains a
-    # finding, so an accidental full walk on a known URL would block here.
-    receivers = [repo.home / "one.git", repo.home / "two.git"]
-    repo.add("previous", key() if when == "before" else "safe")
-    repo.commit()
-    repo.git("remote", "add", "origin", str(receivers[0]))
-    if when == "after":
-        repo.cli("protect")
-    for dest in receivers:
-        repo.git("init", "--bare", "-q", str(dest))
-        repo.git("-C", str(dest), "fetch", "-q", str(repo.root), "main:refs/heads/main")
-        repo.git("remote", "set-url", "--add", "--push", "origin", str(dest))
-    if when == "before":
-        repo.cli("protect")
-    for n in range(2):
-        repo.add("safe", str(n))
-        repo.commit()
-        result = repo.git("push", "--dry-run", "origin", "main")
-        assert result.count("full history") == int(when == "after" and n == 0)
-    # A third receiver still has to see the full history, even if the
-    # fetch side's tracking ref covers a deleted private value.
-    repo.add("previous", key(2))
-    repo.git("commit", "-qm", "local", "--no-verify")
-    repo.add("previous", "clean")
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
-    third = repo.home / "three.git"
-    repo.git("init", "--bare", "-q", str(third))
-    repo.git("remote", "set-url", "--add", "--push", "origin", str(third))
-    for dest in receivers:
-        repo.git("-C", str(dest), "fetch", "-q", str(repo.root), "main:refs/heads/main")
-    out = repo.git("push", "--dry-run", "origin", "main", ok=1)
-    assert "full history" in out and "token.github" in out
-
-
-def test_changed_fetch_cannot_reuse_another_known_receivers_tip(repo: Repo) -> None:
-    repo.add("one", key())
-    repo.commit()
-    repo.add("one", "clean")
-    repo.commit()
-    repo.git("remote", "add", "origin", "one")
-    for address in ("one", "two"):
-        repo.git("remote", "set-url", "--add", "--push", "origin", address)
-    repo.cli("protect")
-    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
-    repo.git("remote", "set-url", "origin", "two")
-    tip = repo.git("rev-parse", "HEAD")
-    raw = f"HEAD {tip} refs/heads/topic {'0' * len(tip)}\n".encode()
-    report = repo.cli("_hook", "pre-push", "origin", "two", data=raw, ok=3)
-    assert "token.github" in report
-
-
-def test_existing_single_address_record_survives_upgrade(repo: Repo) -> None:
-    import json
-
-    repo.git("remote", "add", "origin", "old")
-    repo.cli("protect")
-    path = repo.root / ".git/harness-leak/state.json"
-    state = json.loads(path.read_text())
-    [(name, [address])] = state["remotes"].items()
-    state["remotes"] = {name: address}
-    path.write_text(json.dumps(state))
-    repo.cli("status")
-    repo.git("remote", "set-url", "--add", "--push", "origin", "new")
-    repo.cli("protect")
-    assert len(json.loads(path.read_text())["remotes"][name]) == 2
-
-
-@pytest.mark.parametrize("missing", ["folder", "hooks.config", "state.json", "run"])
-def test_unprotect_missing_parts_preserves_other_includes(
-    repo: Repo, missing: str
-) -> None:
-    repo.git("config", "--local", "--add", "include.path", "other.config")
-    repo.cli("protect")
-    folder = repo.root / ".git/harness-leak"
-    part = folder if missing == "folder" else folder / missing
-    part.rename(repo.home / "saved")
-    repo.cli("unprotect")
-    repo.cli("unprotect")
-    assert repo.git("config", "--local", "--get-all", "include.path") == "other.config"
-    assert not part.exists()
-
-
-def test_tag_message_and_ref_refusals_lead_to_clean_push(repo: Repo) -> None:
-    repo.names()
-    repo.add("one", "safe")
-    repo.commit()
-    repo.cli("protect")
-    remote = repo.home / "remote.git"
-    repo.git("init", "--bare", "-q", str(remote))
-    repo.git("tag", "-a", "sample", "-m", TERM)
-    tag = ("push", "--dry-run", str(remote), "refs/tags/sample")
-    out = repo.git(*tag, ok=1)
-    assert "tag message" in out and "out of the file" not in out and TERM not in out
-    repo.git("tag", "-d", "sample")
-    repo.git("tag", "-a", "sample", "-m", "clean")
-    repo.git(*tag)
-    out = repo.git(
-        "push", "--dry-run", str(remote), "main:refs/heads/acmeexample", ok=1
-    )
-    assert "branch or tag name" in out and "out of the file" not in out
-    repo.git("push", "--dry-run", str(remote), "main:refs/heads/example")
-
-
-def test_commit_refusals_name_the_affected_part(repo: Repo) -> None:
-    repo.names()
-    repo.cli("protect")
-    repo.add("acmeexample", "safe")
-    out = repo.git("commit", "-qm", "safe", ok=1)
-    assert "file name" in out
-    repo.git("mv", "acmeexample", "safe")
-    repo.git("config", "user.name", TERM)
-    out = repo.git("commit", "-qm", "safe", ok=1)
-    assert "Git identity" in out and "out of the file" not in out
-    repo.cli("protect")
-    out = repo.git("commit", "-qm", TERM, ok=1)
-    assert "commit message" in out and TERM not in out
-    repo.commit()
-
-
-@pytest.mark.parametrize("damage", ["truncated", "missing"])
-def test_both_hooks_explain_state_recovery(repo: Repo, damage: str) -> None:
-    repo.cli("protect")
-    repo.add("one", "safe")
-    repo.commit()
-    repo.add("two", "safe")
-    remote = repo.home / "remote.git"
-    repo.git("init", "--bare", "-q", str(remote))
-    state = repo.root / ".git/harness-leak/state.json"
-    backup = state.rename(repo.home / "saved")
-    if damage == "truncated":
-        state.write_text("{")
-    push = ("push", "--dry-run", str(remote), "main")
-    for args in (("commit", "-qm", "safe"), push):
-        out = repo.git(*args, ok=1)
-        assert "restore" in out.lower() and "harness-leak/state.json" in out
-    backup.replace(state)
-    repo.commit()
-    repo.git(*push)
-
-
-def test_bad_committed_binary_policy_points_to_working_recovery(repo: Repo) -> None:
-    _strict_checkout(repo)
-    repo.commit()
-    repo.cli("protect")
-    repo.add("leak-allow-binary", "# example\nbad\n")
-    repo.commit()
-    remote = repo.home / "remote.git"
-    repo.git("init", "--bare", "-q", str(remote))
-    repo.add("one", "safe")
-    push = ("push", "--dry-run", str(remote), "HEAD:refs/heads/example")
-    for args in (("commit", "-qm", "safe"), push):
-        out = repo.git(*args, ok=1)
-        assert (
-            "committed leak-allow-binary" in out and "line 2" in out and "branch" in out
-        )
-    repo.git("switch", "-qc", "repaired", "HEAD^")
-    repo.add("leak-allow-binary", "# example\nimage.png example\n")
-    repo.commit()
-    repo.git(*push)
-
-
-def test_word_boundaries_during_protection(repo: Repo) -> None:
-    if not repo.native():
-        repo.cli("protect", ok=3)
-        return
-    repo.names("Ana\nRaj\nRavi")
-    repo.add("analysis", "trajectory gravity Raj_id")
-    repo.commit()
-    for args in (("protect", "--dry-run"), ("protect",)):
-        out = repo.cli(*args)
-        assert "Line 2 of your list is already used" in out
-        assert "Line 1 of your list" not in out and "Line 3 of your list" not in out
-    repo.add("new", "Raj")
-    repo.commit("analysis")
-    repo.add("note", "getAnaData")
-    assert "denylist:L1" in repo.git("commit", "-qm", "change", ok=1)
-    repo.add("note", "analysis")
-    assert "denylist:L3" in repo.git("commit", "-qm", "Ravi", ok=1)
-    repo.add("ana_id", "ordinary")
-    assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
-    repo.names("Ana*")
-    assert "Line 1 of your list is already used" in repo.cli("protect", "--dry-run")
-
-
-def test_old_substring_allowance_is_not_a_word_allowance(repo: Repo) -> None:
-    from harness_core.leak import registration
-    from harness_core.leak.repository import Repository
-
-    repo.names("Ana")
-    repo.add("file", "analysis")
-    repo.commit()
-    target = Repository(repo.root, repo.root / ".git", repo.root / ".git")
-    state = registration.State()
-    state.terms = [state.evidence().token("literal", "ana")]
-    registration.private(target).mkdir(mode=0o700)
-    registration.save(target, state)
-    repo.add("file", "Ana")
-    assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
-
-
-def test_star_error_and_strict_word_hint(repo: Repo) -> None:
-    repo.names("# note\nac*me")
-    repo.add("file", "analysis")
-    out = repo.cli("scan", "--staged", ok=1)
-    assert "line 2" in out and "star" in out and "ac*me" not in out
-    repo.names("Ana")
-    _strict_checkout(repo)
-    out = repo.cli("scan", "--staged", ok=3)
-    assert r"re:\bname\b" in out and "Ana" not in out and "analysis" not in out

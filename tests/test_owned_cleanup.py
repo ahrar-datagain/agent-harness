@@ -80,7 +80,7 @@ def test_file_cleanup_rejects_redirected_parent(tmp_path: Path) -> None:
     original.write_bytes(b"synthetic")
     (tmp_path / "alias").symlink_to(outside)
     with pytest.raises(HarnessError):
-        creds._shred_unlink(tmp_path / "alias/test.dat", root=tmp_path)  # pyright: ignore[reportPrivateUsage]
+        creds.shred(tmp_path / "alias/test.dat", root=tmp_path)
     assert original.read_bytes() == b"synthetic"
 
 

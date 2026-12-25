@@ -5,7 +5,6 @@ engineering decisions are driven by measured outcomes:
 - PostToolUse AST whisper hit & self-heal rates.
 - verify-changed first-pass rate and median latency.
 - land-check pass rate, top blockers, and cold review packet usage.
-- Lightweight task throughput, cycle time, and review/reopen rounds.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import statistics
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -26,6 +24,10 @@ from harness_core.errors import HarnessError
 RETENTION_DAYS: Final = 30
 MAX_ROWS: Final = 50_000
 _PRUNE_STRIDE: Final = 250
+TOOK: Final = "took"
+"""How long something took (`usual`). There are few of them, and what a hook counts at every step would push them out within
+days. So they have a limit of their own, and neither kind takes room from the other."""
+MAX_TOOK: Final = 5_000
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS events(
@@ -70,7 +72,7 @@ def open_db(
             conn.execute("PRAGMA synchronous=OFF")
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if ver < 1:
-                conn.execute("PRAGMA journal_mode=WAL")
+                files.share_sqlite(conn)
                 conn.executescript(_DDL)
                 conn.execute("PRAGMA user_version=1")
                 try:
@@ -92,20 +94,21 @@ def open_db(
         conn.close()
 
 
+def _only(conn: sqlite3.Connection, those: str, there: int, most: int) -> int:
+    """Take the oldest of `those` away until there are only so many."""
+    if there <= most:
+        return 0
+    ask = f"DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind {those} ? ORDER BY id ASC LIMIT ?)"
+    return conn.execute(ask, (TOOK, there - most)).rowcount
+
+
 def _prune_conn(conn: sqlite3.Connection, *, now: int) -> int:
     cutoff = now - RETENTION_DAYS * 86_400
-    cur1 = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
-    removed = cur1.rowcount
-    row = conn.execute("SELECT COUNT(*) FROM events").fetchone()
-    total = int(row[0]) if row else 0
-    if total > MAX_ROWS:
-        excess = total - MAX_ROWS
-        cur2 = conn.execute(
-            "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id ASC LIMIT ?)",
-            (excess,),
-        )
-        removed += cur2.rowcount
-    return removed
+    removed = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
+    ask = "SELECT COUNT(*), COUNT(*) FILTER (WHERE kind = ?) FROM events"
+    total, took = conn.execute(ask, (TOOK,)).fetchone()
+    removed += _only(conn, "!=", total - took, MAX_ROWS)
+    return removed + _only(conn, "=", took, MAX_TOOK)
 
 
 def prune(config: paths.HarnessPaths, *, now: int | None = None) -> int:
@@ -335,10 +338,8 @@ def summarize(
             "landed": 0,
             "colophon_synced": 0,
             "sync_coverage_pct": None,
-            "contracts_defined": 0,
             "done_blocked": 0,
             "closed_unverified": 0,
-            "proof_attempts": 0,
         },
         "reviews": {
             "consults_routed": 0,
@@ -364,12 +365,6 @@ def summarize(
             "reviews_passed": 0,
             "cross_provider_reviews": 0,
             "assertions_failed": 0,
-        },
-        "tasks": {
-            "created": 0,
-            "done": 0,
-            "reopened": 0,
-            "median_cycle_min": None,
         },
         "gc": {"runs": 0, "total_cleaned": 0},
         "bloat": bloat_info,
@@ -563,16 +558,16 @@ def summarize(
             base_params,
         ).fetchone()
 
-        # 5. Unified work & Colophon sync coverage + V3.3 contract & proof telemetry
+        # 5. Unified work & Colophon sync coverage
         work_rows = conn.execute(
             f"SELECT kind, meta FROM events "
             f"WHERE {base_where} AND kind IN ("
             f"'work_started', 'work_submitted', 'work_landed', "
-            f"'work_contract_updated', 'work_done_blocked', 'work_closed_unverified', 'work_proof_attempt')",
+            f"'work_done_blocked', 'work_closed_unverified')",
             base_params,
         ).fetchall()
         w_started = w_submitted = w_landed = w_synced = 0
-        w_contracts = w_done_blocked = w_closed_unverified = w_proof_attempts = 0
+        w_done_blocked = w_closed_unverified = 0
         for r in work_rows:
             k = str(r["kind"])
             m = _parse_meta(r["meta"])
@@ -588,14 +583,10 @@ def summarize(
                 w_landed += 1
                 if bool(m.get("colophon_synced", False)):
                     w_synced += 1
-            elif k == "work_contract_updated":
-                w_contracts += 1
             elif k == "work_done_blocked":
                 w_done_blocked += 1
             elif k == "work_closed_unverified":
                 w_closed_unverified += 1
-            elif k == "work_proof_attempt":
-                w_proof_attempts += 1
         w_total_ops = w_started + w_submitted + w_landed
 
         # 5b. Cross-provider consults & review receipts
@@ -663,27 +654,7 @@ def summarize(
                 if bool(m.get("cross_provider", False)):
                     wt_rev_cross += 1
 
-        # 6. Task throughput & rework rounds
-        t_counts = {
-            str(r["kind"]): int(r["n"])
-            for r in conn.execute(
-                f"SELECT kind, COUNT(*) AS n FROM events "
-                f"WHERE {base_where} AND kind IN ('task_created', 'task_done', 'task_reopened') "
-                f"GROUP BY kind",
-                base_params,
-            )
-        }
-        cycle_mins = [
-            float(r["duration_ms"]) / 60_000.0
-            for r in conn.execute(
-                f"SELECT duration_ms FROM events "
-                f"WHERE {base_where} AND kind = 'task_done' AND duration_ms > 0",
-                base_params,
-            )
-        ]
-        median_cycle = round(statistics.median(cycle_mins), 1) if cycle_mins else None
-
-        # 7. GC runs
+        # 6. GC runs
         gc_row = conn.execute(
             f"SELECT COUNT(*) AS runs, COALESCE(SUM(count), 0) AS cleaned "
             f"FROM events WHERE {base_where} AND kind = 'gc_run'",
@@ -756,10 +727,8 @@ def summarize(
             "landed": w_landed,
             "colophon_synced": w_synced,
             "sync_coverage_pct": _pct(w_synced, w_total_ops),
-            "contracts_defined": w_contracts,
             "done_blocked": w_done_blocked,
             "closed_unverified": w_closed_unverified,
-            "proof_attempts": w_proof_attempts,
         },
         "reviews": {
             "consults_routed": r_consults,
@@ -785,12 +754,6 @@ def summarize(
             "reviews_passed": wt_rev_ok,
             "cross_provider_reviews": wt_rev_cross,
             "assertions_failed": wt_assert_fail,
-        },
-        "tasks": {
-            "created": t_counts.get("task_created", 0),
-            "done": t_counts.get("task_done", 0),
-            "reopened": t_counts.get("task_reopened", 0),
-            "median_cycle_min": median_cycle,
         },
         "gc": {
             "runs": int(gc_row["runs"]),
@@ -909,10 +872,8 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         wk.get("started")
         or wk.get("submitted")
         or wk.get("landed")
-        or wk.get("contracts_defined")
         or wk.get("done_blocked")
         or wk.get("closed_unverified")
-        or wk.get("proof_attempts")
     ):
         sync_s = (
             f", colophon-sync {wk['sync_coverage_pct']}%"
@@ -920,10 +881,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
             else ""
         )
         ct_parts: list[str] = []
-        if wk.get("contracts_defined"):
-            ct_parts.append(f"contracts={wk['contracts_defined']}")
-        if wk.get("proof_attempts"):
-            ct_parts.append(f"proofs={wk['proof_attempts']}")
         if wk.get("done_blocked"):
             ct_parts.append(f"blocked={wk['done_blocked']}")
         if wk.get("closed_unverified"):
@@ -974,18 +931,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         lines.append(
             f"  walkthroughs:   runs={wt.get('captures_passed', 0)}/{wt.get('captures', 0)} passed"
             f"{fail_s}{rev_s}"
-        )
-
-    t = cast(dict[str, Any], summary["tasks"])
-    if t["created"] or t["done"] or t["reopened"]:
-        cyc = (
-            f", median cycle {t['median_cycle_min']}m"
-            if t["median_cycle_min"] is not None
-            else ""
-        )
-        lines.append(
-            f"  tasks:          created={t['created']}, done={t['done']}, "
-            f"reopened={t['reopened']}{cyc}"
         )
 
     g = cast(dict[str, Any], summary["gc"])

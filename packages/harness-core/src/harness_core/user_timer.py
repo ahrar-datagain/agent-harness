@@ -1,17 +1,19 @@
 """What every nightly run of the harness needs from systemd: values and folders for a unit file, and the user's manager.
 
-Each run writes, checks and removes its own two files. Nothing here knows one of them."""
+Each run says what stands in its own two files. `Timer` writes, checks and removes them, for all runs in the same way."""
 
 import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from harness_core import paths
 from harness_core.errors import HarnessError
+from harness_core.files import atomic_write
 
 __all__ = [
+    "Timer",
     "asks",
     "environment",
     "folder",
@@ -99,3 +101,78 @@ def places(files: Mapping[str, str]) -> dict[str, list[str]]:
         )
         for name, text in files.items()
     }
+
+
+class Timer(NamedTuple):
+    """The service and the timer of one run. Its errors begin with `area`, so that each command explains its own."""
+
+    area: str
+    # The first line of both files. One of the same name without it is somebody else's, and is never touched.
+    mark: str
+
+    @property
+    def service(self) -> str:
+        return f"harness-{self.area}.service"
+
+    @property
+    def timer(self) -> str:
+        return f"harness-{self.area}.timer"
+
+    def present(self) -> dict[str, str]:
+        """Our files that are there."""
+        found: dict[str, str] = {}
+        for name in (self.service, self.timer):
+            try:
+                text = (folder() / name).read_text()
+            except FileNotFoundError:
+                continue
+            if not text.startswith(self.mark):
+                raise HarnessError(f"{self.area}_unit_foreign", paths=[folder() / name])
+            found[name] = text
+        return found
+
+    def state(
+        self, wanted: Mapping[str, str]
+    ) -> Literal["none", "old", "elsewhere", "off", "ok"]:
+        """Whether the timer is there as this version writes it, looks where this session looks, and waits for its time."""
+        present = self.present()
+        if not present:
+            return "none"
+        if lasting(present) != lasting(wanted):
+            return "old"
+        if places(present) != places(wanted):
+            return "elsewhere"
+        # A timer can be enabled for the next start of the machine and still not run now.
+        on = asks("enabled", self.timer), asks("active", self.timer)
+        return "ok" if on == ("enabled", "active") else "off"
+
+    def apply(self, wanted: Mapping[str, str]) -> None:
+        """Write the timer and switch it on. Again changes nothing."""
+        present = self.present()
+        # Without a manager for this user nothing is written. The program alone can be there without one.
+        systemctl("daemon-reload")
+        folder().mkdir(parents=True, exist_ok=True)
+        for name, text in wanted.items():
+            if present.get(name) != text:
+                atomic_write(folder() / name, text.encode(), mode=0o644)
+        systemctl("daemon-reload")
+        systemctl("enable", "--now", self.timer)
+
+    def remove(self) -> bool:
+        """Switch the timer off and remove it. Returns whether there was one. The files stay until the scheduler itself has
+        said that nothing of it runs any more."""
+        present = self.present()
+        if not present:
+            return False
+        systemctl("disable", "--now", self.timer, check=False)
+        gone = ("inactive", "failed", "unknown")
+        on = ("enabled", "enabled-runtime", "")
+        if asks("active", self.timer) not in gone or asks("enabled", self.timer) in on:
+            raise HarnessError(f"{self.area}_timer_on")
+        if asks("active", self.service) not in gone:
+            raise HarnessError(f"{self.area}_run_at_work")
+        for name in present:
+            # harness: allow-private-unlink These two files carry our mark, which was read just before.
+            (folder() / name).unlink(missing_ok=True)
+        systemctl("daemon-reload")
+        return True

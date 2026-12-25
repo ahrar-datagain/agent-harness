@@ -1,10 +1,8 @@
 """Compose the browser gate with an existing private journey authority."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness_core.checks import journey
 from harness_core.errors import HarnessError
 
 from .evaluate import evaluate
@@ -53,54 +51,3 @@ class Release:
             evidence_dir=self.evidence,
         )
         return report, run, assessment
-
-
-@dataclass(frozen=True)
-class UXJourneyVerifier:
-    """Additional condition for check_journey. Never supplies authority of its own.
-
-    The deployment maps its opaque workflow, revision and case identities to
-    this release. The receipt bytes are the same artifacts the operator used.
-    """
-
-    source: journey.JourneyVerifier
-    release: Release
-    workflow: str
-    deployed_revision: str
-    cases: Mapping[str, str]
-
-    def verify(
-        self, request: journey.JourneyRequest, batch: journey.JourneyBatch, /
-    ) -> bool:
-        walk = batch.walk
-        judge = batch.judgment
-        if (
-            not walk
-            or not judge
-            or request.plan.workflow != self.workflow
-            or walk.revision != self.deployed_revision
-            or walk.venue != "private"
-        ):
-            return False
-        if self.source.verify(request, batch) is not True:
-            return False
-        try:
-            report, run, review = self.release.assess()
-        except HarnessError, OSError, ValueError:
-            return False
-        if (
-            report["status"] != "pass"
-            or judge.actor != review.reviewer
-            or not judge.accepted
-        ):
-            return False
-        by_case = {r.case_id: r.evidence for r in walk.receipts}
-        return (
-            len(walk.receipts) == len(by_case) == len(run.cases) == len(self.cases)
-            and set(self.cases.values()) == by_case.keys()
-            and all(
-                row.operator == walk.operator
-                and by_case.get(self.cases.get(row.id, "")) == row.evidence
-                for row in run.cases
-            )
-        )

@@ -286,38 +286,34 @@ else that was typed:
 
 ```
 This work item belongs to another thread. To act on it on purpose, run the same command with --allow-cross-thread.
-  harness work spec DEMO-41 --allow-cross-thread
+  harness work submit DEMO-41 --allow-cross-thread
   Keep the other options of the command you ran.
 ```
 
 The action in that command is the one the command line parsed. Under `--json` the same is one object with
-`ok`, `code`, `hint` and `command`, for every one of the seven actions. The error line itself goes to
+`ok`, `code`, `hint` and `command`, for every one of the five actions. The error line itself goes to
 standard error, as for any other refusal.
 
-The option is taken by `work start --work`, `work verify`, `work submit`, `work spec`, `work prove`,
-`work land` and `work done`. It lets a caller who is not an owner do what the owner can, and each change is
-recorded. A waiver is another party's by design and is checked by its own rules: `work waive` refuses the
-option, in a sentence or, under `--json`, in one object with `ok`, `code` (`work_waive_takes_no_override`)
-and `hint`.
+The option is taken by `work start --work`, `work verify`, `work submit`, `work land` and `work done`. It lets
+a caller who is not an owner do what the owner can, and each change is recorded.
 
 **The record.** Whenever a caller who is not an owner changes an item that has one, the item's history gets
 one `cross_thread` event for that command, with `command`, `by` (the caller's ID) and `override`: `true`
 when the option was passed, `false` where none is asked for (a closed item, below, or an item started again
 from its ticket). The record follows the change, not the option: a hand-in that stops after it has changed
 the item is recorded, an owner who passes the option is not, and an item with no owner never is. One
-command leaves one record, under its own name: a check that also attaches proof for the item's `test`
-criteria leaves the one `verify` record. An event written by an earlier build has no `override` member;
+command leaves one record, under its own name. An event written by an earlier build has no `override` member;
 that build wrote one only under the option.
 
 - **A command typed at a plain terminal** has an ID of its own, `shell:` and the number of its process, so
   a person's next command is another caller. At a terminal, name the work item and add the option.
 - **A caller with no usable thread ID** acts on no work item and starts none, with or without the option:
-  `work start`, `start --work`, `verify`, `submit`, `spec`, `prove`, `land` and `done` end with
+  `work start`, `start --work`, `verify`, `submit`, `land` and `done` end with
   `work_caller_unidentified` before anything is read from or sent to Colophon. An ID is read in one form
   by every comparison: without the padding around it, and only when every character in it can be seen. An
   ID that is empty, or holds a control or format character such as a null or a zero-width space, is no ID.
-  So a caller's ID is never stored empty, padded or unreadable, as an owner, a submitter, a contract's
-  author, a prover or the author of a receipt. Only code that builds a caller by hand has no usable ID.
+  So a caller's ID is never stored empty, padded or unreadable, as an owner, a submitter or the author of
+  a receipt. Only code that builds a caller by hand has no usable ID.
 - **A work item with no stored owner** is open to any caller that has an ID, and gets no record. A stored
   owner is compared exactly as it is stored, by the check that lets a caller in and by the record alike. A
   row that code outside the commands left with a padded or unreadable owner belongs to an ID no caller has:
@@ -342,23 +338,20 @@ refused before anything is saved:
 
 | Code | The ticket says |
 | --- | --- |
-| `work_contract_elsewhere` | Another item has its contract. [What a close is worth](work-close.md#a-ticket-whose-contract-another-item-has) has the rest |
 | `work_ticket_held` | Another thread works on it. The message names it, its machine and how to write to it |
 | `work_ticket_done` | It is done, and there is no item for it here |
 
-**If that work is given up or finished:** `harness work start --ticket KEY --take-over`. It answers all three, also when
+**If that work is given up or finished:** `harness work start --ticket KEY --take-over`. It answers both, also when
 someone hands you a ticket that they started themselves. Within one repository of one machine nothing changes: there the
 start takes the item over, as above, and needs no option.
 
 **Your own lead's ticket needs no option either.** If the thread that works on it gave you your work, and T3 says so, the
-start takes the ticket over and tells you. The lead's `harness work status` then names the thread it went to. If the lead
-has pinned a contract, the start is still refused: a takeover would leave that contract behind.
+start takes the ticket over and tells you. The lead's `harness work status` then names the thread it went to.
 
 **Who works on a ticket is a field of the ticket.** A start enters its thread and the number of its machine, and a close
 takes them out again, if they are still the item's own. Of two starts at the same moment one is faster, and the other one
 finds the ticket held. A thread that its own machine no longer lists as open holds nothing. If the field can't be
-written, the start goes on and says so. A start while Colophon can't be reached looks at nothing: the close
-[looks later](work-close.md#a-ticket-whose-contract-another-item-has), and only for a contract.
+written, the start goes on and says so. A start while Colophon can't be reached looks at nothing.
 
 ### A closed work item
 
@@ -368,16 +361,12 @@ as it is:
 
 ```
 This work item is closed, so the command did not run.
-  To add proof to it, with the criterion's code and one of --receipt ID, --walkthrough ID, --visual ID or --manual:
-    harness work prove DEMO-41 --criterion=CODE
   To work on it again (this reopens it and makes you its owner):
     harness work start --ticket DEMO-41
 ```
 
-Each way is a command that works for that item, so two things change what is printed:
+Each way is a command that works for that item:
 
-- **No contract.** Proof is for a criterion, so the first way gives the closed item one instead:
-  `harness work spec WORK_ID --ac "CODE|CLASS|TEXT"`.
 - **No ticket.** An item is started again from its ticket. One whose create still waits is given a ticket
   first, `harness work start --work WORK_ID --ticket KEY` with the key of a ticket that exists, and is then
   started from it with `harness work start --ticket KEY`. One with no ticket and no create waiting cannot
@@ -386,9 +375,50 @@ Each way is a command that works for that item, so two things change what is pri
 Under `--json` the same is one object: `ok`, `code`, `hint` and `commands`.
 
 The pending create of a closed item is still its owner's: `harness work start --work` asks for the owner or
-the option there too. The commands that close an item, change its contract or record proof for it
-(`work land`, `work done`, `work spec`, `work prove`) accept another thread on a closed item without the
+the option there too. The commands that close an item (`work land`, `work done`) accept another thread on a closed item without the
 option, as earlier builds do, and that change is recorded like any other thread's.
+
+## What was found: `harness work add`
+
+What somebody finds is mostly a part of a ticket that is there already. So it goes into the list of that ticket, as one more
+to-do, and opens none of its own.
+
+```
+harness work add found.md                         shows up to eight tickets for each finding, and files nothing
+harness work add found.md --to 1=EX-12 2=EX-40    or --to EX-12 for all
+harness work add --text "One finding" --to EX-12
+harness work add --from EX-91 --to EX-12          a ticket that was one too many becomes a line and is closed
+```
+
+**How a report is written, so that it can be filed.** Two forms count, and no others:
+
+1. `### HIGH: what is wrong`, with all about it below, up to the next heading of the same or a higher level. No heading of the next
+   level stands under it.
+2. `- LOW: what is wrong` in a list that isn't indented. All its entries have a weight, or none.
+3. The weights are CRITICAL, HIGH, MEDIUM and LOW. Each finding has one, also the small ones, at its beginning. Only what is still
+   open begins with a weight: write what is closed or was only checked without one.
+4. A weight anywhere else in a heading, at the beginning of a line, or behind `Severity:` or `Priority:` is refused with its line,
+   and then nothing of the file is written. Write that place anew.
+5. All other text, tables too, is left out and named. For one finding without a file: `--text`.
+
+- The order comes from the words only. On 506 real tickets the right one was among the eight for 84%, and for 75% where they had
+  no names yet. If none of the eight fits, `--to` takes any other open ticket. Only if there is none, open a new one.
+- The first sentence becomes the line, and the whole text is kept as its note. The same words in the same ticket are the same
+  line, so a second try files nothing twice and names what is there already.
+- **All is checked before anything is written.** One finding with a secret or with the path of a home folder stops the whole file.
+  So does a ticket that is closed, isn't there or is a subject, and a finding with two tickets.
+- **A ticket becomes a line only if it is nothing but its text.** Its priority, labels, dates and own fields go into the note.
+  Anything else is refused with its name, before anything is written: comments, links, a list, tickets below it, somebody else who
+  watches or works on it, and also a field that is missing or that this version doesn't know. The line has its number at the end
+  (`· EX-91`), and the ticket is closed as "won't do" with a comment that says where it went.
+- If Colophon stops in the middle, the command says what is written, where it stopped and what it hasn't begun. The same command
+  goes on from there. There is no queue.
+
+After `colophon issue create`, and after `create_issues` of Colophon's MCP server, a hook tells Claude which number is new, and
+that `--from` with it puts the ticket where it belongs. It asks Colophon which number in the answer was opened during that call, and
+says nothing if it isn't sure, or if the command also asks Colophon for something else. It is the hook of `harness compact`, because
+no other runs after each shell command. It only informs. Codex is not told, and neither is anybody whose command doesn't print the
+number.
 
 ## Two builds side by side
 

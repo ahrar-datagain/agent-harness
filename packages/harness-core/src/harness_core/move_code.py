@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Final
 
+from harness_core import hidden_files, own_changes, parity
 from harness_core.move_there import (
     AREA,
     KEPT,
@@ -33,7 +34,7 @@ from harness_core.move_there import (
 _OLD_NOTE: Final = ".t3-move"
 _KEPT_INDEX: Final = "harness-move-index"
 _MARK: Final = "harness-move"
-_HALF: Final = {
+HALF: Final = {
     "MERGE_HEAD": "a merge",
     "CHERRY_PICK_HEAD": "a cherry-pick",
     "REVERT_HEAD": "a revert",
@@ -132,11 +133,13 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
         raise No(NO_FOLDER)
     inside = _git_folder(repo)
     if half := next(
-        (what for name, what in _HALF.items() if (inside / name).exists()), ""
+        (what for name, what in HALF.items() if (inside / name).exists()), ""
     ):
         raise No(f"{repo.name} is in the middle of {half}. Finish it or end it first.")
     commit = run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
     if not commit:
+        if own := _damaged(repo, lambda ref: ref == parity.stands_on(repo)):
+            raise No(f"{own[0]}. Then it can go along.")
         raise No(f"{repo.name} has no commit yet, so it can't go along.")
     branch = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     name = home.name if kind == "one" else repo.name
@@ -170,8 +173,16 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
             f"{repo.name} has another repository inside that can't go along: {inner[0]}"
         )
     for sub in submodules(repo):
+        if hidden := _damaged(sub, lambda _: True, decides=True):
+            raise No(
+                f"{repo.name}: the submodule {sub.relative_to(repo)} can have commits that lie only here. {hidden[0]}."
+            )
         # harness: allow-loop-io one entry per submodule that is checked out
-        if run_git(sub, "rev-list", "--max-count=1", *_ANY_WORK, "--not", "--remotes"):
+        work, pushed = (
+            run_git(sub, "rev-parse", *what).split()
+            for what in (_ANY_WORK, ["--remotes"])
+        )
+        if parity.outside(sub, work, pushed):
             raise No(
                 f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first."
             )
@@ -179,7 +190,7 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
     index = _git_folder(repo) / "index"
     own = index.with_name(f"harness-move-look.{os.getpid()}")
     try:
-        shutil.copyfile(index, own)
+        shutil.copy2(index, own)
         staged = run_git(repo, "write-tree", env={"GIT_INDEX_FILE": str(own)})
     finally:
         own.unlink(missing_ok=True)
@@ -281,6 +292,49 @@ def stashes(row: Mapping[str, Any], where: str) -> list[str]:
     return said
 
 
+def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
+    """The files that Git ignores, and a line about the folders that it ignores as a whole. Those can be large, so nobody
+    looks into them, and the ones that can't be made again are named first."""
+    look = ("--porcelain", "-z", "--no-renames", "--untracked-files=normal")
+    rows = run_git(
+        Path(row["path"]),
+        *("status", *look, "--ignored=matching", "--ignore-submodules=all"),
+        env={"GIT_OPTIONAL_LOCKS": "0"},
+    )
+    found = [one[3:] for one in rows.split("\0") if one.startswith("!! ")]
+    files = [one for one in found if not one.endswith("/")]
+    folders = sorted(
+        (one[:-1] for one in found if one.endswith("/")),
+        key=lambda one: (one.rpartition("/")[2] in CACHES, one),
+    )
+    if not folders:
+        return files, []
+    more = " …" if len(folders) > _SHOWN else ""
+    return files, [
+        f"{row['name']}: {len(folders)} folder(s) that Git ignores stay on {where} and were not looked into: "
+        f"{', '.join(folders[:_SHOWN])}{more}"
+    ]
+
+
+def unshown(row: Mapping[str, Any]) -> list[str]:
+    """The files here whose changes Git was told not to show. So nothing that looks for open work finds them, and they stay."""
+    repo = Path(row["path"])
+    these = hidden_files.marked(
+        repo, own_changes.ask(repo, *hidden_files.LISTED).split("\0")
+    )
+    marks = {*these.skipped, *these.assumed}
+    if not marks:
+        return []
+    asked = ("diff", "--name-only", "-z", "--no-ext-diff", "--ignore-submodules=all")
+    with hidden_files.shown(repo, these) as env:
+        changed = own_changes.ask(repo, *asked, env=env).split("\0")
+    return [
+        one
+        for one in changed
+        if one in marks and os.path.lexists(os.path.join(repo, one))
+    ]
+
+
 def _spelled(name: str) -> str:
     """A name without its signs. No name in Git has a colon, and people write another sign for a slash."""
     return f"-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}-"
@@ -289,6 +343,15 @@ def _spelled(name: str) -> str:
 def is_named_after(ref: str, own: Iterable[str]) -> bool:
     """Whether one of these stands in the name of a ref, as a whole."""
     return any(_spelled(one) in _spelled(ref) for one in own if one)
+
+
+def _damaged(
+    repo: Path, wanted: Callable[[str], bool], *, decides: bool = False
+) -> list[str]:
+    """How each of these names comes back that is here and that Git cannot read."""
+    broken: dict[str, parity.Way] = {}
+    parity.ref_inventory(repo, broken=broken, decides=decides)
+    return [f"{repo.name}: {way}" for ref, way in broken.items() if wanted(ref)]
 
 
 def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
@@ -306,6 +369,8 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
         "refs/tags/",
         "refs/stash",
         "refs/t3",
+        "refs/harness/",  # Snapshots of open work, and what somebody has fetched.
+        "refs/shared/",  # What other machines have sent (docs/commits.md).
         AREA,
         KEPT,  # Brought for some thread by an earlier move.
     )
@@ -317,6 +382,10 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
     said = [
         f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"
         for one in submodules(repo)
+    ]
+    said += [
+        f"{one}. Until then it stays here"
+        for one in _damaged(repo, lambda ref: is_named_after(ref, own))
     ]
     if kept := [ref for ref, one in mine.items() if one in alone]:
         said.append(
@@ -339,13 +408,9 @@ def _alone(
     repo: Path, tips: Iterable[str], held: Iterable[str]
 ) -> dict[str, frozenset[str]]:
     """The commits behind `tips` that nothing in `held` reaches."""
-    line = "".join(f"{one}\n" for one in tips)
-    if not line:
-        return {}
-    line += "".join(f"^{one}\n" for one in held)
-    rows = run_git(repo, "rev-list", "--parents", "--stdin", data=line).splitlines()
-    parents = frozenset(up for one in rows for up in one.split()[1:])
-    return {one.split()[0]: parents for one in rows}
+    found = parity.outside(repo, [*tips], [*held])
+    parents = frozenset(up for above in found.values() for up in above)
+    return dict.fromkeys(found, parents)
 
 
 def pack(

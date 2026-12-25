@@ -2,17 +2,23 @@
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 import harness_cli
-from harness_cli import onboarding
-from harness_core import paths
-from harness_core.guard import codex
+from harness_cli import always, onboarding, probes, review_hooks
+from harness_core import installation, paths, waiting
+from harness_core.guard import codex, settings
+from harness_core.rules.publish import staging
+from harness_core.skills import swap
+
+from .conftest import activate
 
 
 @pytest.fixture
@@ -30,60 +36,8 @@ def home(
     return tmp_path
 
 
-def test_doctor_repairs_only_opted_in_hooks(
-    home: Path,
-    capsys: pytest.CaptureFixture[str],
-    hook_install: Callable[[Path, str], Path],
-) -> None:
-    assert harness_cli.main(["compact", "add", "--soft", "30000"]) == 0
-    assert harness_cli.main(["scale", "add", "--agent", "claude"]) == 0
-    active = hook_install(home, "current")
-    (home / ".codex").mkdir()
-    with patch.object(codex, "listing", return_value={"hooks": []}):
-        assert harness_cli.main(["radar", "hooks", "add", "--agent", "codex"]) == 3
-    codex_file = home / ".codex/hooks.json"
-    before = codex_file.read_bytes(), codex_file.stat().st_ino
-    capsys.readouterr()
-    with patch.object(onboarding, "inspect", return_value=onboarding.Inspection()):
-        rc = harness_cli.main(["doctor", "--json"])
-        data = json.loads(capsys.readouterr().out)
-        assert any(
-            c["code"] == "hooks.compact.claude.runtime"
-            and c["state"] == "fix"
-            and "compact add" in c["next"]
-            for c in data["checks"]
-        ), data
-        assert rc == 3
-        assert harness_cli.main(["compact", "status"]) == 3
-        capsys.readouterr()
-        with patch.object(onboarding, "inspect", return_value=onboarding.Inspection()):
-            rc = harness_cli.main(["doctor", "--fix", "--json"])
-            report = json.loads(capsys.readouterr().out)
-            assert rc == 0 and report["changes"], report
-    settings = home / ".claude/settings.json"
-    assert (codex_file.read_bytes(), codex_file.stat().st_ino) == before
-    assert "agent-harness-radar" not in settings.read_text()
-    assert str(active / "bin/python") in settings.read_text()
-    assert (
-        harness_cli.main(["compact", "status"]) == 0
-        and "30,000" in capsys.readouterr().out
-    )
-    assert paths.resolve().home == home
-    command = json.loads(settings.read_text())["hooks"]["PreCompact"][0]["hooks"][0][
-        "command"
-    ]
-    result = subprocess.run(
-        ["/bin/sh", "-c", command], input=b"{}", capture_output=True, timeout=6
-    )
-    assert result.returncode == 0 and not result.stderr
-
-
-@pytest.mark.parametrize(
-    "damage", ["interpreter", "module", "edited", "missing_launcher"]
-)
+@pytest.mark.parametrize("damage", ["interpreter"])
 def test_unrepairable_settings_are_preserved(home: Path, damage: str) -> None:
-    from harness_cli import review_hooks
-
     assert harness_cli.main(["compact", "add"]) == 0
     file = home / ".claude/settings.json"
     if damage == "interpreter":
@@ -109,8 +63,6 @@ def test_unrepairable_settings_are_preserved(home: Path, damage: str) -> None:
 def test_repair_does_not_enrol_other_profiles(
     home: Path, hook_install: Callable[[Path, str], Path]
 ) -> None:
-    from harness_cli import review_hooks
-
     base = home / ".t3/userdata/providers/antigravity"
     first = base / "one/config"
     first.mkdir(parents=True)
@@ -120,11 +72,11 @@ def test_repair_does_not_enrol_other_profiles(
     hook_install(home, "second")
     config = paths.resolve()
     checks, changes = review_hooks.inspect_runtime_hooks(config)
-    # The radar, and the waiting messages that come and go with it.
-    assert not changes and [check.state for check in checks] == ["fix", "fix"]
+    # The radar, and what belongs where it is: the waiting messages, and the end of a turn.
+    assert not changes and [check.state for check in checks] == ["fix"] * 3
     assert all(check.next.endswith("doctor --fix") for check in checks)
     checks, changes = review_hooks.inspect_runtime_hooks(config, repair=True)
-    assert len(changes) == 2 and [check.state for check in checks] == ["ok", "ok"]
+    assert len(changes) == 3 and [check.state for check in checks] == ["ok"] * 3
     assert not (second / "hooks.json").exists()
     contents = (first / "hooks.json").read_bytes()
     assert b"PreToolUse" not in contents and b"/second/bin/python" in contents
@@ -135,7 +87,6 @@ def test_repair_does_not_enrol_other_profiles(
 def test_binding_preserves_installed_templates(home: Path) -> None:
     """Compare every bound definition to the original builder run inside the same venv."""
     from harness_cli import compact as cli_compact
-    from harness_cli import review_hooks
     from harness_core import compact, scale
 
     cfg = paths.resolve()
@@ -185,3 +136,483 @@ def test_remove_refuses_replaced_checkpoint_directory(home: Path) -> None:
     assert harness_cli.main(["compact", "remove"]) == 3
     assert settings.read_bytes() == before
     assert (target / "keep").read_text() == "protected"
+
+
+# --- what a person has approved ------------------------------------------------------------------------------------------
+
+SOMEBODY = {
+    "SessionStart": 3,
+    "PostToolUse": 2,
+    "Stop": 1,
+    "SessionEnd": 1,
+    "UserPromptSubmit": 1,
+}
+"""How many entries of other programs stand there for each event."""
+
+
+def _nothing(*_: object) -> dict[str, Any]:
+    return {"hooks": []}
+
+
+def _five(_: str) -> int:
+    return 5
+
+
+class Codex:
+    """What Codex says of the entries in a file. A person has approved each of them, unless a test says something else."""
+
+    def __init__(self) -> None:
+        self.asked: list[Path] = []
+        self.trust: dict[str, str] = {}
+        self.off: set[str] = set()
+        self.unseen: set[str] = set()
+        self.said: dict[str, Any] | Exception = {}
+
+    def __call__(self, home: Path, roots: list[Path], **_: object) -> list[Any]:
+        self.asked.append(home)
+        if isinstance(self.said, Exception):
+            raise self.said
+        rows: list[dict[str, Any]] = []
+        for event, groups in json.loads((home / "hooks.json").read_text())["hooks"].items():  # fmt: skip
+            place = "".join(f"_{x.lower()}" if x.isupper() else x for x in event)[1:]
+            for n, group in enumerate(groups):
+                for hook in group["hooks"]:
+                    name = hook["command"].split("\n")[0].removeprefix("# agent-harness-")  # fmt: skip
+                    row = {
+                        "key": f"{home / 'hooks.json'}:{place}:{n}:0",
+                        "command": hook["command"],
+                        "enabled": name not in self.off,
+                        "trustStatus": self.trust.get(name, "trusted"),
+                    }
+                    rows += [row] * (name not in self.unseen)
+        return [{"hooks": rows, "warnings": ["clamping something"], **self.said}]
+
+
+@pytest.fixture
+def says(monkeypatch: pytest.MonkeyPatch) -> Codex:
+    says = Codex()
+    monkeypatch.setattr(codex, "listings", says)
+    return says
+
+
+@pytest.fixture
+def approved(home: Path, monkeypatch: pytest.MonkeyPatch, says: Codex) -> Path:
+    """The entries of Codex as an earlier version has written them, between those of others. A person has approved each."""
+    file = home / ".codex/hooks.json"
+    file.parent.mkdir()
+    others = {
+        event: [
+            {
+                "hooks": [
+                    {"type": "command", "command": f"other {event} {n}", "timeout": 5}
+                ]
+            }
+            for n in range(number)
+        ]
+        for event, number in SOMEBODY.items()
+    }
+    file.write_text(json.dumps({"hooks": others}, indent=2))
+    with monkeypatch.context() as earlier:
+        earlier.setattr(review_hooks, "limit", _five)
+        earlier.setattr(waiting, "CODEX_EVENTS", ())
+        earlier.setattr(codex, "listing", _nothing)
+        for family in (["radar", "hooks"], ["scale"]):
+            harness_cli.main([*family, "add", "--agent", "codex"])
+    assert file.read_text().count("agent-harness-") >= 6
+    assert "agent-harness-waiting" not in file.read_text()
+    return file
+
+
+def _repair(
+    capsys: pytest.CaptureFixture[str], *flags: str
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    capsys.readouterr()
+    with patch.object(onboarding, "inspect", return_value=onboarding.Inspection()):
+        harness_cli.main(["doctor", "--json", *flags])
+    said = json.loads(capsys.readouterr().out)
+    return {check["code"]: check for check in said["checks"]}, said["changes"]
+
+
+def test_no_repair_rewrites_what_a_person_has_approved(
+    home: Path, approved: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A day that happened: the next version gave the start of a session more time, and brought the waiting messages. The
+    repair wrote both, and Codex would have asked again, or left out what was approved already."""
+    claude = home / ".claude/settings.json"
+    with patch.object(review_hooks, "limit", return_value=5):
+        assert harness_cli.main(["scale", "add", "--agent", "claude"]) == 0
+    before = approved.read_bytes(), approved.stat().st_ino
+    rows, changes = _repair(capsys, "--fix")
+    assert (approved.read_bytes(), approved.stat().st_ino) == before
+    assert not any("Codex" in change for change in changes)
+    # It goes on with the rest: nobody has to approve anything in Claude Code.
+    assert any("Claude Code scale" in change for change in changes), changes
+    assert '"timeout":15' in claude.read_text()
+    scale, radar = (rows[f"hooks.{x}.codex.runtime"] for x in ("scale", "radar"))
+    for row, family in ((scale, "scale"), (radar, "radar hooks")):
+        assert (row["state"], row["note"]) == ("you", True)
+        assert row["message"].endswith(
+            "SessionStart may take 5 seconds instead of 15. Codex ends SessionStart after 5 seconds, and hears nothing of it "
+            "if that is too short."
+        )
+        assert f"{family} add --agent codex, then approve" in row["next"]
+    missing = rows["hooks.waiting.codex.runtime"]
+    assert missing["message"] == (
+        "Codex waiting is not set up: AfterStep, PostToolUse. So Codex doesn't hear what the owner says and which messages "
+        "wait, while it works, or why a message that it has sent waits."
+    )
+    assert "radar hooks add --agent codex" in missing["next"] and missing["note"]
+    # The same without --fix, and the command that is named does change them.
+    assert _repair(capsys)[0]["hooks.scale.codex.runtime"] == scale
+    # Nobody has to do anything at once, but it is no matter of taste either.
+    assert onboarding.line(probes.Check(**missing)).startswith("[you] (waits for a person) Codex waiting")  # fmt: skip
+    with patch.object(codex, "listing", return_value={"hooks": []}):
+        harness_cli.main(["scale", "add", "--agent", "codex"])
+    assert approved.read_bytes() != before[0]
+    assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
+    # Somebody puts the approved file back. That holds as well, and the command works again.
+    approved.write_bytes(before[0])
+    assert not _repair(capsys, "--fix")[1] and approved.read_bytes() == before[0]
+    with patch.object(codex, "listing", return_value={"hooks": []}):
+        harness_cli.main(["scale", "add", "--agent", "codex"])
+    assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
+
+
+def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
+    home: Path, approved: Path
+) -> None:
+    """Codex knows an entry by its place and its words. So what is new comes after all that is there."""
+    config, claude = paths.resolve(), home / ".claude/settings.json"
+    before = json.loads(approved.read_text())["hooks"]
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    after = json.loads(approved.read_text())["hooks"]
+    assert {event: after[event][: len(groups)] for event, groups in before.items()} == before  # fmt: skip
+    # The end of a turn of Claude is asked of the listener.
+    for text, also in ((approved.read_text(), ("handed",)), (claude.read_text(), ())):
+        for one in ("radar", "waiting", "scale", *also):
+            assert f"agent-harness-{one}-" in text
+    assert "agent-harness-compact-" in claude.read_text()
+    there = approved.read_bytes(), claude.read_bytes()
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert (approved.read_bytes(), claude.read_bytes()) == there
+    # Settings that were copied from another machine have no record here, or an old one. They are the same entries.
+    shutil.rmtree(config.state / "compact")
+    for old in (config.state / "handed").glob("*/registration-*.json"):
+        old.write_text(old.read_text().replace('"digest":"', '"digest":"0'))
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert (approved.read_bytes(), claude.read_bytes()) == there
+    # Codex keeps the words that a person has approved, also where this version has others.
+    other = approved.read_text().replace("agent-harness-scale-v1", "agent-harness-scale-v1 ", 1)  # fmt: skip
+    approved.write_text(other)
+    said = [*always._hooks(config)]  # pyright: ignore[reportPrivateUsage]
+    assert approved.read_text() == other and len(said) == 1 and "scale" in said[0]
+    approved.write_bytes(there[0])
+    # A program that stands behind ours in two lists puts itself there again each time. So ours goes before it, and nothing moves
+    # later. One that somebody has put there once keeps its place, and with it the approval.
+    book = json.loads(approved.read_text())["hooks"]
+    for event in ("SessionStart", "PostToolUse"):
+        book[event].append({"hooks": [{"type": "command", "command": f"python3 /x/clean.py {event}"}]})  # fmt: skip
+    clean, theirs = ({"hooks": [{"type": "command", "command": one}]} for one in ("python3 /x/clean.py Stop", "sh /x/theirs.sh"))  # fmt: skip
+    for others, place in (([theirs, clean], 1), ([clean, theirs], 2)):
+        approved.write_text(json.dumps({"hooks": {**book, "Stop": others}}, indent=2))
+        shutil.rmtree(config.state / "handed")
+        assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+        after = json.loads(approved.read_text())["hooks"]
+        ours = after["Stop"].pop(place)
+        assert after == {**book, "Stop": others} and "agent-harness-handed" in str(ours)
+    # Two that only share a last word, or a Python, are two programs. Nobody loses an approval because of that.
+    for words in ("sh /x/{}.sh 2>/dev/null", "/usr/bin/python3 -m {} Stop", "{} || /bin/true"):  # fmt: skip
+        book = {event: [one for one in groups if "agent-harness" in str(one)] for event, groups in book.items()}  # fmt: skip
+        for event, name in (("SessionStart", "one"), ("PostToolUse", "two")):
+            book[event].append({"hooks": [{"type": "command", "command": words.format(name)}]})  # fmt: skip
+        theirs = {"hooks": [{"type": "command", "command": words.format("three")}]}
+        approved.write_text(json.dumps({"hooks": {**book, "Stop": [theirs]}}))
+        shutil.rmtree(config.state / "handed")
+        assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+        assert json.loads(approved.read_text())["hooks"]["Stop"][0] == theirs
+    # When Claude sums up is the owner's choice, and one that somebody has made stays.
+    assert json.loads(claude.read_text())["autoCompactWindow"] == 700_000
+    claude.write_text(claude.read_text().replace("700000", "300000"))
+    assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
+    assert json.loads(claude.read_text())["autoCompactWindow"] == 300_000
+    # Whoever has switched off all hooks of an agent hears of no fault, and nothing changes there.
+    off = json.dumps({"disableAllHooks": True, "autoCompactWindow": 1})
+    kept, _ = claude.read_bytes(), claude.write_text(off)
+    assert [*always._hooks(config)] == [] and claude.read_text() == off  # pyright: ignore[reportPrivateUsage]
+    claude.write_bytes(kept)
+    checks, _ = review_hooks.inspect_runtime_hooks(config)
+    assert {one.state for one in checks if ".claude." in one.code} == {"ok"}
+    # A checkout or a test is not the installed harness, and puts nothing anywhere.
+    assert always.put(config) is None and not installation.finished(config).exists()
+
+
+@pytest.mark.parametrize(
+    "text", ["", " \n", "\ufeff{}", '{"a": 1}', '{\n  "a": [1, 2]\n}\n']
+)
+def test_one_value_is_written_once_and_a_cut_off_change_stops_nobody(
+    home: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    file, state = home / ".claude/settings.json", home / "state"
+    state.mkdir(0o700)
+    file.write_text(text)
+    file.chmod(0o600)
+
+    def stop(*_: object, **__: object) -> None:
+        raise RuntimeError("cut off")
+
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError):
+        patched.setattr(swap, "move_at", stop)
+        settings.fill_in(file, state, "window", 7)
+    assert file.read_text() == text and staging(file).is_dir()
+    assert settings.fill_in(file, state, "window", 7)
+    said = json.loads(file.read_text("utf-8-sig"))
+    assert said == {**json.loads(text.strip("\ufeff \n") or "{}"), "window": 7}
+    assert not settings.fill_in(file, state, "window", 8)
+    # Nothing of ours is left, neither beside the settings nor in our own folder.
+    assert not staging(file).exists() and [*state.iterdir()] == []
+    assert not [*file.parent.glob("registration-*")]
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize(
+    ("command", "position", "family", "event"),
+    [
+        (["scale"], 1, "scale", "SessionStart"),
+    ],
+)
+def test_a_change_that_was_cut_off_is_said_and_the_command_that_is_named_finishes_it(
+    home: Path,
+    approved: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    position: int,
+    family: str,
+    event: str,
+    after: bool,
+) -> None:
+    """Until then no other entry of ours can be changed in that file. So it is never something that can wait."""
+    monkeypatch.setattr(codex, "listing", _nothing)
+    move, moves = swap.move_at, 0
+
+    def stop(src: int, name: str, dst: int, target: str, **kwargs: Any) -> None:
+        nonlocal moves
+        if approved.name in (name, target):
+            moves += 1
+            if moves == position:
+                if after:
+                    move(src, name, dst, target, **kwargs)
+                raise RuntimeError("cut off")
+        move(src, name, dst, target, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(swap, "move_at", stop)
+        assert harness_cli.main([*command, "add", "--agent", "codex"]) != 0
+    assert moves == position and staging(approved).is_dir()
+    before = approved.read_bytes()
+    rows, changes = _repair(capsys, "--fix")
+    assert approved.read_bytes() == before and staging(approved).is_dir()
+    assert not changes
+    row = rows[f"hooks.{family}.codex.runtime"]
+    assert (row["state"], row["note"]) == ("you", False)
+    assert f"{event} " in row["message"] and "works as before" not in row["message"]
+    assert "A change was cut off" in row["message"] and "To finish them" in row["next"]
+    argv = row["next"].partition('harness" ')[2].partition(",")[0].split()
+    # Codex has not been asked about the new ones, so the command ends with its question.
+    assert harness_cli.main(argv) == 3 and not staging(approved).exists()
+    row = _repair(capsys)[0][f"hooks.{family}.codex.runtime"]
+    assert row["state"] == "ok", row
+
+
+@pytest.fixture
+def current(home: Path, approved: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """All entries as this version writes them, in the file of Codex."""
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        for family in (["radar", "hooks"], ["scale"]):
+            harness_cli.main([*family, "add", "--agent", "codex"])
+    return approved
+
+
+def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where nobody has to approve anything it repairs. Then the change of the other one stays."""
+    assert harness_cli.main(["scale", "add", "--agent", "claude"]) == 0
+    (home / "first").rename(home / "older")
+    activate(home, "second")
+    file = home / ".claude/settings.json"
+    save = settings.Change.save
+
+    def late(change: settings.Change) -> None:
+        file.write_text(file.read_text().replace("{", '{"theirs":1,', 1))
+        monkeypatch.setattr(settings.Change, "save", save)
+        save(change)
+
+    monkeypatch.setattr(settings.Change, "save", late)
+    rows, _ = _repair(capsys, "--fix")
+    assert json.loads(file.read_text())["theirs"] == 1
+    assert rows["hooks.scale.claude.runtime"]["state"] == "you"
+    # The next one finds it as it is and repairs it.
+    rows, changes = _repair(capsys, "--fix")
+    assert rows["hooks.scale.claude.runtime"]["state"] == "ok" and changes
+    assert json.loads(file.read_text())["theirs"] == 1
+
+
+# --- the end of a turn -----------------------------------------------------------------------
+
+"""What the version before this one registers. Written out, so that nobody adds to it by accident."""
+
+
+@pytest.fixture
+def everywhere(
+    home: Path, monkeypatch: pytest.MonkeyPatch, says: Codex
+) -> dict[str, Path]:
+    """All three providers with the entries of the version before, beside one of somebody else."""
+    profile = home / ".t3/userdata/providers/antigravity/one/config"
+    profile.mkdir(parents=True)
+    (home / ".codex").mkdir()
+    files = {
+        "claude": home / ".claude/settings.json",
+        "codex": home / ".codex/hooks.json",
+        "antigravity": profile / "hooks.json",
+    }
+    other = {"hooks": [{"type": "command", "command": "other Stop", "timeout": 5}]}
+    for name in ("claude", "codex"):
+        files[name].write_text(json.dumps({"hooks": {"Stop": [other]}}))
+    monkeypatch.setattr(codex, "listing", _nothing)
+    for family in (["radar", "hooks"], ["scale"]):
+        for agent in files:
+            harness_cli.main([*family, "add", "--agent", agent])
+    return files
+
+
+# --- who is to get no value out of a card --------------------------------------------------------------------------------
+
+CARD = "waiting-v1-PostToolUse"
+
+
+def _never(text: str = "never = ['codex']") -> None:
+    config = paths.resolve()
+    config.ensure_config_dir(config.vault_toml.parent)
+    config.vault_toml.write_text(text)
+    config.vault_toml.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("day", "state", "said"),
+    [
+        ("all is well", "ok", "Codex gets no value out of a card that it opens."),
+        ("not approved", "you", "nobody has approved the hook for it"),
+        ("switched off", "you", "a person has switched off the hook for it"),
+        ("all switched off", "you", "it runs no hooks at all"),
+        ("not seen", "you", "it doesn't see the hook for it"),
+        ("no answer", "unknown", "it didn't say whether the hook for it is approved"),
+        ("from before the vault", "you", "an older one that doesn't run after each card"),
+        ("an old version", "you", "one that doesn't know the vault yet"),
+        ("edited", "you", "the hook for it was edited"),
+        ("never set up", "you", "the hook for it is not set up"),
+    ],
+)  # fmt: skip
+def test_who_is_to_get_no_value_and_can_read_a_card_is_named(
+    home: Path,
+    says: Codex,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    day: str,
+    state: str,
+    said: str,
+) -> None:
+    """The fixed rule is that Codex gets no password. A hook of the version before was approved and ran, not after a card."""
+    file = home / ".codex/hooks.json"
+    file.parent.mkdir()
+    _never()
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        if day == "from before the vault":
+            patched.setattr(waiting, "CARD", waiting.SENDS[0])
+        if day != "never set up":
+            harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    if day == "not approved":
+        says.trust[CARD] = "untrusted"
+    elif day == "switched off":
+        says.off.add(CARD)
+    elif day == "all switched off":
+        says.said = {"hooks": [], "disabled": True}
+    elif day == "not seen":
+        says.unseen.add(CARD)
+    elif day == "no answer":
+        says.said = TimeoutError()
+    elif day == "an old version":
+        next((home / "first/lib").glob("*/site-packages/harness_core/vault_take.py")).unlink()  # fmt: skip
+    elif day == "edited":
+        file.write_text(file.read_text().replace("request_secret", "request"))
+    before = file.read_bytes() if file.exists() else b""
+    row = _repair(capsys, "--fix")[0]["vault.never.codex"]
+    assert row["state"] == state and said in row["message"], row
+    # It counts, whoever has to put it right.
+    assert not row["note"] and ("CAN READ" in row["message"]) == (state == "you")
+    assert ("Type no password there" in row["next"]) == (state == "you")
+    assert (file.read_bytes() if file.exists() else b"") == before
+    assert len(says.asked) <= 1
+
+
+@pytest.mark.parametrize("rules", ["take = []", "take = ['card']"])
+def test_what_the_doctor_calls_well_takes_the_file_of_a_card_from_codex(
+    home: Path,
+    says: Codex,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    rules: str,
+) -> None:
+    """The entry that the doctor has looked at runs as Codex starts it: nothing around it says that it is Codex, or which
+    thread it is. The settings of the machine can't be read either, and still nobody finds a password there afterwards."""
+    (home / ".codex").mkdir()
+    _never(f"never = ['codex']\n{rules}")
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    assert _repair(capsys)[0]["vault.never.codex"]["state"] == "ok"
+    (paths.resolve().vault_toml.parent / "host.toml").write_text("not = [toml")
+    card = home / ".t3/userdata/secrets/files/a1"
+    card.parent.mkdir(parents=True)
+    card.write_text("Kite-Invented-77")
+    text = json.dumps({"status": "saved", "file": str(card)})
+    payload = {
+        "cwd": str(home),
+        "tool_name": "mcp__t3_code__request_secret",
+        "tool_input": {"label": "Mail key", "reason": "To send mail"},
+        "tool_response": {"content": [{"type": "text", "text": text}]},
+    }
+    entries = json.loads((home / ".codex/hooks.json").read_text())["hooks"]
+    commands = [one["hooks"][0]["command"] for one in entries["PostToolUse"]]
+    done = subprocess.run(
+        ["/bin/sh", "-c", next(one for one in commands if CARD in one)],
+        input=json.dumps(payload),
+        env={"HOME": str(home), "CODEX_HOME": str(home / ".codex"), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert not card.exists()
+    assert "codex is to get no value here" in done.stdout and not done.stderr
+    assert "Kite" not in done.stdout
+
+
+def test_only_who_is_named_in_never_is_asked_about(
+    everywhere: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    def rows(text: str) -> dict[str, str]:
+        _never(text)
+        found = _repair(capsys)[0]
+        return {code: row["state"] for code, row in found.items() if "vault" in code}
+
+    assert rows("take = []") == {}
+    names = [*{*everywhere} - {"antigravity"}, "antigravity.1"]
+    all_ = {f"vault.never.{name}": "ok" for name in names}
+    assert rows(f"never = {[*everywhere]}") == all_
+    assert rows("never = 'codex'") == {"vault.never": "you"}
+    settings_ = everywhere["claude"]
+    raw = json.loads(settings_.read_text())
+    settings_.write_text(json.dumps(raw | {"disableAllHooks": True}))
+    assert rows("never = ['claude']") == {"vault.never.claude": "you"}

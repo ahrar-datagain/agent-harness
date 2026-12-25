@@ -38,7 +38,7 @@ model or a healthy connector alone cannot establish service capacity.
    can be stale. Label any unconfirmed destination.
 3. **Checks and reviews.** Match required checks, test coverage, review
    disposition and any exemptions to that exact revision. Reuse project
-   results such as `harness status` where available. A pre-push release
+   results where available. A pre-push release
    check only describes its inputs. Keep missing, skipped, pending and
    failing checks distinct.
 4. **Deployed.** For each requested environment, map the release record to

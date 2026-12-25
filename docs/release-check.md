@@ -7,7 +7,6 @@ If main moved, merge or rebase first. To check a particular pair, use
 
 Read the checker version on the first line. If the candidate checked itself,
 repeat with the command from the approved version for an independent result.
-Review changed test adapters and each changed case, answer, pin and input.
 
 The check compares each author's and committer's name and email together,
 exactly as Git stored them. A pair anywhere in the approved history already
@@ -17,14 +16,13 @@ command locally to see the name and email. The report keeps both private.
 
 If you approve all the changes, including every new pair, prefix the printed
 command with `uv run` and rerun it with `--accept`. The digest covers both
-commits, the case changes and the exact new pairs. Approval cannot clear a
-failing case, a mismatched inventory pin or a leak. A private name in a commit
+commits and the exact new pairs. Approval cannot clear a leak. A private name in a commit
 message or file still holds the release even if you approved it as an author.
 If Git recorded a personal address, set your Git email to a GitHub noreply
 address and rewrite the unpublished commits before checking again.
 
 The check scans outgoing history, the exported files and all built wheels.
-It verifies the skills and runs the matrix against a temporary installation.
+It verifies the skills, and that the wheels start by themselves in a temporary installation.
 It also publishes the export's skills into its temporary folder, the way an
 installation will, and prints their digest as `Skills bundle`.
 The check works offline using the locked dependencies. If the cache is missing
@@ -32,10 +30,12 @@ a package, run `uv sync --frozen` with network access in a trusted checkout
 of that version, then rerun the check. A failed build or worker can include
 a diagnostic line if it passes the privacy check.
 
-If a worker changes either copy of the case catalog, the check stops without
-a verdict on the cases. Use `uv run harness release check --json` for every
-finding, timing and version binding. A missing local list leaves private names
+Use `uv run harness release check --json` for every finding, timing and version binding. A missing local list leaves private names
 unchecked. Built-in checks still run.
+
+One line names the commands that nobody has called in two weeks, on whichever of our machines, and how many machines
+don't count yet. Every call counts, but not `--help` or `--dry-run`. It holds nothing up. Before you take one out, ask
+what it is for: its day may not have come.
 
 Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
@@ -44,7 +44,8 @@ nothing to release. The command never pushes.
 Then run the full set of checks on that exact commit on one of our own machines.
 [The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
 skills, every test, the browser journeys and the mapped Node tests with Node 22,
-24 and 26. The tests named with `--require-pass` have to pass, a skip isn't enough.
+24 and 26. A test that needs a T3 takes its tables from `tests/t3_tables.py`. Nothing compares them with the real T3 any
+more, so write them anew with `uv run python -m tests.t3_tables` after a T3 that builds them in another way.
 GitHub starts none of this by itself. The workflow is only there to be started
 by hand, and that uses paid minutes, so ask the owner first.
 
@@ -52,6 +53,19 @@ A run that stopped early, or that reports fewer tests than it collected, is no
 result. After a fix, run the full set again on the new commit.
 When all of it is green, fast-forward `main` to the same commit.
 Install only that verified commit.
+
+## At most 100 test files
+
+The owner decided it on 25 December 2026, and it holds for good: this repository has at most 100 test files with at most
+1,000 lines each, and all tests together take at most 10 minutes. Every file in a folder `tests` counts, helpers too.
+`tests/limits.py` holds the numbers. The 101st file is refused in two places: no test runs at all then, and the check
+of a version has a step of its own for it, `uv run python tests/check_release_step.py limits`.
+
+- **A change needs no test of its own.** `harness verify`, `harness land` and the strict hand-in ask for none.
+- **Whoever needs one writes it into a file that is there,** or takes an old one out first. What is worth one: no commit is
+  lost, nothing of somebody else is deleted, no secret goes out, versions and migrations fit, no hook blocks or costs time,
+  and each command works once from beginning to end (`tests/test_every_command.py`).
+- The tests from before are in the tag `all-tests-2026-12-25`: `git show all-tests-2026-12-25:tests/test_disk.py`.
 
 ## Publish the release's skills
 
@@ -196,10 +210,12 @@ one without where the launcher leads elsewhere.
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
 
 `harness skills install`, `harness onboard` and `harness doctor --fix` do the
-same three things and nothing else. They create a missing placement from the
+same three things with placements. They create a missing placement from the
 bundle. They repair a placement that already comes from a release. They leave
-every other placement exactly as it is and print its row. Only
-`harness skills move` changes where an existing placement comes from. Without a
+every other placement exactly as it is and print its row. `harness skills
+install` does nothing else, so it is the one for after an installation. The
+other two also look after the rest of the setup. Only `harness skills move`
+changes where an existing placement comes from. Without a
 usable bundle all three place nothing and exit 3. `harness skills install`
 refuses `--release-root` there (`skill_release_only`). The low-level
 `harness skills repair` and `harness skills check --repair` are refused there
@@ -390,10 +406,21 @@ back. Commands that only read never wait.
 ### When the next release is installed
 
 One digest names the whole bundle, so after an installation every link leads to
-the earlier bundle and doctor marks it `[fix]`. `harness doctor --fix` then
-exchanges each link for one into the new bundle. The exchange is one step: at
-every moment the name leads to a complete, verified skill, either the earlier
-one or the new one. The earlier bundle stays on disk.
+the earlier bundle and doctor marks it `[fix]`. `harness skills install` then
+exchanges each link for one into the new bundle. It belongs to the installation,
+as its last step, once the release record is written:
+
+```sh
+"$HOME/.local/bin/harness" skills install
+```
+
+Of the skills it touches only their placements, and says how many it placed, how many were there already and how many it left.
+Then it puts [everything else that belongs to the harness](#refresh-installed-hooks) in place.
+Exit 3 means that it left something that is somebody's own, or comes from a
+checkout. The rest is done all the same. `harness doctor --fix` does it too.
+
+The exchange is one step: at every moment the name leads to a complete, verified
+skill, either the earlier one or the new one. The earlier bundle stays on disk.
 
 A session that reads a skill during the exchange gets one of the two. For a
 skill the release did not change, both hold the same bytes, so the session
@@ -415,25 +442,66 @@ earlier command had begun. It decides afresh.
 
 ## Refresh installed hooks
 
-On a machine that [follows model versions](roster.md#the-version-in-use): directly
-after the switch, before anybody works on the new build, run
-`harness roster upgrade`. It ends with status 0 when all our own runs were read in
-and the record of the model versions is in order. If it does not, settle what it
-names first. What worked here before that moment counts as the version a line
-begins with, and what works later is a trial.
-
-After installing verified wheels in their durable environment and switching the
-stable launcher, run these checks as the owner of the provider settings.
+After installing verified wheels in their durable environment and switching the stable launcher, run this as the owner of the
+provider settings, before anybody works on the new build:
 
 ```sh
-"$HOME/.local/bin/harness" doctor --fix
-"$HOME/.local/bin/harness" doctor --json
+"$HOME/.local/bin/harness" skills install
 ```
 
-Check the output for each provider where you previously enabled Radar, scale
-or compaction. Doctor uses ownership receipts to re-register those families.
-An absent family stays off. A changed or unowned entry requires inspection.
-Run the matching status command for each opted-in provider, for example
+**It ends with everything on that belongs to the harness.** Nobody has to switch anything on, and no setting asks whether:
+
+| What | Where |
+| --- | --- |
+| Hooks of the radar, the waiting messages, the scale notes and [the end of a turn](handed-out.md#the-hook-at-the-end-of-a-turn) | each agent that is set up here |
+| Hooks that [save the work before a long conversation is shortened](compact.md), and `autoCompactWindow` if it isn't there | Claude Code |
+| [The disk](disk.md): a reading every hour, and every night a look and the leftovers | Linux |
+| [The daily text](history.md) | Linux |
+| [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
+| [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |
+| [Git keeps what it fetches](git-packs.md) | everywhere, unless somebody has set `false` |
+
+What is there already is not touched. An entry that is to the letter ours counts as ours, also in settings that somebody has
+copied from another machine. An entry that somebody has changed stays, and is named. If a person has switched off all hooks of an
+agent, they stay off, and the installation says so. A second Codex account with a folder of its own gets none by itself:
+`harness doctor` names it.
+
+**The last line says whether all of it is on.** Otherwise each part that is missing has a line `Not on:` with the reason, the
+command ends with 3, and the lead of the project `agent-harness` finds it on [their desk](desk.md) until it is on. It is tried again every
+night. If an installation ends before it comes to this, the next start of a session on that machine does it.
+
+In Codex new entries come behind all others, because Codex asks a person again about an entry that has another place. Only a
+program that puts itself at the end of several lists each time stays behind ours. Before the last line the installation asks
+Codex and says which entries still wait for a person under `/hooks`.
+
+Then `"$HOME/.local/bin/harness" doctor` names only what a person alone can do: sign in, and approve entries in Codex.
+`harness doctor --fix` registers the same families again, by their ownership receipts. A changed or unowned entry requires
+inspection.
+
+**What a person has approved in Codex no repair rewrites.** Codex runs an entry
+only after somebody has approved it, and asks again once a word in it has
+changed. So where an entry differs from what the new version would write, doctor
+names it, says how it differs and which command changes it, for example
+`harness scale add --agent codex`. After the command, approve the entries in Codex under
+`/hooks`.
+
+**An entry that stands in the file does not run yet.** So doctor asks Codex once what is
+approved. It asks in a folder of its own, with a copy of `hooks.json` and of what a person
+has decided about its entries: Codex's own folder, the sign-in and the network are left
+alone. Where an entry does not run, doctor says what Codex doesn't hear without it, for
+example what the owner says.
+
+| Doctor finds | It begins with | It counts |
+| --- | --- | --- |
+| Not approved, older than the installed version, or all hooks switched off | `[you] (waits for a person)` | no: no agent can change it |
+| One entry that a person has switched off | `[ok]` | no: it stays off |
+| Codex gives no answer, or one that doctor doesn't know | `[unknown] (optional)` | no |
+| Missing, cut off, starts nothing any more, or Codex can't read its file | `[you]` | yes: it ends with 3 |
+
+If somebody takes out an entry of their own before ours, ours moves. The commands above
+follow it, so nothing has to be taken out first.
+
+Run the matching status command for each provider, for example
 `harness radar hooks status --agent codex`, `harness scale status --agent codex`
 or `harness compact status --agent claude`. Confirm that current Codex commands
 and their positions are unchanged. Only the provider can confirm trust.

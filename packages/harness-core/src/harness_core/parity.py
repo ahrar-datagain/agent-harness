@@ -10,16 +10,19 @@ import stat
 import subprocess
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import git_version, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import git, lines, oid
+from harness_core.leak import repository
+from harness_core.leak.repository import git, lines, offline, oid
 from harness_core.processes import finish_group
 from harness_core.skills import tree
 
@@ -110,12 +113,14 @@ class UnsafeCheckout(HarnessError):
         super().__init__("parity_unsafe_checkout", paths=[path])
         self.path = path
         self.reason = reason
+        # The path can lead far away from the repository that it is about.
+        self.repo = path.name
 
     def issue(self) -> Row:
         return {
             "code": self.code,
             "paths": [str(self.path)],
-            "repo": self.path.name,
+            "repo": self.repo,
             "count": 1,
             "message": self.reason,
             "next_command": shlex.join(["ls", "-ld", "--", str(self.path)]),
@@ -259,6 +264,31 @@ def moves_in(log: Path) -> list[tuple[str, str, int, str]]:
     return moves
 
 
+# What Git writes into its log about a move that makes the commit it moves to. What the move was stands before the first
+# colon with a blank, and after it the title of a commit, which can say anything. `cherry-pick: fast-forward` is one move
+# that makes none and also one that takes over a commit with just this title. It counts as the first.
+_MADE = re.compile(
+    r"(commit( \([\w-]+\))?|revert|am): |cherry-pick: (?!fast-forward$)"
+    r"|(merge|pull)\b.*: (Merge made by [^:]*\.|In-index merge)$"
+)
+# The step of a rebase. A `pull` names before it what it was given, and a folder or a branch can be called like a step.
+_STEP = re.compile(
+    r"(?:rebase\b(?:(?!: ).)*|pull\b(?!.*: Fast-forward$).*?)"
+    r" \((pick|reword|edit|squash|fixup|continue|merge)\): "
+)
+
+
+def makes(why: str) -> bool:
+    """Whether Git's log says of a move that it made the very commit that it moves to."""
+    return bool(_MADE.match(why) or _STEP.match(why))
+
+
+def copies(why: str) -> bool:
+    """Whether what the move made is only a copy: a rebase puts a commit elsewhere, and whoever wrote it stays the same."""
+    step = _STEP.match(why)
+    return step is not None and step[1] in ("pick", "continue")
+
+
 def holds_submodules(checkout: Path) -> bool:
     """Whether Git keeps stores of submodules for this linked checkout.
 
@@ -370,16 +400,83 @@ def checked_workspace(workspace: Path, *, children: bool = True) -> Path:
 
     Without `children` the caller checks the one it works in. The others are not its own.
     """
+    ws, broken = usable(workspace, children=children)
+    for exc in broken.values():
+        raise exc
+    return ws
+
+
+type Broken = HarnessError | OSError | ValueError
+
+
+def apart[T](
+    repos: Iterable[Path], ask: Callable[[Path], T]
+) -> tuple[dict[Path, T], dict[Path, Broken]]:
+    """What `ask` finds for each of these repositories, and why there is nothing for the others.
+
+    Whoever goes through all repositories of a workspace to show something goes this way: one that is broken is named, and
+    hides none of its neighbours. Whoever changes something refuses all of them instead, by `checked_workspace`."""
+    found: dict[Path, T] = {}
+    broken: dict[Path, Broken] = {}
+    for repo in repos:
+        try:
+            found[repo] = ask(repo)
+        except (HarnessError, OSError, ValueError) as exc:
+            broken[repo] = exc
+    return found, broken
+
+
+def usable(
+    workspace: Path, *, children: bool = True
+) -> tuple[Path, dict[Path, Broken]]:
+    """As `checked_workspace`, but it says of each repository in a plain folder why it cannot be used, and refuses none."""
     ws = checked_path(workspace)
     if os.path.lexists(ws / ".git"):
-        return checked_checkout(ws)
-    for child in radar.discover_repos(ws) if children else ():
-        checked_checkout(child)
-    return ws
+        return checked_checkout(ws), {}
+    _, broken = apart(radar.discover_repos(ws) if children else (), checked_checkout)
+    for repo, exc in broken.items():
+        if isinstance(exc, UnsafeCheckout):
+            exc.repo = repo.name
+    return ws, broken
+
+
+def said_of(repo: Path, exc: Broken) -> str:
+    """What is wrong with a repository that Git cannot read, and the way on."""
+    if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
+        # Nothing need be wrong with it.
+        return (
+            "Git did not answer in time. The machine can be busy, or another Git command"
+            " at work there. Then ask again"
+        )
+    dot = repo / ".git"
+    to = radar.git_folder(repo) if dot.is_file() else dot
+    if to is None:
+        why = "its .git does not say where the repository is"
+    elif not to.is_dir():
+        why = f"its .git leads to {to}, which is not there"
+    else:
+        why = f"Git cannot read it ({exc.code if isinstance(exc, HarnessError) else type(exc).__name__})"
+    # `git status` says nothing of an older commit that is missing.
+    look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
+    return f"{why}. `{look}` shows it. Repair it, or take the folder away from here"
+
+
+def _issue(repo: Path, exc: Broken) -> Row:
+    """Always by the one code that everybody refuses who is handed an inventory and cleans up by it."""
+    if not isinstance(exc, UnsafeCheckout):
+        why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+        exc = UnsafeCheckout(repo, f"cannot be read ({why})")
+    return exc.issue()
 
 
 def unreadable(repo: Path) -> str:
     """What is so where Git cannot answer from the store of this repository, and the way on."""
+    broken: dict[str, Way] = {}
+    with suppress(HarnessError, OSError):
+        ref_inventory(repo, broken=broken)
+        # Without the branch that is checked out Git does not know where it is.
+        if way := broken.get(stands_on(repo)):
+            return f"{way}."
     look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
     damaged = f"an object is missing or cannot be opened. `{look}` names it."
     if old := git_version.too_old():
@@ -456,17 +553,19 @@ def git_environment(repo: Path) -> dict[str, str]:
     # Only git-config honors this file selector. Leaving it in place can
     # hide settings that git status and git merge-tree will still use.
     env.pop("GIT_CONFIG", None)
-    env.update(
-        GIT_CEILING_DIRECTORIES=str(repo.absolute().parent),
-        GIT_ALLOW_PROTOCOL="",
-        GIT_NO_REPLACE_OBJECTS="1",
-        GIT_NO_LAZY_FETCH="1",
-        GIT_TERMINAL_PROMPT="0",
-    )
-    return env
+    ceiling = str(repo.absolute().parent)
+    own = {"GIT_CEILING_DIRECTORIES": ceiling, "GIT_ALLOW_PROTOCOL": ""}
+    return offline(env) | own
 
 
-def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> bytes:
+def read(
+    repo: Path,
+    *args: str,
+    data: bytes = b"",
+    missing: bool = False,
+    warned: list[str] | None = None,
+    anyway: bool = False,
+) -> bytes:
     return git(
         repo,
         "--no-optional-locks",
@@ -476,6 +575,8 @@ def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> by
         data=data,
         missing=missing,
         env=git_environment(repo),
+        warned=warned,
+        anyway=anyway,
     )
 
 
@@ -496,6 +597,48 @@ def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
     return [ref for ref in asked if ref in having]
 
 
+def overlooked(
+    repo: Path, above: Mapping[str, Sequence[str]], without: Collection[str]
+) -> set[str]:
+    """Those of these commits that `without` has after all. The rule is in `repository.overlooked`."""
+    return repository.overlooked(partial(read, repo), above, without)
+
+
+def history(
+    repo: Path, tips: Collection[str], without: Collection[str] = ()
+) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """What these have and `without` lacks: each commit with its parents, and before them. And when each was made."""
+    asked = lines([*tips, *("^" + one for one in without)])
+    how = ("rev-list", "--topo-order", "--parents", "--timestamp", "--stdin")
+    said = read(repo, *how, data=asked).decode("ascii")
+    rows = [row.split() for row in said.splitlines()]
+    above = {commit: parents for _, commit, *parents in rows}
+    for commit in overlooked(repo, above, without):
+        del above[commit]
+    return above, {commit: int(at) for at, commit, *_ in rows if commit in above}
+
+
+def outside(
+    repo: Path, tips: Collection[str], without: Collection[str]
+) -> dict[str, list[str]]:
+    """The same without the times."""
+    return history(repo, tips, without)[0]
+
+
+def ahead_behind(repo: Path, one: str, other: str) -> tuple[int, int]:
+    """How many commits the first has that the other lacks, and the other way round. If there are none, that is one read."""
+    how = ("rev-list", "--left-right", "--parents", f"{one}...{other}", "--")
+    sides: dict[str, dict[str, list[str]]] = {"<": {}, ">": {}}
+    for row in read(repo, *how).decode("ascii").splitlines():
+        commit, *parents = row[1:].split()
+        sides[row[0]][commit] = parents
+    ahead, behind = sides.values()
+    return (
+        len(ahead) - len(overlooked(repo, ahead, [other])),
+        len(behind) - len(overlooked(repo, behind, [one])),
+    )
+
+
 def reached(
     repo: Path,
     head: str,
@@ -503,7 +646,7 @@ def reached(
     *,
     trees: dict[str, str] | None = None,
 ) -> set[str]:
-    """Which commits the pinned head holds, in two reads regardless of source count.
+    """Which commits the pinned head holds, in as many reads for one as for all.
 
     A dropped candidate cannot answer for its peers. Keep missing objects out
     of rev-list, and let callers distinguish them by their absent tree.
@@ -533,15 +676,28 @@ def reached(
             raise HarnessError("parity_scan_failed")
         known[commit] = oid(tree.removeprefix("tree "))
     wanted = set(known).intersection(commits)
-    outside = read(
-        repo, "rev-list", "--stdin", data=lines([*sorted(wanted), "^" + head])
-    )
-    wanted.difference_update(
-        oid(value) for value in outside.decode("ascii").splitlines()
-    )
+    wanted -= outside(repo, sorted(wanted), [head]).keys()
     if trees is not None:
         trees.update(known)
     return wanted
+
+
+def stands_on(checkout: Path) -> str:
+    """The branch of a checkout by its own file. Git does not say it any more where it cannot read that branch."""
+    with suppress(HarnessError, OSError, ValueError):
+        at = checkout / ".git"
+        at = at if at.is_dir() else _pointer(at, prefix="gitdir: ")
+        said = os.fsdecode((at / "HEAD").read_bytes()).strip()
+        if said.startswith("ref: refs/heads/"):
+            return said.removeprefix("ref: ")
+    return ""
+
+
+def stands_on_damaged(checkout: Path) -> str:
+    """The branch of a checkout that Git calls new, if there is a file of that name: then it cannot be read. For Git both
+    look alike, and it calls every file in there new."""
+    branch = stands_on(checkout)
+    return branch if branch and (store(checkout) / branch).is_file() else ""
 
 
 def worktrees(repo: Path) -> list[dict[str, str]]:
@@ -557,6 +713,10 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
         }
         if "worktree" not in fields:
             raise HarnessError("parity_scan_failed")
+        if not fields.keys() & {"branch", "detached", "bare"} and (
+            branch := stands_on(Path(fields["worktree"]))
+        ):
+            fields["branch"] = branch
         result.append(fields)
     if not result or checked_path(Path(result[0]["worktree"])) != repo:
         raise HarnessError("parity_scan_failed")
@@ -565,13 +725,7 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
 
 def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
     """Pipe the patch stream directly between Git processes, retaining only IDs."""
-    env = {
-        **os.environ,
-        "GIT_ALLOW_PROTOCOL": "",
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
+    env = offline() | {"GIT_ALLOW_PROTOCOL": ""}
     deadline = time.monotonic() + 120
     with TemporaryFile() as revisions:
         revisions.write(lines(commits))
@@ -630,23 +784,9 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     """Compare each linear topic against the line *after its own fork*, in bulk."""
     if not tips:
         return set()
-    graph: dict[str, list[str]] = {}
-    boundary: set[str] = set()
-    raw = read(
-        repo,
-        "rev-list",
-        "--parents",
-        "--boundary",
-        "--topo-order",
-        "--stdin",
-        data=lines(sorted(tips) + ["^" + base]),
-    )
-    for row in raw.decode("ascii").splitlines():
-        commit, *parents = row.split()
-        if commit.startswith("-"):
-            boundary.add(commit[1:])
-        else:
-            graph[commit] = parents
+    graph = outside(repo, sorted(tips), [base])
+    boundary = {parent for parents in graph.values() for parent in parents}
+    boundary -= graph.keys()
     # Propagate the fork through shared prefixes once. Never infer merge equivalence.
     forks = {c: c for c in boundary}
     for c, parents in reversed(graph.items()):
@@ -656,14 +796,8 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     if not starts:
         return set()
     common = oid(read(repo, "merge-base", "--octopus", base, *starts).decode().strip())
-    upstream: dict[str, list[str]] = {}
-    for row in (
-        read(repo, "rev-list", "--parents", "--topo-order", common + ".." + base, "--")
-        .decode()
-        .splitlines()
-    ):
-        c, *parents = row.split()
-        upstream[c] = parents
+    # Nothing from before the forks may be in here. A patch can have been taken back since.
+    upstream = outside(repo, [base], [common])
     # A bit for every fork that can reach this upstream commit. Such patches
     # predate that fork and cannot prove that its topic reached the line.
     bits = {c: 1 << i for i, c in enumerate(starts)}
@@ -693,23 +827,72 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     return (accepted - boundary) & tips
 
 
-def _refs(repo: Path) -> bytes:
-    return read(
+def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
+    from harness_core import damaged_names
+
+    raw = read(
         repo,
         "for-each-ref",
         "--format=%(objectname)%00%(refname)%00%(upstream)%00%(symref)",
         "refs/heads",
         "refs/remotes",
         "refs/stash",
+        warned=warned,
     )
+    if not re.search(rb"^0+\0", raw, re.MULTILINE):
+        return raw
+    rows = {os.fsdecode(row.split(b"\0")[1]): row for row in raw.splitlines()}
+    tips = {ref: row[: row.index(b"\0")].decode("ascii") for ref, row in rows.items()}
+    said: list[str] = []
+    kept = damaged_names.standing(tips, said if warned is None else warned)
+    return b"".join(rows[ref] + b"\n" for ref in kept)
+
+
+def stood(repo: Path, ref: str) -> str:
+    """The last commit of a name by Git's log. Empty where that does not say it."""
+    # What has hurt the file of the name can have hurt the log too.
+    with suppress(OSError, ValueError):
+        moves = [new for _, new, *_ in ref_moves(repo, ref) if new.strip("0")]
+        return moves[-1] if moves else ""
+    return ""
+
+
+class Way(NamedTuple):
+    """What is wrong with a name that Git leaves out, the command that helps, and what that does. Empty where none does."""
+
+    said: str
+    then: str = ""
+    does: str = "brings it back"
+
+    def __str__(self) -> str:
+        return f"{self.said}: `{self.then}` {self.does}" if self.then else self.said
+
+
+class Damaged(HarnessError):
+    """Something depends on a name that Git cannot read. `way` says how it comes back."""
+
+    def __init__(self, way: Way) -> None:
+        super().__init__("parity_name_unreadable")
+        self.way = way
 
 
 def ref_inventory(
-    repo: Path, inventory: bytes | None = None
+    repo: Path,
+    inventory: bytes | None = None,
+    *,
+    broken: dict[str, Way] | None = None,
+    decides: bool = False,
+    remarks: list[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count."""
+    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count.
+
+    `broken` gets each name that Git leaves out because it cannot read it, with what to do (`damaged_names.ways`). It is
+    not the same as one that is not there. Whoever `decides` something by that says so. `remarks` gets what Git says and
+    we do not know, which closes nothing."""
+    warned: list[str] | None = None
     if inventory is None:
-        inventory = _refs(repo)
+        warned = None if broken is None else []
+        inventory = _refs(repo, warned)
     refs: dict[str, str] = {}
     upstreams: dict[str, str] = {}
     for row in inventory.splitlines():
@@ -717,7 +900,24 @@ def ref_inventory(
         if not sym:
             refs[ref] = oid(raw)
             upstreams[ref] = up
+    if broken is not None and warned is not None:
+        broken |= _damaged(repo, warned, refs, decides, remarks)
     return refs, upstreams
+
+
+def _damaged(
+    repo: Path,
+    warned: list[str],
+    refs: Mapping[str, str],
+    decides: bool,
+    remarks: list[str] | None,
+) -> dict[str, Way]:
+    from harness_core import damaged_names
+
+    found = damaged_names.ways(repo, warned, refs, decides=decides, remarks=remarks)
+    return {
+        r: way for r, way in found.items() if not re.fullmatch(REMOTE + ".+/HEAD", r)
+    }
 
 
 def line_override(settings: Row, repo_name: str) -> str:
@@ -725,17 +925,37 @@ def line_override(settings: Row, repo_name: str) -> str:
 
 
 def resolve_line(
-    refs: dict[str, str], upstreams: dict[str, str], root_ref: str, setting: str
+    refs: dict[str, str],
+    upstreams: dict[str, str],
+    root_ref: str,
+    setting: str,
+    broken: Collection[str],
 ) -> tuple[str | None, str]:
-    """Resolve the cached line from a pinned root and the original policy override."""
+    """Resolve the cached line from a pinned root and the original policy override.
+
+    One of the `broken` names is the line all the same if its turn comes. No other one takes its place. And while nobody
+    can read the root's own branch, nobody knows what it follows. If there can be more than anybody sees, the line is the
+    empty name (`damaged_names.REST`) as soon as it depends on a name that is missing."""
+    rest = "" in broken
     if setting:
-        return REMOTE + setting.removeprefix(REMOTE), "config"
+        line = REMOTE + setting.removeprefix(REMOTE)
+        if rest and line not in (*refs, *broken):
+            return "", "unreadable"
+        return line, "unreadable" if line in broken else "config"
+    if root_ref and root_ref in broken:
+        return root_ref, "unreadable"
+    if rest and root_ref and root_ref not in refs:
+        return "", "unreadable"
     upstream = upstreams.get(root_ref, "")
-    if upstream.startswith(REMOTE) and upstream in refs:
-        return upstream, "upstream"
+    if upstream.startswith(REMOTE) and upstream in (*refs, *broken):
+        return upstream, "upstream" if upstream in refs else "unreadable"
+    if rest and upstream.startswith(REMOTE):
+        return "", "unreadable"
     for line in FALLBACK_LINES:
-        if line in refs:
-            return line, "fallback"
+        if line in refs or line in broken:
+            return line, "fallback" if line in refs else "unreadable"
+        if rest:
+            return "", "unreadable"
     return None, "missing"
 
 
@@ -746,10 +966,14 @@ def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
         # A Git file still present after resolving linked checkouts gives us
         # no main checkout for the fork. The caller can still check HEAD.
         return None, ""
-    refs, upstreams = ref_inventory(root)
+    broken: dict[str, Way] = {}
+    refs, upstreams = ref_inventory(root, broken=broken, decides=True)
     checkout = worktrees(root)[0]
     override = line_override(policy(ws), root.name)
-    line, _ = resolve_line(refs, upstreams, checkout.get("branch", ""), override)
+    branch = checkout.get("branch", "")
+    line, _ = resolve_line(refs, upstreams, branch, override, broken)
+    if line in broken:
+        raise Damaged(broken[line])
     target = refs.get(line or "")
     if not target:
         # Without a line, only a linked checkout has a separate integration HEAD.
@@ -787,16 +1011,28 @@ class RefState(NamedTuple):
     refs: dict[str, str]
     upstreams: dict[str, str]
     trees: list[dict[str, str]]
+    broken: dict[str, Way]
+    remarks: list[str]
 
 
-def read_refs(repo: Path, unit: UnitRefs | None = None) -> RefState:
+def read_refs(
+    repo: Path, unit: UnitRefs | None = None, *, decides: bool = False
+) -> RefState:
+    """For one landing or close, and for whoever else `decides` something by them, also what Git does not say itself."""
+    from harness_core import damaged_names
+
     # A close may already have read these to choose its source. Start
     # there so _recheck also sees a ref created during that choice.
     if unit and unit.initial and repo in unit.initial:
         return unit.initial[repo]
-    raw = _refs(repo)
+    warned: list[str] = []
+    raw = _refs(repo, warned)
     refs, upstreams = ref_inventory(repo, raw)
-    return RefState(raw, refs, upstreams, worktrees(repo))
+    trees = worktrees(repo)
+    broken = damaged_names.headless(trees)
+    remarks: list[str] = []
+    broken |= _damaged(repo, warned, refs, decides or unit is not None, remarks)
+    return RefState(raw, refs, upstreams, trees, broken, remarks)
 
 
 @dataclass(frozen=True)
@@ -888,7 +1124,8 @@ def _recheck(
             names.add(result["line"])
         if inventory != current:
             refs, upstreams = ref_inventory(repo, current)
-            line, _ = resolve_line(refs, upstreams, branch, override)
+            # A name that can no longer be read is a change in any case.
+            line, _ = resolve_line(refs, upstreams, branch, override, ())
             if line:
                 names.add(line)
         result["ref_scope"] = {"refs": sorted(names), "worktrees": sorted(paths)}
@@ -929,6 +1166,17 @@ def own_checkout(snapshot: Row, repo: Row) -> str:
     """
     inner = Path(repo["path"]).relative_to(snapshot["canonical_workspace"])
     return str(Path(snapshot["workspace"]) / inner)
+
+
+def own_damage(snapshot: Row) -> list[str]:
+    """How the branch of this very checkout comes back, where Git cannot read it."""
+    found: list[str] = []
+    for repo in snapshot["repos"]:
+        here = own_checkout(snapshot, repo)
+        on = {t["path"]: t["branch"] for t in (repo, *repo["worktrees"])}.get(here)
+        if way := repo["damaged"].get(on):
+            found.append(f"{way}.")
+    return found
 
 
 def about_here(snapshot: Row, issue: Row) -> bool:
@@ -976,6 +1224,107 @@ def _item_line(
     return (trusted, "approved") if trusted != line else None
 
 
+def _in_the_way(
+    repo: Path,
+    name: str,
+    line: str | None,
+    unit: UnitRefs | None,
+    trees: list[dict[str, str]],
+    refs: Mapping[str, str],
+    broken: Mapping[str, Way],
+) -> list[tuple[str, str, list[str], str, str]]:
+    """The names that nobody can read, or for one landing or close those that it depends on. The line is always that.
+
+    Each as an issue: its code, the command, the name and what is wrong. The last is both in one sentence."""
+    from harness_core.damaged_names import REST, shown
+
+    named = unit.dependencies(repo, name, trees, refs) if unit and broken else None
+    own: Collection[str | None] = broken.keys()
+    if named is not None:
+        names, folders = named
+        own = {line, *names, *folders}
+        # What nobody sees can only be one that is missing. Most repositories have no stash, and Git takes a branch before
+        # a line that is called the same.
+        spare = {
+            REMOTE + ref.removeprefix("refs/heads/") for ref in names & refs.keys()
+        }
+        if {line, *names} - {*refs, *spare, "refs/stash"}:
+            own.add(REST)
+    look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
+    # Who knows no name of it can rely on nothing that is missing.
+    codes = {line: "line_missing", REST: "names_unreadable"}
+    return [
+        (
+            codes.get(ref, "name_unreadable"),
+            way.then or look,
+            [shown(ref) or "?"],
+            way.said,
+            str(way),
+        )
+        for ref, way in broken.items()
+        if ref in own
+    ]
+
+
+def _without_line(
+    repo: Path,
+    result: Row,
+    issue: Callable[..., None],
+    refs: Mapping[str, str],
+    line: str | None,
+    source: str,
+    branch: str,
+    override: str,
+) -> None:
+    """What is to be done where the line is not here: fetch it, or publish one."""
+    cmd, head = "git -C " + shlex.quote(str(repo)) + " ", result["head_oid"] or ""
+    if source == "landed_on" and line:
+        remote, _, target = line.removeprefix(REMOTE).partition("/")
+        fetch = ["git", "-C", str(repo), "fetch", remote]
+        renamed = shlex.join([*fetch, f"<new-name>:{line}"])
+        issue(
+            "line_missing",
+            shlex.join([*fetch, f"refs/heads/{target}:{line}"]),
+            message=f"The recorded landing line {line} is missing locally."
+            f" If the branch was renamed, fetch its new name with `{renamed}`."
+            " Otherwise fetch the recorded branch.",
+        )
+    elif not override:
+        remotes = read(repo, "remote").splitlines()
+        result["line_source"] = "line_unpublished" if remotes else "no_remote"
+        result["local_branches_absent_remote"] = sum(
+            1 for k in refs if k.startswith("refs/heads/")
+        )
+        if remotes and not head.strip("0"):
+            issue("head_unknown", cmd + "status --short --untracked-files=all")
+        elif remotes:
+            remote = (
+                "origin"
+                if b"origin" in remotes
+                else os.fsdecode(remotes[0])
+                if len(remotes) == 1
+                else ""
+            )
+            if not remote or not branch:
+                issue(
+                    "line_missing",
+                    cmd + "remote -v",
+                    message="Select a remote and root branch.",
+                )
+            else:
+                result["push_command"] = shlex.join(
+                    ["git", "-C", str(repo), "push", remote, "HEAD:" + branch]
+                )
+                result["ahead"] = int(read(repo, "rev-list", "--count", head, "--"))
+                result["behind"] = 0
+                issue(
+                    "ahead",
+                    result["push_command"],
+                    count=result["ahead"],
+                    message="Line unpublished. Linked checkouts can inherit unpublished commits.",
+                )
+
+
 def _scan(
     repo: Path,
     here: Path,
@@ -1012,6 +1361,12 @@ def _scan(
         "dirty": [],
         "branches": [],
         "worktrees": [],
+        # How each branch comes back that Git cannot read, by its name.
+        "damaged": {},
+        # Where there can be more than anybody sees, and it matters here.
+        "doubt": "",
+        # What Git says and we do not know. It closes nothing.
+        "remarks": [],
         "issues": [],
     }
 
@@ -1041,7 +1396,9 @@ def _scan(
     status = cmd + "status --short --untracked-files=all"
     try:
         checked_checkout(repo, main=repo)
-        inventory, refs, upstreams, trees = read_refs(repo, unit)
+        # A hook only shows, and has no time.
+        state = read_refs(repo, unit, decides=not advisory)
+        inventory, refs, upstreams, trees, broken, result["remarks"] = state
         root = trees[0]
         branch = root.get("branch", "")
         head = root.get("HEAD", "")
@@ -1049,8 +1406,8 @@ def _scan(
             branch=branch.removeprefix("refs/heads/") or None, head_oid=head or None
         )
         override = line_override(settings, folder)
-        line, source = resolve_line(refs, upstreams, branch, override)
-        if override and line not in refs:
+        line, source = resolve_line(refs, upstreams, branch, override, broken)
+        if override and line not in (*refs, *broken):
             issue(
                 "config_invalid",
                 "harness doctor --workspace " + shlex.quote(str(ws)),
@@ -1067,56 +1424,17 @@ def _scan(
                     cmd + "remote -v",
                     message=f"{line} is the item's source. No trusted destination is known.",
                 )
+        for told in _in_the_way(repo, name, line, unit, trees, refs, broken):
+            issue(*told[:3], message=told[3])
+            result["damaged"][told[2][0]] = told[4]
+            if told[0] == "names_unreadable":
+                result["doubt"] = told[4]
         base = refs.get(line or "")
-        result.update(line=line, line_source=source, line_oid=base)
-        if not base or not line:
-            if source == "landed_on" and line:
-                remote, _, target = line.removeprefix(REMOTE).partition("/")
-                fetch = ["git", "-C", str(repo), "fetch", remote]
-                renamed = shlex.join([*fetch, f"<new-name>:{line}"])
-                issue(
-                    "line_missing",
-                    shlex.join([*fetch, f"refs/heads/{target}:{line}"]),
-                    message=f"The recorded landing line {line} is missing locally."
-                    f" If the branch was renamed, fetch its new name with `{renamed}`."
-                    " Otherwise fetch the recorded branch.",
-                )
-            elif not override:
-                remotes = read(repo, "remote").splitlines()
-                result["line_source"] = "line_unpublished" if remotes else "no_remote"
-                result["local_branches_absent_remote"] = sum(
-                    1 for k in refs if k.startswith("refs/heads/")
-                )
-                if remotes and not head.strip("0"):
-                    issue("head_unknown", status)
-                elif remotes:
-                    remote = (
-                        "origin"
-                        if b"origin" in remotes
-                        else os.fsdecode(remotes[0])
-                        if len(remotes) == 1
-                        else ""
-                    )
-                    if not remote or not branch:
-                        issue(
-                            "line_missing",
-                            cmd + "remote -v",
-                            message="Select a remote and root branch.",
-                        )
-                    else:
-                        result["push_command"] = shlex.join(
-                            ["git", "-C", str(repo), "push", remote, "HEAD:" + branch]
-                        )
-                        result["ahead"] = int(
-                            read(repo, "rev-list", "--count", head, "--")
-                        )
-                        result["behind"] = 0
-                        issue(
-                            "ahead",
-                            result["push_command"],
-                            count=result["ahead"],
-                            message="Line unpublished. Linked checkouts can inherit unpublished commits.",
-                        )
+        result.update(line=line or None, line_source=source, line_oid=base)
+        if line in broken:
+            result["line_source"] = "unreadable"
+        elif not base or not line:
+            _without_line(repo, result, issue, refs, line, source, branch, override)
         else:
             remote, _, target = line.removeprefix(REMOTE).partition("/")
             result["push_command"] = shlex.join(
@@ -1125,17 +1443,7 @@ def _scan(
             if not head.strip("0"):
                 issue("head_unknown", status)
             else:
-                ahead, behind = map(
-                    int,
-                    read(
-                        repo,
-                        "rev-list",
-                        "--left-right",
-                        "--count",
-                        head + "..." + base,
-                        "--",
-                    ).split(),
-                )
+                ahead, behind = ahead_behind(repo, head, base)
                 result.update(ahead=ahead, behind=behind)
                 if ahead:
                     issue(
@@ -1261,9 +1569,7 @@ def _scan(
             here_behind = (
                 result["behind"]
                 if own is root
-                else int(
-                    read(repo, "rev-list", "--count", own["HEAD"] + ".." + base, "--")
-                )
+                else len(outside(repo, [base], [own["HEAD"]]))
             )
         result["here"] = own and {
             "branch": own.get("branch", "").removeprefix("refs/heads/") or None,
@@ -1459,10 +1765,12 @@ def leftovers_snapshot(
     topics: TopicComparison = "requested",
     unit: UnitRefs | None = None,
     only: Collection[Path] | None = None,
+    shown: bool = False,
 ) -> Row:
     """What is open in the repositories of a workspace, or in `only` some of them.
 
-    The settings and the claims are always those of the whole workspace.
+    The settings and the claims are always those of the whole workspace. If it is only `shown`, one that is broken is
+    named and hides none of the others. Whoever decides something by it gets none of them then.
     """
     if unit is not None and (topics != "ancestry" or advisory):
         raise HarnessError("parity_invalid_unit_scope")
@@ -1471,7 +1779,9 @@ def leftovers_snapshot(
     # Hooks never walk topic history, even if a caller requests comparisons.
     comparison = "not_requested" if advisory else topics
     try:
-        asked = checked_workspace(workspace, children=only is None)
+        asked, broken = usable(workspace, children=only is None)
+        for exc in () if shown else broken.values():
+            raise exc
         ws = radar.canonical_workspace(asked)
     except UnsafeCheckout as exc:
         return {
@@ -1496,7 +1806,8 @@ def leftovers_snapshot(
         except HarnessError:
             # The scan of the workspace itself says what Git cannot read there.
             repos = radar.discover_repos(ws)
-    issues: list[Row] = []
+    repos = [repo for repo in repos if asked / repo.relative_to(ws) not in broken]
+    issues = [_issue(repo, exc) for repo, exc in broken.items()]
     try:
         settings: Row = policy(ws)
         # A member's inherited policy may configure other members too, and submodules.
@@ -1542,7 +1853,7 @@ def leftovers_snapshot(
         result = [scan(repo) for repo in repos]
     for r in result:
         issues.extend(r["issues"])
-    if not repos:
+    if not repos and not broken:
         issues.append(
             {
                 "code": "parity_no_repositories",
@@ -1575,6 +1886,7 @@ def _incomplete(issues: Sequence[Row]) -> bool:
         in {
             "parity_unsafe_checkout",
             "parity_line_missing",
+            "parity_names_unreadable",
             "parity_head_unknown",
             "parity_scan_failed",
             "parity_changed_during_scan",

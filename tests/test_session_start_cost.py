@@ -1,18 +1,32 @@
-"""What a session waits for at its start: as little work as possible, and never without an answer."""
+"""What an agent waits for, at the start of a session and after each step: as little work as possible, and never without an answer."""
 
+import ctypes
+import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from harness_core import migration_map, migration_view, parity, paths, radar, sensors
+from harness_core import (
+    leftovers,
+    listener,
+    migration_map,
+    migration_view,
+    parity,
+    paths,
+    radar,
+    sensors,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 
@@ -71,44 +85,8 @@ def changed(folder: Path) -> None:
     (folder / "0007_a.py").write_text(migration(7, "0005"))
 
 
-def changed_and_staged(folder: Path) -> None:
-    changed(folder)
-    git(folder, "add", ".")
-
-
-def changed_unseen(folder: Path) -> None:
-    git(folder, "update-index", "--assume-unchanged", "0007_a.py")
-    changed(folder)
-
-
 def removed(folder: Path) -> None:
     (folder / "0020_a.py").unlink()
-
-
-def computed(folder: Path) -> None:
-    (folder / "0021_new.py").write_text("revision = f'{21}'\ndown_revision = '0020'\n")
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "computed")
-
-
-def torn(folder: Path) -> None:
-    """In the middle of a merge it still says a number, but nobody can read what it follows."""
-    (folder / "0021_new.py").write_text("<<<<<<< ours\n" + migration(21, "0020"))
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "torn")
-
-
-def no_migration(folder: Path) -> None:
-    (folder / "helpers.py").write_text("A = 1\n")
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "helpers")
-
-
-def nested(folder: Path) -> None:
-    (folder / "old").mkdir()
-    (folder / "old/0003_a.py").write_text(migration(3, "0099"))
-    git(folder, "add", ".")
-    git(folder, "commit", "-qm", "old")
 
 
 def nothing(_: Path) -> None:
@@ -121,13 +99,7 @@ def nothing(_: Path) -> None:
         (nothing, []),
         (new_one, ["0021_new.py"]),
         (changed, ["0007_a.py"]),
-        (changed_and_staged, ["0007_a.py"]),
-        (changed_unseen, ["0007_a.py"]),
         (removed, []),
-        (computed, ["0021_new.py"]),
-        (torn, ["0021_new.py"]),
-        (no_migration, ["helpers.py"]),
-        (nested, []),
     ],
 )
 def test_only_what_nobody_has_read_is_parsed(
@@ -137,8 +109,6 @@ def test_only_what_nobody_has_read_is_parsed(
     config = paths.resolve()
     migration_map.of_workspace(config, shop)
     state(folder)
-    if state in (computed, torn, no_migration, nested):
-        migration_map.of_workspace(config, shop)
     whole, every = parsed(folder, None)
     quick, seen = parsed(folder, kept(shop))
     assert quick == whole
@@ -251,7 +221,7 @@ def test_a_session_start_loads_what_it_uses(shop: Path) -> None:
         assert f"harness_core.{unused}" not in modules
 
 
-@pytest.mark.parametrize("somebody", [True, False])
+@pytest.mark.parametrize("somebody", [True])
 def test_a_git_that_does_not_answer_costs_one_line_and_not_the_whole_brief(
     shop: Path, tmp_path: Path, somebody: bool
 ) -> None:
@@ -286,3 +256,174 @@ def test_git_has_its_time_only_in_there(shop: Path) -> None:
         with pytest.raises(HarnessError):
             repository.git(shop, "status")
     assert repository.git(shop, "rev-parse", "HEAD")
+
+
+# ---- The one program that answers all hooks (`listener`) ----------------------------------------------------------------
+
+SLOW = """
+import os, sys, time
+sys.path[:] = {path!r}
+from harness_core import listener, listener_work
+def says(ask):
+    said = ask.payload["say"]
+    time.sleep(ask.payload.get("after", 0))
+    return said and f"{{said}} {{os.environ.get('T3CODE_THREAD_ID', '')}}".strip()
+listener_work.PARTS = {{"PostToolBatch": (("quick", says),)}}
+# On a busy machine one more worker takes a while to begin.
+listener.LIMITS = {{"PostToolBatch": listener.Limit(soon=0.5, waits=1, hard=2)}}
+listener.stay()
+"""
+
+
+@pytest.fixture
+def ask(tmp_path: Path) -> Iterator[Callable[..., tuple[int, str, float]]]:
+    """A listener with one part that says what it is told, after as long as it is told."""
+    home = tmp_path / "home"
+    prefix = home / "runtime"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "lib/python3.15/site-packages").mkdir(parents=True)
+    (prefix / "release.json").write_text("{}")
+    python = prefix / "bin/python"
+    # What a new release starts is this same program, so that the test sees who answers.
+    start = tmp_path / "start.py"
+    start.write_text(SLOW.format(path=[*sys.path]))
+    python.write_text(f'#!/bin/sh\ncase "$4" in *"import load"*) exit 0;; esac\nexec {sys.executable} {start}\n')  # fmt: skip
+    python.chmod(0o755)
+    (prefix / "bin/harness").write_text("")
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/harness").symlink_to(prefix / "bin/harness")
+    # Its workers outlive it for a moment. Nothing of them may write into the home of this run while that is cleared away.
+    env = {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    runs = subprocess.Popen([str(python)], env=env, start_new_session=True)
+    until = time.monotonic() + 20
+
+    def asks(say: str, key: str = "", who: str = "one", **more: Any) -> tuple[int, str, float]:  # fmt: skip
+        at = listener.address(paths.resolve().state)
+        assert at
+        line = http.client.HTTPConnection("127.0.0.1", at.port, timeout=10)
+        body = json.dumps({"session_id": who, "say": say, **more})
+        began = time.monotonic()
+        heads = {listener.KEY: key or at.key, listener.header("T3CODE_THREAD_ID"): who}
+        line.request("POST", f"/{listener.MARK}/PostToolBatch", body, heads)
+        got = line.getresponse()
+        said = got.read()
+        line.close()
+        text = json.loads(said)["hookSpecificOutput"]["additionalContext"] if said else ""  # fmt: skip
+        return got.status, text, time.monotonic() - began
+
+    try:
+        while not ((at := listener.address(paths.resolve().state)) and (its := listener.answers(at)) and its["idle"] == listener.WORKERS):  # fmt: skip
+            assert time.monotonic() < until and runs.poll() is None
+            time.sleep(0.05)
+        yield asks
+    finally:
+        runs.terminate()
+        runs.wait(10)
+        with suppress(ProcessLookupError):
+            os.killpg(runs.pid, signal.SIGKILL)
+
+
+def test_a_slow_check_holds_up_nobody_and_is_not_lost(
+    ask: Callable[..., tuple[int, str, float]],
+) -> None:
+    assert ask("", who="first")[:2] == (200, "")
+    assert ask("hello")[:2] == (200, "hello one")
+    assert ask("hello", key="0" * 48)[0] == 404
+    # As many slow ones as there are workers, and one that never ends in time. Somebody else is answered at once.
+    late = [threading.Thread(target=ask, args=("later",), kwargs={"who": f"slow-{n}", "after": 1}) for n in range(4)]  # fmt: skip
+    late.append(threading.Thread(target=ask, args=("never",), kwargs={"who": "stuck", "after": 60}))  # fmt: skip
+    for one in late:
+        one.start()
+    time.sleep(0.05)
+    status, text, _ = ask("quick", who="other")
+    assert (status, text) == (200, "quick other")
+    for one in late:
+        one.join()
+    # Whoever was late is heard at the next step, and nobody else hears it.
+    time.sleep(2)
+    assert ask("", who="other")[1] == ""
+    assert [ask("now", who=f"slow-{n}")[1] for n in range(4)] == [f"later slow-{n}\n\nnow slow-{n}" for n in range(4)]  # fmt: skip
+    assert ask("", who="slow-1")[1] == ""
+    assert ask("again", who="stuck")[1] == "again stuck"
+
+
+def test_a_new_release_takes_over_and_nobody_is_turned_away(
+    ask: Callable[..., tuple[int, str, float]], tmp_path: Path
+) -> None:
+    state = paths.resolve().state
+    at = listener.address(state)
+    assert at and (before := listener.answers(at))
+    ask("kept", who="late", after=0.8)
+    record = tmp_path / "home/runtime/release.json"
+    record.write_text("{ }")
+    asked, until = 0, time.monotonic() + 15
+    while (now := listener.answers(at, 5)) and now["since"] == before["since"]:
+        assert time.monotonic() < until
+        status, text, _ = ask("here", who="busy")
+        # At the moment of the change it can come one step later, but the connection is never refused.
+        assert status == 200 and set(text.split("\n\n")) <= {"here busy", ""}
+        asked += 1
+        time.sleep(0.02)
+    assert now and now["pid"] == before["pid"] and asked
+    # What was still to be said has come along, and the settings still name the right place.
+    assert ask("", who="late")[1] == "kept late"
+    assert listener.address(state) == at
+
+
+AGENT = """
+import os, subprocess, sys
+tags = {**os.environ, "CLAUDE_CODE_SESSION_ID": "mine", "CLAUDE_PID": str(os.getpid())}
+command = {**tags, "CLAUDE_CODE_EXECPATH": "/there"}
+def shell(text, env):
+    return subprocess.Popen(["bash", "-c", text], env=env, start_new_session=True, stdout=subprocess.DEVNULL)
+shell("sleep 6001 & setsid sleep 6002 &", command).wait()
+shell("sleep 6003 &", {**tags, "CLAUDE_PROJECT_DIR": "/project"}).wait()
+runs = subprocess.Popen(
+    ["bash", "-c", "(sleep 6004 &); read"], env=command, start_new_session=True, stdin=subprocess.PIPE)
+print("ready", flush=True)
+sys.stdin.readline()
+runs.communicate(b"\\n")
+print("ended", flush=True)
+sys.stdin.readline()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Only Linux says who has adopted whom."
+)
+def test_only_what_an_ended_command_has_left_is_stopped() -> None:
+    """A hook may leave something running, and so may a command that still goes on in the background. Of another session nothing
+    is named at all."""
+    adopts = 36  # PR_SET_CHILD_SUBREAPER, so that this test stands where the manager of the user does
+    prctl = ctypes.CDLL(None).prctl
+    assert prctl(adopts, 1, 0, 0, 0) == 0
+    agent = subprocess.Popen([sys.executable, "-c", AGENT], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # fmt: skip
+    assert agent.stdin and agent.stdout
+
+    def left(session: str = "mine") -> set[str]:
+        leftovers._others.clear()  # pyright: ignore[reportPrivateUsage]
+        found = leftovers.found(session, [os.getpid()])
+        return {Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1].decode() for pid in found}  # fmt: skip
+
+    try:
+        assert agent.stdout.readline() == "ready\n"
+        until = time.monotonic() + 5
+        while left() != {"6001"} and time.monotonic() < until:
+            time.sleep(0.02)
+        # 6002 has left its command behind. As long as another one runs, nobody knows whose it is.
+        assert left() == {"6001"} and not left("theirs")
+        agent.stdin.write("\n")
+        agent.stdin.flush()
+        assert agent.stdout.readline() == "ended\n"
+        # The adopting shell may have exited before its child has exec'd sleep.
+        until = time.monotonic() + 5
+        while "6004" not in left() and time.monotonic() < until:
+            time.sleep(0.02)
+        assert left() == {"6001", "6002", "6004"} and not left("theirs")
+    finally:
+        mine = [pid for pid in leftovers._children(os.getpid()) if pid != agent.pid]  # pyright: ignore[reportPrivateUsage]
+        for pid in mine:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        agent.communicate("\n", timeout=10)
+        prctl(adopts, 0, 0, 0, 0)

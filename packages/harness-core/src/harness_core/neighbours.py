@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager, suppress
@@ -59,6 +60,10 @@ ALIVE_S: Final = 20
 """A look that has not said for so long that it is there was ended."""
 SILENT_S: Final = 1800
 """After so long without a word from a machine, a line about a thread there says so."""
+HEARS_S: Final = 86_400
+"""What a machine said of itself so long ago says nothing about it any more."""
+FULL: Final = "its disk is too full:"
+"""So begins the answer of a machine that can't take part in the exchange because of that."""
 MORE: Final = "see `harness radar`"
 _MOST: Final = 3
 
@@ -132,9 +137,26 @@ def since(seconds: float) -> str:
     return f"{minutes // 60} h" if minutes < 2880 else f"{minutes // 1440} days"
 
 
-def send(machine: str, thread: str) -> str:
-    """How to write to a thread, in the form that T3's own tool takes."""
+ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
+"""An environment or a thread of T3. Whatever else somebody has written there could end the command that is made of it."""
+
+
+def send(machine: str, thread: str, state: str) -> str:
+    """How to write to a thread, in the form that T3's own tool takes, or that nobody does so now. `state` is how it was last
+    heard of. Where nobody knows that, it is empty."""
+    # Hooks load this file at every prompt, and most of them have nothing to say of a thread.
+    from harness_core import threads
+
+    if state == threads.WAITS:
+        return HELD
+    if not (ADDRESS.fullmatch(machine) and ADDRESS.fullmatch(thread)):
+        return "its address can't be read"
     return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}")`'
+
+
+HELD: Final = "it waits for a person, so send it nothing now"
+"""T3 refuses a message to a turn that waits for an answer. One that has ended its turn would begin another one past the
+question, or stay here although a person has just been asked to move it."""
 
 
 def _where(things: Collection[Mapping[str, Any]]) -> str:
@@ -187,6 +209,8 @@ def _lines(things: Collection[Row]) -> str:
 
 def about(things: list[Row], now: float) -> list[str]:
     """What is said about one other thread, in two lines."""
+    from harness_core import threads
+
     peer, place = things[0], _where(things)
     first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}."
     to = address(peer["peer"])
@@ -197,18 +221,22 @@ def about(things: list[Row], now: float) -> list[str]:
         way = f"That thread is done, don't write to it. Its work is not published yet{on}."
         if peer["parent"]:
             who = "If your lines meet, ask" if light else "Ask"
-            way += f" {who} the one it worked for: {send(to[0], peer['parent'])}"
+            way += f" {who} the one it worked for: {send(to[0], peer['parent'], peer.get('parent_state', ''))}"
+    elif peer["state"] == threads.WAITS:
+        # It reads its own line of this once it goes on, before it changes anything.
+        when = "If your lines meet, settle it" if light else "Settle it"
+        way = f"{when} once that thread goes on, which `harness radar` shows: {HELD}."
     elif light:
-        way = f"Write to it only if your lines meet: {send(*to)}"
+        way = f"Write to it only if your lines meet: {send(*to, peer['state'])}"
     else:
         # Whoever rests is not woken by us. It reads its own line when it goes on, before it changes anything. Only one
         # of the two is to begin, or two messages cross each other every time.
         way = (
             "Settle it directly with that thread, and copy the lead only on a decision. "
             + (
-                f"Write to it now: {send(*to)}"
+                f"Write to it now: {send(*to, peer['state'])}"
                 if peer["begins"]
-                else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to)}"
+                else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to, peer['state'])}"
             )
         )
     return [first, _lines(things) + way]
@@ -555,10 +583,10 @@ def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str
 
 def named(rows: Iterable[tuple[Any, ...]], now: float) -> list[str]:
     said: list[str] = []
-    for name, heard, threads in rows:
+    for name, heard, many in rows:
         ago = now - heard
         when = "" if ago < 60 else f", heard {since(ago)} ago"
-        said.append(f"{name} {threads} threads{when}")
+        said.append(f"{name} {many} threads{when}")
     return said
 
 
@@ -576,7 +604,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
     with opened(state, 0.1) as db:
         if not db:
             return {}
-        kept = migration_view.kept(db, "counts", "here", "unread", "waits")
+        kept = migration_view.kept(db, "counts", "here", "unread", "waits", "full")
         machines = db.execute(
             "SELECT id, name, heard FROM machines ORDER BY name"
         ).fetchall()
@@ -610,6 +638,7 @@ def _overview(state: Path, me: Collection[str], now: float) -> Row:
                 threads=counts.get(id_, 0),
                 here=id_ == here,
                 unread=unread.get(id_, []),
+                full=kept.get("full", {}).get(id_, ""),
             )
             for id_, name, heard in machines
         ],
@@ -661,6 +690,25 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
     return out
 
 
+def full(found: Row, now: float) -> list[str]:
+    """The disks of other machines that are too full, where nobody was told. What was heard long ago says nothing any more:
+    such a machine is named as not reached."""
+    of = {
+        m["name"]: m["full"]
+        for m in found.get("machines", [])
+        if m["full"] and not m["here"] and 0 <= now - m["heard"] < HEARS_S
+    }
+    of |= {
+        line["name"]: line["problem"].removeprefix(FULL).strip()
+        for line in found.get("not_reached", [])
+        if line["problem"].startswith(FULL) and 0 <= now - line["tried"] < HEARS_S
+    }
+    return [
+        f"Disk of {name}, where nobody has heard it: {why} Tell your user."
+        for name, why in of.items()
+    ]
+
+
 def render(found: Row, now: float, most: int = 5) -> list[str]:
     """The lines about all machines. Nothing where no list was ever made."""
     if not found:
@@ -675,6 +723,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         )
     from harness_core import waiting
 
+    out += full(found, now)
     out += waiting.render(found["queues"], now)
     peers = _by_peer(found["overlaps"])
     if peers:
@@ -703,7 +752,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         way = (
             "finished, don't write there"
             if one["finished"]
-            else send(*address(one["peer"]))
+            else send(*address(one["peer"]), one["state"])
         )
         out.append(
             f"  * {called(one)} on {one['machine']}: {_where(things)} · {known} · {way}"

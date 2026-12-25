@@ -93,7 +93,7 @@ class ScanCache:
                     raise OSError("cache_changed")
             finally:
                 os.close(fd)
-            conn.execute("PRAGMA journal_mode=WAL")
+            files.share_sqlite(conn)
             conn.execute(_SCHEMA)
         except OSError, sqlite3.Error, HarnessError:
             if conn is not None:

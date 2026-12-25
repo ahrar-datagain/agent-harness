@@ -58,8 +58,9 @@ service cannot be told, as in some containers, nothing starts.
 
 **70 never means that a test failed.** The last line on standard error says in
 words which of them it was. A command can return any of these numbers too, so a
-gate reads `outcome` in `--report`. Nothing is repeated on its own, except a part
-that [`--on all`](#on-all-machines-at-once) takes over from a machine that went away.
+gate reads `outcome` in `--report`. Nothing is repeated on its own, except when a
+machine goes away: then [`--on auto`](#wherever-there-is-room) starts a check again on another one, and
+[`--on all`](#on-all-machines-at-once) gives its parts to the others.
 
 **`proof` in the report says what a pass rests on.** `tests`: every single result
 was counted here. `exit_code`: only the command's own number, which is all there
@@ -152,9 +153,10 @@ refused. Runs that have started keep what they have.
 **Which limit to set** when another project shares the machine: a run gives way to
 other work on the processors but not on the disk, so `max_disk_wait` protects
 others best. `keep_idle_cores` keeps room for work that comes in bursts. Load
-counts both at once, and says less about which of the two is short. With
-`keep_idle_cores`, the first run after a quiet time waits up to a minute, until
-there is a minute to look at.
+counts both at once, and says less about which of the two is short. After a quiet
+time the first run goes by the load of the last minute, because there is nothing else
+to look at yet. With `only_on_cpus` that says nothing, so there it waits up to a minute. What a run used in that minute and is over by now
+counts as idle, so the next one can have its cores at once.
 
 A wrong setting stops every start with `room_settings_invalid`. That includes
 settings that are possible one by one and never together, such as `memory_gb`
@@ -186,10 +188,10 @@ harness run --on big --cores 4 --memory 4 --limit 20m --tests -- uv run --no-syn
 The command runs at the top of the checkout, on exactly the commit you name with
 `--commit` (default `HEAD`). It need not be pushed. What is not committed does
 not travel. What the command prints comes back, all of it on standard output.
-Files that it writes there do not.
+To receive files as well, use [`--bring`](#what-a-machine-has-to-be-able-to-do-and-what-comes-back).
 
-1. The part of this harness that the other machine needs goes there: under 20
-   files, by name, as they are committed or released. If you have changed one of
+1. The files of this harness that the other machine needs go there
+   by name, as they are committed or released. If you have changed one of
    them, the trip is refused.
 2. The command takes its place in **that** machine's room, by that machine's
    `[room]`. Until it has one, nothing else goes there.
@@ -207,9 +209,10 @@ Files that it writes there do not.
      not run. New files are named and allowed, because a build may make some. A
      folder in which nothing is from the commit is named once, as `built/`.
    - The command gets a new, empty home and a short, fixed environment.
-5. The folder there is removed, and with it one for temporary files in
+5. The run's home and the folder for temporary files are removed. The latter is in
    `/var/tmp`, where paths stay short enough for sockets. It lies on a disk also
-   where `/tmp` is in memory. Only downloaded packages stay, up to 3 GB.
+   where `/tmp` is in memory. Downloaded packages can stay, up to 3 GB.
+   [Automatic checks](#wherever-there-is-room) can also keep the source and installed packages.
 
 **`--temp-in-memory`** puts that folder into `/dev/shm` instead. Tests that write
 many small databases wait for the disk more than half of their time, and there
@@ -218,6 +221,18 @@ that ends as `out_of_memory`. All runs share `/dev/shm`, which often has half of
 memory. If it is full before that, tests see "No space left on device". Nothing there
 waits for a disk, and it is another file system. So the report says
 `temp_in_memory`.
+
+Some of our own tests need a real disk, and have the marker `on_disk`. `tmp_path`
+gives them a folder in `/var/tmp`, also in a run like this:
+
+- Placing skills has to tell a removed file from a new one with the same number, and
+  a volume in memory never gives a number twice. A test without the marker that asks
+  for that proof in memory fails and says so, unless a process of its own asks.
+- Some commands want room: 20 GB for a copy of unfinished work, 10 GB where new work
+  is offered, 5 GB for the shared place. A new test of that kind needs the marker, and
+  only shows it once the memory is nearly full.
+- Files that are exchanged, or whose writer is stopped in the middle, are tested on a
+  file system that real files lie on.
 
 **`--tests`** is for a pytest run that has to prove something. It is believed only
 if every test found has a name of its own and exactly one result, and the command
@@ -241,7 +256,7 @@ A run spread over several processes by `pytest-xdist` always ends as
 Add `-n 0` at the end of the command, which also undoes an `-n` in the project's
 settings. For more speed, use `--parts`.
 
-**When the connection drops, the run ends.** Nothing is repeated on its own.
+**When the connection drops, the run ends.** On a machine that you have named, nothing is repeated on its own.
 `harness machines` shows how the trips of the last 30 days ended.
 
 ### Programs and preparations that a run needs
@@ -261,7 +276,7 @@ node-22 = "~/tools/node-22/bin/node"    # the program itself, absolute or below 
 - Nothing is searched, fetched or chosen. **If the line is missing, leads to no
   program called `node`, or that one says that it has another version, the run is
   `not_started`** before it waits for room. One line says what is missing and on
-  which machine. `--on any` passes over such a machine.
+  which machine. `--on auto` passes over such a machine.
 - Its folder comes first on the path of everything that runs: the preparations,
   the search for the tests and each part. So `npm` beside `node` is found too.
 - `tools` in the report has the whole version: `{"node-22": "22.24.0"}`. With
@@ -285,7 +300,41 @@ shell: for a variable or a pipe, write `--prepare "sh -c '…'"`.
   `exit_code` and `ran_s`. Without an exit code it was ended at the limit, or
   there is no such program.
 
-The folder there has another name each time. A command that needs it in a variable
+### What a machine has to be able to do, and what comes back
+
+```sh
+harness run --on auto --need small-db --bring out --limit 10m -- sh -c 'run-it > "$HARNESS_OUT/log.txt"'
+```
+
+**`--need small-db` sends the run only to a machine that says it can do that.** The word is yours. A machine says it in its
+own `[room]`. Put this optional line before the final `end = true` line.
+
+```toml
+can = ["small-db", "copies"]
+```
+
+A run that needs a word which no machine has is refused at once, with the reason for each machine. Write `can` only when this
+version of the harness is installed: an older one refuses a `[room]` with a line that it doesn't know.
+
+**`--bring FOLDER` brings back what the command writes into `$HARNESS_OUT`**, even if the command failed.
+Use a new or empty folder. Files appear together after the complete archive and the result arrive.
+Symbolic links stay behind. A lost run leaves no files. The report says `brought: true` only after delivery.
+If delivery fails after a command exited successfully, the run is `incomplete` and exits with 70.
+Use this for a single command without `--parts`.
+
+**A newer check ends the older one of the same thread**, if it has the same command in the same folder and the commit has moved
+on since. Whoever asks the same again no longer reads the first answer. The older one says so and exits with 130.
+
+- Two on the same commit both run. So does everything with `--commit`, `--for hand-in` and `--for release`.
+- Use `--instead-of NAME` to keep separate series of checks. Only checks with that same name, thread, checkout and command
+  replace each other. Preparation steps, requested tools, capabilities and test selection must also match.
+
+For a single command the report includes `cpu_us`, the CPU microseconds used by the command and its children,
+and `peak_bytes`, peak memory charged to the service through the end of the command, including setup.
+Divide `cpu_us` by `ran_s * 1000000` for average cores when `ran_s` is positive. A missing measurement is `null`.
+For a test set, read the counters for each part in `tests.parts`.
+
+The folder there may have another name each time. A command that needs it in a variable
 says so itself: `-- sh -c 'PACKS="$PWD/packs" exec uv run --no-sync pytest -q'`.
 
 ### A test set in parts
@@ -335,24 +384,45 @@ not in your folder. It is a trip like any other, so it needs a `[machines]` in
 ### Wherever there is room
 
 ```sh
-harness run --on any --limit 5m --tests -- uv run --no-sync pytest -q tests/test_a.py
+harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
 ```
 
-`--on any` asks this machine first. If it has no room for a run of this size right
-now, it asks the others, all at once, and takes the first in the order of
-`host.toml` that has. One line says where it goes and why not to the others. **If
-none has room, it waits here**, as with `--on here`.
+**`--on auto` finds the machine by itself.** Nobody has to know which one is empty, and nobody names one.
 
-- **Another machine is asked only if its entry says `any = true`.** Without that
-  line, work goes there only when somebody names the machine. `checkouts` holds as
-  well. To let only some checkouts go there unasked, write two entries for the
-  same machine.
-- Whoever gives no sign of life for 10 seconds is passed over and named.
-- As with every trip, only the content of the commit goes there: no environment
-  variables, no sign-in, nothing uncommitted.
-- It is decided once. If somebody else takes the room in the seconds after that,
-  the run waits there, for at most `--wait`. A run that could never fit here is
-  refused when no other machine has room at that moment.
+1. All eligible machines are asked at once, normally including this one. Half a second
+   after the first one that has room, the emptiest one of those that have answered gets the run. One line says which it is.
+2. **If none has room, the run stands in line at all of them at the same time**, and the first one that really
+   has room gets it. The others are let go before anything has reached them. So it runs once, and it never waits
+   at a full machine while another one becomes free.
+3. **If that machine goes away in the middle, a check starts again on another one**, at most twice. That is said,
+   and the report has it in `went_away`. For `--for release` it is `lost`, as everywhere: whoever releases decides.
+
+**On a machine with [`light = true` in `[listener]`](listener.md#what-only-one-machine-wants),**
+`--on auto` and `--on all` first use only the other machines. If one can take the work but is busy,
+the run waits there. Reaching `--wait` ends the wait. Only if no other machine can take the work
+does the harness announce that it will try here. An explicit `--on here` still runs here.
+
+- **Another machine is asked only if its entry says `any = true`.** Without that line, work goes there only when
+  somebody names the machine. `checkouts` holds as well. To let only some checkouts go there unasked, write two
+  entries for the same machine.
+- Whoever gives no sign of life for 10 seconds is passed over, and so is one that could never take this run.
+- As with every trip, only the content of the commit goes there: no environment variables, no sign-in, nothing
+  uncommitted.
+- `--wait` holds for all of it together, also for a second start.
+- `--on any` is the old name of the same thing.
+
+**A single automatic check can use a workspace again.** Only the machine that got the run receives
+the files missing from its store. It holds the workspace for this run alone, restores the requested
+tree and checks the files against the commit before starting the command. It removes leftovers
+between runs and checks the installed packages before reusing them. A timeout, interrupted cleanup
+or change to a tracked file makes the next run start fresh.
+
+The store and workspaces live under `~/harness-places` on the chosen machine. In `--report`,
+`workplace.warm` says whether the folder was reused, `sent_bytes` counts the Git pack,
+and `files_ms` and `packages_ms` give the time to prepare each. If the store or workspace fails
+before the command starts, the caller tries a fresh copy on that machine. A failing command
+does not trigger this retry. Named machines, hand-ins, releases, `--parts` and `--prepare`
+always use a fresh copy.
 
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and
@@ -384,8 +454,8 @@ each part.
 harness run --on all --parts 60 --limit 5m --tests -- uv run --no-sync pytest -q
 ```
 
-`--on all` shares one set between this machine and every other one that takes this
-checkout unasked, so all that `--on any` could choose from. It needs `--parts`.
+`--on all` shares one set between the machines [eligible for `--on auto`](#wherever-there-is-room).
+It needs `--parts`.
 There is one queue and one verdict.
 
 - Each machine gets the content, finds the tests and cuts them itself. All cut them
@@ -416,7 +486,7 @@ Each row in `parts` of `tests` has the name of its machine in `on`.
 
 **A machine that should take no part** says so itself, in its own `[room]`:
 `shared_sets = false`. That holds for whoever asks, also when it is the one you sit
-at. This is the only line of `[room]` that may be missing. Everything else still
+at. Only this line of `[room]` and `can` may be missing. Everything else still
 runs there.
 
 ### What cannot travel
@@ -433,7 +503,7 @@ the proof there, before anything runs.
 ### Allow a machine
 
 **`[machines]` in `host.toml` is the switch for everything with `--on`**, also for
-`here`, `any`, `all` and `--parts`. Without it nothing goes anywhere, and neither if it is
+`here`, `auto`, `all` and `--parts`. Without it nothing goes anywhere, and neither if it is
 no table or one of its entries is wrong. One table for each machine, on this
 machine:
 
@@ -443,8 +513,8 @@ ssh = "big"                       # a name from ~/.ssh/config that needs no pass
 folder = "harness-trips"          # ours there, in the home folder or absolute
 python = "/usr/bin/python3.15"    # the version this harness needs
 uv = ".local/bin/uv"
-checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees
-any = true                        # they may go there with `--on any` too. Without this line: only by name
+checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees. A folder with several of them is one line
+any = true                        # `--on auto` and `--on all` may choose it. Without this line: only by name
 ```
 
 **A Linux inside Windows** needs one line more, because SSH ends in Windows there:
@@ -486,7 +556,7 @@ against a machine that lies.
 
 **An entry has to hold when something leaves.** It is read before the connection,
 and once more right before the content goes, because hours of waiting may lie
-between. If the machine, its folder or programs, this checkout or, with `--on any` or
+between. If the machine, its folder or programs, this checkout or, with `--on auto` or
 `all`, `any = true` is no longer the same, the content stays here and the run is
 `not_started` with `machine_settings_changed`. By then something holds the place
 there. It is ended, and `ended` is true only if that was heard. Other changes in
@@ -582,8 +652,8 @@ can take a pass away. It never makes one.**
 | The result is there | it stays | it stays | it stays, `removed` is false | it stays |
 
 **"It never began" is only said once the content is there.** If that word is wrong,
-whoever starts the job again runs it twice. The harness never does that by itself,
-also not with `--on any`. For a job that must not run twice, look at what it has
+whoever starts the job again runs it twice. The harness does that by itself only
+with `--on auto` and without `--for release`. For a job that must not run twice, look at what it has
 done before you start it again.
 
 | In the report | What it is |
@@ -649,6 +719,7 @@ done before you start it again.
 | `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |
 | `machines_not_set` | `host.toml` has no `[machines]`, so nothing goes with `--on`. Add it. An empty one is enough for `here`. |
 | `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
+| `machine_lacks` | That machine doesn't say in `can` that it can do what `--need` asks for. |
 | `machine_only_by_name` | It has no `any = true`. Name it with `--on`. |
 | `machine_settings_changed` | Its entry in `host.toml` has changed since it was chosen. The content was not sent. Start it again. |
 | `tool_unknown`, `tool_missing`, `tool_wrong_version` | That machine lacks a program that `--tool` asks for. The line in the output names it, and what is wrong with `[tools]` in its `host.toml`: no such line, no such program there, or one with another version. |

@@ -1,7 +1,8 @@
 """Compaction checkpoints and boundary advice for Claude Code.
 
-Never ends a turn, never blocks a compaction and never sends anything anywhere. Output holds only fixed text,
-counts, a commit id and a time: no payload text, paths or ids."""
+Never ends a turn, never blocks a compaction and sends nothing anywhere, but for the numbers that a new ticket's command has
+printed: Colophon is asked which of them is new. Output holds only fixed text,
+counts, a commit id, a time and the number of a ticket: no payload text and no paths."""
 
 import hashlib
 import json
@@ -10,7 +11,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -20,7 +21,8 @@ from harness_core.errors import HarnessError
 from harness_core.guard import shell
 from harness_core.guard.decision import git
 
-EVENTS = ("PostToolUse", "PreCompact", "PostCompact", "SessionStart")
+EVENTS = ("PreCompact", "SessionStart")
+"""What is done after a step is asked of the listener (`after_step`)."""
 TOOLS = (
     "Bash",
     "TodoWrite",
@@ -29,6 +31,7 @@ TOOLS = (
     "MultiEdit",
     "Write",
     "NotebookEdit",
+    "mcp__.*olophon.*__create_issues",
 )
 EDITS = frozenset(("Edit", "MultiEdit", "Write", "NotebookEdit"))
 TAIL = 256 * 1024
@@ -116,6 +119,19 @@ def commit(command: object, response: object) -> str | None:
     return ids[0][:12] if len(ids) == 1 else None
 
 
+def _begins(argv: list[str]) -> str | None:
+    """The first line of the message of this `git commit`, if it stands there as it is. None if the shell puts it together or
+    it comes from somewhere else."""
+    for n, word in enumerate(argv):
+        if not (
+            said := re.fullmatch(r"(?s)-[A-Za-z]*?m(.*)|--message(?:=(.*))?", word)
+        ):
+            continue
+        text = said[1] or said[2] or (argv[n + 1] if n + 1 < len(argv) else "$")
+        return None if "$" in text else text.strip().partition("\n")[0].strip()
+    return None
+
+
 def logged(data: dict[str, Any], now: float) -> str | None:
     """The short id of the commit that this call made, by Git's own log of the folder. None when unsure.
 
@@ -136,16 +152,22 @@ def logged(data: dict[str, Any], now: float) -> str | None:
         or response.get("backgroundTaskId")
     ):
         return None
-    # Between quotes a shell drops backslashes, and Git has the subject without them.
-    written = command.replace("\\", "")
+    # Between quotes a shell drops backslashes, and Git has the subject without them. What stands before the commit is not of it.
+    written = command[command.index("commit") :].replace("\\", "")
     try:
         made = [
-            path
+            (path, argv)
             for path, argv, _ in shell.calls(command, Path(folder))
             if argv[0] == "commit" and not SHOWS & set(argv)
         ]
-        # The session may have followed a relative `cd` already, and then its own folder is the right one.
-        for place in dict.fromkeys((made[-1], Path(folder))) if made else ():
+        if not made:
+            return None
+        there, own = (Path(os.path.normpath(one)) for one in (made[-1][0], folder))
+        begins = _begins(made[-1][1])
+        # The session may have followed a relative `cd` already, and then its own folder is the right one. A folder that has
+        # nothing to do with it was named, and is the only one.
+        near = there.is_relative_to(own) or own.is_relative_to(there)
+        for place in dict.fromkeys((there, own) if near else (there,)):
             if not place.is_dir():
                 continue
             log = git(
@@ -155,13 +177,20 @@ def logged(data: dict[str, Any], now: float) -> str | None:
                 if not (row := LOGGED.fullmatch(line)):
                     continue
                 sha, at, subject = row.groups()
+                if begins is not None and subject.strip() != begins:
+                    continue
                 subject = re.escape(subject.replace("\\", "").strip())
                 if (
                     now - spent / 1000 - LATE_S <= int(at) <= now + 1
                     and subject
                     # As a whole line or from quote to quote: "test" does not stand in "pytest".
-                    and re.search(
-                        rf"(?:^|[\"'])[ \t]*{subject}[ \t]*(?:$|[\"'])", written, re.M
+                    and (
+                        begins is not None
+                        or re.search(
+                            rf"(?:^|[\"'])[ \t]*{subject}[ \t]*(?:$|[\"'])",
+                            written,
+                            re.M,
+                        )
                     )
                 ):
                     return sha[:12]
@@ -457,7 +486,22 @@ def handle(
     if not kind:
         return None
 
-    line = _observe(data, state, "commit") if sha else ""
+    return _advise(event, data, state, advice, kind, bool(sha), soft, step, roots)
+
+
+def _advise(
+    event: str,
+    data: dict[str, Any],
+    state: Path,
+    advice: Path,
+    kind: str,
+    committed: bool,
+    soft: int,
+    step: int,
+    roots: list[Path],
+) -> dict[str, Any] | None:
+    """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens."""
+    line = _observe(data, state, "commit") if committed else ""
     reminder = (
         {"hookSpecificOutput": {"hookEventName": event, "additionalContext": line}}
         if line
@@ -527,10 +571,85 @@ def roots_from(installed: str) -> list[Path]:
     return found
 
 
+SOFT, STRIDE = 250_000, 75_000
+"""From how many tokens on it is said, and after how many more again, where nobody has set it."""
+
+
+def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] | None:
+    """What a whole step has finished, for the listener. Only a commit and a finished task count: how many edits there were, and
+    how the list of tasks stands, is what `git status` and the list itself say better after a summary."""
+    now, sha, kind = datetime.now(UTC).timestamp(), None, None
+    data: dict[str, Any] = {}
+    for call in calls:
+        asked = _dict(call.get("tool_input"))
+        if call.get("tool_name") == "Bash" and "commit" in str(asked.get("command")):
+            made = commit(asked.get("command"), call.get("tool_response")) or logged(call, now)  # fmt: skip
+            sha, kind, data = (made, "commit", call) if made else (sha, kind, data)
+        elif call.get("tool_name") == "TaskUpdate" and asked.get("status") == "completed":  # fmt: skip
+            good = not str(call.get("tool_response")).startswith("<tool_use_error>")
+            kind, data = (kind or "task", data or call) if good else (kind, data)
+    if not kind or (state / "disabled").exists() or not (slot := slots(data, state)):
+        return None
+    checkpoint, advice = slot
+    before = _dict(files.read_state(checkpoint, default={}))
+    known = str(before.get("commit") or "-")
+    if sha and (known.startswith(sha) or sha.startswith(known)):
+        # A retry that had nothing to commit finds the commit before it.
+        return None
+    point = {**before, "kind": kind, "at": now, **({"commit": sha} if sha else {})}
+    _update(checkpoint, lambda _: point)
+    conf = _dict(files.read_state(state / "config.json", default={}))
+    soft, step = (_count(conf.get(k)) or v for k, v in (("soft", SOFT), ("step", STRIDE)))  # fmt: skip
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    return _advise(
+        "PostToolBatch", data, state, advice, kind, bool(sha), soft, step, roots_from(f"{home}/projects")
+    )  # fmt: skip
+
+
+def _opens(command: object) -> bool:
+    """Whether a command really runs `colophon issue create`, and asks Colophon for nothing else that could name a ticket."""
+    if not isinstance(command, str) or not all(word in command for word in ("colophon", "issue", "create")):  # fmt: skip
+        return False
+    try:
+        calls = [shell._unwrap(args, None)[0] for args, _ in shell._scan(command)[0]]  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+    except shell.Unreadable, ValueError, IndexError, RecursionError:
+        return False
+    its = [argv[1:] for argv in calls if argv and os.path.basename(argv[0]) == "colophon"]  # fmt: skip
+    for words in its:
+        while words and words[0].startswith("--"):
+            del words[: 1 if "=" in words[0] or words[0] == "--json" else 2]
+    return bool(its) and all(words[:2] == ["issue", "create"] and "--help" not in words for words in its)  # fmt: skip
+
+
+def opened(data: dict[str, Any], now: float) -> str:
+    """What to do about a ticket that this step has just opened: now somebody still knows what it is about.
+
+    Which number that is, says Colophon: of those in the answer the ones that were opened during this call. When in doubt
+    nothing is said."""
+    answer, spent = data.get("tool_response"), _count(data.get("duration_ms"))
+    if data.get("tool_name") == "Bash" and _opens(_dict(data.get("tool_input")).get("command")):  # fmt: skip
+        answer = _dict(answer).get("stdout")
+    elif not str(data.get("tool_name")).endswith("__create_issues"):
+        return ""
+    from harness_core import colophon_tickets
+
+    text = answer if isinstance(answer, str) else json.dumps(answer)
+    keys = [*dict.fromkeys(colophon_tickets.ISSUE_KEY_RE.findall(text))][-50:]
+    if not keys or spent is None:
+        return ""
+    try:
+        rows = colophon_tickets.call(["issue", "list", f"key in ({', '.join(keys)})", "--limit", "50", "--json"], timeout=3)  # fmt: skip
+        new = [row["key"] for row in rows if (_time(row["created_at"]) or 0) >= now - spent / 1000 - LATE_S]  # fmt: skip
+    except HarnessError, LookupError, TypeError, ValueError:
+        return ""
+    said = f"Open now: {', '.join(new)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(new)}` shows which, makes it a line there and closes it."  # fmt: skip
+    return said if new else ""
+
+
 def hook() -> None:
     """argv: marker, event, state root, soft, step, installed projects root. Exit 0 always."""
     event = sys.argv[2]
-    if event not in EVENTS:
+    if event not in (*EVENTS, "PostToolUse", "PostCompact"):
         return
     data: object = None
     try:
@@ -557,7 +676,10 @@ def hook() -> None:
         # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
         from harness_core import neighbours
 
-        if said := neighbours.at_event(_dict(data), Path(sys.argv[3]).parent):
+        # First what may take long. What the others have said counts as told, and nobody would read it.
+        new = opened(_dict(data), datetime.now(UTC).timestamp())
+        others = neighbours.at_event(_dict(data), Path(sys.argv[3]).parent)
+        if said := "\n\n".join(filter(None, (new, others))):
             known = _dict(_dict(reply).get("hookSpecificOutput")).get(
                 "additionalContext"
             )

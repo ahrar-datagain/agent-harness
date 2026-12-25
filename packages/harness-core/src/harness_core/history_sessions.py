@@ -8,12 +8,13 @@ did: Codex once for a file, Claude in every line. T3 has those words, so what ca
 import json
 import os
 import re
-from collections import Counter
+from bisect import bisect_left, insort
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from compression import zstd
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
@@ -72,6 +73,8 @@ class Session:
     parent: str = ""
     forked_from: str = ""
     pieces: list[Piece] = field(default_factory=list[Piece])
+    # When it began. Nothing that was said in another session later can be copied in it.
+    begun: datetime | None = None
     # Lines and whole files that could not be read, and items of a kind this version does not know.
     unread: int = 0
     # Whether T3 wrote any of it.
@@ -259,8 +262,44 @@ def _content(raw: object) -> str:
     return "\n".join(filter(None, parts))
 
 
+def _open(path: Path) -> IO[bytes]:
+    opened = zstd.open if path.suffix == ".zst" else open
+    return cast(IO[bytes], opened(path, "rb"))
+
+
+def _head(stream: IO[bytes]) -> dict[str, Any]:
+    head = table_of(json.loads(stream.readline()))
+    if head.get("type") != "session_meta":
+        raise ValueError
+    return {"timestamp": head.get("timestamp"), **table_of(head.get("payload"))}
+
+
+def _rest(
+    more: Iterable[Piece], taken: Iterable[Piece], what: Callable[[Piece], object]
+) -> list[Piece]:
+    """The pieces of ``more`` that ``taken`` lacks. Each one taken accounts for one that has the same ``what``."""
+    have = Counter(map(what, taken))
+    rest: list[Piece] = []
+    for piece in more:
+        if have[what(piece)] > 0:
+            have[what(piece)] -= 1
+        else:
+            rest.append(piece)
+    return rest
+
+
 # --- Codex ---------------------------------------------------------------------------------------------------------
 
+# The kinds of item in a Codex session file, read or left out. One in neither list is counted as unread. What an agent told its
+# helper is in the helper's session, and what a review found is in the message that follows.
+_CODEX_READ: Final = frozenset({"AgentMessage", "Plan", "UserMessage"})
+_CODEX_OUT: Final = frozenset(
+    """CollabAgentToolCall CommandExecution ContextCompaction DynamicToolCall EnteredReviewMode
+    ExitedReviewMode Extension FileChange FunctionCallOutput ImageView McpToolCall Reasoning
+    SubAgentActivity WebSearch""".split()
+)
+# Codex writes the forms of one message right after each other. The same words later are another message.
+_TOGETHER: Final = timedelta(minutes=1)
 # Most of a file is command output. Look at the start of a line before reading it whole.
 _ITEM: Final = re.compile(rb'"item":\{"type":"(\w+)"')
 _CODEX_WORDS: Final = (
@@ -271,18 +310,6 @@ _CODEX_WORDS: Final = (
     b'"request_user_input"',
     b'"turn_context"',
 )
-
-
-def _open(path: Path) -> IO[bytes]:
-    opened = zstd.open if path.suffix == ".zst" else open
-    return cast(IO[bytes], opened(path, "rb"))
-
-
-def _head(stream: IO[bytes]) -> dict[str, Any]:
-    head = table_of(json.loads(stream.readline()))
-    if head.get("type") != "session_meta":
-        raise ValueError
-    return table_of(head.get("payload"))
 
 
 def _codex(path: Path, session: Session) -> None:
@@ -308,9 +335,10 @@ class _Codex:
         source: object = meta.get("source")
         child = "subagent" in table_of(source)
         self.typist = rules.typist(meta.get("originator"), source, child=child)
-        self.start = meta.get("subagent_history_start_ordinal") or 0
         self.session, self.pieces = session, list[Piece]()
         session.folder = session.folder or str(meta.get("cwd") or "")
+        with suppress(TypeError, ValueError):
+            session.begun = session.begun or _moment(meta["timestamp"])
         self.asked: dict[str, object] = {}
         # The same words in the form of older versions, and as the model got them.
         self.events: list[Piece] = []
@@ -321,9 +349,9 @@ class _Codex:
             return
         if found := _ITEM.search(raw, 0, 600):
             kind = found[1].decode()
-            if kind in rules.CODEX_OUT:
+            if kind in _CODEX_OUT:
                 return
-            if kind not in rules.CODEX_READ:
+            if kind not in _CODEX_READ:
                 self.session.unread += 1
                 return
         elif not any(word in raw for word in _CODEX_WORDS) and not (
@@ -334,9 +362,8 @@ class _Codex:
         body, at = table_of(line.get("payload")), line.get("timestamp")
         if not isinstance(at, str):
             return
-        if line.get("ordinal", self.start) < self.start:
-            # Copied from the session above.
-            return
+        # `subagent_history_start_ordinal` says where a helper's own words begin. When Codex brings an older file into its new
+        # form, it does not know that and puts the number after the last line. So nothing is left out for it.
         kind = body.get("type")
         if line.get("type") == "turn_context":
             self.session.agent = f"codex/{line_of(body.get('model'))}"
@@ -370,7 +397,7 @@ class _Codex:
             self.add(origin, at, "Agent", _content(item.get("content")))
         elif kind == "Plan":
             self.add(origin, at, "Plan", words_of(item.get("text")))
-        elif kind not in rules.CODEX_OUT:
+        elif kind not in _CODEX_OUT:
             self.session.unread += 1
 
     def message(self, at: str, body: dict[str, Any]) -> None:
@@ -399,23 +426,31 @@ class _Codex:
 
     def finish(self) -> None:
         for more in (self.events, self.answers):
-            rest = _rest(more, self.pieces, lambda piece: (piece.who, piece.text))
-            self.pieces += [p for p in rest if p.text]
+            self.pieces += [p for p in _only_here(more, self.pieces) if p.text]
         self.session.pieces += self.pieces
 
 
-def _rest(
-    more: Iterable[Piece], taken: Iterable[Piece], what: Callable[[Piece], object]
-) -> list[Piece]:
-    """The pieces of ``more`` that ``taken`` lacks. Each one taken accounts for one that has the same ``what``."""
-    have = Counter(map(what, taken))
-    rest: list[Piece] = []
+def _moment(at: str) -> datetime:
+    return datetime.fromisoformat(at).astimezone(UTC)
+
+
+def _only_here(more: Iterable[Piece], taken: Iterable[Piece]) -> list[Piece]:
+    """The pieces of ``more`` that are no other form of one that is ``taken``. Each of those accounts for one."""
+    times: defaultdict[tuple[str, str], list[datetime]] = defaultdict(list)
+    for piece in taken:
+        insort(times[piece.who, piece.text], _moment(piece.at))
+    only: list[Piece] = []
     for piece in more:
-        if have[what(piece)] > 0:
-            have[what(piece)] -= 1
+        at, others = _moment(piece.at), times[piece.who, piece.text]
+        i = bisect_left(others, at)
+        near = min(
+            others[max(i - 1, 0) : i + 1], key=lambda t: abs(t - at), default=None
+        )
+        if near is not None and abs(near - at) <= _TOGETHER:
+            del others[bisect_left(others, near)]
         else:
-            rest.append(piece)
-    return rest
+            only.append(piece)
+    return only
 
 
 # --- Claude --------------------------------------------------------------------------------------------------------

@@ -23,7 +23,10 @@ are private too. Never relay the raw JSON externally.
 
 Exit 0 means the local comparison was computed, even for a dirty checkout.
 Exit 3 means evidence is incomplete. Exit 2 indicates incorrect usage.
-Unknown counts stay unknown. Neither exit 0 nor a local match proves the
+`unreadable_names` among the gaps means that Git leaves out branches that
+it cannot read, so commits that lie only there are missing in the lists.
+`unreadable` names them, with `?` where nobody can say which. `harness radar`
+gives the command that brings one back. Unknown counts stay unknown. Neither exit 0 nor a local match proves the
 current remote state, active ownership or permission to change files.
 
 ## Without the helper
@@ -44,7 +47,12 @@ network behavior, defer missing-object reads.
   [rev-list](https://git-scm.com/docs/git-rev-list) on pinned IDs to find
   commits absent from cached remotes and differences on both sides.
   `git rev-list --cherry TARGET...HEAD` marks equivalent non-merge patches
-  on the local side. Account for merge commits separately.
+  on the local side. Account for merge commits separately. By hand, Git goes
+  by commit dates there. After a machine whose clock was behind has made
+  commits, it can match a patch with one that was published and taken back.
+  The helper leaves those out.
+- That listing leaves out names that Git cannot read, some of them without a
+  word. `git refs verify` finds those, and writes nothing.
 - Repeat the inventory if the view changes. Local status describes paths
   and states. It cannot detect every content change within an already dirty
   path. Recheck exact contents and owners before any separately authorized

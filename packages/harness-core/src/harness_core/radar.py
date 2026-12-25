@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import files, inbox, paths, read_budget
 from harness_core.actor import Actor as Actor
@@ -56,10 +56,6 @@ _BUDGET_SETTING: Final = "Adjust with harness radar config --session-step-budget
 TEAM_DEFERRED: Final = (
     "Team board: open count not computed within the read budget. "
     "Run harness brief for the full count or harness team catch-up for your assignments. "
-    + _BUDGET_SETTING
-)
-TASKS_DEFERRED: Final = (
-    "Tasks: open count not computed within the read budget. Run harness task list. "
     + _BUDGET_SETTING
 )
 NOTICE_DEFERRED: Final = (
@@ -94,6 +90,9 @@ _IGNORE_SHM_PREFIXES: Final[tuple[str, ...]] = (
     "pipewire-",
     "wayland-",
 )
+
+if TYPE_CHECKING:
+    from harness_core.leak import Ruleset
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS meta(
@@ -435,6 +434,14 @@ def _says_so(folder: Path, teams: frozenset[str]) -> bool:
     )
 
 
+def is_workspace(folder: Path, state: Path) -> bool:
+    """It is marked as one. That its repositories look as if they belong together is a guess, and not enough to share
+    something that only one of them may have."""
+    return not _is_container_excluded(folder) and (
+        _says_so(folder, _teams(state)) or os.path.isfile(folder / ".harness.toml")
+    )
+
+
 def merely_holds(folder: Path, teams: frozenset[str] | None = None) -> bool:
     """Whether a folder only holds projects beside each other, and so is no workspace.
 
@@ -744,7 +751,7 @@ def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) 
             conn.execute("PRAGMA synchronous=NORMAL")
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if ver < 1:
-                conn.execute("PRAGMA journal_mode=WAL")
+                files.share_sqlite(conn)
                 conn.executescript(_DDL)
                 conn.execute("PRAGMA user_version=1")
                 try:
@@ -1558,9 +1565,7 @@ def _task_summaries(
     config: paths.HarnessPaths, workspace: Path, limit: int | None
 ) -> dict[str, Any]:
     """Keep independent readers and their warnings when one exceeds its allowance."""
-    from harness_core import tasks
-
-    data: dict[str, Any] = {"team": None, "tasks": None}
+    data: dict[str, Any] = {"team": None}
     try:
         with read_budget.scope(limit) if limit is not None else nullcontext():
             data["team"] = _read_team_context(config, workspace)
@@ -1569,26 +1574,15 @@ def _task_summaries(
     except Exception:
         # Never pass ledger contents or exception text to hooks.
         data["team_error"] = "open_count_unavailable"
-    try:
-        with read_budget.scope(limit) if limit is not None else nullcontext():
-            data["tasks"] = tasks.read_summary(config, workspace)
-    except read_budget.Deferred:
-        data["tasks_deferred"] = True
     return data
 
 
-def measure_session(
-    config: paths.HarnessPaths, workspace: Path
-) -> tuple[read_budget.Budget, read_budget.Budget]:
-    """Re-run each independently metered reader without storing a sample."""
-    from harness_core import tasks
-
+def measure_session(config: paths.HarnessPaths, workspace: Path) -> read_budget.Budget:
+    """Re-run the metered reader without storing a sample."""
     limit = session_limit(config, workspace)
     with read_budget.scope(limit, counting=True) as team:
         _read_team_context(config, workspace)
-    with read_budget.scope(limit, counting=True) as legacy:
-        tasks.read_summary(config, workspace)
-    return team, legacy
+    return team
 
 
 def _all_repo_statuses(
@@ -1727,6 +1721,7 @@ def snapshot(
         lease_minutes=int(cfg["lease_minutes"]),
         advisory=advisory,
         topics="requested" if compare_topics else "not_requested",
+        shown=True,
     )
     # What is said about this checkout is read from its own files, branch and history. The
     # inventory has every checkout of the workspace.
@@ -1820,8 +1815,8 @@ def snapshot(
         if include_scratch
         else []
     )
+    from harness_core import clash_left, git_packs, migration_view, neighbours, pulls
     from harness_core import locks as locks_mod
-    from harness_core import migration_view, neighbours, pulls
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
@@ -1830,9 +1825,6 @@ def snapshot(
         config, ws, cfg["session_step_budget"] if advisory else None
     )
     work_summary = work_mod.read_summary(config, ws)
-    contract_pointer = work_mod.read_recovery_pointer(
-        config, ws, thread_id=self_thread or ""
-    )
     active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
@@ -1883,6 +1875,11 @@ def snapshot(
             for r in repos
         ],
         "leftovers": inventory,
+        # Also of one that could not be read: a missing commit can be the reason.
+        "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
+        "clash_memories": clash_left.memories(
+            [Path(r["path"]) for r in inventory["repos"]]
+        ),
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
         "around_missing": [
@@ -1921,7 +1918,6 @@ def snapshot(
         ],
         **summaries,
         "work": work_summary,
-        "contract_pointer": contract_pointer,
         "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
     }
@@ -1965,13 +1961,18 @@ def format_radar_text(data: dict[str, Any]) -> str:
         lines.append(
             f"{repo['repo']} local branches absent on remote: {repo['local_branches_absent_remote'] if repo['local_branches_absent_remote'] is not None else 'unknown'}"
         )
+        # It closes nothing. A newer Git can say something that matters all the same, so somebody has to see it.
+        lines.extend(f"{repo['repo']}: {one}" for one in repo.get("remarks", [])[:3])
     for issue in inventory.get("issues", []):
         lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
+    lines.extend(f"MISSING COMMIT {one}" for one in data.get("lost_commits", []))
+    lines.extend(data.get("clash_memories", []))
     repos = cast(list[dict[str, Any]], data["repos"])
     if repos:
         lines.append("Repos: " + " | ".join(_format_repo_chip(r) for r in repos))
     else:
-        lines.append("Repos: none detected")
+        some = any(i["code"] != "parity_no_repositories" for i in inventory["issues"])
+        lines.append(f"Repos: none {'that can be read' if some else 'detected'}")
     threads = cast(list[dict[str, Any]], data["threads"])
     lines.append(
         f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); "
@@ -2054,8 +2055,6 @@ def _model_reminders(config: paths.HarnessPaths) -> list[str]:
     """Notice and judge new versions. Say what changed, then what waits, each once."""
     from harness_core import catalog, line_versions, version_news, version_trials
 
-    if not line_versions.switched_on():
-        return []
     if config.state != paths.resolve().state:
         # The record belongs to this machine's own state. A brief for another
         # one, as a test asks for, must neither read nor write it.
@@ -2100,9 +2099,7 @@ def build_brief(
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     team = cast(dict[str, Any] | None, data["team"])
-    task_summary = cast(dict[str, Any] | None, data.get("tasks"))
     work_summary = cast(dict[str, Any] | None, data.get("work"))
-    contract_pointer = cast(dict[str, Any] | None, data.get("contract_pointer"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
@@ -2120,6 +2117,7 @@ def build_brief(
         pulls,
         waiting,
         watchdog,
+        words,
     )
     from harness_core.errors import render
 
@@ -2127,7 +2125,7 @@ def build_brief(
         data["everywhere"], time.time(), always=not (quiet_if_clean or advisory)
     )
 
-    reminders: list[str] = []
+    reminders: list[str] = [*data["lost_commits"]]
     if work_summary:
         reminders.extend(work_summary.get("waiting_tickets", []))
     if data.get("team_error"):
@@ -2144,6 +2142,8 @@ def build_brief(
         issues = [i for i in issues if not parity.is_config_error(i["code"])]
     # Files left in another checkout are for whoever works there. `harness radar` has them.
     issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
+    # Every other command of Git fails here until then.
+    reminders += parity.own_damage(data["leftovers"])
     try:
         latest = handoff.latest_packet(config, workspace)
         if latest:
@@ -2166,11 +2166,24 @@ def build_brief(
     except (OSError, HarnessError, ValueError) as exc:
         reminders.append("Handoff warning · " + render(exc))
 
-    from harness_core import history_night, line_versions
+    from harness_core import disk_said, history_night, host
 
-    if wrong := line_versions.trouble(config):
+    if wrong := host.trouble(config):
         reminders.append(wrong)
+    # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief.
+    data["disk"] = disk_said.told(config, now)
+    full = [data["disk"]]
+    if data.get("checkout", "root") == "root":
+        # Of other machines only whoever leads hears, in one line.
+        at = time.time() if now is None else now
+        others = neighbours.full(data["everywhere"], at)
+        if others[1:]:
+            others = [f"{others[0]} So are {len(others) - 1} more: harness radar."]
+        full += others
+    full = [*filter(None, full)]
+    reminders[:0] = full
 
+    reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
     if data.get("checkout", "root") == "root":
@@ -2183,6 +2196,13 @@ def build_brief(
             time.time(),
             once=advisory,
         )
+    try:
+        news += words.brief(
+            *(config.state, os.environ.get("T3CODE_THREAD_ID", "")),
+            *(workspace, time.time()),
+        )
+    except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
+        news.append("The owner's words · " + render(exc))
     try:
         if kept_up := history_night.line():
             news.append(kept_up)
@@ -2218,10 +2238,7 @@ def build_brief(
         and unclaimed < 20
         and not (team and (advisory or team["decisions"]))
         and not data.get("team_deferred")
-        and not data.get("tasks_deferred")
-        and not task_summary
         and not work_summary
-        and not contract_pointer
     ):
         return "", data
 
@@ -2303,25 +2320,6 @@ def build_brief(
             lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
     elif data.get("team_deferred"):
         lines.append(TEAM_DEFERRED)
-    if task_summary:
-        next_ready = cast(list[dict[str, Any]], task_summary.get("next_ready", []))
-        nxt = (
-            f" (next: {next_ready[0]['id']} [P{next_ready[0]['priority']}] — run 'harness task ready')"
-            if next_ready
-            else ""
-        )
-        lines.append(
-            f"Tasks: {task_summary['open']} open, {task_summary['ready']} ready{nxt}, "
-            f"{task_summary['in_progress']} in progress."
-        )
-    elif data.get("tasks_deferred"):
-        lines.append(TASKS_DEFERRED)
-    if contract_pointer:
-        lines.append(
-            f"Active contract {contract_pointer['work_id']} v{contract_pointer['generation']}: "
-            f"{contract_pointer['unresolved_count']}/{contract_pointer['required_count']} required criteria unresolved, "
-            f"{contract_pointer['reference_count']} approved ref(s). Run `harness work context`."
-        )
     if work_summary and work_summary.get("active_count"):
         unsync = (
             f", {work_summary['unsynced']} pending sync"
@@ -2354,15 +2352,21 @@ def build_brief(
             f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old)."
         )
     # A missing count must not evict even a warning that follows its slot.
-    omitted: list[str] = []
-    for name, deferred in (("task", TASKS_DEFERRED), ("team", TEAM_DEFERRED)):
-        if len(lines) > 10 and deferred in lines:
-            lines.remove(deferred)
-            omitted.append(name)
-    if omitted:
-        counts = "team and task counts" if len(omitted) == 2 else f"{omitted[0]} count"
-        lines[0] = f"{lines[0].removesuffix('.')} ({counts} not computed)."
-    return "\n".join(lines[:10]), data
+    most = 10 + len(full)
+    if len(lines) > most and TEAM_DEFERRED in lines:
+        lines.remove(TEAM_DEFERRED)
+        lines[0] = f"{lines[0].removesuffix('.')} (team count not computed)."
+    return "\n".join(lines[:most]), data
+
+
+def shown(config: paths.HarnessPaths, brief: Mapping[str, Any]) -> None:
+    """This brief is just going out to a session. A person hears of it in the main folder of a project, where whoever leads
+    works, and on the other machines too it is said only there. In a worktree somebody works for whoever has sent them, and
+    that can be on another machine."""
+    from harness_core import disk_said
+
+    if brief.get("checkout", "root") == "root":
+        disk_said.heard(config, brief["disk"])
 
 
 def land_check(
@@ -2390,7 +2394,7 @@ def land_check(
     """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
-    from harness_core import telemetry
+    from harness_core import routes, telemetry
     from harness_core import verify as verify_mod
 
     ws = workspace.resolve()
@@ -2523,6 +2527,13 @@ def land_check(
                     "cached": False,
                 }
 
+    calls: dict[str, Any] = {"broken": [], "unread": ""}
+    try:
+        by_repo = verify_mod.group_by_repo(ws, targets, include_missing=True)
+        calls["broken"] = routes.broken_by(ws, by_repo)
+    except (HarnessError, OSError, ValueError, subprocess.SubprocessError) as refused:
+        calls["unread"] = getattr(refused, "code", type(refused).__name__)
+
     policy = consult_mod.load_policy(ws)
     high_risk = consult_mod.match_high_risk_paths(targets, policy)
     consult_target, consult_suggestion = (
@@ -2642,7 +2653,7 @@ def land_check(
     if coverage is not None:
         actionable_failures = coverage.failures + actionable_failures
     actionable_failures = missing_errors + actionable_failures
-    safe_git_add = "git add -- " + " ".join(targets) if targets else ""
+    safe_git_add = shlex.join(["git", "add", "--", *targets]) if targets else ""
     if targets and not (submitting and strict and not ok):
         telemetry.record(
             config,
@@ -2672,6 +2683,7 @@ def land_check(
         **comparison.report(),
         "status": "unverified" if comparison.errors else "passed" if ok else "failed",
         "sensor_findings": sensor_findings,
+        "calls": calls,
         "actionable_failures": actionable_failures,
         "receipt": receipt_info,
         "review_receipt": review_receipt,
@@ -2723,10 +2735,20 @@ def build_review_packet(
     *,
     max_diff_chars: int = 24_000,
     context: dict[str, Any] | None = None,
+    since: str = "",
+    rules: Ruleset | None = None,
 ) -> str:
-    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access."""
-    from harness_core.leak.repository import offline
+    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access.
 
+    It shows what was changed after the commit `since`, or else since the branch began. A reader is sent to these files and
+    reads more of them than is shown. So nothing goes out at all (`change_shown.Held`) as long as anything in them may not,
+    wherever it stands and whoever has put it there, or if nobody could look for that."""
+    from harness_core import change_shown
+
+    leaks = [*report.get("leak_hits", ()), *report.get("leaks_now", ())]
+    leaks += [{"path": name, "line": 0, "col": 0, "pattern": "scan.not_done"} for name in report.get("unscanned", ())]  # fmt: skip
+    if leaks:
+        raise change_shown.Held([one for n, one in enumerate(leaks) if one not in leaks[:n]])  # fmt: skip
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
     repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -2745,43 +2767,29 @@ def build_review_packet(
             full.resolve(strict=False).relative_to(owner).as_posix()
         )
 
-    diff_chunks: list[str] = []
-    remaining = max_diff_chars
-    truncated = False
-    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: str(kv[0])):
-        if remaining <= 0:
-            truncated = True
-            break
-        try:
-            proc = subprocess.run(
-                [
-                    *("git", "-C", str(repo), "diff", "--ignore-submodules=none"),
-                    *("HEAD", "--", *rpaths),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                env=offline(),
-                check=False,
-            )
-            text = proc.stdout or ""
-            if not text.strip():
-                parts: list[str] = []
-                for rp in rpaths:
-                    fp = repo / rp
-                    if fp.is_file():
-                        body = fp.read_text(encoding="utf-8", errors="replace")
-                        parts.append(f"+++ new file: {rp}\n{body}")
-                text = "\n".join(parts)
-            if len(text) > remaining:
-                diff_chunks.append(text[:remaining])
-                remaining = 0
-                truncated = True
-            elif text:
-                diff_chunks.append(text)
-                remaining -= len(text)
-        except OSError, subprocess.SubprocessError:
-            continue
+    risky = {*cast(list[str], report.get("high_risk_paths", []))}
+    room, about, changes = max_diff_chars, list[str](), list[str]()
+    first = {
+        repo: [p for p in rpaths if _in_workspace(ws, repo, p) in risky]
+        for repo, rpaths in by_repo.items()
+    }
+    # The room is for what is critical first, in whichever repository that is.
+    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: (not first[kv[0]], str(kv[0]))):  # fmt: skip
+        # harness: allow-loop-io the repositories of one change, mostly one, each with the same few questions
+        change = change_shown.shown(
+            repo,
+            rpaths,
+            room,
+            since=since,
+            first=first[repo],
+            rules=rules,
+            at=repo.relative_to(ws).as_posix() if repo != ws else "",
+        )
+        if len(by_repo) > 1:
+            about.append(f"In `{repo.name}`:")
+        about += change.about
+        changes += [change.text] if change.text else []
+        room -= len(change.text)
 
     # Discover top-level architecture/repo docs when caller did not pre-attach context.
     arch_docs: list[str] = []
@@ -2852,15 +2860,15 @@ def build_review_packet(
         )
     lines.append("")
     lines.append("## Path-Scoped Diff")
-    lines.append("```diff")
-    diff_body = (
-        "\n".join(diff_chunks).strip() or "(no unstaged/uncommitted diff vs HEAD)"
-    )
-    lines.append(diff_body)
-    if truncated:
-        lines.append("... (diff truncated to max_diff_chars budget)")
-    lines.append("```")
+    lines += about
+    if changes:
+        # Each line of it begins with a sign or a word of Git, so none ends the block.
+        lines += ["```diff", *(text.rstrip("\n") for text in changes), "```"]
     return "\n".join(lines)
+
+
+def _in_workspace(workspace: Path, repo: Path, path: str) -> str:
+    return (repo / path).relative_to(workspace).as_posix() if repo != workspace else path  # fmt: skip
 
 
 def edited_paths(data: dict[str, Any]) -> list[str]:
@@ -2949,7 +2957,9 @@ def _scan_post_edit_whispers(
         return "", [], {}
 
     known = partial(migration_view.headers, config.state)
-    findings = sensors.scan_paths(ws, scannable, known=known)
+    # Whoever solves a clash saves the file with the other ones still marked.
+    cfg = sensors.load_config(ws).without(sensors.CLASH)
+    findings = sensors.scan_paths(ws, scannable, config=cfg, known=known)
     by_path: dict[str, list[Any]] = {}
     for f in findings:
         by_path.setdefault(f.path, []).append(f)
@@ -3244,14 +3254,14 @@ def context(
     target_ws = ws
     if paths_list and (first := Path(paths_list[0])).is_absolute():
         target_ws = resolve_workspace(first.parent, config=cfg)
+    helper = bool(data.get("agent_id")) or is_native_child(
+        conversation=data.get("conversationId"), root=data.get("rootConversationId")
+    )
     probe = (
         event == "PostToolUse"
         and not actor.steerable
         and actor.provider != "shell"
-        and not data.get("agent_id")
-        and not is_native_child(
-            conversation=data.get("conversationId"), root=data.get("rootConversationId")
-        )
+        and not helper
     )
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
@@ -3278,7 +3288,7 @@ def context(
                 warning = workspace_policy.validate(ws)
             except HarnessError as exc:
                 return "\n".join(filter(None, (came, _policy_warning(str(exc)))))
-            brief_text, _ = build_brief(
+            brief_text, found = build_brief(
                 cfg,
                 ws,
                 self_thread=actor.thread_id,
@@ -3286,6 +3296,8 @@ def context(
                 use_scratch_cache=True,
                 advisory=True,
             )
+            if not helper:
+                shown(cfg, found)
             return "\n".join(
                 filter(
                     None,
@@ -3431,7 +3443,13 @@ def acp_context(
     if event == "SessionStart":
         return context(
             event,
-            {"hook_event_name": event, "session_id": sid, "cwd": cwd},
+            {
+                "hook_event_name": event,
+                "session_id": sid,
+                "conversationId": sid,
+                "rootConversationId": payload.get("rootConversationId"),
+                "cwd": cwd,
+            },
             state,
             config=config,
         )
@@ -3483,12 +3501,22 @@ def _start_in_time(event: str) -> Generator[None]:
         yield
 
 
+def _finish_installation() -> None:
+    """An installer that ended too early has left out what belongs to the harness. Nobody waits for it here."""
+    from harness_core import installation
+
+    with suppress(Exception):
+        installation.finish(paths.resolve())
+
+
 def hook() -> None:
     """Advisory-only hook entrypoint invoked by Claude, Codex, and Antigravity."""
     event = sys.argv[2]
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):
         return
+    if event == "SessionStart":
+        _finish_installation()
     message = ""
     data: object = None
     try:

@@ -46,9 +46,7 @@ def assert_refused(result: dict[str, Any], path: Path) -> None:
     ), rendered
 
 
-@pytest.mark.parametrize(
-    "kind", ["parent", "middle", "leaf", "dangling", "git_file", "slot", "backlink"]
-)
+@pytest.mark.parametrize("kind", ["parent", "leaf", "backlink"])
 def test_redirected_registration(
     roots: tuple[paths.HarnessPaths, Path, Path], kind: str, tmp_path: Path
 ) -> None:

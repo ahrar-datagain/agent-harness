@@ -4,10 +4,14 @@ test reaches the state of the machine it runs on, or a ticket program that is no
 import itertools
 import os
 import pwd
+import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Generator, Mapping
+from contextlib import suppress
 
 # The guard below calls these by their own names, and nothing that looks them up in `os` again, as
 # `os.path.realpath` does. A test that replaces one of them there, to count or to break the calls of
@@ -22,6 +26,7 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 HOME = Path.home()
+DAY_S = 24 * 60 * 60
 # Downloaded programs only. Without them a test would fetch each of them again.
 CACHES = {
     "UV_CACHE_DIR": "uv",
@@ -144,38 +149,46 @@ def _leads_to(path: str, left: list[None]) -> str:
     Almost every file is opened in a folder that was looked at before, so folders are remembered. A test or a program
     that it has started can put a link in the place of one at any time. So each time it is asked whether the path still
     leads to that folder, and whether that folder still stands where it was."""
-    if not path:
-        return ""
-    if (known := _folders_seen.get(path)) is not None:
+    # Folders can stand in each other by the thousand, so only a link starts this anew.
+    folder, names = "", list[str]()
+    while path:
+        if (known := _folders_seen.get(path)) is not None:
+            try:
+                if _which(stat(path)) == known[1:] == _which(lstat(known[0])):
+                    folder = known[0]
+                    break
+            except OSError:
+                pass
+            # Another thread can have found the same.
+            _folders_seen.pop(path, None)
+        path, _, name = path.rpartition("/")
+        names.append(name)
+    while names:
+        name = names.pop()
+        path += f"/{name}"
+        if name in ("", "."):
+            continue
+        above = folder
+        if name == "..":
+            folder = above.rpartition("/")[0]
+            continue
+        folder = f"{above}/{name}"
         try:
-            if _which(stat(path)) == known[1:] == _which(lstat(known[0])):
-                return known[0]
-        except OSError:
-            pass
-        del _folders_seen[path]
-    above, _, name = path.rpartition("/")
-    folder = _leads_to(above, left)
-    if name in ("", "."):
-        return folder
-    if name == "..":
-        return folder.rpartition("/")[0]
-    real = f"{folder}/{name}"
-    try:
-        info = lstat(real)
-        if S_ISLNK(info.st_mode):
-            if not left:
-                return real  # a circle, which the call refuses as well
-            left.pop()
-            target = readlink(real)
-            return _leads_to(
-                target if target.startswith("/") else f"{folder}/{target}", left
-            )
-    except OSError, ValueError:
-        return real  # it does not exist, or not yet
-    # What stands behind the number of an open file changes from one moment to the next.
-    if S_ISDIR(info.st_mode) and not real.startswith("/proc/"):
-        _folders_seen[path] = (real, *_which(info))
-    return real
+            info = lstat(folder)
+            if S_ISLNK(info.st_mode):
+                # Without any left it is a circle, which the call refuses as well.
+                if left:
+                    left.pop()
+                    target = readlink(folder)
+                    folder = _leads_to(
+                        target if target.startswith("/") else f"{above}/{target}", left
+                    )
+            # What stands behind the number of an open file changes from one moment to the next.
+            elif S_ISDIR(info.st_mode) and not folder.startswith("/proc/"):
+                _folders_seen[path] = (folder, *_which(info))
+        except OSError, ValueError:
+            pass  # it does not exist, or not yet
+    return folder
 
 
 def _refuse(name: str, how: str = "") -> None:
@@ -250,9 +263,22 @@ def _leave_the_home_of_this_machine(home: Path) -> None:
     for key, folder in CACHES.items():
         os.environ.setdefault(key, str(_CACHE / folder))
     os.environ["HOME"] = str(home)
+    # A run on another machine forbids it, so that the source stays as it was. Then each `harness` that a test starts would
+    # compile all of the program anew, which costs it a second. So it is kept outside the source, for all of this run.
+    os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+    os.environ["PYTHONPYCACHEPREFIX"] = sys.pycache_prefix = f"{home}/compiled"
+    sys.dont_write_bytecode = False
+
+
+def _refuse_too_many() -> None:
+    """The 101st test file runs nothing, and neither does one that is too long."""
+    at = Path(__file__).parent / "tests" / "limits.py"
+    if said := runpy.run_path(str(at))["wrong"](at.parents[1]):
+        raise pytest.UsageError("\n".join(said))
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    _refuse_too_many()
     # Before any test file is imported, because importing one runs its code.
     shell = dict(os.environ)
     home = tempfile.TemporaryDirectory(prefix="harness-tests-")
@@ -272,6 +298,96 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "ambient_agent_identity: explicitly use the test runner's real agent identity",
     )
+
+
+DISK = Path("/var/tmp")
+_DISK_FOLDER = "harness-on-disk-"
+_on_disk = pytest.StashKey[Path]()
+# Found before a test changes `PATH`.
+_CHMOD, _RM = (shutil.which(name) or name for name in ("chmod", "rm"))
+
+
+@pytest.fixture
+def tmp_path(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """For a test marked `on_disk`, a folder on the disk also where temporary files are kept in memory.
+
+    `harness run --temp-in-memory` does that. A volume in memory never gives the number of a removed file to a new one,
+    so whoever has to tell the two apart has nothing to show there. It is also small: some commands refuse to work with
+    so little free room.
+    """
+    if not (request.node.get_closest_marker("on_disk") and _in_memory(tmp_path)):
+        return tmp_path
+    stash = request.config.stash
+    if _on_disk not in stash:
+        mine = stash[_on_disk] = Path(tempfile.mkdtemp(prefix=_DISK_FOLDER, dir=DISK))
+        # Only at the end, as pytest does with its own, when no test has anything replaced any more.
+        request.config.add_cleanup(lambda: _remove(mine))
+        for left in DISK.glob(f"{_DISK_FOLDER}*"):
+            _clear(left, mine)
+    return Path(tempfile.mkdtemp(prefix="test-", dir=stash[_on_disk]))
+
+
+@pytest.fixture(autouse=True)
+def no_proof_in_memory(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Who asks a volume in memory whether it uses numbers again hears no, and some code then goes on without the proof.
+
+    So a test without the marker would pass there and show less. It fails instead. A process that it starts is not seen.
+    """
+    if request.node.get_closest_marker("on_disk"):
+        return
+    if not _in_memory(tmp_path_factory.getbasetemp()):
+        return
+    from harness_core.skills import ownership
+
+    asked = ownership.stable_identity
+
+    def checked(scratch: Path, mode: str = "copy") -> bool | None:
+        if _in_memory(scratch):
+            pytest.fail("this test needs the marker on_disk", pytrace=False)
+        return asked(scratch, mode)
+
+    monkeypatch.setattr(ownership, "stable_identity", checked)
+
+
+def _in_memory(folder: Path) -> bool:
+    """Whether this folder is on a volume in memory. That can be `/tmp` too. A Mac has no such list, and none of them."""
+    device = folder.stat().st_dev
+    number, mounts = (
+        f"{os.major(device)}:{os.minor(device)}",
+        Path("/proc/self/mountinfo"),
+    )
+    rows = mounts.read_text().splitlines() if mounts.exists() else ()
+    return any(row.split()[2] == number and " - tmpfs " in row for row in rows)
+
+
+def _clear(left: Path, mine: Path) -> None:
+    """Remove what a run that was killed a day ago has left.
+
+    Another run may do the same, and anybody may put something there, also a link. So it is moved into our own folder
+    first, where nobody exchanges it any more.
+    """
+
+    def old() -> bool:
+        info = left.lstat()
+        ours = info.st_uid == os.geteuid() and S_ISDIR(info.st_mode)
+        return ours and time.time() - info.st_mtime > DAY_S
+
+    with suppress(OSError):
+        if old():
+            left = left.rename(mine / f"left-{left.name}")
+            if old():
+                _remove(left)
+
+
+def _remove(folder: Path) -> None:
+    """By programs of the system: the guard above would look at each file, and follow each link that leads in a circle."""
+    # Some tests take the right to write from a folder. Without it, nobody can empty it.
+    for program, *how in ((_CHMOD, "-R", "u+rwX"), (_RM, "-rf")):
+        subprocess.run([program, *how, folder], check=False, capture_output=True)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -378,11 +494,13 @@ def isolate_agent_identity(
 
 @pytest.fixture(autouse=True)
 def no_ticket_program_outside_the_test_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    """No test runs a ticket program that lies outside the folder pytest made for this run.
+    """No test runs a ticket program that lies outside the folder pytest made for this run, and its one on the disk.
 
-    A stand-in a test made is under that folder and is the run's own. The system's temporary folder is
+    A stand-in a test made is under one of them and is the run's own. The system's temporary folder is
     everybody's, so it is not. Two things keep everything else out:
 
     - Whatever `HARNESS_COLOPHON_BIN` held when the run was started is not passed on to a test, or to
@@ -396,11 +514,15 @@ def no_ticket_program_outside_the_test_run(
     from harness_core import colophon_tickets
 
     resolve = colophon_tickets.resolve_binary
-    own = tmp_path_factory.getbasetemp().resolve()
+    own = tmp_path_factory.getbasetemp()
 
     def of_this_run(named: str) -> bool:
+        # The one on the disk is made for the first test that needs it.
+        folders = (own, request.config.stash.get(_on_disk, own))
         try:
-            return Path(named).resolve().is_relative_to(own)
+            return any(
+                Path(named).resolve().is_relative_to(f.resolve()) for f in folders
+            )
         except OSError:
             return False
 

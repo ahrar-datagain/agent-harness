@@ -2,7 +2,7 @@
 
 `health` is the one answer. It needs no timer, so it also notices a timer that is off and a machine that was.
 
-Where the nightly run is switched on, every session begins with one line (`line`): that there is such a text, up to which
+Where the daily text has settings, every session begins with one line (`line`): that there is such a text, up to which
 night, and how to search it. Agents come upon it that way without a person who tells them. The same line says when no night
 went well, and from the second one on it asks the session to tell its user. It holds times, counts and reasons, never a
 title or a word of any text. Nothing is sent to anybody.
@@ -14,21 +14,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
-from harness_core import history, history_days, paths
+from harness_core import history, history_days, paths, user_timer
 from harness_core.errors import HarnessError
-from harness_core.files import atomic_write
 from harness_core.history_known import UNREADABLE, Known
 from harness_core.history_state import Settings, State, at_work, look, settings
 from harness_core.installation import runs_from_installed
-from harness_core.user_timer import (
-    asks,
-    environment,
-    folder,
-    lasting,
-    places,
-    quoted,
-    systemctl,
-)
+from harness_core.user_timer import environment, folder, quoted
 
 __all__ = ["Health", "apply", "health", "judge", "line", "remove", "timer", "units"]
 
@@ -54,7 +45,7 @@ _DAMAGED: Final = (
 _WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
 
 type Verdict = Literal[
-    "off", "running", "good", "stopped", "late", "died", "failed", "unknown"
+    "off", "new", "running", "good", "stopped", "late", "died", "failed", "unknown"
 ]
 _BAD: Final = ("late", "died", "failed")
 
@@ -143,9 +134,12 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         n = len(state.damaged)
         what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."
         return Health("failed", what, whole, asks=True)
+    if good is None and not began and now - _set_up() <= _LATE:
+        # The first night has not come yet.
+        return Health("new", "The first run comes tonight. Until then there is nothing to find.")  # fmt: skip
     if good is None or now - good > _LATE:
         since = f"since {shown(good)}" if good else "yet"
-        what = f"No run was started {since}. Is the timer on?"
+        what = f"No run was started {since}. Does anything start it?"
         if began and error:
             what = f"No run went well {since}. T3 was busy at every try, last {shown(began)}."
         elif began and run.get("stopped"):
@@ -161,18 +155,14 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
 
 
 def line(*, now: datetime | None = None) -> str:
-    """One line for the start of every session and for a hand-off, or nothing where no nightly run is switched on or the
-    text is not for whoever asks. Settings that cannot be read are said."""
-    try:
-        if not _present(folder()):
+    """One line for the start of every session and for a hand-off, or nothing where there are no settings or the text is
+    not for whoever asks. Settings that cannot be read are said. What starts the nightly run does not matter: on a Mac
+    it is not systemd."""
+    with suppress(HarnessError):
+        if not settings().may_read():
             return ""
-        with suppress(HarnessError):
-            if not settings().may_read():
-                return ""
-    except HarnessError, OSError:
-        return ""
     found = health(now)
-    if found.state == "off":
+    if found.state in ("off", "new"):
         return ""
     since = f" up to {found.good:%-d %b %H:%M}" if found.good else ""
     text = (
@@ -190,9 +180,10 @@ def line(*, now: datetime | None = None) -> str:
 
 # --- the timer -----------------------------------------------------------------------------------------------------
 
-_SERVICE: Final = "harness-history.service"
-_TIMER: Final = "harness-history.timer"
-_MARK: Final = "# Written by `harness history nightly`. A change here is overwritten."
+_NIGHTLY: Final = user_timer.Timer(
+    "history",
+    "# Written by `harness history nightly`. A change here is overwritten.",
+)
 
 
 def units() -> dict[str, str]:
@@ -201,89 +192,37 @@ def units() -> dict[str, str]:
     harness = config.home / ".local/bin/harness"
     hour = f"{chosen.nightly:%H:%M}:00 {chosen.zone.key}"
     service = (
-        f"{_MARK}\n[Unit]\nDescription=Harness: write the daily text\n"
+        f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: write the daily text\n"
         "# A busy source ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
-        f"ExecStart={quoted(str(harness))} history write\n{environment()}"
+        f"ExecStart={quoted(str(harness))} history write --gives-way\n{environment()}"
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
         "TimeoutStartSec=2h\nTimeoutStopSec=3min\n"
         # 1 is a run that ended with something to look at, 2 a wrong command. Neither gets better by itself.
         "Restart=on-failure\nRestartSec=20min\nRestartPreventExitStatus=1 2\n"
     )
     timer = (
-        f"{_MARK}\n[Unit]\nDescription=Harness: write the daily text every night\n\n"
+        f"{_NIGHTLY.mark}\n[Unit]\nDescription=Harness: write the daily text every night\n\n"
         f"[Timer]\nOnCalendar=*-*-* {hour}\nPersistent=true\n\n"
         "[Install]\nWantedBy=timers.target\n"
     )
-    return dict(zip((_SERVICE, _TIMER), (service, timer), strict=True))
-
-
-def _present(where: Path) -> dict[str, str]:
-    """Our files that are there. A file of the same name that we did not write is never touched."""
-    found: dict[str, str] = {}
-    for name in (_SERVICE, _TIMER):
-        try:
-            text = (where / name).read_text()
-        except FileNotFoundError:
-            continue
-        if not text.startswith(_MARK):
-            raise HarnessError("history_unit_foreign", paths=[where / name])
-        found[name] = text
-    return found
+    return {_NIGHTLY.service: service, _NIGHTLY.timer: timer}
 
 
 def timer() -> Literal["none", "old", "elsewhere", "off", "ok"]:
-    """Whether the timer is there as this version writes it, looks where this session looks, and waits for its time."""
-    present, wanted = _present(folder()), units()
-    if not present:
-        return "none"
-    if lasting(present) != lasting(wanted):
-        return "old"
-    if places(present) != places(wanted):
-        return "elsewhere"
-    # A timer can be enabled for the next start of the machine and still not run now.
-    on = asks("enabled", _TIMER), asks("active", _TIMER)
-    return "ok" if on == ("enabled", "active") else "off"
+    return _NIGHTLY.state(units())
 
 
 def apply() -> None:
     """Write the timer and switch it on. Again changes nothing."""
     if not runs_from_installed(paths.resolve(), Path(__file__)):
         raise HarnessError("history_not_installed")
-    where, wanted = folder(), units()
-    present = _present(where)
-    systemctl("--version")
-    where.mkdir(parents=True, exist_ok=True)
-    for name, text in wanted.items():
-        if present.get(name) != text:
-            atomic_write(where / name, text.encode(), mode=0o644)
-    systemctl("daemon-reload")
-    systemctl("enable", "--now", _TIMER)
+    _NIGHTLY.apply(units())
 
 
 def remove() -> bool:
-    """Switch the timer off and remove it, also without any settings. Returns whether there was one. The files stay until
-    the scheduler itself has said that nothing of it runs any more."""
-    where = folder()
-    present = _present(where)
-    if not present:
-        return False
-    systemctl("disable", "--now", _TIMER, check=False)
-    if asks("active", _TIMER) not in ("inactive", "failed", "unknown") or asks(
-        "enabled", _TIMER
-    ) in (
-        "enabled",
-        "enabled-runtime",
-        "",
-    ):
-        raise HarnessError("history_timer_on")
-    if asks("active", _SERVICE) not in ("inactive", "failed", "unknown"):
-        raise HarnessError("history_run_at_work")
-    for name in present:
-        # harness: allow-private-unlink These two files carry our mark, which was read just before.
-        (where / name).unlink(missing_ok=True)
-    systemctl("daemon-reload")
-    return True
+    """Switch the timer off and remove it, also without any settings."""
+    return _NIGHTLY.remove()
 
 
 def shown() -> str:

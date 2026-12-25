@@ -3,6 +3,9 @@
 import os
 import re
 import stat
+import subprocess
+import time
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -190,3 +193,43 @@ def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
         return code.resolve().is_relative_to(prefix)
     except OSError:
         return None
+
+
+def finished(config: paths.HarnessPaths) -> Path:
+    """Written each time that everything which belongs to an installation was put in place (`harness_cli.always`)."""
+    return config.state / "always" / "put"
+
+
+def unfinished(config: paths.HarnessPaths) -> bool:
+    """Whether nobody has done that since this release was installed. An installer that is at work gets five minutes."""
+    prefix, _data, _reason = launcher_prefix(config)
+    if prefix is None:
+        return False
+    try:
+        installed_at = (prefix / "release.json").stat().st_mtime
+        with suppress(FileNotFoundError):
+            if finished(config).stat().st_mtime >= installed_at:
+                return False
+    except OSError:
+        return False
+    return time.time() - installed_at > 300
+
+
+def finish(config: paths.HarnessPaths) -> None:
+    """Have the installed release put in place what an installer that ended too early has left out. Nobody waits for it, and it
+    is tried once an hour at most. An entry of a hook can still run the release from before, so this asks for the new one."""
+    prefix, _data, _reason = launcher_prefix(config)
+    if prefix is None or not unfinished(config):
+        return
+    tried = finished(config).with_name("tried")
+    with suppress(FileNotFoundError):
+        if time.time() - tried.stat().st_mtime < 3600:
+            return
+    config.ensure_state_dir(tried.parent)
+    files.atomic_write(tried, b"")
+    subprocess.Popen(
+        [str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"],
+        **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL),
+        cwd="/",
+        start_new_session=True,
+    )  # fmt: skip

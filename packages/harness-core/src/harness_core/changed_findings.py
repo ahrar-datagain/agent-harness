@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import parity, radar, receipts, sensors
+from harness_core import clash_left, parity, radar, receipts, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
 from harness_core.leak.model import BlobRef, Match
@@ -40,6 +40,11 @@ class Comparison:
     bases: list[str] = field(default_factory=list[str])
     errors: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
+    # What stands in these files now and may not go out by the rules of their own repository, whoever has put it there and
+    # when. What somebody has accepted there is not in it.
+    leaks_now: list[Row] = field(default_factory=list[Row])
+    # The repositories in which nobody could look for that.
+    unscanned: list[str] = field(default_factory=list[str])
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
         # Never serialize identity keys. An earlier occurrence can cover only one
@@ -62,6 +67,8 @@ class Comparison:
             "format_findings": self.findings("format"),
             "lint_findings": self.findings("lint"),
             "leak_hits": self.findings("leak"),
+            "leaks_now": self.leaks_now,
+            "unscanned": self.unscanned,
             "comparison_errors": self.errors,
             "comparison_notes": self.notes,
         }
@@ -125,7 +132,8 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
     return child.returncode, stdout
 
 
-def _base(repo: Path) -> str:
+def base_of(repo: Path) -> str:
+    """The commit that counts as before: where the branch began, or in the main checkout its newest."""
     if not (repo / ".git").exists():
         return ""
     head = git(
@@ -243,10 +251,16 @@ def _sensor_rows(
 ) -> Iterable[Occurrence]:
     sources: dict[str, list[str]] = {}
     nodes: dict[str, dict[int, list[str]]] = {}
+    marked: dict[str, dict[int, bytes]] = {}
     for finding in sensors.scan_paths(root, files, config=cfg):
         path = finding.path
         if finding.rule.startswith("arch.alembic"):
             signature = finding.message
+        elif finding.rule == sensors.CLASH:
+            # Such a file need not be Python, nor text that can be read.
+            if path not in marked:
+                marked[path] = dict(clash_left.clashes((root / path).read_bytes()))
+            signature = marked[path][finding.line].decode("latin-1")
         else:
             if path not in sources:
                 source = (root / path).read_text()
@@ -518,8 +532,9 @@ def compare(
     cfg = sensors.load_config(ws)
     for repo, files in sorted(grouped.items()):
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+        scanned = False
         try:
-            base = _base(repo)
+            base = base_of(repo)
             result.bases.append(base)
             selected = [
                 p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()
@@ -527,7 +542,11 @@ def compare(
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
-                _leaks(result, repo, prefix, files, prior, review)
+                own = Comparison()
+                _leaks(own, repo, prefix, files, prior, review)
+                result.new += own.new
+                result.older += own.older
+                result.leaks_now += [*own.new, *own.older]
                 if ruleset and ruleset.hash != review.rules.hash:
                     extra = Comparison()
                     _leaks(
@@ -567,12 +586,17 @@ def compare(
                             "denylist": hit.is_denylist,
                         }
                     )
+            scanned = True
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
+                marked = {
+                    p for p in selected if clash_left.clashes((repo / p).read_bytes())
+                }
                 source_prior = {
                     name: ref
                     for name, ref in prior.items()
-                    if name.endswith(
+                    if name in marked
+                    or name.endswith(
                         (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
                     )
                 }
@@ -613,7 +637,7 @@ def compare(
                     "so what ruff and the code sensors find in it counts as new"
                     for path in sorted(broken)
                 ]
-            if _base(repo) != base:
+            if base_of(repo) != base:
                 raise ValueError("base changed")
         except (
             OSError,
@@ -627,6 +651,8 @@ def compare(
             why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable)) else ""
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
+            if not scanned:
+                result.unscanned.append(prefix or repo.name)
             result.errors.append(
                 f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
             )

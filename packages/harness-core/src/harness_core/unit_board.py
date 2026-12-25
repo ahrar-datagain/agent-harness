@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import (
+    damaged_names,
     git_version,
     landings,
     merge_preview,
@@ -32,7 +33,9 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines, oid
 
 type Row = dict[str, Any]
-type Inventory = tuple[dict[str, str], dict[str, str], list[dict[str, str]]]
+type Inventory = tuple[
+    dict[str, str], dict[str, str], list[dict[str, str]], dict[str, parity.Way]
+]
 _READ_ERRORS = (HarnessError, OSError, ValueError, TypeError, KeyError, sqlite3.Error)
 
 
@@ -113,8 +116,9 @@ class _Board:
 
 
 def _pin(repo: Path) -> Inventory:
-    refs, upstreams = parity.ref_inventory(repo)
-    return refs, upstreams, parity.worktrees(repo)
+    broken: dict[str, parity.Way] = {}
+    refs, upstreams = parity.ref_inventory(repo, broken=broken)
+    return refs, upstreams, parity.worktrees(repo), broken
 
 
 def _location(path: Path, ws: Path, position: int) -> str | int:
@@ -146,6 +150,9 @@ def _graph(repo: Path, base: str, tips: set[str]) -> dict[str, Row]:
         if mark != ">":
             raise ValueError
         graph[oid(commit)] = dict(tree=oid(tree), parents=[oid(p) for p in parents])
+    above = {commit: node["parents"] for commit, node in graph.items()}
+    for commit in parity.overlooked(repo, above, [base]):
+        del graph[commit]
     return graph
 
 
@@ -176,11 +183,13 @@ def _comparison(
     remote_tip: str | None,
     *,
     configured: bool,
+    damaged: bool,
     fallback: bool,
     shallow: bool,
 ) -> None:
     local = header["head"]
-    if not header["remote"] or (configured and not remote_tip):
+    # A damaged line is named already, and it is no wrong one.
+    if not header["remote"] or (configured and not remote_tip and not damaged):
         board.issue(
             "remote",
             "invalid_remote_line" if configured else "tracking_unavailable",
@@ -193,17 +202,8 @@ def _comparison(
         return
     if local and remote_tip:
         try:
-            header["ahead"], header["behind"] = map(
-                int,
-                parity.read(
-                    repo,
-                    "rev-list",
-                    "--left-right",
-                    "--count",
-                    local + "..." + remote_tip,
-                    "--",
-                ).split(),
-            )
+            counts = parity.ahead_behind(repo, local, remote_tip)
+            header["ahead"], header["behind"] = counts
         except _READ_ERRORS:
             board.issue("remote", "tracking_failed", header)
             return
@@ -237,16 +237,19 @@ def _inventory(
 ) -> Inventory:
     parity.checked_checkout(repo, main=repo)
     pinned = _pin(repo)
-    refs, upstream, trees = pinned
+    refs, upstream, trees, broken = pinned
     heads = {k[11:]: v for k, v in refs.items() if k.startswith("refs/heads/")}
     root_ref = trees[0].get("branch", "")
     root = root_ref.removeprefix("refs/heads/")
     override = parity.line_override(policy, repo.name)
-    line, source = parity.resolve_line(refs, upstream, root_ref, override)
+    line, _ = parity.resolve_line(refs, upstream, root_ref, override, broken)
+    for ref in broken:
+        spelled = damaged_names.shown(ref) or "?"
+        board.issue("tip", "name_unreadable", {"id": f"{name}/{spelled}"})
     remote = line.removeprefix(parity.REMOTE) if line else ""
     line_branch = remote.partition("/")[2]
     line_names = parity.PROTECTED_BRANCHES
-    if source == "config" and line_branch:
+    if override and line_branch:
         line_names = line_names | {line_branch}
     fallback = root not in line_names
     target = line_branch if fallback else root
@@ -279,7 +282,8 @@ def _inventory(
         repo,
         header,
         refs.get(line or "") if target else None,
-        configured=source == "config",
+        configured=bool(override),
+        damaged=line in broken,
         fallback=fallback,
         shallow=shallow,
     )
@@ -484,7 +488,6 @@ def _work(
             "scope_json",
             "last_receipt_id",
             "last_tree_sha",
-            "active_contract_gen",
         )
     )
     # Match the partial work_active_summary index. Ordering by id alone
@@ -582,7 +585,6 @@ def _work(
                 dict(
                     id=item["id"],
                     status=item["status"],
-                    generation=item["active_contract_gen"],
                 )
             )
             if item["thread_id"]:
@@ -624,9 +626,7 @@ def _closed_work(board: _Board, db: sqlite3.Connection) -> None:
         (json.dumps(candidates),),
     )
     for row in rows:
-        by_id[row["unit"]].row["work"].append(
-            dict(id=row["id"], status=row["status"], generation=None)
-        )
+        by_id[row["unit"]].row["work"].append(dict(id=row["id"], status=row["status"]))
         board.work_ids.add(row["id"])
 
 
@@ -796,8 +796,8 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
             else:
                 fields = "state,ok,review_verdict AS verdict"
                 if kind == "walkthrough":
-                    fields += ",work_id,contract_gen"
-                    group += ",work_id,contract_gen"
+                    fields += ",work_id"
+                    group += ",work_id"
                     if "attempt_seq" in cols:
                         ordering = "created_at DESC,attempt_seq DESC,rowid DESC"
             params = (scoped, json.dumps(pointers)) if extra else (scoped,)
@@ -830,7 +830,7 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
         row = u.row
         supplied: set[str] = set()
         candidates = [(row.get("tip"), row.get("tree")), *u.history[1:]]
-        walks = {(w["id"], w["generation"]) for w in row["work"]}
+        items = {w["id"] for w in row["work"]}
         for commit, tree in candidates:
             if not tree:
                 continue
@@ -843,7 +843,7 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                 if (
                     kind == "walkthrough"
                     and receipt["work_id"]
-                    and (receipt["work_id"], receipt["contract_gen"]) not in walks
+                    and receipt["work_id"] not in items
                 ):
                     continue
                 selected.add(kind)
@@ -974,8 +974,11 @@ def observe(
 ) -> Row:
     board = _Board(int(time.time()) if now is None else now)
     try:
-        ws = radar.canonical_workspace(parity.checked_workspace(workspace))
-        repos = parity.members(ws)
+        asked, broken = parity.usable(workspace)
+        ws = radar.canonical_workspace(asked)
+        repos = [
+            r for r in parity.members(ws) if asked / r.relative_to(ws) not in broken
+        ]
         settings = parity.policy(ws)
     except _READ_ERRORS as exc:
         board.issue(
@@ -983,7 +986,9 @@ def observe(
             exc.code if isinstance(exc, HarnessError) else "workspace_unavailable",
         )
         return board.result()
-    if not repos:
+    for repo in broken:
+        board.issue("inventory", "parity_unsafe_checkout", {"id": f"repo/{repo.name}"})
+    if not repos and not broken:
         board.issue("workspace", "no_repositories")
         return board.result()
     pins: dict[Path, tuple[str, Inventory]] = {}
@@ -1200,6 +1205,8 @@ def render(board: Row) -> str:
             out.append(
                 f"  ? {_text(issue['scope'])} {issue['field']} {issue['reason']}"
             )
+    if any(i["reason"] == "name_unreadable" for i in board["unknowns"]):
+        out.append("  How a branch comes back that Git cannot read: harness radar")
     if any(i["reason"] == "merge_failed" for i in board["unknowns"]):
         if old := git_version.too_old():
             out.append("  " + old)

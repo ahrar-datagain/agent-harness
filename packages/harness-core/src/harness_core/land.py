@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import ast
 import bisect
+import contextlib
 import errno
 import functools
 import io
-import itertools
 import json
 import os
 import re
@@ -38,12 +38,14 @@ from collections.abc import (
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Concatenate, NamedTuple, cast
+from typing import Any, Concatenate, Final, NamedTuple, cast
 
 from harness_core import (
     consult,
+    damaged_names,
     fs,
     gc,
+    git_packs,
     landed_sources,
     landings,
     leak,
@@ -56,7 +58,6 @@ from harness_core import (
     routes,
     sensors,
     telemetry,
-    ticket_marks,
     ui_proof,
     verify,
     work,
@@ -65,20 +66,17 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.landed_sources import few as _few
 from harness_core.landed_sources import named as _named
-from harness_core.leak.repository import OID, Repository, git, lines
+from harness_core.leak.repository import OID, Repository, git, lines, offline
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
+
+_BY_PATH = "harness land --run-tests with the path to a clean checkout of this source"
+_NO_TEST = "No test file belongs to what this changes, so --run-tests has run none."
 
 
 def _git_env(protocol: str = "") -> dict[str, str]:
     """A question to Git asks nobody else: it fetches nothing, and no person."""
-    return {
-        **os.environ,
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_ALLOW_PROTOCOL": protocol,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-    }
+    return offline() | {"GIT_ALLOW_PROTOCOL": protocol}
 
 
 def _run_git(
@@ -178,10 +176,24 @@ def _no_source(repo: Path, source: str) -> Refused:
             return _unreadable(repo)
         said = f"{source!r} is a {kind.stdout.strip()} in {repo.name}, not a commit."
     elif named:
-        said = f"Commit {source} is not in {repo.name}. Fetch it first."
+        said = (
+            f"Commit {source} is not in {repo.name}. Fetch it with a name, also if you have"
+            f" fetched it before: `{git_packs.WITH_A_NAME}`. Git can lose one without."
+        )
     else:
         said = f"{repo.name} has no branch, commit or checkout {source!r}."
+        return _damaged(repo, source) or Refused("invalid_source", said)
     return Refused("invalid_source", said)
+
+
+def _damaged(repo: Path, name: str) -> Refused | None:
+    """How a name comes back that is there and that Git cannot read. None where it is not that."""
+    broken: dict[str, parity.Way] = {}
+    parity.ref_inventory(repo, broken=broken, decides=True)
+    for ref in ("refs/heads/" + name, parity.REMOTE + name, name, damaged_names.REST):
+        if ref in broken:
+            return Refused("git_cannot_read", f"{broken[ref]}.")
+    return None
 
 
 def _answers[**P](
@@ -357,7 +369,7 @@ def _having(
         if db is None:
             return [], unsure
         keys = {repo: receipts.canonical_repo_key(repo, ws) for repo in repos}
-        records = landings.read(db, list(keys.values()), sources={})
+        records = landings.read(db, list(keys.values()))
     had = [
         repo
         for repo in repos
@@ -573,33 +585,6 @@ def _steps(
     return steps, there, "", []
 
 
-def _across_gaps(
-    repo: Path, target: str, base: str, commits: list[Step], covered: set[str]
-) -> tuple[str, list[str], str, list[Step], list[str], str]:
-    """Merge each uncovered span on the preceding result, preserving later reverts."""
-    steps: list[Step] = []
-    skipped: set[str] = set()
-    tree = ""
-    for known, group in itertools.groupby(commits, key=lambda pair: pair[0] in covered):
-        span = list(group)
-        tip = span[-1][0]
-        if known:
-            skipped.update(commit for commit, _ in span)
-        else:
-            if tree:
-                target = _named_tree(repo, tree, target)
-            tree, paths, error = _merge_tree_preview(repo, target, tip, base)
-            if not tree:
-                return "", paths, error, [], [], tip if paths else ""
-            made, same, clash, paths = _steps(repo, base, target, span, tree)
-            if clash:
-                return "", paths, "", [], [], clash
-            steps.extend(made)
-            skipped.update(same)
-        base = tip
-    return tree, [], "", steps, [c for c, _ in commits if c in skipped], ""
-
-
 def _replay(repo: Path, target: str, source: str, steps: list[Step]) -> str:
     """Prepare a linear integration without changing any ref, working file or the index."""
     history = parity.read(
@@ -796,7 +781,7 @@ class Incoming:
     links: dict[str, str]
     migrations: dict[str, Any]
     # The earlier landing that this source goes on from.
-    landed: landings.Landing | landings.Published | None = None
+    landed: landings.Landing | None = None
     # Of a source that merged the target: the commits that were landed as others before.
     twice: Collection[str] = ()
 
@@ -822,8 +807,7 @@ def plan(
     source: str,
     *,
     base: str = "",
-    landed: Sequence[landings.Landing | landings.Published] = (),
-    publications: Callable[[Sequence[str]], Sequence[landings.Published]] | None = None,
+    landed: Sequence[landings.Landing] = (),
     called: tuple[str, str] = ("", ""),
 ) -> Incoming:
     """What a landing of `source` would bring onto `target`, both of them commit IDs.
@@ -864,10 +848,16 @@ def plan(
             *(source, "^" + target, *(["^" + base] if base else [])),
         ],
     )
-    behind_p = _run_git(repo, ["rev-list", "--count", f"{source}..{target}"])
-    if commits_p.returncode or behind_p.returncode:
+    if commits_p.returncode:
         raise _unreadable(repo)
     rows = [row.split() for row in commits_p.stdout.splitlines()]
+    above = {commit: parents for commit, _, *parents in rows}
+    try:
+        known = parity.overlooked(repo, above, [target, *filter(None, [base])])
+        behind = len(parity.outside(repo, [target], [source]))
+    except HarnessError:
+        raise _unreadable(repo) from None
+    rows = [row for row in rows if row[0] not in known]
     commits = [(row[0], row[1]) for row in rows]
     # The given base, unless the target holds the first commits after it as they are.
     if base and rows and rows[0][2:] != [shared]:
@@ -896,52 +886,36 @@ def plan(
     # since then, so what comes in is merged against that commit, not against the fork.
     replayed = bool(commits) and linear and target != fork
     since, there = fork, list[str]()
-    last: landings.Landing | landings.Published | None = None
+    last: landings.Landing | None = None
     twice: set[str] = set()
     order = [commit for commit, _ in commits]
     place = {commit: at for at, commit in enumerate(order)}
     came = [x for x in landed if x.source_oid in place]
-    if publications is not None:
-        came.extend(x for x in publications([source, *order]) if x.source_oid in place)
     held = parity.reached(repo, target, {x.commit for x in came}) if came else ()
     came = [x for x in came if x.commit in held]
-    covered = landings.coverage(order, came)
     if replayed and came:
-        for commit in order:
-            if commit not in covered:
-                break
-            there.append(commit)
-        if there:
-            since = there[-1]
-            last = next(x for x in came if x.source_oid == since)
+        there = landings.coverage(order, came)
+        since = there[-1]
+        last = next(x for x in came if x.source_oid == since)
     elif not linear and target == fork:
         # It goes on as it is, with all that led to those commits.
         parents = {row[0]: row[2:] for row in rows}
-        ahead = [x.source_oid for x in came if isinstance(x, landings.Landing)]
+        ahead = [x.source_oid for x in came]
         while ahead:
             if (commit := ahead.pop()) in parents and commit not in twice:
                 twice.add(commit)
                 ahead += parents[commit]
-        twice.update(x.source_oid for x in came if isinstance(x, landings.Published))
     fresh = commits[len(there) :]
-    sparse = replayed and len(covered) > len(there)
     tree, conflicts, error = (
         _merge_tree_preview(repo, target, source, since if there or base else "")
-        if fresh and not sparse
+        if fresh
         else ("", [], "")
     )
     steps: list[Step] | None = None
     clashing = ""
-    if replayed and (tree or sparse):
+    if replayed and tree:
         try:
-            if sparse:
-                tree, conflicts, error, steps, more, clashing = _across_gaps(
-                    repo, target, since, fresh, covered
-                )
-            else:
-                steps, more, clashing, conflicts = _steps(
-                    repo, since, target, fresh, tree
-                )
+            steps, more, clashing, conflicts = _steps(repo, since, target, fresh, tree)
         except HarnessError as exc:
             error = f"The commits could not be merged one by one ({exc.code})."
         else:
@@ -966,7 +940,7 @@ def plan(
         # A source that took back what was landed changes the target and not its own fork.
         files = sorted({*files, *changes})
     return Incoming(
-        *(target, source, fork, since, int(behind_p.stdout), linear, commits, there),
+        *(target, source, fork, since, behind, linear, commits, there),
         *(fresh, steps, tree, conflicts, clashing, error, changes, files),
         {path: commit for path, commit in arrives.items() if commit},
         _inspect_range_migrations(repo, since, source, target),
@@ -1079,13 +1053,23 @@ def _fetch_content(repo: Path, source: str) -> str:
 
 
 def _scan_commit_sensors(
-    repo: Path, source_sha: str, changed_files: list[str]
+    ws: Path,
+    repo: Path,
+    source_sha: str,
+    changed_files: list[str],
+    comes: tuple[str, str],
 ) -> tuple[list[dict[str, Any]], str]:
     """Run AST sensors on existing committed files from `source_sha` via one batched `git archive` call.
+
+    The marks of a clash are looked for in files of every kind, in what `comes` between two commits or trees.
 
     Returns `(findings, scan_error)`. Distinguishes scanner failures from clean scans so deleted files
     or archive errors can never silently bypass verification.
     """
+    try:
+        clashes = [f.to_dict() for f in sensors.clashes_brought(ws, repo, *comes)]
+    except HarnessError as exc:
+        return [], f"Git could not compare {source_sha[:12]} ({exc.code})."
     scannable = [
         p
         for p in changed_files
@@ -1093,7 +1077,7 @@ def _scan_commit_sensors(
         in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
     ]
     if not scannable:
-        return [], ""
+        return clashes, ""
 
     # Filter out paths deleted in `source_sha` so `git archive` never fails with exit 128 on deleted files!
     ls = _run_git(repo, ["ls-tree", "-r", "--name-only", source_sha, "--", *scannable])
@@ -1104,7 +1088,7 @@ def _scan_commit_sensors(
         )
     existing_scannable = [ln.strip() for ln in ls.stdout.splitlines() if ln.strip()]
     if not existing_scannable:
-        return [], ""
+        return clashes, ""
 
     # Include touched Alembic/migrations directories so multi-head analysis sees the full dir.
     archive_paths: set[str] = set(existing_scannable)
@@ -1151,9 +1135,9 @@ def _scan_commit_sensors(
                 [],
                 f"failed to extract archive for AST scan on {source_sha[:12]}: {exc}",
             )
-        config = sensors.load_config(repo)
+        config = sensors.load_config(repo).without(sensors.CLASH)
         found = sensors.scan_paths(root, existing_scannable, config=config)
-        return [f.to_dict() for f in found], ""
+        return clashes + [f.to_dict() for f in found], ""
 
 
 def _state(
@@ -1286,14 +1270,19 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         return parity.describe(exc.issue())
     if state["config_errors"]:
         return ", ".join(state["config_errors"])
+    if state["doubt"]:
+        return state["doubt"] + "."
     if (
         not state["head_oid"]
         or not state["head_oid"].strip("0")
         or (
             not state["line_oid"]
-            and state.get("line_source") not in {"no_remote", "line_unpublished"}
+            and state.get("line_source")
+            not in {"no_remote", "line_unpublished", "unreadable"}
         )
     ):
+        if why := _damaged(repo, state["branch"] or ""):
+            return why.said
         return "parity_line_missing or unknown HEAD. Inspect with harness radar."
     if state["branch"] is None:
         return "Detached root. Select the integration branch first."
@@ -1622,43 +1611,78 @@ def stores(folders: Sequence[Path], path: str) -> Iterator[Path]:
             continue
 
 
-def pushed(stores: Iterable[Path], commit: str) -> bool | None:
+def pushed(
+    stores: Iterable[Path], commit: str, broken: dict[str, parity.Way]
+) -> bool | None:
     """Whether a remote branch has this commit of a submodule, as far as is known here.
 
     It asks no remote. A push from one checkout is not known in the others, so any store
-    can answer. None where the commit is in none of them.
+    can answer. None where the commit is in none of them, or where a remote branch that
+    nobody can read could have it: `broken` gets those, with what to do.
     """
-    asked = ("for-each-ref", "--count=1", "--format=%(refname)")
+    asked = ("for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit)
     known: bool | None = None
+    left: dict[str, parity.Way] = {}
     for store in stores:
+        shut: dict[str, parity.Way] = {}
         try:
-            if parity.read(store, *asked, "--contains", commit, "refs/remotes"):
+            if parity.read(store, *asked, "refs/remotes"):
                 return True
-            # Without any remote branch there is nobody to push it for.
-            alone = not parity.read(store, *asked, "refs/remotes")
+            refs, _ = parity.ref_inventory(store, broken=shut, decides=True)
         except HarnessError:
             continue
+        left |= {
+            ref: way
+            for ref, way in shut.items()
+            if ref == damaged_names.REST or ref.startswith(parity.REMOTE)
+        }
+        # Without any remote branch there is nobody to push it for.
+        alone = not any(ref.startswith(parity.REMOTE) for ref in refs)
         known = alone and known is not False
-    return known
+    broken |= left
+    return None if left else known
+
+
+_BROUGHT: Final = "refs/harness/landing/"
 
 
 def _bring(lacking: Lacking) -> str:
-    """Fetch a commit into the root's checkout of a submodule: objects, no branch and no file."""
+    """Fetch a commit into the root's checkout of a submodule: objects and a name for them, no branch and no file.
+
+    Without a name Git could lose it again at once (`git_packs`), or throw it away before it is checked out there.
+    """
     fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
     fetch += ["--no-auto-maintenance", "--recurse-submodules=no"]
-    fetch += [str(lacking.source), lacking.commit]
-    done = _run_git(lacking.here, fetch, timeout=60, protocol="file")
+    name = f"+{lacking.commit}:{_BROUGHT}{lacking.commit}"
+    done = _run_git(
+        lacking.here,
+        [*fetch, str(lacking.source), name],
+        timeout=60,
+        protocol="file",
+    )
     if done.returncode == 0 and _has(lacking.here, lacking.commit):
+        _forget_earlier(lacking.here, lacking.commit)
         return ""
     told = re.search(r"^(?:error|fatal): (.+?)\.?$", done.stderr, re.MULTILINE)
     reason = f": {told[1][:500]}" if told else ""
-    way = _in(lacking.here, "fetch", str(lacking.source), lacking.commit)
+    way = _in(lacking.here, "fetch", str(lacking.source), name)
     return (
         f"Commit {lacking.commit[:12]} of the submodule {lacking.path!r} is in"
         f" {str(lacking.source)!r} alone, and Git could not bring it into the root's"
         f" checkout of it{reason}. Nothing was changed. Run {way}, then the same landing"
         " again."
     )
+
+
+def _forget_earlier(checkout: Path, commit: str) -> None:
+    """The names of earlier landings that this commit has in its history. So one stays for each line, and not one for
+    each landing."""
+    asked = ("for-each-ref", f"--merged={commit}", "--format=delete %(refname)")
+    # A name too many hurts nobody. The commit is here, and that is what the landing needs.
+    with contextlib.suppress(HarnessError):
+        found = os.fsdecode(parity.read(checkout, *asked, _BROUGHT)).splitlines()
+        if earlier := "".join(f"{x}\n" for x in found if not x.endswith(commit)):
+            parity.read(checkout, "update-ref", "--stdin", data=earlier.encode())
 
 
 def _left_behind(repo: Path, tip: str, before: Edits) -> str:
@@ -1787,6 +1811,8 @@ def _unknown(state: dict[str, Any], said: str) -> dict[str, Any]:
 
 
 def _reason(exc: Exception) -> str:
+    if isinstance(exc, parity.Damaged):
+        return str(exc.way)
     return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
 
 
@@ -1873,7 +1899,7 @@ def _records(config: paths.HarnessPaths, ws: Path, repo_key: str) -> landings.Re
     with radar.open_db(config, ws) as db:
         if db is None:
             return landings.Records()
-        return landings.read(db, [repo_key], sources={})[repo_key]
+        return landings.read(db, [repo_key])[repo_key]
 
 
 def _line_of(
@@ -1883,7 +1909,7 @@ def _line_of(
     at: str,
     names: Collection[str],
     identity: str,
-    last: landings.Landing | landings.Published | None = None,
+    last: landings.Landing | None = None,
 ) -> list[landings.Landing]:
     """Every landing that this source goes on from, while `at` holds it, the latest first.
 
@@ -1993,24 +2019,29 @@ def _taken_back(repo: Path, at: str, rows: Sequence[landings.Landing], tip: str)
     """
     if not rows or (not rows[1:] and at == rows[0].commit):
         return ""
-    since = rows[-1].onto or rows[-1].commit + "^@"
+    began = rows[-1]
+    since = began.onto or began.commit + "^@"
+    parents: dict[str, list[str]] = {}
+    messages: dict[str, str] = {}
     try:
         raw = parity.read(
             repo,
             *("rev-list", "--topo-order", "--no-commit-header"),
             *("--format=%H %P%n%B%x00", at, tip, "--not", since, "--"),
         )
+        for entry in raw.decode(errors="replace").split("\0\n")[:-1]:
+            ids, _, message = entry.partition("\n")
+            commit, *above = ids.split()
+            parents[commit], messages[commit] = above, message
+        # Of an older record only its own commit counts, so what is below it changes nothing.
+        before = [began.onto] if began.onto else []
+        for commit in parity.overlooked(repo, parents, before):
+            del parents[commit], messages[commit]
     except HarnessError:
         return (
             "Git could not say whether a later commit took back what was landed as"
             f" {rows[0].commit[:12]}."
         )
-    parents: dict[str, list[str]] = {}
-    messages: dict[str, str] = {}
-    for entry in raw.decode(errors="replace").split("\0\n")[:-1]:
-        ids, _, message = entry.partition("\n")
-        commit, *above = ids.split()
-        parents[commit], messages[commit] = above, message
     names = sorted(parents)
 
     def reach(start: str, found: set[str]) -> set[str]:
@@ -2566,6 +2597,26 @@ def _again(
     }
 
 
+def _failed(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo: Path,
+    tree: str | None,
+    files: Collection[str],
+) -> str:
+    """Which failed check of this content nothing has made good, and what does. Empty if there is none."""
+    from harness_core import proof_plan
+
+    # A checkout of its own keeps its runs with its repository, and the folder around keeps others.
+    places = {ws: "" if repo == ws else repo.relative_to(ws).as_posix(), repo: ""}
+    if not tree or not (run := receipts.failed_on(config, places, tree, files)):
+        return ""
+    if run["whole"]:
+        return proof_plan.explain("failed_later", run, command=_BY_PATH)
+    again = "harness verify --no-cache"
+    return proof_plan.explain("failed_later", run, targets=run["again"], command=again)
+
+
 @_answers
 @workspace_policy.reader_scope()
 def land_branch(
@@ -2584,7 +2635,6 @@ def land_branch(
     require_visual: bool = False,
     require_visual_review: bool = False,
     work_id: str = "",
-    require_proof: bool = False,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
     expected_environment: str = "",
@@ -2594,7 +2644,6 @@ def land_branch(
     ruleset: leak.Ruleset | None = None,
     range_check: Callable[[Repository, str], list[leak.Hit]] | None = None,
     begun: Callable[[Move], object] | None = None,
-    older: ticket_marks.MoreComments | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree.
 
@@ -2618,10 +2667,8 @@ def land_branch(
         )
     if state["config_errors"]:
         return _result(state, "BLOCKED", ", ".join(state["config_errors"]))
-
-    on_ticket = functools.cache(
-        functools.partial(work.look_for, config, ws, older=older)
-    )
+    if state["doubt"]:
+        return _result(state, "BLOCKED", state["doubt"] + ".")
 
     def judged(commit: str) -> dict[str, Any]:
         """Whether the item could be closed by this commit, before any deployment."""
@@ -2633,7 +2680,6 @@ def land_branch(
             landed={repo_key: commit},
             lands_on={repo_key: state["line"]} if state["line"] else None,
             before_deployment=True,
-            require_proof=require_proof,
             require_walkthrough=require_walkthrough,
             require_evaluator=require_evaluator,
             expected_environment=expected_environment,
@@ -2642,9 +2688,6 @@ def land_branch(
             expected_deployment_id=expected_deployment_id,
             allow_cross_thread=True,
         )
-        if decision["ok"]:
-            looked = on_ticket(str(decision["work_id"]))
-            work.hold_for_ticket(config, decision, *looked)
         return decision
 
     target_ref = into_ref or state["line"] or locks.resolve_default_base_ref(repo)
@@ -2652,9 +2695,8 @@ def land_branch(
         repo, ["rev-parse", "--verify", "--end-of-options", target_ref + "^{commit}"]
     )
     if target_sha_p.returncode != 0:
-        raise Refused(
-            "invalid_target", f"{repo.name} has no branch or commit {target_ref!r}."
-        )
+        said = f"{repo.name} has no branch or commit {target_ref!r}."
+        raise _damaged(repo, target_ref) or Refused("invalid_target", said)
     target_sha = target_sha_p.stdout.strip()
     integration_tip = state["line_oid"] if state["behind"] else state["head_oid"]
     if target_sha in (state["head_oid"], state["line_oid"]):
@@ -2796,20 +2838,11 @@ def land_branch(
         # A commit has no folder of its own, and every command that is printed names one.
         source_wt = _checkout_at(repo, source_sha)
 
-    def published(ids: Sequence[str]) -> list[landings.Published]:
-        with radar.open_db(config, ws) as db:
-            if db is not None:
-                records.published = landings.publications(db, {repo_key: ids}).get(
-                    repo_key, []
-                )
-        return records.published
-
     comes = plan(
         repo,
         target_sha,
         source_sha,
-        landed=records.made,
-        publications=published if landings.CANDIDATE_READY else None,
+        landed=records.begun,
         called=(source_label, target_ref),
     )
     earlier = _line_of(
@@ -2855,7 +2888,16 @@ def land_branch(
     sensor_findings, sensor_scan_error = (
         ([], "")
         if absent
-        else _scan_commit_sensors(repo, left or source_sha, comes.changes)
+        else _scan_commit_sensors(
+            ws,
+            repo,
+            left or source_sha,
+            comes.changes,
+            # Whether revisions are chained again changes nothing in a clash.
+            (target_sha, predicted_tree_sha)
+            if predicted_tree_sha
+            else (comes.fork, source_sha),
+        )
     )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.
@@ -2865,7 +2907,7 @@ def land_branch(
     from harness_core import proof_plan
 
     verification_proof: dict[str, Any] = {}
-    missing_tests_error = ""
+    missing_tests_error = untested = ""
     source_tree_sha = receipts.git_tree_sha_for_commit(repo, source_sha)
     producers = work.item_producers(config, ws, work_id)
     if source_tree_sha:
@@ -2876,6 +2918,12 @@ def land_branch(
             tree_sha=source_tree_sha,
             producers=producers,
         )
+    belongs: set[str] = set()
+    if run_tests and changed_files:
+        belongs.update(
+            verify.tests_in_tree(ws, repo, comes.fork, source_sha, changed_files)
+        )
+    asked_of = belongs.union(changed_files)
     if source_wt is not None and changed_files and parity.safe_checkout(source_wt):
         fp = receipts.compute_tree_fingerprint(source_wt, changed_files)
         if review_receipt is None:
@@ -2887,18 +2935,25 @@ def land_branch(
                 producers=producers,
             )
         if run_tests:
-            verify_report = verify.verify_changed(
-                config,
-                source_wt,
-                actor,
-                changed_files,
+            checks = functools.partial(
+                *(verify.verify_changed, config, source_wt, actor),
                 run_tests=True,
                 use_cache=True,
                 whole_tree=True,
             )
+            verify_report = checks(changed_files)
+            # By itself it passes over a file that is gone, and over the settings of the source.
+            if verify_report["ok"] and (
+                left := belongs - receipts.tests_given(verify_report)
+            ):
+                verify_report = checks([*changed_files, *left])
             cached_receipt = verify_report.get("receipt")
-            if verify_report.get("ok") and not (
-                cached_receipt and receipts.receipt_has_executed_tests(cached_receipt)
+            if verify_report["status"] == "untested" and not belongs:
+                untested = _NO_TEST
+            elif (
+                verify_report.get("ok")
+                and belongs <= receipts.tests_given(cached_receipt or {})
+                and not receipts.receipt_has_executed_tests(cached_receipt or {})
             ):
                 missing_tests_error = (
                     "--run-tests executed zero test steps for "
@@ -2935,14 +2990,27 @@ def land_branch(
                     targets=changed_files,
                     diagnostic=verification_proof,
                 )
-        if cached_receipt is None:
+        if cached_receipt is None and source_tree_sha and not belongs:
+            verification_proof = {}
+            untested = _NO_TEST
+        elif cached_receipt is None:
             if not verification_proof:
                 verification_proof = proof_plan.describe(
                     proof_plan.GIT_UNAVAILABLE,
                     targets=changed_files,
                     command="harness verify --no-cache",
                 )
-            if repo != ws and verification_proof["code"] in (
+            gone = ("diff-tree", "-r", "--no-renames", "--diff-filter=D", "--name-only")
+            if verification_proof["code"] == "failed_later":
+                verification_proof["message"] = (
+                    _failed(config, ws, repo, source_tree_sha, asked_of)
+                    or verification_proof["message"]
+                )
+            elif _run_git(repo, [*gone, comes.fork, source_sha]).stdout:
+                verification_proof["message"] = (
+                    f"harness verify passes over a file that is gone. Run {_BY_PATH}."
+                )
+            elif repo != ws and verification_proof["code"] in (
                 "proof_missing",
                 "proof_other_targets",
             ):
@@ -2957,11 +3025,28 @@ def land_branch(
                 f"with executed tests covering {len(changed_files)} changed file(s) for "
                 f"{source_label} ({source_sha[:12]}). {verification_proof['message']}"
             )
+    if (
+        run_tests
+        and changed_files
+        and not missing_tests_error
+        and (verify_report is None or verify_report["ok"])
+    ):
+        if left := belongs - receipts.tests_given(cached_receipt or {}):
+            missing_tests_error = (
+                f"{shlex.join(sorted(left))} belongs to what {source_label} changes, and has not run. "
+                + (
+                    "Land the path of a clean checkout of it, and it runs."
+                    if verify_report is None
+                    else "Only a file named like a test does, or one that the settings here give to a file that is there."
+                )
+            )
+        elif failed := _failed(config, ws, repo, source_tree_sha, asked_of):
+            untested, missing_tests_error = "", failed
     if cached_receipt and not verification_proof:
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
-    if cached_receipt and (run_tests or require_proof):
-        if proof_plan.settings_unproved(cached_receipt, gap_only=not require_proof):
+    if cached_receipt and run_tests:
+        if proof_plan.settings_unproved(cached_receipt, gap_only=True):
             missing_tests_error = (
                 verification_proof.get("message")
                 or "Verification settings do not establish proof."
@@ -2994,7 +3079,7 @@ def land_branch(
         else list(changed_files)
     )
     consult_target, advice = consult.reviewer_suggestion(ws, actor, prefixed_changed)
-    warnings: list[str] = [advice] if advice else []
+    warnings: list[str] = [said for said in (advice, untested) if said]
     if cached_receipt and verification_proof.get("message"):
         warnings.append(verification_proof["message"])
     for env, profile in workspace_policy.landing_profiles(ws).items():
@@ -3038,7 +3123,14 @@ def land_branch(
         )
     folders = [*filter(None, [cleanup_wt or source_wt]), repo]
     for path, oid in comes.links.items():
-        if pushed(stores(folders, path), oid) is False:
+        shut: dict[str, parity.Way] = {}
+        has = pushed(stores(folders, path), oid, shut)
+        if shut:
+            warnings.append(
+                f"Nobody here can tell whether commit {oid[:12]} of the submodule {path!r} is"
+                f" on a remote branch. {'. '.join(map(str, shut.values()))}."
+            )
+        elif has is False:
             warnings.append(
                 f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
                 " known here. Push it before the root, or nobody else can check the root out."
@@ -3098,12 +3190,7 @@ def land_branch(
 
     completion_decision: dict[str, Any] | None = None
     missing_work_id_error = ""
-    if require_proof and not work_id.strip():
-        missing_work_id_error = (
-            "--require-proof requires explicit --work <work_id> "
-            "(will not silently evaluate an unrelated active work item)."
-        )
-    elif work_id.strip() and not absent:
+    if work_id.strip() and not absent:
         if not source_tree_sha:
             missing_work_id_error = (
                 f"Could not resolve git tree SHA for {source_label} ({source_sha[:12]}) "
@@ -3167,20 +3254,12 @@ def land_branch(
         and source_tree_sha
         and predicted_tree_sha != source_tree_sha
         and work_id.strip()
-        and (
-            require_proof
-            or require_walkthrough
-            or require_evaluator
-            or (
-                completion_decision is not None
-                and int(completion_decision.get("contract_gen", 0) or 0) > 0
-            )
-        )
+        and (require_walkthrough or require_evaluator)
     ):
         integrated_tree_drift_error = (
             f"Target ref {target_ref} advanced: predicted integrated tree ({predicted_tree_sha[:12]}) "
             f"differs from verified branch tip ({source_tree_sha[:12]}). "
-            "Rebase and re-verify on the updated target before applying contracted work."
+            "Rebase and re-verify on the updated target before applying it."
         )
 
     verdict = "READY"

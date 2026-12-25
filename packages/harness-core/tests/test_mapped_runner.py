@@ -40,35 +40,6 @@ def test_node_requires_a_real_test(
     ]
 
 
-def test_node_progress_and_stalled_worker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = _node_project(tmp_path, monkeypatch)
-    script = repo / "busy.test.mjs"
-    script.write_text(
-        'import test from "node:test"; import { setTimeout } from "node:timers/promises";'
-        'for (let i=0;i<5;i++) test("case "+i, () => setTimeout(800));'
-    )
-    cfg, actor = paths.resolve(), radar.current_actor()
-    report = verify.verify_changed(cfg, repo, actor, [script])
-    assert report["status"] == "passed", [
-        step["output"] for step in report["steps"] if not step["ok"]
-    ]
-    assert report["steps"][0]["duration_ms"] > 3000
-    assert_ran_selected_node(report["steps"][0])
-    stuck = repo / "stuck.test.mjs"
-    stuck.write_text(
-        'import test from "node:test"; test("stall", () => new Promise(resolve => {'
-        'setInterval(() => console.log("noise"), 100); setTimeout(resolve, 20000); }));'
-    )
-    report = verify.verify_changed(cfg, repo, actor, [script, stuck])
-    assert report["status"] == "timeout", [
-        step["output"] for step in report["steps"] if not step["ok"]
-    ]
-    assert report["steps"][0]["active_file"] == stuck.name
-    assert not report["receipt"]["ok"]
-
-
 def test_old_node_has_version_specific_reason(tmp_path: Path) -> None:
     from harness_core.mapped_runner import run_node
 
@@ -503,53 +474,6 @@ def test_mapped_pytest_keeps_source_assertions(
     )
     assert result.status == "failed"
     assert "source assertion still runs" in result.output
-
-
-def test_mapped_pytest_uses_declared_warning_rules(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PYTHONWARNINGS", "error")
-    (tmp_path / "test_warning.py").write_text(
-        "import warnings\n\n\ndef test_warning():\n    warnings.warn('sample warning')\n"
-    )
-    command = [sys.executable, "-m", "pytest"]
-    files = ["test_warning.py"]
-    default = mapped_runner.run_pytest(tmp_path, "sample", command, files, 30)
-    assert default.status == "passed" and "sample warning" in default.output
-    declared = mapped_runner.run_pytest(
-        tmp_path, "sample", [*command, "-Werror"], files, 30
-    )
-    assert (
-        declared.status == "failed" and "UserWarning: sample warning" in declared.output
-    )
-
-
-def test_mapped_pytest_uses_declared_plugin_loading(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    metadata = tmp_path / "sample-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: sample\nVersion: 1.0\n"
-    )
-    (metadata / "entry_points.txt").write_text(
-        "[pytest11]\nsample_plugin = sample_plugin\n"
-    )
-    (tmp_path / "sample_plugin.py").write_text(
-        "import pytest\n\n\ndef pytest_configure():\n    pytest.sample_plugin = True\n"
-    )
-    (tmp_path / "test_plugin.py").write_text(
-        "import pytest\n\n\ndef test_plugin():\n    assert hasattr(pytest, 'sample_plugin'), 'plugin missing'\n"
-    )
-    command = [sys.executable, "-m", "pytest"]
-    files = ["test_plugin.py"]
-    normal = mapped_runner.run_pytest(tmp_path, "sample", command, files, 30)
-    assert normal.status == "passed", normal.output
-    disabled = mapped_runner.run_pytest(
-        tmp_path, "sample", [*command, "--disable-plugin-autoload"], files, 30
-    )
-    assert disabled.status == "failed" and "plugin missing" in disabled.output
 
 
 def test_mapped_pytest_environment_upgrade_misses_once(

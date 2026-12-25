@@ -13,14 +13,14 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
-from harness_core.memory import ask, notes, retire, sharing, stores
+from harness_core.memory import ask, folders, notes, policy, retire, sharing, stores
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NOT_TEXT: Final = frozenset(
@@ -94,11 +94,22 @@ def render(draft: Draft, *, now_ns: int, supersedes: str = "") -> str:
     return "\n".join(lines) + "\n" + (f"\n{body}\n" if body else "")
 
 
-def _acceptable(
-    config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str
-) -> None:
-    """Refuse a note that is too large, holds a token, or may not be machine-wide."""
-    data, limit = text.encode("utf-8"), store.rules.max_note_bytes
+def _place(draft: Draft, text: str, line: int) -> dict[str, int | str]:
+    """A line of the file, as whoever writes the note knows it: they have seen the body and never the file. Line 0 is the
+    file's name."""
+    head = text.index("\n---\n") + len("\n---\n")
+    above = text.count("\n", 0, head) + 1
+    if (shown := line - text.count("\n") - 1) > 0:
+        # Seen only as it is shown, and not on its line.
+        return {"in": {1: "name", 2: "description"}.get(shown, "body")}
+    if line <= above:
+        return {"in": {0: "name", 2: "name", 3: "description"}.get(line, "head")}
+    blank = len(draft.body) - len(draft.body.lstrip("\r\n"))
+    return {"in": "body", "line": line - above + draft.body.count("\n", 0, blank)}
+
+
+def _fits(draft: Draft, text: str, rules: policy.MemoryPolicy) -> bytes:
+    data, limit = text.encode("utf-8"), rules.max_note_bytes
     if len(data) > limit:
         raise _refuse("memory_note_too_large", bytes=len(data), max=limit)
     shapes = notes.token_shape_hits(text)
@@ -106,24 +117,65 @@ def _acceptable(
         first = shapes[0]
         raise _refuse(
             "memory_note_has_credential",
-            line=first.line,
+            **_place(draft, text, first.line),
             pattern=first.pattern_id,
             count=len(shapes),
         )
+    return data
+
+
+def _acceptable(
+    config: paths.HarnessPaths, store: stores.Store, draft: Draft, text: str
+) -> None:
+    """Refuse a note that is too large, holds a token, or may not be machine-wide."""
+    data = _fits(draft, text, store.rules)
     if store.scope != "machine":
         return
     screen = sharing.rules(config)
     if screen is None:
         raise _refuse("memory_private_list_required")
-    found = sharing.hits(screen, f"{draft.name}.md", data)
+    file = f"{draft.name}.md"
+    note = notes.read(text, file=file).note
+    found = sharing.hits(screen, file, data, note)
     if found:
-        # Line 0 is the file name; the note's own lines are counted from 1.
         raise _refuse(
             "memory_note_not_shareable",
-            line=found[0].line - 1,
+            **_place(draft, text, found[0].line - 1),
             pattern=found[0].pattern_id,
             count=len(found),
         )
+
+
+def ready(draft: Draft, rules: policy.MemoryPolicy) -> None:
+    """Refuse here what the machine that keeps the notes of all would not give to anybody: so a secret never leaves this
+    machine."""
+    check(draft)
+    text = render(draft, now_ns=0)
+    _fits(draft, text, rules)
+    if notes.read(text, file=f"{draft.name}.md").hidden:
+        # One that is only seen with name and description side by side has no line of its own.
+        first = min(notes.visible(text)[1], default=3)
+        raise _refuse("memory_note_stays", **_place(draft, text, first))
+
+
+def recorded(
+    config: paths.HarnessPaths, store: stores.Store, draft: Draft, replaces: str
+) -> bool:
+    """Whether the note of this name is this very draft. Then somebody has asked twice, because no answer came."""
+    try:
+        rel, file = retire.inside(config, store, draft.name)
+        old = retire.inside(config, store, replaces)[0] if replaces else ""
+    except HarnessError:
+        return False
+    text = file.data.decode("utf-8", errors="replace")
+    stamp = re.search(r"^  modified: (\S+)$", text, re.MULTILINE)
+    said = notes.read(text, file=rel).supersedes
+    if not stamp or said.partition(" ")[2] != old:
+        return False
+    then = datetime.fromisoformat(stamp[1])
+    since = then - datetime.fromtimestamp(0, UTC)
+    now_ns = since // timedelta(microseconds=1) * 1000
+    return render(draft, now_ns=now_ns, supersedes=said) == text
 
 
 def add(
@@ -132,9 +184,11 @@ def add(
     draft: Draft,
     *,
     replaces: str = "",
+    seen: str = "",
     clock: Clock = SYSTEM,
 ) -> Written:
-    """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it."""
+    """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it, and
+    ``seen`` is the number of its text as the writer knows it, or how that begins."""
     check(draft)
     stores.usable(store)
     new = f"{draft.name}.md"
@@ -147,23 +201,39 @@ def add(
         if not rel.isprintable():
             raise _refuse("memory_replace_name_odd")
         sha = file.sha
+        if seen and not sha.startswith(seen):
+            raise _refuse("memory_note_changed")
     supersedes = ask.claim(rel, sha) if rel else ""
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
     _acceptable(config, store, draft, text)
-    if os.path.lexists(path):
+    with folders.opened(store) as top:
+        # On some machines two names that differ only in capital letters are one file.
+        taken = {rel.lower() for rel in folders.listing(top).notes}
+    if new.lower() in taken or os.path.lexists(path):
         raise _refuse("memory_note_exists")
     if rel and not retire.stands(config, store, rel, sha):
         raise _refuse("memory_note_changed")
     if not files.atomic_write(path, text.encode("utf-8"), replace=False):
         raise _refuse("memory_note_exists")
-    left_out = notes.read(text, file=new).hidden
-    if not rel:
+    return outcome(config, store, new, bool(rel), notes.read(text, file=new).hidden)
+
+
+def outcome(
+    config: paths.HarnessPaths,
+    store: stores.Store,
+    new: str,
+    replaces: bool,
+    left_out: int = 0,
+) -> Written:
+    """What has become of the note `new`, and of the one that it takes over from if it does: what holds now in this store, with
+    whatever others did in the meantime."""
+    path = store.path / new
+    if not replaces:
         return Written(path, left_out)
-    # What is said about the old note is what holds now, with whatever others did in the meantime.
     looked = ask.look(config, store)
     if not looked.steady:
         return Written(path, left_out, confirmed=False)
     seen = {one.rel: one for one in looked.notes}
     old = seen[new].replaces if new in seen else None
     beside = tuple(one.rel for one in old.replaced_by if one.rel != new) if old else ()
-    return Written(path, left_out, store.folder / rel if old else None, beside)
+    return Written(path, left_out, old.path if old else None, beside)

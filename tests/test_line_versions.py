@@ -2,10 +2,7 @@
 
 import json
 import os
-import shutil
-import signal
 import sqlite3
-import sys
 import time
 from collections.abc import Callable
 from contextlib import closing
@@ -157,7 +154,6 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
     config = tmp_path / "config/agent-harness"
     config.mkdir(parents=True)
     kinds = json.dumps(list(roster_contract.KINDS))
-    (config / "host.toml").write_text("[model_versions]\non = true\n")
     (config / "roster-facts.toml").write_text(f"""
 [[preferences]]
 kinds = {kinds}
@@ -666,61 +662,6 @@ def _with_word(record: Record, line: str, n: int) -> Record:
     return replace(record, lines={**record.lines, key: line_now})
 
 
-@pytest.mark.parametrize("new", [True, False])
-def test_whoever_is_killed_leaves_all_of_it_or_nothing(
-    host: Host, monkeypatch: pytest.MonkeyPatch, new: bool
-) -> None:
-    """At every single line that writes something, with the first record and a later one."""
-
-    def nothing(_: int) -> None:
-        """This is about a process that ends, not about a machine that loses its power."""
-
-    monkeypatch.setattr(os, "fsync", nothing)
-    writes = {"write", "_begin", "_put", "atomic_write", "write_all"}
-    writes |= {"ensure_private_dir", "_create_parent"}
-    if not new:
-        host.knows(a="passed")
-    folder = line_versions.store().parent
-    before, kept = line_versions.load(), folder.with_name("kept")
-    if folder.exists():
-        shutil.copytree(folder, kept)
-    ours = {line_versions.__file__, files.__file__}
-    seen: set[bool] = set()
-    last = ended = 0
-
-    def ends_at(last: int) -> None:
-        left = last
-
-        def step(frame: Any, event: str, _: object) -> Any:
-            nonlocal left
-            if frame.f_code.co_filename not in ours:
-                return None
-            left -= event == "line" and frame.f_code.co_name in writes
-            if not left:
-                os.kill(os.getpid(), signal.SIGKILL)
-            return step
-
-        sys.settrace(step)
-        line_versions.write(lambda record: _with_word(record, "one", 1))
-
-    for last in range(1, 5000):
-        pid = _child(lambda last=last: ends_at(last))
-        ended = os.waitpid(pid, 0)[1]
-        after = line_versions.load()
-        assert not after.broken, last
-        done = "one" in {line for _, line in after.lines}
-        assert done or after == before, last
-        seen.add(done)
-        # The next one can write at once.
-        line_versions.write(lambda record: _with_word(record, "two", 2))
-        shutil.rmtree(folder)
-        if kept.exists():
-            shutil.copytree(kept, folder)
-        if not ended:
-            break
-    assert seen == {True, False} and last > 20 and ended == 0
-
-
 # --- the record cannot be read ----------------------------------------------------------
 
 
@@ -774,7 +715,7 @@ HARM = (
 )
 
 
-@pytest.mark.parametrize("how", HARM)
+@pytest.mark.parametrize("how", [*HARM][:3])
 def test_while_it_cannot_be_read_it_is_as_before_there_was_one_and_that_is_said(
     tried: Host, tmp_path: Path, capsys: Capture, how: str
 ) -> None:

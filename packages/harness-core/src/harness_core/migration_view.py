@@ -5,12 +5,13 @@ A turn reads this. So it imports little, asks Git nothing and waits for nobody."
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import os
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from itertools import pairwise
@@ -37,8 +38,7 @@ READER: Final = f"4-{sys.version_info.major}.{sys.version_info.minor}"
 the rules."""
 FOLDERS: Final = ("alembic/versions", "migrations/versions")
 """Where a repository that nobody has read yet can have migrations. The same as in `sensors`, which a turn need not load."""
-FRESH_S: Final = 60
-CHANGED_S: Final = 10
+FRESH_S: Final = 180
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
@@ -64,15 +64,17 @@ def writing(
 ) -> Generator[sqlite3.Connection]:
     """`also` are the tables of another list that is kept in the same way. Whoever reads finds all of them or none."""
     files.ensure_private_dir(at.parent, base=state)
-    with closing(
-        files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)
-    ) as db:
-        db.execute("PRAGMA journal_mode=WAL")
+    with files.connection(at, wait, write=True) as db:
+        files.share_sqlite(db)
         # Both lists can be read again, so nobody waits for the disk. They stay whole all the same.
         db.execute("PRAGMA synchronous=NORMAL")
-        db.executescript(f"BEGIN;{_DDL}{also}COMMIT;")
         at.chmod(0o600)
-        db.execute("BEGIN IMMEDIATE")
+        # Mostly all tables are there. One that an update adds is made under the lock that every writer takes here, by
+        # whoever gets it first, and nobody waits twice.
+        names = json.dumps(re.findall(r"IF NOT EXISTS (\w+)", tables := _DDL + also))
+        lacks = "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT name FROM sqlite_schema)"
+        missing = db.execute(lacks, (names,)).fetchall()
+        db.executescript(f"BEGIN IMMEDIATE;{tables if missing else ''}")
         try:
             yield db
         except BaseException:
@@ -87,7 +89,7 @@ def opened(at: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]:
     if not at.is_file():
         yield None
         return
-    with closing(files.open_sqlite(at, timeout=wait)) as db:
+    with files.connection(at, wait) as db:
         yield db if db.execute("SELECT 1 FROM sqlite_schema").fetchone() else None
 
 
@@ -161,10 +163,10 @@ def free(m: Row, numbers: Collection[str]) -> str:
     """The first number above all that were ever seen, or words that say why nobody can tell.
 
     A placeholder does not count, and is never given out either. What is far above the line does not count either."""
-    if there := m.get("giver"):
-        return f"only from {there['machine']}, with `harness migration next`"
     if m["unsure"]:
         return f"not clear, {m['unsure'][0]}"
+    if there := m.get("giver"):
+        return f"only from {there['machine']}, with `harness migration next`"
     rules = m["rules"]
     ever = {0, *(int(n) for n in numbers if not is_placeholder(rules, n))}
     high = highest(rules, m["top"], numbers)
@@ -178,10 +180,12 @@ def free(m: Row, numbers: Collection[str]) -> str:
     return found
 
 
-def numbers(ledger: Path) -> dict[str, list[str]]:
-    """Every number that was ever seen, by folder. `locks` writes them, and they are never fewer."""
+def numbers(ledger: Path, wait: float = 0.1) -> dict[str, list[str]]:
+    """Every number that was ever seen, by folder. `locks` writes them, and they are never fewer.
+
+    A turn waits no longer than this. Whoever asks for a number has time."""
     found: dict[str, list[str]] = {}
-    with closing(files.open_sqlite(ledger, timeout=0.1)) as db:
+    with closing(files.open_sqlite(ledger, timeout=wait)) as db:
         for folder, number in db.execute("SELECT folder, number FROM numbers"):
             found.setdefault(folder, []).append(number)
     return found
@@ -214,6 +218,40 @@ def part(m: Row, place: str) -> Row:
         ],
         places={place: m["places"][place]} if place else {},
     )
+
+
+def for_turn(m: Row, place: str) -> Row:
+    """Only the branch in question needs its name here. A popular migration can stand on hundreds of other branches.
+    Keep their display name and the answer to the one question about them: which of ours they follow."""
+    own = part(m, place)
+    rows: list[Row] = own["migrations"]
+    compact = rows.copy()
+    here = {n for n, r in enumerate(rows) if place in r["places"]}
+    parents: dict[str, list[int]] = defaultdict(list)
+    for n in here:
+        parents[rows[n]["number"]].append(n)
+    counts = Counter(r["number"] for r in rows if r["places"])
+    for n, r in enumerate(rows):
+        if n in here:
+            compact[n] = {**r, "places": [place], "index": n, "display": at(r)}
+        elif r["places"]:
+            after = [
+                i
+                for p in r["parents"]
+                for i in parents[p]
+                if counts[p] == 1 or not set(r["places"]).isdisjoint(rows[i]["places"])
+            ]
+            compact[n] = {
+                **r,
+                "places": [r["places"][0]],
+                "display": at(r),
+                "after": after,
+            }
+    own["migrations"] = compact
+    own["warnings"] = [
+        {**w, "places": [place]} if place in w["places"] else w for w in own["warnings"]
+    ]
+    return own
 
 
 def holder(slot: Row) -> str:
@@ -257,10 +295,24 @@ def ring(rows: Iterable[Row]) -> list[str]:
     for row in rows:
         up[row["number"]] |= {*row["parents"]}
     # Whoever follows nobody here is in no ring, and neither is whoever nobody follows.
-    while loose := {n for n in up if not up[n] & up.keys()} | (
-        up.keys() - set[str]().union(*up.values())
-    ):
-        up = {n: above for n, above in up.items() if n not in loose}
+    down: dict[str, set[str]] = defaultdict(set)
+    for n, parents in up.items():
+        parents.intersection_update([p for p in parents if p in up])
+        for p in parents:
+            down[p].add(n)
+    loose = [n for n in up if not up[n] or not down[n]]
+    while loose:
+        n = loose.pop()
+        if n not in up:
+            continue
+        for p in up.pop(n):
+            down[p].discard(n)
+            if not down[p]:
+                loose.append(p)
+        for child in down[n]:
+            up[child].discard(n)
+            if not up[child]:
+                loose.append(child)
     return sorted(up, key=order)
 
 
@@ -281,15 +333,57 @@ def _chain(rows: Iterable[Row]) -> str:
     up: dict[str, set[str]] = defaultdict(set)
     for row in rows:
         up[row["number"]] |= {*row["parents"]}
-    left = sorted(up, key=order)
+    down: dict[str, set[str]] = defaultdict(set)
+    ready: list[tuple[int, str]] = []
+    for n, parents in up.items():
+        up[n] = {p for p in parents if p in up}
+        if not up[n]:
+            heapq.heappush(ready, order(n))
+        for p in up[n]:
+            down[p].add(n)
     said, last = "", ""
-    while left:
-        ready = [n for n in left if not up[n] & {*left}] or left
-        number = next((n for n in ready if last in up[n]), ready[0])
-        said += (" > " if last in up[number] else ", ") + number if said else number
-        left.remove(number)
+    while up:
+        while ready and ready[0][1] not in up:
+            heapq.heappop(ready)
+        children = down[last] & up.keys()
+        follow = [n for n in children if not up[n]] if ready else children
+        number = (
+            min(follow, key=order)
+            if follow
+            else ready[0][1]
+            if ready
+            else min(up, key=order)
+        )
+        said += (" > " if number in children else ", ") + number if said else number
+        del up[number]
+        for child in down[number]:
+            if child in up:
+                up[child].discard(number)
+                if not up[child]:
+                    heapq.heappush(ready, order(child))
         last = number
     return said
+
+
+def _follows(near: list[Row], rows: list[Row]) -> Callable[[Row], bool]:
+    indices = {r["index"] for r in near if "index" in r}
+    counts = Counter(r["number"] for r in rows if r["places"])
+    shared: dict[str, set[str]] = defaultdict(set)
+    for r in near:
+        if counts[r["number"]] > 1:
+            shared[r["number"]].update(r["places"])
+    unique = {r["number"] for r in near} - shared.keys()
+
+    def follows(row: Row) -> bool:
+        # Two can have one number. Then only a branch that has mine as well follows mine.
+        if "after" in row:
+            return not indices.isdisjoint(row["after"])
+        return any(
+            p in unique or (p in shared and not shared[p].isdisjoint(row["places"]))
+            for p in row["parents"]
+        )
+
+    return follows
 
 
 def four(m: Row, me: Collection[str]) -> Row:
@@ -306,19 +400,13 @@ def four(m: Row, me: Collection[str]) -> Row:
         if r["owner"] == place
         and not (shared and r["threads"] and not {*me} & {*r["threads"]})
     ]
-    others = [r for r in here if r not in mine]
+    mine_ids = {id(r) for r in mine}
+    others = [r for r in here if id(r) not in mine_ids]
     near = mine or others
     above = {p for r in near for p in r["parents"]} - {r["number"] for r in near}
     where = {r["number"]: at(r) for r in m["migrations"] + here}
 
-    def follows(row: Row) -> bool:
-        # Two can have one number. Then only a branch that has mine as well follows mine.
-        for r in near:
-            only = sum(r["number"] == other["number"] for other in rows) == 1
-            both = {*row["places"]} & {*r["places"]}
-            if r["number"] in row["parents"] and (only or both):
-                return True
-        return False
+    follows = _follows(near, rows)
 
     # A number can also be given to the ticket of this branch.
     ids = {*me, *(p["unit"] for p in m["places"].values())} - {""}
@@ -351,7 +439,9 @@ def four(m: Row, me: Collection[str]) -> Row:
         ],
         others=_chain(others),
         after=[
-            f"{r['number']} ({at(r)})" for r in rows if r not in here and follows(r)
+            f"{r['number']} ({at(r)})"
+            for r in rows
+            if place not in r["places"] and follows(r)
         ],
         next=m["next"],
         red=[text for red, text in said if red],
@@ -362,7 +452,12 @@ def four(m: Row, me: Collection[str]) -> Row:
 
 def at(row: Row) -> str:
     """Where a migration is, in a word: with its owner if that one has it, otherwise the places."""
-    return row.get("owner") or listed(row["places"], 1) or row["where"]
+    return (
+        row.get("display")
+        or row.get("owner")
+        or listed(row["places"], 1)
+        or row["where"]
+    )
 
 
 def _sorted(m: Row) -> list[Row]:
@@ -530,11 +625,14 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
         dot = at / ".git"
         try:
             if not dot.is_dir():
-                slot = at / dot.read_text().removeprefix("gitdir:").strip()
+                said = dot.read_text()
+                if not said.startswith("gitdir:"):
+                    return []
+                slot = at / said.removeprefix("gitdir:").strip()
                 shared = slot / "commondir"
                 dot = slot / shared.read_text().strip() if shared.exists() else slot
             return [(at, dot.resolve(strict=True))]
-        except OSError:
+        except OSError, ValueError:
             return []
 
     def held(at: Path) -> list[tuple[Path, Path]]:
@@ -568,9 +666,21 @@ def away(code: str, *args: str) -> None:
     )
 
 
-def _begin(folder: Path) -> None:
-    """Read the map again in the background. Whoever started it does not wait."""
-    away("from harness_core.migration_map import reader; reader()", str(folder))
+def _begin(folder: Path, state: Path, git: Path) -> None:
+    """One start per machine. A second repository joins the next reading, even if its turn has ended."""
+    note = store(state, git).with_suffix(".pending")
+    files.ensure_private_dir(note.parent, base=state)
+    files.atomic_write(note, os.fsencode(folder), durable=False)
+    mark = note.parent / "reader"
+    try:
+        with files.exclusive_lock(mark.with_suffix(".lock"), timeout_s=0):
+            if mark.exists() and 0 <= time.time() - mark.stat().st_mtime < FRESH_S:
+                return
+            away("from harness_core.migration_map import reader; reader()")
+            mark.touch(0o600)
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            raise
 
 
 def _note(state: Path, file: Path, who: str, news: Row, now: float, gap: float) -> bool:
@@ -641,14 +751,12 @@ def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
         if parts is None and not any((at / name).is_dir() for name in FOLDERS):
             continue
         news = dict(seen)
-        gap = FRESH_S
         told = [(_tell(m, me, seen.get(m["folder"]), now), m) for m in parts or ()]
         # What is new comes first.
         told.sort(key=lambda one: one[0][0] == seen.get(one[1]["folder"]))
         for (mark, said), m in told:
             if _changed_since(m):
-                gap = CHANGED_S
-                more = " · something changed here since then, and is being read"
+                more = " · something changed here since then, see `harness migration status`"
                 said = [*said[:-1], said[-1] + more] if said else said
             if len(out) + len(said) > 3:
                 # What was not shown is new the next time as well.
@@ -656,11 +764,11 @@ def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
                 continue
             out += said
             news[m["folder"]] = mark
-        due = not parts or now - parts[0]["at"] > gap or gap == CHANGED_S
+        due = not parts or now - parts[0]["at"] > FRESH_S
         if (due or news != seen) and _note(
-            state, store(state, git), who, news, now, gap * due
+            state, store(state, git), who, news, now, FRESH_S * due
         ):
-            _begin(at)
+            _begin(at, state, git)
     if hidden:
         out[-1] += f" · {hidden} more folders, {MORE}"
     return "\n".join(out)
@@ -736,16 +844,25 @@ def in_time(ask: Callable[[], str], what: str) -> str:
     import signal
     import sys
 
+    over, found = False, ""
+
     def late(*_: object) -> None:
-        raise Late
+        if not over:
+            raise Late
 
     before = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
     try:
-        return ask()
+        try:
+            signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
+            found = ask()
+        finally:
+            # The time can be up in this very moment. Before this line `late` still comes from here, and the answer is there
+            # all the same. After it a signal that arrives late does nothing, so the old handler always comes back.
+            over = True
+            signal.setitimer(signal.ITIMER_REAL, 0)
     except (Exception, Late) as exc:
-        print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
-        return ""
+        if not found:
+            print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
+    return found

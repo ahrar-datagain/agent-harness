@@ -1,52 +1,56 @@
 """What the daily text takes from T3, Codex and Claude, what it leaves out, and who said it.
 
-`VERSION` names all code that decides what a source has said. A source is read again when that changes.
+`VERSIONS` names the code that decides what the text has of a source: one for T3, one for Codex and one for Claude. A source is
+read again when its own changes.
 """
 
 import hashlib
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
 __all__ = [
-    "CODEX_OUT",
-    "CODEX_READ",
-    "ITEMS_OUT",
-    "ITEMS_READ",
     "REASONING",
     "T3_NAMES",
-    "VERSION",
+    "VERSIONS",
     "claude_who",
+    "code",
     "typist",
+    "versions",
     "who",
 ]
 
-VERSION: Final = hashlib.sha256(
-    b"".join(
-        Path(__file__).with_name(f"history_{name}.py").read_bytes()
-        for name in ("rules", "text", "t3", "sessions")
-    )
-).hexdigest()[:16]
+# The parts of `history_sessions.py` that belong to one program begin with a line like this.
+_PART: Final = re.compile(r"^# --- (Codex|Claude) -+$", re.MULTILINE)
+
+
+def code() -> dict[str, str]:
+    """All code that decides what the text has of a source: which words it takes, whose they are, how they are cut, compared
+    and written. What replaces secrets is not here. When that changes, all files of the text are cleaned."""
+    names = ("", "_days", "_rules", "_sessions", "_t3", "_text")
+    folder = Path(__file__).parent
+    return {n: (folder / f"history{n}.py").read_text("utf-8") for n in names}
+
+
+def versions(code: Mapping[str, str]) -> dict[str, str]:
+    """What belongs to one source alone counts for that one. Everything else counts for all of them, so also what nobody has
+    put into a part."""
+    code = dict(code)
+    t3 = code.pop("_t3")
+    code["_sessions"], *parts = _PART.split(code["_sessions"])
+    own = {"t3": t3, **dict(zip(map(str.lower, parts[::2]), parts[1::2], strict=True))}
+    shared = "".join(text for _, text in sorted(code.items()))
+    return {
+        name: hashlib.sha256(f"{shared}{text}".encode()).hexdigest()[:16]
+        for name, text in own.items()
+    }
+
+
+VERSIONS: Final = versions(code())
 
 # T3 stores what an agent thinks aloud as a message with this mark in its id.
 REASONING: Final = "%3Athinking%3A"
-# T3's items hold more than was said. These are read for the words they carry. Questions, approvals and the results of
-# subagents are read from tables of their own, where the answers are.
-ITEMS_READ: Final = (
-    "handoff_request",
-    "link_request",
-    "proposed_plan",
-    "secret_request",
-)
-# These are left out: command output and contents, changed files, which Git has, reasoning, and T3's own notes about the
-# run. The words of `assistant_message` and `user_message` are in the message table. A type in neither list is counted as unread, never ignored.
-ITEMS_OUT: Final = tuple(
-    """approval_request assistant_message checkpoint command_execution compaction dynamic_tool error
-    feedback_request file_change file_search handoff notification reasoning run_interrupt_request
-    run_interrupt_result subagent system_notice thread_created todo_list user_input_request user_message
-    web_search""".split()
-)
-
 # Sessions of Codex and Claude that T3 runs carry one of these names. T3 has their words.
 T3_NAMES: Final = frozenset({"T3 Code", "t3-code"})
 # Programs in which a person types. In any other, a script or an agent wrote the prompt.
@@ -60,14 +64,6 @@ _TYPED_IN: Final = frozenset(
         "codex_cli_rs",
         "codex_vscode",
     }
-)
-# The kinds of item in a Codex session file, read or left out. One in neither list is counted as unread. What an agent told its
-# helper is in the helper's session, and what a review found is in the message that follows.
-CODEX_READ: Final = frozenset({"AgentMessage", "Plan", "UserMessage"})
-CODEX_OUT: Final = frozenset(
-    """CollabAgentToolCall CommandExecution ContextCompaction DynamicToolCall EnteredReviewMode
-    ExitedReviewMode Extension FileChange FunctionCallOutput ImageView McpToolCall Reasoning
-    SubAgentActivity WebSearch""".split()
 )
 # Claude puts its own notes in the user's role.
 _CLAUDE_NOTE: Final = re.compile(

@@ -5,8 +5,9 @@ threshold, often in the middle of a task. `harness compact` makes every
 compaction keep and restore working state, and tells the agent when a
 finished task or a commit at large context is a good point to compact.
 
-It never ends a turn, never blocks a compaction and never sends anything to
-another process. Claude Code's own auto-compaction stays the safety net.
+It never ends a turn and never blocks a compaction. It sends nothing anywhere, but
+for one question to Colophon after a new ticket: [which number is new](work-tickets.md#what-was-found-harness-work-add).
+Claude Code's own auto-compaction stays the safety net.
 Scheduling a compaction at a logical point belongs to the host that owns the
 conversation (for example a T3 Code client sending a bare `/compact` between
 turns), not to this hook.
@@ -15,16 +16,14 @@ turns), not to this hook.
 
 | Event | Behavior |
 | --- | --- |
-| PostToolUse (`Bash`, `TodoWrite`, `TaskUpdate`, edit tools) | Records a checkpoint. At a verified logical point with context at or above the advice threshold, adds advice for the agent; once per step of further growth. |
+| After each step, asked of [the listener](listener.md) | Records the last commit or finished task. At a verified logical point with context at or above the advice threshold, adds advice for the agent; once per step of further growth. |
 | PreCompact | Adds fixed summary instructions (what to keep and drop) and the checkpoint counts. Never blocks. |
 | PostCompact | Resets the advice baseline for that native session. |
 | SessionStart (`compact`) | Restores the checkpoint, labelled as historical, and asks the agent to re-read the task list and `git status`/`git log -1`. |
 
 A logical point is one of:
 
-- a task moving from pending or in progress to completed, confirmed by
-  `TaskUpdate` or by matching a unique, nonempty name across both
-  `TodoWrite` lists. Missing or ambiguous transitions give no advice.
+- a task that `TaskUpdate` has set to completed.
 - one direct foreground `git commit` whose output has exactly one commit
   summary line. Leading `cd dir &&` and `git add ... &&` steps and a `$(...)`
   message are fine. Nested shell scripts, other chains, `;`, `||`, pipes and
@@ -35,10 +34,8 @@ A logical point is one of:
   subject has to stand in the command, as a whole line or between quotes. So what
   somebody else commits in a shared folder does not count. Nor does an amend
   without a new message, a message from a file, a dry run, a commit that counted
-  already, or what a rebase or cherry-pick replays. This needs Claude Code
-  2.1.119 or later, which says how long a call took. After a failed call, such as
-  a commit whose push was refused, Claude Code runs another hook and nothing
-  counts.
+  already, or what a rebase or cherry-pick replays. How far back it
+  looks goes by the last step of the same agent.
 
 Context size is read from the tail of the session's own transcript, counted
 the way T3 Code counts it. The hook never reads across a compaction, and
@@ -52,15 +49,13 @@ report if more of its assignment remains.
 
 ## Data it keeps
 
-The checkpoint holds counts and ids only: the kind and time of the last
-logical point, the last commit id, the number of file edits since the last
-compaction and todo counts. It holds no todo text, commit subjects, commands,
+The checkpoint holds the kind and time of the last logical point and the last
+commit id. It holds no commit subjects, commands,
 paths or tool output, and hook output holds none either. Files live in the
 harness state directory under `compact/sessions/`, named by a hash. Inside
 T3 Code the checkpoint follows the T3 thread, so a prepared compaction copy
 with a new native session finds it. Advice bookkeeping follows the native
-session. A subagent has its own checkpoint and advice counters. Restoring
-a checkpoint and resetting its edit count happen under the same lock.
+session. A subagent has its own checkpoint and advice counters.
 
 For a commit without a printed summary the hook starts `git reflog` in that
 folder, reads at most 20 lines and keeps the id alone.
@@ -73,7 +68,9 @@ without following a final link and reads at most 256 KB.
 
 ## Set up
 
-Use the [installed runtime](release-check.md#refresh-installed-hooks). The stable launcher selects the interpreter and module directory.
+[Each installation](release-check.md#refresh-installed-hooks) sets these hooks for Claude Code. If its settings don't say when it
+compacts, the installation also writes `autoCompactWindow` = 700,000 there. A value that is there stays. These commands show the
+hooks and change the thresholds:
 
 ```sh
 "$HOME/.local/bin/harness" compact show

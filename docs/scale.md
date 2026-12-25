@@ -7,6 +7,8 @@ hooks and grants no infrastructure permissions.
 
 ## What runs
 
+In Claude the first four of these start no program: [the listener](listener.md) answers them after the prompt and after the step.
+
 | Stage | Trigger | Behavior |
 | --- | --- | --- |
 | Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |
@@ -29,23 +31,19 @@ topic. A generic review request stays quiet. Each topic can add guidance
 once per native session across prompts and successful edits. A new edit
 still invalidates the previous acknowledgement ticket.
 
-## Set up the optional reminders
+## The hooks
 
-Use the [installed runtime](release-check.md#refresh-installed-hooks). Open each agent once to create its settings directory.
+[Each installation](release-check.md#refresh-installed-hooks) sets them for every agent that has a settings directory here.
+These commands show them and set them again:
 
 ```sh
 "$HOME/.local/bin/harness" scale show
-"$HOME/.local/bin/harness" scale add --dry-run
-```
-
-Read the commands and approve the destinations before installation. They
-run the harness interpreter in isolated mode with site packages disabled.
-Keep the installed wheel environment in place. The stable launcher selects the interpreter and module directory.
-
-```sh
-"$HOME/.local/bin/harness" scale add
 "$HOME/.local/bin/harness" scale status
+"$HOME/.local/bin/harness" scale add
 ```
+
+They run the harness interpreter in isolated mode with site packages disabled.
+Keep the installed wheel environment in place. The stable launcher selects the interpreter and module directory.
 
 Use `--agent claude`, `--agent codex` or `--agent antigravity` to select a
 provider. The default covers the existing homes and T3 Antigravity profiles.

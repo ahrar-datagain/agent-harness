@@ -10,7 +10,7 @@ import sqlite3
 import time
 from collections.abc import Sequence
 
-from harness_core import clock, files, journal
+from harness_core import clock, files
 from harness_core.errors import HarnessError
 
 from . import audit, contract, database, history
@@ -218,6 +218,6 @@ class DecisionStore(contract.Store):
             parents.__getitem__,
         )
 
-    def verify(self, *, page_bytes: int = journal.PAGE_BYTES) -> audit.Report:
+    def verify(self, *, page_bytes: int = audit.PAGE_BYTES) -> audit.Report:
         """Check committed history without writer admission or changing a verdict."""
         return audit.verify(self, page_bytes)

@@ -16,6 +16,7 @@ import re
 import shlex
 import struct
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -287,13 +288,16 @@ def _unfit(path: Path, name: str, taken: set[str]) -> str:
     return "" if is_folder or path.stat().st_size <= MAX_FILE else _TOO_BIG
 
 
-def _copy(source: Path, target: Path) -> tuple[tuple[int, str], str]:
+def _copy(
+    source: Path, target: Path, look: Callable[[], None]
+) -> tuple[tuple[int, str], str]:
     """Copy one file. Returns its size and SHA-256, and what is wrong with what is inside."""
     kind, digest, size, fits = media.suffix(target.name), hashlib.sha256(), 0, True
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A file can still grow or turn into something else after it was looked at.
     with open(source, "rb", opener=regular_reader) as read, target.open("xb") as write:
         while size <= MAX_FILE and (piece := read.read(MIB)):
+            look()
             if kind in TEXTS:
                 fits = fits and b"\0" not in piece
             elif not size:
@@ -307,9 +311,16 @@ def _copy(source: Path, target: Path) -> tuple[tuple[int, str], str]:
 
 
 def take(
-    folder: Path, copy: Path, everyone: bool, recordings_apart: bool = False
+    folder: Path,
+    copy: Path,
+    everyone: bool,
+    recordings_apart: bool = False,
+    look: Callable[[], None] = lambda: None,
 ) -> Walk:
-    """Copy a folder that may go out, or stop with everything that is wrong with it."""
+    """Copy a folder that may go out, or stop with everything that is wrong with it.
+
+    ``look`` ends it between two pieces of a file, by an exception of its own.
+    """
     names: list[str] = []
     wrong: list[str] = []
     paths = sorted(folder.rglob("*"))
@@ -340,7 +351,7 @@ def take(
     walk, total = Walk(copy, copy.with_name("recordings"), "", {}, {}), 0
     for name in names:
         target = (walk.beside if name in apart else copy) / name
-        walk.files[name], why = _copy(folder / name, target)
+        walk.files[name], why = _copy(folder / name, target, look)
         total += walk.files[name][0]
         if total > MAX_WALK:
             raise Stop("The folder grew over 1 GB while it was copied.")

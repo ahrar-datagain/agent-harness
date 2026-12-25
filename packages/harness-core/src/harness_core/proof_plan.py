@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    damaged_names,
     git_version,
     mapped_runner,
     parity,
@@ -130,13 +132,18 @@ class ApprovedSettings:
 
 
 def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
-    """Only a fallback or remote default can name the policy's starting point."""
+    """Only a fallback or remote default can name the policy's starting point.
+
+    A name that would, and that Git cannot read, approves nothing. What comes after it was never asked about. The same
+    where the branch that is checked out is damaged, because nobody knows what it follows."""
+    warned: list[str] = []
     raw = parity.read(
         repo,
         "for-each-ref",
         "--format=%(HEAD)%00%(objectname)%00%(refname)%00%(upstream)%00%(symref)",
         "refs/heads",
         "refs/remotes",
+        warned=warned,
     )
     refs: dict[str, str] = {}
     defaults: dict[str, str] = {}
@@ -157,29 +164,51 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
             refs[ref] = sha
             if current == "*":
                 upstream, head = tracking, sha
-    fallback, _ = parity.resolve_line(refs, {}, "", "")
-    line = fallback or defaults.get(parity.REMOTE + "origin")
-    if upstream in refs and (
-        upstream in parity.FALLBACK_LINES
-        or upstream == defaults.get(parity.REMOTE + "origin")
-    ):
-        line = upstream
-    if not line and defaults:
+    broken = damaged_names.ways(repo, warned, refs, decides=True)
+    if damaged_names.REST in broken:
+        # Any name can be missing, also the one that would count.
+        raise parity.Damaged(broken[damaged_names.REST])
+
+    def default(remote: str) -> str:
+        """What the server calls its line. Git says nothing of that where the line itself is damaged."""
+        alias = remote + "/HEAD"
+        if alias in broken:
+            return alias
+        if broken and remote not in defaults:
+            with contextlib.suppress(OSError):
+                said = os.fsdecode((parity.store(repo) / alias).read_bytes())
+                leads = said.removeprefix("ref:").strip()
+                return leads if leads in broken else ""
+        return defaults.get(remote, "")
+
+    line, _ = parity.resolve_line(refs, {}, parity.stands_on(repo), "", broken)
+    origin = default(parity.REMOTE + "origin")
+    line = line or origin
+    if upstream in (*refs, *broken):
+        if upstream in (*parity.FALLBACK_LINES, origin):
+            line = upstream
+        elif origin == parity.REMOTE + "origin/HEAD":
+            # Nobody knows whether that is the one this branch follows.
+            line = origin
+    if not line and (defaults or broken):
         remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
         if len(remotes) == 1:
-            line = defaults.get(parity.REMOTE + remotes[0])
+            line = default(parity.REMOTE + remotes[0])
     if line:
+        # One that Git cannot read is not in there. Then nobody knows which settings are approved.
         return refs, line, refs[line]
-    if any(ref.startswith(parity.REMOTE) for ref in refs):
+    if any(ref.startswith(parity.REMOTE) for ref in (*refs, *broken)):
         return None
     for local in ("refs/heads/main", "refs/heads/master"):
-        if local in refs:
+        if local in (*refs, *broken):
             return refs, local, refs[local]
     if not head:
         # A new repository has neither a line nor a commit. A detached
         # HEAD still has a commit, and a failed Git read is not an empty set.
-        if not raw and not parity.read(
-            repo, "show-ref", "--head", "HEAD", missing=True
+        if (
+            not raw
+            and not broken
+            and not parity.read(repo, "show-ref", "--head", "HEAD", missing=True)
         ):
             return refs, "HEAD", ""
         head = os.fsdecode(

@@ -62,8 +62,8 @@ flowchart LR
 
 1. **Look first.** `harness work place "Totals in the export" --files app/export.py` says who already changes
    that file, which machine has room, and prints the finished call to start a thread. It starts nothing itself.
-2. **Start.** `harness work start` makes a work item and its ticket. `harness work spec` writes down what has to
-   be true at the end, before anybody writes code.
+2. **Start.** `harness work start` makes a work item and its ticket. What has to be true at the end stands on the
+   ticket, before anybody writes code.
 3. **Write.** The writer usually works in a Git worktree, a second folder of the same repository with a branch of its
    own. Nobody shares files that are half done.
 4. **Check.** `harness verify app/export.py` runs only the checks that belong to the changed files. The result is
@@ -109,7 +109,7 @@ More: [who works where](docs/neighbours.md) · [migrations](docs/migrations.md)
 
 - **`harness machines`** shows which machine has room.
 - **`harness run --cores 4 --memory 6 --limit 20m -- COMMAND`** waits until there is room, starts the command and
-  ends all of it at the limit. With `--on any --commit REV` that commit goes to a machine that has room. Releases
+  ends all of it at the limit. With `--on auto --commit REV` that commit goes to the machine with the most room. Releases
   go first. (Linux)
 - **`harness move thread --to big`** takes a conversation to another machine, with its branches, its
   unsaved changes and its notes. If anything goes wrong before it leaves, both machines are as before.
@@ -156,7 +156,7 @@ nothing by itself. More: [release check](docs/release-check.md).
 | `skills/` | The skills |
 | `integrations/t3-delivery/` | The connection to T3 Code |
 | `docs/` | One page per subject, with all details |
-| `tests/`, `evals/` | Tests, and real mistakes turned into permanent checks |
+| `tests/`, `packages/*/tests/` | Tests, [at most 100 files](docs/release-check.md#at-most-100-test-files) |
 | `AGENTS.md` | The map of the code, for agents and developers |
 | `.harness.toml` in **your** project | What your project demands: who reviews, which proofs, which files are ignored |
 | `~/.config/agent-harness` | Settings of this machine, such as the list of other machines |
@@ -195,22 +195,20 @@ and never keep an agent from working.
 | **The conversation gets too long** and is shortened | What was in progress is saved before and handed back after |
 | **A thread arrives from another machine** | Its last answer, what nobody has answered yet, where its code and notes are |
 | **Something is committed or pushed** | A check for keys and private names, where that protection is on |
-| **Every night** | All conversations of the day as plain text, with secrets removed, where that is switched on |
+| **Every night** | All conversations of the day as plain text, with secrets removed |
 
 ### Dividing work and bringing it to an end
 
 | Command | What it offers |
 | --- | --- |
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
+| `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
 | `harness work start` | One work item, bound to its ticket, its thread and its branch. Works without a connection too, and catches up later |
-| `harness work spec` | What has to be true at the end, as numbered promises. Changing them later leaves a trace |
-| `harness work prove` · `waive` | Evidence for one promise · a written exception that ends by itself |
-| `harness work context` | For an agent that is new to the task: promises, affected routes, data shapes, callers and tests in one packet |
+| `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet |
 | `harness work submit` | Hands in an exact commit and its checks |
 | `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
 | `harness work handoff` | A short packet so that a new session goes on where this one stops |
 | `harness work status` · `sync` | What is open · sends what waited for a connection |
-| `harness task` | A small list of tasks with "this one waits for that one", without any ticket system |
 | `harness team` | For a lead: who owes what, corrections that have to reach everybody, and handing over the lead |
 
 ### Checking code
@@ -219,9 +217,8 @@ and never keep an agent from working.
 | --- | --- |
 | `harness verify PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
 | `harness land check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
-| `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last |
-| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists |
-| `harness candidate` | Puts all accepted work together before it is published, and says which exact commit to test and which to release |
+| `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
+| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists. `harness land check` names by itself those that a change has broken |
 | `harness eval` | Turns a bug that was fixed into a permanent check, so that it cannot come back unseen |
 | `harness stats` | What the checks caught, how long they take, which tests are shaky |
 
@@ -258,8 +255,9 @@ and never keep an agent from working.
 | --- | --- |
 | `harness radar` | Who works on what in this project, and what collides |
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
+| `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, who handed it in and which landing brought it. A refused close names the command |
 | `harness machines` | Which machine has room now, what runs there, who waits |
-| `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on any` takes a machine that has room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
+| `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on auto` takes the machine with the most room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
 | `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |
 | `harness move project` | Sets a whole project up on another machine, also one of several repositories |
 
@@ -270,7 +268,6 @@ and never keep an agent from working.
 | `harness brief` | Where everything stands, in ten lines |
 | `harness memory find` · `add` · `retire` | What we know and decided, with dates. A note that no longer holds is marked and not lost |
 | `harness history find` | What was said, word for word, in T3, Codex and Claude. `forget` removes a conversation for good |
-| `harness decision` · `records` | Decisions of a project · a private handoff that opens on another device |
 
 ### Keeping secrets in
 
@@ -278,6 +275,7 @@ and never keep an agent from working.
 | --- | --- |
 | `harness leak protect` | Checks every commit and push of a repository for keys, tokens and private names, and stops it. A person can approve a single exception |
 | `harness leak scan` | The same check on request, for files or a range of commits |
+| [`harness vault`](docs/vault.md) | Keeps what a person has given once: passwords, keys and facts. Every agent that may uses them by name, on every machine, and none of the hidden ones is shown |
 | `harness creds` | Keeps a password or key for an agent and gives it to one command, without ever printing it. One that nobody uses for 90 days is deleted |
 
 ### Keeping it tidy and healthy
@@ -285,10 +283,11 @@ and never keep an agent from working.
 | Command | What it offers |
 | --- | --- |
 | `harness doctor` | Is everything set up here, and what is missing? |
+| `harness disk` | Who has taken the disk of this machine, what nobody claims, and in how many days it is full. Whoever begins a session there hears of it in time |
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
 | `harness skills` · `rules` | Links the skills for all three agents · checks the shared rules |
 | `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |
-| `harness guard` · `scale` · `compact` · `hooks` | Optional helpers, each switched on by itself. [What they do](#optional-checks-and-shared-rules) |
+| `harness guard` · `scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
 
 ### What works with what
 
@@ -338,8 +337,8 @@ Use the project's existing settings for branches, environments, budgets,
 tools and document destinations. No skill requires a particular hosting
 service. See [examples and boundaries](docs/skill-checks.md).
 
-Installing skills links their folders and leaves your agent settings alone.
-You can also turn on [optional checks and shared rules](#optional-checks-and-shared-rules).
+Installing the harness also sets [its hooks and timers](docs/release-check.md#refresh-installed-hooks). There is nothing to switch
+on. For single projects there are [more checks and shared rules](#optional-checks-and-shared-rules).
 
 ## Quick start
 
@@ -366,6 +365,10 @@ sudo apt install -y git
 
 For other systems see [Git's own page](https://git-scm.com/install/linux). Afterwards `git --version` has to say 2.54.0 or
 newer. If a command asks for a password, the agent shows it to you, and you run it.
+
+Git can lose a commit that several threads fetch at the same moment. One line in your Git settings prevents that for
+commits with a name: `git config --global repack.packKeptObjects true`. The installation sets it for you
+([why, and how to say no](docs/git-packs.md)).
 
 ### Let your agent set it up
 
@@ -428,20 +431,19 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Check workspace policy, reviewer selection and walkthrough settings. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
 | Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
-| Resume a private handoff across devices and check exact media versions. | `uv run harness records --help` | [Private work records](docs/work-records.md) |
 | See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
 | Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
-| Get local scale reminders after relevant prompts, edits and session recovery. | `"$HOME/.local/bin/harness" scale show` | [Scale checks and hooks](docs/scale.md) |
 | Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Measured journeys and evidence](docs/ux.md) |
-| Keep working state across compactions and get advice at logical points. | `"$HOME/.local/bin/harness" compact show` | [Compaction checkpoints](docs/compact.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
+| Keep all unfinished work of a machine as text that anyone can open, and bring a piece of it back. | `harness copies` | [A copy of unfinished work](docs/copies.md) |
+| Find the places that a change may have forgotten, before somebody else reads it. | `harness reach` | [Where else does it have to hold?](docs/reach.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |
+| Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
 | Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Continuity and credentials](docs/coordination.md#continuity-standby-and-credentials) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
-| Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
 | Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |
 
 ## Contribute

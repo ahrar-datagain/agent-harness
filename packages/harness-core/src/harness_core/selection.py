@@ -175,7 +175,7 @@ def store(
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")
             if create:
-                db.execute("PRAGMA journal_mode=WAL")
+                files.share_sqlite(db)
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if (

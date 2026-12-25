@@ -523,7 +523,9 @@ def _secure(db: sqlite3.Connection, *, enable_wal: bool = False) -> None:
     if enable_wal:
         mode = db.execute("PRAGMA journal_mode").fetchone()[0]
         if str(mode).lower() != "wal":
-            db.execute("PRAGMA journal_mode=WAL")
+            from harness_core import files
+
+            files.share_sqlite(db)
     db.execute("PRAGMA synchronous=NORMAL")
 
 

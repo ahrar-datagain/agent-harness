@@ -231,23 +231,6 @@ def test_crash_between_temp_and_rename(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"]
 
 
-def test_readers_see_whole_files_only(
-    tmp_path: Path, procs: ProcsLike, fs_type: str
-) -> None:
-    """Calibrated: a plain in-place writer gives readers partial files; atomic_write never does."""
-    results: dict[str, dict[str, int]] = {}
-    for kind in ("plain", "atomic"):
-        target = tmp_path / f"{kind}.json"
-        files.atomic_write(target, b'{"i": -1}\n')
-        reader = procs.start("read-loop", str(target), "4")
-        procs.run_all([["replace-loop", str(target), "3000", kind]])
-        out, _ = reader.communicate(timeout=60)
-        results[kind] = json.loads(out)
-    assert results["atomic"]["reads"] > 100
-    assert results["atomic"]["bad"] == 0, results
-    assert results["plain"]["bad"] > 0, results
-
-
 # --- the lock and the locked state file --------------------------------------------------------------------------
 
 

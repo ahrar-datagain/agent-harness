@@ -25,6 +25,7 @@ from typing import Any, Final, cast
 from harness_core import fs, installation, leak, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.leak.review import WorkspaceScan
+from harness_core.stopping import Stopping
 
 ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
 PROJECT_KEY_RE: Final = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")
@@ -654,11 +655,14 @@ def _run_colophon(
     stdin_text: str | None = None,
     timeout: int = 15,
     env: Mapping[str, str] | None = None,
+    stopping: Stopping | None = None,
 ) -> subprocess.CompletedProcess[str]:
     exe = resolve_binary(binary)
     if not exe:
         raise HarnessError("colophon_not_installed", detail=_no_program()[1])
     try:
+        if stopping:
+            return stopping.run([exe, *args], timeout=timeout, env=env)
         return subprocess.run(
             [exe, *args],
             input=stdin_text,
@@ -672,6 +676,17 @@ def _run_colophon(
         raise HarnessError("colophon_timeout") from None
     except OSError:
         raise HarnessError("colophon_exec_failed") from None
+
+
+def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
+    """One call that Colophon answers with JSON. A refusal raises `TicketCallError` with its reason."""
+    proc = _run_colophon(args, stdin_text=stdin, timeout=timeout)
+    if proc.returncode != 0:
+        raise _refused("colophon_call_failed", proc)
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise HarnessError("colophon_answer_unreadable") from None
 
 
 def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
@@ -1326,7 +1341,14 @@ def service_address() -> str:
 
 
 def publish_folder(
-    folder: Path, slug: str, *, name: str, visibility: str, key: str, timeout: int
+    folder: Path,
+    slug: str,
+    *,
+    name: str,
+    visibility: str,
+    key: str,
+    timeout: int,
+    stopping: Stopping,
 ) -> subprocess.CompletedProcess[str]:
     """Send a folder as one site, with a key of the caller's. No ``visibility`` keeps the site's access.
 
@@ -1339,11 +1361,11 @@ def publish_folder(
         args.extend(["--visibility", visibility])
     own = {"COLOPHON_TOKEN": key, "COLOPHON_API": service_address()}
     env = {**os.environ, **own, "TMPDIR": str(folder.parent)}
-    return _run_colophon(args, timeout=timeout, env=env)
+    return _run_colophon(args, timeout=timeout, env=env, stopping=stopping)
 
 
 def storage(
-    args: Sequence[str], workspace: str, *, timeout: int = 300
+    args: Sequence[str], workspace: str, *, stopping: Stopping, timeout: int = 300
 ) -> subprocess.CompletedProcess[str]:
     """One `colophon storage` command as the person who is signed in, held to one workspace.
 
@@ -1357,6 +1379,7 @@ def storage(
         ["storage", *args, "--workspace-id", workspace, "--json"],
         timeout=timeout,
         env={**env, "COLOPHON_API": service_address()},
+        stopping=stopping,
     )
 
 

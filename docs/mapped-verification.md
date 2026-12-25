@@ -160,6 +160,16 @@ landing runs the member's tests with the mappings and runner declared by
 the owning workspace. Use member-relative paths inside the checkout and
 member-prefixed paths from the container.
 
+A landing with `--run-tests` asks the source commit which tests belong to it, by
+the settings that hold here and by its own `.harness.toml`. A deleted file, both
+names of a renamed one and a path that gets other tests there count as changed.
+Each of these tests has to have run. A failed check of the same content stops the
+landing until a newer one passes with the same files and tests, in the checkout or
+in the folder around several repositories. A failure in another repository alone
+does not count. A landing by path reads whole files, and `harness verify` compares
+lines, so what failed there in a whole file needs a landing by path to pass. Only if
+no test belongs to it and no check has failed, it lands and says so.
+
 ## Deleted paths in strict checks
 
 Strict submission checks every declared path, even when `--files` names
@@ -266,7 +276,7 @@ supplies test diagnostics.
 
 CI reads the repository's Node line from `.node-version`. The mapped runner
 requires Node 22.10.0 or later. It reports the executable and version, and
-marks lines outside the CI matrix without refusing them. Missing or malformed
+marks other lines than those we check with, without refusing them. Missing or malformed
 execution evidence leaves the run unverified. Under process isolation it
 counts a pass only from the file's own summary. Without isolation it uses completed cases
 with source locations. Empty modules and skipped-only files do not qualify.
@@ -276,12 +286,8 @@ Pyright may use its bundled Node independently of this selection.
 
 A test should run when a source file it exercises changes. Adjacent test
 names are automatic. For a shared test or one in a nested directory, add
-the paths of the real sources to `[verify.mappings]`. The reverse check
-in `test_verify_policy.py` catches a test that no source selects.
-
-One test runs only in the full suite unless explicitly selected.
-`packages/host/tests/test_accounts_grep.py` checks every package for
-parsers of human-readable tables, so no single source owns that rule.
+the paths of the real sources to `[verify.mappings]`. A source without a test
+is fine: this repository has [at most 100 test files](release-check.md#at-most-100-test-files).
 
 ## Mapping a source file to shared tests
 
@@ -343,10 +349,10 @@ matching filename, workspace mapping or import does not show that the
 test called the changed code. For example, a test with the same name in
 another package might call a different module.
 
-Strict mode requires a match for the supported Python and JavaScript or
-TypeScript sources, explicitly targeted tests and mapped inputs. Missing
-evidence blocks with exit 3 in text and JSON. Paths such as conftest.py,
-shell scripts, SQL and Go files require no test unless explicitly mapped.
+Strict mode asks only for tests that are there. A source that no filename or
+mapping gives a test needs none, and nobody has to write one for a change.
+If a test does belong to a target, or is named itself, it has to run. Missing
+evidence then blocks with exit 3 in text and JSON.
 For a confirmed deletion, surviving mapped tests still run. All other
 safety checks still apply.
 
@@ -354,14 +360,10 @@ A test with an unrelated name can import a removed module and fail at
 collection even after strict checks pass. Include that test explicitly
 or declare a mapping so the verifier selects it.
 
-A passing test file counts if the selector chose it for that source or
-if the scanner found a direct Python import of it in the same repository.
-That import may be conditional or used only during type checking.
-For example, if `tests/test_delivery.py` imports `queue.py`, use
-`harness land-check --strict queue.py tests/test_delivery.py`. Strict mode
-never starts importers automatically. For a test with an unrecognized
-filename, add a mapping in the owner's file. Keep the member prefix there
-even when running a strict check from the member checkout.
+Strict mode never starts a test only because it imports the source. Name it
+too: `harness land-check --strict queue.py tests/test_delivery.py`. For a test
+with an unrecognized filename, add a mapping in the owner's file. Keep the
+member prefix there even when running a strict check from the member checkout.
 
 An explicit test must itself run. A skipped or filtered-out file cannot
 supply evidence. A cached result missing current file evidence triggers

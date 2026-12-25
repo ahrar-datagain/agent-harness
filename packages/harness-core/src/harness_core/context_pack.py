@@ -7,9 +7,7 @@ stay in the "Smart Zone" instead of burning 40+ turns on naive grepping:
   and caller analyses (while UI impact and blob-SHA symbol outlines stay scoped to targets).
 - Caches per-file AST symbol summaries in SQLite keyed by `(repo_key, rel_path, blob_sha256,
   parser_version)` so dirty, untracked, and deleted working-tree files stay exact.
-- Surfaces the active immutable work contract (generation, unresolved required criteria,
-  typed invariants, approved references — zero raw prompt replay), affected UI routes +
-  query-param traps + configured design specs, mounted backend handlers + payload schemas,
+- Surfaces the active work item, affected UI routes + query-param traps + configured design specs, mounted backend handlers + payload schemas,
   direct callers, mapped tests, architecture docs, known evidence gaps, and ranked next
   `file:line` pointers.
 """
@@ -83,7 +81,7 @@ def _open_cache_db(
     try:
         conn.execute("PRAGMA busy_timeout=3000")
         if write:
-            conn.execute("PRAGMA journal_mode=WAL")
+            files.share_sqlite(conn)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_CACHE_DDL)
             try:
@@ -251,16 +249,12 @@ def build_work_context(
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
 
-    # 1. Resolve active work contract & approved references (read-only, zero raw prompt replay).
-    contract_spec: dict[str, Any] | None = None
+    # 1. Resolve the active work item (read-only, zero raw prompt replay).
     decision: dict[str, Any] | None = None
     undecided = ""
     active_item: dict[str, Any] | None = None
     try:
-        contract_spec = work.get_contract_spec(
-            config, ws, actor, work_id=work_id, now=ts
-        )
-        active_item = cast(dict[str, Any], contract_spec["item"])
+        active_item = work.read_item(config, ws, actor, work_id)
         # Whether a close would pass is a decision, also where it is only shown.
         workspace_policy.settled(ws)
         decision = work.evaluate_completion_decision(
@@ -274,7 +268,6 @@ def build_work_context(
     except workspace_policy.InDoubt as exc:
         undecided = f"Nobody can say whether a close would pass. {exc.said}"
     except HarnessError, sqlite3.Error:
-        contract_spec = None
         decision = None
 
     # 2. Resolve target file paths (explicit targets > active work files > thread Radar claims > dirty files).
@@ -454,13 +447,7 @@ def build_work_context(
         "route_queries": route_queries,
         "duration_ms": duration_ms,
         "active_work": active_item,
-        "contract": {
-            "generation": contract_spec["generation"] if contract_spec else 0,
-            "criteria": contract_spec["criteria"] if contract_spec else [],
-            "invariants": contract_spec["invariants"] if contract_spec else [],
-            "references": contract_spec["references"] if contract_spec else [],
-            "decision": decision,
-        },
+        "decision": decision,
         "ui": {
             "affected_routes": ui_impact.get("affected_routes", []),
             "default_capture_routes": capture_routes,
@@ -488,34 +475,8 @@ def format_work_context_text(ctx: Mapping[str, Any], *, max_chars: int = 9000) -
         f"# Structural Work Context ({Path(str(ctx['workspace'])).name}, {ctx['duration_ms']}ms)"
     ]
     aw = cast(dict[str, Any] | None, ctx.get("active_work"))
-    contract = cast(dict[str, Any], ctx.get("contract") or {})
     if aw is not None:
-        lines.append(
-            f"- Active Work: `{aw['id']}` v{contract.get('generation', 0)} [{aw['status']}] — {aw['title']}"
-        )
-    criteria = cast(list[dict[str, Any]], contract.get("criteria", []))
-    open_c = [
-        c for c in criteria if c.get("derived_status") not in ("proved", "waived")
-    ]
-    if criteria:
-        lines.append(
-            f"## Contract Criteria ({len(criteria) - len(open_c)}/{len(criteria)} satisfied)"
-        )
-        for c in (open_c or criteria)[:10]:
-            lines.append(
-                f"  - [{str(c['derived_status']).upper()}] {c['code']} ({c['proof_class']}): {c['text']}"
-            )
-    invs = cast(list[dict[str, Any]], contract.get("invariants", []))
-    if invs:
-        lines.append(f"## Typed Invariants ({len(invs)})")
-        for inv in invs[:8]:
-            u = f" unit={inv['unit']}" if inv.get("unit") else ""
-            lines.append(f"  - {inv['id']} [{inv['kind']}{u}]: {inv['label']}")
-    refs = cast(list[dict[str, Any]], contract.get("references", []))
-    if refs:
-        lines.append(f"## Approved References ({len(refs)})")
-        for r in refs[:8]:
-            lines.append(f"  - {r['id']} ({r['kind']}) {r['label']}: {r['uri']}")
+        lines.append(f"- Active Work: `{aw['id']}` [{aw['status']}] — {aw['title']}")
 
     ui = cast(dict[str, Any], ctx.get("ui") or {})
     aff = cast(list[dict[str, Any]], ui.get("affected_routes", []))
@@ -634,7 +595,7 @@ def build_work_handoff(
         in_flight = [radar.actor_ref(value) for value in in_flight]
         verdict = handoff.safe_point(ctx, in_flight=in_flight, carry=carry)
         if mode == "check":
-            hits = _handoff_hits(ws, verdict, "", "", (), ruleset)
+            hits = _handoff_hits(ws, verdict, "", "", ruleset)
             if hits:
                 return {
                     "safe": False,
@@ -654,7 +615,7 @@ def build_work_handoff(
         markdown = handoff.render(ctx, verdict, notes)
         if asking := notice.hint(config, ws):
             markdown += f"\n## Project notes\n\n{asking}\n"
-        hits = _handoff_hits(ws, ctx, markdown, markdown, (), ruleset)
+        hits = _handoff_hits(ws, ctx, markdown, markdown, ruleset)
         if hits:
             return {
                 "ok": False,
@@ -693,38 +654,14 @@ def build_work_handoff(
         scan_ln=f"- Workspace: `<WORKSPACE_ROOT:{ws.name}>`",
     )
     aw = cast(dict[str, Any] | None, ctx.get("active_work"))
-    contract = cast(dict[str, Any], ctx.get("contract") or {})
     if aw is not None:
-        _add(
-            f"- Work Item: `{aw['id']}` v{contract.get('generation', 0)} [{aw['status']}] — {aw['title']}"
-        )
+        _add(f"- Work Item: `{aw['id']}` [{aw['status']}] — {aw['title']}")
         if aw.get("branch"):
             _add(f"- Branch/Checkout: `{aw['branch']}` ({aw.get('checkout', 'root')})")
         if aw.get("last_receipt_id"):
             _add(
                 f"- Last Verification Receipt: `{aw['last_receipt_id']}` (tree `{str(aw.get('last_tree_sha', ''))[:12]}`)"
             )
-    criteria = cast(list[dict[str, Any]], contract.get("criteria", []))
-    if criteria:
-        _add("")
-        _add("## Immutable Contract Obligations")
-        for c in criteria:
-            _add(
-                f"- [{str(c['derived_status']).upper()}] `{c['code']}` (proof={c['proof_class']}): {c['text']}"
-            )
-    refs = cast(list[dict[str, Any]], contract.get("references", []))
-    if refs:
-        _add("")
-        _add("## Approved Reference Artifacts")
-        for r in refs:
-            uri = str(r["uri"])
-            if uri.startswith(("http://", "https://")):
-                _add(f"- `{r['id']}` ({r['kind']}) {r['label']}: {uri}")
-            else:
-                _add(
-                    f"- `{r['id']}` ({r['kind']}) {r['label']}: `{uri}` (sha256={str(r.get('sha256', ''))[:12]})",
-                    scan_ln=f"- `{r['id']}` ({r['kind']}) {r['label']}: `<APPROVED_LOCAL_REF:{Path(uri).name}>` (sha256={str(r.get('sha256', ''))[:12]})",
-                )
     ev = cast(dict[str, Any], ctx.get("evidence") or {})
     gaps = cast(list[str], ev.get("gaps", []))
     if gaps:
@@ -740,10 +677,7 @@ def build_work_handoff(
             _add(f"- `{p}`")
     _add("")
     _add("## Next Commands in Fresh Session")
-    _add("- `harness work context` — reload structural route/schema/contract map")
-    _add(
-        "- `harness work spec` — inspect active contract criteria & approved references"
-    )
+    _add("- `harness work context` — reload structural route/schema map")
     _add(
         "- `harness consult --mode evaluate` — dispatch independent cross-provider evaluation"
     )
@@ -752,7 +686,7 @@ def build_work_handoff(
 
     markdown = "\n".join(brief_lines)
     scan_text = "\n".join(scan_lines)
-    hits = _handoff_hits(ws, ctx, markdown, scan_text, refs, ruleset)
+    hits = _handoff_hits(ws, ctx, markdown, scan_text, ruleset)
     return {
         "ok": len(hits) == 0,
         "workspace": str(ws),
@@ -768,7 +702,6 @@ def _handoff_hits(
     ctx: dict[str, Any],
     markdown: str,
     scan_text: str,
-    refs: Sequence[dict[str, Any]],
     rs: leak.Ruleset,
 ) -> list[dict[str, Any]]:
     scan_res = leak.scan_text(rs, scan_text, path="work_handoff.md")
@@ -793,21 +726,12 @@ def _handoff_hits(
         if hd not in hits:
             hits.append(hd)
     # Also scan `ctx` fields for foreign `path.home` leaks after masking ONLY exact trusted
-    # workspace root and approved local reference paths.
-    trusted_local_uris = [
-        str(r.get("uri", "")).strip()
-        for r in refs
-        if str(r.get("uri", "")).strip()
-        and not str(r.get("uri", "")).strip().startswith(("http://", "https://"))
-    ]
+    # workspace root.
     ws_str = str(ws)
 
     def _mask_trusted(val: Any) -> Any:
         if isinstance(val, str):
-            out = val.replace(ws_str, "<WORKSPACE>")
-            for u in trusted_local_uris:
-                out = out.replace(u, "<APPROVED_LOCAL_REF>")
-            return out
+            return val.replace(ws_str, "<WORKSPACE>")
         if isinstance(val, list):
             return [_mask_trusted(x) for x in cast(list[Any], val)]
         if isinstance(val, dict):

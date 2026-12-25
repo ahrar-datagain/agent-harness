@@ -28,15 +28,15 @@ have left the queue, T3 lets automatic messages through again.
 
 | Provider | When it reads | Its own entry |
 | --- | --- | --- |
-| Claude | After each step, once for all calls that ran side by side | `PostToolBatch` |
+| Claude | After each step, once for all calls that ran side by side | none, [the listener](listener.md) brings it |
 | Antigravity | Before each call of the model | none, `scale` brings it along |
 | Codex | After each tool. Hosted ones such as web search start no hook | `PostToolUse` for every tool. **Its user has to trust it once under `/hooks`** |
 
 Until somebody has trusted that entry, Codex reads at the beginning of a turn and after each edit: entries of `scale` that are
 trusted already bring it along.
 
-- T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between a line of shell ends the
-  hook after about 1 ms, before Python starts. A step that does ask costs about 0.1 s.
+- T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between
+  Codex ends the hook with a line of shell after about 1 ms, before Python starts, and Claude starts nothing at all.
 - What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
 - One that was sent for a later turn on purpose says so.
 - **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.
@@ -51,7 +51,9 @@ trusted already bring it along.
 
 If T3 answers `queued` to `t3_thread_send`, the sender hears at once why, as far as T3 lets anybody know, and gets the call that
 makes the message part of the turn. Whether the recipient reads it by itself at its next step is said only if a hook has done
-that for this thread before, here or on its machine. Otherwise it says that nobody can know it. In Codex this is an entry of its own as well, which has to be trusted.
+that for this thread before, here or on its machine. Otherwise it says that nobody can know it. The call is only for what cannot
+wait. If the recipient has taken the message in meanwhile, it fails, and nothing is lost by that. In Codex this is an entry of
+its own as well, which has to be trusted.
 
 ## What everybody sees
 
@@ -75,5 +77,7 @@ one speaks at the next look, and does not repeat what was shown.
 
 ## The hooks
 
-They come and go with those of the radar: `harness radar hooks add`, and `harness doctor --fix` brings them to a machine that
-already has the radar. `HARNESS_RADAR=0` switches them off as well.
+[Each installation](release-check.md#refresh-installed-hooks) sets them, together with those of the radar. **In Codex** a person
+has to approve them as well, under `/hooks`. `harness doctor` says when they are missing or not approved, and what Codex doesn't
+hear until then.
+`HARNESS_RADAR=0` switches them off as well.

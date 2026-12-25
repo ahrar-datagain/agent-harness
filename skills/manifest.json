@@ -41,14 +41,14 @@
         "sha256": "698a88d84aa435216753a39c7b6fca9f266a3340c9e3c3a774c797136696346f"
       },
       {
-        "bytes": 3498,
+        "bytes": 4097,
         "path": "references/git.md",
-        "sha256": "128d58594e649523e6bcf50c9f6f2df9cd66afbb4f0dbd7ab917f091475f5af2"
+        "sha256": "3f60fc204ac11b7c6b9490d4d804be465b9914c677ff106c3117526e728f17ed"
       },
       {
-        "bytes": 9815,
+        "bytes": 10599,
         "path": "scripts/audit.py",
-        "sha256": "2b9aecbdd18a0defb8011d3bf79c1c8c5390035683757456691e5a032dda47f3"
+        "sha256": "b3de9eea0cec4cfcbce85c363a8b78a84146e056445f23b7de04bd4b37678325"
       }
     ],
     "council": [
@@ -97,9 +97,9 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 8512,
+        "bytes": 8715,
         "path": "SKILL.md",
-        "sha256": "11b73f26792807b77dae1e20dadf9c2a3c43ac855fb197ab67cfedceee9fa3cd"
+        "sha256": "6d435c5e16267ab0d5d6c2e9ac84af6107e390cc41d926b74ab38b37ea1e8f99"
       },
       {
         "bytes": 7063,
@@ -112,16 +112,16 @@
         "sha256": "c3e60930eead644d4666e0953d83a0a484b0916e63b84efbde62a0a7b9cd1511"
       },
       {
-        "bytes": 3704,
+        "bytes": 3166,
         "path": "references/record.md",
-        "sha256": "377b866bcd0451364a77e68ddc4b1454cd54c94c86ee23598abf4be7f45bcd80"
+        "sha256": "a55de4765b59f2f8780fcc2cacae0b3acd8c25bfbcb056e857d4849467278bf6"
       }
     ],
     "move-thread": [
       {
-        "bytes": 3521,
+        "bytes": 3681,
         "path": "SKILL.md",
-        "sha256": "1dc1ee52730114920b782b6dbeaf9cc5a5623b965908451096a8877c8425cb07"
+        "sha256": "2313ad350f6a5fa6ebc1ccf3a6c795b09d1a1ffb591fd8437cf875f59df9d140"
       }
     ],
     "query-cost": [
@@ -148,9 +148,9 @@
     ],
     "release-status": [
       {
-        "bytes": 3446,
+        "bytes": 3421,
         "path": "SKILL.md",
-        "sha256": "5730e7a272745137f5d6cbbb2ac8855f5becbdb450024523865671d3f19e2422"
+        "sha256": "d74343a9c29957962efcad53bdfc6dd54daac47889afc9a7450a05be47b4091f"
       },
       {
         "bytes": 2320,
@@ -333,9 +333,9 @@
         "sha256": "1033cbab3e09710bd8d84fa07cf7d879009abfb4c1eb8a5eb840394a7927c618"
       },
       {
-        "bytes": 8398,
+        "bytes": 8319,
         "path": "references/deliver.md",
-        "sha256": "1861374c2e9e23a7250aa7ed0f72ccbd8b1a25fd0fe28e7444e8e43bca7d68b5"
+        "sha256": "1149f4da4e9c63dc6f4c6382e97ec058ffc980630ab940c5a9af7d0843e81180"
       },
       {
         "bytes": 677,

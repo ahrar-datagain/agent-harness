@@ -11,52 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from harness_core import clock, files, journal
-
-
-def journal_append(
-    directory: str, session: str, writer: str, count: str, mode: str
-) -> None:
-    """Append ``count`` lines, sizes cycling from tiny to just under the bound, plus a few over it (spills)."""
-    tz = clock.zone("UTC")
-    writer_obj = journal.JournalWriter(Path(directory), tz=tz)
-    total = int(count)
-    sizes = [10, 300, 4_000, 16_000, journal.LINE_MAX - 400, journal.LINE_MAX + 5_000]
-    for index in range(total):
-        size = sizes[index % len(sizes)]
-        text = f"{writer}:{index}:" + ("x" * size)
-        if mode == "atomic":
-            writer_obj.append(
-                session=session,
-                kind="person",
-                provider="claude",
-                text=text,
-                source="UserPromptSubmit",
-            )
-        else:
-            # Red calibration: the same line, written in two system calls.
-            line = journal.encode_line(
-                at=clock.utc_stamp(time.time_ns()),
-                kind="person",
-                provider="claude",
-                session=session,
-                text=text[: journal.LINE_MAX // 2],
-                source="UserPromptSubmit",
-            )
-            day = clock.local_date(time.time_ns(), tz).isoformat()
-            folder = Path(directory) / session
-            folder.mkdir(parents=True, exist_ok=True)
-            fd = os.open(
-                folder / f"{day}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600
-            )
-            try:
-                half = len(line) // 2
-                os.write(fd, line[:half])
-                os.sched_yield()
-                time.sleep(0.0001)
-                os.write(fd, line[half:])
-            finally:
-                os.close(fd)
+from harness_core import files
 
 
 def state_increment(path: str, count: str, mode: str) -> None:
@@ -191,7 +146,6 @@ def digest(path: str) -> None:
 
 
 COMMANDS = {
-    "journal-append": journal_append,
     "state-increment": state_increment,
     "replace-loop": replace_loop,
     "read-loop": read_loop,

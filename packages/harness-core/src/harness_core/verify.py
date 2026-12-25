@@ -6,6 +6,7 @@ unrelated dirty files in a shared checkout and never triggers repo-wide test sui
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness_core import (
+    calm_git,
     changed_findings,
     paths,
     radar,
@@ -34,6 +36,40 @@ from harness_core.mapped_runner import StepResult, run_tool
 
 if TYPE_CHECKING:
     from harness_core.strict_verification import StrictCheck
+
+
+def tests_in_tree(
+    ws: Path, repo: Path, fork: str, commit: str, changed: Sequence[str]
+) -> list[str]:
+    """The tests that a commit has for what it has changed since `fork`. Empty if there are none.
+
+    They belong to a file by the settings that hold here, or by those that the commit brings itself. A file that is gone
+    or has another name now has changed too, and so has one to which the commit gives other tests than before.
+    """
+    listed = calm_git.look(repo, "ls-tree", "-r", "-z", "--name-only", commit)
+    names = {os.fsdecode(one) for one in listed.split(b"\0") if one}
+    member = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+    here = verify_policy.load(ws)
+    # Those that hold here still name a test that the commit takes out.
+    there = {
+        source: tuple(t for t in tests if t.removeprefix(member) in names)
+        for source, tests in here.mappings.items()
+    }
+    own = verify_policy.in_commit(repo, commit)
+    before = verify_policy.in_commit(repo, fork, broken=True).mappings
+    given = {one for one, tests in own.mappings.items() if tests != before.get(one)}
+    found: set[str] = set()
+    for root, policy, sources in (
+        (ws, replace(here, mappings=there), {*changed}),
+        (repo, own, given.union(changed)),
+    ):
+        picked = select_tests(
+            *(root, repo, sorted(sources), policy),
+            inventory=names,
+            deleted=sources - names,
+        )
+        found.update(picked.python, picked.node)
+    return sorted(found)
 
 
 def group_by_repo(
@@ -65,26 +101,30 @@ _group_by_repo = group_by_repo
 
 def _find_tool(repo: Path, name: str) -> list[str] | None:
     """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH."""
+    # Pyright takes the first Python on the path, and calls all wrong that isn't installed there.
+    pythons = (repo / one / "bin" / py for one in (".venv", "venv") for py in ("python", "python3"))  # fmt: skip
+    python = next(filter(Path.is_file, pythons), None) if name == "pyright" else None
+    its = ["--pythonpath", str(python)] if python else []
     for venv_bin in (repo / ".venv/bin" / name, repo / "venv/bin" / name):
         if venv_bin.is_file():
-            return [str(venv_bin)]
+            return [str(venv_bin), *its]
     for nm_bin in (
         repo / "node_modules/.bin" / name,
         repo / "apps/web/node_modules/.bin" / name,
     ):
         if nm_bin.is_file():
-            return [str(nm_bin)]
+            return [str(nm_bin), *its]
     if name in ("ruff", "pyright") and (repo / "pyproject.toml").is_file():
         uv = shutil.which("uv")
         if uv and (repo / ".venv").is_dir():
             return [uv, "run", "--no-sync", name]
     found = shutil.which(name)
     if found:
-        return [found]
+        return [found, *its]
     if name in ("ruff", "pyright"):
         sibling = Path(sys.executable).parent / name
         if sibling.is_file():
-            return [str(sibling)]
+            return [str(sibling), *its]
     return None
 
 
@@ -667,6 +707,13 @@ def verify_changed(
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
     for write in pending:
         write()
+    # The repositories in this folder that something has failed in. Empty text: it can be any of them.
+    failed_in = {"" if s.name == "test-plan" else s.repo for s in steps if not s.ok}
+    if comparison.errors:
+        failed_in.add("")
+    if lines := [str(row["path"]) for row in (*findings, *comparison.new)]:
+        places = group_by_repo(ws, lines, include_missing=True)
+        failed_in.update(at.relative_to(ws).as_posix() for at in places)
     saved_receipt = receipts.save_receipt(
         config,
         ws,
@@ -680,6 +727,7 @@ def verify_changed(
         run_tests=(run_tests and tests_executed),
         unselected_importers=gaps["count"],
         proof_plan=live_plan,
+        failed_in=failed_in,
     )
     actionable = receipts.format_actionable_failures(
         sensor_findings=finding_dicts,

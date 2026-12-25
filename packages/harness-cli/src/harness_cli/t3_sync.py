@@ -232,7 +232,10 @@ def _ensure_tag(t3_repo: Path, tag: str) -> None:
         return
     for remote in ("upstream", "origin"):
         fetched = subprocess.run(
-            ["git", "-C", str(t3_repo), "fetch", remote, "tag", tag, "--no-tags"],
+            [
+                *("git", "-C", str(t3_repo), "fetch", "--no-auto-maintenance"),
+                *(remote, "tag", tag, "--no-tags"),
+            ],
             capture_output=True,
             timeout=30,
             check=False,

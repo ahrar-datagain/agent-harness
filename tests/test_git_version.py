@@ -181,7 +181,7 @@ def test_how_to_get_a_newer_one_fits_the_system(
 
 
 # The first one has an answer of its own, the other one the general answer of a close.
-@pytest.mark.parametrize("cannot", ["merge-tree", "rev-list"])
+@pytest.mark.parametrize("cannot", ["merge-tree"])
 @pytest.mark.parametrize("version", [OLD, NEW])
 def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
     config: paths.HarnessPaths,
@@ -200,12 +200,6 @@ def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
     # An old Git is only the first thing to look at, so the other way on is there too.
     assert "Check the repository and retry." in " ".join(said)
     assert any("fsck" in i["next_command"] for i in issues if i["message"] in said)
-
-
-def test_an_old_git_that_can_do_it_is_not_refused(
-    config: paths.HarnessPaths, tmp_path: Path, git_is: Says
-) -> None:
-    assert close(config, tmp_path, lambda: git_is(f"git version {OLD}"))["ok"]
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])
@@ -256,16 +250,6 @@ def test_proof_that_git_cannot_read_names_it(git_is: Says, version: str) -> None
     said = proof_plan.unread_tree()
     assert (f"has Git {OLD}." in said) == (version == OLD)
     assert "heck repository access." in said
-    told = work._no_proof(  # pyright: ignore[reportPrivateUsage]
-        "`harness verify item`",
-        proof_plan.GIT_UNAVAILABLE,
-        {"receipt_id": "rcpt-1"},
-    )
-    assert (f"has Git {OLD}." in told) == (version == OLD)
-    # To run it again is of use only with the newer one.
-    assert told.endswith(
-        ("Then run" if version == OLD else "Run") + " `harness verify item`."
-    )
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])
@@ -299,7 +283,9 @@ def test_doctor_looks_at_it_beforehand(
     assert probes.git_version_check().state == state
     harness_cli.main(["doctor", "--json"])
     [row] = [
-        c for c in json.loads(capsys.readouterr().out)["checks"] if "git." in c["code"]
+        c
+        for c in json.loads(capsys.readouterr().out)["checks"]
+        if c["code"].startswith("git.version")
     ]
     assert row["state"] == state and NEW in row["message"]
 

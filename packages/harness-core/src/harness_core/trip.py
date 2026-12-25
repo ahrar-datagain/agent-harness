@@ -1,4 +1,4 @@
-"""One run on another machine: one connection, a proof of what ran there, and nothing left behind.
+"""One run on another machine, with a proof of what ran there and a receipt for the result.
 
 Both ends of this conversation are in this file. The caller sends the part of its own harness that the other end needs,
 then the job, so the other machine needs only Python. There the run gets a place first. Then the content comes, and
@@ -15,6 +15,7 @@ too long, or finds the line closed, takes the other for gone, and the run ends w
 
 import base64
 import fcntl
+import gzip
 import hashlib
 import importlib.metadata
 import io
@@ -31,6 +32,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zlib
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import InvalidStateError
 from contextlib import closing, contextmanager, suppress
@@ -40,7 +42,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from harness_core import content, fs, parts, paths, results, tools
+from harness_core import content, disk_said, fs, parts, paths, results, tools, workplace
+from harness_core._room_worker import Steps
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 from harness_core.room import Room
@@ -81,9 +84,13 @@ _ANSWER: Final = {
     "tests": "",
     "tools": [["", ""]],
     "prepare": [results.PREPARED],
+    "back": "",
+    "place": (None, {"warm": True, "files_ms": 0, "packages_ms": 0}),
 }
 _CHANGED: Final = "machine_settings_changed"
+TAKEN: Final = "taken_elsewhere"  # Another machine had room first, and has the run.
 NOT_SHARED: Final = "room_not_for_shared_sets"
+OUT: Final = "HARNESS_OUT"  # The folder whose files come back.
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 # On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
 # another file system, though nobody has asked for either.
@@ -101,10 +108,14 @@ CODE: Final = (
     "_verify_plugins/harness_results",
     "clock",
     "content",
+    "disk",
+    "disk_cleaners",
+    "disk_said",
     "errors",
     "files",
     "fs",
     "host",
+    "listener_cost",
     "parts",
     "paths",
     "processes",
@@ -113,6 +124,8 @@ CODE: Final = (
     "run_service",
     "tools",
     "trip",
+    "user_timer",
+    "workplace",
 )
 
 # All that is said through a shell there. Everything a caller typed goes through the line, as data. The new folder
@@ -182,6 +195,10 @@ class Arrival:
     tests: Mapping[str, Any] | None = None
     tools: Mapping[str, str] = field(default_factory=dict[str, str])
     prepare: Sequence[Mapping[str, Any]] = ()
+    back: str = ""
+    """Why the files that the command has left did not come back. Empty if they did, or nobody asked for them."""
+    brought: bool = False
+    place: Mapping[str, Any] | None = None
 
 
 class Gone(Exception):
@@ -359,14 +376,17 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
 
 
 def look(
-    machine: Machine, size: Size = LEAST, needs: Sequence[str] = ()
+    machine: Machine,
+    size: Size = LEAST,
+    needs: Sequence[str] = (),
+    can: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer.
 
     A machine without one of the tools that are needed has nothing to give, and says which way it lacks it.
     """
     asked = [size.cores, size.memory, size.disk]
-    job = {"look": asked, "silence": SILENCE_S, "tools": [*needs]}
+    job = {"look": asked, "silence": SILENCE_S, "tools": [*needs], "can": [*can]}
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
@@ -381,6 +401,60 @@ def look(
     return view
 
 
+def bring(
+    repo: Path, commit: str, machine: Machine, project: str, stop: Stop | None = None
+) -> int:
+    """Take the files of a commit into the store of that machine, straight from here, and say how many bytes that took.
+
+    Only what is not there yet travels. Two may do that at once, also for the same commit. If the store there is damaged,
+    it is filled anew, once. Raises `Gone` if the other end does not answer."""
+    outside()
+    stop = stop or Stop()
+    paths.safe_name(project, what="project")
+    if content.commit_of(repo, commit) != commit:
+        raise HarnessError("workplace_commit_required")
+    tree, reason = content.tree_of(repo, commit), ""
+    sent = 0
+    for again in (False, True):
+        if stop.is_set():
+            raise Gone("cancelled")
+        with _connected(machine, stop, prints=2) as line:
+            job = {"store": [project, commit, tree], "again": again}
+            line.send(b"j", json.dumps(job | {"silence": SILENCE_S}).encode())
+            kind, answer = line.receive(_REPLY_S)
+            with _understood():
+                there = json.loads(answer)
+                if kind == b"r":
+                    raise HarnessError(
+                        "workplace_not_brought", detail={"reason": there["reason"]}
+                    )
+                if (
+                    kind != b"s"
+                    or type(there["has"]) is not bool
+                    or not isinstance(there["known"], list)
+                ):
+                    raise ValueError
+            if not there["has"]:
+                with closing(workplace.packed(repo, tree, there["known"])) as blocks:
+                    for block in blocks:
+                        if stop.is_set():
+                            raise Gone("cancelled")
+                        line.send(b"c", block)
+                        sent += len(block)
+            if not line.last(b"c", stop):
+                raise Gone("cancelled")
+            kind, answer = line.receive(_PREPARE_S)
+            with _understood():
+                reason = json.loads(answer)["reason"]
+                if kind != b"r" or type(reason) is not str:
+                    raise ValueError
+            with suppress(Gone):
+                line.receive(_LEAVE_S)
+        if not reason:
+            return sent
+    raise HarnessError("workplace_not_brought", detail={"reason": reason})
+
+
 def travel(
     machine: Machine,
     repo: Path,
@@ -388,6 +462,7 @@ def travel(
     argv: Sequence[str],
     *,
     may: Callable[[], Machine],
+    take: Callable[[], bool] = lambda: True,
     size: Size,
     purpose: str,
     limit: float,
@@ -399,6 +474,9 @@ def travel(
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
     in_memory: bool = False,
+    can: Sequence[str] = (),
+    back: Path | None = None,
+    reuse: tuple[str, str] | None = None,
     shared: parts.Share | None = None,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
@@ -409,6 +487,9 @@ def travel(
     `may` says which machine this may go to by the settings of this moment. It is asked before the connection and once
     more before the content leaves, because hours may lie between. What has left cannot be taken back.
 
+    `take` is asked when the other end has a place, right before the content leaves. If it says no, another machine has the
+    run already (`harness_core.anywhere`), and nothing goes there.
+
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
     passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
     size, the limit and the wait given. Then only what a part printed that did not pass comes out here. `seconds` is how
@@ -418,12 +499,19 @@ def travel(
     content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
     temporary files lie there.
 
+    `can` are words that the `[room]` there has to have. What the command writes into the folder in `$HARNESS_OUT` comes
+    `back` into this one, also after a command that failed.
+
+    `reuse` names the project and the full commit for a writer's check. Only the winner gets the tree.
+
     `heard` gets what is known of the set each time a part has ended.
 
     With `shared` other machines run parts of the same set. Then this says only how the trip has ended, and what the set
     is worth is for whoever has `shared` them out (`harness_core.spread`).
     """
     outside()
+    if reuse and (purpose != "check" or count or prepare or shared):
+        raise HarnessError("workplace_needs_single_check")
     job = {
         "argv": list(argv),
         "tree": tree,
@@ -438,11 +526,15 @@ def travel(
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
         "in_memory": in_memory,
+        "can": [*can],
+        "back": back is not None,
+        "reuse": reuse,
         "shared": shared is not None,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
     sent, kept, shown = False, "", parts.Gathered()
+    files, sent_bytes = Back(back), 0
 
     def agreed() -> bool:
         with suppress(HarnessError):
@@ -460,6 +552,9 @@ def travel(
             # Its own limits end it long before this.
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
+                if message[0] == b"f" and back and sent:
+                    files.take(message[1])
+                    continue
                 with _understood():
                     # Nothing of a set can be there before the content is.
                     if message[0] == b"p" and count and sent:
@@ -480,8 +575,33 @@ def travel(
                     if message[0] != b"s" or ((sent or kept) and said == "content"):
                         raise ValueError
                 if said == "content":
-                    blocks = _packed(repo, tree, stop)
-                    if kept := _give(line, blocks, stop) if agreed() else _CHANGED:
+                    kept = _CHANGED if not agreed() else "" if take() else TAKEN
+                    if not kept and reuse:
+                        project, commit = reuse
+                        try:
+                            sent_bytes = workplace.bring(
+                                repo, commit, machine, project, stop
+                            )
+                        except (Gone, HarnessError, OSError) as error:
+                            if not stop.is_set():
+                                why = (
+                                    error.code
+                                    if isinstance(error, HarnessError)
+                                    else type(error).__name__
+                                )
+                                print(
+                                    f"harness run: store unavailable ({why})",
+                                    file=sys.stderr,
+                                )
+                            kept = "workplace_unavailable"
+                        if not kept:
+                            if not agreed():
+                                kept = _CHANGED
+                            elif not line.last(b"c", stop):
+                                kept = "cancelled"
+                    elif not kept:
+                        kept = _give(line, _packed(repo, tree, stop), stop)
+                    if kept:
                         # A service holds the place there by now. So hang up, which ends it, and hear how it ended.
                         line.close()
                         continue
@@ -524,6 +644,13 @@ def travel(
             with suppress(Gone):
                 # Also when we have closed our side, to cancel it.
                 removed = line.receive(_REPLY_S)[0] == b"d"
+            if (
+                back
+                and not answer["back"]
+                and not outcome.never_began
+                and outcome.outcome not in ("lost", "cancelled")
+            ):
+                files.unpack()
     except Gone as gone:
         so_far = shown.judge() if shown.rows else None
         why = kept or f"connection_{gone}"
@@ -531,8 +658,23 @@ def travel(
         if stop.is_set():
             done = Outcome("cancelled", reason="" if sent else "before_the_command")
         return Arrival(done, tests=so_far)
-    arrival = partial(Arrival, tools=had, prepare=ready)
+    finally:
+        files.close()
+    wrong = answer["back"] or files.wrong
+    place = answer["place"]
+    if place is not None:
+        place["sent_bytes"] = sent_bytes
+    arrival = partial(
+        Arrival,
+        tools=had,
+        prepare=ready,
+        back=wrong,
+        brought=files.brought,
+        place=place,
+    )
     outcome = replace(outcome, removed=removed)
+    if wrong and outcome.outcome == "finished" and not outcome.exit_code:
+        outcome = replace(outcome, outcome="incomplete", reason="files_missing")
     changed += tuple(sorted(shown.changed - {*changed}))
     if outcome.reason == "comparison_failed" and changed:
         outcome = replace(outcome, reason="content_differs")
@@ -564,6 +706,82 @@ def worth(
     if seen["failed"] and not outcome.exit_code:
         return replace(outcome, exit_code=1, reason="tests_failed")
     return outcome
+
+
+class Back:
+    """The files that a command has left for whoever asked. They lie beside the folder until all have come, so half of them
+    are never taken for the whole."""
+
+    def __init__(self, goes: Path | None) -> None:
+        self.goes, self.wrong = goes, ""
+        self.pack: io.BufferedRandom | None = None
+        self.brought = False
+
+    def take(self, block: bytes) -> None:
+        if self.goes and not self.wrong:
+            try:
+                if self.pack is None:
+                    self.goes.parent.mkdir(parents=True, exist_ok=True)
+                    self.pack = tempfile.TemporaryFile(dir=self.goes.parent)
+                self.pack.write(block)
+            except OSError as error:
+                self.wrong = type(error).__name__
+
+    def unpack(self) -> None:
+        if not self.goes or self.wrong:
+            return
+        if not self.pack:
+            self.wrong = "missing_archive"
+            return
+        try:
+            self.pack.seek(0)
+            with tempfile.TemporaryDirectory(dir=self.goes.parent) as stage:
+                with gzip.GzipFile(fileobj=self.pack, mode="rb") as raw:
+                    with tarfile.TarFile(fileobj=raw, stream=True) as tar:
+                        tar.extractall(stage, filter="data")
+                    # Also check the gzip trailer. The tar may end before it.
+                    while raw.read(1 << 16):
+                        pass
+                os.rename(stage, self.goes)
+                self.brought = True
+        except (OSError, EOFError, tarfile.TarError, zlib.error) as error:
+            self.wrong = type(error).__name__
+
+    def close(self) -> None:
+        if self.pack:
+            self.pack.close()
+
+
+class _Blocks(io.RawIOBase):
+    """What is written here goes over the line."""
+
+    def __init__(self, line: Line) -> None:
+        self.line = line
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any) -> int:
+        self.line.send(b"f", bytes(data))
+        return len(data)
+
+
+def _send_back(line: Line, out: Path) -> str:
+    """The files in there, or why they don't go. No link leads out of it, and nothing else is sent than files and folders."""
+
+    def ordinary(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        return info if info.isfile() or info.isdir() or info.islnk() else None
+
+    try:
+        if not out.is_dir(follow_symlinks=False):
+            return "output_folder_missing"
+        with io.BufferedWriter(_Blocks(line), 1 << 16) as stream:
+            with tarfile.open(fileobj=stream, mode="w|gz", compresslevel=1) as tar:
+                for one in out.iterdir():
+                    tar.add(one, one.name, filter=ordinary)
+    except (OSError, tarfile.TarError) as error:
+        return type(error).__name__
+    return ""
 
 
 def _hint(line: Line, kind: bytes) -> None:
@@ -643,9 +861,14 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
             tools.first(
                 [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
             )
-            return look_here(paths.resolve(), Size(*job["look"]))
+            return look_here(paths.resolve(), Size(*job["look"]), job["can"])
         except HarnessError as error:
-            return {"unreachable": error.code, "obstacle": error.code}
+            # A Mac gives nothing to runs, and its disk can be full all the same.
+            full = disk_said.told(paths.resolve(), keep=False)
+            return {"unreachable": error.code, "obstacle": error.code, "disk": full}
+    if job.get("store"):
+        kept.set()  # Whoever brings something waits for no result of a command.
+        return _stored(line, own, job)
     trouble, stop = list[str](), Stop()
     turn: parts.Turn | None = None
     if job["shared"]:
@@ -696,13 +919,16 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         done = never_made(error)
         if isinstance(error, HarnessError) and (said := tools.why(error)):
             print(said, file=sys.stderr, flush=True)
-    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": []}
+    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": [], "back": "", "place": None}  # fmt: skip
+    if job["back"] and not done.never_began and not stop.is_set():
+        more["back"] = _send_back(line, own / "out")
     try:
         for name, key in (
             ("comparison", "changed"),
             ("look", "changed"),
             ("tools", "tools"),
             ("prepare", "prepare"),
+            ("place", "place"),
         ):
             if (own / name).exists():
                 more[key] = json.loads((own / name).read_text())
@@ -712,6 +938,32 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         # It has run. What cannot be read afterwards takes the proof away, and not the fact.
         done = replace(done, looked=False)
     return {"outcome": done.to_dict(), **more}
+
+
+def _stored(line: Line, own: Path, job: Mapping[str, Any]) -> dict[str, Any]:
+    """Say what is there, take the rest, and say what was wrong with it, if anything was."""
+    (project, commit, tree), root = job["store"], workplace.ROOT.expanduser()
+    try:
+        # Retry with every object. Never discard the names that other queued runs depend on.
+        has = not job["again"] and workplace.has(root, project, commit, tree)
+        known = [] if has or job["again"] else workplace.known(root, project)
+        line.send(b"s", json.dumps({"has": has, "known": known}).encode())
+        with (own / "pack").open("w+b") as stream:
+            while True:
+                kind, block = line.receive(_PREPARE_S)
+                if kind != b"c":
+                    raise Gone("not_understood")
+                if not block:
+                    break
+                stream.write(block)
+            stream.flush()
+            if not has:
+                workplace.put(root, project, commit, tree, stream)
+    except HarnessError as error:
+        return {"reason": ":".join([error.code, *map(str, error.detail.values())])}
+    except OSError as error:
+        return {"reason": type(error).__name__}
+    return {"reason": ""}
 
 
 def _run(
@@ -742,10 +994,17 @@ def _run(
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARNESS_COLOPHON_BIN": "/nonexistent",
     }
+    if job["back"]:
+        (own / "out").mkdir(mode=0o700)
+        env[OUT] = str(own / "out")
     rows = [(name, tool.version) for name, tool in zip(job["tools"], had, strict=True)]
     (own / "tools").write_text(json.dumps(rows))
     (own / "home").mkdir(mode=0o700)
     kept = {key: job[key] for key in ("tree", "prepare", "limit")}
+    if job["reuse"]:
+        kept.update(
+            reuse=job["reuse"], root=str(workplace.ROOT.expanduser()), argv=job["argv"]
+        )
     (own / "job").write_text(json.dumps({**kept, "uv": str(uv)}))
     observed = {
         "HARNESS_RESULTS": str(own / "results"),
@@ -762,7 +1021,7 @@ def _run(
     ) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
-            done = Room(paths.resolve()).run(
+            done = Room(paths.resolve(), needs=job["can"]).run(
                 Ask(work, own, size, purpose, wait, label),
                 stop=stop,
                 tell=lambda reason: line.send(b"s", reason.encode()),
@@ -787,6 +1046,13 @@ def _run(
     ready = (ours("content"), ours("environment"), *prepare, ours("comparison"))
     if not job["count"]:
         more = observed if job["tests"] else {}
+        if job["reuse"]:
+            # The place and its direct child stay in one service step. A descriptor cannot cross systemd-run.
+            step = replace(ours("workplace"), env=env | more)
+            work = Work(
+                step, limit + _PREPARE_S + _LOOK_S, (ours("content"),), _PREPARE_S
+            )
+            return _checked(own, place(work, label, ask))
         command = Step("command", argv, source, env | more)
         work = Work(command, limit, ready, _PREPARE_S, (ours("look"),), _LOOK_S)
         return place(work, label, ask)
@@ -843,6 +1109,8 @@ def step(folder: str, name: str, into: str) -> int:
             fcntl.flock(area.fd, fcntl.LOCK_UN)
         while not (own / "content").exists():
             time.sleep(0.05)
+        if job.get("reuse"):
+            return 0  # The winning machine has the tree in its store.
         with (own / "content").open("rb") as stream:
             content.unpack(stream, source, job["tree"])
         (own / "content").unlink()
@@ -850,6 +1118,8 @@ def step(folder: str, name: str, into: str) -> int:
         rows = {name.hex(): [mode.decode(), id.decode()] for name, (mode, id) in files.items()}  # fmt: skip
         want.write_text(json.dumps(rows))
         return 0
+    if name == "workplace":
+        return _check(own, job)
     if name == "environment":
         if (source / "uv.lock").exists():
             uv = job["uv"]
@@ -871,6 +1141,101 @@ def step(folder: str, name: str, into: str) -> int:
     # New files are named and allowed. A build may make some.
     wrong = any(side != "only in the folder" for side, _ in changed)
     return int(wrong and name == "comparison")
+
+
+def _checked(own: Path, done: Outcome) -> Outcome:
+    """A missing result is never evidence that the command did not start."""
+    if done.outcome != "finished":
+        return done
+    try:
+        result = Outcome.read(json.loads((own / "checked").read_text()))
+    except OSError, ValueError:
+        return replace(
+            done, outcome="lost", reason="workplace_result_missing", exit_code=None
+        )
+    return replace(
+        result,
+        run=done.run,
+        ended=done.ended,
+        waited_s=done.waited_s,
+        peak_bytes=done.peak_bytes,
+    )
+
+
+def _check(own: Path, job: Mapping[str, Any]) -> int:
+    """Use the chosen tree once. Only a failure before starting the command permits a fresh attempt."""
+    project, commit = job["reuse"]
+    started = False
+
+    def record(done: Outcome) -> int:
+        (own / "checked").write_text(json.dumps(done.to_dict()))
+        return 0
+
+    try:
+        with workplace.take(project, commit, "check", root=Path(job["root"])) as p:
+            if p.tree != job["tree"]:
+                raise HarnessError("workplace_wrong_tree")
+            changed = content.differences(p.path, p.files)
+            if any(side != "only in the folder" for side, _ in changed):
+                raise HarnessError("workplace_content_differs")
+            (own / "place").write_text(
+                json.dumps(
+                    {
+                        "warm": p.warm,
+                        "files_ms": p.files_ms,
+                        "packages_ms": p.packages_ms,
+                    }
+                )
+            )
+            env = {**os.environ, **p.env, "TMPDIR": os.environ["TMPDIR"]}
+            # Keep setup out of the command's CPU time. Detached children must also be gone
+            # before comparing the files or handing the place to the next run.
+            steps = Steps()
+            enter = steps.fresh()
+            since = time.monotonic()
+            with subprocess.Popen(
+                job["argv"],
+                cwd=p.path,
+                env=env,
+                pass_fds=(p.hold,),
+                start_new_session=True,
+                preexec_fn=enter,
+            ) as child:
+                started = True
+                try:
+                    code = child.wait(timeout=job["limit"])
+                except subprocess.TimeoutExpired:
+                    code = None
+                finally:
+                    finish_group(child)
+            ran = time.monotonic() - since
+            settled = steps.settled()
+            cpu = steps.usage().get("cpu_us")
+            if code is None:
+                p.spoiled("timed_out")
+                return record(Outcome("timed_out", ran_s=ran, cpu_us=cpu))
+            if not settled:
+                p.spoiled("children_remain")
+                return record(
+                    Outcome(
+                        "incomplete", reason="children_remain", ran_s=ran, cpu_us=cpu
+                    )
+                )
+            if code < 0:
+                p.spoiled("signal")
+            done = Outcome("finished", code, ran_s=ran, cpu_us=cpu)
+            record(done)
+            changed = content.differences(p.path, p.files)
+            if any(side != "only in the folder" for side, _ in changed):
+                p.spoiled("content_changed")
+            (own / "look").write_text(json.dumps(changed))
+            return record(replace(done, looked=True))
+    except (HarnessError, OSError, subprocess.SubprocessError) as error:
+        why = error.code if isinstance(error, HarnessError) else type(error).__name__
+        print(f"harness run: workplace failed ({why})", file=sys.stderr)
+        if started:
+            return 1
+        return record(Outcome("not_started", reason="workplace_unavailable"))
 
 
 def _prepare(job: Mapping[str, Any], source: Path, kept: Path) -> int:

@@ -1,37 +1,11 @@
 """Opt-in isolation for tests that exercise the user's Git and agent environment."""
 
-import functools
 import json
 import os
-import re
-from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-
-from harness_core import merge_preview, sensors
-
-
-@pytest.fixture
-def candidate_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep exercising the candidate under development while release writes are off."""
-    from harness_core import landings
-
-    monkeypatch.setattr(landings, "CANDIDATE_READY", True)
-
-
-@pytest.fixture
-def compared_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A close asks about the same commits three times, each time in a new process."""
-    compare = functools.cache(merge_preview.compare)
-
-    def once(
-        repo: Path, merges: Sequence[merge_preview.Merge], workspace: Path
-    ) -> list[merge_preview.Preview]:
-        return compare(repo, tuple(merges), workspace)
-
-    monkeypatch.setattr(merge_preview, "compare", once)
 
 
 @pytest.fixture
@@ -42,6 +16,8 @@ def isolated_agent_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         ):
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Else every invented machine would leave a process behind that sleeps for minutes.
+    monkeypatch.setenv("HARNESS_DESK_ALARM", "off")
 
 
 @pytest.fixture
@@ -134,37 +110,5 @@ END;"""
 
 
 @pytest.fixture
-def t3_log() -> str:
-    return _T3_LOG
-
-
-@pytest.fixture
 def t3_tables() -> str:
     return _T3_TABLES + _T3_LOG
-
-
-@pytest.fixture
-def printed_lines() -> Callable[[str], dict[str, re.Pattern[str]]]:
-    """Every text of the code that names a command about something, by the mark at its function.
-
-    `sensors.named_commands` reads the marks, and its rule asks for one at every function
-    of a module that has any. So what a test follows is said where the line is written.
-    """
-
-    def about(word: str) -> dict[str, re.Pattern[str]]:
-        found: dict[str, re.Pattern[str]] = {}
-        core = Path(str(sensors.__file__)).parent
-        for source in sorted(core.rglob("*.py")):
-            for said in sensors.named_commands(source.read_text()):
-                at = f"{source.name}:{said.line}"
-                assert said.about, f"{at} has no commands-about mark"
-                if said.about == word:
-                    pattern = "".join(
-                        ".*" if part is None else re.escape(part) for part in said.parts
-                    )
-                    at = f"{source.name}:{said.function}:{pattern[:70]}"
-                    found[at] = re.compile(pattern, re.DOTALL)
-        assert found, word
-        return found
-
-    return about

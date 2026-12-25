@@ -17,7 +17,7 @@ from harness_core.errors import HarnessError
 type Side = Literal["only in the commit", "only in the folder", "differs", "unreadable"]
 
 # Without a home folder nobody's own settings can change what is sent or written.
-_ENV: Final = {
+ENV: Final = {
     "PATH": os.environ.get("PATH", os.defpath),
     "LC_ALL": "C",
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -28,12 +28,12 @@ _ENV: Final = {
 }
 
 
-def _git(
+def git(
     folder: Path, *argv: str, source: IO[bytes] | None = None, data: bytes = b""
 ) -> bytes:
     done = subprocess.run(
         ["git", "-C", folder, *argv],
-        env=_ENV,
+        env=ENV,
         stdin=source,
         input=None if source else data,
         capture_output=True,
@@ -46,18 +46,18 @@ def _git(
 
 def top(folder: Path) -> Path:
     """The checkout this folder is in."""
-    path = _git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel")
+    path = git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel")
     return Path(os.fsdecode(path.removesuffix(b"\n")))
 
 
 def common(repo: Path) -> Path:
     """What a checkout shares with all its worktrees."""
-    path = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    path = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(os.fsdecode(path.removesuffix(b"\n"))).resolve()
 
 
 def uncommitted(repo: Path) -> bool:
-    return bool(_git(repo, "status", "--porcelain", "--ignore-submodules=none"))
+    return bool(git(repo, "status", "--porcelain", "--ignore-submodules=none"))
 
 
 def committed(folder: Path, files: Mapping[str, bytes]) -> bool:
@@ -74,9 +74,7 @@ def committed(folder: Path, files: Mapping[str, bytes]) -> bool:
 
 
 def _id(repo: Path, name: str) -> str:
-    return (
-        _git(repo, "rev-parse", "--verify", "--end-of-options", name).decode().strip()
-    )
+    return git(repo, "rev-parse", "--verify", "--end-of-options", name).decode().strip()
 
 
 def commit_of(repo: Path, name: str) -> str:
@@ -92,7 +90,7 @@ def tree_of(repo: Path, commit: str) -> str:
     tree = _id(repo, f"{commit}^{{tree}}")
     files = listing(repo, tree)
     ask = ("check-attr", "-z", "--stdin", f"--source={tree}", "filter")
-    told = _git(repo, *ask, data=b"\0".join(files)).split(b"\0")
+    told = git(repo, *ask, data=b"\0".join(files)).split(b"\0")
     filtered = {
         name
         for name, value in zip(told[::3], told[2::3], strict=False)
@@ -109,7 +107,7 @@ def pack(repo: Path, tree: str) -> subprocess.Popen[bytes]:
     """Write exactly this tree to a pipe. If it breaks off, the other side cannot unpack it."""
     process = subprocess.Popen(
         ["git", "-C", repo, "pack-objects", "--revs", "--stdout", "-q"],
-        env=_ENV,
+        env=ENV,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     )
@@ -122,16 +120,16 @@ def pack(repo: Path, tree: str) -> subprocess.Popen[bytes]:
 def unpack(source: IO[bytes], folder: Path, tree: str) -> None:
     """Make a new folder a repository with this content as its only commit."""
     folder.mkdir(mode=0o700)
-    _git(folder, "init", "-q", "--template=", "--initial-branch=main")
-    _git(folder, "index-pack", "--stdin", source=source)
-    commit = _git(folder, "commit-tree", "-m", "Content under test", tree)
-    _git(folder, "update-ref", "HEAD", commit.decode().strip())
-    _git(folder, "read-tree", "-u", "--reset", "HEAD")
+    git(folder, "init", "-q", "--template=", "--initial-branch=main")
+    git(folder, "index-pack", "--stdin", source=source)
+    commit = git(folder, "commit-tree", "-m", "Content under test", tree)
+    git(folder, "update-ref", "HEAD", commit.decode().strip())
+    git(folder, "read-tree", "-u", "--reset", "HEAD")
 
 
 def listing(repo: Path, tree: str) -> dict[bytes, tuple[bytes, bytes]]:
     """Every file of a tree with its mode and id. Take it before a command runs, and compare with it afterwards."""
-    rows = _git(repo, "ls-tree", "-r", "-z", tree).split(b"\0")[:-1]
+    rows = git(repo, "ls-tree", "-r", "-z", tree).split(b"\0")[:-1]
     parts = (row.split(b"\t", 1) for row in rows)
     return {name: (meta.split()[0], meta.split()[2]) for meta, name in parts}
 

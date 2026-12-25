@@ -3,20 +3,18 @@
 import fcntl
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from harness_core import paths, room, run_service
+from harness_core import newest, paths, room, run_service
 from harness_core.errors import HarnessError
 from harness_core.room import Ceiling, Reading
 from harness_core.run_service import (
@@ -27,7 +25,6 @@ from harness_core.run_service import (
     Size,
     Step,
     Stop,
-    UserServices,
     Work,
     unheld,
 )
@@ -200,6 +197,44 @@ def test_a_machine_that_has_said_nothing_runs_nothing(
     assert "ceiling" in room.look(config)
 
 
+def test_a_needed_capability_is_checked_again_at_the_gate(
+    config: paths.HarnessPaths,
+) -> None:
+    settings(config, given(can='["copies", "small-db"]'))
+    place = room.Room(
+        config, services=Stand(), read=quiet, needs=["copies", "small-db"]
+    )
+    settings(config, given(can='["copies"]'))
+    with pytest.raises(HarnessError, match="machine_lacks"):
+        ask(place)
+    settings(config, given(can='["small-db", 1]'))
+    with pytest.raises(HarnessError, match="room_settings_invalid"):
+        room.ceiling(config)
+
+
+def test_replacing_a_check_only_stops_matching_runs_of_an_older_commit(
+    config: paths.HarnessPaths,
+) -> None:
+    name = newest.name_of("one", "/tree", ["run", "a"])
+    for other in (
+        newest.name_of("two", "/tree", ["run", "a"]),
+        newest.name_of("one", "/else", ["run", "a"]),
+        newest.name_of("one", "/tree", ["run a"]),
+    ):
+        assert other != name
+    first, second, other_run, fresh = Stop(), Stop(), Stop(), Stop()
+    with (
+        newest.only(config, name, "old", first) as a,
+        newest.only(config, name, "old", second) as b,
+        newest.only(config, other, "old", other_run),
+    ):
+        assert not a.taken() and not b.taken()
+        with newest.only(config, name, "new", fresh):
+            pass  # Even when the new check finishes before the older ones notice.
+        assert first.wait(2) and second.wait(2) and a.taken() and b.taken()
+        assert not other_run.is_set() and not fresh.is_set()
+
+
 def test_a_file_that_was_cut_off_is_never_a_wider_limit(
     config: paths.HarnessPaths,
 ) -> None:
@@ -283,104 +318,6 @@ def test_a_wrong_setting_is_refused_by_name(
     with pytest.raises(HarnessError) as err:
         room.ceiling(config)
     assert (err.value.code, err.value.detail["key"]) == ("room_settings_invalid", key)
-
-
-def test_the_settings_on_the_page_can_be_used_as_they_stand(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    page = Path(__file__).parents[3] / "docs" / "room.md"
-    text = page.read_text().partition("```toml\n")[2].partition("```")[0]
-    monkeypatch.setattr(room, "_online", lambda: frozenset(range(32)))
-    monkeypatch.setattr(room, "_memory", lambda: 96 * GIB)
-    settings(config, text)
-    limits = room.ceiling(config)
-    assert (limits.size.cores, limits.keep_idle, limits.only_on) == (12, 3, "16-31")
-
-
-@pytest.mark.parametrize(
-    ("kept", "setting", "together"),
-    [
-        ({0, 1}, "", {0, 1}),
-        ({0, 1}, "1-2", {1}),
-        ({0}, "1-2", set[int]()),
-    ],
-)
-def test_a_run_is_measured_and_started_on_the_same_processors(
-    config: paths.HarnessPaths,
-    monkeypatch: pytest.MonkeyPatch,
-    kept: set[int],
-    setting: str,
-    together: set[int],
-) -> None:
-    """Where the caller is kept and where the machine wants runs. What the two leave has to be enough."""
-
-    def affinity(_pid: int) -> set[int]:
-        return kept
-
-    monkeypatch.setattr(os, "sched_getaffinity", affinity)
-    settings(config, given(2, only_on_cpus=f'"{setting or "off"}"'))
-    place = room.Room(config)
-    assert isinstance(place.services, UserServices)
-    assert place.cpus == together
-    if together:
-        assert place.services.cpus == together
-        assert place.read(place.folder, []).cpus == len(together)
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    if len(together) < 2:
-        with pytest.raises(HarnessError) as error:
-            ask(place, size=Size(2, GIB, 0))
-        assert error.value.code == "room_too_few_processors"
-        assert error.value.detail == {"cores": 2, "processors": len(together)}
-        assert not stand.order
-
-
-def test_runs_can_be_kept_on_some_processors(config: paths.HarnessPaths) -> None:
-    """Only their idle time counts then. The others may be idle or not."""
-    settings(config, given(4, only_on_cpus='"0,1-3"'))
-    place = room.Room(config)
-    assert isinstance(place.services, UserServices)
-    assert place.services.cpus == place.cpus == {0, 1, 2, 3}
-    assert place.read(place.folder, []).cpus == 4
-    stat = "cpu 0 0 0 70 7 0\ncpu0 0 0 0 10 1 0\ncpu1 0 0 0 20 2 0\ncpu10 0 0 0 40 4 0\nintr 5\n"
-    assert room.idle_ticks(stat, frozenset()) == 77
-    assert room.idle_ticks(stat, room.cpu_ids("1")) == 22
-    assert room.idle_ticks(stat, room.cpu_ids("0-1")) == 33
-
-
-def test_processors_are_known_by_their_numbers(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Some may be off, so there are eight and one of them is number nine. What a run needs has to be among its own."""
-    (config.home.parent / "online").write_text("0-3,6-9\n")
-    settings(config, given(only_on_cpus='"9"'))
-    assert room.ceiling(config).only_on == "9"
-    settings(config, given(only_on_cpus='"5"'))
-    with pytest.raises(HarnessError, match="only_on_cpus"):
-        room.ceiling(config)
-
-    def one(_pid: int) -> set[int]:
-        return {0}
-
-    monkeypatch.setattr(os, "sched_getaffinity", one)
-    settings(config, given(keep_idle_cores=1))
-    with pytest.raises(HarnessError, match="room_too_few_processors"):
-        ask(room.Room(config, services=Stand(), read=quiet))
-
-
-def test_the_share_against_a_login_session_is_read(tmp_path: Path) -> None:
-    def weigh(name: str, text: str) -> None:
-        (tmp_path / name).mkdir(exist_ok=True)
-        (tmp_path / name / "cpu.weight").write_text(text)
-
-    assert room.against_sessions(tmp_path) is None
-    weigh(f"user@{os.getuid()}.service", "1000\n")
-    assert room.against_sessions(tmp_path) == 10
-    weigh("session-1.scope", "200\n")
-    assert room.against_sessions(tmp_path) == 10
-    weigh("session-2.scope", "50\n")
-    (tmp_path / "session-3.scope").mkdir()
-    assert room.against_sessions(tmp_path) == 20
 
 
 # --- one decision -----------------------------------------------------------------------------------------------------
@@ -499,133 +436,7 @@ def test_limits_over_the_last_minute(
     assert said == why
 
 
-def test_the_last_minute_is_known_from_what_others_saw(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def minute(at: float, idle: float) -> float | None:
-        return room.Room(config, services=Stand())._minute(look(at, idle))  # pyright: ignore[reportPrivateUsage]
-
-    assert minute(1000, 0) is None
-    assert minute(1002, 500) is None  # Too soon after the last look to be kept.
-    assert minute(1030, 60) is None
-    assert minute(1060, 240) == 4
-    assert minute(1090, 420) == 6  # Seen from 1030, not from 1000.
-    assert minute(1300, 999) is None  # All of it is too old.
-    assert minute(1360, 1119) == 2
-    (config.state / "room/1/looks").write_text("{half")
-    assert minute(1361, 1121) is None
-    assert minute(1421, 1181) == 1
-    # Somebody who is kept to fewer processors looks at those, and does not disturb the others.
-    with monkeypatch.context() as kept:
-
-        def first(_pid: int) -> set[int]:
-            return {0}
-
-        kept.setattr(os, "sched_getaffinity", first)
-        assert minute(1421, 7) is None
-    assert minute(1422, 1182) == 1
-    # After a restart the clock and the count begin again.
-    boot = config.home / "boot"
-    boot.write_text("another\n")
-    monkeypatch.setattr(room, "_BOOT", boot)
-    assert minute(1481, 9999) is None
-
-
-def test_both_limits_are_off_unless_set_and_are_passed_on(
-    config: paths.HarnessPaths,
-) -> None:
-    off = room.ceiling(config)
-    assert (off.keep_idle, off.keep_disk, off.keep_memory, off.only_on) == (0, 0, 0, "")
-    assert off.disk_wait == off.max_load == float("inf")
-    settings(config, given(keep_idle_cores=1.5, max_disk_wait=10))
-    assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (1.5, 10)
-
-
-def test_whoever_only_asks_hears_of_the_last_minute_too(
-    config: paths.HarnessPaths,
-) -> None:
-    """`--on any` goes by this answer. "Not known yet" must not hide a machine that is busy at this very moment."""
-    settings(config, given(keep_idle_cores=2))
-    idle, clock = 0.0, [1000.0, 0.0]
-
-    def read(_folder: Path, _runs: object) -> Reading:
-        clock[0] += 1
-        clock[1] += idle
-        return look(*clock)
-
-    place = room.Room(config, services=Stand(), read=read)
-    looks = place.folder / "looks"
-    assert place.view()["obstacle"] == "cores_in_use" and not looks.exists()
-    idle = 8.0
-    assert place.view()["obstacle"] == "minute_unknown" and not looks.exists()
-    # Somebody has begun to wait here, and a minute later only one core was idle on average.
-    place._minute(look(*clock))  # pyright: ignore[reportPrivateUsage]
-    kept = looks.read_text()
-    clock = [clock[0] + 60, clock[1] + 60]
-    assert place.view()["obstacle"] == "idle_limit"
-    clock = [clock[0] + 1, clock[1] + 400]
-    assert place.view()["obstacle"] == "" and looks.read_text() == kept
-
-
-def test_a_limit_that_cannot_be_measured_is_refused(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    line = "some avg10=0.40 avg60=12.57 avg300=2.32 total=90623946878\nfull avg10=0.01 avg60=0.10 avg300=0 total=6\n"
-    assert room.disk_wait(line) == 12.57
-    settings(config, given(max_disk_wait=10))
-    monkeypatch.setattr(room, "_DISK_WAIT", config.home / "nowhere")
-    with pytest.raises(HarnessError, match="not_measured_by_this_kernel"):
-        room.ceiling(config)
-
-
-def test_a_caller_without_patience_does_not_wait_for_the_minute(
-    config: paths.HarnessPaths,
-) -> None:
-    settings(config, given(keep_idle_cores=1))
-    stand = Stand()
-    done = ask(room.Room(config, services=stand, read=quiet), wait=0.3)
-    assert (done.outcome, done.reason) == ("no_room", "minute_unknown")
-    assert done.waited_s < 5 and not stand.order
-
-
 # --- the line and the gate --------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("sizes", [(1,), (1, 2, 3)])
-def test_many_callers_at_once_never_take_more_than_there_is(
-    config: paths.HarnessPaths, sizes: tuple[int, ...]
-) -> None:
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    asks = [Size(sizes[n % len(sizes)], GIB, 0) for n in range(12)]
-    with ThreadPoolExecutor(12) as pool:
-        jobs = [pool.submit(ask, place, 1.5, size=size) for size in asks]
-        done = [job.result() for job in jobs]
-    assert {row.outcome for row in done} == {"finished"}
-    assert stand.peak == 4
-    assert not list((place.folder / "waiting").iterdir())
-    assert not list((place.folder / "runs").iterdir())
-
-
-def test_who_comes_while_another_starts_counts_it(config: paths.HarnessPaths) -> None:
-    """A release goes before a check in line. The gate keeps it from deciding at the same moment.
-
-    The lock of the pause would keep it out as well, but would call that a pause, and nobody asked for one.
-    """
-    stand = Stand()
-    stand.slow = 1.5  # Long enough for the other to look twice and to decide.
-    said: list[str] = []
-    place = room.Room(config, services=stand, read=quiet)
-    whole = Size(4, GIB, 0)
-    with ThreadPoolExecutor(2) as pool:
-        first = pool.submit(ask, place, 2, size=whole, label="check")
-        wait_for(lambda: any(place.runs.iterdir()))
-        options: dict[str, Any] = {"size": whole, "label": "then"}
-        options |= {"purpose": "release", "tell": said.append}
-        then = pool.submit(ask, place, **options)
-        assert {job.result(20).outcome for job in (first, then)} == {"finished"}
-    assert stand.order == ["check", "then"] and stand.peak == 4
-    assert "cores_taken" in said and "paused" not in said
 
 
 def ticket(place: room.Room, name: str, *, living: bool) -> Generator[Path]:
@@ -640,53 +451,11 @@ def ticket(place: room.Room, name: str, *, living: bool) -> Generator[Path]:
         os.close(fd)
 
 
-def test_dead_callers_in_front_never_open_the_way_past_a_living_one(
-    config: paths.HarnessPaths,
-) -> None:
-    """Two dead ones between the first and the last used to wake the last one."""
-    place = room.Room(config, services=Stand(), read=quiet)
-    names = [f"1-{n:012d}-{n:016x}" for n in range(1, 5)]
-    first, dead, gone, last = (
-        ticket(place, name, living=name in (names[0], names[3])) for name in names
-    )
-    head = next(first)
-    for item in (dead, gone):
-        next(item)
-    mine = next(last)
-    assert place._ahead(mine) == head  # pyright: ignore[reportPrivateUsage]
-    assert sorted(p.name for p in head.parent.iterdir()) == [names[0], names[3]]
-    # A follower that looks at a dead place holds its lock for a moment. Nobody may be let past by that.
-    release = next(ticket(place, f"0-{9:012d}-{9:016x}", living=True))
-    assert place._ahead(mine) == head and place._ahead(head) == release  # pyright: ignore[reportPrivateUsage]
-
-
 def wait_for(check: Callable[[], bool], seconds: float = 20) -> None:
     until = time.monotonic() + seconds
     while not check():
         assert time.monotonic() < until, "nothing happened"
         time.sleep(0.02)
-
-
-def test_a_release_goes_first_and_the_others_in_their_order(
-    config: paths.HarnessPaths,
-) -> None:
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    whole = Size(4, GIB, 0)
-    line = place.folder / "waiting"
-    with ThreadPoolExecutor(6) as pool:
-        jobs = [pool.submit(ask, place, 1.5, size=whole, label="running")]
-        # Its own place is still in the line for a moment. Counted as that of the next one, two would join in any order.
-        wait_for(lambda: stand.order == ["running"] and not [*line.iterdir()])
-        for n, (label, purpose) in enumerate(
-            [("c1", "check"), ("c2", "check"), ("h", "hand-in"), ("r", "release")], 1
-        ):
-            jobs.append(
-                pool.submit(ask, place, 0, size=whole, label=label, purpose=purpose)
-            )
-            wait_for(lambda n=n: len(list(line.iterdir())) == n)
-        assert {job.result().outcome for job in jobs} == {"finished"}
-    assert stand.order == ["running", "r", "h", "c1", "c2"]
 
 
 def test_the_work_of_waiting_does_not_grow_with_the_line(
@@ -753,285 +522,7 @@ def test_a_cancel_during_the_last_look_starts_nothing(
     assert done.never_began
 
 
-def test_the_disk_is_looked_at_where_the_work_is(
-    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The folder of the room may lie on another file system. Each has its own free space and its own size."""
-    settings(config, given(disk_gb=50, keep_free_disk_gb=10))
-    work, real = tmp_path / "work", os.statvfs
-    work.mkdir()
-    block = real(tmp_path).f_frsize
-    free, total = 5, 1000
-
-    def volumes(path: Any) -> Any:
-        if Path(path) != work:
-            return real(path)
-        whole = list(real(path))
-        whole[2], whole[4] = total * GIB // block, free * GIB // block
-        return os.statvfs_result(whole)
-
-    monkeypatch.setattr(os, "statvfs", volumes)
-    seen: list[float] = []
-
-    def read(folder: Path, runs: Sequence[Run]) -> Reading:
-        seen.append(room.read_machine(folder, runs).disk / GIB)
-        return replace(quiet(folder, runs), disk=int(seen[-1] * GIB))
-
-    stand = Stand()
-    place = room.Room(config, services=stand, read=read)
-    size = Size(1, GIB, GIB)
-    assert ask(place, size=size, folder=work, wait=0.3).reason == "disk_in_use"
-    assert {round(gb) for gb in seen} == {free}
-    free = 20
-    assert ask(place, size=size, folder=work).outcome == "finished"
-    total = 40
-    with pytest.raises(HarnessError, match="room_disk_never_enough"):
-        ask(place, size=Size(1, GIB, 35 * GIB), folder=work)
-    with pytest.raises(HarnessError, match="room_no_such_folder"):
-        ask(place, folder=tmp_path / "gone")
-
-
-@pytest.mark.parametrize(
-    "change", ["pause", "smaller", "broken", "gone", "saved again", "processors"]
-)
-def test_who_waits_goes_by_what_the_machine_says_now(
-    config: paths.HarnessPaths, change: str
-) -> None:
-    """The settings may be an hour older than the decision. What is not valid now may only just be being written."""
-    settings(config, given(2))
-    stand, stop = Stand(), Stop()
-    stand.fixed = [held(2)]
-    place = room.Room(config, services=stand, read=quiet)
-    pause = config.home / "another/pause"
-    pause.parent.mkdir()
-    said: list[str] = []
-    with pause.open("w") as other, ThreadPoolExecutor(1) as pool:
-        fcntl.flock(other, fcntl.LOCK_SH)
-        wait = 3 if change in ("broken", "gone") else 60
-        more: dict[str, Any] = {"stop": stop, "tell": said.append, "wait": wait}
-        job = pool.submit(ask, place, size=Size(2, GIB, 0), **more)
-        wait_for(lambda: "cores_taken" in said)
-        text = {
-            "pause": given(2, pause_file='"~/another/pause"'),
-            "smaller": given(1),
-            "broken": "[rooom]\n",
-            "gone": "[report]\n",
-            "saved again": given(2)[:-20],
-            "processors": given(2, only_on_cpus='"0-1"'),
-        }[change]
-        settings(config, text)
-        stand.fixed = []
-        if change == "pause":
-            wait_for(lambda: "paused" in said)
-            stop.set()
-            assert job.result(10).outcome == "cancelled"
-        elif change in ("processors", "saved again"):
-            if change == "saved again":
-                wait_for(lambda: "settings_invalid" in said)
-                assert not stand.order
-                settings(config, given(2))
-            assert job.result(10).outcome == "finished" and len(stand.order) == 1
-            # What was seen of the others says nothing about these two, so they are looked at first.
-            assert change != "processors" or said[-1] == "measuring"
-            return
-        else:
-            code = {
-                "broken": "host_settings_invalid",
-                "gone": "room_not_set",
-                "smaller": "room_too_large",
-            }[change]
-            with pytest.raises(HarnessError, match=code):
-                job.result(10)
-    assert not stand.order
-
-
-def test_the_patience_ends_also_when_every_look_has_to_be_taken_again(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn = iter(range(9))  # More looks than that are an error, and no endless test.
-
-    def another(_pid: int) -> set[int]:
-        return {next(turn) % 2}
-
-    monkeypatch.setattr(os, "sched_getaffinity", another)
-    settings(config, given())
-    stand = Stand()
-    done = ask(room.Room(config, services=stand, read=quiet), wait=0)
-    assert (done.outcome, done.reason) == ("no_room", "measuring")
-    assert done.waited_s < 3 and not stand.order
-
-
-def test_a_run_that_nobody_can_count_takes_all_until_it_is_over(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """However old it is. Whoever waits goes on by itself, and whoever has no patience is told which one it is."""
-    stand, heard = Stand(), list[str]()
-    place, listed = room.Room(config, services=stand, read=quiet), stand.runs
-
-    def unknown() -> list[Run]:
-        return [held(unknown="not_listed")]
-
-    def tell(reason: str) -> None:
-        heard.append(reason)
-        if heard.count("run_unknown") == 2:
-            monkeypatch.setattr(stand, "runs", listed)
-
-    monkeypatch.setattr(stand, "runs", unknown)
-    with pytest.raises(HarnessError, match="room_run_unknown"):
-        ask(place, wait=0)
-    assert not stand.order
-    # Whoever is behind others hears it as well, and not only that others are before it.
-    with place._ticket("release"):  # pyright: ignore[reportPrivateUsage]
-        behind = list[str]()
-        with pytest.raises(HarnessError, match="room_run_unknown"):
-            ask(place, wait=0.3, tell=behind.append)
-        assert behind[:2] == ["in_line", "run_unknown"]
-    assert ask(place, tell=tell).outcome == "finished"
-    assert {*heard} <= {"run_unknown", "measuring"} and heard.count("run_unknown") == 2
-
-
-@pytest.mark.parametrize("fails", ["the place in line", "the lock", "who is told"])
-def test_what_fails_after_the_last_byte_takes_nothing_from_the_end(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch, fails: str
-) -> None:
-    """The command may have begun, so no error is an answer any more."""
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    unlink, close = Path.unlink, os.close
-
-    def broken(path: Path, missing_ok: bool = False) -> None:
-        if stand.order and path.parent.name == "waiting":
-            raise OSError(28, "No space left on device")
-        unlink(path, missing_ok)
-
-    def stuck(fd: int) -> None:
-        name = os.readlink(f"/proc/self/fd/{fd}")
-        close(fd)
-        if stand.order and name.endswith("/gate"):
-            raise OSError(5, "Input/output error")
-
-    def begun() -> None:
-        if fails == "who is told":
-            raise ConnectionError
-
-    if fails == "the place in line":
-        monkeypatch.setattr(Path, "unlink", broken)
-    if fails == "the lock":
-        monkeypatch.setattr(os, "close", stuck)
-    done = ask(place, begun=begun)
-    monkeypatch.undo()
-    assert (done.outcome, done.exit_code, done.ended) == ("finished", 0, True)
-    assert stand.order == [""]
-
-
-def test_a_run_inside_a_run_takes_no_second_place(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def inside() -> None:
-        raise HarnessError("room_run_inside_a_run")
-
-    monkeypatch.setattr(room, "outside", inside)
-    stand = Stand()
-    with pytest.raises(HarnessError, match="room_run_inside_a_run"):
-        ask(room.Room(config, services=stand, read=quiet))
-    assert not stand.order
-
-
-def test_a_caller_that_gives_up_leaves_the_line(config: paths.HarnessPaths) -> None:
-    stand = Stand()
-    stand.fixed = [held(4)]
-    place = room.Room(config, services=stand, read=quiet)
-    stop = Stop()
-    with ThreadPoolExecutor(1) as pool:
-        job = pool.submit(ask, place, stop=stop)
-        wait_for(lambda: bool(list((place.folder / "waiting").iterdir())))
-        stop.set()
-        assert job.result(10).outcome == "cancelled"
-    assert not list((place.folder / "waiting").iterdir()) and not stand.order
-
-
-def test_a_small_one_never_passes_a_large_one_in_front(
-    config: paths.HarnessPaths,
-) -> None:
-    """There would be room for it. But then the large one could wait for ever."""
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    stand.fixed = [held(3)]
-    with ThreadPoolExecutor(1) as pool:
-        large = pool.submit(ask, place, size=Size(2, GIB, 0))
-        wait_for(lambda: [*(place.folder / "waiting").iterdir()] != [])
-        done = ask(place, wait=2, size=Size(1, GIB, 0))
-        assert (done.outcome, done.reason) == ("no_room", "in_line")
-        assert not stand.order
-        stand.fixed = []
-        assert large.result().outcome == "finished"
-
-
-def test_a_first_set_up_that_fails_leaves_no_file(
-    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Half a file would be taken for somebody's own, and nobody would ever complete it."""
-    config.host_toml.unlink()
-
-    def fails(_config: paths.HarnessPaths) -> str:
-        raise OSError
-
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        patched.setattr(room, "proposal", fails)
-        room.set_up(config)
-    assert not config.host_toml.exists()
-    room.set_up(config)
-    assert room.ceiling(config).size.cores and config.host_toml.stat().st_mode & 0o77 == 0  # fmt: skip
-
-
-def test_whoever_only_asks_hears_what_is_in_the_way(
-    config: paths.HarnessPaths,
-) -> None:
-    """The same rules as for a start. With somebody in line, a place that is free is not free for whoever asks."""
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    stand.fixed = [held(3)]
-    assert place.view(Size(1, GIB, 0))["obstacle"] == ""
-    assert place.view(Size(2, GIB, 0))["obstacle"] == "cores_taken"
-    # What this machine could never give is said before anything else. So nobody is sent here in vain.
-    assert place.view(Size(99, GIB, 0))["obstacle"] == "room_too_large"
-    place.cpus = frozenset({0})
-    assert place.view(Size(2, GIB, 0))["obstacle"] == "room_too_few_processors"
-    place.settle()
-    with place._ticket("check"):  # pyright: ignore[reportPrivateUsage]
-        assert place.view(Size(1, GIB, 0))["obstacle"] == "in_line"
-        assert place.view(Size(99, GIB, 0))["obstacle"] == "room_too_large"
-    config.host_toml.unlink()
-    assert room.look(config)["obstacle"] == "room_not_set"
-
-
 # --- the pause of another project ---------------------------------------------------------------------------------------
-
-
-def test_a_strangers_flock_holds_every_start(config: paths.HarnessPaths) -> None:
-    """The command another project puts in front of its own, with nothing of ours in it."""
-    stand = Stand()
-    place = room.Room(config, services=stand, read=quiet)
-    pause = place.limits.pause
-    assert pause is not None
-    pause.parent.mkdir()
-    with subprocess.Popen(
-        ["flock", "-s", "-o", str(pause), "sleep", "60"], start_new_session=True
-    ) as other:
-        try:
-            wait_for(lambda: pause.exists() and not unheld(pause))
-            done = ask(place, wait=0.3)
-            assert (done.outcome, done.reason) == ("no_room", "paused")
-            assert not stand.order and place.view()["paused"]
-            assert place.view()["obstacle"] == "paused"
-            with place._ticket("release"):  # pyright: ignore[reportPrivateUsage]
-                assert ask(place, wait=0.3).reason == "paused"
-        finally:
-            os.killpg(other.pid, signal.SIGKILL)
-    assert ask(place).outcome == "finished"
-    # A machine that nobody else pauses says so.
-    settings(config, given(pause_file='"off"'))
-    assert ask(place).outcome == "finished"
 
 
 def test_an_unreadable_pause_means_no_start(config: paths.HarnessPaths) -> None:

@@ -4,7 +4,7 @@ An agent on any provider finds the current note for its task by asking the harne
 hand. Notes stay where Claude Code writes them, as ordinary Markdown files.
 
 **The harness never moves, changes or deletes a note, and never writes `MEMORY.md`.** It adds new notes. For a note that
-somebody retires it keeps one empty file of its own, and removes that file again when it is taken back.
+somebody retires it keeps one small file of its own, and removes that file again when it is taken back.
 
 ## Notes, or the daily text of what was said
 
@@ -59,9 +59,22 @@ Only what somebody *said* takes a note out of ordinary answers:
   project keeps its latest state, because age is counted from its own last activity.
 
 ```
-harness memory retire NOTE           this one no longer holds; by its path or its file name
-harness memory retire NOTE --back    take that back
+harness memory retire NOTE --reason WHY   this one no longer holds; by its path or its file name
+harness memory retire NOTE --back         take that back
 ```
+
+**Whoever finds a retired note also reads who did that, on which machine, when and why,** and how to write to that thread:
+`find --archived` says it with the note, and `status` names the three that were retired last. So a wrong one is found and taken
+back. A machine-wide note needs a reason, because it is gone for every agent on every machine. The reason is one line of at
+most 200 characters without credentials and private names. For a project's own notes it can be left out.
+
+**A command is about the text that you have read.** `find --json` gives the number of each text, and with `--seen NUMBER` (its
+first 8 digits are enough) `retire` and `add --replaces` do nothing if the note says something else by now. If a command fails
+because the other machine didn't answer, it says which number to use when you run it again. A note with a line that is left
+out has no number there, and neither has one that is too long to be read whole.
+
+`--scope project|machine` says which one is meant if a name is there twice. A machine-wide note can be retired by every agent,
+also by one that doesn't get this project's notes.
 
 **To take back a replacement, retire the new note.** The command names the note that is current again because of it.
 
@@ -92,7 +105,7 @@ What follows from this:
 ```
 harness memory add --type T --name SLUG --description LINE [--body-file FILE | -]
 harness memory add ... --replaces NOTE       the old note stays where it is and is no longer given as current
-harness memory add ... --scope machine       a note for every project
+harness memory add ... --scope machine       a note for every project, on all machines
 ```
 
 `add` writes one new file in the format Claude Code writes, only if no file has that name. The file gets its name when it is
@@ -103,6 +116,8 @@ Refused, with nothing written: a project with no notes folder (use `--scope mach
 token-shaped value, a credential-looking or reserved name, a note over `max_note_bytes`, and a body file that is itself a note
 this caller does not get.
 
+A refusal says where: `in=body line=3` is the third line of your text, and `in=name` or `in=description` is the option.
+
 **Three lines for the top of a `MEMORY.md`,** for whoever keeps one:
 
 ```
@@ -110,6 +125,54 @@ Notes are found by asking, not by reading this list: `harness memory find QUESTI
 Record with `harness memory add`. Nobody has to add a line here for a note.
 What stands only here is not searched. Move it into a note.
 ```
+
+## On all machines
+
+A machine-wide note is written once, and every one of our machines has it. One machine keeps them for all: the one with
+`commits = true` in `[machines]`, which is [the place for every commit](commits.md) too. Only that one has the private list.
+
+| You want | You type, on any machine |
+|---|---|
+| To tell all agents everywhere something | `harness memory add --scope machine ...` as always |
+| To replace a note that came from there | the same with `--replaces NOTE`. If somebody has changed it since it came here, nothing is recorded, and the new text is here to be read |
+| To retire one, or take that back | `harness memory retire NOTE --reason WHY`, `harness memory retire NOTE --back` |
+| To see whether a note has arrived everywhere | `harness memory status`, on the machine that keeps them |
+
+- **`find` and the line at a session's start show them like any other,** with the word where they come from:
+  `(machine-wide, from big, 4 min ago)`. The time says when that machine was asked last.
+- **When it goes:** `add` takes the note there at once. Every other machine asks every 5 minutes while an agent works there,
+  and at the start of a session if the last time is longer ago. The process that [sends the commits](commits.md) does it, so
+  nobody waits.
+- **It is screened there,** when it is written and each time a machine asks. What is retired, replaced or no longer passes
+  goes everywhere with the next visit, and a note that no longer passes is deleted from the copies.
+- **No word of the list is ever in an answer.** Only where in your note something was found.
+- **A note with a line that looks like a credential stays there.** `find` leaves out only that line, but a copy would have the
+  whole file. From another machine such a note is refused before anything is sent.
+- **Who gets them:** the machines in `[machines]` of the one that keeps them. One in `[helpers]` gets nothing, and neither does
+  one that nobody knows there.
+
+| What happens | What it does |
+|---|---|
+| The machine that keeps them doesn't answer | What came last goes on being shown with its age, and the answer says since when and why. `add` ends with 1. Type it again later: nothing is recorded twice, and the answer says all that the first one would have said |
+| It doesn't answer when you retire a note | Nothing was retired, and `retire` says so and ends with 1. If the line breaks off only after it was asked, nobody knows, and that is said too. The same command says later which it was: run it with the `--seen NUMBER` that it names, as somebody can have changed the note by then |
+| Somebody has changed the note since it came here | It is not retired, `retire` says so, and the new text is here to be read |
+| Two machines retire the same note at once | One of them does it. The other one hears that it was retired already, by whom and why |
+| The note was replaced before you take it back | It is taken back, and the command names the note that has replaced it and has to go too |
+| The harness of the machine that keeps them is older than this | Nothing was retired, and `retire` says so |
+| It has never answered yet | `find` says "No full answer" and why, and never that there is no such note |
+| Nothing has come for more than a day | `harness doctor` says so too |
+| Somebody changes a copy | It is not given any more, `find` says so, and the next visit brings it back |
+| A visit is cut off | What was there before is shown whole, with its true age. The next visit goes on where this one ended |
+| Somebody searches during a visit | The search sees the state before or the one after, never a part. The old one stays for ten minutes, but without a note that was taken back, and without a reason that may not be said any more |
+| Another machine is set to keep them | If it is this one, its own notes count and the copy no longer does. If none is set any more, the copy is still shown, and it is said that nothing new comes |
+| It no longer lets a machine in | That machine keeps what it has, with the age and the reason |
+| A machine is switched off | It keeps a note that was taken back until it asks again. Nothing can prevent that |
+
+A visit takes one connection of about 2 seconds, and only what is new is sent. `retire` from another machine takes two. Screening costs the machine that keeps them
+0.15 seconds of one processor with 100 notes of 4 KB, and 1.3 seconds with 1,000 (25 December 2026).
+
+Where no machine is set for that, machine-wide notes are only for the machine on which they are written, and that one needs the
+list.
 
 ## Who gets what
 
@@ -146,8 +209,9 @@ What stands only here is not searched. Move it into a note.
   with your private list (`~/.config/agent-harness/leak-denylist.txt`). It is checked when it is written and each time it is
   given. A note over the size limit is withheld, because nobody checked all of it. Without a private list nothing is
   machine-wide. Whoever names a note that is withheld gets the same answer as for one that is not there.
-- The harness never sends a note anywhere, runs no model and makes no network call. The reader rule decides who is handed notes
-  by this command, not who can read files on the machine: every agent runs as the same user.
+- The harness runs no model, and only machine-wide notes ever leave a machine, for [our other ones](#on-all-machines). The
+  reader rule decides who is handed notes by this command, not who can read files on the machine: every agent runs as the
+  same user.
 
 ## Credential lines
 
@@ -199,8 +263,9 @@ idle machine. `status` says so from 3,000 notes on.
 | What | Where | Whose |
 |---|---|---|
 | Project notes | `~/.claude/projects/<name>/memory/*.md` (a worktree uses the main checkout's) | Claude Code's and yours |
-| Which of them are retired by name | `.harness/retired/` in that folder: one empty file each | the harness |
+| Which of them are retired by name | `.harness/retired/` in that folder: one small file each, with who, where and why | the harness |
 | Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
+| Those of the machine that keeps them for all | `$STATE/memory/machine/copy/notes/`, a link to the newest state, and `said.json` beside it says what was screened and when | the harness: only a copy |
 | Notes that a script moved out of their folders on 21 December 2026 | `$STATE/memory/archive/run-*/`, found with `--archived` | yours: only read |
 
 `$STATE` is `~/.local/state/agent-harness`, unless `XDG_STATE_HOME` says otherwise.
@@ -228,4 +293,4 @@ a worktree the policy is the main checkout's.
 ## Not built, on purpose
 
 A search store or index, a generated `MEMORY.md`, hiding notes by age, hooks that push notes into a prompt, model calls,
-embeddings, a background process, and moving notes out of Claude Code's folders.
+embeddings, a background process of its own, and moving notes out of Claude Code's folders.

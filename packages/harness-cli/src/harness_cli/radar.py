@@ -11,7 +11,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
-from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
+from harness_core import (
+    change_shown,
+    gc,
+    parity,
+    paths,
+    radar,
+    screen,
+    sensors,
+    verify,
+    workspace_policy,
+)
+from harness_core.errors import HarnessError
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -44,12 +55,13 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
 # A command of ours in a line, up to where its own words begin. The proof check ends a
 # sentence with its command and puts no quotes around it.
 _NAMED: Final = re.compile(
-    r"(`harness (?:work|verify|land|consult|ui)|\b[Rr]un harness verify)(?= )"
+    r"(`harness (?:work|verify|land|consult|ui|radar)|\b[Rr]un harness verify)(?= )"
     r"(?![^`]*--workspace)"
 )
 # A command on its own. A note in it can hold anything, a quote too.
 _ALONE: Final = re.compile(
-    r"\A(harness (?:work|verify|land|consult|ui))(?= )(?!.*--workspace)", re.DOTALL
+    r"\A(harness (?:work|verify|land|consult|ui|radar))(?= )(?!.*--workspace)",
+    re.DOTALL,
 )
 # The members of a result whose text this program wrote. Titles, notes, a reviewer's
 # words and what a test printed are somebody else's, and stay as they are.
@@ -167,6 +179,23 @@ def run_radar(argv: Sequence[str]) -> int:
     )
     who_p.add_argument(
         "paths", nargs="*", help="Optional path(s) to look up active Radar owners for."
+    )
+    who_p.add_argument(
+        "--commit",
+        nargs="+",
+        default=[],
+        help="Where these commits were made, on which branches they lie, who handed them in and which landing brought them. A range works too, such as origin/main..abc1234, and MACHINE:BRANCH for a branch of another machine.",
+    )
+    who_p.add_argument(
+        "--work",
+        default="",
+        metavar="ITEM",
+        help="With --commit: the item that asks. Its own lines are marked.",
+    )
+    who_p.add_argument(
+        "--get",
+        action="store_true",
+        help="With --commit: bring these commits here from the shared place, whole and each under a name of its own. No branch and no file changes.",
     )
 
     claim = sub.add_parser(
@@ -414,6 +443,38 @@ def run_radar(argv: Sequence[str]) -> int:
             )
         return 0
 
+    if action == "who" and (opts.commit or opts.work or opts.get):
+        from harness_core import screen, shared_get, who_has
+
+        if opts.paths or not opts.commit:
+            cli.error("--commit takes commits alone, and --work goes with it")
+        words = shared_get.words_of(config, opts.commit)
+        if opts.get and any(".." in word for word in words):
+            cli.error("--get takes no range. The last commit of it brings the others")
+        try:
+            found = who_has.listing(config, ws, words, opts.work)
+        except HarnessError as exc:
+            if exc.code != "work_item_not_found":
+                raise
+            cli.error(f"there is no item {opts.work!r} in this workspace")
+        there = shared_get.ask(config, ws, found, words, opts.get)
+        found["there"] = there
+        open_ = bool(found["unread"] or found["shut"])
+        if there:
+            known = {word for repo in there["repos"] for word in repo["ends"]}
+            known |= {*(there["got"] or ())}
+            found["unknown"] = [one for one in found["unknown"] if one not in known]
+            open_ |= bool(there["why"] or there["unread"] or there["shut"])
+        if as_json:
+            print(json.dumps(screen.data({"workspace": str(ws), **found})))
+        else:
+            lines = who_has.lines_of(found)
+            print("\n".join(lines + (shared_get.lines_of(there, ws) if there else [])))
+        missing = (
+            found["unknown"] or opts.get and not (there and {*words} <= {*there["got"]})
+        )
+        return 1 if missing or open_ else 0
+
     # who <path...> lookup mode
     who_paths = list(getattr(opts, "paths", ()) or ())
     if action == "who" and who_paths:
@@ -470,7 +531,9 @@ def run_radar(argv: Sequence[str]) -> int:
                     print(f"  {row['path']}: {desc}")
                 for one in cast(list[dict[str, Any]], row["changing"]):
                     where = ", ".join(one["places"]) or "the file"
-                    way = neighbours.send(one["environment"], one["thread"])
+                    way = neighbours.send(
+                        one["environment"], one["thread"], one["state"]
+                    )
                     way = "finished, don't write there" if one["finished"] else way
                     print(
                         f"    {neighbours.called(one)} on {one['machine']} changes {where} · {way}"
@@ -519,6 +582,7 @@ def run_brief(argv: Sequence[str]) -> int:
         print(json.dumps({"brief": text, "snapshot": data}))
     elif text:
         print(text)
+        radar.shown(config, data)
     return 0
 
 
@@ -662,16 +726,18 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 "No target paths provided and no active Radar claims for this thread.",
             )
             return 2
-        if (
-            report["leak_hits"]
-            or report["comparison_errors"]
-            or any(r["category"] == "leak" for r in report["older_findings"])
-        ):
-            print(
-                "Refusing to emit review packet while leak hits are present. Fix leaks first."
-            )
+        if report["comparison_errors"]:
+            print("Refusing to emit review packet, because these files could not be compared:")  # fmt: skip
+            print("".join(f"  {screen.line(one)}\n" for one in report["comparison_errors"]), end="")  # fmt: skip
             return 3
-        print(radar.build_review_packet(ws, report))
+        try:
+            print(radar.build_review_packet(ws, report, rules=scan.ruleset(ws)))
+        except change_shown.Held as exc:
+            print("Refusing to emit review packet while leak hits are present. Fix leaks first:")  # fmt: skip
+            for hit in exc.hits[:10]:
+                where = f"{screen.name(str(hit['path']))}:{hit['line']}" if hit["line"] else screen.name(str(hit["path"]))  # fmt: skip
+                print(f"  {where} ({hit['pattern']})")
+            return 3
         return 0 if report["ok"] else 3
     if opts.json:
         print(json.dumps(report))
@@ -724,6 +790,15 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
                 f"    fix: {sf['fix']}"
             )
+        for one in report["calls"]["broken"][:10]:
+            what = screen.line(f"{one['method']} {one['call_path']}".strip())
+            print(
+                f"  [call] {screen.name(one['file'])}:{one['line']} calls {what}. With this change the server has no such address."
+            )
+        if (more := len(report["calls"]["broken"]) - 10) > 0:
+            print(f"  [call] … and {more} more")
+        if report["calls"]["unread"]:
+            print(f"  [call] Not compared: {report['calls']['unread']}")
         for step in cast(list[dict[str, Any]], report.get("steps", [])):
             if not step.get("ok"):
                 print(
@@ -951,8 +1026,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(
                 f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
             )
-        for path in report.get("untested", []):
-            print(f"  [untested] {path}")
         _print_import_gaps(report["import_gaps"], opts.no_tests)
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")

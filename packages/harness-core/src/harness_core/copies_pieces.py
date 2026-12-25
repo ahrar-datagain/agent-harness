@@ -1,0 +1,742 @@
+"""What counts as unfinished work in one repository, and what each piece of it changed. It only reads. Only `ask_servers` asks
+somebody else, and only whoever calls it decides that.
+
+A piece is a branch, a stash, a folder without a branch, or an old state that the project keeps under a name. The files of a
+folder that are in no commit yet belong to its piece. A commit counts as finished only if it is in a lasting line of the
+server. Nothing is left out because it has landed here or is inside another branch.
+
+A repository that lies inside this one as a submodule has work of its own, so whoever asks is told where it lies
+(`Work.inside`). Here only the commit is noted that it stands on.
+
+Several branches can stand on commits that they share and that the server lacks. Those are written down once, as the common
+line, and each piece holds only what comes on top of it, so that a hundred branches do not repeat the same files.
+
+The number of Git's processes does not depend on how many commits or files there are. Each checkout costs two, for what Git
+knows in it and what is open, and up to three more if Git was told not to look at some files (`hidden_files.py`). Every
+`AT_ONCE` comparisons cost one, and whatever cannot be read costs a few, so that all the others can."""
+
+import hashlib
+import os
+import re
+from collections import Counter, defaultdict
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from graphlib import TopologicalSorter
+from itertools import batched
+from pathlib import Path
+from typing import Final, NamedTuple
+
+from harness_core import hidden_files, own_changes, parity
+from harness_core.copies_allowed import PART
+from harness_core.errors import HarnessError
+from harness_core.leak.model import LeakError
+from harness_core.leak.repository import OID, git, lines, within
+
+SHARED: Final = 5
+"""A commit on which so many branches stand belongs to the common line and to none of them."""
+STATUS_S: Final = 60.0
+
+BRANCH: Final = "branch"
+STASH: Final = "stash"
+FOLDER: Final = "folder"
+OLD: Final = "old state"
+
+STAGED: Final = "staged"
+UNDER: Final = "under"
+UNTRACKED: Final = "in no commit"
+
+_HEADS: Final = "refs/heads/"
+_REMOTES: Final = "refs/remotes/"
+_STASH: Final = "refs/stash"
+_MAIN: Final = ("main", "master")
+ASKED: Final = "asked"
+FETCHED: Final = "fetched"
+TOLD: Final = "told"
+"""How it is known where a lasting line stands: the server said it, a fetch brought it here, or somebody said it."""
+_BUSY: Final = {
+    "rebase-merge": "a rebase",
+    "rebase-apply": "a rebase",
+    "MERGE_HEAD": "a merge",
+    "CHERRY_PICK_HEAD": "a cherry-pick",
+    "REVERT_HEAD": "a revert",
+}
+
+
+class Commit(NamedTuple):
+    tree: str
+    parents: tuple[str, ...]
+    when: int
+    said: str
+
+
+class Row(NamedTuple):
+    """One file that is another one than before, with how Git marks it and its number, now and before. Both are empty where
+    there is no such file."""
+
+    path: str
+    mode: str
+    oid: str
+    was: str = ""
+    before: str = ""
+
+
+class Open(NamedTuple):
+    """A file that is in no commit yet: what became of it, and how Git marks it and its number in the last commit. The next
+    two are given only for what was staged and has been changed again since."""
+
+    path: str
+    how: str
+    was: str = ""
+    before: str = ""
+    mode: str = ""
+    oid: str = ""
+    stands: str | None = None
+    """Of a submodule the commit that it stands on. Empty if nobody can say it."""
+
+
+NEW: Final = "new"
+CHANGED: Final = "changed"
+GONE: Final = "deleted"
+CONFLICT: Final = "in conflict"
+
+
+@dataclass
+class Checkout:
+    at: Path
+    head: str
+    """Empty before the first commit."""
+    branch: str
+    files: list[Open] = field(default_factory=list[Open])
+    busy: str = ""
+    trouble: str = ""
+    inside: list[Path] = field(default_factory=list[Path])
+    """The submodules that are checked out in it."""
+
+
+type Pair = tuple[str, str]
+"""Two trees: before and after."""
+
+
+@dataclass
+class Piece:
+    kind: str
+    name: str
+    tip: str
+    stands: str
+    """The commit below its own ones: one of the server or of the common line. Empty if there is none."""
+    base: str
+    """The newest commit of the server below it. Empty if there is none."""
+    when: float
+    pair: Pair
+    under: Pair = ("", "")
+    """For a stash that was made on commits of its own: those commits. Then `pair` is only what was put aside."""
+    own: list[str] = field(default_factory=list[str])
+    """Its own commits, the newest first."""
+    aside: list[tuple[str, Row]] = field(default_factory=list[tuple[str, Row]])
+    """What a stash holds beside its files: those of the commits that it was made on, other versions that were staged, and
+    files that were in no commit."""
+    lost: list[str] = field(default_factory=list[str])
+    """Which of these cannot be read, because Git lacks a part of them."""
+    checkout: Checkout | None = None
+
+
+class Line(NamedTuple):
+    """A commit of the common line that something stands on. It holds only what comes on top of the next one below, so that
+    the same files are not written down again for each."""
+
+    stands: str
+    """The next one below, of the common line or of the server. Empty if there is none."""
+    base: str
+    """The newest commit of the server below it."""
+    pair: Pair
+    own: list[str]
+    """The commits in between, the newest first."""
+
+
+class Stand(NamedTuple):
+    """Where a lasting line stands, as far as this machine knows."""
+
+    oid: str
+    when: float
+    """When the server said it, when a fetch last moved the line here, or when somebody said it. 0 if Git doesn't know."""
+    how: str
+
+
+class Known(NamedTuple):
+    """What is known of the servers beside what was fetched."""
+
+    lines: Mapping[str, tuple[str, float]] = {}
+    """Where each line stood when its server was last asked for it, and when that was. Empty if the server had no such line."""
+    told: Mapping[str, float] = {}
+    """Commits of which somebody said that they are at the server, and when."""
+
+
+@dataclass
+class Work:
+    """The unfinished work of one repository at one moment."""
+
+    repo: Path
+    commits: dict[str, Commit]
+    pieces: list[Piece]
+    shared: dict[str, Line]
+    """The common line, from the server up."""
+    server: dict[str, Stand]
+    """The lasting lines that this machine knows, by name."""
+    lost: list[str]
+    """What cannot be read, because Git lacks a part of it."""
+    held: int
+    """Old states that the server has already, or that are the commit of another piece."""
+    others: dict[str, int]
+    """Names of other kinds, and how many there are. They are only counted."""
+    reached: set[str]
+    """Of the commits that somebody remembers those that are at the server now."""
+    moved: dict[str, str]
+    """Lines that the server has moved on to a commit that is not here. Nobody knows what it still has, so nothing below
+    counts as finished because of them."""
+    stale: set[str]
+    """Where those lines stood when they were last fetched."""
+    inside: list[Path]
+    """The submodules that are checked out somewhere in it. Each is a repository of its own."""
+
+
+# --- questions to Git ---------------------------------------------------------------------------------------------------
+
+
+def number(data: bytes, long: bool) -> str:
+    """The number that Git gives a file. Some repositories have longer ones."""
+    kind = hashlib.sha256 if long else hashlib.sha1
+    return kind(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def failed(why: str) -> LeakError:
+    return LeakError("leak_git_failed", rule="G.2", detail={"reason": why})
+
+
+_NOBODY: Final = "000000"
+AT_ONCE: Final = 200
+
+
+def _rows(raw: str, at: int) -> tuple[list[Row], int]:
+    """The files of one comparison, and where the next one begins."""
+    found: list[Row] = []
+    while raw.startswith(":", at):
+        about, path, at = _until(raw, at)
+        was, mode, before, oid, _ = about[1:].split(" ")
+        now = ("", "") if mode == _NOBODY else (mode, oid)
+        then = ("", "") if was == _NOBODY else (was, before)
+        found.append(Row(path, *now, *then))
+    return found, at
+
+
+def _until(raw: str, at: int) -> tuple[str, str, int]:
+    first = raw.index("\0", at)
+    second = raw.index("\0", first + 1)
+    return raw[at:first], raw[first + 1 : second], second + 1
+
+
+def changes(
+    repo: Path, pairs: Iterable[Pair]
+) -> Generator[tuple[Pair, list[Row] | None]]:
+    """The files in which each two trees differ. Nothing for two that Git cannot compare, because it lacks a part of them."""
+    for these in batched(sorted({*pairs}), AT_ONCE):
+        yield from _changes(repo, these)
+
+
+def _changes(
+    repo: Path, pairs: Sequence[Pair]
+) -> Generator[tuple[Pair, list[Row] | None]]:
+    how = "diff-tree", "--stdin", "-r", "--raw", "--no-renames", "--no-abbrev", "-z"
+    data = "".join(f"{a} {b}\n" for a, b in pairs).encode()
+    try:
+        raw, at = own_changes.ask(repo, *how, data=data), 0
+    except LeakError:
+        if len(pairs) == 1:
+            yield pairs[0], None
+            return
+        # One that is broken hides none of the others.
+        half = len(pairs) // 2
+        yield from _changes(repo, pairs[:half])
+        yield from _changes(repo, pairs[half:])
+        return
+    for pair in pairs:
+        head = " ".join(pair) + "\n"
+        found = None
+        # Without the tree itself Git goes on with the next two and says nothing of these.
+        if raw.startswith(head, at):
+            found, at = _rows(raw, at + len(head))
+        yield pair, found
+    if at != len(raw):
+        raise failed("protocol")
+
+
+# --- names, commits and folders -------------------------------------------------------------------------------------------
+
+
+def _servers(repo: Path, mine: Collection[str]) -> list[str]:
+    """The remotes that are a server. A folder is none, wherever it lies, and neither is one of our own machines (`mine`) or
+    this one: what only stands there is not safe yet."""
+    found: list[str] = []
+    ours = {one.casefold() for one in mine}
+    for row in own_changes.ask(repo, "remote", "-v").splitlines():
+        name, _, where = row.partition("\t")
+        at, _, way = where.rpartition(" (")
+        host = re.match(
+            r"(?:(?:https?|ssh|git)://(?:[^@/]*@)?([^:/]+)(?::\d+)?/|(?:[^@/:]*@)?([^:/]+):(?![/~]))[^/~]",
+            at,
+        )
+        its = (host[1] or host[2]).casefold() if host else ""
+        if way.startswith("fetch") and its not in ours and not _HERE.fullmatch(its):
+            found.append(name)
+    return found
+
+
+_HERE: Final = re.compile(r"|localhost(\.localdomain)?|127(\.\d+){3}|0\.0\.0\.0")
+
+
+def _wanted(servers: Collection[str], lasting: Collection[str]) -> set[str]:
+    """The names of the lines that last: the main one of each server, and those that somebody names."""
+    named = {one.removeprefix(_REMOTES) for one in lasting}
+    return {f"{at}/{line}" for at in servers for line in _MAIN} | {
+        one for one in named if one.partition("/")[0] in servers
+    }
+
+
+def ask_servers(
+    repo: Path, lasting: Collection[str], mine: Collection[str]
+) -> tuple[dict[str, str], list[str]]:
+    """Where the lasting lines stand at the servers at this moment, and which servers did not answer. A line that its server
+    does not have stands nowhere. Nothing is fetched, and nobody is asked for a password."""
+    servers = _servers(repo, mine)
+    wanted = _wanted(servers, lasting)
+    env = parity.git_environment(repo)
+    del env["GIT_ALLOW_PROTOCOL"]
+    if allowed := os.environ.get("GIT_ALLOW_PROTOCOL"):
+        env["GIT_ALLOW_PROTOCOL"] = allowed
+    env |= {"GIT_ASKPASS": "false", "SSH_ASKPASS": "false"}
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    found: dict[str, str] = {}
+    silent: list[str] = []
+    for at in servers:
+        begin = f"{at}/"
+        refs = {
+            _HEADS + one.removeprefix(begin): one
+            for one in wanted
+            if one.startswith(begin)
+        }
+        try:
+            raw = git(repo, "ls-remote", "--refs", "--", at, *sorted(refs), env=env)
+        except HarnessError:
+            silent.append(at)
+            continue
+        found |= dict.fromkeys(refs.values(), "")
+        for row in raw.decode(errors="replace").splitlines():
+            oid, _, ref = row.partition("\t")
+            if ref in refs and OID.fullmatch(oid):
+                found[refs[ref]] = oid
+    return found, silent
+
+
+def _fetched(repo: Path, line: str) -> float:
+    """When a fetch last moved this line here. 0 if Git doesn't say it. A fetch that brings nothing new leaves no trace."""
+    how = "log", "-g", "-1", "--date=unix", "--format=%gd", _REMOTES + line, "--"
+    said = re.search(r"@\{(\d+)", own_changes.ask(repo, *how))
+    return float(said[1]) if said else 0.0
+
+
+def behind(repo: Path, wanted: Collection[str]) -> dict[str, str]:
+    """The commit behind each of these names or numbers. One that is not here has none."""
+    asked_ = sorted({*wanted})
+    if not asked_:
+        return {}
+    data = "".join(f"{one}^{{commit}}\n" for one in asked_).encode()
+    said = own_changes.ask(repo, "cat-file", "--batch-check", data=data).splitlines()
+    return {
+        one: row.split()[0]
+        for one, row in zip(asked_, said, strict=True)
+        if row.split()[1:2] == ["commit"]
+    }
+
+
+_ONE: Final = "%m%H%x01%T%x01%P%x01%ct%x01%B"
+
+
+def _walk(
+    repo: Path, tips: Sequence[str], server: Collection[str]
+) -> tuple[dict[str, Commit], set[str], set[str]]:
+    """The commits behind these tips that the server lacks, those of the server right below them, and which of the tips
+    cannot be read. For these a half is asked at a time, so one that is broken hides none of the others."""
+    if not tips:
+        return {}, set(), set()
+    data = lines([*tips, *("^" + one for one in sorted(server))])
+    how = ("log", "--stdin", "-z", "--boundary", "--no-show-signature")
+    try:
+        raw = own_changes.ask(repo, *how, f"--format={_ONE}", data=data)
+    except LeakError:
+        if len(tips) == 1:
+            return {}, set(), {*tips}
+        half = len(tips) // 2
+        one = _walk(repo, tips[:half], server)
+        two = _walk(repo, tips[half:], server)
+        return one[0] | two[0], one[1] | two[1], one[2] | two[2]
+    found: dict[str, Commit] = {}
+    edge: set[str] = set()
+    for entry in raw.split("\0")[:-1]:
+        oid, tree, parents, when, said = entry.split("\1", 4)
+        found[oid[1:]] = Commit(tree, tuple(parents.split()), int(when), said.strip())
+        if oid.startswith("-"):
+            edge.add(oid[1:])
+    return found, edge, set()
+
+
+def _open(checkout: Checkout) -> None:
+    """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
+    at = checkout.at
+    rows = own_changes.ask(at, *hidden_files.LISTED).split("\0")
+    # Git can also know of a submodule that is not here.
+    parts = (row.partition("\t")[2] for row in rows if row[2:].startswith(PART))
+    checkout.inside = [at / one for one in parts if os.path.lexists(at / one / ".git")]
+    how = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
+    with hidden_files.shown(at, hidden_files.marked(at, rows)) as env:
+        raw = own_changes.ask(at, *how, "--ignore-submodules=dirty", env=env)
+    found: dict[str, Open] = {}
+    for row in raw.split("\0"):
+        match row[:1]:
+            case "1":
+                _, xy, _, was, staged, mode, before, oid, path = row.split(" ", 8)
+                how = GONE if mode == _NOBODY else CHANGED if before.strip("0") else NEW
+                then = (was, before) if before.strip("0") else ("", "")
+                twice = "." not in xy and staged != _NOBODY
+                also = (staged, oid) if twice else ("", "")
+                stands = _head(checkout.at / path) if mode == PART else None
+                found[path] = Open(path, how, *then, *also, stands)
+            case "u":
+                _, _, _, _, was, _, _, _, before, _, path = row.split(" ", 10)
+                then = (was, before) if before.strip("0") else ("", "")
+                found[path] = Open(path, CONFLICT, *then)
+            case "?":
+                path = row[2:]
+                # It is gone in the index only.
+                then = (found[path].was, found[path].before) if path in found else ()
+                found[path] = Open(path, CHANGED if any(then) else NEW, *then)
+            case _:
+                pass
+    checkout.files = [*found.values()]
+
+
+def _head(at: Path) -> str:
+    """The commit that a submodule stands on. Empty if nobody can say it."""
+    try:
+        return own_changes.ask(at, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    except HarnessError:
+        return ""
+
+
+def _checkouts(repo: Path) -> list[Checkout]:
+    found: list[Checkout] = []
+    how = "rev-parse", "--path-format=absolute", "--git-common-dir"
+    store = Path(own_changes.ask(repo, *how).rstrip("\n")).resolve()
+    # Of a submodule Git names the folder in which it keeps it, and not the one with its files.
+    for row in parity.worktrees(repo if store.name == ".git" else store):
+        branch = row.get("branch", "").removeprefix(_HEADS)
+        at = Path(row["worktree"])
+        at = repo if at == store else at
+        one = Checkout(at, row.get("HEAD", "").strip("0") and row["HEAD"], branch)
+        found.append(one)
+        try:
+            inside = at / ".git"
+            if not inside.is_dir():
+                inside = at / inside.read_text().removeprefix("gitdir: ").strip()
+            busy = (said for name, said in _BUSY.items() if (inside / name).exists())
+            one.busy = next(busy, "")
+            with within(STATUS_S):
+                _open(one)
+        except (HarnessError, OSError, ValueError) as exc:
+            one.trouble = "the folder is gone" if not at.exists() else _why(exc)
+    return found
+
+
+def _why(exc: Exception) -> str:
+    if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
+        return "no answer in time"
+    return "it could not be read"
+
+
+# --- one repository -------------------------------------------------------------------------------------------------------
+
+
+def _empty(like: str) -> str:
+    """The number of a tree without files. Git knows it in every repository."""
+    if len(like) == 64:
+        return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _below(
+    commits: Mapping[str, Commit], order: Iterable[str], these: Collection[str]
+) -> dict[str, str]:
+    """For each commit the newest one of `these` that it stands on or is. A comparison with any of them would bring back the
+    same files, and with the newest one it is the shortest."""
+    found: dict[str, str] = {}
+    for oid in order:
+        if oid in these:
+            found[oid] = oid
+            continue
+        if best := _newest(commits, found, commits[oid].parents):
+            found[oid] = best
+    return found
+
+
+def _newest(
+    commits: Mapping[str, Commit], under: Mapping[str, str], parents: Iterable[str]
+) -> str:
+    these = (under[one] for one in parents if one in under)
+    return max(these, key=lambda one: commits[one].when, default="")
+
+
+def _own(commits: Mapping[str, Commit], tip: str, not_: Collection[str]) -> list[str]:
+    has, todo = set[str](), [tip]
+    while todo:
+        if (oid := todo.pop()) in commits and oid not in has and oid not in not_:
+            has.add(oid)
+            todo += commits[oid].parents
+    return sorted(has, key=lambda oid: (oid != tip, -commits[oid].when, oid))
+
+
+def read(
+    repo: Path,
+    lasting: Collection[str] = (),
+    old: Collection[str] = (),
+    known: Known = Known(),
+    mine: Collection[str] = (),
+    was: Collection[str] = (),
+) -> Work:
+    """The unfinished work of the repository whose main folder this is.
+
+    `lasting` are the lines of the server that last, beside its main one, such as `origin/next`. `old` are the beginnings of
+    names that keep old states. `mine` are the addresses of our own machines, and `was` are commits that were unfinished
+    earlier."""
+    raw = own_changes.ask(repo, "for-each-ref", "--format=%(objectname) %(refname)")
+    refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    servers = _servers(repo, mine)
+    wanted = _wanted(servers, lasting)
+    here = {one: refs[_REMOTES + one] for one in wanted if _REMOTES + one in refs}
+    said = {one: known.lines[one] for one in wanted if one in known.lines}
+    begins = tuple(one.rstrip("/") + "/" for one in old)
+    olds = {
+        name: oid for name, oid in refs.items() if begins and name.startswith(begins)
+    }
+    heads = {
+        name.removeprefix(_HEADS): oid
+        for name, oid in refs.items()
+        if name.startswith(_HEADS)
+    }
+    stashes: list[str] = []
+    if _STASH in refs:
+        kept = own_changes.ask(repo, "rev-list", "--walk-reflogs", _STASH).split()
+        stashes = list(dict.fromkeys([refs[_STASH], *kept]))
+    folders = _checkouts(repo)
+
+    at = behind(
+        repo,
+        {*heads.values(), *olds.values(), *stashes, *known.told, *was}
+        | {*here.values(), *(oid for oid, _ in said.values() if oid)}
+        | {one.head for one in folders if one.head},
+    )
+    server: dict[str, Stand] = {}
+    moved: dict[str, str] = {}
+    news = 0.0
+    for one in sorted(wanted):
+        oid, asked = said.get(one, ("", -1.0))
+        got = at.get(here.get(one, ""), "")
+        when = _fetched(repo, one) if got else -1.0
+        # What a fetch brought before the server was asked is out of date. Work that the server has dropped since then would
+        # count as safe.
+        if got and when > asked:
+            server[one] = Stand(got, when, FETCHED)
+        elif oid in at:
+            server[one] = Stand(at[oid], asked, ASKED)
+        elif oid:
+            moved[one] = oid
+        news = max(news, when, asked)
+    for one, when in known.told.items():
+        # Somebody can say it for a machine that knows no server. As soon as the server itself says something, that counts.
+        if one in at and when > news:
+            server[f"commit {at[one][:12]}"] = Stand(at[one], when, TOLD)
+    tips = {at[one] for one in (*heads.values(), *stashes) if one in at}
+    tips |= {at[one.head] for one in folders if one.head in at}
+    states = {at[oid]: name for name, oid in sorted(olds.items()) if oid in at}
+    before = {at[one] for one in was if one in at}
+    commits, edge, broken = _walk(
+        repo, sorted({*tips, *states, *before}), {one.oid for one in server.values()}
+    )
+    order = [
+        *TopologicalSorter({a: b.parents for a, b in commits.items()}).static_order()
+    ]
+    order = [oid for oid in order if oid in commits]
+
+    has: dict[str, int] = defaultdict(int)
+    for bit, name in enumerate(heads):
+        has[at.get(heads[name], "")] |= 1 << bit
+    for oid in reversed(order):
+        for parent in commits[oid].parents:
+            has[parent] |= has[oid]
+    # Where a line stood that the server has moved on is written down once for all, however few stand on it: it can be the
+    # whole project.
+    stale = {at[here[one]] for one in moved if here.get(one) in at}
+    common = {
+        oid
+        for oid in order
+        if oid not in edge and (has[oid].bit_count() >= SHARED or oid in stale)
+    }
+    base = _below(commits, order, edge)
+    ends = edge | common
+    near = _below(commits, order, ends)
+
+    def tree(oid: str, like: str) -> str:
+        return commits[oid].tree if oid in commits else _empty(like)
+
+    def piece(
+        kind: str, name: str, tip: str, checkout: Checkout | None = None
+    ) -> Piece:
+        if tip not in commits or tip in edge:
+            # Without a commit of its own it stands where the server is.
+            below = "" if tip in broken else tip
+            return Piece(kind, name, tip, below, below, 0, ("", ""), checkout=checkout)
+        below = near.get(tip, "")
+        pair = tree(below, tip), commits[tip].tree
+        # What a stash keeps in commits beside the one with the files is no work of its own.
+        not_ = ends | {*commits[tip].parents[1:]} if kind == STASH else ends
+        own = [tip] if kind == OLD else _own(commits, tip, not_)
+        when = commits[tip].when
+        its = base.get(tip, "")
+        made = commits[tip].parents[0] if kind == STASH else below
+        under = ("", "")
+        if made != below and made in commits:
+            on = commits[made].tree
+            under, pair = (pair[0], on), (on, pair[1])
+        return Piece(
+            kind, name, tip, below, its, when, pair, under, own, checkout=checkout
+        )
+
+    def lacks(oid: str) -> bool:
+        """Whether the server has it. Of one that cannot be read nobody knows."""
+        return oid in commits and oid not in edge
+
+    pieces: list[Piece] = []
+    lost: list[str] = []
+    by_branch: dict[str, Checkout] = {}
+    alone: list[Checkout] = []
+    for one in folders:
+        if one.branch in heads and one.branch not in by_branch:
+            by_branch[one.branch] = one
+        else:
+            alone.append(one)
+
+    def unread(oid: str) -> bool:
+        return oid not in at or at[oid] in broken
+
+    for name, oid in sorted(heads.items()):
+        folder = by_branch.get(name)
+        if unread(oid):
+            lost.append(f"branch {name}")
+        busy = folder and (folder.files or folder.busy or folder.trouble)
+        if busy or not unread(oid) and lacks(at[oid]):
+            pieces.append(piece(BRANCH, name, at.get(oid, ""), folder))
+    whole = {one.tip for one in pieces}
+    for one in alone:
+        if one.head and unread(one.head):
+            lost.append(f"folder {one.at}")
+        tip = at.get(one.head, "")
+        # Of a branch only the last commit is copied. So one that is merely below a branch is in no other piece.
+        if one.files or one.busy or one.trouble or lacks(tip) and tip not in whole:
+            pieces.append(piece(FOLDER, str(one.at), tip, one))
+            whole.add(tip)
+    for oid in stashes:
+        if unread(oid):
+            lost.append(f"stash {oid[:12]}")
+        elif lacks(at[oid]):
+            pieces.append(piece(STASH, oid[:12], at[oid]))
+    held = 0
+    whole = {one.tip for one in pieces}
+    for oid, name in states.items():
+        if oid in broken:
+            lost.append(name)
+        elif oid in whole or not lacks(oid):
+            held += 1
+        else:
+            pieces.append(piece(OLD, name, oid))
+    lost += [name for name, oid in olds.items() if oid not in at]
+    _aside(repo, commits, [one for one in pieces if one.kind == STASH])
+
+    stood = {one.stands for one in pieces} & common
+    under = _below(commits, order, edge | stood)
+
+    def line(oid: str) -> Line:
+        stands = _newest(commits, under, commits[oid].parents)
+        pair = tree(stands, oid), commits[oid].tree
+        return Line(
+            stands, base.get(oid, ""), pair, _own(commits, oid, edge | stood - {oid})
+        )
+
+    # Each comes after the one that it stands on.
+    shared = {oid: line(oid) for oid in order if oid in stood}
+    counted = _HEADS, _REMOTES, _STASH, *begins
+    others = Counter(
+        "/".join(name.split("/")[:2]) for name in refs if not name.startswith(counted)
+    )
+    others |= Counter(
+        _REMOTES + name.removeprefix(_REMOTES).partition("/")[0]
+        for name in refs
+        if name.startswith(_REMOTES)
+        and name.removeprefix(_REMOTES).partition("/")[0] not in servers
+    )
+    reached = {oid for oid in before - broken if not lacks(oid)}
+    return Work(
+        repo,
+        commits,
+        pieces,
+        shared,
+        server,
+        lost,
+        held,
+        dict(others),
+        reached,
+        moved,
+        stale,
+        [at for one in folders for at in one.inside],
+    )
+
+
+def _aside(repo: Path, commits: Mapping[str, Commit], stashes: Sequence[Piece]) -> None:
+    """What `git stash` keeps in commits beside the one with the files."""
+    staged: dict[str, tuple[Pair, Pair]] = {}
+    loose: dict[str, Pair] = {}
+    for one in stashes:
+        # The commit that it was made on, what was staged, and what was in no commit.
+        parents = [*commits[one.tip].parents, "", ""]
+        _, index, new, *_ = parents
+        trees = [commits[oid].tree if oid in commits else "" for oid in parents]
+        if index in commits and parents[0] in commits:
+            staged[one.tip] = (trees[0], trees[1]), (commits[one.tip].tree, trees[1])
+        if new in commits:
+            loose[one.tip] = _empty(new), trees[2]
+    pairs = {pair for two in staged.values() for pair in two} | {*loose.values()}
+    pairs |= {one.under for one in stashes if any(one.under)}
+    found = dict(changes(repo, pairs))
+    for one in stashes:
+
+        def rows(where: str, pair: Pair, one: Piece = one) -> list[Row]:
+            if (these := found[pair]) is None and where not in one.lost:
+                one.lost.append(where)
+            return these or []
+
+        if any(one.under):
+            one.aside += [(UNDER, row) for row in rows(UNDER, one.under)]
+        if one.tip in staged:
+            since, other = (rows(STAGED, pair) for pair in staged[one.tip])
+            again = {row.path for row in other}
+            one.aside += [
+                (STAGED, row) for row in since if row.path in again and row.oid
+            ]
+        if one.tip in loose:
+            one.aside += [(UNTRACKED, row) for row in rows(UNTRACKED, loose[one.tip])]

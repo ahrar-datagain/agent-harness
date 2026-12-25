@@ -7,12 +7,13 @@ import re
 import sqlite3
 import stat
 from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
+from harness_core import files
 from harness_core.catalog import EFFORT_IDS, answers, credited, valid_selector
 from harness_core.errors import HarnessError
 
@@ -88,6 +89,11 @@ def _check_shape(db: sqlite3.Connection, columns: _Columns, indexes: _Indexes) -
             raise HarnessError("t3_run_schema")
 
 
+_fits: set[tuple[object, ...]] = set()
+"""Which form was looked at already in this program. T3 counts each change of its tables up, so an old answer never stands for a
+new form."""
+
+
 def _deny(*_: object) -> int:
     return sqlite3.SQLITE_DENY
 
@@ -115,21 +121,37 @@ def _source() -> tuple[Path, os.stat_result]:
 @contextmanager
 def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]:
     path, info = _source()
-    with closing(
-        sqlite3.connect(
+    with files.connection(
+        path,
+        0.25,
+        lambda: sqlite3.connect(
             path.as_uri() + "?mode=ro", uri=True, timeout=0.25, cached_statements=0
-        )
+        ),
     ) as db:
         # SQLite accepts a pathname. Detect a replacement before the first query.
         if not os.path.samestat(info, _source()[1]):
             raise HarnessError("t3_run_source_missing")
+        db.set_authorizer(None)
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _check_shape(db, columns, indexes)
+        shape = (
+            *(
+                info.st_dev,
+                info.st_ino,
+                *db.execute("PRAGMA schema_version").fetchone(),
+            ),
+            *(repr(columns), repr(indexes)),
+        )
+        if shape not in _fits:
+            _check_shape(db, columns, indexes)
+            _fits.add(shape)
         # Initialize the built-in virtual table before denying DDL.
         db.execute("PRAGMA main.table_info(json_each)")
         yield db
+        db.set_authorizer(None)
+        db.rollback()
+        db.set_authorizer(_deny)
 
 
 @contextmanager
@@ -272,6 +294,29 @@ def models_at(
 def model_at(thread_id: str, instant: Instant) -> ModelAt | None:
     """Return the unique started run covering an aware instant or Unix second."""
     return next(iter(models_at([(thread_id, instant)]).values()), None)
+
+
+_SINCE = f"""
+    SELECT {_MODEL} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+     WHERE r.thread_id = ?1 AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
+       AND (r.completed_at IS NULL OR julianday(r.completed_at) >= julianday(?2))
+     ORDER BY r.ordinal
+"""
+
+
+def models_since(thread: str, instant: float) -> list[ModelAt | None]:
+    """Every model that has worked in this thread of this machine since then, the last one last. None for a run of which T3
+    doesn't say it.
+
+    T3 does not say which run has given the answer that it keeps of a delegated task: the first run of a new thread has no
+    ID of the task, and the record moves on with the thread. So whoever has to be sure looks at all of them."""
+    try:
+        when = datetime.fromtimestamp(instant, UTC).isoformat()
+        with reader() as db:
+            db.set_authorizer(_authorize)
+            return [_model(*row) for row in db.execute(_SINCE, (thread, when))]
+    except OSError, ValueError, OverflowError, sqlite3.Error, HarnessError:
+        return []
 
 
 _THREADS = "orchestration_v2_projection_threads"
@@ -422,6 +467,28 @@ def status() -> str:
         )
     except OSError:
         return "source_missing"
+
+
+_LIMIT = f"""
+    SELECT {_field("e", "$.failure.resetAt")} FROM {_ERRORS} e
+     WHERE e.thread_id = ?1 AND e.type='error' AND e.status='failed'
+       AND e.run_id = (SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+                        WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 1)
+       AND {_field("e", "$.failure.class")} = 'usage_limit'
+     ORDER BY e.updated_at DESC LIMIT 1
+"""
+
+
+def full_until(thread: str) -> float | None:
+    """When there is room again on the account whose limit has ended the last run of this thread of this machine. 0 if T3
+    does not know it, and None if that run did not end with a limit, whatever happened in it before."""
+    try:
+        with reader(ledger=True) as db:
+            db.set_authorizer(_sync_authorize)
+            row = db.execute(_LIMIT, (thread,)).fetchone()
+            return (_seconds(row[0]) or 0.0) if row else None
+    except OSError, ValueError, sqlite3.Error, HarnessError:
+        return None
 
 
 class Page(NamedTuple):
