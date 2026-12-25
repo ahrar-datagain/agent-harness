@@ -151,6 +151,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/watchdog.py" = [
   "tests/test_handoff_intervals.py", "tests/test_harness_v3.py",
 ]
+"packages/harness-core/src/harness_core/damaged_names.py" = ["tests/test_damaged_kinds.py", "tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/git_version.py" = [
   "tests/test_git_version.py",
 ]

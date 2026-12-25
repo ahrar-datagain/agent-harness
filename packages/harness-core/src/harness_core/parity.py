@@ -925,7 +925,7 @@ def resolve_line(
         if rest and line not in (*refs, *broken):
             return "", "unreadable"
         return line, "unreadable" if line in broken else "config"
-    if root_ref in broken:
+    if root_ref and root_ref in broken:
         return root_ref, "unreadable"
     if rest and root_ref and root_ref not in refs:
         return "", "unreadable"
@@ -1001,6 +1001,8 @@ def read_refs(
     repo: Path, unit: UnitRefs | None = None, *, decides: bool = False
 ) -> RefState:
     """For one landing or close, and for whoever else `decides` something by them, also what Git does not say itself."""
+    from harness_core import damaged_names
+
     # A close may already have read these to choose its source. Start
     # there so _recheck also sees a ref created during that choice.
     if unit and unit.initial and repo in unit.initial:
@@ -1008,8 +1010,10 @@ def read_refs(
     warned: list[str] = []
     raw = _refs(repo, warned)
     refs, upstreams = ref_inventory(repo, raw)
-    broken = _damaged(repo, warned, refs, decides or unit is not None)
-    return RefState(raw, refs, upstreams, worktrees(repo), broken)
+    trees = worktrees(repo)
+    broken = damaged_names.headless(trees)
+    broken |= _damaged(repo, warned, refs, decides or unit is not None)
+    return RefState(raw, refs, upstreams, trees, broken)
 
 
 @dataclass(frozen=True)
@@ -1218,9 +1222,11 @@ def _in_the_way(
     names, folders = named or (set[str](), set[str]())
     own = {REST, line, *names, *folders} if unit else broken.keys()
     look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
+    # Who knows no name of it can rely on nothing that is missing.
+    codes = {line: "line_missing", REST: "names_unreadable"}
     return [
         (
-            "line_missing" if ref == line else "name_unreadable",
+            codes.get(ref, "name_unreadable"),
             way.then or look,
             [shown(ref) or "?"],
             way.said,
@@ -1328,6 +1334,8 @@ def _scan(
         "worktrees": [],
         # How each branch comes back that Git cannot read, by its name.
         "damaged": {},
+        # Where there can be more than anybody sees.
+        "doubt": "",
         "issues": [],
     }
 
@@ -1357,7 +1365,10 @@ def _scan(
     status = cmd + "status --short --untracked-files=all"
     try:
         checked_checkout(repo, main=repo)
-        inventory, refs, upstreams, trees, broken = read_refs(repo, unit)
+        # A hook only shows, and has no time.
+        inventory, refs, upstreams, trees, broken = read_refs(
+            repo, unit, decides=not advisory
+        )
         root = trees[0]
         branch = root.get("branch", "")
         head = root.get("HEAD", "")
@@ -1386,8 +1397,9 @@ def _scan(
         for told in _in_the_way(repo, name, line, unit, trees, refs, broken):
             issue(*told[:3], message=told[3])
             result["damaged"][told[2][0]] = told[4]
+        result["doubt"] = str(broken.get("", ""))
         base = refs.get(line or "")
-        result.update(line=line, line_source=source, line_oid=base)
+        result.update(line=line or None, line_source=source, line_oid=base)
         if line in broken:
             result["line_source"] = "unreadable"
         elif not base or not line:
@@ -1843,6 +1855,7 @@ def _incomplete(issues: Sequence[Row]) -> bool:
         in {
             "parity_unsafe_checkout",
             "parity_line_missing",
+            "parity_names_unreadable",
             "parity_head_unknown",
             "parity_scan_failed",
             "parity_changed_during_scan",

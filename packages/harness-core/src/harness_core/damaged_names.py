@@ -8,7 +8,7 @@ whoever decides something asks that as well."""
 import os
 import re
 import shlex
-from collections.abc import Container, Iterable
+from collections.abc import Container, Iterable, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -143,6 +143,21 @@ def _checkout(repo: Path, name: str) -> tuple[str, Way]:
     except OSError, ValueError:
         pass
     return folder, checkout_way(folder, at)
+
+
+def headless(trees: Iterable[Mapping[str, str]]) -> dict[str, Way]:
+    """The linked checkouts whose own `HEAD` is damaged, as far as Git's list and the folders show it."""
+    found: dict[str, Way] = {}
+    for tree in trees:
+        folder = tree["worktree"]
+        if tree.get("HEAD", "0").strip("0") or {"branch", "bare"} & tree.keys():
+            continue
+        try:
+            slot = (Path(folder) / ".git").read_text().removeprefix("gitdir: ").strip()
+        except OSError, ValueError:
+            continue
+        found[folder] = checkout_way(folder, Path(folder, slot, "HEAD"))
+    return found
 
 
 def checkout_way(folder: str, head: Path) -> Way:

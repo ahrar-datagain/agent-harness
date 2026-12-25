@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import (
+    damaged_names,
     git_version,
     landings,
     merge_preview,
@@ -243,7 +244,7 @@ def _inventory(
     override = parity.line_override(policy, repo.name)
     line, _ = parity.resolve_line(refs, upstream, root_ref, override, broken)
     for ref in broken:
-        spelled = ref.removeprefix("refs/heads/").removeprefix(parity.REMOTE)
+        spelled = damaged_names.shown(ref) or "?"
         board.issue("tip", "name_unreadable", {"id": f"{name}/{spelled}"})
     remote = line.removeprefix(parity.REMOTE) if line else ""
     line_branch = remote.partition("/")[2]

@@ -39,6 +39,7 @@ from urllib.parse import urljoin, urlparse
 
 from harness_core import (
     colophon_tickets,
+    damaged_names,
     files,
     fs,
     parity,
@@ -525,7 +526,8 @@ def validate_deployment_lines(
                 next(iter(requested.values())), "ref_inventory_unavailable"
             )
         for line, option in requested.items():
-            if parity.REMOTE + line in broken:
+            hidden = damaged_names.REST in broken and parity.REMOTE + line not in refs
+            if parity.REMOTE + line in broken or hidden:
                 _environment_error(option, "unreadable_remote_line")
             if parity.REMOTE + line not in refs:
                 _environment_error(option, "unresolved_remote_line")
@@ -616,6 +618,7 @@ def deployments_asked(
                 asked.environments[key], asked.lines[key] = found, line
                 break
         # One that nobody can read could have the commit all the same.
+        could.append(damaged_names.REST)
         hidden = [str(way) for ref, way in broken.items() if ref in could]
         if key not in asked.environments and (hidden or not all(lines)):
             asked.unplaced[key] = named, ". ".join(hidden)

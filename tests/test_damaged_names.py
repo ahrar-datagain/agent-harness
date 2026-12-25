@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 
 from harness_core import (
     candidate,
+    gc,
     land,
     landings,
     move_code,
@@ -31,6 +33,7 @@ from harness_core import (
     work_scope,
     workspace_policy,
 )
+from harness_core.damaged_names import REST
 from harness_core.errors import HarnessError
 from harness_core.neighbours import CLASH
 
@@ -313,6 +316,106 @@ def test_no_landing_and_no_close_is_measured_by_a_damaged_line(
     # A sentence, and then the command.
     (said,) = [why for why in closed["reasons"] if "Git cannot read" in why]
     assert f" Git cannot read origin/main. Run `mv {file} " in said
+
+
+@pytest.fixture
+def doubt(day: Day) -> Iterator[str]:
+    """Nobody may open a folder of names. Git leaves out what is in it, and says nothing."""
+    git(day.root, "branch", "sub/hidden", "third")
+    folder = day.root / ".git/refs/heads/sub"
+    folder.chmod(0)
+    yield f"nobody knows which ones are missing: `git -C {day.root} refs verify`"
+    folder.chmod(0o700)
+
+
+def test_nothing_is_landed_while_names_can_be_missing(day: Day, doubt: str) -> None:
+    for apply in (False, True):
+        refused = land.land_branch(day.config, day.root, AUTHOR, "mine", apply=apply)
+        assert refused["verdict"] == "BLOCKED" and doubt in refused["apply_error"]
+    moved = land.fast_forward(day.config, day.root)
+    assert not moved["applied"] and doubt in moved["apply_error"]
+
+
+def test_nothing_is_closed_or_handed_over_while_names_can_be_missing(
+    day: Day, doubt: str
+) -> None:
+    closed = closes(day)
+    assert not closed["ok"] and doubt in " ".join(closed["reasons"])
+    with pytest.raises(work.LocalRefusal, match="item_source_unclear") as refused:
+        day.submit(day.folder("other"), "EX-2")
+    assert doubt in refused.value.said
+    asked = parity.leftovers_snapshot(day.config, day.root)
+    assert not asked["ready"] and not asked["complete"]
+    (issue,) = [i for i in asked["issues"] if "unreadable" in i["code"]]
+    assert issue["code"] == "parity_names_unreadable" and doubt in issue["message"]
+
+
+def test_nothing_is_removed_while_names_can_be_missing(day: Day) -> None:
+    folder = day.folder("done")
+    day.commit(folder, "of-done")
+    day.land("done")
+    day.publish(day.head(day.root))
+    git(day.root, "branch", "sub/hidden", "third")
+    (day.root / ".git/refs/heads/sub").chmod(0)
+    for whole in (False, True):
+        if whole:
+            (day.root / ".git/refs/heads/sub").chmod(0o700)
+        gc.cleanup_worktrees_and_branches(day.root, config=day.config, apply=True)
+        assert ("done" in git(day.root, "branch", "--list", "done")) is not whole
+        assert folder.exists() is not whole
+
+
+def test_a_hook_asks_for_nothing_more(day: Day, doubt: str) -> None:
+    said = parity.leftovers_snapshot(day.config, day.root, advisory=True)
+    assert not [i for i in said["issues"] if "unreadable" in i["code"]]
+
+
+def test_a_submodule_is_not_pushed_while_names_can_be_missing(root: Path) -> None:
+    git(root, "update-ref", LINE, "HEAD")
+    new = commit(root, "a.py", "A = 2")
+    folder = root / ".git/refs/remotes/origin"
+    folder.chmod(0)
+    broken: dict[str, parity.Way] = {}
+    # Without any remote branch it would count as pushed.
+    assert land.pushed([root], new, broken) is None and [*broken] == [REST]
+    folder.chmod(0o700)
+    broken.clear()
+    assert land.pushed([root], new, broken) is False and not broken
+
+
+def test_a_folder_whose_own_head_is_damaged_holds_up_only_its_own_item(
+    day: Day,
+) -> None:
+    other, mine = day.folder("other"), day.at / "mine"
+    for folder in (other, mine):
+        git(folder, "switch", "-q", "--detach")
+    (day.root / ".git/worktrees/other/HEAD").write_bytes(b"")
+    (code,) = issues(day)
+    assert code == "parity_name_unreadable"
+    assert ready(day)["verdict"] == "READY"
+    (day.root / ".git/worktrees/mine/HEAD").write_bytes(b"")
+    closed = closes(day)
+    assert not closed["ok"]
+    assert f"Git cannot read what {mine} stands on" in " ".join(closed["reasons"])
+
+
+def test_no_secret_in_a_damaged_name_is_shown_anywhere(day: Day) -> None:
+    name = "fix-ghp_" + "0123456789abcdef" * 2 + "0123"
+    git(day.root, "branch", name)
+    hurts(day.root, f"refs/heads/{name}")
+    row = move_code.describe(day.at / "mine", "one")
+    shown = [
+        parity.leftovers_snapshot(day.config, day.root),
+        radar.snapshot(day.config, day.root),
+        unit_board.observe(day.config, day.root),
+        move_code.stays(row, [name]),
+        ready(day),
+        closes(day),
+    ]
+    assert "ghp_" not in json.dumps(shown, default=str)
+    # Whoever names it themselves hears why there is no answer to it.
+    refused = land.land_branch(day.config, day.root, AUTHOR, name)
+    assert "not shown here" in refused["apply_error"]
 
 
 @pytest.mark.parametrize("setting", [False, True])

@@ -58,13 +58,32 @@ and cleanup can still use proven ancestry for independent branches.
 **A branch that Git cannot read is not one that is not there.** Its file can be
 empty after the power went off. Git then leaves the branch out of every list,
 and none of its commands repairs it while that file is there. The scan names it
-(`parity_name_unreadable`, or `parity_line_missing` where it is the line) with
-one command that brings it back. That command keeps the file as
-`.git/damaged-…` and takes the branch from Git's log, or fetches the line again.
+(`parity_name_unreadable`, or `parity_line_missing` where it is the line) and
+says how it comes back:
+
+- **Mostly with one command.** It keeps the file as `.git/damaged-…` and takes
+  the branch from Git's log, or fetches the line again. If the server does not
+  answer, it puts the damaged file back, so that nobody takes the line for one
+  that is not here. If only the right to read the file is missing, it is a
+  `chmod`. A second file such as `main 2`, which a copying program has made, gets
+  a name that Git allows if it has a commit.
+- **Without a command where one could lose work:** if Git's log does not say
+  where the branch stood. Without its file it can then go back to an older commit
+  that Git has packed. The answer says so, and `git fsck` names commits that no
+  branch has any more.
+- A name that can hold a secret is not shown. `git refs verify` names it.
+
 The workspace is not ready while there is such a branch. A landing, a close, a
 hand-in or a release candidate stops only where it depends on it: as its source,
 as its line, or as the branch that the root is on. None of them goes on with
 another line in its place.
+
+**Of some damage Git says nothing**: a folder of branches that nobody may open, or
+a damaged table of all names. Then nobody knows which branches are missing, and
+no landing, close, clean-up, hand-over or migration number goes ahead
+(`parity_names_unreadable`). `git refs verify` can say more. The harness asks it
+itself, once for each repository. That takes a few milliseconds, and up to 0.4
+seconds with 35,000 names. Hooks don't ask it.
 
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. An old claim without checkout

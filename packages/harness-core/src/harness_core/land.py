@@ -1303,6 +1303,8 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         return parity.describe(exc.issue())
     if state["config_errors"]:
         return ", ".join(state["config_errors"])
+    if state["doubt"]:
+        return state["doubt"] + "."
     if (
         not state["head_oid"]
         or not state["head_oid"].strip("0")
@@ -2680,6 +2682,8 @@ def land_branch(
         )
     if state["config_errors"]:
         return _result(state, "BLOCKED", ", ".join(state["config_errors"]))
+    if state["doubt"]:
+        return _result(state, "BLOCKED", state["doubt"] + ".")
 
     on_ticket = functools.cache(
         functools.partial(work.look_for, config, ws, older=older)
