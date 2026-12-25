@@ -230,12 +230,13 @@ effort = "xhigh"
 "packages/harness-cli/src/harness_cli/copies.py" = ["tests/test_copies.py", "tests/test_copies_back.py"]
 "packages/harness-core/src/harness_core/move.py" = ["tests/test_move.py", "tests/test_move_order.py", "tests/test_words.py"]
 "packages/harness-core/src/harness_core/move_rest.py" = ["tests/test_move_order.py"]
+"packages/harness-core/src/harness_core/move_entry.py" = ["tests/test_move_order.py"]
 "packages/harness-core/src/harness_core/copies_back.py" = ["tests/test_copies_back.py"]
 "packages/harness-core/src/harness_core/move_code.py" = ["tests/test_move.py", "tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/move_projects.py" = ["tests/test_move.py"]
 "packages/harness-core/src/harness_core/open_file.py" = ["tests/test_open_file.py", "tests/test_copies.py"]
 "packages/harness-core/src/harness_core/move_t3.py" = ["tests/test_move.py"]
-"packages/harness-core/src/harness_core/move_there.py" = ["tests/test_move.py", "tests/test_words.py"]
+"packages/harness-core/src/harness_core/move_there.py" = ["tests/test_move.py", "tests/test_move_order.py", "tests/test_words.py"]
 "packages/harness-cli/src/harness_cli/move.py" = ["tests/test_move.py", "tests/test_move_order.py"]
 "packages/harness-core/src/harness_core/user_timer.py" = [
   "tests/test_history_night.py", "tests/test_disk.py",
@@ -551,7 +552,7 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_who_hears_t3.py"]
-"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_who_hears_t3.py"]
+"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py", "tests/test_neighbours_memory.py", "tests/test_damaged_names.py", "tests/test_who_hears_t3.py", "tests/test_move_order.py"]
 "packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py", "tests/test_neighbours_doubt.py"]
 "packages/harness-core/src/harness_core/neighbours_clash.py" = ["tests/test_neighbours_clash.py", "tests/test_neighbours_dates.py", "tests/test_neighbours.py", "tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/neighbours_place.py" = ["tests/test_neighbours_place.py", "tests/test_neighbours_doubt.py"]

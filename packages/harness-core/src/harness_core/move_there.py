@@ -1135,6 +1135,67 @@ def time_of(at: object) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
+def _number(at: object, role: str, text: str) -> str:
+    """A message as one number, the same on both machines. One whose end T3 has cut off is another one there."""
+    when = time_of(at)
+    about = f"{when.timestamp():.3f}" if when else str(at)
+    return hashlib.sha256(
+        f"{about}\0{role}\0{text}".encode(errors="replace")
+    ).hexdigest()[:16]
+
+
+def spoken(thread: str, until: float) -> dict[str, Any]:
+    """All that was said in this one thread, as T3 here has it at this moment: a number for each message, made of its time,
+    its sender and its text, and how many pictures and notices of T3 itself there are. `gone` is `deleted` or `departed`.
+    Raises `No` if that can't be read until then (`time.monotonic`), so that nobody takes a part for the whole.
+
+    T3 marks an entry as deleted before it clears what was said in it. Both are read from one state of the store, so without
+    the mark all of it was still there."""
+    found: dict[str, Any] = {"said": [], "pictures": 0, "notices": 0, "gone": ""}
+    store = _t3() / "userdata/statev2.sqlite"
+    messages = "SELECT created_at, role, payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ?"
+    entry = (
+        "SELECT deleted_at IS NOT NULL, json_extract(payload_json, '$.handoff.state')"
+        " FROM orchestration_v2_projection_threads WHERE thread_id = ? AND json_valid(payload_json)"
+    )
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True, timeout=5)
+        ) as db:
+            db.set_progress_handler(lambda: time.monotonic() > until, 10_000)
+            db.execute("BEGIN")
+            deleted, state = db.execute(entry, (thread,)).fetchone() or (True, "")
+            found["gone"] = (
+                "deleted" if deleted else "departed" if state == "departed" else ""
+            )
+            for at, role, raw in db.execute(messages, (thread,)):
+                one = json.loads(raw)
+                if time.monotonic() > until:
+                    raise No(f"its conversation on {here()} is too long to compare")
+                found["pictures"] += len(one.get("attachments") or [])
+                text = str(one.get("text") or "")
+                if one.get("notification") or one.get("delegatedCompletion"):
+                    found["notices"] += 1
+                elif text.strip():
+                    found["said"].append(_number(at, role, text))
+    except (sqlite3.Error, ValueError, AttributeError) as error:
+        why = f"T3 on {here()} can't be read ({type(error).__name__})"
+        raise No(why) from None
+    return found
+
+
+def _spoken(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
+    """The same for whoever compares it with the old entries. One that can't be read holds up no other one."""
+    found: dict[str, Any] = {}
+    until = time.monotonic() + job["seconds"]
+    for thread in job["threads"]:
+        try:
+            found[thread] = spoken(thread, until)
+        except No as no:
+            found[thread] = {"why": str(no)}
+    return {"threads": found}
+
+
 def answers(rows: Iterable[tuple[str, object, str]]) -> list[tuple[datetime, int, str]]:
     """The answers among (role, time, text), each with its place. T3's reports about helpers are none, also those of an
     earlier move."""
@@ -1473,6 +1534,7 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
     "project": project,
     "tell": tell,
     "words": words,
+    "spoken": _spoken,
 }
 
 

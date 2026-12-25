@@ -149,6 +149,8 @@ class World:
         # Folders that nobody may open until the test is over.
         self.shut: list[Path] = []
         patch.setattr(move, "LOOK_S", 0.05)
+        # The real look would go on in the background, in a process of its own.
+        patch.setattr(neighbours, "begin", lambda: None)
         patch.setattr(move_there, "_called", "")
         self.use("a")
 
@@ -556,6 +558,8 @@ class World:
                 for one in reversed(self.reports)
             ]
         for number, (role, at, text) in enumerate(rows):
+            # It cuts a text after 200,000 characters, as JavaScript counts them.
+            text = text.encode("utf-16-le")[:400_000].decode("utf-16-le", "ignore")
             # So T3 enters them: as its own, with the old times, and without a picture.
             about: dict[str, Any] = {"text": text, "attachments": []}
             about |= {"createdBy": "user" if role == "user" else "agent", "creationSource": "server"}  # fmt: skip
@@ -874,28 +878,30 @@ def test_a_folder_that_somebody_just_makes_over_there_does_not_stop_it(
 def test_a_thread_is_moved_once_however_often_somebody_asks(world: World) -> None:
     world.thread(world.project("shop", "api"))
     said: list[str] = []
-    together = threading.Barrier(4)
+    together, answered = threading.Barrier(4), threading.Event()
 
     def ask() -> None:
         together.wait()
         try:
-            move.begin(world.config, "b", "t1", [])
-            said.append("")
+            # As the command does it, which stays at it until the thread has gone.
+            with move.at_it(world.config, "t1"):
+                move.begin(world.config, "b", "t1", [])
+                said.append("")
+                answered.wait(20)
         except No as no:
             said.append(str(no))
+        if len(said) == 4:
+            answered.set()
 
     many = [threading.Thread(target=ask) for _ in range(4)]
     for one in many:
         one.start()
     for one in many:
         one.join(20)
-    assert sorted(one[:35] for one in said) == [
-        "",
-        *["This thread is already being moved "] * 3,
-    ]
-    # Whoever asked is dead. After a moment it can be asked again.
+    assert sorted(said) == ["", *["This thread is already being moved."] * 3]
+    # Whoever asked is dead, so it can be asked again at once.
     (record,) = move.records(world.config)
-    move.save(world.config, record | {"at": time.time() - 30})
+    assert record["stage"] == "asked"
     works(Path(world.go()["arrived"]["folder"]))
 
 
@@ -2923,7 +2929,8 @@ def test_a_lead_that_cannot_be_told_keeps_nobody_here_and_is_told_later(
     assert "The thread is on b: https://" in out
     assert (
         "- its lead “title of lead” was NOT told where it is now: T3 on " in out
-        and "did not take a message for it. The next `harness move` tries again" in out
+        and "did not take a message for it. It is told as soon as that is possible"
+        in out
     )
     (world.home() / "deaf").unlink()
     move.bring_to_an_end(world.config)

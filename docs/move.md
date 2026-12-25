@@ -144,22 +144,34 @@ compared over there.
 
 ### When the old entry in T3 may go
 
-The command says it at its end, and `harness move` says it of each move:
+Nobody can bring it back afterwards. So the command says at its end whether it can go, and `harness move` says it of each
+move. That is never drawn from what was written down. **Both machines are read at that moment and compared, message by
+message:** its time, its sender and its text, here and in the thread as it is over there now.
 
 | What it says | Why |
 | --- | --- |
-| Everything has arrived, so the old entry can be deleted | |
+| The old entry can be deleted, with how many messages were compared | Each one was found over there |
+| Keep it as long as anybody needs what lies only there, with how many messages and pictures | T3 takes only the text of the newest 2,000 messages along, at most 4 MB, cuts one that is longer than 200,000 characters, and takes no pictures |
 | Do NOT delete it yet, with what did not arrive so far | The other machine was away, or its folder is not complete |
-| Keep it as long as anybody needs the older messages or the pictures | T3 takes only the text of the newest 2,000 messages, and at most 4 MB |
+| Nobody knows, with the reason | One side does not answer, the comparison takes longer than 20 seconds, the thread went to another machine than the one that was made ready, or it is no longer over there |
+| Nothing | It is deleted already |
 
-**What did not arrive goes there by itself.** A small process of the installed harness stays on the machine that the thread
-left, and ends when nothing is open. It sees a person's click within seconds, and asks a machine that is away less and less
-often, at most every ten minutes. After a restart of the machine it comes back as soon as an agent works there. After a week
-only `harness move` goes on.
+**What the agent did in between goes with the old entry in any case:** its commands with their output, its thoughts and its
+searches. T3 never takes them along, and the sentence says so. What T3 has written itself, such as that a helper is finished,
+stays behind too and is only counted.
 
-**A thread that has gone needs nothing of its old entry.** T3 keeps the messages there until somebody deletes the entry, and
-clears them then, but it goes on saying where the thread went. So if somebody deletes it too early, the move is completed all
-the same. Only what T3 did not take along is lost.
+**What did not arrive goes there by itself.** The process that [looks who works where](neighbours.md#what-it-costs) goes on
+with it, and stays as long as a move is open. It sees a person's click within seconds, and asks a machine that is away less
+and less often, at most every ten minutes. If the thread is deleted before anybody has clicked, it takes back what was made
+ready over there. After a week only `harness move` goes on.
+
+That process is started by `harness move`, and by every agent that works on the machine. So there is one limit: if it ends
+early on a machine where no agent works, for example because the machine was started again, nothing goes on until somebody runs
+`harness move` there. The same holds with `HARNESS_RADAR=0`, which switches the process off.
+
+**No step of a move needs the old entry once the thread has gone.** T3 keeps the messages there until somebody deletes the
+entry, and clears them then, but it goes on saying where the thread went. So if somebody deletes it too early, the move is
+completed all the same. Only what T3 did not take along is lost.
 
 T3 always lets the thread begin at once there, with its own sentence "Continue where it left off". If it should stand
 still, its last answer before the move has to say so. A thread that was settled before is asked to settle itself again at

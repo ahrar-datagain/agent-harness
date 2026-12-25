@@ -348,6 +348,10 @@ while people worked there. An edit waited 34 seconds on average. The same comman
 through a copy of the list of the first machine that met nobody, before and after the change: 5.6 and 7.8 % of one
 processor, and 34 and 10 seconds until an edit was seen.
 
+**It also goes on with [what is left of a move](move.md#when-the-old-entry-in-t3-may-go)**, and as long as something of one is
+open it stays, or begins again. A machine that does not answer a move does not hold up the looks or the exchange, and the
+other way round.
+
 The process remembers what Git has said: which commits are open, and for each open file what has changed in it. It asks
 again for a file once somebody has written it, for all of a folder once its branch has moved or its `.gitattributes`
 have changed, and for everything after somebody has set the clock. What a thread was told is kept for a week, and read

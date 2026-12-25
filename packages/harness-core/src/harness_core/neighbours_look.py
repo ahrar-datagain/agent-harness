@@ -1107,20 +1107,22 @@ def reader() -> None:
     minute. It never stays for long, or a new harness would not come to anything."""
     quietly(LIMIT_S)
     config = paths.resolve()
-    # A move whose thread has gone can wait for a machine that was away, and nobody runs a command for that.
-    move_rest.begin(config)
     state, lock = config.state, files_beside(config.state) / "look.lock"
+    # A move whose thread has gone can wait for a machine that was away, and nobody runs a command for that.
+    moves, more = move_rest.Rest(config), False
     try:
         # Somebody from another machine may just be looking. That is over soon.
         with files.exclusive_lock(lock, timeout_s=ANSWER_S):
-            more = _reads(config)
+            more = _reads(config, moves)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             with suppress(*neighbours.broken()), neighbours.writing(state) as db:
                 cannot(db, "this machine", exc.code)
-        return
     if more and neighbours.starts(state, time.time()):
         neighbours.begin()
+    # A step of a move that is under way holds up nobody: the next look goes on beside it, and leaves that move alone.
+    signal.alarm(move_rest.LONGEST_S)
+    moves.ends()
 
 
 def _spent() -> float:
@@ -1129,7 +1131,7 @@ def _spent() -> float:
     return time.thread_time() + used.ru_utime + used.ru_stime
 
 
-def _reads(config: paths.HarnessPaths) -> bool:
+def _reads(config: paths.HarnessPaths, moves: move_rest.Rest) -> bool:
     """What `reader` does while it is the only one. True if something is left that nobody has looked at yet, or that
     nobody else knows."""
     state = config.state
@@ -1188,9 +1190,11 @@ def _reads(config: paths.HarnessPaths) -> bool:
                         keep(db, time.time(), cost=round(cost, 3))
             if not old:
                 asker.goes()
+                moves.goes()
+            # A step of a move that is under way holds up nobody: it ends outside of this one's lock.
             over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
-            if over or (idle and teller.due() == float("inf")):
+            if over or (idle and not moves.open() and teller.due() == float("inf")):
                 if old:
                     # What this one has seen it could only say in the old way. So whoever comes next looks once more.
                     neighbours.notes(state, str(Path.home()))
@@ -1215,4 +1219,5 @@ def _reads(config: paths.HarnessPaths) -> bool:
     if left:
         # Whoever begins next knows nothing of it.
         neighbours.leaves_over(state)
-    return left or bool(neighbours.noted(state)) or teller.due() < float("inf")
+    more = bool(neighbours.noted(state)) or moves.open()
+    return left or more or teller.due() < float("inf")
