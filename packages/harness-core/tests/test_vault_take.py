@@ -123,6 +123,21 @@ def test_a_card_with_fields_keeps_what_may_be_read_apart(
     ]
 
 
+def test_two_accounts_with_one_password_stay_two(conf: paths.HarnessPaths) -> None:
+    def signs(user: str, *more: str) -> str:
+        files = {"user": file("a", user), "password": file("b", VALUE)}
+        shape = [{"name": "user", "secret": False}, {"name": "password"}]
+        return ask({"status": "saved", "files": files}, fields=shape)
+
+    signs("admin@example.org")
+    assert 'in the vault as "key-of-the-mail-service-2"' in signs("clerk@example.org")
+    assert 'already, as "key-of-the-mail-service-2"' in signs("clerk@example.org")
+    users = [vault.read(conf, row["name"])["user"] for row in vault.entries(conf)]
+    assert users == ["admin@example.org", "clerk@example.org"]
+    # The password alone says nothing against either of them.
+    assert "had this already" in one()
+
+
 def test_two_keys_under_one_label_stay_two_until_one_is_broken(
     conf: paths.HarnessPaths,
 ) -> None:

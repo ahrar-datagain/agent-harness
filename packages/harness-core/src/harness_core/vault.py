@@ -413,6 +413,18 @@ def _mine(row: sqlite3.Row, me: Who) -> bool:
     return not KINDS[row["kind"]].bound or me.project in json.loads(row["projects"])
 
 
+def _says(conf: paths.HarnessPaths, row: sqlite3.Row) -> set[str]:
+    """What may be read of an entry, such as the user. Nothing if its value is lost."""
+    open_ = [one for one, hidden in json.loads(row["fields"]).items() if not hidden]
+    if not open_:
+        return set()
+    try:
+        values = _read(conf, row["name"], row["n"])
+    except HarnessError:
+        return set()
+    return {values[one] for one in open_}
+
+
 def _same_account(
     conf: paths.HarnessPaths, db: sqlite3.Connection, me: Who, name: str, said: Row
 ) -> sqlite3.Row | None:
@@ -420,6 +432,7 @@ def _same_account(
     account in the place of another."""
     values, shown = cast(dict[str, str], said["fields"]), {*said["shown"]}
     fields = {one: one not in shown for one in values}
+    says = {values[one] for one in shown}
     near = db.execute(
         _ONE + " WHERE (g.page != '' AND g.page = ?) OR e.name = ? ORDER BY e.name",
         (said["page"], name),
@@ -427,12 +440,11 @@ def _same_account(
     for row in near:
         if json.loads(row["fields"]) != fields or not _mine(row, me):
             continue
-        if row["broken_at"]:
+        if row["page"] and said["page"] and row["page"] != said["page"]:
+            continue
+        here = shown and row["page"] and said["page"]
+        if (here or row["broken_at"]) and says == _says(conf, row):
             return row
-        if row["page"] and row["page"] == said["page"] and shown:
-            old = _read(conf, row["name"], row["n"])
-            if all(old[one] == values[one] for one in shown):
-                return row
     return None
 
 
@@ -448,8 +460,10 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
     mark, base = _mark(conf, values, shown), _slug(str(said["label"]))
     with _db(conf) as db:
         _tidy(conf, db)
+        says = {values[one] for one in shown if len(shown) < len(values)}
         for row in db.execute(_ONE + " WHERE g.mark = ?", (mark,)).fetchall():
-            if _mine(row, me):
+            # Two accounts can have the same password, so nothing that may be read says otherwise.
+            if _mine(row, me) and (not says or says <= _says(conf, row)):
                 state = "broken" if row["broken_at"] else "known"
                 return {"name": row["name"], "state": state}
         if old := _same_account(conf, db, me, base, said):
