@@ -57,9 +57,11 @@ class Seen:
         return not self.why or self.why in _PASSES
 
 
-def _ask(machine: Machine, size: Size, needs: Sequence[str]) -> Seen:
+def _ask(
+    machine: Machine, size: Size, needs: Sequence[str], can: Sequence[str]
+) -> Seen:
     try:
-        view = trip.look(replace(machine, silence=ANSWER_S), size, needs)
+        view = trip.look(replace(machine, silence=ANSWER_S), size, needs, can)
         if "ceiling" not in view:
             return Seen(view["obstacle"])
         left = view["ceiling"]["cores"] - view["taken"]["cores"]
@@ -75,13 +77,16 @@ def _ask(machine: Machine, size: Size, needs: Sequence[str]) -> Seen:
 
 
 def look(
-    machines: Mapping[str, Machine], size: Size, needs: Sequence[str] = ()
+    machines: Mapping[str, Machine],
+    size: Size,
+    needs: Sequence[str] = (),
+    can: Sequence[str] = (),
 ) -> dict[str, Seen]:
     """Who has room for this now, the emptiest first. Nobody waits for a slow one while another one has room."""
     said = dict[str, Seen]()
 
     def ask(name: str) -> None:
-        said[name] = _ask(machines[name], size, needs)
+        said[name] = _ask(machines[name], size, needs, can)
 
     # A command of a second should not wait at its end for a machine that is far away.
     threads = [threading.Thread(target=ask, args=(n,), daemon=True) for n in machines]

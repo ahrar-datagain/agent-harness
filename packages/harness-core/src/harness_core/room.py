@@ -69,6 +69,9 @@ SETTINGS: Final = (
 )
 # The only one that can be left out. A machine that says `false` takes no part in a set that is shared out to several.
 SHARED: Final = "shared_sets"
+# And this one: words for what this machine has that not every one has, such as a small database. A run asks for them.
+CAN: Final = "can"
+WORD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # Some of a core is always at work, also on a machine with nothing to do. So much counts as idle for whoever needs all.
 NOISE: Final = 0.5
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
@@ -91,6 +94,7 @@ class Ceiling:
     keep_idle: float = 0
     disk_wait: float = math.inf
     shared_sets: bool = True
+    can: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -145,10 +149,16 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
     if not isinstance(row, dict):
         raise _wrong("room", "not_a_table")
     room = cast(dict[str, Any], row)
-    if room.keys() - {*SETTINGS, SHARED}:
+    if room.keys() - {*SETTINGS, SHARED, CAN}:
         raise _wrong("unknown_setting", "unknown_setting")
     if type(room.get(SHARED, True)) is not bool:
         raise _wrong(SHARED, "not_true_or_false")
+    words: object = room.get(CAN, [])
+    if not isinstance(words, list) or not all(
+        isinstance(one, str) and WORD.fullmatch(one)
+        for one in cast(list[object], words)
+    ):
+        raise _wrong(CAN, "no_list_of_words")
     for key in SETTINGS:
         if key not in room:
             raise _wrong(key, "missing")
@@ -205,7 +215,13 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         keep_idle=kept["keep_idle_cores"],
         disk_wait=disk_wait,
         shared_sets=room.get(SHARED, True),
+        can=frozenset(cast(list[str], words)),
     )
+
+
+def lacks(config: paths.HarnessPaths, needs: Collection[str]) -> list[str]:
+    """What of this the machine doesn't say that it can."""
+    return sorted({*needs} - ceiling(config).can) if needs else []
 
 
 def _idle(cores: int, kept: float) -> float:

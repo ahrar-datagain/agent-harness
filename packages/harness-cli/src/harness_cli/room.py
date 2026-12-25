@@ -76,6 +76,7 @@ _ENDED = {
     "room_disk_never_enough": "the whole disk there is too small for it",
     "room_run_unknown": "nobody can say what one of the runs there takes, see above",
     "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
+    "machine_lacks": "its [room] doesn't say that it can do what this run needs",
     "tool_unknown": "[tools] in its host.toml has no such line",
     "tool_missing": "[tools] in its host.toml does not lead to such a program",
     "tool_wrong_version": "the program that [tools] in its host.toml leads to has another version",
@@ -167,6 +168,14 @@ def _tool(text: str) -> str:
     return text
 
 
+def _word(text: str) -> str:
+    if not room.WORD.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "name what the machine has to be able to do, as small-db"
+        )
+    return text
+
+
 def _one_command(text: str) -> list[str]:
     """Split as a shell would, and nothing else of a shell. What looks like more of one is most likely meant as that."""
     try:
@@ -233,6 +242,20 @@ def _parser() -> argparse.ArgumentParser:
         help="a program that has to be there, as node-22. That machine's [tools] says where. Can be repeated",
     )
     there.add_argument(
+        "--need",
+        type=_word,
+        action="append",
+        default=[],
+        metavar="WORD",
+        help="what the machine has to be able to do, as small-db. Its [room] says so in `can`. Can be repeated",
+    )
+    there.add_argument(
+        "--bring",
+        type=Path,
+        metavar="FOLDER",
+        help="what the command writes into $HARNESS_OUT comes back into this folder",
+    )
+    there.add_argument(
         "--prepare",
         type=_one_command,
         action="append",
@@ -283,9 +306,15 @@ def run(argv: Sequence[str]) -> int:
         or args.tool
         or args.prepare
         or args.temp_in_memory
+        or args.need
+        or args.bring
     ):
         parser.error(
-            "--commit, --tests, --tool, --prepare and --temp-in-memory go with --on"
+            "--commit, --tests, --tool, --need, --bring, --prepare and --temp-in-memory go with --on"
+        )
+    if args.bring and args.parts:
+        parser.error(
+            "--bring brings back what one command has left, so not with --parts"
         )
     if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
         parser.error("name each program with one version")
@@ -411,6 +440,8 @@ def _travel(
             needs=args.tool,
             prepare=args.prepare,
             in_memory=args.temp_in_memory,
+            can=args.need,
+            back=args.bring,
             heard=heard,
             **more,
         )
@@ -470,6 +501,9 @@ def _travel(
             _say(f"{title}: {len(rows) - _SHOWN} more, see --report")
     if came.outcome.reason == "tests_failed":
         _say("a test has failed, though the command returned 0. So this returns 1")
+    if came.back:
+        why = f"more than {trip.BACK_MOST >> 20} MB" if came.back == "too_large" else came.back  # fmt: skip
+        _say(f"what it has left in $HARNESS_OUT did not come back ({why})")
     if not came.outcome.removed:
         _say("no word that its folder there was removed. The next run there clears it.")
     return came.outcome, {
@@ -482,6 +516,11 @@ def _travel(
         "tools": came.tools,
         "prepare": came.prepare,
         "temp_in_memory": args.temp_in_memory,
+        **(
+            {"brought": not came.back and not came.outcome.never_began}
+            if args.bring
+            else {}
+        ),  # fmt: skip
         **({"machines": ends} if shared else {}),
         **({"went_away": left} if left else {}),
     }
@@ -503,7 +542,7 @@ def _anywhere(
     left, before = dict[str, str](), args.wait
     until = time.monotonic() + args.wait
     while True:
-        seen = anywhere.look(machines, size, args.tool)
+        seen = anywhere.look(machines, size, args.tool, args.need)
         room_ = [name for name, one in seen.items() if not one.why]
         if room_:
             _say(f"goes to {room_[0]}, {seen[room_[0]].free:.0f} cores are free there")

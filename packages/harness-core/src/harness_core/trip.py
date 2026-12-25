@@ -43,7 +43,7 @@ from typing import Any, Final
 from harness_core import content, disk_said, fs, parts, paths, results, tools, workplace
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
-from harness_core.room import Room
+from harness_core.room import Room, lacks
 from harness_core.room import look as look_here
 from harness_core.run_service import (
     GIB,
@@ -81,10 +81,14 @@ _ANSWER: Final = {
     "tests": "",
     "tools": [["", ""]],
     "prepare": [results.PREPARED],
+    "back": "",
 }
 _CHANGED: Final = "machine_settings_changed"
 TAKEN: Final = "taken_elsewhere"  # Another machine had room first, and has the run.
 NOT_SHARED: Final = "room_not_for_shared_sets"
+LACKS: Final = "machine_lacks"  # A word in `can` of its [room] that this run needs.
+OUT: Final = "HARNESS_OUT"  # The folder whose files come back.
+BACK_MOST: Final = 512 << 20
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 # On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
 # another file system, though nobody has asked for either.
@@ -189,6 +193,8 @@ class Arrival:
     tests: Mapping[str, Any] | None = None
     tools: Mapping[str, str] = field(default_factory=dict[str, str])
     prepare: Sequence[Mapping[str, Any]] = ()
+    back: str = ""
+    """Why the files that the command has left did not come back. Empty if they did, or nobody asked for them."""
 
 
 class Gone(Exception):
@@ -366,14 +372,17 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
 
 
 def look(
-    machine: Machine, size: Size = LEAST, needs: Sequence[str] = ()
+    machine: Machine,
+    size: Size = LEAST,
+    needs: Sequence[str] = (),
+    can: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer.
 
     A machine without one of the tools that are needed has nothing to give, and says which way it lacks it.
     """
     asked = [size.cores, size.memory, size.disk]
-    job = {"look": asked, "silence": SILENCE_S, "tools": [*needs]}
+    job = {"look": asked, "silence": SILENCE_S, "tools": [*needs], "can": [*can]}
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
@@ -461,6 +470,8 @@ def travel(
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
     in_memory: bool = False,
+    can: Sequence[str] = (),
+    back: Path | None = None,
     shared: parts.Share | None = None,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
@@ -483,6 +494,9 @@ def travel(
     content is compared with the commit, and their time is taken off the limit of what comes next. With `in_memory` the
     temporary files lie there.
 
+    `can` are words that the `[room]` there has to have. What the command writes into the folder in `$HARNESS_OUT` comes
+    `back` into this one, also after a command that failed.
+
     `heard` gets what is known of the set each time a part has ended.
 
     With `shared` other machines run parts of the same set. Then this says only how the trip has ended, and what the set
@@ -503,11 +517,14 @@ def travel(
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
         "in_memory": in_memory,
+        "can": [*can],
+        "back": back is not None,
         "shared": shared is not None,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
     sent, kept, shown = False, "", parts.Gathered()
+    files = Back(back)
 
     def agreed() -> bool:
         with suppress(HarnessError):
@@ -525,6 +542,9 @@ def travel(
             # Its own limits end it long before this.
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
+                if message[0] == b"f" and back and sent:
+                    files.take(message[1])
+                    continue
                 with _understood():
                     # Nothing of a set can be there before the content is.
                     if message[0] == b"p" and count and sent:
@@ -583,6 +603,8 @@ def travel(
                     raise ValueError
                 if not results.ready(ready, outcome):
                     raise ValueError
+            if back and not answer["back"]:
+                files.unpack()
             removed = False
             with suppress(Gone):
                 line.send(b"k")
@@ -596,7 +618,11 @@ def travel(
         if stop.is_set():
             done = Outcome("cancelled", reason="" if sent else "before_the_command")
         return Arrival(done, tests=so_far)
-    arrival = partial(Arrival, tools=had, prepare=ready)
+    finally:
+        files.close()
+    arrival = partial(
+        Arrival, tools=had, prepare=ready, back=answer["back"] or files.wrong
+    )
     outcome = replace(outcome, removed=removed)
     changed += tuple(sorted(shown.changed - {*changed}))
     if outcome.reason == "comparison_failed" and changed:
@@ -629,6 +655,66 @@ def worth(
     if seen["failed"] and not outcome.exit_code:
         return replace(outcome, exit_code=1, reason="tests_failed")
     return outcome
+
+
+class Back:
+    """The files that a command has left for whoever asked. They lie beside the folder until all have come, so half of them
+    are never taken for the whole."""
+
+    def __init__(self, goes: Path | None) -> None:
+        self.goes, self.wrong = goes, ""
+        self.pack = tempfile.TemporaryFile() if goes else None
+
+    def take(self, block: bytes) -> None:
+        if self.pack and not self.wrong:
+            try:
+                self.pack.write(block)
+            except OSError as error:
+                self.wrong = type(error).__name__
+
+    def unpack(self) -> None:
+        if not self.pack or not self.goes or self.wrong or not self.pack.tell():
+            return
+        self.pack.seek(0)
+        try:
+            self.goes.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(fileobj=self.pack, mode="r:gz") as tar:
+                tar.extractall(self.goes, filter="data")
+        except (OSError, tarfile.TarError) as error:
+            self.wrong = type(error).__name__
+
+    def close(self) -> None:
+        if self.pack:
+            self.pack.close()
+
+
+class _Blocks(io.RawIOBase):
+    """What is written here goes over the line."""
+
+    def __init__(self, line: Line) -> None:
+        self.line = line
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any) -> int:
+        self.line.send(b"f", bytes(data))
+        return len(data)
+
+
+def _send_back(line: Line, out: Path) -> str:
+    """The files in there, or why they don't go. No link leads out of it, and nothing else is sent than files and folders."""
+    names = [one for one in sorted(out.rglob("*")) if not one.is_symlink() and (one.is_file() or one.is_dir())]  # fmt: skip
+    if sum(one.stat().st_size for one in names if one.is_file()) > BACK_MOST:
+        return "too_large"
+    try:
+        with io.BufferedWriter(_Blocks(line), 1 << 16) as stream:
+            with tarfile.open(fileobj=stream, mode="w|gz", compresslevel=1) as tar:
+                for one in names:
+                    tar.add(one, str(one.relative_to(out)), recursive=False)
+    except (OSError, tarfile.TarError) as error:
+        return type(error).__name__
+    return ""
 
 
 def _hint(line: Line, kind: bytes) -> None:
@@ -708,6 +794,8 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
             tools.first(
                 [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
             )
+            if missing := lacks(paths.resolve(), job["can"]):
+                raise HarnessError(LACKS, detail={"word": missing[0]})
             return look_here(paths.resolve(), Size(*job["look"]))
         except HarnessError as error:
             # A Mac gives nothing to runs, and its disk can be full all the same.
@@ -766,7 +854,9 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         done = never_made(error)
         if isinstance(error, HarnessError) and (said := tools.why(error)):
             print(said, file=sys.stderr, flush=True)
-    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": []}
+    more: dict[str, Any] = {"changed": [], "tests": "", "tools": [], "prepare": [], "back": ""}  # fmt: skip
+    if job["back"] and not done.never_began and not stop.is_set():
+        more["back"] = _send_back(line, own / "out")
     try:
         for name, key in (
             ("comparison", "changed"),
@@ -824,6 +914,8 @@ def _run(
     """
     uv = Path.home() / Path(job["uv"]).expanduser()
     # Nobody waits for a place on a machine that lacks one of them.
+    if missing := lacks(paths.resolve(), job["can"]):
+        raise HarnessError(LACKS, detail={"word": missing[0]})
     had = [tools.find(paths.resolve(), name) for name in job["tools"]]
     env = {
         "PATH": tools.first(had, f"{uv.parent}:/usr/local/bin:/usr/bin:/bin"),
@@ -838,6 +930,9 @@ def _run(
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARNESS_COLOPHON_BIN": "/nonexistent",
     }
+    if job["back"]:
+        (own / "out").mkdir(mode=0o700)
+        env[OUT] = str(own / "out")
     rows = [(name, tool.version) for name, tool in zip(job["tools"], had, strict=True)]
     (own / "tools").write_text(json.dumps(rows))
     (own / "home").mkdir(mode=0o700)
