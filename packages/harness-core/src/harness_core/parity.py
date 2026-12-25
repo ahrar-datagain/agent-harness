@@ -530,7 +530,13 @@ def git_environment(repo: Path) -> dict[str, str]:
     return env
 
 
-def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> bytes:
+def read(
+    repo: Path,
+    *args: str,
+    data: bytes = b"",
+    missing: bool = False,
+    warned: list[str] | None = None,
+) -> bytes:
     return git(
         repo,
         "--no-optional-locks",
@@ -540,6 +546,7 @@ def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> by
         data=data,
         missing=missing,
         env=git_environment(repo),
+        warned=warned,
     )
 
 
@@ -804,7 +811,7 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     return (accepted - boundary) & tips
 
 
-def _refs(repo: Path) -> bytes:
+def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
     return read(
         repo,
         "for-each-ref",
@@ -812,15 +819,55 @@ def _refs(repo: Path) -> bytes:
         "refs/heads",
         "refs/remotes",
         "refs/stash",
+        warned=warned,
     )
 
 
+# What Git says of a name that it leaves out of its answer.
+_LEFT_OUT = re.compile(r"warning: ignoring (broken ref|ref with broken name) (.+)")
+
+
+def _way_back(repo: Path, ref: str, named_wrong: bool) -> str:
+    """What is wrong with a name that Git leaves out, and what to do.
+
+    As long as its file is there, no command of Git repairs or removes one."""
+    branch = ref.startswith("refs/heads/")
+    name = ref.removeprefix("refs/heads/").removeprefix(REMOTE)
+    what = f"Git cannot read {'the branch ' if branch else ''}{name}"
+    file, at = store(repo) / ref, ["git", "-C", str(repo)]
+    if not os.path.lexists(file):
+        return f"{what}: `{shlex.join([*at, 'refs', 'verify'])}` names what is wrong"
+    if named_wrong:
+        return f"Git allows no branch called {name}: move {file} away"
+    then = ["fetch", name.partition("/")[0]]
+    if branch:
+        stood: list[str] = []
+        # What has hurt the one file can have hurt the other.
+        with suppress(OSError, ValueError):
+            stood = [new for _, new, *_ in ref_moves(repo, ref) if new.strip("0")]
+        if not stood:
+            return f"{what}: move {file} away. Git's log does not say where it stood"
+        then = ["update-ref", ref, stood[-1]]
+    return f"{what}: move {file} away, then `{shlex.join([*at, *then])}`"
+
+
 def ref_inventory(
-    repo: Path, inventory: bytes | None = None
+    repo: Path,
+    inventory: bytes | None = None,
+    *,
+    broken: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count."""
+    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count.
+
+    `broken` gets each name that Git leaves out because it cannot read it, with what to do. It is not the same as one
+    that is not there."""
     if inventory is None:
-        inventory = _refs(repo)
+        warned = None if broken is None else list[str]()
+        inventory = _refs(repo, warned)
+        for found in filter(None, map(_LEFT_OUT.fullmatch, warned or ())):
+            why, ref = found.groups()
+            if broken is not None and not re.fullmatch(REMOTE + ".+/HEAD", ref):
+                broken[ref] = _way_back(repo, ref, why != "broken ref")
     refs: dict[str, str] = {}
     upstreams: dict[str, str] = {}
     for row in inventory.splitlines():

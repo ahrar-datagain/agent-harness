@@ -1070,6 +1070,37 @@ def test_settings_that_cannot_be_read_give_no_number(pair: Pair) -> None:
         give(b, "lead", "1158 = me")
 
 
+@pytest.mark.parametrize("read", [False, True], ids=["", "read just now"])
+def test_why_there_is_no_number_is_said_where_another_machine_gives_them(
+    pair: Pair, read: bool
+) -> None:
+    """The copy has the next number of that machine. It knows nothing of what nobody can read here."""
+    a, b = pair.a, pair.b
+    if read:
+        a.map()
+        assert migration_giver.refresh(b.config, [b.repo]) == ""
+        assert b.map()["next"] == "1158"
+    b.add(b.branch("shy"), "1158_shy", "UPDATE a SET b = 1")
+    file = b.repo / ".git/refs/heads/shy"
+    file.write_bytes(b"")
+    said = ask(b, b.repo, "y")
+    why = f"not clear, Git cannot read the branch shy: move {file} away"
+    assert not said["ok"] and said["next"].startswith(why)
+    assert b.map()["next"].startswith(why) and not pair.slots()
+    # And the other way round.
+    file.unlink()
+    b.git("update-ref", "refs/heads/shy", "main")
+    a.branch("coy")
+    (a.repo / ".git/refs/heads/coy").write_bytes(b"")
+    said = ask(b, b.repo, "y")
+    why = "giver says: not clear, Git cannot read the branch coy: move "
+    assert not said["ok"] and said["next"].startswith(why)
+    (a.repo / ".git/refs/heads/coy").write_text("1" * 40 + "\n")
+    said = ask(b, b.repo, "y")
+    why = "giver says: not clear, app: the commit of refs/heads/coy (111111111111) is"
+    assert not said["ok"] and said["next"].startswith(why)
+
+
 def test_a_workspace_without_migrations_asks_nobody(pair: Pair) -> None:
     b = pair.b
     plain = b.base / "plain"

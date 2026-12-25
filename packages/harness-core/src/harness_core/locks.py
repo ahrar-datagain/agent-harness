@@ -501,7 +501,10 @@ def allocate_migration(
     migration_map.settings_of(workspace)
     main = radar.canonical_workspace(repo)
     ws = radar.canonical_workspace(workspace)
-    maps = migration_map.read(config, ws, main, also=folder)
+    try:
+        maps = migration_map.read(config, ws, main, also=folder)
+    except HarnessError as exc:
+        return refuse(migration_map.unclear(main, exc))
     found = next(m for m in maps if m["folder"] == folder)
     if found["unsure"]:
         return refuse(found["next"])

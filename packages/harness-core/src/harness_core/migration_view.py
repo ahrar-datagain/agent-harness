@@ -165,10 +165,10 @@ def free(m: Row, numbers: Collection[str]) -> str:
     """The first number above all that were ever seen, or words that say why nobody can tell.
 
     A placeholder does not count, and is never given out either. What is far above the line does not count either."""
-    if there := m.get("giver"):
-        return f"only from {there['machine']}, with `harness migration next`"
     if m["unsure"]:
         return f"not clear, {m['unsure'][0]}"
+    if there := m.get("giver"):
+        return f"only from {there['machine']}, with `harness migration next`"
     rules = m["rules"]
     ever = {0, *(int(n) for n in numbers if not is_placeholder(rules, n))}
     high = highest(rules, m["top"], numbers)

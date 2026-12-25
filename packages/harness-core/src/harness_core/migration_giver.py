@@ -395,7 +395,10 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     locks.bring_back(config, ws, main, key, slots)
     maps = view.last(config.state, main, git) if do == "give" else []
     if do in ("next", "give") and folder not in [m["folder"] for m in maps]:
-        maps = migration_map.read(config, ws, main)
+        try:
+            maps = migration_map.read(config, ws, main)
+        except HarnessError as exc:
+            raise NoNumber(migration_map.unclear(main, exc)) from None
         if folder not in [m["folder"] for m in maps]:
             raise NoNumber(f"no branch there has a folder of migrations {folder!r}")
     if do != "list":

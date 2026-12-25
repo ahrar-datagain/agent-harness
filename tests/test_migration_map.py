@@ -5,12 +5,13 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, cast
@@ -955,6 +956,148 @@ def test_the_repository_and_the_folder_above_it_share_one_ledger(world: World) -
     for root in (world.repo, world.base):
         kept = locks.list_migrations(world.config, root)
         assert [slot["revision"] for slot in kept] == ["1158", "1159", "1160"]
+
+
+DAMAGE: dict[str, Callable[[Path], object]] = {
+    "empty": lambda file: file.write_bytes(b""),
+    "words": lambda file: file.write_text("hello\n"),
+    "zeros": lambda file: file.write_text("0" * 40 + "\n"),
+    "closed": lambda file: file.chmod(0),
+}
+
+
+def shy(world: World, folder: bool = False) -> Path:
+    """A branch with a migration that nobody has looked at yet, and the file in which Git keeps where it stands."""
+    at = world.branch("shy")
+    world.add(at, "1158_shy", "UPDATE a SET b = 1")
+    if not folder:
+        world.git("worktree", "remove", str(at))
+    return world.repo / ".git/refs/heads/shy"
+
+
+@pytest.mark.parametrize("folder", [False, True], ids=["", "in a worktree"])
+@pytest.mark.parametrize("how", DAMAGE)
+def test_a_branch_that_git_cannot_read_can_have_any_number(
+    world: World, how: str, folder: bool
+) -> None:
+    """Git leaves it out of every list with a warning. So its number was given out a second time."""
+    file, stood = shy(world, folder), world.git("rev-parse", "shy")
+    DAMAGE[how](file)
+    refused = ask(world, world.repo, "me")
+    assert not refused["ok"], refused
+    way = f"Git cannot read the branch shy: move {file} away, then "
+    assert refused["next"].startswith(f"not clear, {way}"), refused["next"]
+    assert not locks.list_migrations(world.config, world.repo)
+    found = world.map()
+    assert found["next"] == refused["next"] and way in " ".join(found["unread"])
+    assert "1158" not in ask(world, world.repo, "me")["next"]
+    # What it says to do brings the branch back as it stood, and the number after it is free.
+    file.rename(world.base / "away")
+    command = shlex.split(refused["next"].split("`")[1])
+    subprocess.run(command, check=True, cwd=world.base, timeout=20)
+    assert world.git("rev-parse", "shy") == stood
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
+def test_the_line_that_git_cannot_read_is_not_taken_for_one_that_is_not_here(
+    world: World,
+) -> None:
+    file = world.repo / ".git/refs/remotes/origin/main"
+    file.write_bytes(b"")
+    way = f"Git cannot read origin/main: move {file} away, then `git -C {world.repo} fetch origin`"
+    assert ask(world, world.repo, "me")["next"] == f"not clear, {way}"
+    (world.repo / ".harness.toml").unlink()
+    assert ask(world, world.repo, "me")["next"] == f"not clear, {way}"
+
+
+def test_a_name_that_git_does_not_allow_can_have_any_number(world: World) -> None:
+    """Some programs that copy a folder make a second file beside the first one."""
+    file = world.repo / ".git/refs/heads/main 2"
+    file.write_text(world.git("rev-parse", "main") + "\n")
+    said = f"Git allows no branch called main 2: move {file} away"
+    assert ask(world, world.repo, "me")["next"] == f"not clear, {said}"
+    file.unlink()
+    assert ask(world, world.repo, "me")["ok"]
+
+
+def test_without_a_log_or_a_file_it_still_says_where_to_look(world: World) -> None:
+    file = shy(world)
+    log = world.repo / ".git/logs/refs/heads/shy"
+    kept = log.read_bytes()
+    file.write_bytes(b"")
+    said = f"move {file} away. Git's log does not say where it stood"
+    log.write_bytes(b"\0" * 40)
+    assert ask(world, world.repo, "me")["next"].endswith(said)
+    log.unlink()
+    assert ask(world, world.repo, "me")["next"].endswith(said)
+    log.write_bytes(kept)
+    file.unlink()
+    # One that is in Git's own list of names has no file.
+    stood, packed = world.git("rev-parse", "main"), world.repo / ".git/packed-refs"
+    packed.write_text(f"{stood} refs/heads/a..b\n")
+    said = f"Git cannot read the branch a..b: `git -C {world.repo} refs verify` names what is wrong"
+    assert ask(world, world.repo, "me")["next"] == f"not clear, {said}"
+    look = shlex.split(said.split("`")[1])
+    ran = subprocess.run(look, capture_output=True, text=True, timeout=20)
+    assert ran.returncode and "a..b" in ran.stderr
+
+
+def test_what_git_says_of_it_is_read_in_every_language(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git speaks the language of whoever calls it, where it has the words."""
+    shy(world).write_bytes(b"")
+    git, real = tmp_path / "bin/git", shutil.which("git")
+    git.parent.mkdir()
+    other = f"{real} \"$@\" 2>&1 >&3 | sed 's/ignoring broken ref/ignoriere defekte Referenz/' >&2"
+    git.write_text(
+        f'#!/bin/sh\n[ "$LC_ALL" = C ] && exec {real} "$@"\nexec 3>&1\n{other}\n'
+    )
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{git.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    said = subprocess.run(["git", "branch"], cwd=world.repo, capture_output=True)
+    assert b"ignoriere" in said.stderr
+    assert "cannot read the branch shy" in ask(world, world.repo, "me")["next"]
+
+
+def test_what_is_no_branch_holds_no_number_up(world: World) -> None:
+    """`origin/HEAD` is only another name for a line, and nobody counts what is in a stash."""
+    refs = world.repo / ".git/refs"
+    (refs / "remotes/origin/HEAD").write_bytes(b"")
+    (refs / "stash").write_bytes(b"")
+    (refs / "t3").mkdir()
+    (refs / "t3/one").write_bytes(b"")
+    assert ask(world, world.repo, "me")["revision"] == "1158"
+
+
+def test_a_branch_whose_commit_is_gone_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = shy(world)
+    file.write_text("1" * 40 + "\n")
+    refused = ask(world, world.repo, "me")
+    why = "not clear, app: the commit of refs/heads/shy (111111111111) is missing"
+    assert not refused["ok"] and refused["next"].startswith(why)
+
+    def slow(*_: object, **__: object) -> None:
+        raise HarnessError("leak_git_failed", detail={"reason": "timeout"})
+
+    monkeypatch.setattr(migration_map, "_read", slow)
+    refused = ask(world, world.repo, "me")
+    said = "not clear, Git did not answer in time. Ask again"
+    assert not refused["ok"] and refused["next"] == said
+
+
+def test_a_branch_whose_history_is_gone_leads_to_what_is_missing(world: World) -> None:
+    file = shy(world)
+    stood = world.git("rev-parse", "shy^{tree}")
+    (world.repo / ".git/objects" / stood[:2] / stood[2:]).unlink()
+    refused = ask(world, world.repo, "me")
+    assert not refused["ok"] and file.exists()
+    look = shlex.split(refused["next"].split("`")[1])
+    ran = subprocess.run(look, capture_output=True, text=True, timeout=20)
+    assert ran.returncode and stood in ran.stdout + ran.stderr
 
 
 def test_who_is_ahead_is_told_by_the_parents_and_not_by_the_name(world: World) -> None:

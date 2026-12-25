@@ -123,6 +123,10 @@ It reserves nothing, exits with 3 and says why:
 - **Nobody can read a file or a folder of migrations, in any worktree.** It can have any number, whatever its name says.
   The same holds where the number is computed, and where a file cannot be parsed and does not say one number in plain
   text. Open, repair or remove it.
+- **Git cannot read a branch or a line**, for example because its file is empty after the power went off. Git leaves it out
+  of every list, so its numbers would be given out a second time. The answer names it and what to do: move its file away,
+  then bring it back from Git's log, or fetch the line again. No command of Git repairs it while that file is there. The
+  same holds for a branch whose commit is gone.
 - The list of numbers or the reservations cannot be read, or somebody holds them.
 - Nobody can tell what to follow: your branch or the lines have two ends, two migrations follow each other, a file on
   your branch does not say what it follows, or two files in your folder have one revision. Repair that, or say what to
@@ -210,6 +214,8 @@ All numbers that are known here go along with every question, also with those of
 that somebody numbered without asking counts there too. The answer brings a copy of the whole list. If the list is ever
 lost there, the next question from here brings it back: every number, and whose the open ones are. A number that was
 given back shortly before can stand there as reserved again. That costs a gap and nothing else.
+
+**What nobody can read here holds up a number here**, whatever the other machine says: it cannot know of it.
 
 **If it can't be reached, there is no number.** The answer says so, exits with 3 and tells you how to go on: with a
 placeholder that is free here, or, in a project without placeholders, under any name until you join it. Then ask again.

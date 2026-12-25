@@ -27,6 +27,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     files,
+    git_packs,
     locks,
     parity,
     paths,
@@ -1002,8 +1003,12 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         unread.append(f"what was kept ({_code(exc)})")
     with workspace_policy.only_shows():
         settings = settings_of(ws)
-    look = _Look(repo, settings, unread, known, kept)
-    refs, _ = parity.ref_inventory(repo)
+    broken: dict[str, str] = {}
+    refs, _ = parity.ref_inventory(repo, broken=broken)
+    # A branch that nobody can read can have any number. What is in a stash never counts.
+    shut = [way for ref, way in broken.items() if ref != "refs/stash"]
+    unread += shut
+    look = _Look(repo, settings, unread, known, kept, unsure=shut)
     trees = parity.worktrees(repo)
     _find_lines(look, refs, trees[0])
     _find_places(look, refs, trees)
@@ -1135,7 +1140,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             computed=folder.computed,
         )
         fresh = copy.get("at", 0) > began - 60
-        number = copy["next"].get(name) if there and fresh else ""
+        # That machine does not know what nobody can read here.
+        sure = there and fresh and not look.unsure
+        number = copy["next"].get(name) if sure else ""
         maps.append(m | {"next": number or view.free(m, seen)})
     if workspace_policy.doubt(ws):
         problem = "nobody knows which settings hold here, so this map is not kept"
@@ -1145,6 +1152,18 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         m["unread"] += [problem] if problem else []
         m["seconds"] = round(time.time() - began, 2)
     return maps
+
+
+def unclear(repo: Path, exc: HarnessError) -> str:
+    """Why nobody can tell a number where Git failed at the map: which commit is gone, if it is one that has a name."""
+    if exc.code != "leak_git_failed":
+        raise exc
+    if exc.detail.get("reason") == "timeout":
+        return "not clear, Git did not answer in time. Ask again"
+    with suppress(HarnessError):
+        if gone := git_packs.lost(repo):
+            return f"not clear, {gone} {gone.way}".rstrip(".")
+    return f"not clear. {parity.unreadable(repo)}".rstrip(".")
 
 
 def is_open(slot: Row) -> bool:
