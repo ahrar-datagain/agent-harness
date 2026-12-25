@@ -57,6 +57,8 @@ _FROM: Final = "https://github.com/openbao/openbao/releases/download/v{0}/openba
 PORT: Final = 8200
 MOST: Final = 2_000
 """So many uses are kept to be asked for."""
+_STRINGS: Final = MOST * 20
+"""The server refuses a request with more pieces of text, and by itself already one with a thousand. A use has thirteen."""
 ENTRY_MOST: Final = 900_000
 """The server takes no entry of more than a megabyte."""
 UNIT: Final = "harness-vault-server"
@@ -139,6 +141,7 @@ initialize "first" {{
 _LISTENER: Final = """listener "tcp" {{
   address = "{0}:{1}"
   cluster_address = "127.0.0.1:{2}"
+  max_request_json_strings = {3}
   tls_disable = true
 }}"""
 
@@ -171,13 +174,14 @@ MemorySwapMax=0
 
 # It runs as root, or as whoever keeps the vault without. The key and the way in for later come on its input, if it is a vault
 # that comes back, and are made here otherwise. So they stand in no command and in no output.
-_SET_UP: Final = """set -eu; umask 077; changed=
-put() { cat >"$1.new"; chmod "$2" "$1.new"; if cmp -s "$1.new" "$1"; then rm "$1.new"; else mv "$1.new" "$1"; changed=1; fi; }
+_SET_UP: Final = """set -eu; umask 077
+# The mark lies on the disk, so that the server gets its new settings also if this is cut off before it starts again.
+put() { cat >"$1.new"; chmod "$2" "$1.new"; if cmp -s "$1.new" "$1"; then rm "$1.new"; else : 2>/dev/null >"$AT/changed" || :; mv "$1.new" "$1"; fi; }
 own() { [ "$ROOT" = 0 ] || chown "$@"; }
 if [ "$ROOT" = 1 ]; then
   id harness-vault >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir "$AT" --shell /usr/sbin/nologin harness-vault
   ctl="systemctl"; space="$(systemd-escape -p --suffix=mount "$AT")"
-  printf '[Unit]\\nDescription=Harness: the space of the vault\\n[Mount]\\nWhat=%s\\nWhere=%s\\nType=ext4\\nOptions=loop,nodev,nosuid,nofail\\n[Install]\\nWantedBy=multi-user.target\\n' "$AT.img" "$AT" | put "/etc/systemd/system/$space" 644
+  put "/etc/systemd/system/$space" 644 < <(printf '[Unit]\\nDescription=Harness: the space of the vault\\n[Mount]\\nWhat=%s\\nWhere=%s\\nType=ext4\\nOptions=loop,nodev,nosuid,nofail\\n[Install]\\nWantedBy=multi-user.target\\n' "$AT.img" "$AT")
   # A gigabyte of its own, really written: it gives nothing that it can't write down, so a disk that others fill mustn't stop it.
   if ! mountpoint -q "$AT"; then
     trap 'rm -f "$AT.img.new"' EXIT
@@ -196,11 +200,11 @@ for one in key admin; do
   own harness-vault: "$AT/$one"; chmod 400 "$AT/$one"
 done
 [ -x "$AT/bao-$VERSION" ] || { cp "$PROGRAM" "$AT/bao.new"; chmod 755 "$AT/bao.new"; mv "$AT/bao.new" "$AT/bao-$VERSION"; }
-printf %s "$CONFIG" | put "$AT/bao.hcl" 644
-printf %s "$TEXT" | put "$UNIT" 644
+put "$AT/bao.hcl" 644 < <(printf %s "$CONFIG")
+put "$UNIT" 644 < <(printf %s "$TEXT")
 ls -t "$AT"/bao-* | tail -n +3 | while read -r one; do rm -- "$one"; done
 $ctl daemon-reload; $ctl enable -q harness-vault-server
-if [ -n "$changed" ]; then $ctl restart harness-vault-server; else $ctl start harness-vault-server; fi
+if [ -e "$AT/changed" ]; then $ctl restart harness-vault-server; rm "$AT/changed"; else $ctl start harness-vault-server; fi
 """
 
 
@@ -284,7 +288,7 @@ def call(address: str, method: str, path: str, data: object = None, token: str =
             raw = answer.read()
     except urllib.error.HTTPError as exc:
         raise no(
-            "server_refused", status=exc.code, path=path.replace("/", ".")
+            "server_refused", status=exc.code, asked=path.replace("/", ".")
         ) from None
     except OSError:
         raise no("server_silent") from None
@@ -598,7 +602,7 @@ def _program(kept: Kept, folder: Path) -> Path:
 def _set_up(conf: paths.HarnessPaths, kept: Kept, private: str, given: str) -> str:
     at, root = str(kept.at), kept.root
     # Without a word on it, each address opens another port for more servers of the same vault. So they stay on this machine.
-    ways = [_LISTENER.format(one, PORT, PORT + n) for n, one in enumerate(("127.0.0.1", private), 1) if one]  # fmt: skip
+    ways = [_LISTENER.format(one, PORT, PORT + n, _STRINGS) for n, one in enumerate(("127.0.0.1", private), 1) if one]  # fmt: skip
     unit = Path("/etc/systemd/system") if root else user_timer.folder()
     text = _UNIT.format(at=at, version=VERSION, user=_ALONE.format(at=at) if root else "", target="multi-user.target" if root else "default.target")  # fmt: skip
     config = _CONFIG.format(at=at, port=PORT, cluster=PORT + 1, listeners="\n".join(ways), admin=json.dumps(_RULES["_admin"]))  # fmt: skip

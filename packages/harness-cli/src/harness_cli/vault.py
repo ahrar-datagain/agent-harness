@@ -82,7 +82,7 @@ SAYS: Final[dict[str, str]] = {
     "vault_not_set_up": "The vault is not set up to its end. `harness vault up` on the machine with the server goes on.",
     "sealed_no_openssl": "This needs the program `openssl`, and it is not there.",
     "vault_server_silent": "The vault doesn't answer, so nobody gets anything. `harness doctor` on the machine that keeps it says more.",
-    "vault_server_refused": "The vault refused this ({status}, {path}).",
+    "vault_server_refused": "The vault refused this ({status}, {asked}).",
     "vault_server_machine_silent": "{machine} did not answer, or could not do it. Nothing was changed there.",
     "vault_server_which_machine": "{machine} is no machine in [machines] of host.toml, or it is named for the copies and for the key."
     " One machine may not have both.",
