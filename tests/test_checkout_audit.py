@@ -1,5 +1,6 @@
 """Read local Git evidence against a disposable repository with cached refs only."""
 
+import itertools
 import json
 import os
 import runpy
@@ -109,6 +110,48 @@ def test_compare_commits_and_equivalent_patches(checkout: Path) -> None:
     split = audit()
     assert split["absent_from_cached_remotes"] == [side]
     assert split["comparison"] == result["comparison"]
+
+
+@pytest.mark.parametrize("behind", [0, 9_999], ids=["right clock", "clock behind"])
+def test_a_fix_that_was_taken_back_and_made_again_matches_nothing(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, behind: int
+) -> None:
+    """It was on the target before this branch began, and a merge has brought that commit along once more."""
+    times = itertools.count(1_900_000_000, 60)
+
+    def clock(seconds: int = 0) -> None:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{next(times) - seconds} +0000")
+
+    clock()
+    commit("first")
+    clock()
+    fix = commit("with the fix")
+    clock()
+    line = commit("first")
+    for step in range(9):
+        clock(behind)
+        said = ("-p", line, "-m", f"step {step}")
+        line = command("commit-tree", "HEAD^{tree}", *said)
+    clock()
+    side = command("commit-tree", fix + "^{tree}", "-p", fix, "-m", "aside")
+    ends = ("-p", line, "-p", side)
+    command(
+        "update-ref",
+        TARGET,
+        command("commit-tree", "HEAD^{tree}", *ends, "-m", "both"),
+    )
+    command("update-ref", "HEAD", line)
+    clock()
+    again = commit("with the fix")
+    result = audit()
+    assert result["comparison"] == {
+        "ahead": 1,
+        "behind": 2,
+        "possible_equivalents": [],
+        "without_patch_match": [again],
+        "local_merges": [],
+    }
+    assert result["absent_from_cached_remotes"] == [again]
 
 
 def test_unborn_detached_and_missing_history(checkout: Path) -> None:

@@ -5,14 +5,15 @@ import json
 import os
 from collections import defaultdict
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 try:
     from harness_core.errors import HarnessError
-    from harness_core.leak.repository import Repository, oid
+    from harness_core.leak.repository import Repository, lines, oid, overlooked
     from harness_core.project import local_git
-except ModuleNotFoundError:
+except ImportError:
     raise SystemExit(
         "Use the harness environment or the manual checks in references/git.md."
     ) from None
@@ -98,21 +99,19 @@ def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
     # Pin both endpoints. Cherry matching skips merges, which need manual review.
     span = f"{target}...{head}"
     history = local_git(repo, "rev-list", "--left-right", "--parents", span, "--")
-    ahead: set[str] = set()
-    behind = 0
-    merges: list[str] = []
-    for entry in history.splitlines():
-        commit, *parents = entry.split()
-        if commit.startswith(b"<"):
-            behind += 1
-        elif commit.startswith(b">"):
-            value = oid(commit[1:].decode("ascii"))
-            ahead.add(value)
-            if len(parents) > 1:
-                merges.append(value)
-        else:
-            raise ValueError("unknown side")
-    patches = local_git(repo, "rev-list", "--cherry", span, "--")
+    behind: dict[str, list[str]] = {}
+    ahead: dict[str, list[str]] = {}
+    for entry in history.decode("ascii").splitlines():
+        commit, *parents = entry[1:].split()
+        side = {"<": behind, ">": ahead}[entry[0]]
+        side[oid(commit)] = parents
+    # Git goes by dates here. After a clock that was behind it names commits that both have,
+    # and would match a patch with one that was published and taken back.
+    ask = partial(local_git, repo)
+    both = overlooked(ask, behind, [head]) | overlooked(ask, ahead, [target])
+    merges = [c for c, up in ahead.items() if len(up) > 1 and c not in both]
+    asked = lines([span, *("^" + commit for commit in both)])
+    patches = local_git(repo, "rev-list", "--cherry", "--stdin", data=asked)
     equivalent: list[str] = []
     unique: list[str] = []
     for patch in patches.splitlines():
@@ -121,11 +120,11 @@ def comparison(repo: Repository, target: str, head: str) -> dict[str, Any]:
         (equivalent if patch.startswith(b"=") else unique).append(
             oid(patch[1:].decode("ascii"))
         )
-    if set(merges + equivalent + unique) != ahead:
+    if set(merges + equivalent + unique) != ahead.keys() - both:
         raise ValueError("incomplete patch comparison")
     return {
-        "ahead": len(ahead),
-        "behind": behind,
+        "ahead": len(ahead.keys() - both),
+        "behind": len(behind.keys() - both),
         "possible_equivalents": equivalent,
         "without_patch_match": unique,
         "local_merges": merges,
@@ -233,16 +232,13 @@ def inspect_checkout(
         result["paths"] = groups
     if shallow.strip() == b"false":
         if local and remotes:
-            revisions = sorted(local) + ["^" + v for v in sorted(set(remotes.values()))]
-            raw_ids = local_git(
-                repo,
-                "rev-list",
-                "--stdin",
-                data=("\n".join(revisions) + "\n").encode("ascii"),
-            )
-            result["absent_from_cached_remotes"] = [
-                oid(x.decode("ascii")) for x in raw_ids.splitlines()
-            ]
+            tips = sorted(set(remotes.values()))
+            asked = lines([*sorted(local), *("^" + tip for tip in tips)])
+            raw = local_git(repo, "rev-list", "--parents", "--stdin", data=asked)
+            rows = map(str.split, raw.decode("ascii").splitlines())
+            named = {oid(commit): parents for commit, *parents in rows}
+            there = overlooked(partial(local_git, repo), named, tips)
+            result["absent_from_cached_remotes"] = [c for c in named if c not in there]
         if head != "(initial)" and target and target in remotes:
             result["comparison"] = comparison(repo, remotes[target], head)
     if start != snapshot(repo) or repo != Repository.current():

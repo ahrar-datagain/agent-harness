@@ -44,7 +44,10 @@ network behavior, defer missing-object reads.
   [rev-list](https://git-scm.com/docs/git-rev-list) on pinned IDs to find
   commits absent from cached remotes and differences on both sides.
   `git rev-list --cherry TARGET...HEAD` marks equivalent non-merge patches
-  on the local side. Account for merge commits separately.
+  on the local side. Account for merge commits separately. By hand, Git goes
+  by commit dates there. After a machine whose clock was behind has made
+  commits, it can match a patch with one that was published and taken back.
+  The helper leaves those out.
 - Repeat the inventory if the view changes. Local status describes paths
   and states. It cannot detect every content change within an already dirty
   path. Recheck exact contents and owners before any separately authorized
