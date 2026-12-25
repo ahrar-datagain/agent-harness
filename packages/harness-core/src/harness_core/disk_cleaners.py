@@ -94,7 +94,8 @@ def _ago(seconds: float) -> str:
     for unit, name in (disk.DAY, "days"), (disk.HOUR, "hours"):
         if seconds >= 1.5 * unit:
             return f"{seconds / unit:.0f} {name}"
-    return f"{seconds / 60:.0f} minutes"
+    minutes = max(1, round(seconds / 60))
+    return f"{minutes} minute{'s'[: minutes > 1]}"
 
 
 def _wrong(name: str, row: Mapping[str, Any], now: float) -> str:

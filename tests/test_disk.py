@@ -497,6 +497,18 @@ def test_a_folder_mounted_a_second_time_counts_where_it_lies(
     assert whole.sizes() == {"Codex": 300}
 
 
+def test_a_folder_mounted_onto_itself_counts() -> None:
+    rows = [
+        *(("8:1", "/", "/"), ("8:1", "/var/lib/docker", "/var/lib/docker")),
+        *(("8:1", "/people/ann/x", "/srv/x"), ("0:9", "/", "/tmp")),
+        # A disk of its own, and a part of it in a second place and onto itself.
+        *(("8:2", "/", "/data"), ("8:2", "/x", "/x"), ("8:2", "/y", "/data/y")),
+        # What is only there in two places, as in a container, counts in the first.
+        *(("8:3", "/z", "/one"), ("8:3", "/z", "/two"), ("8:3", "/zoo", "/three")),
+    ]
+    assert disk_look._twice(rows) == {"/srv/x", "/x", "/two"}  # pyright: ignore[reportPrivateUsage]
+
+
 def test_only_the_disk_with_the_home_folder_is_read(whole: Whole) -> None:
     if not os.path.isdir("/dev/shm") or os.stat("/dev/shm").st_dev == whole.device:
         pytest.skip("there is no other disk")
@@ -799,17 +811,30 @@ def test_another_machine_says_it_where_nobody_works(
     # It says nothing of itself in this way, and the other one is not full.
     assert not neighbours.full(two.seen(), time.time())
 
-    # Only whoever works in the main folder of a project is told, for all who do.
+    # Only whoever works in the main folder of a project is told, for all who do. A brief is cut after ten lines, and
+    # nobody hears it there, so it stands before everything that can wait.
     one.here()
     for at, told in ((one.root, True), (one.thread("gamma"), False)):
         brief, _ = radar.build_brief(one.config, at, quiet_if_clean=True)
-        assert (said in brief) is told
+        assert (said in brief.splitlines()[:4]) is told
 
     # Somebody works there again, and hears it there.
     two.runs("beta", "running")
     two.look(time.time() + 120)
     one.meets(two)
     assert not neighbours.full(one.seen(), time.time())
+
+
+def test_many_full_disks_take_one_line(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: object) -> list[str]:
+        return ["Disk of a: full.", "Disk of b: full.", "Disk of c: full."]
+
+    monkeypatch.setattr(neighbours, "full", full)
+    brief, _ = radar.build_brief(one.config, one.root, quiet_if_clean=True)
+    assert "\nDisk of a: full. So are 2 more: harness radar." in brief
+    assert "Disk of b" not in brief
 
 
 def test_how_much_is_left_is_no_reason_to_tell_the_others(
@@ -837,6 +862,10 @@ def test_a_full_disk_is_said_though_t3_cannot_be_read(
         assert db
         (said,) = [x.said for x in neighbours_list.parts(db) if x.name == "threads"]
     assert said["trouble"] and "should stay free" in said["full"]
+    # And though nobody can read what was kept of the days before.
+    files.ensure_private_dir(disk.folder(one.config))
+    (disk.folder(one.config) / "record.json").write_text("{")
+    assert "should stay free" in disk_said.alarm(one.config, NOW)
     # An older harness says nothing of it.
     del said["full"]
     assert neighbours_list.plain("threads", said)["full"] == ""
@@ -946,6 +975,9 @@ def test_a_cleaner_that_is_silent_is_missed_until_it_is_gone_for_good(
     _says(config, 0)
     (said,) = disk_cleaners.trouble(config, NOW + 1.1 * DAY)
     assert said == "broom has not reported for 26 hours, and it should every 15 minutes"
+    _says(config, 0, every=60.0)
+    (said,) = disk_cleaners.trouble(config, NOW + 1.1 * DAY)
+    assert said.endswith("it should every 1 minute")
     assert disk_cleaners.retire(config, "broom")
     assert not disk_cleaners.retire(config, "broom")
     assert disk_cleaners.trouble(config, NOW + 5 * DAY) == []

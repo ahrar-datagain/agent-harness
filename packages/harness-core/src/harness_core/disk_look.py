@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -220,7 +220,7 @@ class _Walk:
         self.cut = False
         self.device = 0
         # The same part of this disk under a second name. It counts where it really lies.
-        self._again = {at for _, _, at in mounts(Path("/proc/self"))}
+        self._again = _twice(mounts(Path("/proc/self")))
         self._linked: set[tuple[int, int]] = set()
         self._entered: set[tuple[int, int]] = set()
 
@@ -315,6 +315,20 @@ def mounts(process: Path) -> list[tuple[str, str, str]]:
         for row in (process / "mountinfo").read_text(errors="replace").splitlines():
             _, _, disk_, source, at, *_ = row.replace("\\040", "\0").split(" ")
             found.append((disk_, source.replace("\0", " "), at.replace("\0", " ")))
+    return found
+
+
+def _twice(rows: Sequence[tuple[str, str, str]]) -> set[str]:
+    """Where a part of a disk lies that was there already under another name. A folder can be mounted onto itself, too. That
+    is its only place."""
+    found: set[str] = set()
+    for number, (disk_, source, at) in enumerate(rows):
+        for other, whole, there in rows[:number]:
+            inside = f"{source}/".startswith(f"{whole.rstrip('/')}/")
+            if other == disk_ and inside:
+                if there.rstrip("/") + source[len(whole.rstrip("/")) :] != at:
+                    found.add(at)
+                break
     return found
 
 

@@ -2185,15 +2185,21 @@ def build_brief(
     if wrong := line_versions.trouble(config):
         reminders.append(wrong)
     # A full disk stops every agent on the machine. It comes first, because a brief is cut after ten lines.
-    if full := disk_said.told(config, now):
-        reminders.insert(0, full)
+    full = [disk_said.told(config, now)]
+    if data.get("checkout", "root") == "root":
+        # Of other machines only whoever leads hears, in one line.
+        at = time.time() if now is None else now
+        others = neighbours.full(data["everywhere"], at)
+        if others[1:]:
+            others = [f"{others[0]} So are {len(others) - 1} more: harness radar."]
+        full += others
+    reminders[:0] = filter(None, full)
 
     reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
     if data.get("checkout", "root") == "root":
         # The lead works there. Whoever has a worktree is told of its own.
-        news += neighbours.full(data["everywhere"], time.time())
         news += waiting.brief(data["everywhere"].get("queues", []), time.time())
         news += pulls.brief(
             config.state,
