@@ -20,6 +20,7 @@ from tests.test_neighbours import one as one
 
 import harness_cli
 from harness_core import (
+    credential_text,
     move,
     neighbours,
     neighbours_list,
@@ -748,11 +749,18 @@ def test_it_asks_as_often_for_one_word_as_for_a_thousand(
     assert time.monotonic() - begun < 3
 
 
+@pytest.mark.parametrize("again", [False, True])
 @pytest.mark.parametrize("lock", ["EXCLUSIVE", "IMMEDIATE"])
-def test_a_step_waits_for_nobody_who_writes_in_the_list(desk: Desk, lock: str) -> None:
+def test_a_step_waits_for_nobody_who_writes_in_the_list(
+    desk: Desk, lock: str, again: bool
+) -> None:
     desk.says("Blue")
     desk.step()
     one = desk.says("Red")
+    if again:
+        # Nothing has come since the last look, and it is only time to remind of it.
+        assert one in desk.step()
+        desk.now += 11 * MIN
     with closing(sqlite3.connect(words.store(desk.state), isolation_level=None)) as held:  # fmt: skip
         held.execute(f"BEGIN {lock}")
         begun = time.monotonic()
@@ -788,22 +796,35 @@ def test_a_long_conversation_without_agents_is_looked_through_once(desk: Desk) -
         " SELECT 'old' || i, 'chat', 'user', '2026-11-01T00:00:00.' || i, '2026-11-01T00:00:00.' || i, ? FROM n",
         *row,
     )
+    # An agent once wrote there, too. Nobody goes back that far, because it takes as long as the conversation is.
+    first = json.dumps({"text": "Done.", "createdBy": "agent", "senderThreadId": "x"})
+    desk.sql(f"UPDATE {MESSAGES} SET payload_json = ? WHERE message_id = 'old1'", first)
     begun = time.monotonic()
     assert desk.step("chat") == ""
     assert time.monotonic() - begun < 0.4
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(words, "_WROTE", "no question at all")
+        desk.says("And now?", to="chat")
         assert desk.step("chat") == ""
 
 
-def test_a_pasted_log_takes_no_more_of_a_step_than_a_sentence(desk: Desk) -> None:
+def test_a_pasted_log_takes_no_more_of_a_step_than_a_sentence(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, looked = credential_text.find, list[int]()
+
+    def find(text: str) -> Any:
+        looked.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(credential_text, "find", find)
     log = "\n".join(f"12:00:{n % 60:02d} GET /bills/{n} took {n} ms" for n in range(8000))  # fmt: skip
     one = desk.says(f"Look at this: {log}")
     begun = time.monotonic()
     assert f'{one} (12:02 "Look at this: 12:00:00 GET' in desk.step()
     desk.summary()
     said = desk.step()
-    assert time.monotonic() - begun < 0.4
+    assert time.monotonic() - begun < 0.4 and len(looked) == 2 and max(looked) <= 4000
     assert f"[{len(log) + 14} letters in all: `harness desk open --word {one}`]" in said
     assert words.whole(desk.state, "lead", one) == f"Look at this: {log}"
 
