@@ -135,6 +135,8 @@ class World:
         patch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
         patch.delenv("T3CODE_HOME", raising=False)
         self.servers = [self._machine(name, other) for name, other in ("ab", "ba")]
+        # Folders that nobody may open until the test is over.
+        self.shut: list[Path] = []
         patch.setattr(move, "LOOK_S", 0.05)
         patch.setattr(move_there, "_called", "")
         self.use("a")
@@ -604,6 +606,8 @@ def world(
     for server in made.servers:
         server.shutdown()
         server.server_close()
+    for folder in made.shut:
+        folder.chmod(0o700)
 
 
 def works(folder: Path, branch: str = "fix/it") -> None:
@@ -1542,7 +1546,8 @@ def _shut(world: World) -> None:
     _hidden(world)
     repo = Path(world.row("a", "t1")["worktreePath"]) / "web"
     names = Path(git(repo / "sub", "rev-parse", "--absolute-git-dir"))
-    (names / "refs/heads/sub").chmod(0)
+    world.shut.append(names / "refs/heads/sub")
+    world.shut[-1].chmod(0)
 
 
 def _submodule(world: World, repo: Path) -> None:
