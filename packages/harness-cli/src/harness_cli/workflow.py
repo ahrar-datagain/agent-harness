@@ -1238,7 +1238,8 @@ def _close_after_apply(
                 f"As of the last fetch or push, {report['repo']} lacks {report['landed_sha']} on its remote line.",
                 f"Root ahead by {report['root_ahead']} commit(s). Lead runs `{report['push_command']}`.",
                 *(
-                    f"{parity.describe(i, full=True)} Run `{i['next_command']}`."
+                    f"{parity.describe(i, full=True).rstrip('.')}."
+                    f" Run `{i['next_command']}`."
                     for i in issues
                     if i["code"] != "parity_ahead" or i["repo"] != report["repo"]
                 ),

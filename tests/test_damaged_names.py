@@ -310,7 +310,9 @@ def test_no_landing_and_no_close_is_measured_by_a_damaged_line(
     assert code == "parity_line_missing"
     closed = closes(day)
     assert not closed["ok"]
-    assert "Git cannot read origin/main" in " ".join(closed["reasons"])
+    # A sentence, and then the command.
+    (said,) = [why for why in closed["reasons"] if "Git cannot read" in why]
+    assert f" Git cannot read origin/main. Run `mv {file} " in said
 
 
 @pytest.mark.parametrize("setting", [False, True])
@@ -391,6 +393,18 @@ def test_a_hand_in_from_a_folder_with_a_damaged_branch_says_so(day: Day) -> None
     # A folder without its file says nothing of itself.
     (folder / ".git").unlink()
     assert parity.stands_on(folder) == ""
+
+
+@pytest.mark.parametrize("ref", [LINE, "refs/heads/mine"])
+def test_a_hand_in_from_another_folder_says_what_it_cannot_be_measured_by(
+    day: Day, ref: str
+) -> None:
+    """It is measured by the line, and by where the item was before."""
+    file = hurts(day.root, ref)
+    with pytest.raises(work.LocalRefusal, match="item_source_unclear") as refused:
+        day.submit(day.folder("other"), "EX-2")
+    name = "origin/main" if ref == LINE else "the branch mine"
+    assert f"Git cannot read {name}: `mv {file} " in refused.value.said
 
 
 def test_no_item_starts_from_another_line_than_the_damaged_one(day: Day) -> None:

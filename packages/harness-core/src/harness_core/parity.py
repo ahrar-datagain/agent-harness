@@ -1164,11 +1164,8 @@ def own_damage(snapshot: Row) -> list[str]:
     for repo in snapshot["repos"]:
         here = own_checkout(snapshot, repo)
         on = {t["path"]: t["branch"] for t in (repo, *repo["worktrees"])}.get(here)
-        codes = "parity_name_unreadable", "parity_line_missing"
-        if on and any(
-            i["code"] in codes and i["paths"] == [on] for i in repo["issues"]
-        ):
-            found.append(unreadable(Path(here)))
+        if way := repo["damaged"].get(on):
+            found.append(f"{way}.")
     return found
 
 
@@ -1225,10 +1222,10 @@ def _in_the_way(
     trees: list[dict[str, str]],
     refs: Mapping[str, str],
     broken: Mapping[str, Way],
-) -> list[tuple[str, str, list[str], str]]:
+) -> list[tuple[str, str, list[str], str, str]]:
     """The names that nobody can read, or for one landing or close those that it depends on. The line is always that.
 
-    Each as an issue: its code, the command, the name and what is wrong."""
+    Each as an issue: its code, the command, the name and what is wrong. The last is both in one sentence."""
     named = unit.dependencies(repo, name, trees, refs) if unit and broken else None
     own = {line, *(named[0] if named else ())} if unit else broken.keys()
     look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
@@ -1238,6 +1235,7 @@ def _in_the_way(
             way.then or look,
             [ref.removeprefix("refs/heads/").removeprefix(REMOTE)],
             way.said,
+            str(way),
         )
         for ref, way in broken.items()
         if ref in own
@@ -1280,6 +1278,8 @@ def _scan(
         "dirty": [],
         "branches": [],
         "worktrees": [],
+        # How each branch comes back that Git cannot read, by its name.
+        "damaged": {},
         "issues": [],
     }
 
@@ -1337,6 +1337,7 @@ def _scan(
                 )
         for told in _in_the_way(repo, name, line, unit, trees, refs, broken):
             issue(*told[:3], message=told[3])
+            result["damaged"][told[2][0]] = told[4]
         base = refs.get(line or "")
         result.update(line=line, line_source=source, line_oid=base)
         if line in broken:

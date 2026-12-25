@@ -694,7 +694,7 @@ class UnclearSource(HarnessError):
         self.why = why
 
 
-def unclear(key: str, way: parity.Way) -> UnclearSource:
+def unclear(key: str, way: parity.Way | str) -> UnclearSource:
     """Which commit it is depends on a name that Git cannot read."""
     return UnclearSource(key, f"item_source_unclear: {key}. {way}.")
 
@@ -1229,6 +1229,10 @@ def check_submission(
         unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=ws),
         only=[part.repo for part, _ in pending.values()],
     )
+    for repo in snap["repos"]:
+        # What it is measured by, or where work of the item can be that is not in this folder.
+        for way in repo["damaged"].values():
+            raise unclear(repo["repo"], way)
     if not snap["complete"] or len(snap["repos"]) != len(pending):
         raise HarnessError("parity_scan_failed")
     for repo in snap["repos"]:

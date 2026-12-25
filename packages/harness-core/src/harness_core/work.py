@@ -5921,7 +5921,8 @@ def land_work(
             for issue in projection["issues"]:
                 parity_codes.append(issue["code"])
                 decision["reasons"].append(
-                    f"{parity.describe(issue, full=True)} Run `{issue['next_command']}`."
+                    f"{parity.describe(issue, full=True).rstrip('.')}."
+                    f" Run `{issue['next_command']}`."
                 )
             without_certification(decision, parity_codes)
         else:
