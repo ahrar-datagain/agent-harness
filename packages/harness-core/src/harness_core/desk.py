@@ -790,13 +790,15 @@ def say(
     tip: str = "",
     file: str = "",
     asks: Mapping[str, tuple[str, str]] | None = None,
+    wait: float = 5,
 ) -> list[str]:
-    """Put the state of a unit in the place of the last one, and add what cannot wait. Returns the IDs of that.
+    """Put the state of a unit in the place of the last one, and add what cannot wait. Returns the IDs of that. A hook has to say
+    how long it may `wait` for the store.
 
     What is open from before stays open. A newer state says nothing about it."""
     thread, to = mine[1], "\t".join(lead)
     ids: list[str] = []
-    with writing(state) as db:
+    with writing(state, wait) as db:
         if text:
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -831,9 +833,9 @@ def say(
     return ids
 
 
-def renew(state: Path, thread: str, unit: str, tip: str, now: float) -> None:
+def renew(state: Path, thread: str, unit: str, tip: str, now: float, wait: float = 5) -> None:  # fmt: skip
     """Something is new about this line, so whoever has read it reads it once more. A line about another commit is not meant."""
-    with writing(state) as db:
+    with writing(state, wait) as db:
         ask = "UPDATE desk_lines SET at = ? WHERE thread = ? AND unit = ? AND tip = ? AND ready"
         db.execute(ask, (now, thread, unit, tip))
 

@@ -1,8 +1,11 @@
 """From "ready" to the reader and back. The threads, the machines, the readers and what they say are invented."""
 
 import json
+import os
+import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -903,3 +906,164 @@ def test_a_lead_that_rests_is_woken_only_when_there_is_something_for_it(
     named.is_read(tip, "GO")
     said = named.hears()
     assert 'rests. This wakes them: `t3_thread_send(threadId="mcp:alpha"' in said
+
+
+# ---- A hook waits for nobody --------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def held(store: Path) -> Generator[None]:
+    """Somebody else writes into this store and takes long."""
+    with closing(sqlite3.connect(store, isolation_level=None)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        yield
+        db.execute("ROLLBACK")
+
+
+def quickly(tells: Callable[[], str]) -> str:
+    """What a step brings, and that it takes no more than a moment. What goes wrong is no matter for the others: `waiting`
+    leaves it out."""
+    began, said = time.monotonic(), ""
+    with suppress(sqlite3.Error):
+        said = tells()
+    assert time.monotonic() - began < 1
+    return said
+
+
+def is_named(lead: Desk, named: Writer) -> str:
+    """The writer has said "ready" before its lead has named a reader."""
+    with readings.writing(named.on.config.state) as db:
+        db.execute("DELETE FROM reading_plans")
+    named.commits()
+    named.run("say", "Done", "--ready")
+    lead.run("plan", "--reader", json.dumps(NEON))
+    return "Your lead has named a reader for ORDERS"
+
+
+def is_read(word: str) -> Callable[[Desk, Writer], str]:
+    def day(_: Desk, named: Writer) -> str:
+        named.is_read(named.commits(), word, *([HIGH] if word == "FIX" else []))
+        return f"ORDERS is read: {word}"
+
+    return day
+
+
+def is_stuck(lead: Desk, named: Writer) -> str:
+    for _ in range(readings.ROUNDS - 1):
+        named.is_read(named.commits(), "FIX", HIGH)
+        named.hears()
+    is_read("FIX")(lead, named)
+    lead.reads(begins=True)
+    return "didn't converge"
+
+
+def is_late(_: Desk, named: Writer) -> str:
+    named.commits()
+    assert named.ready().get("call")
+    with readings.writing(named.on.config.state) as db:
+        db.execute("UPDATE readings SET at = at - ?", (readings.LATE_S + 1,))
+    return "was never sent"
+
+
+def is_stopped(lead: Desk, named: Writer) -> str:
+    named.commits()
+    named.starts(named.ready())
+    named.hears()
+    lead.run("stop")
+    return "End its reader now"
+
+
+@pytest.mark.parametrize("store", ["readings", "desk"])
+@pytest.mark.parametrize(
+    "day", [is_named, is_read("GO"), is_read("FIX"), is_stuck, is_late, is_stopped],
+    ids=["named", "go", "fix", "stuck", "late", "stopped"],
+)  # fmt: skip
+def test_while_somebody_else_writes_a_hook_says_nothing_and_loses_nothing(
+    lead: Desk, named: Writer, day: Callable[[Desk, Writer], str], store: str
+) -> None:
+    """The provider ends a hook that takes long, with all that the others had to say in it."""
+    says = day(lead, named)
+    state = named.on.config.state
+    before = lead.run()
+    with held(getattr(readings if store == "readings" else desk, "store")(state)):
+        said = [quickly(named.hears) for _ in range(3)]
+    # Whoever needs only the other store can say it all the same. Then it is said once.
+    assert sum(says in one for one in said) <= 1
+    said.append(named.hears())
+    assert sum(says in one for one in said) == 1, said
+    assert named.hears() == ""
+    # And the desk of the lead has it, once.
+    after = lead.run()
+    if says.startswith("ORDERS is read"):
+        assert f"read: {says[-3:].strip()}" in after
+    if day is is_stuck:
+        assert before.count("harness desk answer") == 0
+        assert after.count("harness desk answer") == 1
+        named.on.look()
+        assert lead.run().count("harness desk answer") == 1
+
+
+@pytest.mark.parametrize("store", ["readings", "desk"])
+@pytest.mark.parametrize("day", [is_named, is_read("GO"), is_stuck], ids=["named", "go", "stuck"])  # fmt: skip
+def test_a_whole_step_keeps_what_the_others_have_said(
+    lead: Desk, named: Writer, day: Callable[[Desk, Writer], str], store: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """What the owner has said comes first and counts as shown. It went with the hook that waited."""
+    says = day(lead, named)
+    state = named.on.config.state
+
+    def owner(*_: object) -> str:
+        return "The owner has said: stop the walk"
+
+    monkeypatch.setattr(waiting, "BESIDE", (owner, *waiting.BESIDE[1:]))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:gamma")
+    named.on.here()
+
+    def step() -> str:
+        for at in waiting.folder(state).glob("*.next"):
+            os.utime(at, (0, 0))
+        return waiting.at_event("PostToolBatch", {}, state)
+
+    with held(getattr(readings if store == "readings" else desk, "store")(state)):
+        said = quickly(step)
+    assert "stop the walk" in said
+    assert says in said + step()
+
+
+def test_a_writer_that_has_moved_waits_for_nobody_either(
+    named: Writer, another: Callable[[str], Machine], capsys: pytest.CaptureFixture[str]
+) -> None:
+    two = another("two")
+    named.is_read(named.commits(), "FIX", HIGH)
+    two.thread("omega", own=False)
+    gone = {"state": "departed", "environmentId": two.id, "threadId": "mcp:omega"}
+    named.on.thread("gamma", folder=named.folder, handoff=gone)
+    named.on.look()
+    two.look()
+    two.meets(named.on)
+    there = Writer(two, "omega", capsys).at(two.root)
+    with readings.writing(two.config.state):
+        pass
+    with held(readings.store(two.config.state)):
+        assert quickly(there.hears) == ""
+    assert "ORDERS is read: FIX" in there.hears() and there.hears() == ""
+
+
+def test_the_desk_is_not_left_out_if_it_could_not_be_written(
+    lead: Desk, named: Writer
+) -> None:
+    """The verdict counts as brought only when it lies there. The look of the machine tries it again."""
+    says = is_stuck(lead, named)
+    state = named.on.config.state
+    monkey = pytest.MonkeyPatch()
+    with monkey.context() as patch, held(desk.store(state)):
+        # As if the hook was ended just here.
+        patch.setattr(desk, "HOOK_S", 0.01)
+        for _ in range(2):
+            quickly(named.hears)
+    readings.look_all(state, time.time())
+    readings.look_all(state, time.time())
+    assert lead.run().count("harness desk answer") == 1
+    assert says in named.hears()
+    assert lead.run().count("harness desk answer") == 1

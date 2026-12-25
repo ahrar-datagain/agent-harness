@@ -591,9 +591,9 @@ def reserve(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, 
     return id_, True
 
 
-def waits(state: Path, mine: Address, unit: str, tip: str, now: float) -> None:
+def waits(state: Path, mine: Address, unit: str, tip: str, now: float, wait: float = 5) -> None:  # fmt: skip
     """This writer has said "ready", and no reader is known yet. Without a commit it does not wait any more."""
-    with writing(state) as db:
+    with writing(state, wait) as db:
         db.execute(
             "DELETE FROM reading_heard WHERE thread = ? AND substr(id, 1, ?) = ?",
             (mine[1], len(mark := f"{UNNAMED}{unit}\t"), mark),
@@ -810,7 +810,7 @@ def _worked(child: Child, here: str, since_: float) -> list[Model | None]:
     return [(one.instance, one.model) if one else None for one in its]
 
 
-def settle(state: Path, mine: Address, now: float) -> list[tuple[str, str]]:
+def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:  # fmt: skip
     """Write down what T3 knows of the open readings of this thread. Returns those that began or ended just now, with their
     state."""
     with migration_view.opened(store(state)) as db:
@@ -837,7 +837,7 @@ def settle(state: Path, mine: Address, now: float) -> list[tuple[str, str]]:
             del waits[child.id]
     if not changed:
         return []
-    with writing(state) as db:
+    with writing(state, wait) as db:
         db.executemany(
             """UPDATE readings SET state = ?, began = ?, ended = ?, reader = ?, model = ?, task = ?, found = ?, why = ?, until = ?
                 WHERE id = ? AND state = 'open'""",
@@ -936,28 +936,38 @@ def unplanned(state: Path, world: World, mine: Address, lines: Collection[desk.L
 # ---- What the writer and the lead hear ----------------------------------------------------------------------------------
 
 
-def look(state: Path, mine: Address, now: float, spreads: bool = True) -> None:
+def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: float = 5) -> None:  # fmt: skip
     """Take in what T3 knows of the readers of this thread, and bring each verdict to the desk of its lead, once. The other
-    machines are to know it soon, because the lead may be on one of them. `spreads` is for whoever does that itself."""
-    news = settle(state, mine, now)
+    machines are to know it soon, because the lead may be on one of them. `spreads` is for whoever does that itself.
+
+    A verdict counts as brought once it lies there. If somebody else writes into one of the two stores for longer than `wait`,
+    it is as if nobody had looked, and the next look brings it."""
+    news = settle(state, mine, now, wait)
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT count(*) FROM readings WHERE thread = ? AND state <> 'open' AND told = 0"
-        ends = bool(db and db.execute(ask, (mine[1],)).fetchone()[0])
+        ask = (
+            "SELECT id FROM readings WHERE thread = ? AND state <> 'open' AND told = 0"
+        )
+        ends = [row[0] for row in db.execute(ask, (mine[1],))] if db else []
     if not ends:
         if news and spreads:
             desk.spread(state, now)
         return
-    with writing(state) as db:
-        ask = "UPDATE readings SET told = 1 WHERE thread = ? AND state <> 'open' AND told = 0 RETURNING id"
-        ended = {row[0] for row in db.execute(ask, (mine[1],)).fetchall()}
     its = known(state, desk.world(state, mine[0]), now)
-    for one in [one for one in its.readings if one.id in ended]:
-        # harness: allow-loop-io the readers of one thread that ended since its last step, mostly one
-        desk.renew(state, mine[1], one.unit, one.tip, now)
-        if said := given_up(its, one):
-            lead = its.world.now(one.lead)
-            # harness: allow-loop-io as above
-            desk.say(state, mine, lead, one.unit, now, asks={desk.STUCK: (said, "")})
+    with writing(state, wait) as db:
+        # Of two that look at once the second one finds nothing. If the desk can't be written, all of it is taken back.
+        ask = "UPDATE readings SET told = 1 WHERE told = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id"
+        ended = {row[0] for row in db.execute(ask, (json.dumps(ends),)).fetchall()}
+        for one in [one for one in its.readings if one.id in ended]:
+            # harness: allow-loop-io the readers of one thread that ended since its last step, mostly one
+            desk.renew(state, mine[1], one.unit, one.tip, now, wait)
+            # It may lie there from a look that got no further than this, and be answered by now.
+            there = (
+                x for x in its.world.asks if x.sender == mine and x.when >= one.when
+            )
+            if (said := given_up(its, one)) and said not in {x.text for x in there}:
+                lead = its.world.now(one.lead)
+                # harness: allow-loop-io as above
+                desk.say(state, mine, lead, one.unit, now, asks={desk.STUCK: (said, "")}, wait=wait)  # fmt: skip
     for id_ in ended:
         # harness: allow-private-unlink The call in our own private state, whose reader has ended.
         (calls(state) / f"{id_}.json").unlink(missing_ok=True)
@@ -1046,7 +1056,7 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     one = max(came, key=lambda x: x.when, default=None)
     if not one or len(said := _heard(its, one)) >= room:
         return ""
-    with writing(state) as db:
+    with writing(state, desk.HOOK_S) as db:
         db.execute("INSERT OR IGNORE INTO reading_heard VALUES(?, ?, ?)", (mine[1], one.id, now))  # fmt: skip
     return said
 
@@ -1071,14 +1081,17 @@ def _named(state: Path, mine: Address, now: float, room: int) -> str:
             if len(said) >= room:
                 return ""
         # harness: allow-loop-io the units of one thread that wait for a reader, mostly one
-        waits(state, mine, unit, "", now)
+        waits(state, mine, unit, "", now, desk.HOOK_S)
         if said:
             return said
     return ""
 
 
 def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    """What a writer reads between two steps: its verdicts, each once, that a reader is to end, and that one is named."""
+    """What a writer reads between two steps: its verdicts, each once, that a reader is to end, and that one is named.
+
+    It is for a hook, so it waits for no store longer than `desk.HOOK_S`. What can't be noted then is not said either, and the
+    next step has it."""
     with migration_view.opened(store(state)) as db:
         ask = """SELECT (SELECT count(*) FROM readings WHERE thread = ?1 AND (state = 'open' OR told < 2)),
                         (SELECT count(*) FROM reading_heard WHERE thread = ?1 AND id >= ?2 AND id < ?3)"""
@@ -1090,7 +1103,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         return said
     if not open_:
         return _from_before(state, (here, thread), now, room) if begins else ""
-    look(state, (here, thread), now)
+    look(state, (here, thread), now, wait=desk.HOOK_S)
     with migration_view.opened(store(state)) as db:
         ask = "SELECT id, state, began, halted, late, at, task FROM readings WHERE thread = ? AND (state = 'open' OR told < 2)"
         rows = db.execute(ask, (thread,)).fetchall() if db else []
@@ -1123,7 +1136,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         out.append(said)
         done.setdefault(column, []).append(id_)
     if done:
-        with writing(state) as db:
+        with writing(state, desk.HOOK_S) as db:
             for column, ids in done.items():
                 ask = f"UPDATE readings SET {column} WHERE id IN (SELECT value FROM json_each(?))"
                 # harness: allow-loop-io three columns at most
