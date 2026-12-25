@@ -3,9 +3,10 @@
 Each piece was read by itself. What one of them takes for granted, and another has changed meanwhile, no such reader can see.
 
 **Two pieces meet if at least one of them is new since the last version whose seams were read, and neither was written on top of
-the other.** On top means: what the piece began with already held the other one. Git knows that also when a piece was moved
-or came in as one commit, as long as the commit is known that its reader had (`OWN`). Where it isn't, the piece meets all that
-is new. Only proof leaves something out.
+the other.** On top means: what the piece was begun with already held the other one. Git knows that also when a piece came into
+the version by another number or as one commit, as long as the commit is known that its reader had (`OWN`) and the first commit of
+its branch is still as it was made. Otherwise nobody knows it, and no date proves it: the piece then meets all others, and is always
+read. Only proof leaves something out.
 
 The three lists say where to begin and find nothing by themselves. So no text of this file says that two pieces don't meet
 because a list is empty. Everything is read from commits. Nobody is started and nothing is kept."""
@@ -34,6 +35,7 @@ _RARE: Final = 60
 HINTS: Final = {
     "seams_list_unreadable": "Line {line} of list {list} is none of these: `commit COMMIT`, `NAME = COMMIT COMMIT`, or "
     "`NAME = OWN > COMMIT COMMIT`, where OWN is the commit that the reader of the piece had. A commit is written as its number.",
+    "seams_end_unknown": "Git doesn't know both START and END here. Fetch them first, or name them by their numbers.",
     "seams_commit_unknown": "Git doesn't know {commit} here. Fetch it first, or correct the list.",
     "seams_commit_not_in_version": "{commit} is not in the version. Is this the list of another one? After `NAME =` stand the "
     "commits as they are in the version, and before a `>` the one that the reader of the piece had.",
@@ -125,7 +127,7 @@ class Seams(NamedTuple):
     solved: dict[str, list[str]]
     """New merges in which somebody wrote what neither side had, with the files."""
     unknown: list[str]
-    """Pieces of which nobody knows with what they were begun."""
+    """New pieces of which nobody knows with what they were begun."""
     pairs: list[Pair]
 
 
@@ -173,7 +175,7 @@ def _known(repo: Path, names: Iterable[str]) -> dict[str, str]:
     asked = [one for one in dict.fromkeys(names) if one and "\n" not in one]
     data = "".join(f"{one}^{{commit}}\n" for one in asked).encode(errors="replace")
     raw = calm_git.look(repo, "cat-file", "--batch-check", data=data)
-    said = [row.split(" ") for row in raw.decode(errors="replace").splitlines()]
+    said = [row.split(" ") for row in raw.decode(errors="replace").split("\n")[:-1]]
     return {
         one: row[0]
         for one, row in zip(asked, said, strict=True)
@@ -193,7 +195,7 @@ def _whole(known: Mapping[str, str], one: str) -> str:
 class _Commit(NamedTuple):
     parents: tuple[str, ...]
     put: int
-    """When it came to where it is now."""
+    """When it got its number: when it was made, moved or changed."""
     made: int
     same: tuple[bytes, ...]
     """What stays when it is moved: by whom, when and under which title it was made."""
@@ -219,11 +221,16 @@ class _History:
                 int(made),
                 (mail, made, title),
             )
+        self._below: dict[str, set[str]] = {}
         self.line = self.below(end)
+        self.often = Counter(self.commits[one].same for one in self.line)
+        """How often each stands on the line. One that was taken back and came again is there twice."""
 
     def below(self, one: str) -> set[str]:
         """This commit and all that it stands on."""
-        found: set[str] = set()
+        if one in self._below:
+            return self._below[one]
+        found = self._below[one] = set[str]()
         todo = [one]
         while todo:
             now = todo.pop()
@@ -245,56 +252,57 @@ class _History:
 class _Begun(NamedTuple):
     """What a piece held when it was begun."""
 
-    commits: frozenset[str]
-    same: frozenset[tuple[bytes, ...]]
-    sure: bool
+    commits: set[str]
+    same: set[tuple[bytes, ...]]
 
 
-def _begun(history: _History, one: Part, all_parts: Sequence[Part]) -> _Begun:
+def _begun(history: _History, one: Part, all_parts: Sequence[Part]) -> _Begun | None:
+    """None if nobody knows it."""
     of = history.commits
     here = set(one.commits)
     stands = history.below(one.own) if one.own else set[str]()
-    line = history.line
     # Its own commits are those that only its branch has. Not those that are on the line under another number, and not
     # those of another branch on which it stands.
-    others = {of[c].same for c in line - here if len(of[c].parents) < 2}
+    others = {of[c].same for c in history.line - here if len(of[c].parents) < 2}
     for other in all_parts:
-        if other.own in stands and other.own != one.own and other.own not in line:
-            stands_on = history.below(other.own)
-            others |= {of[c].same for c in stands_on}
+        if (
+            other.own in stands
+            and other.own != one.own
+            and other.own not in history.line
+        ):
+            others |= {of[c].same for c in history.below(other.own)}
     own = {
         c
         for c in history.work(stands)
-        if c in here or c not in line and of[c].same not in others
+        if c in here or c not in history.line and of[c].same not in others
     }
-    if not own or not stands & line:
-        # Nobody knows it. What had landed when its oldest commit was made is taken for known, and `unknown` says so.
-        since = min(of[c].made for c in one.commits)
-        some = {c for c in line - here if of[c].put <= since}
-        return _Begun(frozenset(some), frozenset(of[c].same for c in some), False)
-    since = min(of[c].made for c in own)
     # The first ones are those that stand on no other one of the piece. Whatever all of them hold, every commit holds.
     later: set[str] = set()
     for c in history.ordered(stands):
         if any(parent in own or parent in later for parent in of[c].parents):
             later.add(c)
-    # Moved onto something later, a commit stands on what its writer has never seen.
-    held = [
-        {c for c in history.below(first) if of[c].put <= since}
-        for first in history.ordered(own - later)
-    ]
-    commits, same = held[0], {of[c].same for c in held[0]}
-    for some in held[1:]:
-        commits &= some
-        same &= {of[c].same for c in some}
-    return _Begun(frozenset(commits), frozenset(same), True)
+    first = history.ordered(own - later)
+    # One that was moved or changed stands on what its writer may never have seen, and the dates fit all the same.
+    if not first or any(of[c].put != of[c].made for c in first):
+        return None
+    if not stands & history.line:
+        return None
+    held = [history.below(c) for c in first]
+    commits = {c for c in held[0] if all(c in some for some in held)}
+    same = [{of[c].same for c in some} for some in held]
+    return _Begun(commits, {c for c in same[0] if all(c in some for some in same)})
+
+
+def _held(history: _History, begun: _Begun, one: str) -> bool:
+    same = history.commits[one].same
+    return one in begun.commits or same in begun.same and history.often[same] == 1
 
 
 def _on_top(history: _History, begun: _Begun, other: Part) -> bool:
     """Whether the piece was begun when the other one was there already."""
     if other.own and other.own in begun.commits:
         return True
-    return all(history.commits[c].same in begun.same for c in other.commits)
+    return all(_held(history, begun, one) for one in other.commits)
 
 
 # What the pieces have changed
@@ -311,6 +319,8 @@ def _files(repo: Path, commits: Sequence[str]) -> dict[str, list[str]]:
     how = ("--stdin", "-r", "-z", "--root", "--cc", "--name-only")
     data = "".join(f"{one}\n" for one in commits).encode()
     found = {one: list[str]() for one in commits}
+    if not commits:
+        return found
     now: list[str] = []
     for word in calm_git.look(repo, "diff-tree", *how, data=data).split(b"\0"):
         name = word.decode(errors="surrogateescape")
@@ -462,8 +472,9 @@ def _uses(
         for of in sorted(other.places):
             some = other.places[of]
             whole, names = _named(path, text, of)
-            folder = of.removesuffix("conftest.py")
-            tests = folder != of and path.startswith(folder) and not reach.is_code(path)
+            folder = of.removesuffix("/conftest.py") + "/"
+            below = of == "conftest.py" or path.startswith(folder)
+            tests = below and not reach.is_code(path)
             if of == path or tests:
                 # In the same file nobody imports it, and what tests get from a conftest.py neither.
                 heads = {one.partition(".")[0] for one in some}
@@ -476,17 +487,23 @@ def _uses(
                 and len(_module(of)) == of.count("/") + 1
             ):
                 yield Use(by.name, path, of, [], [], True)
-            found = {beside: (list[str](), set[str]()) for beside in (False, True)}
-            for one in text.says if whole or names else ():
-                if of == path and one.place in other.places[of]:
-                    continue
-                if here := {name for name in some if _says(one, name, whole, names)}:
-                    where, what = found[one.place not in changed]
-                    where.append(one.place)
-                    what |= here
-            for beside, (where, what) in found.items():
-                if what := what - (found[False][1] if beside else set()):
-                    yield Use(by.name, path, of, where, sorted(what), beside)
+            here = [
+                (one.place, {name for name in some if _says(one, name, whole, names)})
+                for one in (text.says if whole or names else ())
+                if of != path or one.place not in some
+            ]
+            shown: set[str] = set()
+            for beside in (False, True):
+                # What a changed place names is not said again for the others.
+                hits = {
+                    place: what - shown
+                    for place, what in here
+                    if what - shown and beside != (place in changed)
+                }
+                if hits:
+                    said = {name for what in hits.values() for name in what}
+                    shown |= said
+                    yield Use(by.name, path, of, [*hits], sorted(said), beside)
 
 
 def _shared(path: str, a: _Work, b: _Work, texts: Mapping[str, _Text]) -> Shared:
@@ -549,9 +566,9 @@ def _listed(
     history: _History,
     end: str,
     met: Sequence[tuple[Part, Part]],
-    files: Mapping[str, Sequence[str]],
 ) -> list[Pair]:
     parts = dict.fromkeys(one for pair in met for one in pair)
+    files = _files(repo, [*dict.fromkeys(c for one in parts for c in one.commits)])
     asked: dict[tuple[str, str], list[reach.Key]] = {}
     work = {one: _work(repo, history, one, files, asked) for one in parts}
     changed = {path for one in work.values() for path in one.places}
@@ -585,46 +602,57 @@ def _listed(
 def _parts(
     history: _History, rows: Sequence[_Row], known: Mapping[str, str], fresh: set[str]
 ) -> list[Part]:
-    of: dict[str, tuple[str, str]] = {}
+    of: dict[str, str] = {}
     pieces: dict[tuple[str, str], list[str]] = defaultdict(list)
     for row in rows:
         here = [_whole(known, one) for one in row.commits]
-        # Without a `>` it was made where it is, if Git doesn't know better. One that isn't here is no reason to stop.
-        moved = any((c := history.commits.get(one)) and c.put != c.made for one in here)
-        piece = row.name, known.get(row.own, "") if row.own or moved else here[-1]
         for one in here:
             if one not in history.line:
                 raise HarnessError(
                     "seams_commit_not_in_version", detail={"commit": one[:10]}
                 )
-            # The list of a later version can have the pieces of the ones below it as well.
-            if of.setdefault(one, piece) != piece:
+            if of.get(one, row.name) != row.name:
                 raise HarnessError("seams_commit_twice", detail={"commit": one[:10]})
-        pieces[piece] += here
-    return [
+        here = history.ordered(here)
+        # Without a `>` it was made where it is, if Git doesn't know better. One that isn't here is no reason to stop.
+        made_here = all(
+            history.commits[one].put == history.commits[one].made for one in here
+        ) and history.below(here[-1]).issuperset(here)
+        own = known.get(row.own, "") if row.own else here[-1] if made_here else ""
+        # The list of a later version can have the pieces of the ones below it as well.
+        pieces[row.name, own] += [one for one in here if one not in of]
+        of |= dict.fromkeys(here, row.name)
+    parts = [
         Part(name, tuple(history.ordered(some)), own, new)
         for (name, own), here in pieces.items()
         for new, some in ((True, fresh & {*here}), (False, {*here} - fresh))
         if some
+    ]
+    named = Counter(one.name for one in parts)
+    return [
+        one._replace(name=f"{one.name} ({one.commits[-1][:10]})")
+        if named[one.name] > 1
+        else one
+        for one in parts
     ]
 
 
 def _meeting(
     history: _History, parts: Sequence[Part], loose: Sequence[str], fresh: set[str]
 ) -> tuple[list[tuple[Part, Part]], list[str]]:
-    """Those that meet, and of which ones nobody knows with what they were begun."""
+    """Those that meet, and of which new ones nobody knows with what they were begun."""
     begun = {one: _begun(history, one, parts) for one in parts}
     new = [one for one in parts if one.new]
+    unknown = [one.name for one in new if not begun[one]]
     if loose:
         nobodys = Part(NOBODYS, tuple(loose), "", True)
-        begun[nobodys] = _begun(history, nobodys, parts)
+        begun[nobodys] = None
         new.append(nobodys)
     old = [one for one in parts if not one.new]
 
     def knew(one: Part, other: Part) -> bool:
-        # What nobody knows proves nothing about another new one.
-        known = begun[one].sure or not other.new
-        return known and _on_top(history, begun[one], other)
+        known = begun[one]
+        return known is not None and _on_top(history, known, other)
 
     met = [
         (a, b)
@@ -634,16 +662,25 @@ def _meeting(
     named = {c for one in parts for c in one.commits}
     rest = history.work(history.line - fresh - named)
     for one in new:
-        unseen = [c for c in rest if history.commits[c].same not in begun[one].same]
+        known, of = begun[one], history.commits
+        # Where nobody knows it, only what surely came later. Else it would be all that anybody has ever done.
+        made = min(of[c].made for c in one.commits)
+        unseen = [
+            c
+            for c in rest
+            if (not _held(history, known, c) if known else of[c].put > made)
+        ]
         if unseen:
             met.append((one, Part(OLDER, tuple(unseen), "", False)))
-    return met, [one.name for one in parts if one.new and not begun[one].sure]
+    return met, unknown
 
 
 def _why(
     new: Sequence[Part],
     met: Sequence[tuple[Part, Part]],
     loose: Sequence[str],
+    unknown: Sequence[str],
+    solved: Iterable[str],
     placed: Iterable[str],
 ) -> str:
     said: list[str] = []
@@ -655,6 +692,13 @@ def _why(
     if met:
         some = _some([f"{screen.name(a.name)} / {screen.name(b.name)}" for a, b in met])
         said.append(f"{'These' if len(met) > 1 else 'Two pieces'} meet: {some}.")
+    if unknown:
+        was = "were" if len(unknown) > 1 else "was"
+        said.append(
+            f"Nobody knows with what {_names(unknown)} {was} begun, so that can meet more than any list says."
+        )
+    if some := [one[:10] for one in solved]:
+        said.append(f"In a merge somebody wrote what neither side had: {_some(some)}.")
     if said:
         return " ".join(said)
     if not new:
@@ -681,11 +725,13 @@ def look(
 
     `quick` only says who meets whom, for whoever asks if a reading is needed. The rest takes some seconds."""
     rows, versions = _rows(lists)
-    ends = (start, end)
     said = [one for row in rows for one in (row.own, *row.commits)]
-    known = _known(repo, [*ends, *versions, *said])
-    start, end = (_whole(known, one) for one in ends)
-    tips = [start, *(known[row.own] for row in rows if row.own in known)]
+    known = _known(repo, [start, end, *versions, *said])
+    if start not in known or end not in known:
+        raise HarnessError("seams_end_unknown")
+    start, end = known[start], known[end]
+    owns = {known[row.own] for row in rows if row.own in known}
+    tips = [start, *sorted(owns)]
     history = _History(repo, end, tips)
     for one in versions:
         if _whole(known, one) not in history.line:
@@ -700,25 +746,20 @@ def look(
     loose = history.work(fresh - named)
     met, unknown = _meeting(history, parts, loose, fresh)
     merges = [c for c in history.ordered(fresh) if len(history.commits[c].parents) > 1]
-    asked = dict.fromkeys(
-        [*merges, *(c for pair in met for one in pair for c in one.commits)]
-    )
-    files = _files(repo, list(asked)) if asked else {}
+    solved = {c: paths for c, paths in _files(repo, merges).items() if paths}
     if quick:
         pairs = [Pair(a, b, [], [], [], []) for a, b in met]
     else:
-        pairs = _listed(repo, history, end, met, files) if met else []
+        pairs = _listed(repo, history, end, met) if met else []
     new = [one for one in parts if one.new]
-    older = {
-        one: None for pair in met for one in pair if not one.new and one.name != OLDER
-    }
+    placed = [one.name for one in new if one.own and one.own not in owns]
+    older = dict.fromkeys(b for _, b in met if not b.new and b.name != OLDER)
     return Seams(
         repo,
-        *(start, end, start not in history.line, bool(met or loose)),
-        _why(new, met, loose, [row.name for row in rows if not row.own]),
-        *([*new, *older], loose),
-        {c: files[c] for c in merges if files[c]},
-        *(unknown, pairs),
+        *(start, end, start not in history.line),
+        bool(met or loose or unknown or solved),
+        _why(new, met, loose, unknown, solved, placed),
+        *([*new, *older], loose, solved, unknown, pairs),
     )
 
 
@@ -846,19 +887,22 @@ def text(found: Seams) -> str:
         )
     if older := [one for one in found.parts if not one.new]:
         said += [
-            f"\nThese are in {start} already, but were not there yet when one of the new pieces was begun:",
+            f"\nThese are in {start} already, but nothing shows that all of the new pieces were begun with them:",
             *map(_piece, older),
         ]
-    if unnamed := {
-        c for one in found.pairs if one.b.name == OLDER for c in one.b.commits
-    }:
+    if unnamed := [one for one in found.pairs if one.b.name == OLDER]:
         said.append(
-            f"\nThe same holds for {len(unnamed)} commits that stand in no list. Below they are called *{OLDER}*."
+            f"\nAnd these stand in no list. Below they are called *{OLDER}*. The range above doesn't have them, because they came before:"
         )
+        said += [
+            f"- for **{screen.name(one.a.name)}**: {_some([c[:10] for c in one.b.commits], 200)}"
+            for one in unnamed
+        ]
     if found.unknown:
         said.append(
-            f"\nNobody knows with what these were begun, because the list doesn't name the commit that their reader had, or it isn't here: {_names(found.unknown)}. "
-            "They may meet more that is older than the lists below show."
+            f"\nNobody knows with what {_names(found.unknown)} {'were' if len(found.unknown) > 1 else 'was'} begun: the first commit "
+            "was moved or changed after it was made, or the list doesn't name the commit that the reader had. So they count as meeting "
+            "all others here. Look as well at what else had landed shortly before they were written, no list has that."
         )
     if found.solved:
         said.append(

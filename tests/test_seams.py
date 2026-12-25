@@ -112,7 +112,7 @@ def told(name: str, own: str, here: Sequence[str]) -> str:
 
 def pairs(line: Line, start: str, *lists: str, end: str = "main") -> set[str]:
     found = seams.look(line.at, start, end, lists)
-    assert found.needed == bool(found.pairs or found.loose)
+    assert found.needed or not (found.pairs or found.loose or found.unknown)
     return {" + ".join(sorted((one.a.name, one.b.name))) for one in found.pairs}
 
 
@@ -159,18 +159,21 @@ def test_what_no_list_names_from_before_the_last_reading_is_said_as_well(
     own = line.commit({"shop/long.py": "def long_one():\n    return 1\n"})
     line.on("main")
     new = line.commit({"shop/new.py": "def new():\n    return 0\n"})
+    read = line.commit({"shop/last.py": "def last():\n    return 0\n"})
     late = told("long", own, line.land(own))
 
-    found = seams.look(line.at, new, "main", [late])
+    found = seams.look(line.at, read, "main", [late])
 
     [one] = found.pairs
-    assert one.b.commits == (new,) and known not in one.b.commits
+    assert one.b.commits == (new, read) and known not in one.b.commits
     assert one.b.name == seams.OLDER
+    # The range of the order begins after them, so nobody would find them.
+    assert new[:10] in seams.text(found) and known[:10] not in seams.text(found)
 
 
 def test_what_was_written_on_top_of_all_else_needs_no_reading(line: Line) -> None:
-    base = line.land(*line.small("prices"))
-    lists = [told("prices", base[0], base)]
+    prices = line.small("prices")
+    lists = [told("prices", prices[0], line.land(*prices))]
     line.branch("labels")
     own = [
         line.commit({"shop/labels.py": f"def label():\n    return {n}\n"})
@@ -313,6 +316,48 @@ def test_a_branch_that_was_moved_onto_the_line_was_made_before(line: Line) -> No
     assert pairs(line, line.begun, *lists) == {"labels + prices"}
 
 
+@pytest.mark.parametrize("newer", [True, False])
+def test_dates_prove_nothing_for_a_piece_that_was_moved(
+    line: Line, newer: bool
+) -> None:
+    """The other one had landed when it was written. It was brought on top only before its reading, so no date shows that its
+    writer had never seen it. It also counts if the other one had been read already."""
+    other = line.small("prices")
+    lists = [told("prices", other[0], line.land(*other))]
+    line.branch("labels", line.begun)
+    was = line.commit({"shop/labels.py": "def label():\n    return 1\n"})
+    made = line.minute
+    line.branch("labels-2", "main")
+    line.minute += 1
+    line.git("cherry-pick", was, made=made)
+    own = line.git("rev-parse", "HEAD")
+    read = line.begun if newer else line.git("rev-parse", "main")
+    lists.append(told("labels", own, line.land(own)))
+
+    found = seams.look(line.at, read, "main", lists)
+
+    assert found.unknown == ["labels"]
+    assert {(one.a.name, one.b.name) for one in found.pairs} in (
+        {("prices", "labels")},
+        {("labels", "prices")},
+    )
+    assert "labels" in seams.text(found).partition("## Where to begin")[0]
+
+
+def test_a_piece_of_which_nobody_knows_the_beginning_is_always_read(line: Line) -> None:
+    """It can meet what landed just before it, also if no list has that."""
+    line.commit({"shop/old.py": "def old():\n    return 1\n"})
+    read = line.git("rev-parse", "main")
+    line.branch("labels")
+    was = line.commit({"shop/labels.py": "def label():\n    return 1\n"})
+    lists = [f"labels = {line.land(was)[0]}\n"]
+
+    found = seams.look(line.at, read, "main", lists)
+
+    assert found.needed and not found.pairs
+    assert "Nobody knows with what labels was begun" in found.why
+
+
 def test_a_piece_on_the_branch_of_another_was_written_on_top(line: Line) -> None:
     """Its writer stood on the other one's branch, before that had landed as one commit."""
     line.branch("words")
@@ -365,8 +410,8 @@ def test_where_nobody_knows_how_a_piece_began_it_meets_all_that_is_new(
         assert found.loose == [here]
 
 
-def test_of_what_is_older_only_the_later_counts_for_such_a_piece(line: Line) -> None:
-    """Else each of them would meet all that anybody has ever done. The order says that nobody knows it."""
+def test_such_a_piece_also_meets_what_was_read_already(line: Line) -> None:
+    """All that a list names. Of the rest only what surely landed later, else it would be all that anybody has ever done."""
     before = line.small("before")
     lists = [told("before", before[0], line.land(*before))]
     line.branch("lost")
@@ -374,10 +419,15 @@ def test_of_what_is_older_only_the_later_counts_for_such_a_piece(line: Line) -> 
     line.on("main")
     after = line.small("after")
     lists.append(told("after", after[0], line.land(*after)))
+    unnamed = line.commit({"shop/more.py": "def more():\n    return 1\n"})
     read = line.git("rev-parse", "HEAD")
     lists.append(f"lost = 0123456789 > {line.land(late)[0]}\n")
 
-    assert pairs(line, read, *lists) == {"after + lost"}
+    found = seams.look(line.at, read, "main", lists)
+    assert {
+        one.b.name: one.b.commits for one in found.pairs if one.b.name == seams.OLDER
+    } == {seams.OLDER: (unnamed,)}
+    assert {one.b.name for one in found.pairs} == {"before", "after", seams.OLDER}
 
 
 def test_a_commit_that_belongs_to_nobody_is_never_nothing_to_read(line: Line) -> None:
@@ -388,6 +438,24 @@ def test_a_commit_that_belongs_to_nobody_is_never_nothing_to_read(line: Line) ->
 
     assert found.needed and found.loose == [one]
     assert one[:10] in found.why
+
+
+def test_a_merge_that_decided_something_is_read_even_if_nothing_else_meets(
+    line: Line,
+) -> None:
+    """One writer with two branches, and whoever joined them wrote something third."""
+    line.branch("side")
+    line.commit({"shop/side.py": "def side():\n    return 1\n"})
+    line.on("main")
+    line.minute += 1
+    line.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    both = line.commit({"shop/side.py": "def side():\n    return 2\n"}, "Join")
+    lists = [f"side = {line.git('rev-parse', 'side')}\n"]
+
+    found = seams.look(line.at, line.begun, "main", lists)
+
+    assert found.needed and not found.pairs and [*found.solved] == [both]
+    assert both[:10] in found.why
 
 
 def test_what_a_merge_decided_by_itself_is_named(line: Line) -> None:
@@ -408,6 +476,76 @@ def test_what_a_merge_decided_by_itself_is_named(line: Line) -> None:
     assert f"{both[:10]}: shop/desk.py" in seams.text(found)
     # Without a decision of its own it belongs to nobody and nothing is missing.
     assert not found.loose
+
+
+def test_the_commits_of_a_piece_can_stand_in_any_order(line: Line) -> None:
+    """Somebody copies them from `git log`, where the newest comes first."""
+    own = [
+        line.commit({"shop/labels.py": f"def label():\n    return {n}\n"})
+        for n in (1, 2)
+    ]
+    # Begun between the two, so it was not written on top of the whole piece.
+    line.branch("prices", own[0])
+    prices = line.commit({"shop/prices.py": "def price():\n    return 1\n"})
+    lists = [f"labels = {own[1]} {own[0]}\n", told("prices", prices, line.land(prices))]
+
+    assert pairs(line, line.begun, *lists) == {"labels + prices"}
+
+
+def test_two_branches_without_the_commit_of_the_reader_prove_nothing(
+    line: Line,
+) -> None:
+    """The last one of the two doesn't stand on the other one."""
+    for name in ("left", "right"):
+        line.branch(name, line.begun)
+        line.commit({f"shop/{name}.py": "def side():\n    return 1\n"})
+    line.on("main")
+    for name in ("left", "right"):
+        line.minute += 1
+        line.git("merge", "-q", "--no-ff", "--no-edit", name)
+    tips = f"{line.git('rev-parse', 'left')} {line.git('rev-parse', 'right')}"
+
+    assert seams.look(line.at, line.begun, "main", [f"both = {tips}\n"]).unknown == [
+        "both"
+    ]
+
+
+def test_a_list_can_repeat_what_an_older_one_has(line: Line) -> None:
+    """The piece has grown since, and the list of the newer version has all of it."""
+    line.branch("disk")
+    own = [
+        line.commit({"shop/disk.py": f"def disk():\n    return {n}\n"}) for n in (1, 2)
+    ]
+    first, second = line.land(*own)
+    lists = [told("disk", own[0], [first]), told("disk", own[1], [first, second])]
+
+    found = seams.look(line.at, line.begun, "main", lists)
+
+    assert not found.needed
+    # Two parts of one piece can be told apart.
+    assert [one.commits for one in found.parts] == [(first,), (second,)]
+    assert [one.name for one in found.parts] == [
+        f"disk ({first[:10]})",
+        f"disk ({second[:10]})",
+    ]
+
+
+def test_a_piece_that_was_taken_back_and_came_again_was_not_there(line: Line) -> None:
+    """Whoever began in between had its commit below them, and not its work."""
+    line.branch("prices")
+    prices = line.commit({"shop/prices.py": "def price():\n    return 1\n"})
+    first = line.land(prices)[0]
+    line.minute += 1
+    line.git("revert", "--no-edit", first)
+    read = line.git("rev-parse", "main")
+    line.branch("labels")
+    labels = line.commit({"shop/labels.py": "def label():\n    return 1\n"})
+    lists = [
+        told("prices", prices, line.land(prices)),
+        told("labels", labels, line.land(labels)),
+    ]
+
+    assert "labels + prices" in pairs(line, read, *lists)
 
 
 # What the reader is shown
@@ -1034,6 +1172,7 @@ def test_a_program_gets_a_yes_or_a_no(
     first = answer["pairs"][0]
     assert {first["a"], first["b"]} == {"heirs", "moving"}
     assert first["names"] == ["desk_heirs"]
+    assert all(one["a_commits"] and one["b_commits"] for one in answer["pairs"])
 
 
 def test_nothing_to_read_is_an_answer_with_a_reason(
@@ -1086,8 +1225,9 @@ def test_a_refusal_is_said_in_words(
     code, text = said(line, f"{line.begun}..main", lists=["", "\n\nwrong\n"])
     assert code == 1 and "Line 3" in text
 
-    code, text = said(line, f"{line.begun}..nowhere", lists=[""])
-    assert code == 1 and "error code" not in text
+    for end in ("nowhere", "now here", "\rmain", "main~99"):
+        code, text = said(line, f"{line.begun}..{end}", lists=[""])
+        assert code == 1 and "START and END" in text
 
 
 def test_a_list_that_is_not_there_is_said(

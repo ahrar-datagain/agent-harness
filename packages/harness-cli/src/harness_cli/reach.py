@@ -6,7 +6,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from harness_core import calm_git, parity, radar, reach, screen, seams
 from harness_core.errors import HarnessError
@@ -145,12 +145,15 @@ def _lists(files: Sequence[Path]) -> list[str]:
 
 
 def _seams_data(found: seams.Seams) -> dict[str, Any]:
-    def row(one: seams.Shared | seams.Use) -> dict[str, Any]:
-        said = one._asdict()
-        return {
-            key: _exact(value) if isinstance(value, str) else value
-            for key, value in said.items()
-        }
+    def exact(value: Any) -> Any:
+        if isinstance(value, str):
+            return _exact(value)
+        if isinstance(value, (list, tuple)):
+            return [exact(one) for one in cast(Sequence[Any], value)]
+        return value
+
+    def row(one: seams.Shared | seams.Use | seams.Part) -> dict[str, Any]:
+        return {key: exact(value) for key, value in one._asdict().items()}
 
     return {
         "start": found.start,
@@ -158,18 +161,20 @@ def _seams_data(found: seams.Seams) -> dict[str, Any]:
         "start_is_in_end": not found.apart,
         "needed": found.needed,
         "why": found.why,
-        "pieces": [one._asdict() for one in found.parts],
+        "pieces": [row(one) for one in found.parts],
         "in_no_list": found.loose,
-        "solved_in_a_merge": found.solved,
-        "begun_with_unknown": found.unknown,
+        "solved_in_a_merge": {c: exact(paths) for c, paths in found.solved.items()},
+        "begun_with_unknown": exact(found.unknown),
         "pairs": [
             {
-                "a": one.a.name,
-                "b": one.b.name,
+                "a": exact(one.a.name),
+                "b": exact(one.b.name),
+                "a_commits": one.a.commits,
+                "b_commits": one.b.commits,
                 "files": [row(some) for some in one.files],
                 "uses": [row(some) for some in one.uses],
-                "near": one.near,
-                "names": one.names,
+                "near": exact(one.near),
+                "names": exact(one.names),
             }
             for one in found.pairs
         ],

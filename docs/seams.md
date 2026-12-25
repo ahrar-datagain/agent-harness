@@ -12,6 +12,8 @@ harness reach START..END --pieces pieces.txt --json   # needed: true or false, w
 
 - **START is the last version whose seams were read,** not the last version. Five versions in an hour with one writer each would
   never be read otherwise, although five pieces meet in them.
+- **Give the lists of older versions as well** if a branch can be older than START. Without them their commits are named, but not whose
+  they are.
 - **END is the version.** Both have to be said, because nobody knows here what was read last.
 
 ## The list of the pieces
@@ -24,10 +26,9 @@ NAME = OWN > IN IN IN
 
 - `IN` are the commits of the piece as they are in the version, the oldest first.
 - `OWN` is the commit that the reader of the piece had. **Leave out `OWN >` only if the piece came in exactly as it was made.** If a
-  commit was made at one time and came here at another, Git shows that, and the list isn't believed. But a branch that a button made
-  into one commit, as GitHub does it, leaves nothing to see. So "nothing to read" also says which pieces only the list vouches for.
-- One list for each version, and all of them can be given at once. The same piece can stand in two lists, but no commit in two
-  pieces. A commit that isn't in the version, or that Git doesn't know here, is refused.
+  commit was made at one time and came here at another, Git shows that, and the list isn't believed.
+- One list for each version, and all of them can be given at once. The same piece can stand in two lists and grow, but no commit in
+  two pieces. A commit that isn't in the version, or that Git doesn't know here, is refused.
 
 ## Who meets whom
 
@@ -40,16 +41,26 @@ piece was begun with already held the other one. That covers three days that hav
 | A branch from the morning comes in at noon, and two versions went out in between | It also meets what is in START already, if that landed after it was begun |
 | The version below was read, and one piece came on top | Only that one counts, against all that it wasn't written on |
 
-Git knows with what a piece was begun, because its own branch still has its first commit: also if the piece landed as one commit, was
-moved onto something later, or took in the line halfway. A commit that was moved is known again by who made it, when, and under
-which title. **That is why `OWN` matters.** Without it, or if it isn't here, the piece meets all that is new, and the order says for
-which pieces nobody knows. Of what is older, only what landed after the oldest commit of such a piece was made is counted then.
+Git knows with what a piece was begun, because its own branch still has its first commit: also if the piece landed as one commit, or
+took in the line halfway. A commit that was moved is known again by who made it, when, and under which title. **That is why `OWN`
+matters.**
 
-**New commits that belong to no piece are always a reason to read.** Somebody made them, and nobody can say who.
+**Where nobody knows it, the piece is always read, and it counts as meeting all others.** Then `why` and the order name it. That is so if
+the list doesn't name `OWN`, if it isn't here, and **if the first commit of the branch was moved or changed after it was made**. Its writer
+may have begun in front of something that now lies below it, and no date shows that. On 12/25/2026 it was so for 5 of 15 pieces. Of what is
+older and in no list, only what surely landed later is shown then, and the order says so.
+
+**What leaves no trace:** a branch that somebody made into one new commit after it had been brought onto something later, or that a button
+made into one commit, as GitHub does it. It looks like work that was begun there. So "nothing to read" also says which pieces only the
+list vouches for.
+
+**New commits that belong to no piece are always a reason to read.** Somebody made them, and nobody can say who. So is a new merge in which
+somebody wrote what neither side had.
 
 ## What the reader gets
 
-1. The pieces with their commits, those that belong to nobody, and merges in which somebody wrote what neither side had.
+1. The pieces with their commits, those that belong to nobody, and merges in which somebody wrote what neither side had. The range begins
+   after START, so all that came before it and matters is named one by one.
 2. For each pair, where to begin: files that both changed, places that name what the other one changed (tests too), changed files that
    use a changed file, and rare names in texts of both, such as tables. Twelve rows each, `--json` has all.
 3. Seven questions that no list answers, and how to try something without touching anything real.
@@ -60,7 +71,7 @@ which pieces nobody knows. Of what is older, only what landed after the oldest c
 what goes through an object or a stored file, what a piece has taken out, or two rules for one question. The names in texts are shown
 here, unlike in [the list of forgotten places](reach.md), because the reader has the program open anyway. What looks like a secret isn't.
 
-How good they are, on two versions that somebody read without them on 12/25/2026:
+How good they are, on two versions that somebody read without them on 12/25/2026 (these readings are not kept in this repository):
 
 | | Serious findings at a place that the lists name |
 | --- | --- |
