@@ -404,7 +404,15 @@ def _readings(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     return readings.between(state, me, now, begins, room)
 
 
+def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import words
+
+    return words.beside(state, me, now, begins, room)
+
+
+# What the owner has said comes first.
 BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
+    _words,
     _readings,
     _desk,
 )
@@ -416,6 +424,7 @@ shown only what it returns. One that fails takes nothing from the others."""
 def _look(
     state: Path, me: str, room: int, now: float, always: bool, first: bool
 ) -> str:
+    began = time.monotonic()
     before, _ = _looked(state, me)
     if not first and 0 <= now - before < EVERY_S:
         return ""
@@ -466,11 +475,18 @@ def _look(
             if shown or "shown" in kept:
                 kept["shown"] = shown
         # In the same twenty seconds, and never two hooks of a thread at the same moment.
-        for tell in BESIDE:
-            with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
-                left = room - sum(len(text) + 2 for text in [*said, *out])
-                if left > 0 and (text := tell(state, me, now, first, left)):
-                    out.append(text)
+        try:
+            for tell in BESIDE:
+                if time.monotonic() - began > migration_view.LIMIT_S / 2:
+                    # A machine with much to do. Nothing counts as shown that was not asked for, so a later step has it.
+                    break
+                with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+                    left = room - sum(len(text) + 2 for text in [*said, *out])
+                    if left > 0 and (text := tell(state, me, now, first, left)):
+                        out.append(text)
+        except migration_view.Late:
+            # The time is over in one of them. What stands above is whole, and nobody is to lose it for that.
+            pass
     return "\n\n".join([*said, *out])
 
 

@@ -871,6 +871,17 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
     return told
 
 
+def words(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
+    """Lay down what the owner has said in this thread and what is open of it. The harness here takes it in at the
+    thread's next step. One that is too old for that leaves the file for the next one."""
+    # Each folder by itself, because `mkdir` makes those above with everybody's rights.
+    file = _private(_private(state() / "words") / "arrived") / f"{job['move']}.json"
+    about = {key: job[key] for key in ("move", "there", "words")}
+    write(file, about | {"at": time.time()})
+    file.chmod(0o600)
+    return {}
+
+
 def _environment() -> str:
     try:
         return (_t3() / "userdata/environment-id").read_text().strip()
@@ -1459,6 +1470,7 @@ _WORK: Final[dict[str, Callable[[Mapping[str, Any], IO[bytes]], dict[str, Any]]]
     "look": look,
     "project": project,
     "tell": tell,
+    "words": words,
 }
 
 

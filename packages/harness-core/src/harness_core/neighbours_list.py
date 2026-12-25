@@ -379,6 +379,19 @@ def _readings(said: Any) -> Row:
     return {}
 
 
+def _words(said: Any) -> Row:
+    """How much of what the owner has said is open in a thread. Numbers and what the project is called. See `words`."""
+
+    def one(both: Any) -> tuple[str, list[Any]]:
+        id_, (*many, since_, project) = both
+        open_, waits, bare = map(_number, many)
+        return _id(id_), [open_, waits, bare, _time(since_), _texts(80)(project)]
+
+    with suppress(*ODD):
+        return dict(_those([*said.items()], one))
+    return {}
+
+
 def _linked(said: Any) -> Row:
     """Which threads belong to a pull request, by its address, and since when it is over."""
 
@@ -437,6 +450,7 @@ def plain(name: str, said: Row) -> Row:
                 "waits": _waits(said.get("waits", {})),
                 "desk": _desk(said.get("desk", {})),
                 "readings": _readings(said.get("readings", {})),
+                "words": _words(said.get("words", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None

@@ -82,6 +82,7 @@ on, and goes forward or back from there.
 | What Git ignores | No, unless `--notes` names it. Files with secrets by their name are named like those above, and folders that are ignored as a whole are counted: nobody looks into them. Other files are not named |
 | A change in a file that Git was told not to look at (`git update-index --skip-worktree` or `--assume-unchanged`) | No, it stays like the settings of a machine that it mostly is. The version that Git knows goes there, and each such file is named on both sides |
 | The content of a submodule | No, `git submodule update --init` fetches it. Commits that lie only in there keep the thread here |
+| [What the owner has said and what became of it](owner-words.md) | Yes, with every note and the words in full, but no password. The old machine only says where the list is |
 | A password in the conversation | **It goes along**, as part of the conversation. The command says which kind and when it was written |
 | Pictures in the conversation | No. T3 takes only text, the newest 2,000 messages |
 | Schedules, pull request watches, folders of finished helpers | No. They are named |

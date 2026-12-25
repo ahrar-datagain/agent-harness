@@ -763,6 +763,54 @@ def test_the_hooks_come_and_go_with_the_radar(
     capsys.readouterr()
 
 
+def test_a_slow_part_beside_them_never_costs_the_messages(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All that is said between two steps has half a second together, and a machine can have much to do."""
+    asked: list[str] = []
+
+    def slow(*_: Any) -> str:
+        asked.append("slow")
+        time.sleep(0.6)
+        return "never read"
+
+    def other(*_: Any) -> str:
+        asked.append("other")
+        return "The other one"
+
+    queue.put("Stop the walk")
+    monkeypatch.setattr(waiting, "BESIDE", (other, slow, other))
+    said = step(one)
+    assert "Stop the walk" in said and said.endswith("The other one")
+    assert asked == ["other", "slow"]
+    # What was read counts as read, and is not brought again in full.
+    monkeypatch.setattr(waiting, "BESIDE", ())
+    assert "Stop the walk" not in step(one)
+    # Nobody begins with one of them when half of the time is over.
+    queue.put("It has the wrong data")
+    reads = waiting._queue  # pyright: ignore[reportPrivateUsage]
+
+    def slowly(*given: Any) -> Any:
+        time.sleep(0.3)
+        return reads(*given)
+
+    monkeypatch.setattr(waiting, "_queue", slowly)
+    monkeypatch.setattr(waiting, "BESIDE", (other,))
+    asked.clear()
+    assert "It has the wrong data" in step(one) and not asked
+
+
+def test_what_every_step_loads_is_small() -> None:
+    """A shown text needs the rule for passwords, and that takes a fifth of the time that all of them have."""
+    ask = (
+        "import sys; from harness_core import waiting, desk, words; print(*sys.modules)"
+    )
+    ran = subprocess.run([sys.executable, "-c", ask], capture_output=True, check=True, timeout=20)  # fmt: skip
+    loaded = ran.stdout.decode().split()
+    assert "harness_core.words" in loaded
+    assert not {"harness_core.credential_text", "harness_core.leak"} & {*loaded}
+
+
 def test_codex_reads_it_by_the_entries_that_are_trusted_already(
     one: Machine, queue: Queue
 ) -> None:

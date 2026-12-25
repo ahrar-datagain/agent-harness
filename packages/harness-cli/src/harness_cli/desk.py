@@ -10,7 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from harness_cli import readings
+from harness_cli import readings, words
 from harness_core import desk, parity, paths, threads
 from harness_core import readings as core
 from harness_core.errors import HarnessError
@@ -34,6 +34,10 @@ As a lead:
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
   harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
   harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
+
+What the owner has said:
+  harness desk open                 what is open, and what became of the rest
+  harness desk note WORD ...        says what became of a word (harness desk note --help)
 """
 
 
@@ -41,6 +45,7 @@ type Said = tuple[dict[str, Any], list[str]]
 type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
 MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     readings.add,
+    words.add,
 )  # fmt: skip
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
 thread and the time, they return the answer for `--json` and its lines."""

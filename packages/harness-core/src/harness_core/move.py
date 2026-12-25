@@ -46,6 +46,7 @@ from harness_core import (
     radar,
     secret_files,
     t3_runs,
+    words,
 )
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
@@ -1397,6 +1398,7 @@ def _went(
         radar.release_thread_everywhere(config, record["thread"])
     except (HarnessError, OSError, sqlite3.Error) as error:
         record["left"].append(f"its claims on files here ({type(error).__name__})")
+    _bring_words(config, record)
     _pay(config, record)
     save(config, record, "done")
     return record
@@ -1519,6 +1521,27 @@ def _pay(config: paths.HarnessPaths, record: Record) -> None:
             record["owes"] = ""
 
 
+def _bring_words(config: paths.HarnessPaths, record: Record) -> None:
+    """The list of what the owner has said goes along with its thread. Until it is there it counts as open here, and the
+    next look tries again."""
+    record["words"] = "nobody has tried yet"
+    try:
+        now = time.time()
+        if said := words.leaving(*(config.state, record["thread"], here(config), now)):
+            environment = record["there_environment"]
+            same = environment == record["environment"]
+            name = record["machine"] if same else _machine_of(config, environment)
+            if not name:
+                raise No("Nobody here knows which machine of host.toml it is on.")
+            job = {"do": "words", "move": record["move"], "there": record["there"]}
+            ask(name, target(config, name)[0], job | {"words": said})
+            there = (environment, record["there"])
+            words.went(config.state, record["thread"], *there, now)
+        record["words"] = ""
+    except _FAILS as error:
+        record["words"] = reason(error)
+
+
 # --- waiting for a person ------------------------------------------------------------------------------------------------
 
 
@@ -1594,6 +1617,9 @@ def bring_to_an_end(
         if record["stage"] == "done" and record.get("owes"):
             _pay(config, record)
             _write_down(config, record, "owes")
+        if record["stage"] == "done" and record.get("words"):
+            _bring_words(config, record)
+            _write_down(config, record, "words")
         if record["stage"] in ("sending", "sent", "leaving", "gone", "back", "card"):
             try:
                 record = settle(config, record, patience=0)

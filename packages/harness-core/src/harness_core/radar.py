@@ -2131,6 +2131,7 @@ def build_brief(
         pulls,
         waiting,
         watchdog,
+        words,
     )
     from harness_core.errors import render
 
@@ -2197,6 +2198,13 @@ def build_brief(
             time.time(),
             once=advisory,
         )
+    try:
+        news += words.brief(
+            *(config.state, os.environ.get("T3CODE_THREAD_ID", "")),
+            *(workspace, time.time()),
+        )
+    except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
+        news.append("The owner's words · " + render(exc))
     try:
         if kept_up := history_night.line():
             news.append(kept_up)

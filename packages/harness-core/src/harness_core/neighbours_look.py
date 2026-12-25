@@ -34,6 +34,7 @@ from harness_core import (
     readings,
     threads,
     waiting,
+    words,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
@@ -687,6 +688,10 @@ class _Look:
             more["readings"] = readings.everywhere(state, now)
         except ValueError, OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which commits readers have")
+        try:
+            more["words"] = words.everywhere(state, now)
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what became of the owner's words")
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:
