@@ -790,6 +790,15 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
                 f"    fix: {sf['fix']}"
             )
+        for one in report["calls"]["broken"][:10]:
+            what = screen.line(f"{one['method']} {one['call_path']}".strip())
+            print(
+                f"  [call] {screen.name(one['file'])}:{one['line']} calls {what}. With this change the server has no such address."
+            )
+        if (more := len(report["calls"]["broken"]) - 10) > 0:
+            print(f"  [call] … and {more} more")
+        if report["calls"]["unread"]:
+            print(f"  [call] Not compared: {report['calls']['unread']}")
         for step in cast(list[dict[str, Any]], report.get("steps", [])):
             if not step.get("ok"):
                 print(

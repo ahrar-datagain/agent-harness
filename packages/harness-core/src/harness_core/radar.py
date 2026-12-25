@@ -2446,7 +2446,7 @@ def land_check(
     """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
-    from harness_core import telemetry
+    from harness_core import routes, telemetry
     from harness_core import verify as verify_mod
 
     ws = workspace.resolve()
@@ -2578,6 +2578,13 @@ def land_check(
                     "verified_at": vrep["receipt"]["created_at"],
                     "cached": False,
                 }
+
+    calls: dict[str, Any] = {"broken": [], "unread": ""}
+    try:
+        by_repo = verify_mod.group_by_repo(ws, targets, include_missing=True)
+        calls["broken"] = routes.broken_by(ws, by_repo)
+    except (HarnessError, OSError, ValueError, subprocess.SubprocessError) as refused:
+        calls["unread"] = getattr(refused, "code", type(refused).__name__)
 
     policy = consult_mod.load_policy(ws)
     high_risk = consult_mod.match_high_risk_paths(targets, policy)
@@ -2728,6 +2735,7 @@ def land_check(
         **comparison.report(),
         "status": "unverified" if comparison.errors else "passed" if ok else "failed",
         "sensor_findings": sensor_findings,
+        "calls": calls,
         "actionable_failures": actionable_failures,
         "receipt": receipt_info,
         "review_receipt": review_receipt,

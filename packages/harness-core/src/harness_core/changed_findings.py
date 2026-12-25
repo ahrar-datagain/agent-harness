@@ -132,7 +132,8 @@ def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
     return child.returncode, stdout
 
 
-def _base(repo: Path) -> str:
+def base_of(repo: Path) -> str:
+    """The commit that counts as before: where the branch began, or in the main checkout its newest."""
     if not (repo / ".git").exists():
         return ""
     head = git(
@@ -533,7 +534,7 @@ def compare(
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
         scanned = False
         try:
-            base = _base(repo)
+            base = base_of(repo)
             result.bases.append(base)
             selected = [
                 p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()
@@ -636,7 +637,7 @@ def compare(
                     "so what ruff and the code sensors find in it counts as new"
                     for path in sorted(broken)
                 ]
-            if _base(repo) != base:
+            if base_of(repo) != base:
                 raise ValueError("base changed")
         except (
             OSError,

@@ -220,7 +220,7 @@ and never keep an agent from working.
 | `harness verify PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
 | `harness land check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
 | `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
-| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists |
+| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists. `harness land check` names by itself those that a change has broken |
 | `harness candidate` | Puts all accepted work together before it is published, and says which exact commit to test and which to release |
 | `harness eval` | Turns a bug that was fixed into a permanent check, so that it cannot come back unseen |
 | `harness stats` | What the checks caught, how long they take, which tests are shaky |
