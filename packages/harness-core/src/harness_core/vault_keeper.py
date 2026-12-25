@@ -8,6 +8,7 @@ A name can lead to another machine on each of them. So the keeper says which vau
 """
 
 import json
+import os
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Final
@@ -76,13 +77,14 @@ def _try(conf: paths.HarnessPaths, me: Who, at: str, do: str, said: Row) -> Row:
         return {"no": exc.code, "detail": dict(exc.detail)}
 
 
-def look(conf: paths.HarnessPaths) -> dict[str, Row]:
-    """How each machine has it: whom it asks, and how many entries lie there. All are asked at once."""
+def look(conf: paths.HarnessPaths, name: str = "") -> dict[str, Row]:
+    """How each machine has it: whom it asks, and how many entries lie there. All are asked at once, also to which vault that
+    ``name`` leads from there."""
     me = vault.who(conf)
     all_ = [HERE, *machines.load(conf)]
 
     def ask(at: str) -> Row:
-        return _try(conf, me, at, "hello", {})
+        return _try(conf, me, at, "hello", {"name": name} if name else {})
 
     with ThreadPoolExecutor(len(all_)) as pool:
         return dict(zip(all_, pool.map(ask, all_), strict=True))
@@ -98,10 +100,13 @@ def everywhere(
     """The keeper called ``name``, on this machine and on all that it knows. The keeper comes first, and if that does not
     work, nothing is changed anywhere. The others follow one after the other, because each hands over to the same one."""
     me = vault.who(conf)
+    # On the keeper itself nobody has written down its own name, and before the others have met it, it doesn't know it.
     self_ = name not in machines.load(conf)
-    if self_ and name != neighbours.name_here(conf.state):
-        raise _no("keeper_unknown", machine=name)
-    all_ = look(conf) if not only_here else {}
+    known = {neighbours.name_here(conf.state), os.uname().nodename}
+    ask = self_ and name not in known
+    all_ = look(conf, name if ask else "") if ask or not only_here else {}
+    if ask and vault.hello(conf)["id"] not in (row.get("leads_to") for row in all_.values()):  # fmt: skip
+        raise _no("keeper_nobody", machine=name)
     keeper = HERE if self_ else name
     first = all_.get(keeper) or _try(conf, me, keeper, "hello", {})
     if "no" in first:

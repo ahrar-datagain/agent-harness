@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -163,9 +164,13 @@ def test_a_whole_answer_of_a_site_is_cleaned() -> None:
     assert masked.clean("nothing of it", [value]) == "nothing of it"
 
 
+def _by_number(value: str, signs: str, shape: str) -> str:
+    return "".join(shape.format(ord(one)) if one in signs else one for one in value)
+
+
 def _in_pages(value: str) -> list[str]:
     """What web pages, programs and shells make of it, each written out by hand here."""
-    percent = "".join(f"%{b:02X}" if chr(b) in "+/\"<>& '" or b > 127 else chr(b) for b in value.encode())  # fmt: skip
+    percent = "".join(f"%{b:02X}" if chr(b) in "+/\"<>& '`=;" or b > 127 else chr(b) for b in value.encode())  # fmt: skip
     script = percent.replace("%27", "'")
     return [
         script,
@@ -183,6 +188,28 @@ def _in_pages(value: str) -> list[str]:
         html.escape(value).replace("&#x27;", "&#39;"),
         html.escape(value).replace("&#x27;", "&#039;").replace("&quot;", "&#34;"),
         html.escape(value).replace("&#x27;", "&apos;"),
+        *(
+            _by_number(value, signs, shape)
+            for signs in ("&<>\"'", "&<>\"'/", "&<>\"'+")
+            for shape in ("&#{};", "&#x{:x};", "&#x{:X};")
+        ),
+        html.escape(value)
+        .replace("&quot;", "&#x22;")
+        .replace("/", "&#x2F;")
+        .replace("`", "&#x60;")
+        .replace("=", "&#x3D;"),
+        html.escape(value)
+        .replace("&quot;", "&#34;")
+        .replace("&#x27;", "&#39;")
+        .replace("+", "&#43;"),
+        json.dumps(value)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("'", "\\u0027"),
+        '"' + _by_number(value, "&<>\"'", "\\u{:04X}") + '"',
+        '"' + _by_number(value, "&<>\"'+`", "\\u{:04X}") + '"',
+        '"' + _by_number(value, "\\&<>\"'=;`-", "\\u{:04X}") + '"',
         repr(value),
         repr(value.encode()),
         shlex.quote(value),
@@ -191,7 +218,7 @@ def _in_pages(value: str) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("value", [VALUE, "Inv'Pass\"<>&99", "inv(ented)*~'x y/z", "p@5s"])  # fmt: skip
+@pytest.mark.parametrize("value", [VALUE, "Inv'Pass\"<>&99", "inv(ented)*~'x y/z", "p@5s", "Inv'a+b=c`d;<e>-f/g&\"h"])  # fmt: skip
 def test_what_a_page_or_a_program_makes_of_it_is_masked(value: str) -> None:
     for text in _in_pages(value):
         said = masked.clean(f"before {text} after", [value])
@@ -200,6 +227,12 @@ def test_what_a_page_or_a_program_makes_of_it_is_masked(value: str) -> None:
 
 
 def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
+    for n in range(3):
+        value = "Inv" + "?" * 6 + ">" * 6
+        wide = base64.b64encode(b"u" * n + b":" + value.encode()).decode()
+        assert "+" in wide and "/" in wide
+        for text in (wide, wide.replace("+", "-").replace("/", "_"), quote(wide, safe=""), quote(wide, safe="").replace("%2B", "%2b").replace("%2F", "%2f")):  # fmt: skip
+            assert len(masked.clean(text, [value]).replace("[vault value removed]", "")) <= 12, text  # fmt: skip
     basic = base64.b64encode(b"u:p@5s").decode()
     assert basic[3:7] not in masked.clean(f"Basic {basic}", ["p@5s"])
     token = "".join(f"Tok{n:02}en-" for n in range(12))
@@ -472,6 +505,29 @@ def test_an_older_password_comes_back_with_its_own_page(
     with vault.using(conf, "shop-admin", what="look") as entry:
         assert entry.page == "https://old.example/login"
         assert entry.fields["password"] == VALUE
+
+
+def test_whoever_only_says_what_it_is_gives_no_new_value(
+    conf: paths.HarnessPaths,
+) -> None:
+    """A site has refused it. Another page, kind or name does not make a password right."""
+    give(conf, chat=True)
+    with vault.using(conf, "shop-admin", what="sign-in") as entry:
+        entry.worked(False)
+    [before] = vault.entries(conf)
+    vault.sort(conf, "shop-admin", "shop-admin", page="https://other.example/login")
+    vault.sort(conf, "shop-admin", "shop-admin", what="the other shop")
+    [row] = vault.entries(conf)
+    assert (row["n"], row["broken_at"], row["at"]) == (1, before["broken_at"], before["at"])  # fmt: skip
+    assert (row["page"], row["what"], row["chat"]) == ("https://other.example/login", "the other shop", 1)  # fmt: skip
+    vault.sort(conf, "shop-admin", "other-shop")
+    with refused("vault_broken"), vault.using(conf, "other-shop", what="x"):
+        pass
+    assert len(vault_store.ids(conf, "values")) == 1
+    # The same password given once more is a new one: somebody can have changed it back on the site.
+    give(conf, "other-shop")
+    with vault.using(conf, "other-shop", what="x") as entry:
+        assert entry.version == 2
 
 
 def test_a_late_yes_does_not_bring_back_what_is_broken(
@@ -790,11 +846,19 @@ def test_whoever_reads_or_says_no_while_the_keeper_is_silent_spoils_nothing(
     assert main(use) == 0
     capfd.readouterr()
     (there / "off").touch()
-    with refused("vault_keeper_silent"):
-        vault.read(conf, "shop-admin")
+    # What it may use here it may also read, as far as that is open, although it has never asked for that alone.
+    assert vault.read(conf, "shop-admin") == {"user": "cloud@example.org"}
+    assert vault.at_hand(conf) == ["shop-admin"]
     assert main(use) == 0
     assert capfd.readouterr().out == f"{len(VALUE)}\n"
-    # The list is there as it was, and says so.
+    # The list is there as it was, and says so. Whoever has none hears what will still do.
+    with sqlite3.connect(conf.state / "vault/here.sqlite3") as db:
+        seen = db.execute("DELETE FROM seen RETURNING *").fetchall()
+    assert main(["vault"]) == 3
+    assert "did not answer. This machine can still use: shop-admin." in capfd.readouterr().err  # fmt: skip
+    with db:
+        db.executemany("INSERT INTO seen VALUES(?, ?, ?, ?)", seen)
+    db.close()
     assert main(["vault"]) == 0
     said = capfd.readouterr().out
     assert said.startswith("keeper, which keeps the vault, does not answer. This was its list")  # fmt: skip
@@ -805,7 +869,7 @@ def test_whoever_reads_or_says_no_while_the_keeper_is_silent_spoils_nothing(
     (there / "off").unlink()
     with refused("vault_broken"), vault.using(conf, "shop-admin", what="x"):
         pass
-    assert [one["worked"] for one in vault.uses(conf)] == [0, None]
+    assert [one["worked"] for one in vault.uses(conf)] == [0, None, None]
 
 
 def test_another_project_that_asks_takes_no_copy_away(

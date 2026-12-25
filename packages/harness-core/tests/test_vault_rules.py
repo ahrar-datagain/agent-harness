@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import actor, paths, radar, vault
+from harness_core import actor, paths, vault
 from harness_core.errors import HarnessError
 
 FIRST, SECOND = "First-Invented-1", "Second-Invented-2"
@@ -74,17 +74,14 @@ def test_a_project_is_the_same_in_every_folder_clone_and_worktree(
 def test_a_name_alone_opens_nothing(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A folder without Git, a repository without a commit and one that is cut short have no first commit to go by."""
-    whole = repository(tmp_path / "a/app", "of a")
+    """A folder without Git and a repository without a commit say nothing of where they come from."""
+    repository(tmp_path / "a/app", "of a")
     (tmp_path / "plain/app/docs").mkdir(parents=True)
     (tmp_path / "other/app").mkdir(parents=True)
     for name in ("new", "newer"):
         (tmp_path / name / "app").mkdir(parents=True)
         git(tmp_path / name / "app", "init", "-q")
-    git(whole, "commit", "-q", "--allow-empty", "-m", "second")
-    cut = ["git", "clone", "-q", "--depth", "1", f"file://{whole}", str(tmp_path / "cut/app")]  # fmt: skip
-    subprocess.run(cut, check=True, timeout=20)
-    all_ = ("a/app", "plain/app", "other/app", "new/app", "newer/app", "cut/app")
+    all_ = ("a/app", "plain/app", "other/app", "new/app", "newer/app")
     for giver in all_:
         monkeypatch.chdir(tmp_path / giver)
         vault.give(conf, giver.replace("/", "-"), kind="service-key", what="x", fields={"key": FIRST})  # fmt: skip
@@ -125,32 +122,127 @@ def test_the_repositories_of_a_marked_workspace_are_one_project(
     assert not may_use(conf, "all")
 
 
-def test_whoever_stands_in_the_folder_of_several_works_in_all_of_them(
+def test_only_a_marked_folder_makes_one_project_of_what_lies_in_it(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Most of them have no mark, and T3 opens a thread in the folder itself."""
-    shop = tmp_path / "shop"
-    back, front = (repository(shop / name, name) for name in ("back", "front"))
-    (shop / "notes/old").mkdir(parents=True)
-    monkeypatch.chdir(back)
-    vault.give(conf, "of-back", kind="service-key", what="x", fields={"key": FIRST})
-    monkeypatch.chdir(shop)
-    vault.give(conf, "of-all", kind="service-key", what="x", fields={"key": SECOND})
-    [row, _] = vault.entries(conf)
-    assert (row["name"], row["projects"]) == ("of-all", ["shop"])
-    # Also in a folder of a thread, with a checkout of each.
+    """Many people have all their work in one folder, also that of several customers."""
+    code = tmp_path / "code"
+    acme, bolt = (repository(code / name, name) for name in ("acme", "bolt"))
+    (code / "notes/old").mkdir(parents=True)
+    of = {"of-acme": acme, "of-bolt": bolt, "of-code": code}
+    for name, folder in of.items():
+        monkeypatch.chdir(folder)
+        vault.give(conf, name, kind="service-key", what="x", fields={"key": FIRST})
+
+    def opens(folder: Path) -> list[str]:
+        monkeypatch.chdir(folder)
+        return [name for name in of if may_use(conf, name)]
+
+    assert (opens(acme), opens(bolt), opens(code)) == (["of-acme"], ["of-bolt"], ["of-code"])  # fmt: skip
+    # The folder of a thread with a checkout of each says no more about them.
     task = tmp_path / "task"
-    for main in (back, front):
+    for main in (acme, bolt):
         git(main, "worktree", "add", "-q", str(task / main.name))
-    for folder in (shop, shop / "notes/old", task):
-        monkeypatch.chdir(folder)
-        assert may_use(conf, "of-all") and may_use(conf, "of-back"), folder
-    for folder in (front, task / "front"):
-        monkeypatch.chdir(folder)
-        assert may_use(conf, "of-all") and not may_use(conf, "of-back")
-    # The folder in which all projects lie is none.
-    monkeypatch.chdir(tmp_path)
-    assert not may_use(conf, "of-all") and not may_use(conf, "of-back")
+    assert opens(code / "notes/old") == opens(task) == []
+    assert opens(task / "acme") == ["of-acme"]
+    # Somebody has said that they belong together.
+    (code / ".harness.toml").write_text("")
+    for folder in (acme, code, code / "notes/old"):
+        assert opens(folder) == ["of-acme", "of-bolt", "of-code"], folder
+    # And that says nothing about the folder in which it lies.
+    assert opens(tmp_path) == []
+
+
+def test_a_fork_of_the_same_template_is_another_project(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same name and the same first commit, and two customers."""
+    base = repository(tmp_path / "base/app", "template")
+    urls = {
+        "a": "https://git.example.org/customer-a/app.git",
+        "a2": "git@git.example.org:customer-a/app",
+        "a3": "ssh://git@git.example.org:22/Customer-A/app.git/",
+        "b": "https://git.example.org/customer-b/app.git",
+        "c": "https://other.example.org/customer-a/app.git",
+    }
+    for name, url in urls.items():
+        clone = ["git", "clone", "-q", str(base), str(tmp_path / name / "app")]
+        subprocess.run(clone, check=True, timeout=20)
+        git(tmp_path / name / "app", "remote", "set-url", "origin", url)
+    monkeypatch.chdir(tmp_path / "a/app")
+    key(conf)
+    for name in urls:
+        monkeypatch.chdir(tmp_path / name / "app")
+        assert may_use(conf) == name.startswith("a"), name
+    # A copy of the files alone, with its history begun anew, is another one too, and so is the template.
+    monkeypatch.chdir(base)
+    assert not may_use(conf)
+    [row] = [one for one in vault.listing(conf).rows] or [None]
+    assert row is None
+
+
+def test_a_name_of_the_ssh_settings_is_the_host_that_it_stands_for(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ssh = tmp_path / "bin/ssh"
+    ssh.parent.mkdir()
+    ssh.write_text("#!/bin/sh\n[ $1 = -G ] && [ $3 = work ] && echo hostname git.example.org\n")  # fmt: skip
+    ssh.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{ssh.parent}:/usr/bin:/bin")
+    for name, url in {"a": "git@work:team/app.git", "b": "https://git.example.org/team/app"}.items():  # fmt: skip
+        git(repository(tmp_path / name, "first"), "remote", "add", "origin", url)
+    monkeypatch.chdir(tmp_path / "a")
+    key(conf)
+    monkeypatch.chdir(tmp_path / "b")
+    assert may_use(conf)
+
+
+def test_a_clone_of_one_of_our_own_machines_is_what_that_one_is(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There it can have an address on the site where the project lies, or none."""
+    ssh, there = tmp_path / "bin/ssh", tmp_path / "there"
+    ssh.parent.mkdir()
+    ssh.write_text(f"""#!/bin/sh
+echo x >> {tmp_path}/trips
+[ -e {tmp_path}/off ] && exit 255
+for last; do :; done
+cd {there} && HOME={there} exec /bin/sh -c "$last"
+""")
+    ssh.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{ssh.parent}:/usr/bin:/bin")
+    conf.ensure_config_dir(conf.host_toml.parent)
+    row = "folder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
+    conf.host_toml.write_text(f"[machines.big]\nssh = 'me@big-1'\n{row}")
+    url = "https://git.example.org/team/app.git"
+    git(repository(there / "work/app", "of app"), "remote", "add", "origin", url)
+    repository(there / "work/new", "of new")
+    for name, remote, from_ in (
+        ("whole", "origin", url),
+        ("copy", "origin", "big:work/app"),
+        ("other-name", "backup", f"me@big-1:{there}/work/app"),
+        ("new", "origin", "big:work/new"),
+        ("new-too", "origin", f"ssh://big-1{there}/work/new"),
+    ):
+        git(repository(tmp_path / name, name), "remote", "add", remote, from_)
+    monkeypatch.chdir(tmp_path / "whole")
+    key(conf)
+    monkeypatch.chdir(tmp_path / "new")
+    vault.give(conf, "of-new", kind="service-key", what="x", fields={"key": SECOND})
+    for name, has in (("copy", [1, 0]), ("other-name", [1, 0]), ("new-too", [0, 1])):
+        monkeypatch.chdir(tmp_path / name)
+        assert [may_use(conf), may_use(conf, "of-new")] == has, name
+    # Each is asked once a day, and it stays what it is while that machine is off.
+    trips = len((tmp_path / "trips").read_text().split())
+    assert trips == 4
+    (tmp_path / "off").touch()
+    monkeypatch.chdir(tmp_path / "copy")
+    assert may_use(conf) and len((tmp_path / "trips").read_text().split()) == trips
+    # One that was never asked is only itself, and nobody waits for the machine at each use.
+    git(repository(tmp_path / "late", "x"), "remote", "add", "origin", "big:work/late")
+    monkeypatch.chdir(tmp_path / "late")
+    assert not may_use(conf) and not may_use(conf, "of-new")
+    assert len((tmp_path / "trips").read_text().split()) == trips + 1
 
 
 def test_what_is_given_before_the_first_commit_stays_usable(
@@ -205,29 +297,42 @@ def test_a_project_keeps_what_it_has_when_it_changes_on_its_own_machine(
     # Another repository in the same place is another project.
     shutil.rmtree(app)
     monkeypatch.chdir(repository(app, "of b"))
-    git(app, "remote", "add", "origin", "https://git.example.org/x/acme-app.git")
+    git(app, "remote", "add", "origin", "https://git.example.org/y/acme-app.git")
     assert not may_use(conf)
 
 
-def test_clones_that_are_cut_short_at_the_same_place_are_one(
+def test_a_clone_that_is_cut_short_is_the_same_project(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     whole = repository(tmp_path / "app", "first")
     git(whole, "commit", "-q", "--allow-empty", "-m", "second")
-    for n, of in enumerate((whole, whole)):
-        cut = ["git", "clone", "-q", "--depth", "1", f"file://{of}", str(tmp_path / f"{n}/x")]  # fmt: skip
-        subprocess.run(cut, check=True, timeout=20)
-    monkeypatch.chdir(tmp_path / "0/x")
+    cut = ["git", "clone", "-q", "--depth", "1", f"file://{whole}", str(tmp_path / "x")]
+    subprocess.run(cut, check=True, timeout=20)
+    monkeypatch.chdir(tmp_path / "x")
     key(conf)
-    monkeypatch.chdir(tmp_path / "1/x")
-    assert may_use(conf)
     monkeypatch.chdir(whole)
+    assert may_use(conf)
+
+
+def test_an_agent_cannot_open_it_to_every_project_of_a_name(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(repository(tmp_path / "a/app", "of a"))
+    for named in (["docs"], ["app", "docs"]):
+        with refused("vault_loosened"):
+            key(conf, projects=named)
+    assert vault.entries(conf) == []
+    # Its own it may name, and a person any other.
+    key(conf)
+    key(conf, SECOND, projects=["app"])
+    monkeypatch.chdir(repository(tmp_path / "b/app", "of b"))
     assert not may_use(conf)
-
-
-def test_repositories_right_in_a_folder_of_the_system_are_no_project() -> None:
-    assert not radar.works_as_one(Path("/tmp"), Path("/nowhere"))
-    assert not radar.works_as_one(Path("/srv"), Path("/nowhere"))
+    monkeypatch.chdir(tmp_path / "a/app")
+    monkeypatch.delenv("CLAUDECODE")
+    key(conf, FIRST, projects=["app", "docs"])
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.chdir(repository(tmp_path / "docs", "of docs"))
+    assert may_use(conf)
 
 
 def test_a_home_that_is_kept_in_git_makes_no_project_of_all_that_is_in_it(
@@ -290,7 +395,9 @@ def test_a_person_names_a_project_by_its_plain_name(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(repository(tmp_path / "app", "of a"))
+    monkeypatch.delenv("CLAUDECODE")
     key(conf, projects=["app", "docs"])
+    monkeypatch.setenv("CLAUDECODE", "1")
     [row] = vault.entries(conf)
     assert row["projects"] == ["app", "docs"]
     # The one where it was given is exact. Of the other only the name is known.

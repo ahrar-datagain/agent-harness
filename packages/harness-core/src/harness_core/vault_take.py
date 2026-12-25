@@ -42,12 +42,52 @@ _REF: Final = (
 )
 _WORD: Final = re.compile(r"\S{1,400}")
 _GENERIC: Final = "generic secret"
-_QUOTES: Final = ("'", '"', "`")
-_PAIRS: Final = {"(": ")", "[": "]", "{": "}", "<": ">"}
+_NAMED: Final = "possible secret"
+_QUOTES: Final = {'"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "«": "»"}
 _LABEL: Final = re.compile(r"""[\w. -]{0,60}["'`]?\s*(?:=>|:=|[:=])\s*""")
 _OTHER: Final = re.compile(r"(user|login|e-?mail|name|host|url|port|db|account)\w*\s*[:=]", re.IGNORECASE)  # fmt: skip
-_ENDS: Final = re.compile(r"""[)\]}>'"`,;.:!?*_|]*(\s|\Z)""")
-_SCHEME: Final = re.compile(r"\A(?:bearer|basic)\s+", re.IGNORECASE)
+_SCHEME: Final = re.compile(r"(?:bearer|basic)\s+", re.IGNORECASE)
+_EDGES: Final = re.compile(r"-----BEGIN [^\n]*?-----.*-----END [^\n]*?-----", re.DOTALL)
+_RUN: Final = re.compile(r"\S{1,2000}")
+_AROUND: Final = re.compile(
+    r"[\\*_(\[{<" + "".join(_QUOTES) + "".join(_QUOTES.values()) + r"]*\Z"
+)
+_CLOSED: Final = re.compile(r"[\s,;.:!?|)\]}]|\Z")
+"""What may follow a quote that ends a value. With anything else the quote was none."""
+_SIGN: Final = re.compile(r"(?:(?<![:=>→|-])(?::=|=>|->|[:=→|])|(?<!\S))\Z")
+_SIGN_TWICE: Final = re.compile(r"(?:[:=>→]|\b(?:is|was|are|hai|ist|es|est|to))[ \t]+[:=>→-]+\Z", re.IGNORECASE)  # fmt: skip
+"""In "password: =x" the second sign can belong to the password."""
+_IN_A_CALL: Final = re.compile(r"[^\s\w.$:'\"`*-][^\s=:]*[=:]\Z")
+"""In an address, a form or a call the value can be written in another way than it is, and ends at a sign of its own."""
+_IN_A_CELL: Final = re.compile(r"\|[ \t*_`]*(?:password|passwort|passphrase|pwd|pw)[ \t*_`]*\|[ \t]*[\"'`]?\Z", re.IGNORECASE)  # fmt: skip
+_IN_A_SHELL: Final = re.compile(r"(?:(?:\A|\s)export\s[^\n]*|(?:\A|\s)--?[A-Za-z][\w-]*(?:[ =]|[ =][^\s:]+:))\Z")  # fmt: skip
+_OF_A_SHELL: Final = re.compile(r"[$!;&|<>()#~*?\[\]{}]")
+_UNSURE: Final = re.compile(
+    r"[\\"
+    + "".join(_QUOTES)
+    + "".join(_QUOTES.values())
+    + r"]|</?[A-Za-z][^>]*>|&#?\w+;|[,&;][\w.-]+="
+)
+"""A way to write a sign, a tag, or the next name: then a value without quotes does not simply go up to the next blank."""
+_FIRST: Final = "!@#$%^&+~-./?"
+_LAST: Final = "@#$%^&+=~-/"
+"""Which signs surely belong to a value without quotes, at its beginning and at its end. Others can belong to the sentence."""
+_GOES_ON: Final = re.compile(
+    r"[(|/#–—-]|(?:and|or|but|for|to|on|in|at|is|as|with|from|of|if|when|so|then|also|user\w*|login|e-?mail|account|name|the"
+    r"|this|that|please|here|use|host|server|url|it|which|i|you|we|port|db|database|hai|h|hain|tha|aur|ka|ki|und|f[uü]r|et|y)\b",
+    re.IGNORECASE,
+)
+"""How a sentence goes on after a password. Any other word can be the next one of it."""
+_WORDS: Final = re.compile(r"[^\W\d_]+(?:[^\w\n]{1,3}[^\W\d_]+)*[!?.]*|[\d\s.,:/-]+")
+"""Only words, or only a number. A person can have such a password. Far more often something is said of one."""
+_SEVERAL: Final = re.compile(
+    r"\b(?:pass(?:word|phrase|code)|pwd|pw)[\"'`*_]{0,3}[ \t]{0,3}[:=][*_ \t]{0,5}(?P<v>[^\W\d_]{3,}(?:[ \t][^\W\d_]{3,}){2,9})[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SAID: Final = re.compile(
+    r"\b(?:and|any|are|can|for|from|has|have|its|must|need\w*|not|only|should|that|the|this|was|what|will|with|you\w*)\b",
+    re.IGNORECASE,
+)
 _KEY: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{16,}[,;.]?")
 _MAYBE: Final = (
     "The last message of the person may hold {} password or key that no rule is sure of. If it does, give it to T3's"
@@ -153,7 +193,8 @@ def _short(text: str, hide: list[str]) -> str:
     return words if len(words) <= 200 else words[:197].rsplit(" ", 1)[0] + "..."
 
 
-def _from_card(said: Row) -> str:
+def _from_card(said: Row, done: list[Row]) -> str:
+    """What the agent hears. In ``done`` comes what the vault has said to it."""
     from harness_core import creds, vault
 
     conf = paths.resolve()
@@ -178,11 +219,12 @@ def _from_card(said: Row) -> str:
 
     here = gone if me.agent in rules.never else lambda: None
     more: Row = {"shown": shown, "page": said["url"], "chat": said["chat"]}
-    done = vault.take(conf, label, what=what, fields=values, safe=here, **more)
-    text = _told(done, me.agent)
-    if said["chat"] and done["state"] in ("new", "renewed", "later"):
+    got = vault.take(conf, label, what=what, fields=values, safe=here, **more)
+    done.append(got)
+    text = _told(got, me.agent)
+    if said["chat"] and got["state"] in ("new", "renewed", "later"):
         text += f" {_STANDS}"
-    if done["never"]:
+    if got["never"]:
         gone()
         text += f" The file of this card is gone, because {me.agent} is to get no value here."
     return text
@@ -224,41 +266,65 @@ def _rank(one: credential_text.Found) -> tuple[int, int]:
 
 
 def _value(text: str, one: credential_text.Found) -> str | None:
-    """The value alone, as whoever uses it needs it: empty if this is another field, and None if nobody can say where it
-    ends. A half of a password is worse than none."""
-    if one.kind == "dsn secret":
-        # An address with a password in it is of use only as a whole.
-        whole = _WORD.match(text, one.start)
-        return whole[0].rstrip("\"'`,;.)>") if whole else None
-    value, before = text[one.start : one.end], text[: one.start][-1:]
-    if one.kind == _GENERIC:
-        label = _LABEL.match(value)
-        rest = value[label.end() :] if label else value
-        bare = _SCHEME.sub("", rest) or rest
-        before = (value[: len(value) - len(bare)] or before)[-1]
-        value = bare
-        if value[0] in _QUOTES:
-            before = value[0]
-            value = value[1:].removesuffix(before)
-            return value
-    elif one.kind == "possible password":
-        if _OTHER.match(value):
-            return ""
-        value = value.removeprefix("=")
-    after = text[one.end : one.end + 200]
-    if before in _QUOTES and after.startswith(before):
-        return value
-    if (pair := _PAIRS.get(value[:1])) and after.startswith(pair):
-        value, after = value[1:], after[1:]
-    elif before in _PAIRS and not after.startswith(_PAIRS[before]):
+    """The value as whoever uses it needs it: empty if this is another field, and None if nobody can say where it begins
+    or ends. A wrong password is worse than none: the agent hears that there may be one, and can read it."""
+    value, start, dsn = text[one.start : one.end], one.start, one.kind == "dsn secret"
+    if one.kind == "private key":
+        return value if _EDGES.fullmatch(value) else None
+    if one.kind == "possible password" and not _IN_A_CELL.search(text[:start][-40:]):
+        # Only the words around it speak for this one.
+        return "" if _OTHER.match(value) else None
+    if one.kind.endswith(" secret") and not (dsn or one.kind in (_GENERIC, _NAMED)):
+        # The shape of such a key says where it ends.
+        beside = text[one.start - 1 : one.start] + text[one.end : one.end + 1]
+        return None if re.search(r"[\w+/=-]", beside) else value
+    if one.kind == _GENERIC and (label := _LABEL.match(value)):
+        start += label.end()
+    if scheme := _SCHEME.match(text, start):
+        start = scheme.end()
+    start += text[start] in _QUOTES
+    whole = _whole(text, start, dsn=dsn)
+    if whole is None or one.end > start + len(whole) + 1:
         return None
-    # What follows without a gap can be a part of it that the rules do not know, unless it ends a sentence or a bracket.
-    return value if _ENDS.match(after) else None
+    return None if not dsn and _WORDS.fullmatch(whole) else whole
+
+
+def _whole(text: str, start: int, *, dsn: bool) -> str | None:
+    """Everything that stands between two quotes, or else up to the next blank, if there is no other way to read it."""
+    front = text[max(0, start - 200) : start]
+    around = cast(re.Match[str], _AROUND.search(front))[0]
+    front = front[: len(front) - len(around)]
+    quote = around[-1:]
+    if not _SIGN.search(front) and not (quote in _QUOTES and front[-1:] in "([{,"):
+        return None
+    if around:
+        if quote not in _QUOTES or around[:-1].strip("([{"):
+            return None
+        end = text.find(_QUOTES[quote], start, start + 2000)
+        value = text[start : max(end, start)]
+        good = value.strip() == value and value.isprintable() and "\\" not in value
+        return value if value and good and _CLOSED.match(text, end + 1) else None
+    run = _RUN.match(text, start)
+    if run is None or len(value := run[0]) == 2000 or not value.isprintable():
+        return None
+    if not (value[0].isalnum() or value[0] in _FIRST):
+        return None
+    if not (value[-1].isalnum() or value[-1] in _LAST):
+        return None
+    if _SIGN_TWICE.search(front) or _IN_A_CALL.search(front) or (dsn and front[-1:] == ":"):  # fmt: skip
+        return None
+    if _UNSURE.search(value) and not dsn:
+        return None
+    if _IN_A_SHELL.search(front) and _OF_A_SHELL.search(value):
+        return None
+    after = text[run.end() : run.end() + 200].split("\n", 1)[0].strip()
+    return value if not after or dsn or _GOES_ON.match(after) else None
 
 
 def _sure(text: str) -> tuple[dict[str, str], bool]:
     """What in a message is surely a secret, each once with its kind, and whether there may be another one."""
     sure: dict[str, str] = {}
+    unread: list[str] = []
     maybe, end = False, 0
     places: list[list[credential_text.Found]] = []
     for one in credential_text.find(text):
@@ -278,11 +344,15 @@ def _sure(text: str) -> tuple[dict[str, str], bool]:
             if value:
                 kind = "secret" if kind == _GENERIC else kind
                 sure.setdefault(value, kind.removeprefix("possible "))
-            maybe = maybe or value is None
+            elif value is None:
+                unread.append(text[first:end])
         elif word := _WORD.match(text, first):
             # A guess is nearly always an ordinary word, as in "the token is expired". A key does not look like one.
             maybe = maybe or bool(_KEY.fullmatch(word[0]))
-    return sure, maybe
+    # Whoever writes a password twice has written it once so that it can be read.
+    maybe = maybe or any(not any(one in place for one in sure) for place in unread)
+    several = (one["v"] for one in _SEVERAL.finditer(text))
+    return sure, maybe or any(not _SAID.search(one) for one in several)
 
 
 def typed(
@@ -314,7 +384,7 @@ def typed(
     ) + (" " + _MAYBE.format("another")) * maybe
 
 
-def _from_message(said: Row) -> str:
+def _from_message(said: Row, all_: list[Row]) -> str:
     from harness_core import vault
 
     conf = paths.resolve()
@@ -326,6 +396,7 @@ def _from_message(said: Row) -> str:
         try:
             # harness: allow-loop-io at most five, and nearly always one
             done = vault.take(conf, f"chat {kind}", fields=fields, **more)
+            all_.append(done)
         except HarnessError as exc:
             lines.append(_failed(exc.code))
             continue
@@ -353,14 +424,19 @@ def _failed(why: str) -> str:
 
 def main() -> None:
     """The program that `_begin` starts. What a card brings is said on its output, or to its thread if nobody listens there
-    any more. Whatever goes wrong is said too, without a word of what was typed."""
+    any more. Whatever goes wrong is said too, without a word of what was typed. Last of all the machines with a copy of an
+    older value hear of it. That can take longer than anybody waits for a card, so it is a program of its own again."""
     text = thread = ""
     card = False
+    done: list[Row] = []
     try:
         said = cast(Row, json.load(sys.stdin.buffer))
+        if said["do"] == "tell":
+            _tell(said["done"])
+            return
         card = said["do"] == "card"
         thread = str(said.get("thread") or os.environ.get("T3CODE_THREAD_ID", ""))
-        text = _from_card(said) if card else _from_message(said)
+        text = _from_card(said, done) if card else _from_message(said, done)
     except HarnessError as exc:
         text = _failed(exc.code)
     except Exception as exc:
@@ -368,13 +444,33 @@ def main() -> None:
     if card:
         try:
             os.write(1, text.encode())
-            return
+            text = ""
         except BrokenPipeError:
             pass
     if text and thread:
         from harness_core import waiting
 
         waiting.tell(paths.resolve().state, thread, text)
+    old = [
+        {key: one[key] for key in ("names", "copies")}
+        for one in done
+        if one.get("copies")
+    ]
+    if old and card:
+        child = _begin("", answers=False)
+        assert child.stdin
+        with child.stdin as pipe:
+            pipe.write(json.dumps({"do": "tell", "done": old}).encode())
+    elif old:
+        _tell(old)
+
+
+def _tell(done: list[Row]) -> None:
+    from harness_core import vault
+
+    for one in done:
+        # harness: allow-loop-io at most five, and nearly always none
+        vault.tell(paths.resolve(), one)
 
 
 if __name__ == "__main__":

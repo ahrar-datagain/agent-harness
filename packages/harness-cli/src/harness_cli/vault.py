@@ -24,12 +24,13 @@ SAYS: Final[dict[str, str]] = {
     "vault_unknown": "The vault has nothing under this name.{near} `harness vault` shows what it has. If it isn't there under another"
     " name, ask the person once, and give it to the vault.",
     "vault_name_taken": "Another project has something under this name. Take another name.",
-    "vault_other_project": "This belongs to other projects, not to {project}. The person who gave it can add the project.",
+    "vault_other_project": "This belongs to other projects, not to {project}. The person who gave it can add the project. If this is a"
+    " folder with several repositories that belong together, an empty .harness.toml in it makes one project of them.",
     "vault_broken": "It didn't work the last time it was used, so nobody gets it, and no account is locked. Tell the person once that it"
     " has to be given anew.",
     "vault_not_ready": "This vault isn't safe enough yet for something of the kind {kind}. Nothing was kept.",
     "vault_value_lost": "The list has it, but its value cannot be opened ({why}). It has to be given again.",
-    "vault_loosened": "It would be open to more than before. Only a person at a terminal may do that.",
+    "vault_loosened": "It would be open to more than before, or than this project. Only a person at a terminal may do that.",
     "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
     "vault_kind": "Say of which kind it is, with --kind: `harness vault give --help` has them.",
     "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
@@ -58,6 +59,8 @@ SAYS: Final[dict[str, str]] = {
     "vault_keeper_has_one": "{machine} asks another machine itself: {keeper}. Name that one, or take `keeper` out of its vault.toml.",
     "vault_keeper_other": "It asks {machine} already. To move a vault from one keeper to another is not built yet.",
     "vault_keeper_differs": "From there, {machine} leads to another machine.",
+    "vault_keeper_nobody": "None of the machines that this one knows gets to a vault under the name {machine}. If that is what this"
+    " machine is called, give it that name in [machines] of host.toml on the others first: docs/room.md shows the lines.",
     "vault_let_in": "Only a person at a terminal may let {agent} use the vault. Nothing was changed.",
     "sealed_no_openssl": "This needs the program `openssl`, and it is not there.",
     "sealed_key_unsafe": "The key of the vault on this machine, keys/vault.key beside vault.toml, is not a file that only you can read.",
@@ -232,20 +235,28 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
     return shown | hidden, [*shown]
 
 
-def _still(silent: list[str]) -> int:
-    """After a change that has to reach every copy."""
+def _still(silent: list[str], *, closes: bool = True) -> int:
+    """After a change that every copy has to hear of. ``closes`` if somebody may have it no more, and not only another value
+    is there: then it is not done as long as a copy can be used."""
     if silent:
         print(
-            f"These have used it lately and did not answer: {', '.join(silent)}. A copy can still be used there for up to a day while"
-            " the vault does not answer."
+            f"These have used it lately and did not answer: {', '.join(silent)}. A copy of {'it' if closes else 'the value before'}"
+            " can still be used there for up to a day while the vault does not answer."
         )
-    return 3 if silent else 0
+    return 3 if silent and closes else 0
 
 
 def _do(args: argparse.Namespace, command: list[str]) -> int:
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
-        rows, others, at = vault.listing(conf)
+        try:
+            rows, others, at = vault.listing(conf)
+        except HarnessError as exc:
+            if exc.code == "vault_keeper_silent" and (names := vault.at_hand(conf)):
+                still = f"This machine can still use: {', '.join(names)}."
+                print(f"{words(exc)} {still}", file=sys.stderr)
+                return 3
+            raise
         lines = show(rows, now)
         if others:
             lines.append(f"{_count(others)} more for other projects.")
@@ -272,7 +283,7 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         print(f"{args.name} {new}.")
         if args.from_chat and len(fields) > len(shown):
             print("It still stands in the conversation where it was typed.")
-        return _still(done["silent"])
+        return _still(done["silent"], closes=done["closes"])
     elif args.do == "run":
         return vault.run(conf, args.name, command, [*args.env, *args.file], limit=args.limit)  # fmt: skip
     elif args.do == "read":
@@ -283,8 +294,9 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")  # fmt: skip
         return _still(silent)
     elif args.do == "back":
-        vault.back(conf, args.name)
+        silent = vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
+        return _still(silent, closes=False)
     elif args.do == "sort":
         more = {"page": args.page, "projects": args.project, "field": args.field}
         silent = vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip

@@ -41,12 +41,15 @@ harness vault uses --machine NAME               # all that a machine has used: t
 projects and what it is for stay as they were.
 
 An agent can give and take out too, but nothing that belongs only to other projects. Only a person at a terminal can do
-that, open something to more projects than before, or turn it into another kind.
+that, open something to other projects than its own, or turn it into another kind.
 
 **To take something out does not close it.** The password still opens the site until it is changed there. The command
-also removes the copies on every machine that has used it lately. If one of those does not answer, it names it: there the
-copy can still be used for up to a day, while the vault does not answer. The same goes for another name, another kind and
-other projects.
+also removes the copies on every machine that has used it lately, also on one that only the keeper reaches. If one of
+those does not answer, it names it: there the copy can still be used for up to a day, while the vault does not answer. The
+same goes for a new password, the one before it, another name, another kind and other projects.
+
+**To say what something is does not make it work.** `harness vault sort` with the same name changes the page, the kind or
+the words. A value that a site has refused stays refused until somebody gives one.
 
 **A hidden value has at least 4 signs.** A shorter one is a part of ordinary words and could not be taken out of what a
 command prints.
@@ -58,10 +61,13 @@ In a thread of T3, with the harness's hooks:
 - **What a person types into a card** (T3's `request_secret` with `delivery: "file"`) goes into the vault, whichever agent
   has opened the card. Without `delivery: "file"` only one tool of T3 gets it, and the agent is told so.
   The agent hears the name at once. A field that the card shows openly may be read, and the card's address becomes the
-  page. If the vault has the same value already, it stays one entry. If it is clearly a new value for an account that is
-  there, it becomes that one's.
-- **A password or key in a message** goes in as well, if there is no doubt that it is one. The agent hears the name at
-  its next step, and tells the person once that the value still stands in that message.
+  page. If the vault has the same value already for the same page or under the same label, it stays one entry. The same
+  password for two services stays two. If it is clearly a new value for an account that is there, it becomes that one's.
+- **A password or key in a message** goes in as well, if there is no doubt that it is one, and none about where it begins
+  and ends: `password: VALUE` at the end of a line or before a blank, a value between quotes, or a key whose shape is
+  known. The agent hears the name at its next step, and tells the person once that the value still stands in that message.
+  A wrong password is worse than none, so a comma, a bracket or a full stop directly behind it is enough to leave it to
+  the agent. It hears that there may be one, reads the message and passes it on as below.
 - **What no hook has named** an agent passes on itself: T3's `request_secret` with the text as its `value` and
   `delivery: "file"`. No card opens, and it goes the same way as what is typed into one.
 - **Not kept:** a code that passes, such as one for a sign-in in two steps, and whatever a card says that nobody keeps.
@@ -90,23 +96,28 @@ What each kind allows stands in one place, `KINDS` in `vault_rules.py`.
 | `unsorted` | From a card without a name, until somebody sorts it | Those it was given for | Not usable |
 | `live-sign-in`, `release-key` | A sign-in that customers' sites take, a key that only a release may use | | **Refused so far** |
 
-**A project** is a repository: the same in all its folders, worktrees and clones on every machine, whatever the folder is
-called. Two repositories with one name are two, because the first commit counts too. `harness vault` shows an agent what
-its own project may have, and how many more there are.
+**A project** is a repository, known by where it comes from: the host and the path of its `origin`. So it is the same in all
+its folders, worktrees and clones on every machine, whatever the folder is called, over ssh or https, also if a clone was cut
+short. Two forks of one template are two projects. `harness vault` shows an agent what its own project may have, and how
+many more there are.
 
-- **Several repositories in one folder:** whoever stands in the folder itself works in all of them. What is given there is
-  for each of them, also where one lies alone on another machine. What is given in one of them is for that one, and for
-  whoever stands in the folder. They are one project, so that each may have what was given in the other, only if the
-  folder is marked as a workspace: with a `t3.json` or `.harness.toml`, or as a team of the harness.
-- **A folder that only collects projects** is none itself: the home folder, `Desktop`, `Documents` and `Downloads` in it,
-  and one that holds a workspace. Another one, such as `~/code`, counts as one project for whoever stands in it. So give
-  something in the repository that it is for, or name that one with `--project`.
-- **When a repository comes, goes or gets another name**, the project stays the same in its folder. On two machines whose
-  folders have only some repositories in common, it is not.
+- **A clone of one of our own machines** is what the repository there is. Its harness asks that machine once a day. If that
+  one does not answer, the clone stays what it was, and one that was never asked for counts only as itself.
+- **A repository without an origin** is only itself, in its folder on this machine, and so is every clone of it that names
+  it as its origin. If it gets an address later, or another one, it stays the same project in its folder, and from its next
+  use on every clone has what was given there. Another repository in the same folder is another project.
+- **Several repositories that belong together** are one project if the folder around them is marked: with a `t3.json` or
+  `.harness.toml`, or as a team of the harness. Then what is given in one of them is for each, also where one lies alone on
+  another machine. An empty `.harness.toml` is enough.
+- **Any other folder is only itself.** Many people have all their work in one, also that of several customers. Whoever
+  stands in it gets nothing of what was given in the repositories, and these get nothing of what was given in it. So give
+  something in the repository that it is for.
+- **When a repository comes or goes**, a marked workspace stays the same in its folder. On two machines whose folders have
+  only some repositories in common, it is not.
 - **Without a commit** there is only the folder, on this machine: a folder without Git, or a new repository. For that one
   it changes by itself: the first use after its first commit opens what was given before to all its clones.
-- **A clone that was cut short** (`--depth`) shares only with those that were cut at the same place.
-- **A person can name projects** with `--project`. There the plain name is enough, and it means every one of that name.
+- **A person at a terminal can name projects** with `--project`. There the plain name is enough, and it means every one of
+  that name. An agent can name only its own.
 
 ## One vault for several machines
 
@@ -127,7 +138,7 @@ was cut off, and nothing leaves a machine before the keeper has it.
 - **A name that the keeper has already** for something else gets a number behind it, and the command says so. Nothing that
   the keeper has is replaced.
 - **Each machine has to know the keeper by the same name** in its own `host.toml`. The command compares whether the name
-  leads to the same vault everywhere.
+  leads to the same vault everywhere. On the keeper itself type the name that the others have for it: it asks them.
 - **A machine with an older harness is passed over.** Until it is renewed and the command is typed again, it has no vault.
 - **To move the vault from one keeper to another** is not built yet. The command refuses that.
 - **In the list of uses** a machine has the name that the others gave it. Until they have
@@ -151,7 +162,7 @@ lines on every machine. Only a person at a terminal can let somebody in that way
 If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
 hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over
 at the next contact, before anything else. `harness vault` shows the list as this machine has last seen it, and says of
-when it is.
+when it is. If it has never seen one, it names what can still be used here.
 
 ## What it protects from, and what not
 

@@ -38,8 +38,8 @@ Version 8 tells agents to look in the [vault](vault.md) before they ask a
 person for a password, a key or an address, to put in what they are given,
 and to use it by its name. An agent that the vault refuses asks its lead. If
 your own instructions forbid agents every password, change that line too, or
-they will go on asking. Install this version of the harness first: an older
-one has no `harness vault`.
+they will go on asking. Install this version of the harness first: with an
+older one, which has no `harness vault`, agents ask as before.
 
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup

@@ -56,6 +56,9 @@ def _base64(value: bytes) -> Iterable[bytes]:
         if len(inner) >= 4:
             yield inner
             yield inner.replace(b"+", b"-").replace(b"/", b"_")
+            # And once more in an address.
+            yield inner.replace(b"+", b"%2B").replace(b"/", b"%2F")
+            yield inner.replace(b"+", b"%2b").replace(b"/", b"%2f")
 
 
 _SAFE: Final = (
@@ -70,9 +73,40 @@ _SAFE: Final = (
 """What programs leave as it is in an address: strict ones, Python, JavaScript's encodeURIComponent and encodeURI, requests,
 and a form."""
 _IN_HTML: Final = tuple(
-    product(("'", "&#39;", "&#039;", "&#x27;", "&apos;"), ('"', "&#34;", "&quot;"))
+    product(
+        ("'", "&#39;", "&#039;", "&#x27;", "&apos;"), ('"', "&#34;", "&#x22;", "&quot;")
+    )
 )
-_TAGS: Final = {"&": "\\u0026", "<": "\\u003c", ">": "\\u003e"}
+_NUMBERS: Final = ("&#{};", "&#x{:x};", "&#x{:X};")
+_IN_HTML_TOO: Final = ("/", "/`=", "+", "+=@`")
+"""Signs that some programs write as numbers besides, and others leave as they are."""
+_IN_SCRIPT: Final = ("&<>", "&<>'", "&<>'\"", "&<>'\"+`", "&<>'\"=;`-\\")
+"""What programs write as numbers in a script inside of a page: Go, Ruby and Python, PHP, .NET and Django."""
+
+
+def _numbers(text: str, signs: str, shape: str) -> str:
+    return text.translate({ord(sign): shape.format(ord(sign)) for sign in signs})
+
+
+def _in_html(one: str) -> Iterable[str]:
+    plain = html.escape(one, quote=False)
+    for single, double in _IN_HTML:
+        text = plain.replace('"', double).replace("'", single)
+        yield text
+        for signs, shape in product(_IN_HTML_TOO, _NUMBERS):
+            yield _numbers(text, signs, shape)
+    for signs, shape in product(("", *_IN_HTML_TOO), _NUMBERS):
+        yield _numbers(one, "&<>\"'" + signs, shape)
+
+
+def _in_script(one: str) -> Iterable[str]:
+    for signs, shape, plain in product(_IN_SCRIPT, ("\\u{:04x}", "\\u{:04X}"), (True, False)):  # fmt: skip
+        yield "".join(
+            shape.format(ord(sign))
+            if sign in signs
+            else json.dumps(sign, ensure_ascii=plain)[1:-1]
+            for sign in one
+        )
 
 
 def _written(one: str) -> Iterable[str]:
@@ -80,12 +114,10 @@ def _written(one: str) -> Iterable[str]:
     yield one
     json_ = {json.dumps(one)[1:-1], json.dumps(one, ensure_ascii=False)[1:-1]}
     json_ |= {text.replace("/", "\\/") for text in json_}
-    json_ |= {text.translate(str.maketrans(_TAGS)) for text in json_}
+    json_ |= {*_in_script(one)}
     yield from json_
     yield from (json.dumps(text)[1:-1] for text in json_)
-    plain = html.escape(one, quote=False)
-    for single, double in _IN_HTML:
-        yield plain.replace('"', double).replace("'", single)
+    yield from _in_html(one)
     for safe in _SAFE:
         percent = quote(one, safe=safe)
         for text in {percent, percent.replace("%20", "+")}:

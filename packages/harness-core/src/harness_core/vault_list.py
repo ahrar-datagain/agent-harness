@@ -286,36 +286,42 @@ def _given(
     before: sqlite3.Row | None = None,
 ) -> Row:
     """The new value under this name. What was there goes on lying there for a week. ``before`` is the entry that it was
-    until now: whoever sorts it has not given it. If it is something else than it was, or for others, it says where a copy
-    of before can lie (`_spread`)."""
+    until now: whoever sorts it has given nothing new. So it stays the same value, also one that a site has refused, and
+    under the same name it stays where it is. Says where a copy of before can lie (`_spread`), and in ``closes`` whether it
+    is something else than it was, or for others."""
     name, one, now = str(said["name"]), _whole(said), int(time.time())
-    n = _next(db, name)
     projects = sorted({*said["projects"]} or {me.project})
-    spread: Row = {"names": {}, "copies": []}
-    old = _find(db, name)
-    if old and (old["kind"], _projects(old)) != (said["kind"], projects):
-        spread = _spread(db, name, name)
+    spread: Row = {"names": {}, "copies": [], "closes": False}
+    old, broken = _find(db, name), before["broken_at"] if before else 0
+    same = before is not None and before["name"] == name
+    n = before["n"] if before and same else _next(db, name)
+    if old:
+        spread |= _spread(db, name, name)
+        spread["closes"] = (old["kind"], _projects(old)) != (said["kind"], projects)
     id_, mark = vault_store.new_id(), _mark(conf, one.values, one.shown)
     _kept(conf, id_, one.values)
-    older = db.execute(
-        "UPDATE given SET until = ? WHERE name = ? AND until = 0", (now + OLDER_S, name)
-    )
+    if same:
+        db.execute("DELETE FROM given WHERE (name, n) = (?, ?)", (name, n))
+    over = "UPDATE given SET until = ? WHERE name = ? AND until = 0"
+    db.execute(over, (now + OLDER_S, name))
     chat = int(bool(said["chat"]))
     by = (now, *me[:3])
     if before:
         by = (before["at"], before["agent"], before["thread"], before["machine"])
-    row = (name, n, id_, one.page, one.fields, mark, *by, chat, 0, 0)
+    row = (name, n, id_, one.page, one.fields, mark, *by, chat, broken, 0)
     db.execute(_NOTE_GIVEN, row)
     entry = (name, said["kind"], one.what, json.dumps(projects), n)
     db.execute("INSERT OR REPLACE INTO entries VALUES(?, ?, ?, ?, ?)", entry)
-    return spread | {"name": name, "new": not older.rowcount}
+    return spread | {"name": name, "new": old is None}
 
 
 def _mark(
     conf: paths.HarnessPaths, values: Mapping[str, str], shown: Collection[str]
 ) -> str:
-    """The same for the same hidden values, and of no use to anybody without the key of this machine."""
-    said = json.dumps(sorted(_hidden(values, shown) or values.values()))
+    """The same for the same hidden values, and of no use to anybody without the key of this machine. What is hidden is never
+    the same as something that everybody may read."""
+    hidden = _hidden(values, shown)
+    said = json.dumps([bool(hidden), *sorted(hidden or values.values())])
     key = vault_store.own_key(conf, "marks")
     return hmac.new(key, said.encode(), hashlib.sha256).hexdigest()
 
@@ -331,6 +337,10 @@ def _give(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             said = _renewed(conf, old, me, said)
         else:
             meant = [vault_rules.meant(one, [me.project]) for one in said["projects"]]
+            mine = all(vault_rules.inside(one, [me.project]) for one in meant)
+            if me.agent != PERSON and not mine:
+                # A name alone would open it to every project that is called so.
+                raise no("loosened")
             said = said | {"projects": meant}
         return _given(conf, db, me, said)
 
@@ -401,13 +411,27 @@ def _says(conf: paths.HarnessPaths, row: sqlite3.Row) -> set[str]:
     return {values[one] for one in open_}
 
 
-def _alike(
-    conf: paths.HarnessPaths, row: sqlite3.Row, page: str, says: Collection[str]
-) -> bool:
-    """Of two with the same hidden value: whether nothing says that they are two accounts, or one on two sites."""
-    if row["page"] and page and row["page"] != page:
+def _alike(conf: paths.HarnessPaths, row: sqlite3.Row, name: str, one: Whole) -> bool:
+    """Of something without a name of its own and an entry with the same hidden value: whether they are one. Many people have
+    one password for several services, so the same page has to say it, or the same label, or that it is a key that nobody
+    makes up twice."""
+    if row["page"] and one.page and row["page"] != one.page:
         return False
-    return not says or {*says} <= _says(conf, row)
+    if one.says and not one.says <= _says(conf, row):
+        return False
+    if row["page"] and one.page:
+        return True
+    rest = str(row["name"]).removeprefix(name)
+    if rest != row["name"] and (not rest or re.fullmatch(r"-\d+", rest)):
+        # The second one under this label (`_free`).
+        return True
+    hidden = _hidden(one.values, one.shown) or one.values.values()
+    return not one.says and all(_KEY.fullmatch(value) for value in hidden)
+
+
+_KEY: Final = re.compile(
+    r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{20,}|-----BEGIN .*", re.DOTALL
+)
 
 
 def _same_account(
@@ -454,7 +478,7 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
     }
     with _change(conf) as db:
         for row in db.execute(_ONE + " WHERE g.mark = ?", (mark,)).fetchall():
-            if _mine(row, me) and _alike(conf, row, one.page, one.says):
+            if _mine(row, me) and _alike(conf, row, base, one):
                 page = (
                     "UPDATE given SET page = ? WHERE name = ? AND n = ? AND page = ''"
                 )
@@ -465,8 +489,8 @@ def _take(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         if old := _same_account(conf, db, me, base, one):
             kept: Row = {"kind": "", "what": "", "projects": []}
             kept |= {"page": one.page or None, "name": old["name"]}
-            _given(conf, db, me, _renewed(conf, old, me, said | kept))
-            return {"name": old["name"], "state": "renewed", **allowed}
+            done = _given(conf, db, me, _renewed(conf, old, me, said | kept))
+            return done | {"state": "renewed", **allowed}
         name = _free(db, base)
         _given(conf, db, me, said | {"name": name, "projects": []})
     return {"name": name, "state": "new", **allowed}
@@ -477,7 +501,7 @@ def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
     name, to = str(said["name"]), str(said["to"])
     texts = cast(dict[str, str], said["fields"])
     with _change(conf) as db:
-        row = _entry(db, me, name)
+        row = _may_change(db, me, name)
         old = _find(db, to)
         fields = cast(dict[str, bool], json.loads(row["fields"]))
         hidden = [one for one, is_hidden in fields.items() if is_hidden]
@@ -499,7 +523,7 @@ def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             **{"projects": said["projects"], "page": said["page"], "chat": row["chat"]},
         }
         if old and to != name:
-            if not _mine(old, me):
+            if me.agent != PERSON and not _mine(old, me):
                 raise no("name_taken")
             new = _renewed(conf, old, me, new)
         else:
@@ -509,6 +533,7 @@ def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             spread = _spread(db, name, to)
             done["names"] |= spread["names"]
             done["copies"] = [*{*done["copies"], *spread["copies"]}]
+            done["closes"] = True
             _dropped(db, me, name, _NOW + to)
     return done | {"typed": row["machine"] if row["chat"] else ""}
 
@@ -542,6 +567,7 @@ def _copy_for(row: sqlite3.Row, me: Who) -> Row:
     return {
         "n": row["n"],
         "copy_s": kind.copy_s,
+        "of": row["id"],
         "project": vault_rules.known(me.project) if kind.bound else "",
     }
 
@@ -608,7 +634,7 @@ def _back(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         db.execute(change, (0, name, before["n"]))
         db.execute("UPDATE entries SET n = ? WHERE name = ?", (before["n"], name))
         _noted(db, name, before["n"], me, "the older value again")
-    return {"name": name}
+        return _spread(db, name, name) | {"name": name}
 
 
 # ---- Looked at -------------------------------------------------------------------------------------------------------
@@ -739,11 +765,11 @@ def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
     mark = _mark(conf, whole.values, whole.shown)
     with _change(conf) as db:
         for row in db.execute(known, (mark,)).fetchall():
-            narrow = KINDS[row["kind"]].bound
-            same = all(vault_rules.inside(one, _projects(row)) for one in projects)
-            if narrow and not (bound and same):
+            # The very same in all that says what it is and who may have it. Else one of the two would be open to more.
+            same = row["kind"] == one["kind"] and row["page"] == whole.page
+            if not same or (bound and {*_projects(row)} != projects):
                 continue
-            if _alike(conf, row, whole.page, whole.says):
+            if whole.says == _says(conf, row):
                 if now["broken_at"]:
                     broken = "UPDATE given SET broken_at = ? WHERE name = ? AND n = ? AND broken_at = 0"
                     # harness: allow-loop-io once, and then it returns

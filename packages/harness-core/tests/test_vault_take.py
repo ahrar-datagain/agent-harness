@@ -177,6 +177,23 @@ def test_two_accounts_with_one_password_stay_two(conf: paths.HarnessPaths) -> No
     assert "had this already" in one()
 
 
+def test_one_password_for_two_services_stays_two(conf: paths.HarnessPaths) -> None:
+    """Many people have one for all, and what is known of one says nothing of the other."""
+    one(label="Password of the test shop", reason="To sign in")
+    assert 'in the vault as "password-of-the-mail-box"' in one(label="Password of the mail box")  # fmt: skip
+    assert len(names_ := [row["name"] for row in vault.entries(conf)]) == 2, names_
+    assert "had this already" in one(label="Password of the mail box")
+    # A long key nobody makes up twice.
+    one(KEY, label="Key of the map")
+    assert 'already, as "key-of-the-map"' in one(KEY, label="The map's API key")
+    # And what one has hidden does not come under the name of something that everybody may read.
+    files = {"number": file("n", "Number-4711-x")}
+    ask({"status": "saved", "files": files}, label="Number", fields=[{"name": "number", "secret": False}])  # fmt: skip
+    ask({"status": "saved", "files": files}, label="Number", fields=[{"name": "number"}])  # fmt: skip
+    kinds = {row["name"]: row["kind"] for row in vault.entries(conf)}
+    assert (kinds["number"], kinds["number-2"]) == ("fact", "unsorted")
+
+
 def test_two_keys_under_one_label_stay_two_until_one_is_broken(
     conf: paths.HarnessPaths,
 ) -> None:
@@ -351,24 +368,30 @@ def test_a_message_belongs_to_its_thread_whoever_hands_it_over(
 
 KEY = "A1b2C3d4E5f6" + "G7h8I9j0K1l2M3n4"
 OF_GIT = "ghp" + "_a1B2c3D4e5F6" + "g7H8i9J0k1L2m3N4o5P6q7R8"
+AT_HOST = f"postgres://app:{VALUE}" + "@db.example.org/x"
 
 
 @pytest.mark.parametrize(
     ("text", "values"),
     [
         (f"password: {VALUE}", [VALUE]),
-        (f"Password: {VALUE}, user is cloud", [VALUE]),
-        (f"password={VALUE}, user=x", [VALUE]),
+        (f"password={VALUE}\nuser=x", [VALUE]),
+        (f"**password:** {VALUE}", [VALUE]),
+        (f"password: {VALUE} and the user is cloud", [VALUE]),
+        (f"password: {VALUE} (staging)", [VALUE]),
         (f"the password is {VALUE}, the password: {VALUE}", [VALUE]),
         (f"the password is `{VALUE}`.", [VALUE]),
+        (f"password: “{VALUE}”", [VALUE]),
+        ('password: "purple monkey 7 dish"', ["purple monkey 7 dish"]),
         (f"'password': '{VALUE}',", [VALUE]),
         (f'{{"user": "cloud", "password": "{VALUE}"}}', [VALUE]),
-        (f"password: ({VALUE})", [VALUE]),
         (f"Password:\n{VALUE}\n", [VALUE]),
+        (f"Password:\n```\n{VALUE}\n```\n", [VALUE]),
         (f"| password | {VALUE} |", [VALUE]),
+        (f"DB_PASSWORD={VALUE} # staging", [VALUE]),
+        ("export DB_PASSWORD='Ki$te77x'", ["Ki$te77x"]),
         # Signs that also stand between a name and its value, or around one, belong to these.
         ("Password:\nKi:te-77x\n", ["Ki:te-77x"]),
-        ("| password | Pass:2026-x |", ["Pass:2026-x"]),
         ("password - key=Kite77x9", ["key=Kite77x9"]),
         ("password=Ab12cd34Ef==", ["Ab12cd34Ef=="]),
         ("password: Kite<77>x9", ["Kite<77>x9"]),
@@ -377,11 +400,10 @@ OF_GIT = "ghp" + "_a1B2c3D4e5F6" + "g7H8i9J0k1L2m3N4o5P6q7R8"
         (f'client secret: "{KEY}"', [KEY]),
         (f"Authorization: Bearer {KEY}", [KEY]),
         (f"GITHUB_TOKEN={OF_GIT}", [OF_GIT]),
+        (f"({OF_GIT}).", [OF_GIT]),
         (f"token: {OF_GIT} and password: {VALUE}", [OF_GIT, VALUE]),
-        (
-            f"use postgres://app:{VALUE}@db.example.org/x.",
-            [f"postgres://app:{VALUE}@db.example.org/x"],
-        ),  # fmt: skip
+        (f"DATABASE_URL={AT_HOST}", [AT_HOST]),
+        (f"the database is `{AT_HOST}`, thanks", [AT_HOST]),
     ],
 )
 def test_only_the_value_itself_is_kept_and_not_what_stands_around_it(
@@ -391,8 +413,31 @@ def test_only_the_value_itself_is_kept_and_not_what_stands_around_it(
     assert [*sure] == values
 
 
-@pytest.mark.parametrize("text", ["password: Kite'77\"x9", "Password:\n(Kite77x)9\n"])
-def test_a_half_of_a_password_is_not_kept_and_the_agent_hears_of_it(
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A sign that can end the sentence or the password.
+        *(f"the password is Kite-77x{sign}" for sign in (".", ",", "!", "?", "...", "…", ")", "_")),
+        "Password: Kite-77x, user is cloud",
+        # Something around it that can be a part of it, or that is not closed.
+        *(f"password: {a}Kite-77x{b}" for a, b in ("()", "<>", "[]", ("**", "**"), ("```", "```"), ("“", '"'), ("'", ""), ("'", "'s"))),
+        "Password:\n(Kite77x)9\n",
+        # Another way to write a sign, or to go on.
+        "password: Kite'77\"x9", "password: 'Kite''77x'", 'password: "Kite \\"77x"', "password: Kite\\x9y",
+        '{\\"password\\": \\"Kite77x\\"}', "password: Kite77x&amp;y", "password: Kite77x<br>user: x",
+        "https://shop.example/?user=x&password=Kite%2177x", "https://shop.example/?password=Kite77x&user=x",
+        "connect(password=Kite77x)", "export DB_PASSWORD=Ki$te77x", "curl -u 'cloud:Kite77x' https://shop.example",
+        "password: =Kite77x", "password==Kite77x", "password: Kite77x\u200b",
+        # More than one word.
+        "password: purple monkey dish washer", "password: Kite77 purple monkey", "password: correct horse battery staple",
+        # An address with a password, of which not all or too much would be kept.
+        f"({AT_HOST})", f"[the database]({AT_HOST})", f"it is {AT_HOST}.", f"jdbc:{AT_HOST}",
+        # Something that is only said of one, or beside a word like it.
+        "the password is weird", "the password is out-of-date", "login fails on iphone15pro",
+        f"{OF_GIT}Zz_9", "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIEvQ" + "Ab1/" * 30,
+    ],
+)  # fmt: skip
+def test_a_value_that_can_be_read_in_two_ways_is_not_kept_and_the_agent_hears_of_it(
     conf: paths.HarnessPaths, text: str
 ) -> None:
     said = vault_take.typed(conf, "alpha", AT, text)
@@ -400,15 +445,6 @@ def test_a_half_of_a_password_is_not_kept_and_the_agent_hears_of_it(
     assert "Kite" not in said and not vault_take._running  # pyright: ignore[reportPrivateUsage]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "The 2FA verification code is 482913",
-        "My 2FA login code is 482910",
-        "one-time password: Kite-7731-x",
-        "otp: 482913",
-    ],
-)
 def test_what_passes_is_not_kept_from_a_message_either(
     conf: paths.HarnessPaths, text: str
 ) -> None:
@@ -591,3 +627,29 @@ def test_the_hook_of_each_provider_brings_a_card_in(
         assert done.stdout.strip() == "{}" and '"mail-key"' in told(conf)
     else:
         assert 'mail-key' in done.stdout  # fmt: skip
+
+
+def test_after_a_card_no_copy_of_the_older_password_is_left(
+    conf: paths.HarnessPaths, there: Path
+) -> None:
+    """The agent has its answer at once, and the machines with a copy hear of it behind that."""
+
+    def signs(value: str) -> str:
+        files = {"user": file("a", "admin"), "password": file("b", value)}
+        shape = [{"name": "user", "secret": False}, {"name": "password"}]
+        more = {"fields": shape, "url": "https://shop.example/login"}
+        return ask({"status": "saved", "files": files}, **more)
+
+    signs(VALUE)
+    [row] = vault.entries(conf)
+    # What nobody has sorted yet leaves no copy.
+    more: dict[str, Any] = {"kind": "test-account", "what": "the test shop"}
+    vault.sort(conf, row["name"], "shop", **more)
+    with vault.using(conf, "shop", what="look"):
+        pass
+    assert len(vault_store.ids(conf, "copies")) == 1
+    assert "has this value now" in signs("Second-Invented-2")
+    late = time.time() + 20
+    while vault_store.ids(conf, "copies") and time.time() < late:
+        time.sleep(0.05)
+    assert not vault_store.ids(conf, "copies")

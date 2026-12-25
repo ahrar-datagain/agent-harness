@@ -68,7 +68,7 @@ def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
     shop = tmp_path / "here/shop"
     shop.mkdir()
-    for do in ("init -q", "-c user.name=x -c user.email=x@example.org commit -q --allow-empty -m first"):  # fmt: skip
+    for do in ("init -q", "-c user.name=x -c user.email=x@example.org commit -q --allow-empty -m first", "remote add origin https://git.example.org/x/shop.git"):  # fmt: skip
         subprocess.run(["git", "-C", str(shop), *do.split()], check=True, timeout=20)
     for name, knows in (("keeper", ""), ("one", "keeper"), ("here", "keeper one")):
         if name != "here":
@@ -76,8 +76,13 @@ def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
         conf = at(name)
         conf.ensure_config_dir(conf.host_toml.parent)
         conf.host_toml.write_text("".join(map(row, knows.split())))
-    # Each is called as its folder is.
-    monkeypatch.setattr(neighbours, "name_here", lambda state: state.parents[1].name)  # pyright: ignore
+
+    def called(state: Path) -> str:
+        """Each as its folder is, as soon as the others have met it."""
+        at = state.parents[1]
+        return "" if (at / "unmet").exists() else at.name
+
+    monkeypatch.setattr(neighbours, "name_here", called)
     monkeypatch.chdir(tmp_path / "here/shop")
     return at
 
@@ -233,11 +238,117 @@ def test_whoever_renames_or_narrows_it_leaves_no_copy_of_before(
             with sqlite3.connect(one.state / "vault/here.sqlite3") as db:
                 db.execute("DELETE FROM copies")
             db.close()
-    # A new password alone takes nothing from anybody.
+
+
+def test_a_new_password_leaves_no_copy_of_the_one_before(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Somebody changes it because the other one has become known, or it would lock the account while the keeper is silent."""
+    one, here = machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+    page = "https://shop.example/login"
+    give(here, "mail", FIRST, page=page)
+    (tmp_path / "typed").write_text(SECOND)
+    new = ["give", "mail", "--file", f"password={tmp_path / 'typed'}"]
+    for change, value in ((new, SECOND), (["back", "mail"], FIRST)):
+        tried(one, "mail", True)
+        assert main(["vault", *change]) == 0 and lies(one, "copies") == 0
+        assert "did not answer" not in capfd.readouterr().out
+        tried(one, "mail", True)
+        (tmp_path / "one/off").touch()
+        # It is done all the same: nobody has been shut out, and a copy ends by itself.
+        assert main(["vault", *change]) == 0 and lies(one, "copies") == 1
+        assert "did not answer: one. A copy of the value before" in capfd.readouterr().out  # fmt: skip
+        (tmp_path / "one/off").unlink()
+        assert tried(one, "mail", True) == value or change != new
+    # What comes in by itself is told afterwards, by whoever has brought it in.
+    vault.take_out(here, "mail")
+    give(here, "mail", FIRST, page=page)
+    tried(one, "mail", True)
+    fields = {"user": "admin", "password": THIRD}
+    done = vault.take(here, "x", what="x", fields=fields, shown=["user"], page=page)
+    assert (done["name"], done["state"], lies(one, "copies")) == ("mail", "renewed", 1)
+    assert vault.tell(here, done) == [] and lies(one, "copies") == 0
+
+
+def test_a_machine_that_only_the_keeper_knows_hears_it_too(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    keeper, one, here = machines("keeper"), machines("one"), machines("here")
+    here.host_toml.write_text(row("keeper"))
+    keeper.host_toml.write_text(row("one") + row("home", "here"))
+    vault_keeper.everywhere(here, "keeper", {}, only_here=True)
+    vault_keeper.everywhere(one, "keeper", {}, only_here=True)
+    for off in (False, True):
+        give(here, "mail", FIRST)
+        tried(one, "mail", True)
+        if off:
+            (tmp_path / "one/off").touch()
+        assert main(["vault", "take-out", "mail"]) == (3 if off else 0)
+        assert ("did not answer: one." in capfd.readouterr().out) == off
+        assert lies(one, "copies") == off
+
+
+def test_a_machine_that_nobody_had_met_yet_is_found_under_its_own_name(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    keeper, one, here = machines("keeper"), machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+    # The list names a machine as it called itself then, and nobody has given it that name.
+    (tmp_path / "one/unmet").touch()
+    for through in (False, True):
+        if through:
+            here.host_toml.write_text(row("keeper"))
+            keeper.host_toml.write_text(row("one") + row("home", "here"))
+        give(here, "mail", FIRST)
+        tried(one, "mail", True)
+        assert "one" not in {row["machine"] for row in vault.uses(here, "mail")}
+        assert main(["vault", "take-out", "mail"]) == 0, capfd.readouterr().out
+        assert lies(one, "copies") == 0
     give(here, "mail", FIRST)
     tried(one, "mail", True)
-    give(here, "mail", SECOND)
-    assert lies(one, "copies") == 1
+    (tmp_path / "one/off").touch()
+    assert main(["vault", "take-out", "mail"]) == 3
+    assert "did not answer: " in capfd.readouterr().out
+
+
+def test_the_keeper_itself_can_say_it_under_the_name_that_the_others_have_for_it(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    keeper, one, here = machines("keeper"), machines("one"), machines("here")
+    (tmp_path / "keeper/unmet").touch()
+    keeper.host_toml.write_text(row("one") + row("home", "here"))
+    machines("keeper")
+    give(here, "mail", FIRST)
+    assert main(["vault", "keeper", "kepper"]) == 3
+    assert "None of the machines that this one knows gets to a vault under the name kepper" in capfd.readouterr().err  # fmt: skip
+    # The name of another machine that is not this one will not do either.
+    one.host_toml.write_text(row("keeper") + row("two", "here"))
+    assert main(["vault", "keeper", "two"]) == 3
+    assert not any(at.vault_toml.exists() for at in (keeper, one, here))
+    capfd.readouterr()
+    assert main(["vault", "keeper", "keeper"]) == 0
+    said = capfd.readouterr().out
+    assert "this machine: keeps the vault." in said
+    assert "home: asks keeper now. 1 entry went there." in said
+    assert vault.settings(one).keeper == vault.settings(here).keeper == "keeper"
+    assert vault.settings(keeper).keeper == ""
+
+
+def test_what_is_the_same_only_by_its_value_stays_two(machines: Machines) -> None:
+    keeper, here = machines("keeper"), machines("here")
+    give(keeper, "shop-admin", FIRST)
+    # For one project, and the other is for all. And one that anybody may read, while the other is hidden.
+    give(here, "mail", FIRST, kind="service-key")
+    vault.give(keeper, "number", kind="fact", what="x", fields={"value": THIRD}, shown=["value"])  # fmt: skip
+    vault.give(here, "map", kind="service-key", what="x", fields={"value": THIRD})
+    vault_keeper.everywhere(here, "keeper", {})
+    kinds = {row["name"]: row["kind"] for row in vault.entries(here)}
+    assert kinds == {
+        **{"shop-admin": "test-account", "mail": "service-key"},
+        **{"number": "fact", "map": "service-key"},
+    }
+    assert [row["projects"] == [] for row in vault.entries(here)].count(True) == 0
 
 
 def test_a_copy_under_an_earlier_name_is_found_when_it_is_taken_out(
@@ -344,7 +455,7 @@ def test_nothing_changes_if_the_keeper_itself_will_not_do(
         assert not here.vault_toml.exists() and vault.left(here) == 0
         assert len(vault.entries(here)) == 1
 
-    tries("vault_keeper_unknown", "nowhere")
+    tries("vault_keeper_nobody", "nowhere")
     (tmp_path / "keeper/off").touch()
     tries("vault_keeper_silent")
     (tmp_path / "keeper/off").unlink()

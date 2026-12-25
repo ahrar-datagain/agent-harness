@@ -1,0 +1,173 @@
+"""Where a repository comes from, the same for all its clones on all machines.
+
+That is the host and the path of its origin. Neither its name nor its first commit will do: two customers can each have a
+fork of one template, under the same name. A clone can also come from another folder, or straight from one of our own
+machines. Then it is what that one is, so we follow it there. A repository that comes from nowhere is the source itself.
+
+Nothing is guessed. If a machine does not answer, it is not known where the clone comes from, and it counts as itself.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
+from urllib.parse import quote
+
+from harness_core import files, machines, neighbours, paths
+from harness_core.errors import HarnessError
+
+HOPS: Final = 4
+ASK_S: Final = 12.0
+KEEP_S: Final = 86_400
+AGAIN_S: Final = 600
+"""How long an answer of another machine counts, and how long nobody asks again after none."""
+MOST: Final = 200
+_URL: Final = re.compile(r"([a-z][a-z0-9+.-]*)://([^/]*)(/.*)?", re.IGNORECASE)
+_SCP: Final = re.compile(r"(?:[^@/:\s]+@)?(\[[^\]]+\]|[^/:\s]+):(.+)")
+_ASK: Final = "git ls-remote --get-url origin; git rev-parse --path-format=absolute --git-common-dir"
+
+
+class Leads(NamedTuple):
+    machine: str
+    """One of our own, or nothing."""
+    path: str
+    host: str = ""
+    """Somebody else's, or nothing. Without both it is a folder of this machine."""
+
+
+def git(repo: Path, *args: str) -> str:
+    """What Git says of this repository, or nothing. A hook of Git names another one in its environment."""
+    return _run(["git", "-C", str(repo), *args], 10)
+
+
+def _run(call: Sequence[str], seconds: float, text: str | None = None) -> str:
+    env = {key: value for key, value in os.environ.items() if key[:4] != "GIT_"}
+    more: dict[str, Any] = {"stdin": subprocess.DEVNULL} if text is None else {"input": text}  # fmt: skip
+    try:
+        done = subprocess.run(call, capture_output=True, text=True, env=env, timeout=seconds, **more)  # fmt: skip
+    except OSError, subprocess.SubprocessError, UnicodeDecodeError:
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def of(conf: paths.HarnessPaths, repo: Path) -> tuple[str, str]:
+    """What people call it, which is the last part of the address or its folder, and where it comes from, or nothing if that
+    cannot be said now."""
+    url = _origin(repo)
+    name = re.split(r"[/:]", url.rstrip("/").removesuffix(".git"))[-1] or repo.name
+    for _ in range(HOPS):
+        found = _leads(conf, url, repo) if url else _elsewhere(conf, repo)
+        if found is None:
+            folder = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")  # fmt: skip
+            return name, _root(here(conf), folder)
+        if found.host:
+            return name, f"{found.host}/{found.path}"
+        if found.machine:
+            return name, _there(conf, found)
+        repo = Path(found.path)
+        url = _origin(repo)
+    return name, ""
+
+
+def _origin(repo: Path) -> str:
+    url = git(repo, "ls-remote", "--get-url", "origin")
+    return _said(url)
+
+
+def _said(url: str) -> str:
+    """Git says the name itself if there is no origin."""
+    return "" if url == "origin" else url
+
+
+def here(conf: paths.HarnessPaths) -> str:
+    return neighbours.name_here(conf.state) or os.uname().nodename
+
+
+def _elsewhere(conf: paths.HarnessPaths, repo: Path) -> Leads | None:
+    """Without an origin: another one of our machines that it has as a remote. A stranger's says nothing, it can be the one
+    that this was forked from."""
+    urls = git(repo, "config", "--get-regexp", r"^remote\..*\.url$").splitlines()
+    all_ = (_leads(conf, one.partition(" ")[2], repo) for one in sorted(urls))
+    return next((one for one in all_ if one.machine), None)
+
+
+def _root(machine: str, folder: str) -> str:
+    """A repository that comes from nowhere. Nobody else learns the path."""
+    if not folder:
+        return ""
+    said = f"{machine}\n{folder}".encode()
+    return "=" + hashlib.sha256(said).hexdigest()[:16]
+
+
+def _leads(conf: paths.HarnessPaths, url: str, repo: Path) -> Leads:
+    """Where an address leads. The same one is written in several ways: over ssh and https, with a user, a port, or an ending."""
+    if found := _URL.fullmatch(url):
+        scheme, host, path = found[1].lower(), found[2], found[3] or ""
+        host = re.sub(r":\d*\Z", "", host.rpartition("@")[2])
+        if scheme == "file":
+            return Leads("", path)
+        path = path[1:] if path.startswith("/~") else path
+        ssh = "ssh" in scheme
+    elif found := _SCP.fullmatch(url):
+        host, path, ssh = found[1], found[2], True
+    else:
+        return Leads("", str(repo / url))
+    host = host.lower()
+    if ssh and (machine := _ours(conf, host)):
+        return Leads(machine, path)
+    if ssh and "." not in host:
+        # A name out of the settings of ssh, as people have it who use two accounts on one site.
+        real = re.search(r"^hostname (\S+)", _run(["ssh", "-G", "--", host], 5), re.MULTILINE)  # fmt: skip
+        host = real[1].lower() if real else host
+    plain = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    # Without the signs that part one project from the next.
+    return Leads("", quote(plain, safe="/:@+").replace("~", "%7E"), quote(host, safe=":[]"))  # fmt: skip
+
+
+def _ours(conf: paths.HarnessPaths, host: str) -> str:
+    for one, row in machines.load(conf).items():
+        if host in (one.lower(), str(row["ssh"]).rpartition("@")[2].lower()):
+            return one
+    return ""
+
+
+def _there(conf: paths.HarnessPaths, at: Leads) -> str:
+    """Of a repository on another machine: what its origin is. Asked once a day, because this runs at each use."""
+    file, key, now = conf.state / "vault" / "origins.json", f"{at.machine}:{at.path}", time.time()  # fmt: skip
+    kept: dict[str, list[Any]] = {}
+    with suppress(HarnessError):
+        kept = cast(dict[str, list[Any]], files.read_state(file))
+    if (old := kept.get(key)) and now < old[1]:
+        return str(old[0])
+    if found := _asked(conf, at):
+        kept[key] = [found, now + KEEP_S]
+    else:
+        # It is what it was, until that machine says otherwise.
+        kept[key] = [old[0] if old else "", now + AGAIN_S]
+    newest = sorted(kept.items(), key=lambda one: one[1][1])[-MOST:]
+    conf.ensure_state_dir(file.parent)
+    files.atomic_write(file, json.dumps(dict(newest)).encode())
+    return str(kept[key][0])
+
+
+def _asked(conf: paths.HarnessPaths, at: Leads) -> str:
+    row: Mapping[str, Any] = machines.load(conf)[at.machine]
+    there = machines.reach(row)
+    home = "~/" if at.path.startswith("~/") else ""
+    command = f"cd {home}{shlex.quote(at.path.removeprefix('~/'))} && {{ {_ASK}; }}"
+    out = _run([*there.reach, there.shell or command], ASK_S, f"{command}\nexit\n" if there.shell else None)  # fmt: skip
+    url, _, folder = "\n".join(out.splitlines()[-2:]).partition("\n")
+    if not folder.startswith("/"):
+        return ""
+    if not (url := _said(url)):
+        return _root(at.machine, folder)
+    found = _leads(conf, url, Path(folder))
+    # Where that one leads to a folder or a machine again, only it could say to which.
+    return f"{found.host}/{found.path}" if found.host else ""

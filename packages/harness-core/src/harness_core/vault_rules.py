@@ -5,7 +5,6 @@ A hook reads the settings between two steps of an agent (`vault_take`), so what 
 import hmac
 import os
 import re
-import subprocess
 import tomllib
 from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
@@ -76,21 +75,31 @@ def who(conf: paths.HarnessPaths) -> Who:
 def here(conf: paths.HarnessPaths) -> str:
     """This machine by the name that people and the others know, because somebody looks for it when a machine is gone. Until
     the others have said it, what it calls itself. Several can call themselves the same, so then it has an ending too."""
-    from harness_core import machines, neighbours, vault_store
+    from harness_core import machines, neighbours
 
     if name := neighbours.name_here(conf.state):
         return name
-    ending = vault_store.own_key(conf, "machine").hex()[:4]
-    return os.uname().nodename + f"-{ending}" * bool(machines.load(conf))
+    return _named_itself(conf) if machines.load(conf) else os.uname().nodename
+
+
+def _named_itself(conf: paths.HarnessPaths) -> str:
+    from harness_core import vault_store
+
+    return f"{os.uname().nodename}-{vault_store.own_key(conf, 'machine').hex()[:4]}"
+
+
+def called_here(conf: paths.HarnessPaths) -> set[str]:
+    """Every name under which the keeper can have written down this machine: also the one from before the others met it."""
+    return {here(conf), _named_itself(conf)}
 
 
 def project(conf: paths.HarnessPaths) -> str:
     """The project of this folder, the same in all its subfolders, worktrees and clones on every machine.
 
-    A clone can have another folder, and two repositories can have one name. So a repository is known by the name of where
-    it comes from and the first commit of its history, and behind that stands which folder of which machine it is:
-    ``app#1f3c~9b2e``. Without a commit there is only the folder. One with several repositories has them behind its own
-    name: ``shop#~77aa|back#1f3c|front#80d1``."""
+    A repository is known by where it comes from (`vault_origin`). Behind that stands which folder of which machine it is,
+    and its first commit, so that it stays the same when only its address changes: ``app#1f3c@host/team/app~9b2e``. A marked
+    workspace has its repositories behind its own name: ``shop#~77aa|back#1f3c@…|front#80d1@…``. Any other folder is only
+    itself, whatever lies in it: that repositories lie side by side does not say that they belong together."""
     from harness_core import radar
 
     here_ = Path.cwd()
@@ -98,18 +107,14 @@ def project(conf: paths.HarnessPaths) -> str:
         above = (here_, *here_.parents)
         if inside := next((one for one in above if (one / ".git").exists()), None):
             home = radar.canonical_workspace(inside)
-            if not (home / ".git").exists():
+            alone = (home / ".git").exists()
+            around = home.parent if alone else home
+            if _marked(conf, around):
+                return _folder(conf, around, radar.discover_repos(around))
+            return _repository(conf, home if alone else inside)
+        for home in map(radar.canonical_workspace, above):
+            if _marked(conf, home):
                 return _folder(conf, home, radar.discover_repos(home))
-            if _marked(conf, home.parent):
-                return _folder(conf, home.parent, radar.discover_repos(home.parent))
-            return _repository(conf, home)
-        for one in above:
-            # Whoever stands in the folder of several works in all of them. One of them alone says nothing of the others.
-            home = radar.canonical_workspace(one)
-            together = radar.works_as_one(home, conf.state)
-            repos = radar.discover_repos(home) if together else []
-            if repos or _marked(conf, home):
-                return _folder(conf, home, repos)
     return _folder(conf, here_, [])
 
 
@@ -122,18 +127,19 @@ def _marked(conf: paths.HarnessPaths, folder: Path) -> bool:
 
 
 def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:
-    known_ = {known(_repository(conf, one)) for one in repos}
-    of = sorted(one for one in known_ if _ids(one))
+    of = sorted({_repository(conf, one).rpartition("~")[0] for one in repos})
     return "|".join([f"{_plain(ws.name)}#~{_place(conf, ws)}", *of])
 
 
 def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
-    url = _git(ws, "config", "--get", "remote.origin.url")
-    name = re.split(r"[/:]", url.rstrip("/").removesuffix(".git"))[-1]
-    # Of a clone that was cut short this is the oldest commit that it has: the same only where it was cut at the same place.
-    roots = _git(ws, "rev-list", "--first-parent", "--max-parents=0", "HEAD")
+    from harness_core import vault_origin
+
+    roots = vault_origin.git(ws, "rev-list", "--first-parent", "--max-parents=0", "HEAD")  # fmt: skip
     first = roots.split("\n")[-1][:12]
-    return f"{_plain(name) or _plain(ws.name)}#{first}~{_place(conf, ws)}"
+    name, from_ = vault_origin.of(conf, ws)
+    # Before its first commit it is only the folder: whatever comes there next can be something else.
+    known_ = f"{first}@{from_}" if first else ""
+    return f"{_plain(name) or _plain(ws.name)}#{known_}~{_place(conf, ws)}"
 
 
 def _place(conf: paths.HarnessPaths, folder: Path) -> str:
@@ -148,17 +154,6 @@ def _plain(name: str) -> str:
     return "".join(one for one in name if one.isprintable() and one not in "#|")[:100]
 
 
-def _git(ws: Path, *args: str) -> str:
-    """What Git says of this repository, or nothing. A hook of Git names another one in its environment."""
-    env = {key: value for key, value in os.environ.items() if key[:4] != "GIT_"}
-    call = ["git", "-C", str(ws), *args]
-    try:
-        done = subprocess.run(call, capture_output=True, text=True, env=env, timeout=10)
-    except OSError, subprocess.SubprocessError:
-        return ""
-    return done.stdout.strip() if done.returncode == 0 else ""
-
-
 def as_typed(value: str) -> str:
     """Whoever types or pastes one line ends it with a line end that is no part of it. A key of several lines needs its
     own, and no program reads one without it."""
@@ -168,54 +163,72 @@ def as_typed(value: str) -> str:
     return value + "\n" * key
 
 
+class _Part(NamedTuple):
+    """A repository or a folder in what `project` says."""
+
+    name: str
+    first: str
+    source: str
+    place: str
+    said: str
+
+
+def _parts(project_: str) -> list[_Part]:
+    parts: list[_Part] = []
+    for one in project_.split("|"):
+        name, _, more = one.partition("#")
+        what, _, place = more.partition("~")
+        first, _, source = what.partition("@")
+        parts.append(_Part(name, first, source, place, f"{name}#{what}"))
+    return parts
+
+
 def called(project_: str) -> str:
-    return re.split(r"[#|]", project_, maxsplit=1)[0]
+    return _parts(project_)[0].name
 
 
-def _ids(project_: str) -> frozenset[str]:
-    """The repositories of which the first commit is known."""
-    head, *of = project_.split("|")
-    first = head.partition("#")[2].partition("~")[0]
-    return frozenset([*of, f"{called(head)}#{first}"] if first else of)
+def _sources(project_: str) -> set[str]:
+    return {one.source for one in _parts(project_)} - {""}
 
 
-def _place_of(project_: str) -> str:
-    return project_.split("|")[0].partition("~")[2]
+def _same_place(one: str, other: str) -> bool:
+    """The same folder of the same machine, with something of what was there: a repository can come, go or get another
+    address. Before there was any, it is the folder alone."""
+    if not (_parts(one)[0].place == _parts(other)[0].place != ""):
+        return False
+    were, are = ({part.first for part in _parts(of)} - {""} for of in (one, other))
+    return not were or bool(were & are)
 
 
 def known(project_: str) -> str:
-    """The same for every clone: without the folder, where something else is known of it."""
-    head, *of = project_.split("|")
-    return "|".join([head.partition("~")[0].rstrip("#") if of or _ids(head) else head, *of])  # fmt: skip
+    """The same for every clone, where something is known of it."""
+    return "|".join(sorted(_sources(project_))) or project_
 
 
 def fits(given: str, asker: str) -> bool:
     """Whether something for the project ``given`` is for whoever asks from ``asker``.
 
-    The same folder with several repositories can be marked on one machine and not on another, and one of them can lie
-    alone there. So all repositories of one have to be in the other. That two have one in common is enough only in the
-    folder where it was given: there a repository has come or gone, or got another name. A name alone is what a person
-    wrote, and means each project and each repository of this name."""
-    if "#" not in given and "|" not in given:
-        return given in (called(asker), *map(called, _ids(asker)))
-    these, those = _ids(given), _ids(asker)
+    A workspace can be marked on one machine and not on another, and one of its repositories can lie alone there. So all
+    repositories of one have to be in the other. A name alone is what a person wrote, and means each project and each
+    repository of this name."""
+    if "#" not in given:
+        return given in {one.name for one in _parts(asker)}
+    these, those = _sources(given), _sources(asker)
     if these and those and (these <= those or those <= these):
         return True
-    commits = [{one.partition("#")[2] for one in of} for of in (these, those)]
-    here = _place_of(given) == _place_of(asker) != ""
-    return here and (not these or not commits[0].isdisjoint(commits[1]))
+    return _same_place(given, asker)
 
 
 def grown(projects: Collection[str], asker: str) -> list[str]:
-    """The same projects, where one was only a folder or had another name, and this folder says what it is now. From then
+    """The same projects, where one was only a folder or had another address, and this folder says what it is now. From then
     on every clone has it."""
-    ids, here = _ids(asker), _place_of(asker)
+    new = _sources(asker)
     return [
         asker
-        if ids - _ids(one)
-        and here == _place_of(one) != ""
+        if "#" in one
         and "|" not in one
-        and fits(one, asker)
+        and new - _sources(one)
+        and _same_place(one, asker)
         else one
         for one in projects
     ]
@@ -226,16 +239,16 @@ def meant(one: str, projects: Iterable[str]) -> str:
     for project_ in projects:
         if one == called(project_):
             return project_
-        for of in sorted(_ids(project_)):
-            if one == called(of):
-                return of
+        for part in _parts(project_)[1:]:
+            if one == part.name:
+                return part.said
     return one
 
 
 def inside(one: str, projects: Collection[str]) -> bool:
     """Whether this project opens nothing that these do not open already."""
-    ids = _ids(one)
-    return one in projects or any(ids and ids <= _ids(other) for other in projects)
+    these = _sources(one)
+    return one in projects or any(these and these <= _sources(of) for of in projects)
 
 
 # ---- What the settings say -------------------------------------------------------------------------------------------

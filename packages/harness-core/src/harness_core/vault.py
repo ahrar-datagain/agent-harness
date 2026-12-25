@@ -22,6 +22,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping, 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -44,6 +45,7 @@ from harness_core.vault_rules import (
     Settings,
     Who,
     allow,
+    called_here,
     checked,
     known,
     may,
@@ -63,6 +65,7 @@ __all__ = [
     "Settings",
     "Who",
     "answer",
+    "at_hand",
     "back",
     "checked",
     "entries",
@@ -80,6 +83,7 @@ __all__ = [
     "sort",
     "take",
     "take_out",
+    "tell",
     "typed_names",
     "used_on",
     "uses",
@@ -168,7 +172,13 @@ def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
         if exc.code != "vault_keeper_silent":
             raise
         if (copy := _copy(conf, me, do, name)) is None:
-            raise
+            if do != "read" or (copy := _copy(conf, me, "open", name)) is None:
+                raise
+            # Of what it may use here it may also read what is open.
+            shown = copy["fields"].keys() - {*copy["hidden"]}
+            if not shown:
+                raise no("nothing_to_read") from None
+            copy |= {"fields": {one: copy["fields"][one] for one in sorted(shown)}}
         used = vault_list.used(name, copy["n"], me, str(said.get("what", "read")))
         _put_by(conf, [("used", used)])
         return copy | {"use": used[0]}
@@ -182,7 +192,8 @@ def _ask(conf: paths.HarnessPaths, do: str, **said: Any) -> Row:
 
 def _copied(conf: paths.HarnessPaths, me: Who, do: str, name: str, got: Row) -> None:
     now, key = int(time.time()), (do, name)
-    page, id_ = str(got.get("page", "")), vault_store.new_id()
+    # The same value can be written anew, with other fields beside it.
+    page, id_ = json.dumps([got.get("page", ""), got["of"]]), vault_store.new_id()
     with _here(conf) as db:
         old = db.execute("SELECT * FROM copies WHERE (do, name) = (?, ?)", key).fetchone()  # fmt: skip
     new = old is None or (old["n"], old["page"]) != (got["n"], page)
@@ -295,7 +306,9 @@ def _hand_over(
     for take in takes:
         if len(take) == 3 or take[4] <= time.time():
             got = _handed(conf, keeper, *take[:3])
-            if heard is not None and got:
+            if got and heard is None:
+                tell(conf, got)
+            elif got and heard is not None:
                 heard[take[0]] = got
     return good and len(rows) == LATER > len(takes)
 
@@ -427,7 +440,12 @@ def _answered(conf: paths.HarnessPaths, me: Who, do: str, said: Row) -> Row:
 
         return vault_keeper.set_here(conf, me, said)
     if do == "forget":
-        return _renamed(conf, said)
+        _renamed(conf, said)
+        # Whoever asks may not reach every machine that this one reaches.
+        told = _told(conf, me, said, {*said.get("to", ())})
+        return {"called": sorted(called_here(conf)), "told": sorted(told)}
+    if do == "hello" and said.get("name"):
+        return hello(conf) | {"leads_to": _leads_to(conf, me, str(said["name"]))}
     if do != "hello" and (keeper := settings(conf).keeper):
         # What lies here is not the vault any more, and nobody would hear of it.
         raise no("moved", machine=keeper)
@@ -443,6 +461,14 @@ def hello(conf: paths.HarnessPaths) -> Row:
     me = who(conf)
     allow(conf, me, "hello")
     return vault_list.DO["hello"](conf, me, {})
+
+
+def _leads_to(conf: paths.HarnessPaths, me: Who, name: str) -> str:
+    """Which vault this machine means by that name. Empty if it knows none, or if that one does not answer."""
+    if name in machines.load(conf):
+        with suppress(HarnessError):
+            return str(far(conf, me, name, "hello", {}, ANSWER_S / 2)["id"])
+    return ""
 
 
 def left(conf: paths.HarnessPaths) -> int:
@@ -543,11 +569,11 @@ def give(
 ) -> Row:
     """Keep something under a name. What is there already stays for a week, and of it stays whatever is not said now: the
     kind, what it is for, the page, the projects, and the fields that agents may read. ``shown`` names those, ``chat``
-    says that it was typed into a conversation, where it still stands. Says whether it is ``new``. If it is another kind
-    now, or for other projects, ``silent`` are the machines that may still go on with a copy of before (`take_out`)."""
+    says that it was typed into a conversation, where it still stands. Says whether it is ``new``, and ``silent`` are the
+    machines that may still go on with a copy of before (`take_out`). ``closes``: it is another kind now, or for others."""
     more = {"fields": dict(fields), "shown": [*shown], "projects": [*projects]}
     got = _ask(conf, "give", name=name, kind=kind, what=what, page=page, chat=chat, **more)  # fmt: skip
-    return {"name": name, "new": got["new"], "silent": _tell(conf, got)}
+    return {"name": name, "new": got["new"], "closes": got["closes"], "silent": tell(conf, got)}  # fmt: skip
 
 
 def take(
@@ -567,7 +593,8 @@ def take(
     and its ``state``: ``new``, ``known`` or ``broken`` if the same is there already, ``renewed``, or ``later`` if the
     keeper has not taken it yet and it waits here. ``may`` says whether whoever asks may use it, and ``never`` that they
     are to get no value at all. ``at`` is the time of the message it was typed into and ``thread`` whose message, and
-    ``chat`` says that it was a message if nobody knows which. ``safe`` is called as soon as it cannot get lost any more."""
+    ``chat`` says that it was a message if nobody knows which. ``safe`` is called as soon as it cannot get lost any more.
+    Whoever calls hands the answer to `tell` afterwards, because that can take a while."""
     said, _ = vault_list.loose(
         {
             **{"label": label, "what": what, "chat": chat or bool(at), "page": page},
@@ -606,7 +633,10 @@ def _taken(
         if gone and id_ not in heard:
             # Somebody beside us has handed it over just now, so the keeper has it already.
             return far(conf, me, keeper, "take", said)
-    return heard.get(id_)
+    mine = heard.pop(id_, None)
+    for other in heard.values():
+        tell(conf, other)
+    return mine
 
 
 def typed_names(
@@ -643,7 +673,7 @@ def sort(
     may still go on with a copy of before (`take_out`)."""
     more = {"projects": [*projects], "fields": dict(texts or {}), "field": field}
     got = _ask(conf, "sort", name=name, to=to, kind=kind, what=what, page=page, **more)
-    return _tell(conf, got)
+    return tell(conf, got)
 
 
 def read(conf: paths.HarnessPaths, name: str) -> dict[str, str]:
@@ -683,6 +713,17 @@ def listing(conf: paths.HarnessPaths) -> Listing:
     return Listing(got["entries"], got["others"])
 
 
+def at_hand(conf: paths.HarnessPaths) -> list[str]:
+    """What whoever asks can still use on this machine while the keeper is silent."""
+    if not (conf.state / "vault/here.sqlite3").exists():
+        return []
+    me, now = who(conf), int(time.time())
+    with _here(conf) as db:
+        mine = "SELECT DISTINCT name FROM copy_for WHERE agent = ? AND until > ? AND project IN ('', ?) ORDER BY name"
+        rows = db.execute(mine, (me.agent, now, known(me.project))).fetchall()
+    return [str(row["name"]) for row in rows]
+
+
 def entries(conf: paths.HarnessPaths) -> list[Row]:
     return listing(conf).rows
 
@@ -712,28 +753,43 @@ def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> None:
 def take_out(conf: paths.HarnessPaths, name: str) -> list[str]:
     """Out of the vault, and the copies of it on every machine that has used it lately. Says which of those did not answer:
     there it can still be used while the keeper is silent."""
-    return _tell(conf, _ask(conf, "take-out", name=name))
+    return tell(conf, _ask(conf, "take-out", name=name))
 
 
-def _tell(conf: paths.HarnessPaths, got: Row) -> list[str]:
-    """This machine, those with a copy and the one where it was typed hear which ``names`` it has no more, and which one it
-    has now. Says which of those with a copy did not answer."""
-    said = {"names": got["names"]}
-    _renamed(conf, said)
-    me, reached = who(conf), machines.load(conf)
-    others = {*got["copies"], got.get("typed", "")} - {"", me.machine}
-
-    def told(one: str) -> bool:
-        try:
-            return one in reached and far(conf, me, one, "forget", said, FORGET_S) == {}
-        except HarnessError:
-            return False
-
-    if not others:
+def tell(conf: paths.HarnessPaths, got: Row) -> list[str]:
+    """After a change: this machine, those with a copy and the one where it was typed hear which ``names`` it has no more, and
+    which one it has now. Says which of those with a copy did not answer."""
+    said, me = {"names": got.get("names", {})}, who(conf)
+    if not said["names"]:
         return []
-    with ThreadPoolExecutor(len(others)) as pool:
-        silent = {one for one, ok in zip(others, pool.map(told, others)) if not ok}
-    return sorted(silent & {*got["copies"]})
+    _renamed(conf, said)
+    waits = {*got["copies"], got.get("typed", "")} - {"", *called_here(conf)}
+    waits -= _told(conf, me, said, waits)
+    if waits and (keeper := settings(conf).keeper):
+        with suppress(HarnessError):
+            to = said | {"to": sorted(waits)}
+            got_ = far(conf, me, keeper, "forget", to, 3 * FORGET_S)
+            waits -= {*got_.get("told", ())}
+    return sorted(waits & {*got["copies"]})
+
+
+def _told(conf: paths.HarnessPaths, me: Who, said: Row, waits: set[str]) -> set[str]:
+    """Which of these machines have heard it from here. One can be written down under a name that nobody has given it: what it
+    called itself before the others had met it. So if one is not known, all are told, and each says what it is called."""
+    reached = {*machines.load(conf)}
+    to = [*waits] if waits <= reached else [*reached]
+    if not waits or not to:
+        return set()
+
+    def heard(one: str) -> set[str]:
+        try:
+            got = far(conf, me, one, "forget", {"names": said["names"]}, FORGET_S)
+        except HarnessError:
+            return set()
+        return {one, *got.get("called", ())}
+
+    with ThreadPoolExecutor(min(len(to), 16)) as pool:
+        return waits & {*chain.from_iterable(pool.map(heard, to))}
 
 
 def _renamed(conf: paths.HarnessPaths, said: Row) -> Row:
@@ -751,9 +807,9 @@ def _renamed(conf: paths.HarnessPaths, said: Row) -> Row:
     return {}
 
 
-def back(conf: paths.HarnessPaths, name: str) -> None:
-    """Make the older value the present one again."""
-    _ask(conf, "back", name=name)
+def back(conf: paths.HarnessPaths, name: str) -> list[str]:
+    """Make the older value the present one again. Says which machines may still go on with the other (`take_out`)."""
+    return tell(conf, _ask(conf, "back", name=name))
 
 
 class Place(NamedTuple):
