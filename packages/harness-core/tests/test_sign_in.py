@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from harness_cli import main
-from harness_core import files, paths, sign_in, ui_proof, vault, vault_list
+from harness_core import files, paths, sign_in, ui_proof, vault, vault_ask, vault_list
 from harness_core.errors import HarnessError
 
 PASSWORD = "Invented+Pass/77 é"
@@ -29,10 +29,6 @@ IN: dict[str, Any] = {"kind": "signed_in", "tried": True, "state": STATE, "tab":
 
 def nobody(*_: object) -> None:
     pass
-
-
-def called_here(*_: object) -> set[str]:
-    return {ME.machine}
 
 
 def me(*_: object) -> vault.Who:
@@ -55,12 +51,13 @@ class Browser:
 
 
 @pytest.fixture
-def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
+def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, the_vault: Any) -> paths.HarnessPaths:  # fmt: skip
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(vault, "who", me)
-    monkeypatch.setattr(vault, "called_here", called_here)
-    return paths.resolve()
+    conf = paths.resolve()
+    the_vault.let_in(conf)
+    return conf
 
 
 @pytest.fixture
@@ -89,8 +86,16 @@ def allow(conf: paths.HarnessPaths, *more: str, gone: str = "", trusts: bool | N
         vault.site(conf, name, remove=gone, trusts=trusts, person=True)
 
 
-def worked(conf: paths.HarnessPaths) -> list[int | None]:
-    return [row["worked"] for row in vault.uses(conf, "shop")]
+def worked(conf: paths.HarnessPaths) -> int | None:
+    """Whether the vault has heard a no or a yes of the value that is there now."""
+    [row] = [row for row in vault.entries(conf) if row["name"] == "shop"]
+    return 0 if row["broken"] else 1 if row["worked_at"] else None
+
+
+def elsewhere(conf: paths.HarnessPaths, do: Callable[..., Any], *said: Any) -> Any:
+    """Another machine does it, so nothing of this one hears of it."""
+    with vault_ask.Server(conf, ME) as v:
+        return do(v, ME, *said)
 
 
 def kept(conf: paths.HarnessPaths) -> list[str]:
@@ -104,6 +109,8 @@ def test_the_vault_is_asked_before_a_kept_session_is_handed_out(
     browser.answers = [IN]
     assert sign_in.sign_in(conf, "shop").ok
     monkeypatch.setitem(IS, "me", ME._replace(agent="codex"))
+    conf.vault_toml.write_text("never = ['codex']\n")
+    conf.vault_toml.chmod(0o600)
     with pytest.raises(HarnessError, match="vault_not_for_you"):
         sign_in.sign_in(conf, "shop")
     assert browser.did() == ["sign-in"]
@@ -121,7 +128,7 @@ def test_a_name_that_is_gone_takes_its_session_along(
         vault.take_out(conf, "shop")
     else:
         # Taken out while this machine was off. It hears of it at the next use.
-        vault_list.DO["take-out"](conf, ME, {"name": "shop"})
+        elsewhere(conf, vault_list.take_out, "shop")
         assert kept(conf) == ["kept.json", "session.json"]
         with pytest.raises(HarnessError, match="vault_unknown"):
             sign_in.sign_in(conf, "shop")
@@ -140,7 +147,7 @@ def test_a_take_out_does_not_wait_until_a_running_sign_in_is_over(
     [lock] = (conf.state / "sign-in").glob("*/lock")
     begun = time.monotonic()
     with files.exclusive_lock(lock, timeout_s=1):
-        assert vault.take_out(conf, "shop") == []
+        vault.take_out(conf, "shop")
     assert time.monotonic() - begun < 5
     with pytest.raises(HarnessError, match="vault_unknown"):
         sign_in.sign_in(conf, "shop")
@@ -163,7 +170,7 @@ def test_taken_out_while_a_sign_in_runs(
 
     def start(*said: Any, **more: Any) -> Any:
         # It gave up waiting for this one, so nobody but the sign-in itself can clear up.
-        vault_list.DO["take-out"](conf, ME, {"name": "shop"})
+        elsewhere(conf, vault_list.take_out, "shop")
         return runs(*said, **more)
 
     monkeypatch.setattr(sign_in, "_start", start)
@@ -217,7 +224,7 @@ def test_what_was_taken_back_goes_without_another_sign_in(
     assert sign_in.look_again(conf, "shop") is False
 
 
-@pytest.mark.parametrize("code", ["vault_keeper_silent", "vault_other_project"])
+@pytest.mark.parametrize("code", ["vault_silent", "vault_other_project"])
 def test_a_session_goes_if_nobody_says_what_holds_now(
     conf: paths.HarnessPaths,
     browser: Browser,
@@ -268,13 +275,13 @@ def test_whatever_lies_there_the_next_sign_in_works(
         files.atomic_write(folder / "kept.json", b'{"form": 0}')
     if says == "gone":
         with monkeypatch.context() as quiet:
-            quiet.setattr(vault, "tell", nobody)
+            quiet.setattr(vault, "_session", nobody)
             allow(conf, gone=sts)
     with monkeypatch.context() as quiet:
         if says == "silent":
 
             def silent(*_: object, **__: object) -> vault.Site:
-                raise HarnessError("vault_keeper_silent")
+                raise HarnessError("vault_silent")
 
             quiet.setattr(vault, "site", silent)
         sign_in.look_again(conf, "shop")
@@ -322,7 +329,7 @@ def test_the_command_says_how_it_ended(
     assert "112233" not in str(capfd.readouterr())
     assert main([*enter, "--refused"]) == 0
     assert "Tell the person once" in capfd.readouterr().out
-    assert 0 in worked(conf)
+    assert worked(conf) == 0
     assert main(enter) == 3
     assert "has to be given anew" in " ".join(capfd.readouterr().err.split())
     assert main([*enter, "--start", "ftp://shop.example"]) == 3
@@ -340,11 +347,11 @@ def test_a_vault_that_does_not_answer_costs_no_session(
     sign_in.sign_in(conf, "shop")
 
     def silent(*_: Any, **__: Any) -> Any:
-        raise HarnessError("vault_keeper_silent")
+        raise HarnessError("vault_silent")
 
     with monkeypatch.context() as patch:
         patch.setattr(vault, "using", silent)
-        with pytest.raises(HarnessError, match="vault_keeper_silent"):
+        with pytest.raises(HarnessError, match="vault_silent"):
             sign_in.sign_in(conf, "shop")
     assert sign_in.sign_in(conf, "shop").kind == "kept"
 
@@ -360,7 +367,7 @@ def test_the_vault_goes_silent_right_after_the_sign_in(
     browser.answers = [{**IN, "kind": kind}, {**IN, "kind": "kept"}]
 
     def silent(self: vault.Entry, ok: bool) -> None:
-        raise HarnessError("vault_keeper_silent")
+        raise HarnessError("vault_silent")
 
     with monkeypatch.context() as patch:
         patch.setattr(vault.Entry, "worked", silent)
@@ -368,7 +375,7 @@ def test_the_vault_goes_silent_right_after_the_sign_in(
             assert sign_in.sign_in(conf, "shop").ok
             assert sign_in.sign_in(conf, "shop").kind == "kept"
             return
-        with pytest.raises(HarnessError, match="vault_keeper_silent"):
+        with pytest.raises(HarnessError, match="vault_silent"):
             sign_in.sign_in(conf, "shop")
     # The vault doesn't know that it was refused, so this machine holds it back.
     assert sign_in.sign_in(conf, "shop").kind == "refused"
@@ -421,11 +428,11 @@ def test_another_password_makes_the_session_and_the_mark_old(
     # The same password for another user is another account, also if this machine has not heard of it.
     said = {"name": "shop", "to": "shop", "fields": {"user": "bob@example.org"}}
     said |= {"kind": "", "what": "", "projects": [], "page": None, "field": ""}
-    assert vault_list.DO["sort"](conf, ME, said)["closes"]
+    assert elsewhere(conf, vault_list.sort, said)["closes"]
     browser.answers = [IN]
     assert sign_in.sign_in(conf, "shop").kind == "signed_in"
     assert browser.did() == ["sign-in"] * 4
-    # And whoever has said that by mistake has the one of before for a week.
+    # And whoever has said that by mistake can bring the one of before back.
     vault.back(conf, "shop")
     assert vault.read(conf, "shop") == {"user": "cloud@example.org"}
 
@@ -461,7 +468,7 @@ def test_who_hears_of_it_and_whether_it_is_typed_again(
     give(conf)
     browser.answers = [{**IN, "kind": kind, "tried": tried}, {**IN, "kind": "kept" if again == "kept" else "signed_in"}]  # fmt: skip
     answer = sign_in.sign_in(conf, "shop")
-    assert (answer.kind, worked(conf)[0]) == (kind, vault_hears)
+    assert (answer.kind, worked(conf)) == (kind, vault_hears)
     assert sign_in.say(answer)
     if again == "vault_broken":
         with pytest.raises(HarnessError, match=again):
@@ -913,7 +920,7 @@ def test_a_browser_that_cannot_start_leaves_nothing(
     monkeypatch.setattr(ui_proof, "probe_browser_runtime", lambda: found)
     give(conf)
     answer = sign_in.sign_in(conf, "shop")
-    assert (answer.kind, worked(conf)) == ("no_browser", [None])
+    assert (answer.kind, worked(conf)) == ("no_browser", None)
     assert [*temp.iterdir()] == []
     # Nothing was typed, so nothing holds the next one back.
     assert sign_in.sign_in(conf, "shop").kind == "no_browser"

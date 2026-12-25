@@ -359,16 +359,15 @@ def _from_card(said: Row, done: list[Row]) -> str:
     trusts = remember if remember is None else remember and TRUST in words
     said["reason"] = "\n".join(one for one in words if one != TRUST)
     if said["take"] and any(said["files"].values()):
-        # First, because the rest may wait for a slow keeper, and what was typed is not to get lost.
+        # First, because the rest may wait for a slow server.
         try:
             out.append(_kept(said, trusts, done))
-            # A keeper that is silent just now says nothing of it yet.
-            if trusts and done and done[-1].get("trusts", done[-1]["may"]):
+            if trusts and done and done[-1]["trusts"]:
                 out.append("Its site may remember the browser.")
             elif trusts and done:
                 out.append(f"That its site may remember the browser does not count, because {said['agent']} may not use the vault.")  # fmt: skip
         except HarnessError as exc:
-            out.append(_failed(exc.code))
+            out.append(_failed(exc.code, card=not said["gone"]))
         if remember and not trusts:
             out.append("Its site may not remember the browser, because the reason on the card lacks the line for it (docs/vault.md).")  # fmt: skip
     if yes is not None:
@@ -384,7 +383,6 @@ def _kept(said: Row, trusts: bool | None, done: list[Row]) -> str:
 
     conf = paths.resolve()
     agent = said["agent"] = said["agent"] or stores.caller()
-    rules = vault.settings(conf)
     told = f"{said['label']} {said['reason']}"
     if trusts is None and _PASSES.search(told):
         return (
@@ -401,24 +399,14 @@ def _kept(said: Row, trusts: bool | None, done: list[Row]) -> str:
     more["trusts"] = bool(trusts)
     got = vault.take(conf, label, what=what, fields=values, agent=agent, **more)
     done.append(got)
-    text = _told(got, agent, rules.keeper)
-    if said["chat"] and got["state"] in ("new", "renewed", "later"):
+    text = _told(got, agent)
+    if said["chat"] and got["state"] in ("new", "renewed"):
         text += f" {_STANDS}"
-    if got["never"]:
-        if "typed" not in said:
-            # Only the machine that keeps the vault says so.
-            _take_away(said)
-        text += f" {said['gone']}"
-    return text
+    return f"{text} {said['gone']}" if got["never"] else text
 
 
-def _told(done: Row, agent: str, keeper: str = "") -> str:
+def _told(done: Row, agent: str) -> str:
     name, state, may = done["name"], done["state"], done["may"]
-    if state == "later":
-        return (
-            "What was typed there is sealed on this machine and goes into the vault as soon as the machine that keeps it"
-            " takes it. `harness vault` shows its name then. Nobody has to be asked for it again."
-        )
     use = (
         f"Use it from there: `harness vault run {name} --env VARIABLE -- COMMAND`."
         if may
@@ -429,13 +417,11 @@ def _told(done: Row, agent: str, keeper: str = "") -> str:
     if state == "broken":
         return f'The vault has the same value as "{name}", and it did not work there the last time.'
     if state == "renewed":
-        return f'"{name}" in the vault has this value now. The older one stays for a week. {use}'
+        return f'"{name}" in the vault has this value now. `harness vault back {name}` brings the older one back. {use}'
     sort = f'`harness vault sort {name} NAME --kind KIND --for "WHAT"`'
-    # Without a keeper it lies only here. This one can be the keeper of others, and does not know that.
-    where = "and machine" if keeper else "on this machine and on each one that asks this one"  # fmt: skip
     return (
-        f'What was typed there is in the vault as "{name}", for every thread {where}, so nobody has to ask for it again'
-        f" there. {use}" + (f" Say what it is: {sort}." if may else "")
+        f'What was typed there is in the vault as "{name}", for every thread and machine, so nobody has to ask for it again.'
+        f" {use}" + (f" Say what it is: {sort}." if may else "")
     )
 
 
@@ -616,8 +602,6 @@ def _from_message(said: Row, all_: list[Row]) -> str:
         if state in ("known", "broken"):
             bad = ", and it did not work the last time" * (state == "broken")
             lines.append(f'The {kind} in the message is "{name}" in the vault{bad}.')
-        elif state == "later":
-            lines.append(_told(done, ""))
         else:
             lines.append(f'The {kind} in the message is in the vault as "{name}".')
             if done["may"]:
@@ -630,23 +614,24 @@ def _from_message(said: Row, all_: list[Row]) -> str:
     return " ".join(lines)
 
 
-def _failed(why: str) -> str:
-    return f"What the person typed was not put into the vault ({why}). `harness vault give` does it by hand."
+def _failed(why: str, *, card: bool = False) -> str:
+    text = f"What the person typed was not put into the vault ({why})."
+    if why == "vault_silent":
+        text = "The vault does not answer, so what the person typed is NOT in it, and nothing of it was kept."
+    # T3 keeps the file of a card for a day.
+    by = "--file FIELD=PATH, with the file of this card" if card else "--stdin FIELD"
+    return f'{text} Give it by hand, or once it answers: `harness vault give NAME --kind KIND --for "WHAT" {by}`.'
 
 
 def main() -> None:
     """The program that `_begin` starts. What a card brings is said on its output, or to its thread if nobody listens there
-    any more. Whatever goes wrong is said too, without a word of what was typed. Last of all the machines with a copy of an
-    older value hear of it. That can take longer than anybody waits for a card, so it is a program of its own again."""
+    any more. Whatever goes wrong is said too, without a word of what was typed."""
     text = thread = ""
     card = False
     said: Row = {}
     done: list[Row] = []
     try:
         said = cast(Row, json.load(sys.stdin.buffer))
-        if said["do"] == "tell":
-            _tell(said["done"])
-            return
         card = said["do"] == "card"
         thread = str(said.get("thread") or os.environ.get("T3CODE_THREAD_ID", ""))
         text = _from_card(said, done) if card else _from_message(said, done)
@@ -666,27 +651,6 @@ def main() -> None:
         from harness_core import waiting
 
         waiting.tell(paths.resolve().state, thread, text)
-    # A keeper of an older harness says nothing of sessions.
-    old: list[Row] = [
-        {key: one.get(key, []) for key in ("names", "copies", "sessions")}
-        for one in done
-        if one.get("copies") or one.get("sessions")
-    ]
-    if old and card:
-        child = _begin("", answers=False)
-        assert child.stdin
-        with child.stdin as pipe:
-            pipe.write(json.dumps({"do": "tell", "done": old}).encode())
-    elif old:
-        _tell(old)
-
-
-def _tell(done: list[Row]) -> None:
-    from harness_core import vault
-
-    for one in done:
-        # harness: allow-loop-io at most five, and nearly always none
-        vault.tell(paths.resolve(), one)
 
 
 if __name__ == "__main__":

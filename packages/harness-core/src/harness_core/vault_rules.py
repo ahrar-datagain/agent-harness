@@ -5,8 +5,9 @@ A hook reads the settings between two steps of an agent (`vault_take`), so what 
 import hmac
 import os
 import re
+import secrets
 import tomllib
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -23,16 +24,13 @@ class Kind(NamedTuple):
     """Whether it has something to hide. Of the others an agent may read everything."""
     bound: bool
     """Only for the projects it was given for."""
-    copy_s: int = 0
-    """How long after its last use a machine can go on with it while the keeper does not answer. So long somebody who has
-    been shut out can still use it, too."""
     ready: bool = True
     """Whether this vault is safe enough to hold it."""
 
 
 KINDS: Final[dict[str, Kind]] = {
-    "fact": Kind("something to know, such as an address or a customer number", False, True, 86_400),
-    "test-account": Kind("a sign-in to a site for tests", True, False, 86_400),
+    "fact": Kind("something to know, such as an address or a customer number", False, True),
+    "test-account": Kind("a sign-in to a site for tests", True, False),
     "service-key": Kind("a key or a sign-in for a service", True, True),
     "unsorted": Kind("from a card without a name, until somebody sorts it", True, True),
     "live-sign-in": Kind("a sign-in to a site that customers use", True, True, ready=False),
@@ -83,21 +81,20 @@ def here(conf: paths.HarnessPaths) -> str:
 
 
 def _named_itself(conf: paths.HarnessPaths) -> str:
-    from harness_core import vault_store
-
-    return f"{os.uname().nodename}-{vault_store.own_key(conf, 'machine').hex()[:4]}"
+    return f"{os.uname().nodename}-{_own_key(conf, 'machine').hex()[:4]}"
 
 
-def called_here(conf: paths.HarnessPaths) -> set[str]:
-    """Every name under which the keeper can have written down this machine: also the one from before the others met it."""
-    return {here(conf), _named_itself(conf)}
+def _own_key(conf: paths.HarnessPaths, use: str) -> bytes:
+    """A number that this machine has made up once, so that nobody else can tell from a name which folder it stands for. It
+    opens nothing."""
+    from harness_core import files
 
-
-def as_called_now(conf: paths.HarnessPaths) -> Callable[[str], str]:
-    """For the machines that are written down in the vault that lies here. Before this one knew any others it was only what
-    it calls itself, and another one can call itself the same. So that name goes no further than this machine."""
-    own, now = {*called_here(conf), os.uname().nodename}, here(conf)
-    return lambda machine: now if machine in own else machine
+    path = conf.keys_dir / "vault.key"
+    conf.ensure_config_dir(path.parent)
+    if not os.path.lexists(path):
+        # Of two who come first at the same moment, one is too late, and both read the same.
+        files.atomic_write(path, secrets.token_bytes(32), replace=False)
+    return hmac.digest(path.read_bytes(), use.encode(), "sha256")
 
 
 def project(conf: paths.HarnessPaths) -> str:
@@ -150,9 +147,7 @@ def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
 
 def _place(conf: paths.HarnessPaths, folder: Path) -> str:
     """A folder of this machine, of which nobody else learns the path."""
-    from harness_core import vault_store
-
-    key = vault_store.own_key(conf, "folders")
+    key = _own_key(conf, "folders")
     return hmac.digest(key, os.fsencode(folder), "sha256").hex()[:12]
 
 
@@ -284,7 +279,6 @@ def inside(one: str, projects: Collection[str]) -> bool:
 
 
 class Settings(NamedTuple):
-    keeper: str
     users: tuple[str, ...]
     never: tuple[str, ...]
     """Who gets no value at all, also not from a card of its own."""
@@ -320,19 +314,11 @@ def lists(conf: paths.HarnessPaths) -> dict[str, tuple[str, ...]]:
 
 
 def settings(conf: paths.HarnessPaths) -> Settings:
-    return checked(conf, _said(conf))
-
-
-def checked(conf: paths.HarnessPaths, said: Row) -> Settings:
+    said = _said(conf)
+    # Before there was a server, a file could name the machine that kept the vault. That line says nothing any more.
     if unknown := said.keys() - {"keeper", *_LISTS}:
         raise no("settings", key=min(unknown))
-    keeper = said.get("keeper", "")
-    if keeper:
-        from harness_core import machines
-
-        if not isinstance(keeper, str) or keeper not in machines.load(conf):
-            raise no("settings", key="keeper")
-    return Settings(keeper, **_lists(said))
+    return Settings(**_lists(said))
 
 
 def _lists(said: Row) -> dict[str, tuple[str, ...]]:
@@ -352,8 +338,6 @@ def may(conf: paths.HarnessPaths, agent: str) -> bool:
     return agent not in said.never and ("any" in said.users or agent in said.users)
 
 
-def allow(conf: paths.HarnessPaths, me: Who, do: str) -> None:
-    """Whoever asks for something. What a person gives goes in, whichever agent has opened the card. What a machine has to
-    tell of its uses is heard from everybody, and so is that a copy has to go."""
-    if do not in ("take", "later", "forget") and not may(conf, me.agent):
+def allow(conf: paths.HarnessPaths, me: Who) -> None:
+    if not may(conf, me.agent):
         raise no("not_for_you", agent=me.agent)

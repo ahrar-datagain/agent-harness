@@ -1,0 +1,288 @@
+"""The one vault, asked over HTTP: a server of OpenBao, to which every machine signs in for itself.
+
+This knows the server, and nothing of who may have what (`vault_list`). Nothing of an entry stays here: no copy, no list, no
+key. If the server doesn't answer, nobody gets anything, and that is said.
+
+Each entry lies at `open/NAME`. Its fields are the value, and `_about` beside them says what it is, for whom, and where it may
+be typed. Both are written at once and only if nobody else was faster (`Clash`). The server keeps the versions of before. The
+same words stand in the entry's metadata once more (`Held.notes`), so that a list opens no value.
+"""
+
+import ipaddress
+import json
+import ssl
+import time
+from collections.abc import Mapping
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from typing import Final, NamedTuple, Self, cast
+from urllib.parse import quote, urlencode, urlsplit
+
+from harness_core import files, paths
+from harness_core.errors import HarnessError
+from harness_core.vault_rules import Row, Who, no
+
+ANSWER_S: Final = 8.0
+START_S: Final = 4.0
+"""A server that has just been started says for a moment that it isn't open yet."""
+SAID: Final = "said: "
+"""So begins what a request is for if nobody uses the value: it is looked at to change something."""
+ABOUT: Final = "_about"
+_NOTE: Final = 512
+"""So many bytes the server takes for one line of metadata."""
+_TEXTS: Final = ("kind", "what", "id", "mark")
+"""What stands in the metadata as it is. Everything else is JSON."""
+_NEAR: Final = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+"""The addresses of Tailscale, which encrypts everything between two machines by itself."""
+
+
+class Clash(Exception):
+    """Somebody else has changed it in between. Look again and decide anew."""
+
+
+class Held(NamedTuple):
+    """An entry as it lies there. Without ``about`` there is none, or nobody of us has put it in."""
+
+    name: str
+    version: int
+    """What the next change has to name. 0 if nothing was ever there."""
+    about: Row
+    values: dict[str, str]
+    """Empty if only the metadata was asked for."""
+    notes: dict[str, str]
+
+    @property
+    def broken(self) -> bool:
+        """The word is about one value. So it can come late and spoils no newer one."""
+        return bool(self.about) and self.notes.get("broken") == self.about["id"]
+
+    @property
+    def worked_at(self) -> int:
+        id_, _, at = self.notes.get("worked", "").partition(" ")
+        return int(at) if self.about and id_ == self.about["id"] else 0
+
+
+def sign_in_file(conf: paths.HarnessPaths) -> Row:
+    """Where the vault is, and by what it knows this machine. `harness vault up` writes it on every machine."""
+    path = conf.keys_dir / "vault-server.json"
+    if not path.exists():
+        raise no("nowhere")
+    if path.lstat().st_mode & 0o7777 != files.FILE_MODE or path.is_symlink():
+        raise no("sign_in_file")
+    try:
+        said = cast(object, json.loads(path.read_text()))
+    except ValueError:
+        said = None
+    row = cast(Row, said) if isinstance(said, dict) else {}
+    if not all(isinstance(row.get(one), str) for one in ("address", "role", "secret")):
+        raise no("sign_in_file")
+    return row
+
+
+class Server:
+    """One sign-in and one line, for as long as somebody needs it."""
+
+    def __init__(self, conf: paths.HarnessPaths, me: Who) -> None:
+        self._to = sign_in_file(conf)
+        self._me = me
+        self._line: HTTPConnection | None = None
+        self._token = ""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._close()
+
+    def _close(self) -> None:
+        if self._line:
+            self._line.close()
+        self._line = None
+
+    def _open(self) -> HTTPConnection:
+        """Without any proxy of the environment, and without encryption only where nobody else can listen."""
+        at = urlsplit(str(self._to["address"]))
+        host, port = at.hostname or "", at.port or 8200
+        if at.scheme == "https":
+            own = ssl.create_default_context(cadata=self._to.get("ca") or None)
+            line: HTTPConnection = HTTPSConnection(host, port, timeout=ANSWER_S, context=own)  # fmt: skip
+            line.connect()
+        elif at.scheme == "http":
+            line = HTTPConnection(host, port, timeout=ANSWER_S)
+            line.connect()
+            peer = ipaddress.ip_address(line.sock.getpeername()[0].partition("%")[0])
+            peer = getattr(peer, "ipv4_mapped", None) or peer
+            if not (peer.is_loopback or any(peer in net for net in _NEAR)):
+                line.close()
+                raise no("open_line")
+        else:
+            raise no("sign_in_file")
+        return line
+
+    def _send(self, method: str, path: str, body: Row | None, why: str) -> tuple[int, Row]:  # fmt: skip
+        who = {"agent": self._me.agent, "thread": self._me.thread, "project": self._me.project.partition("#")[0], "for": why}  # fmt: skip
+        head = {"X-Harness-Who": urlencode(who)}
+        if self._token:
+            head["X-Vault-Token"] = self._token
+        if method == "PATCH":
+            head["Content-Type"] = "application/merge-patch+json"
+        data = None if body is None else json.dumps(body).encode()
+        over = time.monotonic() + START_S
+        try:
+            while True:
+                self._line = self._line or self._open()
+                self._line.request(method, f"/v1/{path}", data, head)
+                got = self._line.getresponse()
+                text = got.read()
+                if got.status != 503 or time.monotonic() > over:
+                    break
+                time.sleep(0.3)
+        except OSError, HTTPException:
+            self._close()
+            raise no("silent") from None
+        try:
+            said = cast(object, json.loads(text or b"{}"))
+        except ValueError:
+            said = None
+        return got.status, cast(Row, said) if isinstance(said, dict) else {}
+
+    def _sign_in(self) -> None:
+        self._token = ""
+        mine = {"role_id": self._to["role"], "secret_id": self._to["secret"]}
+        status, said = self._send("POST", "auth/approle/login", mine, f"{SAID}sign in")
+        if status in (400, 403):
+            raise no("machine_shut")
+        if status != 200:
+            raise no("silent")
+        self._token = str(said["auth"]["client_token"])
+
+    def _ask(self, method: str, path: str, body: Row | None = None, *, why: str) -> Row | None:  # fmt: skip
+        """The answer, or None if nothing is there. An entry whose newest version was deleted in the server's own page is
+        nothing too, and only `Held.version` still counts."""
+        if not self._token:
+            self._sign_in()
+        status, said = self._send(method, path, body, why)
+        if status == 403:
+            # The sign-in counts for an hour.
+            self._sign_in()
+            status, said = self._send(method, path, body, why)
+        if status in (200, 204):
+            return said
+        if status == 404:
+            return said if said.get("data") else None
+        errors = " ".join(map(str, cast(list[object], said.get("errors") or [])))
+        if status == 400 and "check-and-set" in errors:
+            raise Clash
+        if status in (400, 403, 405, 413):
+            raise no("machine_shut" if status == 403 else "refused", why=errors[:200])
+        raise no("silent")
+
+    # ---- Entries ---------------------------------------------------------------------------------------------------------
+
+    def get(self, name: str, *, why: str, version: int = 0) -> Held:
+        """With its values. ``why`` stands in the server's log, and without `SAID` in front it counts as a use."""
+        asked = f"?version={version}" if version else ""
+        said = self._ask("GET", f"vault/data/open/{quote(name)}{asked}", why=why)
+        if said is None:
+            return Held(name, 0, {}, {}, {})
+        data, more = cast(Row, said["data"]), cast(Row, said["data"]["metadata"])
+        values = dict(cast(Row, data.get("data") or {}))
+        about, notes = values.pop(ABOUT, None), cast(Row, more.get("custom_metadata") or {})  # fmt: skip
+        # What somebody has put in by hand has no `_about`, so nobody knows for whom it is.
+        about = cast(Row, about) if isinstance(about, dict) else {}
+        return Held(name, int(more["version"]), about, values, notes)
+
+    def look(self, name: str) -> Held:
+        """Without its values."""
+        said = self._ask("GET", f"vault/metadata/open/{quote(name)}", why=f"{SAID}look")
+        return self._held(name, said["data"]) if said else Held(name, 0, {}, {}, {})
+
+    def all(self) -> list[Held]:
+        """Every entry without its values, in one request."""
+        said = self._ask("LIST", "vault/detailed-metadata/open/", why=f"{SAID}list")
+        info = cast(dict[str, Row], said["data"].get("key_info") or {}) if said else {}
+        return [self._held(name, info[name]) for name in sorted(info)]
+
+    def _held(self, name: str, info: Row) -> Held:
+        version = int(info["current_version"])
+        notes = cast(dict[str, str], info.get("custom_metadata") or {})
+        versions = cast(dict[str, Row], info["versions"])
+        now = versions.get(str(version), {"destroyed": True})
+        if now.get("deletion_time") or now.get("destroyed"):
+            return Held(name, version, {}, {}, notes)
+        if notes.get("of") == str(version):
+            return Held(name, version, _about(notes), {}, notes)
+        # Whoever wrote the value was cut off before the metadata.
+        held = self.get(name, why=f"{SAID}look")
+        if held.about:
+            self._note(held)
+        return held._replace(values={})
+
+    def put(self, held: Held) -> None:
+        """A new version, if nobody was faster than ``held.version``. If the answer gets lost, it is looked whether it is
+        there."""
+        body = {"options": {"cas": held.version}, "data": {**held.values, ABOUT: held.about}}  # fmt: skip
+        path = f"vault/data/open/{quote(held.name)}"
+        try:
+            said = self._ask("POST", path, body, why=f"{SAID}write")
+            assert said
+            version = int(said["data"]["version"])
+        except HarnessError as exc:
+            if exc.code != "vault_silent":
+                raise
+            now = self.get(held.name, why=f"{SAID}look")
+            if (now.values, now.about) != (held.values, held.about):
+                raise
+            version = now.version
+        self._note(held._replace(version=version))
+
+    def _note(self, held: Held) -> None:
+        new: dict[str, str | None] = {**_notes(held.about), "of": str(held.version)}
+        # What there was of an older one goes. The two words about a value stay, they name the one that they mean.
+        new |= dict.fromkeys(held.notes.keys() - new.keys() - {"broken", "worked"})
+        self.say(held.name, new)
+
+    def say(self, name: str, notes: Mapping[str, str | None]) -> bool:
+        """Into the metadata of an entry. Says whether there is one."""
+        body: Row = {"custom_metadata": dict(notes)}
+        path = f"vault/metadata/open/{quote(name)}"
+        return self._ask("PATCH", path, body, why=f"{SAID}note") is not None
+
+    def gone(self, name: str) -> None:
+        """With every version."""
+        self._ask("DELETE", f"vault/metadata/open/{quote(name)}", why=f"{SAID}taken out")  # fmt: skip
+
+    # ---- What the server has beside them ---------------------------------------------------------------------------------
+
+    def log(self, name: str) -> Row:
+        said = self._ask("GET", f"vault/data/log/{name}", why=f"{SAID}look")
+        return cast(Row, said["data"].get("data") or {}) if said else {}
+
+
+def _notes(about: Row) -> dict[str, str | None]:
+    """A line of metadata has room for 512 bytes, and none may be empty. What is longer goes on in the next one."""
+    lines: dict[str, str | None] = {}
+    for key, value in about.items():
+        text = value if key in _TEXTS else json.dumps(value, ensure_ascii=False)
+        part, n = "", 0
+        for sign in str(text):
+            if len((part + sign).encode()) > _NOTE:
+                lines[f"{key}.{n}" if n else key], part, n = part, "", n + 1
+            part += sign
+        if part:
+            lines[f"{key}.{n}" if n else key] = part
+    return lines
+
+
+def _about(notes: Mapping[str, str]) -> Row:
+    about: Row = {}
+    for key in notes:
+        if "." in key or key in ("of", "broken", "worked"):
+            continue
+        text, n = notes[key], 1
+        while more := notes.get(f"{key}.{n}"):
+            text, n = text + more, n + 1
+        about[key] = text if key in _TEXTS else json.loads(text)
+    return about

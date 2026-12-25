@@ -1,6 +1,5 @@
 """What a person types into a card or a message goes into the vault by itself. All values are invented."""
 
-import io
 import json
 import os
 import subprocess
@@ -12,15 +11,14 @@ from typing import Any
 import pytest
 
 from harness_cli import main
-from harness_core import actor, paths, vault, vault_store, vault_take, waiting
-from harness_core.errors import HarnessError
+from harness_core import actor, paths, vault, vault_take, waiting
 
 VALUE = "Kite-Invented-77"
 AT = "2026-12-25T04:00:00.000Z"
 
 
 @pytest.fixture
-def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
+def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, the_vault: Any) -> paths.HarnessPaths:  # fmt: skip
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
@@ -34,7 +32,9 @@ def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
     monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
     # Many tests at once make a machine slow, and only one of these is about that.
     monkeypatch.setattr(vault_take, "WAIT_S", 30.0)
-    return paths.resolve()
+    conf = paths.resolve()
+    the_vault.let_in(conf)
+    return conf
 
 
 @pytest.fixture(autouse=True)
@@ -115,15 +115,13 @@ def test_a_card_with_fields_keeps_what_may_be_read_apart(
     signs(VALUE)
     [row] = vault.entries(conf)
     assert row["fields"] == {"e-mail": False, "password": True}
-    assert row["page"] == "https://shop.example/login"
+    assert row["pages"] == ["https://shop.example/login"]
     assert vault.read(conf, row["name"]) == {"e-mail": "cloud@example.org"}
     # The same account on the same page with another password is a new value of the same entry, another account is not.
     assert "has this value now" in signs("Second-Invented-2")
     assert "in the vault as" in signs("Third-Invented-3", "other@example.org")
-    assert [(one["name"], one["n"]) for one in vault.entries(conf)] == [
-        ("key-of-the-mail-service", 2),
-        ("key-of-the-mail-service-2", 1),
-    ]
+    both = ["key-of-the-mail-service", "key-of-the-mail-service-2"]
+    assert [one["name"] for one in vault.entries(conf)] == both
 
 
 def test_fields_whose_names_come_out_as_one_stay_apart(
@@ -229,7 +227,7 @@ def test_a_message_says_nothing_of_the_one_before_that_did_not_work(
     assert '"chat-password-2"' in types("Second-Invented-2", later)
     # The very same is still the one that did not work.
     assert '"chat-password"' in types(VALUE, "2026-12-24T10:00:00.000Z")
-    assert [bool(row["broken_at"]) for row in vault.entries(conf)] == [True, False]
+    assert [row["broken"] for row in vault.entries(conf)] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -275,6 +273,7 @@ def test_whoever_gets_no_value_loses_the_file_of_its_card_and_others_do_not(
     conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at = paths.t3_home() / "userdata/secrets/files/a1"
+    settings(conf, "users = ['claude']")
     with monkeypatch.context() as patch:
         be_codex(patch)
         settings(conf, "users = ['claude']")
@@ -293,7 +292,7 @@ def test_whoever_gets_no_value_loses_the_file_of_its_card_and_others_do_not(
         ("", VALUE, {"reason": "The sudo password, used only once"}),
         ("", "abc", {}),
         ("take = []", VALUE, {}),
-        ("keeper = 'nobody-knows-it'", VALUE, {}),
+        ("nobody-knows-it = 1", VALUE, {}),
     ],
 )
 def test_whoever_gets_no_value_gets_none_from_a_card_that_nobody_keeps(
@@ -321,33 +320,17 @@ def be_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("T3CODE_THREAD_ID")
 
 
-def test_what_the_keeper_allows_counts_and_not_only_what_stands_here(
-    conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_file_goes_also_while_the_server_is_silent_or_slow(
+    conf: paths.HarnessPaths, the_vault: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    says = there / "config/agent-harness/vault.toml"
-    says.parent.mkdir(parents=True)
-    says.write_text("users = ['claude', 'antigravity', 'shell']\nnever = ['codex']\n")
-    says.chmod(0o600)
-    at = paths.t3_home() / "userdata/secrets/files/a1"
-    with monkeypatch.context() as patch:
-        be_codex(patch)
-        assert "is to get no value" in one(agent="codex") and not at.exists()
-    said = one("Second-Invented-2", agent="antigravity", label="Key of the map")
-    assert "Use it from there" in said and at.exists()
-
-
-def test_the_file_goes_also_while_the_keeper_is_silent_or_slow(
-    conf: paths.HarnessPaths, there: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings(conf, "keeper = 'keeper'\nnever = ['codex']\n")
+    settings(conf, "never = ['codex']\n")
     at = paths.t3_home() / "userdata/secrets/files/a1"
     be_codex(monkeypatch)
-    (there / "off").touch()
+    the_vault.off = True
     said = one(agent="codex")
-    assert "sealed on this machine" in said and "is to get no value" in said
-    assert not at.exists()
-    (there / "off").unlink()
-    (there / "slow").touch()
+    assert "does not answer" in said and "is to get no value" in said
+    assert "file of this card`" not in said and not at.exists()
+    the_vault.off, the_vault.slow = False, 0.3
     monkeypatch.setattr(vault_take, "WAIT_S", 0.1)
     said = one("Second-Invented-2", agent="codex", label="Key of the map")
     assert "on its way" in said and "at a later step" not in said and not at.exists()
@@ -396,7 +379,7 @@ def test_a_password_in_a_message_goes_into_the_vault_beside_the_step(
     assert names(conf) == ["chat-password"]
     assert names(conf, "another time") == []
     [row] = vault.entries(conf)
-    assert (row["kind"], row["chat"], row["thread"]) == ("unsorted", 1, "alpha")
+    assert (row["kind"], row["chat"], row["thread"]) == ("unsorted", True, "alpha")
     for path in (one for one in conf.state.rglob("*") if one.is_file()):
         assert VALUE.encode() not in path.read_bytes(), path
 
@@ -545,13 +528,10 @@ def test_a_password_beside_a_code_is_kept(conf: paths.HarnessPaths) -> None:
     assert names(conf) == ["chat-password"] and len(vault.entries(conf)) == 1
 
 
-def test_what_goes_wrong_is_said(
-    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    conf.ensure_state_dir(conf.state / "vault")
-    (conf.state / "vault/vault.sqlite3").write_text("this is no list " * 99)
+def test_what_goes_wrong_is_said(conf: paths.HarnessPaths, the_vault: Any) -> None:
+    the_vault.mark = ""
     said = one()
-    assert "was not put into the vault (DatabaseError)" in said and VALUE not in said
+    assert "was not put into the vault (vault_not_set_up)" in said and VALUE not in said
     vault_take.typed(conf, "alpha", AT, f"the password is {VALUE}")
     said = told(conf)
     assert "was not put into the vault" in said and VALUE not in said
@@ -593,7 +573,6 @@ def test_what_came_in_gets_its_name_and_kind(
     [row] = vault.entries(conf)
     assert (row["name"], row["kind"], row["what"]) == ("shop-admin", "test-account", "the test shop")  # fmt: skip
     assert row["fields"] == {"password": True, "user": False} and row["chat"]
-    assert len(vault_store.ids(conf, "values")) == 1
     assert names(conf) == ["shop-admin"]
     # A new password for it, typed later, goes under the same name and leaves the rest as it was.
     vault.take(conf, "chat password", what="x", fields={"value": "Second-Invented-2"})
@@ -606,84 +585,19 @@ def test_what_came_in_gets_its_name_and_kind(
     assert "is shop-admin now" in capfd.readouterr().out
 
 
-@pytest.fixture
-def there(
-    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Path:
-    """Another machine that keeps the vault. With `off` in its folder it is silent, and `says` is answered as it stands."""
-    there = tmp_path / "there"
-    src = ":".join(p for p in sys.path if p)
-    code = "from harness_core import vault; vault.answer()"
-    for at, text in (
-        (tmp_path / "bin/ssh", f"[ -e {there}/off ] && exit 255\nfor last; do :; done\nHOME={there} exec /bin/sh -c \"$last\""),
-        (there / ".local/bin/harness", f"[ -e {there}/says ] && exec cat {there}/says\n[ -e {there}/slow ] && sleep 2\ncd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state PYTHONPATH={src} exec {sys.executable} -B -c '{code}'"),
-    ):  # fmt: skip
-        at.parent.mkdir(parents=True)
-        at.write_text(f"#!/bin/sh\n{text}\n")
-        at.chmod(0o700)
-    monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
-    settings(conf, "keeper = 'keeper'\n")
-    conf.host_toml.write_text("[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n")  # fmt: skip
-    return there
-
-
-def test_it_says_on_which_machines_it_is(
-    conf: paths.HarnessPaths, request: pytest.FixtureRequest
+def test_what_is_typed_while_the_server_is_silent_is_kept_nowhere(
+    conf: paths.HarnessPaths, the_vault: Any
 ) -> None:
+    the_vault.off = True
     said = one()
-    assert (
-        "for every thread on this machine and on each one that asks this one," in said
-    )
-    assert "every thread and machine" not in said
-    request.getfixturevalue("there")
-    said = one("Second-Invented-2", label="Key of the map")
-    assert "for every thread and machine," in said and "on this machine" not in said
-
-
-def test_what_the_keeper_cannot_take_now_stays_here(
-    conf: paths.HarnessPaths,
-    there: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    (there / "off").touch()
-    assert "sealed on this machine" in one()
-    assert "sealed on this machine" in one("Second-Invented-2", label="Key of the map")
-    (there / "off").unlink()
-    # Its disk is full, or its list is locked. That says nothing against what a person has typed.
-    (there / "says").write_text('{"no": "vault_not_understood"}\n')
-    with pytest.raises(HarnessError, match="vault_not_understood"):
-        vault.entries(conf)
-    assert len(vault_store.ids(conf, "copies")) == 2
-    assert vault.held(conf) == ["vault_not_understood"] * 2
-    (there / "says").unlink()
-    assert main(["vault"]) == 0
-    assert capfd.readouterr().out.count("Typed by a person here, and not in the") == 2
-    # Not at every step, because each try is a way to another machine and back.
-    assert vault.entries(conf) == []
-    late = time.time() + 3700
-    monkeypatch.setattr("harness_core.vault.time.time", lambda: late)
-    all_ = [row["name"] for row in vault.entries(conf)]
-    assert all_ == ["key-of-the-mail-service", "key-of-the-map"]
-    assert vault.held(conf) == []
-    assert not vault_store.ids(conf, "copies")
-
-
-def test_what_is_typed_while_the_keeper_is_silent_waits_sealed(
-    conf: paths.HarnessPaths, there: Path
-) -> None:
-    (there / "off").touch()
-    said = one()
-    assert "sealed on this machine" in said
-    done = vault.take(conf, "chat password", what="x", fields={"value": "Second-Invented-2"}, at=AT)  # fmt: skip
-    assert done == {"name": "", "state": "later", "may": True, "never": False}
+    # Whoever hears that knows how to give it later: T3 has the file of a card for a day.
+    assert "NOT in it" in said and "--file FIELD=PATH, with the file of this card" in said  # fmt: skip
+    vault_take.typed(conf, "alpha", AT, f"the password is {VALUE}")
+    assert "NOT in it" in told(conf)
     for path in (one for one in conf.state.rglob("*") if one.is_file()):
         assert VALUE.encode() not in path.read_bytes(), path
-    (there / "off").unlink()
-    all_ = [row["name"] for row in vault.entries(conf)]
-    assert all_ == ["chat-password", "key-of-the-mail-service"]
-    assert names(conf) == ["chat-password"]
-    assert not vault_store.ids(conf, "copies")
+    the_vault.off = False
+    assert vault.entries(conf) == [] and names(conf) == []
 
 
 def _through(shape: str, asked: dict[str, Any], got: dict[str, Any]) -> dict[str, Any]:
@@ -788,7 +702,7 @@ def test_a_yes_on_a_card_allows_exactly_what_it_says(shop: paths.HarnessPaths) -
     ("answer", "whole"), [("yes", True), ("", True), ("yes", False)]
 )
 def test_the_card_of_a_password_can_ask_whether_the_site_may_remember(
-    conf: paths.HarnessPaths, there: Path, answer: str, whole: bool
+    conf: paths.HarnessPaths, answer: str, whole: bool
 ) -> None:
     # An agent takes these words from there.
     docs = (Path(__file__).parents[3] / "docs/vault.md").read_text()
@@ -798,12 +712,8 @@ def test_the_card_of_a_password_can_ask_whether_the_site_may_remember(
     # The reason speaks of a code, as it does for nearly everybody who asks this.
     why = "It asks for a sign-in code each time" + f"\n{vault_take.TRUST}" * whole
     card: dict[str, Any] = {"label": "Shop", "url": SHOP, "fields": [{"name": "password"}, label], "reason": why}  # fmt: skip
-    # Also if the keeper hears of it later.
-    (there / "off").touch()
     said = ask({"files": files}, **card)
-    assert "sealed on this machine" in said
     assert ("lacks the line" in said) != whole
-    (there / "off").unlink()
     [row] = vault.entries(conf)
     assert row["fields"] == {"password": True}
     assert row["what"] == "It asks for a sign-in code each time"
@@ -853,49 +763,6 @@ def test_whoever_gets_no_value_gets_none_under_our_own_question_either(
     outside.write_text(VALUE)
     said = ask({"files": {"yes": str(outside)}}, "codex", **vault_take.asks("shop"))
     assert "could NOT be removed" in said and outside.exists()
-
-
-def test_after_a_card_no_copy_of_the_older_password_is_left(
-    conf: paths.HarnessPaths, there: Path
-) -> None:
-    """The agent has its answer at once, and the machines with a copy hear of it behind that."""
-
-    def signs(value: str) -> str:
-        files = {"user": file("a", "admin"), "password": file("b", value)}
-        shape = [{"name": "user", "secret": False}, {"name": "password"}]
-        more: dict[str, Any] = {"fields": shape, "url": "https://shop.example/login"}  # fmt: skip
-        return ask({"status": "saved", "files": files}, **more)
-
-    signs(VALUE)
-    [row] = vault.entries(conf)
-    # What nobody has sorted yet leaves no copy.
-    more: dict[str, Any] = {"kind": "test-account", "what": "the test shop"}
-    vault.sort(conf, row["name"], "shop", **more)
-    with vault.using(conf, "shop", what="look"):
-        pass
-    assert len(vault_store.ids(conf, "copies")) == 1
-    assert "has this value now" in signs("Second-Invented-2")
-    late = time.time() + 20
-    while vault_store.ids(conf, "copies") and time.time() < late:
-        time.sleep(0.05)
-    assert not vault_store.ids(conf, "copies")
-
-
-def test_a_keeper_of_an_older_harness_says_nothing_of_sessions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    before: dict[str, Any] = {"names": {"shop": "shop"}, "copies": ["one"]}
-    heard: list[Any] = []
-
-    def older(_: object, done: list[Any]) -> str:
-        done.append(before)
-        return ""
-
-    monkeypatch.setattr(vault_take, "_from_message", older)
-    monkeypatch.setattr(vault_take, "_tell", heard.extend)
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b'{"do": "message"}')))
-    vault_take.main()
-    assert heard == [before | {"sessions": []}]
 
 
 def test_one_that_is_kept_says_nothing_of_another_that_is_not(

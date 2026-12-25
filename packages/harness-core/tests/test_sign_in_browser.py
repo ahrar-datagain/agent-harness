@@ -384,7 +384,7 @@ def site() -> Iterator[Site]:
 
 
 @pytest.fixture
-def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[paths.HarnessPaths]:  # fmt: skip
+def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, the_vault: Any) -> Iterator[paths.HarnessPaths]:  # fmt: skip
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     # Short, because the name of a socket has room for a hundred signs only.
@@ -392,7 +392,9 @@ def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[paths.Harn
     short.mkdir(mode=0o700)
     monkeypatch.setattr("tempfile.tempdir", str(short))
     monkeypatch.setattr(vault, "who", me)
-    yield paths.resolve()
+    conf = paths.resolve()
+    the_vault.let_in(conf)
+    yield conf
     left = [str(one) for one in short.rglob("*")]
     # Its helpers go a moment after the browser itself.
     over = time.monotonic() + 3
@@ -417,7 +419,8 @@ def allow(conf: paths.HarnessPaths, *more: str, gone: str = "", trusts: bool | N
 
 
 def worked(conf: paths.HarnessPaths) -> int | None:
-    return vault.uses(conf, "shop")[0]["worked"]
+    [row] = [row for row in vault.entries(conf) if row["name"] == "shop"]
+    return 0 if row["broken"] else 1 if row["worked_at"] else None
 
 
 def opens(site: Site, answer: sign_in.Answer, url: str) -> str:
