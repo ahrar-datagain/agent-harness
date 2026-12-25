@@ -230,11 +230,9 @@ def test_a_strict_check_that_cannot_read_the_tree_does_not_pass(
     _work_item(repo, ["service.py"])
     read = parity.read
 
-    def older(
-        root: Path, *args: str, data: bytes = b"", missing: bool = False
-    ) -> bytes:
+    def older(root: Path, *args: str, **named: Any) -> bytes:
         words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
-        return read(root, *words, data=data, missing=missing)
+        return read(root, *words, **named)
 
     check = ["land-check", "--strict", "service.py"]
     submit = ["work", "submit", "sample", "--strict"]
@@ -377,11 +375,9 @@ def test_an_old_git_refuses_the_repository_and_not_the_file_beside_it(
     _repositories(repo, "api")
     read = parity.read
 
-    def older(
-        root: Path, *args: str, data: bytes = b"", missing: bool = False
-    ) -> bytes:
+    def older(root: Path, *args: str, **named: Any) -> bytes:
         words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
-        return read(root, *words, data=data, missing=missing)
+        return read(root, *words, **named)
 
     monkeypatch.setattr(parity, "read", older)
     monkeypatch.setattr(git_version, "here", lambda: "2.50.1")

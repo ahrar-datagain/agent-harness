@@ -671,16 +671,14 @@ def test_unsupported_object_mode_names_the_required_git(
     read = parity.read
     attempted: list[int] = []
 
-    def unsupported(
-        root: Path, *args: str, data: bytes = b"", missing: bool = False
-    ) -> bytes:
+    def unsupported(root: Path, *args: str, **named: Any) -> bytes:
         if "cat-file" in args and any("%(objectmode)" in arg for arg in args):
             attempted.append(1)
             # Exercise the actual Git command failure for an unsupported format.
             args = tuple(
                 arg.replace("%(objectmode)", "%(unknown-mode)") for arg in args
             )
-        return read(root, *args, data=data, missing=missing)
+        return read(root, *args, **named)
 
     monkeypatch.setattr(parity, "read", unsupported)
     monkeypatch.setattr(git_version, "here", lambda: "2.50.1")
@@ -856,10 +854,10 @@ def test_hash_batch_quotes_paths_and_excludes_links(
     read = parity.read
     batches: list[bytes] = []
 
-    def spy(root: Path, *args: str, data: bytes = b"", missing: bool = False) -> bytes:
+    def spy(root: Path, *args: str, **named: Any) -> bytes:
         if "hash-object" in args:
-            batches.append(data)
-        return read(root, *args, data=data, missing=missing)
+            batches.append(named["data"])
+        return read(root, *args, **named)
 
     monkeypatch.setattr(parity, "read", spy)
     fp = receipts.compute_tree_fingerprint(repo, [odd])
@@ -2122,11 +2120,9 @@ def test_a_landing_whose_tests_were_compared_with_nothing_is_blocked(
     (task / "conftest.py").write_text("# local fixture\n")
     read = parity.read
 
-    def older(
-        root: Path, *args: str, data: bytes = b"", missing: bool = False
-    ) -> bytes:
+    def older(root: Path, *args: str, **named: Any) -> bytes:
         words = [arg.replace("%(objectmode)", "%(unknown)") for arg in args]
-        return read(root, *words, data=data, missing=missing)
+        return read(root, *words, **named)
 
     def preview(*, run_tests: bool):
         return land.land_branch(
