@@ -27,6 +27,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness desk [say|answer|take|close|take-over]` — [One line for each unit on the desk of its lead](docs/desk.md), and the three things that interrupt: your word is needed, somebody is stuck, or "don't"
 - `harness desk [plan|stop|go-on]` — [From "ready" to the reader and back](docs/readings.md): the lead names a reader once, "ready" is answered with the finished call, and T3's record of the child brings the verdict. Three rounds at most
 - `harness desk [open|note]` — [What the owner has said and what became of it](docs/owner-words.md). `open` answers the owner's "what is open?" in any thread of the project
+- `harness desk board [publish|on|off]` — [How far each piece of work is, for people](docs/board.md), on a private page that renews itself. One sentence for people from whoever builds it: `harness desk say --people "…"`
 - `harness work [place|start|status|spec|prove|waive|context|handoff|verify|submit|land|done|sync|config]` — [Who already holds what new work is about, and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place), and the unified Colophon work-item lifecycle with versioned acceptance contracts, structural Context Pack, offline sync, and proof-gated completion
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
@@ -81,6 +82,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/desk.py` — What lies on the desk of a lead, on whichever machine, and what a thread reads of it between two steps (`waiting.BESIDE` is the one place for that; `stopped.py`: who has stopped without a word, and who is woken for it)
 - `packages/harness-core/src/harness_core/who_hears.py` — Who hears of a thread now, and how: after a move or a hand-over, if the lead is settled, stopped or waits for a person, and when the owner's phone rings ([the table](docs/desk.md#who-hears-of-a-thread)). Nobody works that out themselves
 - `packages/harness-core/src/harness_core/readings.py` — Which commit a reader has or had, and what it said of it: `read_of` for whoever asks if a commit was read, `stop_of` for whoever goes on by itself
+- `packages/harness-core/src/harness_core/board.py` — How far each piece is, worked out from the desk, the readings, the list of each version and the commit that is out (`board_page.py`: what people see of it; `board_send.py`: only over a version of its own, private, never in a quiet time; `board_timer.py`: every ten minutes)
 - `packages/harness-core/src/harness_core/words.py` — What became of each word of the owner: which ones have no note, what comes back after a summary, and how the list goes along with a thread that moves
 - `packages/harness-core/src/harness_core/pulls.py` — Our own forgotten pull requests: who hears of one, and the words (`pulls_ask.py`: the one question a day to GitHub, and what counts as forgotten)
 - `packages/harness-core/src/harness_core/history.py` — One run of the daily text, what holds wherever it is cut off, and forgetting (`history_t3.py`, `history_sessions.py`: what the sources hold; `history_rules.py`: what counts as said; `history_days.py`: the files, which are only added to; `history_known.py`: a secret named once goes everywhere; `history_state.py`: settings and the one state file; `history_find.py`: search and status; `history_night.py`: is it kept up, the line at session start, the timer; `user_timer.py`: what any nightly run needs from systemd)
@@ -129,6 +131,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
 - Who reads what is ready, and how the verdict comes back: [docs/readings.md](docs/readings.md)
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
+- The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 - Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)

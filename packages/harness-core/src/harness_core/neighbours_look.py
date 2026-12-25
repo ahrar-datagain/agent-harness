@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import (
+    board,
     desk,
     disk_said,
     files,
@@ -702,6 +703,10 @@ class _Look:
             more["words"] = words.everywhere(state, now)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what became of the owner's words")
+        try:
+            more["board"] = board.everywhere(self.config, now)
+        except ValueError, OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what the board shows (see `harness desk board`)")
         try:
             more["left"] = pulls.left(state)
         except ValueError, OSError:

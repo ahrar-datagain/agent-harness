@@ -411,6 +411,16 @@ def _words(said: Any) -> Row:
     return {}
 
 
+def _board(said: Any) -> Row:
+    """What the pieces of work are for people, and how the checks stand. See `board`."""
+    from harness_core import board
+
+    form = board.Forms(_id, _time, _texts(160), _addresses, _those)
+    with suppress(*ODD):
+        return board.plain(said, form)
+    return {}
+
+
 def _linked(said: Any) -> Row:
     """Which threads belong to a pull request, by its address, and since when it is over."""
 
@@ -471,6 +481,7 @@ def plain(name: str, said: Row) -> Row:
                 "readings": _readings(said.get("readings", {})),
                 "words": _words(said.get("words", {})),
                 "full": _texts(200)(said.get("full", "")),
+                "board": _board(said.get("board", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None

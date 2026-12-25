@@ -10,8 +10,9 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from harness_cli import board as board_cli
 from harness_cli import readings, words
-from harness_core import desk, parity, paths, threads, who_hears
+from harness_core import board, desk, parity, paths, threads, who_hears
 from harness_core import readings as core
 from harness_core.errors import HarnessError
 from harness_core.threads import Address
@@ -24,6 +25,7 @@ As an agent:
   harness desk say --stuck "Why"                                you can't go on
   harness desk say --dont "Don't release before ..."            it must not happen yet, or is wrong
   harness desk close ID                                         it is answered, or no longer holds
+  harness desk say --people "What it is good for"               once, in plain words, for the board that people see
 
 A newer line takes the place of the last one of the same unit. What is open stays open.
 
@@ -33,6 +35,7 @@ As a lead:
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
   harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
+  harness desk board                what people see of all pieces, and its page on Colophon
   harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
 
 What the owner has said:
@@ -46,6 +49,7 @@ type Does = Callable[[argparse.Namespace, Path, Address, float], Said]
 MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     readings.add,
     words.add,
+    board_cli.add,
 )  # fmt: skip
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
 thread and the time, they return the answer for `--json` and its lines."""
@@ -95,13 +99,19 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         )
     if not opts.text and (opts.ready or opts.unchecked or opts.file):
         raise desk.No("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
-    if not opts.text and not asks:
+    people = board.fits(opts.people) if opts.people else ""
+    if not opts.text and not asks and not people:
         raise desk.No("desk_empty", 'Say what holds now: harness desk say "..."')
     unit = desk.clean(opts.unit or desk.unit_of(title) or mine[1], "the unit", 60)
     text = desk.clean(opts.text, "the line") if opts.text else ""
     unchecked = desk.clean(opts.unchecked, "what was not checked", 160) if opts.unchecked else ""  # fmt: skip
     file = desk.clean(opts.file, "the file", 200) if opts.file else ""
     branch, tip = _branch() if text else ("", "")
+    if people:
+        board.describe(state, mine, unit, people, now)
+    if not text and not asks:
+        desk.spread(state, now)
+        return {"ok": True, "unit": unit, "people": people}, [f"So people read it on the board of your lead: {people}"]  # fmt: skip
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -149,6 +159,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         if any("call" in one for one in more.values()) and not asks:
             out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
         out += lines
+    if text and (hint := board.wanted(world, lead, unit, mine, state)):
+        out.append(hint)
     return answer, out
 
 
@@ -307,6 +319,7 @@ def run(argv: Sequence[str]) -> int:
     say.add_argument("text", nargs="?", default="")
     say.add_argument("--ready", action="store_true", help="it is handed in")
     say.add_argument("--unit", default="", help="if not the name of this thread")
+    say.add_argument("--people", default="", metavar="SENTENCE", help="what it is good for, in plain words, for the board")  # fmt: skip
     say.add_argument("--unchecked", default="", metavar="WHAT")
     say.add_argument("--file", default="", metavar="PATH", help="where more stands")
     say.add_argument("--word", default="", metavar="QUESTION")
@@ -338,7 +351,13 @@ def run(argv: Sequence[str]) -> int:
     result: dict[str, Any]
     try:
         # A person at a shell sees what no lead hears of, and can deal with it.
-        anybody = opts.action in (None, "answer", "take", *readings.ANYBODY)
+        anybody = opts.action in (
+            None,
+            "answer",
+            "take",
+            *readings.ANYBODY,
+            *board_cli.ANYBODY,
+        )
         mine = _anybody() if anybody else desk.me()
         result, out = does[opts.action](opts, state, mine, now)
     except desk.No as exc:

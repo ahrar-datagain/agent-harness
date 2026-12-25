@@ -293,6 +293,14 @@ class World:
     readings: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    # The same of what it says for the board, and what the open threads are called and when they were at work last.
+    boards: dict[str, tuple[float, Row]] = field(
+        default_factory=dict[str, tuple[float, Row]]
+    )
+    titles: dict[Address, tuple[str, float]] = field(
+        default_factory=dict[Address, tuple[str, float]]
+    )
+
     # What `who_hears` puts together once for all its answers.
     known: Any = field(default=None, repr=False, compare=False)
     # What each machine is called, and from when it is what is known of it.
@@ -397,8 +405,11 @@ def store(state: Path) -> Path:
 
 
 @contextmanager
-def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
-    with migration_view.writing(state, store(state), wait, also=_DDL) as db:
+def writing(
+    state: Path, wait: float = 5, also: str = ""
+) -> Generator[sqlite3.Connection]:
+    """`also` are tables that another file keeps here. Whoever comes first makes all of them, or the next one finds half."""
+    with migration_view.writing(state, store(state), wait, also=_DDL + also) as db:
         yield db
 
 
@@ -534,10 +545,12 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.moved[machine, old] = neighbours.address(to)
     shift = at - said["made"]
     found.readings[machine] = shift, said.get("readings", {})
+    found.boards[machine] = shift, said.get("board", {})
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
         found.repos[machine, id_] = row["repos"]
         found.projects[machine, id_] = row["project"]
+        found.titles[machine, id_] = row["title"], row["last"] + shift
         if row["finished"]:
             found.done.add((machine, id_))
         else:

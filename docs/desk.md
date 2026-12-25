@@ -28,6 +28,7 @@ harness desk                                                      # what your le
   what is ready, or a lead whose turn ends right then never reads it. A report goes out only if the lead rests. The call is
   printed, with `mode="auto"`: T3 refuses `steer` for a thread that rests. Send the words as they are printed: the ID in them
   says that this line has come, and it isn't shown a second time.
+- `--people "..."`, once for each piece: what it is good for, in plain words, for [the board that people see](board.md).
 - 300 letters at most. What needs more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
 - If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.

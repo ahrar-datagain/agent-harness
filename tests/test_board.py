@@ -1,0 +1,1083 @@
+"""The board for people, and its page. The threads, the pieces, the checks and the service are invented."""
+
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import threading
+import time
+from collections.abc import Callable, Generator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from tests.test_desk import Desk, launched
+from tests.test_desk import later as later
+from tests.test_neighbours import Machine
+from tests.test_neighbours import another as another
+from tests.test_neighbours import ends as ends
+from tests.test_neighbours import one as one
+from tests.test_readings import HIGH, Writer, verdict
+from tests.test_readings import lead as lead
+from tests.test_readings import named as named
+from tests.test_readings import writer as writer
+from tests.test_waiting import ME, Queue
+from tests.test_waiting import queue as queue
+from tests.test_walks import KEY, PROGRAM, Colophon, keep
+
+import harness_cli
+from harness_core import (
+    board,
+    board_page,
+    board_send,
+    board_timer,
+    calm_git,
+    desk,
+    neighbours_list,
+    paths,
+    threads,
+    walks,
+)
+from harness_core.desk import No
+from harness_core.walk_folder import Stop
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+SAYS = "The list of orders is there at once"
+PRIVATE = "WillowMeadow"
+
+
+class Board:
+    """The machine that publishes, its settings, and the stand-in for Colophon."""
+
+    n = 0
+
+    def __init__(self, on: Machine, colophon: Colophon, cap: Any) -> None:
+        self.on, self.colophon, self.cap = on, colophon, cap
+        self.checks = on.home / "checks"
+        self.checks.mkdir()
+        self.file = on.config.config / "board.toml"
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        self.set()
+
+    def set(self, **more: str) -> None:
+        said = {
+            **{"address": "our-board", "workspace": "garden", "lead": "mcp:alpha"},
+            **{"checks": str(self.checks), "repo": str(self.on.root), "out": "main"},
+            **{"time_zone": "Asia/Kolkata", **more},
+        }
+        rows = [f"{name} = {json.dumps(value)}\n" for name, value in said.items() if value]  # fmt: skip
+        self.file.write_text("".join(rows))
+
+    def run(self, *args: str, ok: bool = True) -> str:
+        """As a person at a shell, or as the timer."""
+        self.on.here()
+        self.on.patch.delenv("T3CODE_THREAD_ID", raising=False)
+        self.cap.readouterr()
+        code = harness_cli.main(["desk", "board", *args])
+        self.on.patch.setenv("T3CODE_THREAD_ID", ME)
+        out = self.cap.readouterr().out
+        assert code == (0 if ok else 3), out
+        return out
+
+    def look(self) -> board.Board:
+        self.on.here()
+        chosen = board.settings(self.on.config)
+        assert chosen
+        kept = board_send.last(self.on.config, chosen).get("out", {})
+        return board.look(self.on.config, chosen, kept, time.time())
+
+    def far(self) -> dict[str, str]:
+        return {one.name: one.state for one in self.look().pieces}
+
+    def page(self) -> str:
+        """What people see at Colophon."""
+        return self.colophon.live("our-board")["index.html"].decode()
+
+    @property
+    def versions(self) -> int:
+        site = self.colophon.sites.get("our-board")
+        return len(site["versions"]) if site else 0
+
+    def check(self, name: str, commit: str, *rows: str, says: str = "") -> Path:
+        at = self.checks / name
+        at.mkdir(exist_ok=True)
+        (at / "pieces.txt").write_text("\n".join([f"commit {commit}", *rows, ""]))
+        self.wrote(at / "pieces.txt")
+        if says:
+            self.says(at, f"  static: 3 s\n{says} {name} {commit[:12]} after 12 min | 9 tests, 9 passed\n")  # fmt: skip
+        return at
+
+    def says(self, at: Path, text: str, ago: float = 0) -> None:
+        (at / "verdict.txt").write_text(text)
+        self.wrote(at / "verdict.txt", ago)
+
+    def wrote(self, at: Path, ago: float = 0) -> None:
+        """Each file is a moment newer than the last one, whatever the clock of the file system can tell apart."""
+        self.n += 1
+        when = time.time() - ago + self.n / 20
+        os.utime(at, (when, when))
+
+    def told(self) -> list[str]:
+        """What the board has said to the lead."""
+        world = desk.world(self.on.config.state, self.on.id)
+        return [line.text for line in world.lines if line.sender[1] == board.SENDER]
+
+
+def _no_wait(service: walks.Service, seconds: float) -> None:
+    pass
+
+
+@pytest.fixture
+def shown(one: Machine, queue: Queue, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Generator[Board]:  # fmt: skip
+    colophon = Colophon()
+    threading.Thread(target=colophon.serve_forever, daemon=True).start()
+    program = tmp_path / "colophon"
+    program.write_text(PROGRAM.format(python=sys.executable))
+    program.chmod(program.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(program))
+    monkeypatch.setenv("COLOPHON_API", colophon.address)
+    monkeypatch.setattr(walks.Service, "pause", _no_wait)
+    one.here()
+    keep(KEY.encode())
+    names = paths.resolve().leak_denylist
+    names.parent.mkdir(parents=True, exist_ok=True)
+    names.write_text(f"{PRIVATE}\n")
+    yield Board(one, colophon, capsys)
+    colophon.shutdown()
+    colophon.server_close()
+    # Whatever a test did, the board never asked for anything but a private page.
+    for ran in colophon.ran:
+        assert ran["args"][0] == "publish"
+        assert ran["args"][ran["args"].index("--visibility") + 1] == "private"
+
+
+def described(who: Writer) -> Writer:
+    who.run("say", "--people", SAYS)
+    return who
+
+
+# ---- How far a piece is -------------------------------------------------------------------------------------------------
+
+
+def test_a_piece_goes_its_way_without_anybody_keeping_the_board(
+    named: Writer, shown: Board
+) -> None:
+    piece = described(named)
+    piece.run("say", "The query is rewritten")
+    assert shown.far() == {"Orders": board.BUILT}
+    first = piece.commits()
+    reading = piece.ready()
+    child = piece.starts(reading)
+    piece.hears()
+    [one] = shown.look().pieces
+    assert (one.state, one.round) == (board.BEING_READ, 1)
+    piece.ends(child, verdict(reading["id"], "FIX", first, HIGH, HIGH + " again"))
+    piece.hears()
+    [one] = shown.look().pieces
+    assert (one.state, one.round, one.found) == (board.BACK, 1, 2)
+    second = piece.commits()
+    piece.is_read(second, "GO")
+    piece.hears()
+    assert shown.far() == {"Orders": board.READ}
+    # Whoever puts versions together moves the piece to a commit of its own.
+    shown.on.git("cherry-pick", first, second)
+    moved = shown.on.git("rev-parse", "HEAD")
+    shown.on.git("branch", "-q", "next", moved)
+    shown.on.git("reset", "-q", "--hard", "HEAD~2")
+    row = f"orders = {second[:12]} > {shown.on.git('rev-parse', 'next~1')[:12]} {moved[:12]}"  # fmt: skip
+    shown.check("next-1", moved, row)
+    assert shown.far() == {"Orders": board.CHECK}
+    for says, state in (("RED", board.RED), ("GREEN", board.GREEN)):
+        shown.check("next-1", moved, row, says=says)
+        assert shown.far() == {"Orders": state}
+    assert shown.look().pieces[0].tests == 9
+    shown.on.git("merge", "-q", "--ff-only", "next")
+    [one] = shown.look().pieces
+    assert one.state == board.OUT and one.since
+
+
+def test_ready_without_a_reader_waits_and_one_that_nobody_has_to_read_goes_on(
+    lead: Desk, writer: Writer, shown: Board
+) -> None:
+    described(writer).commits()
+    writer.run("say", "It is done", "--ready")
+    assert shown.far() == {"Orders": board.WAITS}
+    lead.run("plan", "--unit", "ORDERS", "--nobody")
+    assert shown.far() == {"Orders": board.READ}
+
+
+def test_what_nobody_has_described_is_only_counted(
+    writer: Writer, shown: Board
+) -> None:
+    writer.run("say", "The query is rewritten")
+    found = shown.look()
+    assert (found.pieces, found.more, found.bare) == ([], 1, ["ORDERS"])
+    described(writer)
+    found = shown.look()
+    assert [one.name for one in found.pieces] == ["Orders"] and not found.more
+
+
+def test_the_list_of_a_person_gives_the_name_and_the_desk_the_newer_words(
+    writer: Writer, shown: Board
+) -> None:
+    names = shown.on.home / "pieces.toml"
+    names.write_text('[[piece]]\nunit = ["ORDERS", "orders-part"]\nname = "The list of orders"\nsays = "It opens"\n')  # fmt: skip
+    shown.set(pieces=str(names))
+    shown.on.look()
+    # The thread is at work and has said nothing yet. Nobody claims to know how far it is.
+    found = shown.look()
+    assert (found.pieces, found.working, found.more) == ([], ["The list of orders"], 0)
+    writer.run("say", "The query is rewritten")
+    described(writer)
+    [one] = shown.look().pieces
+    assert (one.name, one.says) == ("The list of orders", SAYS)
+    assert not shown.look().working
+
+
+def test_a_piece_that_only_stands_in_a_version_is_there_under_its_name(
+    shown: Board,
+) -> None:
+    names = shown.on.home / "pieces.toml"
+    names.write_text('[[piece]]\nunit = "orders-part"\nname = "The list of orders"\nsays = "It opens"\n')  # fmt: skip
+    shown.set(pieces=str(names))
+    commit = shown.on.git("rev-parse", "HEAD")
+    shown.check("next-1", "a" * 40, f"orders-part = {'b' * 12}", f"tidy-up = {'c' * 12}")  # fmt: skip
+    found = shown.look()
+    assert [(one.name, one.state) for one in found.pieces] == [("The list of orders", board.CHECK)]  # fmt: skip
+    assert found.bare == ["tidy-up"]
+    # The next version has the same piece with another commit. It is one piece, and the newest counts.
+    shown.check("next-2", commit, f"orders-part = {commit[:12]}", says="GREEN")
+    assert shown.far() == {"The list of orders": board.OUT}
+
+
+def test_who_has_stopped_is_only_said_if_the_machine_knows_it(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "The query is rewritten")
+    shown.on.look()
+    assert shown.far() == {"Orders": board.BUILT}
+    shown.on.sql("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'mcp:gamma'")  # fmt: skip
+    shown.on.look()
+    assert shown.far() == {"Orders": board.RESTS}
+
+
+def test_what_the_lead_has_dealt_with_goes_when_nobody_goes_on(
+    lead: Desk, writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "Not needed any more")
+    lead.run("take", "ORDERS")
+    shown.on.look()
+    assert shown.far() == {"Orders": board.BUILT}
+    shown.on.sql("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'mcp:gamma'")  # fmt: skip
+    shown.on.look()
+    found = shown.look()
+    assert not found.pieces and not found.more
+
+
+def test_the_board_follows_whoever_leads_now(writer: Writer, shown: Board) -> None:
+    described(writer).run("say", "The query is rewritten")
+    heir = Desk(shown.on, "beta", shown.cap)
+    heir.run("take-over", "mcp:alpha")
+    assert shown.far() == {"Orders": board.BUILT}
+    shown.set(lead="mcp:beta")
+    assert shown.far() == {"Orders": board.BUILT}
+    shown.set(lead="mcp:delta")
+    assert shown.far() == {}
+
+
+# ---- The list of each version -------------------------------------------------------------------------------------------
+
+
+def test_words_of_another_project_never_stand_for_a_piece_of_the_same_name(
+    writer: Writer, shown: Board
+) -> None:
+    writer.run("say", "The query is rewritten")
+    launched(shown.on, "far", "ORDERS · of somebody else", "mcp:delta")
+    far = Desk(shown.on, "far", shown.cap)
+    far.say("--people", "Words from another project")
+    found = shown.look()
+    assert not found.pieces and found.bare == ["ORDERS"]
+    # A second thread that goes on with the same unit for the same lead needs no words of its own.
+    described(writer)
+    launched(shown.on, "next", "ORDERS · goes on", "mcp:alpha")
+    Desk(shown.on, "next", shown.cap).say("I take it from here")
+    assert [one.says for one in shown.look().pieces] == [SAYS]
+
+
+def test_a_line_of_the_list_that_nobody_understands_is_said_and_never_guessed() -> None:
+    own, inside, last = "a" * 12, "b" * 40, "c" * 12
+    text = f"# made by hand\ncommit {'d' * 40}\n\nmoved = {own} > {inside} {last}\nas it was = {own}\n"  # fmt: skip
+    commit, rows, odd = board.pieces_of(text)
+    assert (commit, odd) == ("d" * 40, 0)
+    assert rows == [["moved", own, last], ["as it was", own, own]]
+    for bad in ("no equals", f"= {own}", "short = abc", f"empty = {own} >", f"x = {own} > HEAD", "commit abc"):  # fmt: skip
+        assert board.pieces_of(f"commit {'d' * 40}\n{bad}\n")[1:] == ([], 1)
+
+
+def test_a_check_counts_only_with_a_verdict_about_this_very_commit(
+    shown: Board, later: Callable[[float], None]
+) -> None:
+    def states() -> dict[str, str]:
+        return {one["name"]: one["state"] for one in board.checks(shown.checks, time.time())}  # fmt: skip
+
+    row = f"x = {'b' * 12}"
+    shown.check("next-1", "a" * 40, row)
+    at = shown.check("next-2", "a" * 40, row)
+    shown.says(at, f"GREEN next-2 {'e' * 12} after 9 min\n", ago=120)
+    at = shown.check("next-3", "a" * 40, row)
+    shown.says(at, "NO RESULT: stopped\n", ago=120)
+    shown.check("next-4", "a" * 40, row).rename(shown.checks / "next-4-stopped")
+    (shown.checks / "without-a-list").mkdir()
+    at = shown.check("next-5", "a" * 40, row, says="GREEN")
+    assert states() == {"next-1": board.CHECK, "next-2": board.NONE, "next-3": board.NONE, "next-5": board.GREEN}  # fmt: skip
+    # One that is just being written is no missing one.
+    for text in ("", "  static: FAIL 1 s\n"):
+        shown.says(at, text, ago=5)
+        assert states()["next-5"] == board.CHECK
+    shown.says(at, "", ago=90)
+    assert states()["next-5"] == board.NONE
+    # Between two parts nothing changes there for a while. Only after a long time it has certainly ended.
+    later(30 * 60)
+    assert states()["next-1"] == board.CHECK
+    later(15 * 60)
+    assert states()["next-1"] == board.NONE
+
+
+def test_a_piece_whose_check_had_no_result_waits_for_the_next_one(
+    named: Writer, shown: Board
+) -> None:
+    tip = described(named).commits()
+    named.is_read(tip, "GO")
+    named.hears()
+    at = shown.check("next-1", "a" * 40, f"orders = {tip[:12]}")
+    shown.says(at, "NO RESULT: the PC does not answer\n", ago=120)
+    assert shown.far() == {"Orders": board.READ}
+
+
+def test_git_knows_what_a_newer_version_has_from_the_one_before(shown: Board) -> None:
+    """The first check was ended, because the second has all of it. Its list names only what is new."""
+    names = shown.on.home / "pieces.toml"
+    names.write_text('[[piece]]\nunit = "gate"\nname = "The gate"\nsays = "It opens"\n')
+    shown.set(pieces=str(names))
+    git, commits = shown.on.git, list[str]()
+    git("switch", "-q", "-c", "next")
+    for n in range(2):
+        (shown.on.root / "app.py").write_text(f"N = {n}\n")
+        git("commit", "-qam", f"part {n}")
+        commits.append(git("rev-parse", "HEAD"))
+    git("switch", "-q", "main")
+    at = shown.check("next-1", commits[0], f"gate = {'a' * 12} > {commits[0][:12]}")
+    shown.says(at, "NO RESULT: next-2 has all of it\n", ago=120)
+    assert shown.far() == {"The gate": board.READ}
+    shown.check("next-2", commits[1], f"other = {'b' * 12} > {commits[1][:12]}")
+    assert shown.far() == {"The gate": board.CHECK}
+    # A machine that doesn't have this commit goes by the list.
+    shown.check("next-2", "d" * 40, f"other = {'b' * 12} > {commits[1][:12]}")
+    assert shown.far() == {"The gate": board.READ}
+
+
+def test_an_open_thread_alone_is_no_proof_that_somebody_builds(
+    writer: Writer, shown: Board
+) -> None:
+    names = shown.on.home / "pieces.toml"
+    names.write_text('[[piece]]\nunit = "ORDERS"\nname = "The orders"\nsays = "They open"\n')  # fmt: skip
+    shown.set(pieces=str(names))
+    for state, ago, there in (("running", 0, 1), ("completed", 3600, 1), ("completed", 30 * 3600, 0)):  # fmt: skip
+        shown.on.runs("gamma", state, ago)
+        shown.on.look()
+        found = shown.look()
+        assert (len(found.working), found.pieces) == (there, []), (state, ago)
+
+
+def goes_out(shown: Board, tip: str, name: str = "orders", check: str = "next-1") -> None:  # fmt: skip
+    """This commit goes out as it is, in a version with a green check."""
+    shown.on.git("merge", "-q", "--ff-only", tip)
+    shown.check(check, tip, f"{name} = {tip[:12]}", says="GREEN")
+
+
+def test_what_is_out_stands_there_whatever_its_thread_does_next(
+    writer: Writer, shown: Board, later: Callable[[float], None]
+) -> None:
+    """The thread is no piece. Its next part is one, as soon as somebody says what it is or hands it in."""
+    piece = described(writer)
+    tip = piece.commits()
+    piece.run("say", "Done", "--ready")
+    goes_out(shown, tip)
+    assert shown.far() == {"Orders": board.OUT}
+    shown.run("publish")
+    later(600)
+    piece.run("say", "I begin with the second part")
+    found = shown.look()
+    assert [(one.name, one.state) for one in found.pieces] == [("Orders", board.OUT)]
+    assert (found.more, found.bare) == (1, ["ORDERS"])
+    # The board tells the machines what it lacks, and the writer reads it with the next line.
+    shown.run("publish")
+    shown.on.look()
+    later(200)
+    assert "or what went out before" in piece.run("say", "It goes on")
+    piece.run("say", "--people", "Orders of last year open as well")
+    assert "--people" not in piece.run("say", "It goes on")
+    rows = [(one.state, one.says) for one in shown.look().pieces]
+    # What is out keeps its own words.
+    assert rows == [(board.OUT, SAYS), (board.BUILT, "Orders of last year open as well")]  # fmt: skip
+    # A commit that was handed in is on its way, whatever was said about it.
+    piece.commits()
+    piece.run("say", "The second part", "--ready")
+    assert [one.state for one in shown.look().pieces] == [board.OUT, board.WAITS]
+
+
+def test_two_names_of_one_piece_are_one_and_the_newest_version_counts(
+    shown: Board,
+) -> None:
+    names = shown.on.home / "pieces.toml"
+    names.write_text('[[piece]]\nunit = ["guard", "guard-2"]\nname = "The guard"\nsays = "It looks"\n')  # fmt: skip
+    shown.set(pieces=str(names))
+    git, tips = shown.on.git, list[str]()
+    for n in range(3):
+        (shown.on.root / "app.py").write_text(f"N = {n}\n")
+        git("commit", "-qam", f"part {n}")
+        tips.append(git("rev-parse", "HEAD"))
+    git("branch", "next")
+    git("reset", "-q", "--hard", tips[1])
+    shown.check("next-1", tips[0], f"guard = {tips[0][:12]}", says="GREEN")
+    shown.check("next-2", tips[1], f"guard-2 = {tips[1][:12]}", says="GREEN")
+    shown.check("next-3", tips[2], f"guard = {tips[2][:12]}")
+    assert [one.state for one in shown.look().pieces] == [board.OUT, board.CHECK]
+    # A red one that was repaired since is no longer on its way.
+    shown.check("next-0", "a" * 40, f"guard-2 = {'b' * 12}", says="RED")
+    old = time.time() - 3600
+    os.utime(shown.checks / "next-0" / "verdict.txt", times=(old, old))
+    assert [one.state for one in shown.look().pieces] == [board.OUT, board.CHECK]
+
+
+def test_the_lead_reads_first_what_they_have_and_what_comes_next(shown: Board) -> None:
+    now = time.time()
+    pieces = [
+        *(board.Piece("", "Alpha", SAYS, board.GREEN, now, tests=19681) for _ in "ab"),
+        board.Piece("", "Beta", SAYS, board.BACK, now, 1, 3),
+    ]
+    empty = board.Board(now, pieces, [], 0, 0, [], 0, [], [], {})
+    page = board_page.draw(_chosen(shown), empty)
+    assert page.count("19,681 tests passed, goes out soon.") == 1
+    assert "1 came back" in page and 'href="#hb-back"' in page and 'id="hb-back"' in page  # fmt: skip
+    page = board_page.draw(_chosen(shown), empty._replace(held=now + 3600))
+    assert re.search(r"19,681 tests passed, goes out after <time[^>]*>[\d: \w]+</time>\.", page)  # fmt: skip
+    two = [pieces[0], pieces[1]._replace(tests=0)]
+    page = board_page.draw(_chosen(shown), empty._replace(pieces=two))
+    assert page.count("goes out soon</span>") == 2
+
+
+def test_one_question_to_git_for_any_number_of_pieces(
+    shown: Board, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, ...]] = []
+    real = calm_git.look
+
+    def look(repo: Path, *args: str, **more: Any) -> bytes:
+        asked.append(args)
+        return real(repo, *args, **more)
+
+    monkeypatch.setattr(calm_git, "look", look)
+    commit = shown.on.git("rev-parse", "HEAD")
+    counts: list[int] = []
+    for many in (1, 150):
+        rows = [f"piece {n} = {n:012x} > {commit[:12]}" for n in range(many)]
+        shown.check("next-1", commit, *rows, says="GREEN")
+        asked.clear()
+        assert shown.look().more + shown.look().earlier == many
+        counts.append(len(asked))
+    assert counts[0] == counts[1]
+
+
+# ---- Other machines -----------------------------------------------------------------------------------------------------
+
+
+def test_a_writer_and_a_check_on_another_machine_are_on_the_same_board(
+    shown: Board,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,  # fmt: skip
+) -> None:
+    two = another("two")
+    two.thread("gamma")
+    launched(two, "delta", "ORDERS · the list", "mcp:alpha", shown.on.id)
+    shown.on.look()
+    two.look()
+    shown.on.meets(two)
+    far = Desk(two, "delta", capsys)
+    # Over there the writer hears that people see this piece only as a number.
+    said = far.say("The query is rewritten")
+    assert "harness desk say --people" in said
+    far.say("--people", SAYS)
+    assert "harness desk say --people" not in far.say("It holds")
+    checks = two.home / "checks" / "next-1"
+    checks.mkdir(parents=True)
+    (checks / "pieces.txt").write_text(f"commit {'a' * 40}\nparts = {'b' * 12}\n")
+    settings = two.config.config / "board.toml"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(f'checks = "{checks.parent}"\n')
+    two.look()
+    shown.on.meets(two)
+    found = shown.look()
+    assert [(one.name, one.state) for one in found.pieces] == [("Orders", board.BUILT)]
+    assert found.bare == ["parts"]
+
+
+def test_what_a_machine_says_in_another_form_takes_nothing_from_the_rest() -> None:
+    good: dict[str, Any] = {"name": "next-1", "commit": "a" * 40, "state": "check", "at": 5, "odd": 0, "tests": 3, "pieces": [["x", "b" * 12, "c" * 12], ["y", "no", "z"], 7]}  # fmt: skip
+    said: dict[str, Any] = {
+        "said": [
+            {"thread": "mcp:x", "unit": "A", "text": 'one\n"two"', "at": 1},
+            {"thread": "a b", "unit": "A", "text": "", "at": 1},
+            5,
+        ],  # fmt: skip
+        "checks": [good, {**good, "commit": "; rm"}, {**good, "state": "fine"}, {}],
+        "shows": [["m\tmcp:l", ["A", "B"], ["C"], 7], ["m\tno id;", [], [], 7]],
+        "newer": [1],
+    }
+    found = neighbours_list._board(said)  # pyright: ignore[reportPrivateUsage]
+    assert [row["text"] for row in found["said"]] == ["one 'two'"]
+    assert [row["pieces"] for row in found["checks"]] == [[["x", "b" * 12, "c" * 12]]]
+    assert (
+        found["shows"] == [["m\tmcp:l", ["A", "B"], ["C"], 7]] and "newer" not in found
+    )
+    # An older harness says nothing of it, and one in a form of its own nothing that counts.
+    assert neighbours_list._board({}) == {}  # pyright: ignore[reportPrivateUsage]
+    assert neighbours_list._board({"said": 3}) == {}  # pyright: ignore[reportPrivateUsage]
+
+
+# ---- What stands on the page --------------------------------------------------------------------------------------------
+
+
+def test_nothing_that_agents_say_to_each_other_is_on_the_page(
+    named: Writer, shown: Board
+) -> None:
+    piece = described(named)
+    piece.commits()
+    piece.run("say", "inner words of a line", "--ready", "--unchecked", "inner gap", "--file", "/inner/file.md")  # fmt: skip
+    piece.run("say", "--stuck", "inner trouble")
+    launched(shown.on, "other", "SECOND · inner title", "mcp:alpha")
+    Desk(shown.on, "other", shown.cap).say("inner report")
+    shown.run("publish")
+    page = shown.page()
+    assert SAYS in page and "1 more piece that nobody has described" in page
+    for inner in ("inner", "SECOND", "gamma", "mcp:", shown.on.id, "claude", "neon"):
+        assert inner not in page.replace("innerHTML", "")
+
+
+def test_words_are_shown_as_words(writer: Writer, shown: Board) -> None:
+    writer.run("say", "--people", "<img src=x onerror=alert(1)> & more")
+    writer.run("say", "It goes on", "--unit", "ORDERS")
+    page = board_page.draw(_chosen(shown), shown.look())
+    assert "&lt;img src=x onerror=alert(1)&gt; &amp; more" in page and "<img" not in page  # fmt: skip
+
+
+def _chosen(shown: Board) -> board.Settings:
+    shown.on.here()
+    chosen = board.settings(shown.on.config)
+    assert chosen
+    return chosen
+
+
+def test_every_state_has_its_words_and_the_numbers_add_up(shown: Board) -> None:
+    now = time.time()
+    pieces = [board.Piece(state, f"Piece {state}", SAYS, state, now - 60, 2, 3) for state in board.WAY]  # fmt: skip
+    quiet = [board.Quiet(now + 60, now + 120, False)]
+    found = board.Board(now, pieces, ["The <b>vault"], 2, 1, quiet, 0, [], [], {})
+    page = board_page.draw(_chosen(shown), found)
+    for state in board.WAY:
+        assert board_page.WORDS[state][0] in page and f"Piece {state}" in page
+    assert sum(map(int, re.findall(r"<b>(\d+)</b>", page))) == len(board.WAY)
+    assert "2 more pieces that nobody has described in plain words yet." in page
+    assert "1 more has gone out" in page
+    assert "without a word yet on how far: The &lt;b&gt;vault." in page
+
+
+def test_a_private_name_never_goes_out_and_holds_up_only_its_own_piece(
+    writer: Writer, shown: Board, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer.run("say", "The query is rewritten")
+    described(writer)
+    # Where the list of names is, the sentence is refused at once.
+    refused = writer.run("say", "--people", f"The orders of {PRIVATE}", ok=False)
+    assert "private name" in refused and PRIVATE not in refused
+    launched(shown.on, "other", "SECOND · part", "mcp:alpha")
+    second = Desk(shown.on, "other", shown.cap)
+    second.say("It goes on")
+
+    # A machine without the list lets it through, so the one that publishes looks again.
+    def fits(text: str) -> str:
+        return text
+
+    monkeypatch.setattr(board, "fits", fits)
+    second.say("--people", f"The orders of {PRIVATE}")
+    out = shown.run("publish")
+    page = shown.page()
+    assert SAYS in page and "1 more piece that nobody" in page
+    assert PRIVATE not in page + out + "".join(shown.told())
+    assert ["SECOND" in one and "denylist:L1" in one for one in shown.told()] == [True]
+    second.say("--people", "The orders of a garden")
+    shown.run("publish")
+    assert "The orders of a garden" in shown.page()
+    assert shown.told() == ["The page renews itself again."]
+
+
+def test_without_the_list_of_private_names_nothing_goes_out(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer)
+    paths.resolve().leak_denylist.write_text("# nothing\n")
+    assert "list of private names" in shown.run("publish", ok=False)
+    paths.resolve().leak_denylist.unlink()
+    assert "list of private names" in shown.run("publish", ok=False)
+    assert not shown.colophon.calls and not shown.colophon.ran
+
+
+# ---- Where it goes ------------------------------------------------------------------------------------------------------
+
+
+def test_it_goes_out_when_something_has_moved_and_as_a_sign_of_life(
+    writer: Writer, shown: Board, later: Callable[[float], None]
+) -> None:
+    described(writer).run("say", "It goes on")
+    assert "Sent, version 1" in shown.run("publish", "--due")
+    assert shown.colophon.sites["our-board"]["visibility"] == "private"
+    assert "Nothing has moved" in shown.run("publish", "--due")
+    # Whoever builds says a new word every few minutes. That alone is no reason for a new version.
+    later(600)
+    writer.run("say", "It still goes on")
+    assert "Nothing has moved" in shown.run("publish", "--due")
+    shown.run("publish")
+    writer.commits()
+    writer.run("say", "Done", "--ready")
+    assert "ten minutes" in shown.run("publish", "--due") and shown.versions == 2
+    later(600)
+    assert "Sent, version 3" in shown.run("publish", "--due")
+    assert "Finished, waits for a reader" in shown.page()
+    # What nobody has touched is sent once in two hours, so that the page can say if something holds it up.
+    later(3600)
+    shown.run("publish", "--due")
+    assert shown.versions == 3
+    later(3600)
+    shown.run("publish", "--due")
+    assert shown.versions == 4 and not shown.told()
+
+
+def test_a_look_that_sends_nothing_asks_colophon_nothing(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.run("publish")
+    shown.colophon.calls.clear()
+    shown.run("publish", "--due")
+    assert not shown.colophon.calls and len(shown.colophon.ran) == 1
+
+
+def test_a_version_of_somebody_else_stays_until_a_person_says_so(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    page = {"index.html": b'<html><head><meta charset="utf-8"></head>By hand</html>'}
+    for _ in range(2):
+        shown.colophon.store("our-board", "By hand", "private", page)
+    out = shown.run("publish", ok=False)
+    assert "version 2" in out and "--replaces 2" in out and not shown.colophon.ran
+    # The number of another version is no word about this one.
+    shown.run("publish", "--replaces", "1", ok=False)
+    shown.run("publish", ok=False)
+    assert len(shown.told()) == 1 and "--replaces 2" in shown.told()[0]
+    assert "Sent, version 3" in shown.run("publish", "--replaces", "2")
+    assert shown.colophon.sites["our-board"]["name"] == "By hand"
+    assert shown.told() == ["The page renews itself again."]
+    shown.run("publish")
+    # Later somebody writes over it. That one stays too.
+    shown.colophon.store("our-board", "By hand", "private", page)
+    shown.run("publish", ok=False)
+    assert "By hand" in shown.page()
+
+
+def test_the_board_only_goes_to_a_private_page_that_is_there(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.run("publish")
+    site = shown.colophon.sites["our-board"]
+    for wider in ("unlisted", "public", "password", "restricted"):
+        site["visibility"] = wider
+        assert wider in shown.run("publish", ok=False)
+    assert site["visibility"] == "restricted" and shown.versions == 1
+    del shown.colophon.sites["our-board"]
+    assert "no longer there" in shown.run("publish", ok=False)
+    assert not shown.colophon.sites
+
+
+def test_a_page_that_is_open_from_outside_is_said_at_once(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.colophon.door = {"status": 200, "body": b"open"}
+    for _ in range(2):
+        assert "Signed out" in shown.run("publish", ok=False)
+        assert "Signed out" in shown.told()[0]
+    shown.colophon.door = {}
+    shown.run("publish", "--due", ok=True)
+
+
+def test_the_key_of_another_workspace_sends_nothing(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.set(workspace="meadow")
+    out = shown.run("publish", ok=False)
+    assert "garden" in out and "meadow" in out and not shown.colophon.ran
+
+
+@pytest.mark.parametrize("moment", ["before the publish is stored", "after the publish is stored"])  # fmt: skip
+def test_a_send_whose_answer_never_came_is_recognised_by_its_content(
+    writer: Writer, shown: Board, moment: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.run("publish")
+    writer.commits()
+    writer.run("say", "Done", "--ready")
+    stops = [moment]
+
+    def at(now: str) -> None:
+        if now in stops:
+            stops.clear()
+            raise ConnectionError
+
+    shown.colophon.at = at
+    real = walks.Service.site
+
+    def site(service: walks.Service, slug: str) -> Any:
+        # Right after the send, Colophon can't be asked either.
+        if not stops and shown.colophon.ran[1:]:
+            raise Stop("Colophon does not answer.")
+        return real(service, slug)
+
+    monkeypatch.setattr(walks.Service, "site", site)
+    shown.run("publish", ok=False)
+    monkeypatch.setattr(walks.Service, "site", real)
+    arrived = moment.startswith("after")
+    assert shown.versions == (2 if arrived else 1)
+    assert "Sent, version" in shown.run("publish") and shown.versions == (3 if arrived else 2)  # fmt: skip
+    assert "Finished, waits" in shown.page()
+
+
+def test_a_colophon_that_is_down_is_tried_less_often_and_named_after_an_hour(
+    writer: Writer, shown: Board, later: Callable[[float], None]
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.colophon.replies["whoami"] = 503, b"{}"
+    shown.run("publish", "--due", ok=False)
+    tries = len(shown.colophon.calls)
+    for _ in range(4):
+        shown.run("publish", "--due", ok=len(shown.colophon.calls) == tries)
+    later(3600)
+    assert not shown.told()
+    shown.run("publish", "--due", ok=False)
+    shown.run("publish", ok=False)
+    assert len(shown.told()) == 1 and "does not answer" in shown.told()[0]
+    del shown.colophon.replies["whoami"]
+    later(3600)
+    shown.run("publish", "--due")
+    assert shown.told() == ["The page renews itself again."]
+    # The board is no piece of its own board.
+    assert [one.name for one in shown.look().pieces] == ["Orders"]
+
+
+def test_somebody_who_publishes_in_the_same_second_is_named(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.run("publish")
+    page = {"index.html": b'<html><head><meta charset="utf-8"></head>By hand</html>'}
+
+    def at(now: str) -> None:
+        if now == "before the publish is stored":
+            shown.colophon.store("our-board", "By hand", "private", page)
+
+    shown.colophon.at = at
+    out = shown.run("publish")
+    assert "version 2 is still there" in out and "version 2" in shown.told()[0]
+
+
+def test_a_note_that_cannot_be_read_is_never_taken_for_none(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    shown.run("publish")
+    at = shown.on.config.state / "board" / "our-board.json"
+    at.write_text("{ half")
+    assert str(at) in shown.run("publish", ok=False) and shown.versions == 1
+    at.unlink()
+    assert "--replaces 1" in shown.run("publish", ok=False)
+
+
+# ---- Quiet times --------------------------------------------------------------------------------------------------------
+
+
+def _stamp(shown: Board, seconds: float) -> str:
+    from datetime import datetime
+
+    return datetime.fromtimestamp(time.time() + seconds, _chosen(shown).zone).strftime("%Y-%m-%d %H:%M")  # fmt: skip
+
+
+def test_in_a_quiet_time_nothing_is_touched(writer: Writer, shown: Board) -> None:
+    described(writer).run("say", "It goes on")
+    times = shown.on.home / "quiet.tsv"
+    # Two that touch are one, and nothing is begun right before one.
+    first, middle, last = (_stamp(shown, at) for at in (180, 3600, 7200))
+    times.write_text(f"# for people\n{middle}\t{last}\n{first}\t{middle}\tthe walk\n")
+    shown.set(quiet=str(times))
+    before = {one: one.stat().st_mtime_ns for one in shown.on.config.state.rglob("*")}
+    out = shown.run("publish", "--due")
+    assert "Quiet until" in out and last[-5:] in out and "walk" not in out
+    assert "Quiet until" in shown.run("publish")
+    after = {one: one.stat().st_mtime_ns for one in shown.on.config.state.rglob("*")}
+    assert before == after and not shown.colophon.calls and not shown.colophon.ran
+
+
+def test_a_quiet_time_for_versions_alone_does_not_silence_the_board(
+    writer: Writer, shown: Board
+) -> None:
+    piece = described(writer)
+    tip = piece.commits()
+    piece.run("say", "Done", "--ready")
+    shown.check("next-1", tip, f"orders = {tip[:12]}", says="GREEN")
+    times = shown.on.home / "quiet.tsv"
+    begin, end = _stamp(shown, -3600), _stamp(shown, 7200)
+    times.write_text(f"{begin}\t{end}\ta release of others\tboard\n")
+    shown.set(quiet=str(times))
+    assert "Sent, version 1" in shown.run("publish")
+    page = shown.page()
+    assert re.search(rf"9 tests passed, goes out after <time[^>]*>[^<]*{end[-5:]}<", page)  # fmt: skip
+    assert 'data-quiet="[]"' in page
+    # Only this very word lets it go on.
+    times.write_text(f"{begin}\t{end}\ta release of others\tthe board\n")
+    assert "Quiet until" in shown.run("publish")
+
+
+def test_the_page_knows_the_quiet_times_ahead_and_not_what_they_are_for(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    times = shown.on.home / "quiet.tsv"
+    begin, end = _stamp(shown, 3600), _stamp(shown, 7200)
+    past = _stamp(shown, -7200), _stamp(shown, -3600)
+    times.write_text(f"{begin}\t{end}\ta deletion\n{past[0]}\t{past[1]}\tover\n")
+    shown.set(quiet=str(times))
+    shown.run("publish")
+    page = shown.page()
+    [quiet] = re.findall(r'data-quiet="([^"]*)"', page)
+    [[_, _, until]] = json.loads(quiet.replace("&quot;", '"'))
+    assert until.endswith(end[-5:]) and "deletion" not in page
+
+
+@pytest.mark.parametrize("text", ["tomorrow\tnoon\n", "2026-12-26 00:30\n", "2026-12-26 25:00\t2026-12-26 26:00\n"])  # fmt: skip
+def test_a_quiet_time_that_nobody_understands_keeps_everything_quiet(
+    writer: Writer, shown: Board, text: str
+) -> None:
+    described(writer).run("say", "It goes on")
+    times = shown.on.home / "quiet.tsv"
+    shown.set(quiet=str(times))
+    assert "nothing goes out" in shown.run("publish", ok=False)
+    times.write_text(text)
+    assert "nothing goes out" in shown.run("publish", ok=False)
+    assert not shown.colophon.calls and not shown.colophon.ran
+
+
+# ---- The page of a project ----------------------------------------------------------------------------------------------
+
+OWN = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Ours</title></head><body>
+<a href="https://example.org/x">x</a><a href="#map">map</a><svg id="map"></svg>
+{board_page.BEGIN}the old board{board_page.END}
+<script src="data.js"></script></body></html>"""
+
+
+def test_a_page_of_ones_own_keeps_all_but_the_place_of_the_board(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+    folder = shown.on.home / "page"
+    folder.mkdir()
+    (folder / "index.html").write_text(OWN)
+    (folder / "data.js").write_text("const MAP = 1;\n")
+    (folder / "notes.txt").write_text(f"about {PRIVATE}")
+    shown.set(page=str(folder))
+    shown.run("publish")
+    sent = shown.colophon.live("our-board")
+    assert set(sent) == {"index.html", "data.js"}
+    page = sent["index.html"].decode()
+    assert '<svg id="map"></svg>' in page and SAYS in page and "the old board" not in page  # fmt: skip
+    assert page.count(board_page.BEGIN) == page.count(board_page.END) == 1
+    # Whoever changes the page changes what goes out next. A private name in it stops all of it.
+    (folder / "data.js").write_text("const MAP = 2;\n")
+    shown.run("publish")
+    assert shown.colophon.live("our-board")["data.js"] == b"const MAP = 2;\n"
+    (folder / "data.js").write_text(f"const MAP = 2;\nconst WHO = '{PRIVATE}';\n")
+    out = shown.run("publish", ok=False)
+    assert "data.js line 2" in out and PRIVATE not in out and shown.versions == 2
+
+
+@pytest.mark.parametrize("spoil", ["no place", "two places", "turned round", "lost file", "outside", "link"])  # fmt: skip
+def test_a_page_without_a_place_or_with_a_lost_file_stays_here(
+    writer: Writer, shown: Board, spoil: str
+) -> None:
+    folder = shown.on.home / "page"
+    folder.mkdir()
+    (shown.on.home / "secret.js").write_text("x")
+    (folder / "data.js").write_text("const MAP = 1;\n")
+    begin, end = board_page.BEGIN, board_page.END
+    text = {
+        **{"no place": OWN.replace(begin, ""), "two places": OWN + begin + end},
+        "turned round": OWN.replace(begin, "@").replace(end, begin).replace("@", end),
+        "lost file": OWN.replace("data.js", "gone.js"),
+        "outside": OWN.replace("data.js", "../secret.js"),
+        "link": OWN.replace("data.js", "link.js"),
+    }[spoil]
+    (folder / "link.js").symlink_to(shown.on.home / "secret.js")
+    (folder / "index.html").write_text(text)
+    shown.set(page=str(folder))
+    out = shown.run("publish", ok=False)
+    assert "NOT SENT" in out and not shown.colophon.ran
+
+
+# ---- Settings, command and timer ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "says"),
+    [
+        ("address = 7\n", "in quotes"),
+        ('adress = "x"\n', "nobody knows adress"),
+        ('address = "a b"\nworkspace = "w"\nlead = "x"\n', "last part"),
+        ('address = "board"\nworkspace = "w"\n', "needs lead"),
+        ('checks = "here"\n', "begins with"),
+        ('time_zone = "Moon/Base"\n', "Europe/Berlin"),
+        ('out = "--exec=x"\n', "a branch"),
+        ("half", "can't be read"),
+    ],
+)
+def test_settings_that_nobody_understands_are_refused_with_the_reason(
+    shown: Board, text: str, says: str
+) -> None:
+    shown.file.write_text(text)
+    with pytest.raises(No) as caught:
+        board.settings(shown.on.config)
+    assert says in caught.value.said
+    assert says in shown.run(ok=False)
+
+
+def test_a_lead_sees_what_is_missing_and_a_machine_without_a_board_says_how(
+    writer: Writer, shown: Board
+) -> None:
+    writer.run("say", "It goes on")
+    out = shown.run()
+    assert "nobody has said for people what they are: ORDERS" in out and "Nothing was sent" in out  # fmt: skip
+    assert (shown.on.config.state / "board/preview/index.html").is_file()
+    shown.set(out="no-such-branch")
+    assert "no piece is shown as out" in shown.run()
+    shown.file.write_text(f'checks = "{shown.checks}"\n')
+    shown.check("next-1", "a" * 40, "what?", f"x = {'b' * 12}")
+    assert "next-1: check, 1 pieces, 1 lines that can't be understood" in shown.run()
+    assert "No board is set up" in shown.run("publish", ok=False)
+    shown.file.unlink()
+    assert "docs/board.md" in shown.run(ok=False)
+    # Nobody has a board here, so nobody is asked for a sentence.
+    shown.on.look()
+    assert "--people" not in writer.run("say", "It goes on")
+
+
+def test_wrong_settings_take_away_no_words_and_the_publisher_reads_of_them(
+    writer: Writer, shown: Board
+) -> None:
+    described(writer)
+    good = shown.file.read_text()
+    shown.file.write_text('checks = "somewhere"\n')
+    said = board.everywhere(shown.on.config, time.time())
+    assert [row["text"] for row in said["said"]] == [SAYS] and "begins with" in said["wrong"]  # fmt: skip
+    shown.file.write_text(good)
+    shutil.rmtree(shown.checks)
+    assert "its checks can't be read" in "".join(shown.look().trouble)
+
+
+def test_a_run_that_colophon_holds_up_ends_before_a_quiet_time(
+    writer: Writer, shown: Board, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    described(writer).run("say", "It goes on")
+    monkeypatch.setattr(board_send, "WHOLE_S", 0.3)
+    assert board_send.WHOLE_S < board.AHEAD_S
+
+    def pause(service: walks.Service, seconds: float) -> None:
+        time.sleep(0.05)
+
+    monkeypatch.setattr(walks.Service, "pause", pause)
+    shown.colophon.busy = 1000
+    assert "four minutes" in shown.run("publish", ok=False)
+    assert not shown.colophon.ran
+
+
+def test_a_machine_without_a_board_says_nothing_of_one(one: Machine) -> None:
+    said = board.everywhere(one.config, time.time())
+    assert said == {"said": [], "checks": [], "shows": [], "wrong": ""}
+
+
+def test_the_timer_calls_the_installed_harness_and_goes_again(
+    shown: Board, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log, bin_ = tmp_path / "log", tmp_path / "bin"
+    bin_.mkdir()
+    program = bin_ / "systemctl"
+    program.write_text(
+        f'#!/bin/sh\necho "$@" >> {log}\ncase "$*" in\n'
+        f"*enable\\ --now*) touch {tmp_path}/on;;\n*disable*) rm -f {tmp_path}/on;;\n"
+        f"*is-enabled*) [ -e {tmp_path}/on ] && echo enabled || echo disabled;;\n"
+        f"*is-active*.service*) echo inactive;;\n"
+        f"*is-active*) [ -e {tmp_path}/on ] && echo active || echo inactive;;\nesac\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
+    assert "Only the installed harness" in shown.run("on", ok=False)
+
+    def yes(*_: object) -> bool:
+        return True
+
+    monkeypatch.setattr(board_timer, "runs_from_installed", yes)
+    shown.run("on")
+    shown.run("on")
+    assert board_timer.state() == "on"
+    folder = shown.on.home / ".config/systemd/user"
+    service = (folder / board_timer.SERVICE).read_text()
+    assert '/.local/bin/harness" desk board publish --due\n' in service
+    assert "OnCalendar=*:0/10" in (folder / board_timer.TIMER).read_text()
+    assert "It goes out by itself." in shown.run()
+    (folder / board_timer.TIMER).write_text(board_timer._MARK + "\nold\n")  # pyright: ignore[reportPrivateUsage]
+    assert board_timer.state() == "old"
+    assert "stays as it is" in shown.run("off") and not list(folder.iterdir())
+    assert "wasn't on" in shown.run("off")
+    (folder / board_timer.TIMER).write_text("[Timer]\n")
+    assert "isn't ours" in shown.run("on", ok=False)
+    shutil.rmtree(folder)
+
+
+def test_a_thread_without_t3_has_no_board(
+    shown: Board, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nowhere() -> str:
+        return ""
+
+    monkeypatch.setattr(threads, "machine", nowhere)
+    chosen = _chosen_without(shown)
+    with pytest.raises(No) as caught:
+        board.look(shown.on.config, chosen, {}, time.time())
+    assert "no T3 here" in caught.value.said
+
+
+def _chosen_without(shown: Board) -> board.Settings:
+    shown.set(lead_at="environment-one")
+    return _chosen(shown)
