@@ -210,7 +210,10 @@ At `pre-push` the hook reads finished outgoing commits, branch and tag
 names, annotated tags and metadata. It catches skipped commits even if a
 later commit removed the finding. Changes inherited from a merge parent
 are checked in the source commits. A value already in the old side of
-the same change is allowed. A first push to a known remote uses its
+the same change is allowed. After a machine whose clock was behind has made
+commits, Git also names some that the remote has already. What is found in
+those stops nothing, unless Git can't tell that they are there.
+A first push to a known remote uses its
 tracking refs to narrow the history only if Git fetches from the same
 place it pushes to. An HTTPS and SSH address can name the same place.
 Each push address is remembered separately. Once a remote has used

@@ -126,10 +126,10 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/leak/repository.py" = [
   "tests/test_land_range.py", "packages/harness-core/tests/leak/test_leak_git.py",
-  "tests/test_removal_candidates.py",
+  "tests/test_removal_candidates.py", "tests/test_what_goes_out.py", "tests/test_only_the_parents_decide.py",
 ]
 "packages/harness-core/src/harness_core/leak/review.py" = [
-  "tests/test_workspace_leak_policy.py", "tests/test_land_range.py",
+  "tests/test_workspace_leak_policy.py", "tests/test_land_range.py", "tests/test_what_goes_out.py",
 ]
 "packages/harness-core/src/harness_core/locks.py" = [
   "tests/test_folder_around.py",

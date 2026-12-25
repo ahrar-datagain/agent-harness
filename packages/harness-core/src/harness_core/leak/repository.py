@@ -6,9 +6,9 @@ import signal
 import subprocess
 import tarfile
 import time
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Final
@@ -38,6 +38,7 @@ def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """
     return dict(os.environ if env is None else env) | {
         "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_GRAFT_FILE": os.devnull,
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_TERMINAL_PROMPT": "0",
     }
@@ -121,6 +122,53 @@ def oid(value: str) -> str:
 
 def lines(ids: Sequence[str]) -> bytes:
     return "".join(i + "\n" for i in ids).encode("ascii")
+
+
+# With more than these it is quicker to read the whole history once than to compare each with all others.
+_FEW: Final = 16
+
+
+def overlooked(
+    ask: Callable[..., bytes],
+    above: Mapping[str, Sequence[str]],
+    without: Collection[str],
+) -> set[str]:
+    """Those of these commits that `without` has after all. `above` is what Git says it lacks, each with its parents.
+
+    Only the parents decide what a history has. But what Git leaves out of one (`^x`, `a..b`, `--not`) goes by the
+    dates of the commits. After a clock that was behind it stops too early, and names commits that are there. So
+    whoever leaves something out asks in here as well. On almost every day nothing comes back.
+
+    What comes back stands in the whole history of `without`, so nothing is taken for published that is not. Git is
+    asked by `ask`, which raises if there is no answer. If neither question has one, this raises too.
+    """
+    # What is below a commit that is there is there too. So if none of the lowest is, none of them is.
+    low = [c for c, parents in above.items() if above.keys().isdisjoint(parents)]
+    if not low or not without:
+        return set()
+
+    def none() -> bool:
+        """Git compares each with all others here, and goes by the parents."""
+        said = ask("merge-base", "--independent", *without, *low)
+        return {*low} <= {*said.decode("ascii").split()}
+
+    def some() -> set[str]:
+        """Where Git leaves out nothing, no date counts."""
+        whole = ask("rev-list", "--stdin", data=lines([*without]))
+        return above.keys() & {*whole.decode("ascii").split()}
+
+    if len(low) + len(without) <= _FEW:
+        with suppress(HarnessError):
+            if none():
+                return set()
+        return some()
+    try:
+        return some()
+    except HarnessError:
+        # Git can have lost a commit far below, where this question does not go.
+        if none():
+            return set()
+        raise
 
 
 @dataclass(frozen=True)
@@ -342,11 +390,13 @@ class Repository:
         # With multiple exclusions a walk from the tip is a safe superset.
         if selection.range_hint and len(exclude) == 1:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
-        selection.commits = (
-            self.run("rev-list", "--stdin", data=lines(roots + exclude))
-            .decode()
-            .splitlines()
+        named = self.run(
+            "rev-list", "--parents", "--stdin", data=lines(roots + exclude)
         )
+        rows = map(str.split, named.decode().splitlines())
+        selection.parents = {commit: parents for commit, *parents in rows}
+        selection.without = [one.removeprefix("^") for one in exclude]
+        selection.commits = [*selection.parents]
         if selection.commits:
             raw = self.run(
                 "diff-tree",
@@ -359,6 +409,24 @@ class Repository:
             )
             selection.parse(raw)
         return selection
+
+    def exactly(self, selection: Selection) -> Selection:
+        """The same range, without what the published side of it has after all. If nothing is, the very same.
+
+        After a clock that was behind Git names such commits too, and then they are looked through as well. That
+        does no harm as long as nothing is found, so a scan asks this only after that. In doubt they all stay.
+        """
+        try:
+            known = overlooked(self.run, selection.parents, selection.without)
+        except HarnessError:
+            return selection
+        if not known:
+            return selection
+        return replace(
+            selection,
+            commits=[c for c in selection.commits if c not in known],
+            changes={c: x for c, x in selection.changes.items() if c not in known},
+        )
 
     def commit_range(self, expr: str) -> Selection:
         parts = expr.split("..")
@@ -382,6 +450,7 @@ class Repository:
 class Change:
     before: list[BlobRef] = field(default_factory=list[BlobRef])
     after: list[BlobRef] = field(default_factory=list[BlobRef])
+    gitlinks: list[str] = field(default_factory=list[str])
 
 
 @dataclass
@@ -389,10 +458,16 @@ class Selection:
     range_hint: str = ""
     changes: dict[str, Change] = field(default_factory=dict[str, Change])
     commits: list[str] = field(default_factory=list[str])
+    # Of these commits, and what was left out of the range, which is published.
+    parents: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    without: list[str] = field(default_factory=list[str])
     tags: list[str] = field(default_factory=list[str])
     refs: list[str] = field(default_factory=list[str])
     direct: list[BlobRef] = field(default_factory=list[BlobRef])
-    gitlinks: list[str] = field(default_factory=list[str])
+
+    @property
+    def gitlinks(self) -> list[str]:
+        return [path for change in self.changes.values() for path in change.gitlinks]
 
     def parse(self, raw: bytes) -> None:
         """N parent modes, result mode, N old IDs, result ID, status and raw path."""
@@ -414,7 +489,7 @@ class Selection:
                 if mode not in ("000000", "160000"):
                     change.before.append(BlobRef(path, oid(value)))
             if fields[n] == "160000":
-                self.gitlinks.append(path)
+                change.gitlinks.append(path)
             elif fields[n] != "000000":
                 change.after.append(BlobRef(path, oid(fields[-2])))
 

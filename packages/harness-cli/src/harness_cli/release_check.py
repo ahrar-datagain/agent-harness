@@ -378,7 +378,7 @@ def history(
     repo: Repository, base: str, candidate: str, rules: leak.Ruleset
 ) -> tuple[list[str], tuple[NewIdentity, ...]]:
     """Strict range review without the daily hook's approvals, baseline or disk cache."""
-    selection = repo.commit_range(f"{base}..{candidate}")
+    selection = repo.exactly(repo.commit_range(f"{base}..{candidate}"))
     identities = new_identities(repo, candidate, selection.commits)
     review = Review(repo, rules, State(strict=True), {}, None)
     proof = review.state.evidence()

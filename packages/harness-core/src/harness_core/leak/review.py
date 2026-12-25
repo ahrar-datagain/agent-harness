@@ -91,6 +91,11 @@ class Review:
         ]
 
     def inspect(self, selection: Selection, *, use_cache: bool = True) -> list[Match]:
+        found = self._inspect(selection, use_cache)
+        exact = self.repo.exactly(selection) if found else selection
+        return found if exact is selection else self._inspect(exact, use_cache)
+
+    def _inspect(self, selection: Selection, use_cache: bool) -> list[Match]:
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
             cache = cache_for(stack) if use_cache else None

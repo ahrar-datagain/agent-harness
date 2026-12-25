@@ -14,12 +14,14 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, Final, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import git_version, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
+from harness_core.leak import repository
 from harness_core.leak.repository import git, lines, oid
 from harness_core.processes import finish_group
 from harness_core.skills import tree
@@ -590,49 +592,11 @@ def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
     return [ref for ref in asked if ref in having]
 
 
-# With more than these it is quicker to read the whole history once than to compare each with all others.
-_FEW: Final = 16
-
-
 def overlooked(
     repo: Path, above: Mapping[str, Sequence[str]], without: Collection[str]
 ) -> set[str]:
-    """Those of these commits that `without` has after all. `above` is what Git says it lacks, each with its parents.
-
-    Only the parents decide what a history has. But what Git leaves out of one (`^x`, `a..b`, `--not`) goes by the
-    dates of the commits. After a clock that was behind it stops too early, and names commits that are there. So
-    whoever leaves something out asks in here as well. On almost every day nothing comes back.
-
-    What comes back stands in the whole history of `without`, so nothing is taken for published that is not. If Git
-    can answer neither question, this raises.
-    """
-    # What is below a commit that is there is there too. So if none of the lowest is, none of them is.
-    low = [c for c, parents in above.items() if above.keys().isdisjoint(parents)]
-    if not low or not without:
-        return set()
-
-    def none() -> bool:
-        """Git compares each with all others here, and goes by the parents."""
-        said = read(repo, "merge-base", "--independent", *without, *low)
-        return {*low} <= {*said.decode("ascii").split()}
-
-    def some() -> set[str]:
-        """Where Git leaves out nothing, no date counts."""
-        whole = read(repo, "rev-list", "--stdin", data=lines([*without]))
-        return above.keys() & {*whole.decode("ascii").split()}
-
-    if len(low) + len(without) <= _FEW:
-        with suppress(HarnessError):
-            if none():
-                return set()
-        return some()
-    try:
-        return some()
-    except HarnessError:
-        # Git can have lost a commit far below, where this question does not go.
-        if none():
-            return set()
-        raise
+    """Those of these commits that `without` has after all. The rule is in `repository.overlooked`."""
+    return repository.overlooked(partial(read, repo), above, without)
 
 
 def outside(
