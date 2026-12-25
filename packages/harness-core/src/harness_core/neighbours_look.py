@@ -788,7 +788,7 @@ class _Look:
             wanted = [one for one in projects if one[1] not in off]
             with self.step():
                 said, ids, unread = neighbours_place.offer(
-                    wanted, links, last["ids"], self.failed
+                    self.config, wanted, links, last["ids"], self.failed
                 )
         except ERRORS:
             # Then this machine is named as one that says nothing of its room. The list does not wait for it.

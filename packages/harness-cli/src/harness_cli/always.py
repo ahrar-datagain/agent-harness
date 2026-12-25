@@ -58,6 +58,7 @@ _FEATURES: Final[tuple[review_hooks.Feature, ...]] = (
     "waiting",
     "scale",
     "handed",
+    "places",
 )
 
 

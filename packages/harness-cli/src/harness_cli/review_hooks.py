@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
-from harness_core import handed, paths, radar, scale, vault_rules, vault_take, waiting
+from harness_core import (
+    handed,
+    paths,
+    places,
+    radar,
+    scale,
+    vault_rules,
+    vault_take,
+    waiting,
+)
 from harness_core.errors import HarnessError, render
 from harness_core.guard import codex, settings
 from harness_core.installation import runs_from_installed
@@ -25,7 +34,7 @@ from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
 from .probes import Check
 
-Feature = Literal["scale", "ux", "radar", "waiting", "handed"]
+Feature = Literal["scale", "ux", "radar", "waiting", "handed", "places"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
@@ -33,7 +42,10 @@ _MODULES: dict[Feature, str] = {
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
     "handed": "harness_core.handed",
+    "places": "harness_core.places",
 }
+_BESIDE: Final = ("waiting", "handed", "places")
+"""These belong where the radar is, and can be new there."""
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
 writes there. Only a command does that somebody has typed for it."""
@@ -99,7 +111,8 @@ def entry(
     handler: dict[str, Any] = {
         "type": "command",
         "command": command,
-        "timeout": limit(event),
+        # What a new thread needs has to come to its machine first.
+        "timeout": places.LIMIT_S if feature == "places" else limit(event),
     }
     if is_codex and feature == "radar":
         handler["statusMessage"] = f"Agent Harness radar ({event})"
@@ -118,6 +131,8 @@ def entry(
             sends = waiting.SENDS if acp or is_codex else ()
             tools = (*sends, waiting.CARD, waiting.CALLS)
             spec["matcher"] = f"^.*({'|'.join(tools)})$"
+        if feature == "places":
+            spec["matcher"] = places.MATCHER
     return settings.Registration(
         native(event),
         # Codex has two of these for one event, so each is known by the whole of its name.
@@ -179,6 +194,9 @@ def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str
         return waiting.ACP_EVENTS if acp else waiting.EVENTS
     if feature == "handed":
         return handed.OTHER_EVENTS if acp or is_codex else handed.EVENTS
+    if feature == "places":
+        # Neither Codex nor Antigravity lets a hook change a call.
+        return () if acp or is_codex else places.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
     events = scale.ACP_EVENTS if acp else scale.EVENTS
@@ -571,7 +589,7 @@ def _until_then(
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
-    family: Literal["radar", "scale", "compact", "waiting", "handed"],
+    family: Literal["radar", "scale", "compact", "waiting", "handed", "places"],
     repair: bool,
     says: Callable[[], _Codex],
 ) -> tuple[Check, bool]:
@@ -584,7 +602,12 @@ def _runtime_check(
     name = f"{label} {family}"
     cli = '"$HOME/.local/bin/harness" '
     # The waiting messages come and go with the radar.
-    of = {"waiting": "radar hooks", "radar": "radar hooks", "handed": "handed hooks"}
+    of = {
+        "waiting": "radar hooks",
+        "places": "radar hooks",
+        "radar": "radar hooks",
+        "handed": "handed hooks",
+    }
     command = cli + of.get(family, family)
     fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
     show = command + " show --agent " + binary
@@ -624,10 +647,10 @@ def _runtime_check(
         plans = {ev: plan(ev) for ev in events}
         absent = not any(c.existing or c.planned_stage for c in plans.values())
         # Only these can be new where the radar is. An entry of theirs somewhere else is no new one.
-        astray = family in ("waiting", "handed") and marker_name(family).encode() in (
+        astray = family in _BESIDE and marker_name(family).encode() in (
             plans[events[0]].before or b""
         )
-        if absent and (family not in ("waiting", "handed") or astray):
+        if absent and (family not in _BESIDE or astray):
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
@@ -869,15 +892,15 @@ def inspect_runtime_hooks(
             )
             continue
         says = partial(ask, target.path.parent)
-        for family in ("radar", "waiting", "scale", "compact", "handed"):
-            if family == "compact" and target.provider != "claude":
+        for family in ("radar", "waiting", "scale", "compact", "handed", "places"):
+            if family in ("compact", "places") and target.provider != "claude":
                 continue
             if family == "handed" and target.provider == "claude":
                 # That is asked of the listener.
                 continue
             there = {one for one in ("radar", family) if f"agent-harness-{one}-" in text or f"from harness_core.{one} import hook" in text}  # fmt: skip
             # These two belong where the radar is. Without it, entries of theirs can be left.
-            if not there or (family not in ("waiting", "handed") and family not in there):  # fmt: skip
+            if not there or (family not in _BESIDE and family not in there):  # fmt: skip
                 continue
             check, changed = _runtime_check(config, target, family, repair, says)
             checks.append(check)

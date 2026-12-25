@@ -71,6 +71,7 @@ _COMPAT_COMMANDS = {
 _BETWEEN_MACHINES = {
     "neighbours": ("harness_core.neighbours_meet", "serve"),
     "handed-there": ("harness_core.handed", "serve"),
+    "places-there": ("harness_core.places_trip", "serve"),
 }
 
 _COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}

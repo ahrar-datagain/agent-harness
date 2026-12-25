@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +24,10 @@ from harness_core import (
     neighbours_list,
     neighbours_look,
     neighbours_meet,
+    neighbours_place,
     own_changes,
     paths,
+    places,
     radar,
     threads,
     trip,
@@ -689,3 +692,68 @@ def test_no_t3_no_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = paths.resolve({"HOME": str(tmp_path)})
     assert threads.look(0) is None and not neighbours_look.look(config)
     assert neighbours.render(neighbours.overview(config.state, [], 0.0), 0.0) == []
+
+
+def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
+    one: Machine, another: Callable[[str], Machine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two, now = another("two"), datetime.now(UTC).isoformat()
+    model = {"instanceId": "claudeAgent", "model": "claude-opus-5-6"}
+    one_model: dict[str, Any] = {
+        "slug": "claude-opus-5-6",
+        "capabilities": {"optionDescriptors": []},
+    }
+    about: dict[str, Any] = {
+        "instanceId": "claudeAgent",
+        "driver": "claudeAgent",
+        "enabled": True,
+    }
+    about |= {"installed": True, "status": "ready", "auth": {"status": "ok"}}
+    about |= {"checkedAt": now, "models": [one_model]}
+    for machine, other in (one, two), (two, one):
+        t3 = machine.home / ".t3"
+        (t3 / "caches").mkdir()
+        (t3 / "caches/claudeAgent.json").write_text(json.dumps(about))
+        own = {"providerInstances": {"claudeAgent": {"driver": "claudeAgent"}}}
+        (t3 / "userdata/settings.json").write_text(json.dumps(own))
+        machine.sql("INSERT INTO peer_environment_links VALUES(?, '')", other.id)
+    one.thread("lead", modelSelection=model)
+    monkeypatch.setattr(neighbours_place, "_memory", lambda: 50)
+    monkeypatch.setattr(neighbours_place, "_busy", lambda: 0)
+    two.look()
+    monkeypatch.setattr(neighbours_place, "_busy", lambda: 90)
+    one.look()
+    one.meets(two)
+    rows = machines.load(one.config)
+
+    def load(_config: paths.HarnessPaths, table: str = "machines") -> dict[str, Any]:
+        return dict(rows) if table == "machines" else {}
+
+    monkeypatch.setattr(machines, "load", load)
+    one.git("commit", "-q", "--allow-empty", "-m", "only here")
+    brief = one.home / "notes/BRIEF.md"
+    brief.parent.mkdir()
+    brief.write_text("the brief")
+
+    def opens(**more: object) -> dict[str, Any]:
+        base = {"type": "worktree", "baseRef": "main", "startFromOrigin": False}
+        call = {"title": "New", "message": f"Read {brief}.", **more}
+        call.setdefault("workspaceStrategy", base)
+        payload = {"tool_name": f"mcp__t3-code__{places.LAUNCH}", "tool_input": call}
+        said = places.decide(one.config, payload, "mcp:lead", time.time())
+        return said["hookSpecificOutput"]["updatedInput"] if said else {}
+
+    call = opens()
+    assert (call["environmentId"], call["modelSelection"]) == (two.id, model)
+    assert call["message"] == f"Read {two.home}/notes/BRIEF.md."
+    assert (two.home / "notes/BRIEF.md").read_text() == "the brief"
+    begin = call["workspaceStrategy"]["baseRef"]
+    assert two.git("rev-parse", begin) == one.git("rev-parse", "HEAD")
+    # Nobody's file is written over, and what is only here keeps the thread here.
+    (two.home / "notes/BRIEF.md").write_text("theirs")
+    assert not opens() and (two.home / "notes/BRIEF.md").read_text() == "theirs"
+    (one.root / "app.py").write_text("in no commit")
+    assert not opens(message="See app.py", workspaceStrategy={"type": "root"})
+    assert not opens(message=f"See {one.root}/app.py")
+    assert opens(message="All is in the commit")
+    assert not opens(message="Stay", environmentId=one.id)

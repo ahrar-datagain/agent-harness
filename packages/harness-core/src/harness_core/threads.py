@@ -353,3 +353,21 @@ def for_work() -> tuple[list[tuple[str, str]], list[str]]:
                     WHERE deleted_at IS NULL AND archived_at IS NULL AND workspace_root <> ''"""
     links = ask(_LINKS, f"SELECT environment_id FROM {_LINKS} ORDER BY environment_id")
     return [(a, b) for a, b in ask(_PROJECTS, projects)], [id_ for (id_,) in links]
+
+
+def about(thread: str) -> tuple[str, dict[str, Any]]:
+    """The project of one thread of this machine, by its ID, and the model that it works with. Empty if it isn't here."""
+    names = ("thread_id", "project_id", "payload_json")
+    columns: dict[str, Mapping[str, str]] = {_THREADS: {one: "TEXT" for one in names}}
+    asked = f"""SELECT t.project_id, {_json("t", "modelSelection")} FROM {_THREADS} t WHERE t.thread_id = ?"""
+    with suppress(OSError, sqlite3.Error, HarnessError, ValueError):
+        with t3_runs.table_reader(
+            columns, {}, functions=("json_valid", "json_extract")
+        ) as db:
+            row = db.execute(asked, (thread,)).fetchone()
+        if row:
+            model: object = json.loads(row[1] or "{}")
+            return str(row[0]), cast(dict[str, Any], model) if isinstance(
+                model, dict
+            ) else {}
+    return "", {}

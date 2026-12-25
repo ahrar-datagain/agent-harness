@@ -17,6 +17,7 @@ PARTS: Final = (
     "machines",
     # Of an older version. Model versions are followed on every machine now, and a file that still has it stays valid.
     "model_versions",
+    "places",
     "report",
     "room",
     "tools",

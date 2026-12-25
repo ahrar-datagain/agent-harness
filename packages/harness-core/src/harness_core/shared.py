@@ -284,11 +284,12 @@ def _at(
 
 
 def begin(
-    there: Machine, word: str, errors: int = subprocess.DEVNULL
+    there: Machine, word: str, errors: int = subprocess.DEVNULL, of: str = "commits"
 ) -> subprocess.Popen[bytes]:
-    """Open a line to the place and start `harness commits WORD` there. Read and write it only with `say` and `hear`, and
-    end it with `finish_group`. What ssh complains of goes to `errors`."""
-    call = f'exec "$HOME/.local/bin/harness" commits {word}; exit 127'
+    """Open a line to another machine and start `harness commits WORD` there, or another command of ours that two machines
+    speak through. Read and write it only with `say` and `hear`, and end it with `finish_group`. What ssh complains of goes
+    to `errors`."""
+    call = f'exec "$HOME/.local/bin/harness" {of} {word}; exit 127'
     line = subprocess.Popen(
         [*there.reach, there.shell or call],
         stdin=subprocess.PIPE,

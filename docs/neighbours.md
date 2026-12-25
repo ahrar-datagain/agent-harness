@@ -211,6 +211,40 @@ the thread has to say something, and if it can't, [the desk notices](desk.md#see
 
 What is left unpublished on the branch of a settled thread is not in it.
 
+### A new thread goes to the machine with the most room
+
+**Nobody asks for it.** When an agent of Claude opens a thread with `t3_thread_launch` and names no machine, the harness changes the call
+before it goes out: the machine, the project there, and the commit to begin from. The agent reads one line about where it went and why.
+T3 itself shares out only what a person opens in the app.
+
+| It goes to | It stays where it is called |
+| --- | --- |
+| The machine with the least to do for each of its processors: how long programs wait there, and how many agents run. What was put there in the last minute counts | A call with `environmentId`: whoever names a machine means it |
+| Only where the project is, T3 is linked, 4 GB of memory and 10 GB of disk are free, and the provider is signed in with less than 97 % of its limit used. From 90 % on another machine is preferred | A thread without a checkout of its own (`workspaceStrategy` is not `worktree`): it is to work in this very folder |
+| Only if that machine has clearly less to do than this one | A task that names files which are in no commit, somebody's worktree, settings of this machine, or more than 20 MB or 2,000 files |
+
+**What it needs goes along**, over ssh and mostly within a second:
+
+- The commit that it would begin from here. There it is called `refs/harness/start/…` for a day.
+- The files outside of the repositories that the message names, such as a brief in `/dev/shm` or in the home folder, to the same place.
+  If the home folder has another name there, the message is changed to fit. A file that is there with something else in it is never
+  written over: then the thread stays. Only the rules and tools of the project and of the home folder may differ, and there each machine
+  keeps its own.
+- What the new thread writes there stays there. It says in a message what it has found.
+
+If anything is missing or takes longer than 15 seconds, the call goes out as it was written.
+
+**Codex and Antigravity** don't let a hook change a call. Their agents ask `harness work place`.
+
+**A machine that is to get no agents of others** says so in its own `host.toml`, and one with an older harness gets none either:
+
+```toml
+[places]
+take = false
+```
+
+`not_here` in `[machines.NAME]` holds here too: a project named there doesn't go to that machine.
+
 ## What counts as the same place
 
 **What a thread has changed itself.** A branch holds much that others made. Its own are the commits that its own Git log
