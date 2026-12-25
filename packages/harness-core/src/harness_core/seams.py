@@ -300,7 +300,11 @@ def _held(history: _History, begun: _Begun, one: str) -> bool:
 
 def _on_top(history: _History, begun: _Begun, other: Part) -> bool:
     """Whether the piece was begun when the other one was there already."""
-    if other.own and other.own in begun.commits:
+    # What is on the line twice was taken back in between. Then only the commit counts that is there now.
+    if (
+        other.own in begun.commits
+        and history.often[history.commits[other.own].same] < 2
+    ):
         return True
     return all(_held(history, begun, one) for one in other.commits)
 
@@ -711,7 +715,7 @@ def _why(
     )
     if some := [screen.name(one.name) for one in new if one.name in placed]:
         said.append(
-            f"The list says that {_some(some)} came in as it was made. If not, name the commit that the reader of the piece had: "
+            f"The list says that {_some(some)} came in as made. If not, name the commit that the reader of the piece had: "
             "NAME = OWN > COMMIT."
         )
     return " ".join(said)

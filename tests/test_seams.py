@@ -228,7 +228,7 @@ def test_what_is_only_said_by_the_list_is_named(line: Line) -> None:
     found = seams.look(line.at, line.begun, "main", said)
 
     assert not found.needed
-    assert "The list says that labels came in as it was made." in found.why
+    assert "The list says that labels came in as made." in found.why
 
 
 @pytest.mark.parametrize("old_first", [True, False])
@@ -490,6 +490,7 @@ def test_the_commits_of_a_piece_can_stand_in_any_order(line: Line) -> None:
     lists = [f"labels = {own[1]} {own[0]}\n", told("prices", prices, line.land(prices))]
 
     assert pairs(line, line.begun, *lists) == {"labels + prices"}
+    assert seams.look(line.at, line.begun, "main", lists).unknown == []
 
 
 def test_two_branches_without_the_commit_of_the_reader_prove_nothing(
@@ -530,11 +531,19 @@ def test_a_list_can_repeat_what_an_older_one_has(line: Line) -> None:
     ]
 
 
-def test_a_piece_that_was_taken_back_and_came_again_was_not_there(line: Line) -> None:
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_piece_that_was_taken_back_and_came_again_was_not_there(
+    line: Line, moved: bool
+) -> None:
     """Whoever began in between had its commit below them, and not its work."""
     line.branch("prices")
     prices = line.commit({"shop/prices.py": "def price():\n    return 1\n"})
-    first = line.land(prices)[0]
+    line.on("main")
+    if moved:
+        line.land(prices)
+    else:
+        line.git("merge", "-q", "--ff-only", "prices")
+    first = line.git("rev-parse", "HEAD")
     line.minute += 1
     line.git("revert", "--no-edit", first)
     read = line.git("rev-parse", "main")
@@ -546,6 +555,11 @@ def test_a_piece_that_was_taken_back_and_came_again_was_not_there(line: Line) ->
     ]
 
     assert "labels + prices" in pairs(line, read, *lists)
+
+    # Whoever began after it had come again did have it.
+    late = line.small("stock")
+    lists.append(told("stock", late[0], line.land(*late)))
+    assert "prices + stock" not in pairs(line, read, *lists)
 
 
 # What the reader is shown
@@ -910,6 +924,50 @@ def test_the_set_up_that_tests_get_without_naming_it_is_shown(line: Line) -> Non
     ]
 
 
+@pytest.mark.parametrize(
+    ("setup", "names"),
+    [("tests/conftest.py", ["World.say"]), ("tests/my_conftest.py", [])],
+)
+def test_a_method_of_the_set_up_counts_and_only_of_the_file_that_pytest_reads(
+    line: Line, setup: str, names: list[str]
+) -> None:
+    old = "class World:\n    def say(self):\n        return 1\n\n    def rest(self):\n        return 1\n"
+    line.commit({setup: old})
+    start = line.git("rev-parse", "main")
+    line.branch("setup")
+    a = line.commit({setup: old.replace("return 1", "return 2", 1)})
+    line.branch("asks", start)
+    test = "def test_it(world):\n    assert world.say()\n"
+    b = line.commit({"tests/test_it.py": test})
+    lists = [told("setup", a, line.land(a)), told("asks", b, line.land(b))]
+
+    [met] = seams.look(line.at, start, "main", lists).pairs
+
+    assert [one.names for one in met.uses] == ([names] if names else [])
+
+
+def test_a_place_beside_a_changed_one_is_named_only_for_something_else(
+    line: Line,
+) -> None:
+    """`depart` was changed and asks for the heirs. `bring` asks for them as well, which says nothing more."""
+    both = MOVE.replace("world.gone = True", "return desk.heirs(world)")
+    both = both.replace("desk.seen(world)", "desk.heirs(world)")
+    line.commit({"shop/move.py": both})
+    start = line.git("rev-parse", "main")
+    line.branch("heirs")
+    a = line.commit({"shop/desk.py": DESK.replace("SELECT heir", "SELECT who")})
+    line.branch("moving", start)
+    new = both.replace(
+        "def depart(world):\n", "def depart(world):\n    world.gone = 1\n"
+    )
+    b = line.commit({"shop/move.py": new})
+    lists = [told("heirs", a, line.land(a)), told("moving", b, line.land(b))]
+
+    [met] = seams.look(line.at, start, "main", lists).pairs
+
+    assert [(one.places, one.beside) for one in met.uses] == [(["depart"], False)]
+
+
 def test_the_order_says_all_that_the_reader_needs(two: tuple[Line, str, str]) -> None:
     line, listed, end = two
 
@@ -935,7 +993,15 @@ def test_whoever_only_asks_if_it_is_needed_waits_for_no_list(
 ) -> None:
     line, listed, end = two
     whole = seams.look(line.at, line.begun, end, [listed])
+    look = calm_git.look
+
+    def asked(repo: Path, *args: str, data: bytes = b"") -> bytes:
+        assert args[0] != "diff-tree"
+        return look(repo, *args, data=data)
+
     monkeypatch.setattr(reach, "texts", pytest.fail)
+    # There is no merge in it, so Git is asked for the files of no commit.
+    monkeypatch.setattr(calm_git, "look", asked)
 
     quick = seams.look(line.at, line.begun, end, [listed], quick=True)
 
