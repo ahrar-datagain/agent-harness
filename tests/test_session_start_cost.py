@@ -3,11 +3,13 @@
 import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -287,7 +289,9 @@ def ask(tmp_path: Path) -> Iterator[Callable[..., tuple[int, str, float]]]:
     (prefix / "bin/harness").write_text("")
     (home / ".local/bin").mkdir(parents=True)
     (home / ".local/bin/harness").symlink_to(prefix / "bin/harness")
-    runs = subprocess.Popen([str(python)], env={**os.environ, "HOME": str(home)})
+    # Its workers outlive it for a moment. Nothing of them may write into the home of this run while that is cleared away.
+    env = {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    runs = subprocess.Popen([str(python)], env=env, start_new_session=True)
     until = time.monotonic() + 20
 
     def asks(say: str, key: str = "", who: str = "one", **more: Any) -> tuple[int, str, float]:  # fmt: skip
@@ -312,6 +316,8 @@ def ask(tmp_path: Path) -> Iterator[Callable[..., tuple[int, str, float]]]:
     finally:
         runs.terminate()
         runs.wait(10)
+        with suppress(ProcessLookupError):
+            os.killpg(runs.pid, signal.SIGKILL)
 
 
 def test_a_slow_check_holds_up_nobody_and_is_not_lost(
