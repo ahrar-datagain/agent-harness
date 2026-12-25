@@ -672,6 +672,35 @@ def test_words_that_come_after_it_went_out_are_never_about_what_is_out(
     assert [(one.state, one.says) for one in shown.look().pieces] == [(board.BUILT, "A second part, and nobody has built it yet")]  # fmt: skip
 
 
+def test_the_moment_of_the_installation_counts_and_not_that_of_the_look(
+    writer: Writer,
+    shown: Board,
+    later: Callable[[float], None],
+    monkeypatch: pytest.MonkeyPatch,  # fmt: skip
+) -> None:
+    git, when = shown.on.git, [time.time()]
+
+    def installed(chosen: board.Settings, _: paths.HarnessPaths) -> Any:
+        return git("rev-parse", "HEAD"), when[0], chosen.repo
+
+    monkeypatch.setattr(board, "_installed", installed)
+    shown.check("next-0", (head := git("rev-parse", "HEAD")), f"wall = {head[:12]}", says="GREEN")  # fmt: skip
+    shown.run("publish")
+    tip = writer.commits()
+    writer.run("say", "Done", "--ready")
+    later(600)
+    # Two versions between two looks, and what somebody says before the second look is about the next part.
+    goes_out(shown, tip)
+    git("commit", "-q", "--allow-empty", "-m", "one more")
+    newest = git("rev-parse", "HEAD")
+    shown.check("next-2", newest, f"gate = {newest[:12]}", says="GREEN")
+    when[0] = time.time()
+    later(300)
+    writer.run("say", "--people", "A second part, and nobody has built it yet")
+    found = shown.look()
+    assert not found.pieces and "ORDERS" in found.bare
+
+
 def test_whoever_replaces_a_sentence_for_what_was_handed_in_hears_of_it(
     writer: Writer, shown: Board
 ) -> None:
@@ -702,6 +731,10 @@ def test_a_check_that_ends_later_says_nothing_of_what_was_repaired_since(
     # The whole check goes on after its first red test, and writes its verdict at the end.
     shown.says(at, f"RED next-1 {'a' * 12} after 25 min\n")
     assert shown.far() == {"Orders": board.READ}
+    if known:
+        # Somebody has put the old commit into one more version, after the new one was handed in.
+        shown.check("next-2", "c" * 40, f"orders = {first[:12]}", says="RED")
+        assert shown.far() == {"Orders": board.READ}
     # What has passed goes out next all the same, whatever comes after it.
     shown.says(at, f"GREEN next-1 {'a' * 12} after 25 min\n")
     assert shown.far() == {"Orders": board.GREEN}
@@ -908,7 +941,8 @@ def test_people_read_when_a_machine_was_last_heard(
     # Of what is out nothing can move any more.
     commit = shown.on.git("rev-parse", "HEAD")
     shown.check("next-1", commit, f"orders = {commit[:12]}", says="GREEN")
-    assert [one.state for one in shown.look().pieces][0] == board.OUT
+    found = shown.look()
+    assert [one.state for one in found.pieces] == [board.OUT] and not found.unheard
 
 
 # ---- What stands on the page --------------------------------------------------------------------------------------------
