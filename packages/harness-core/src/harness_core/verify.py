@@ -101,26 +101,30 @@ _group_by_repo = group_by_repo
 
 def _find_tool(repo: Path, name: str) -> list[str] | None:
     """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH."""
+    # Pyright takes the first Python on the path, and calls all wrong that isn't installed there.
+    pythons = (repo / one / "bin" / py for one in (".venv", "venv") for py in ("python", "python3"))  # fmt: skip
+    python = next(filter(Path.is_file, pythons), None) if name == "pyright" else None
+    its = ["--pythonpath", str(python)] if python else []
     for venv_bin in (repo / ".venv/bin" / name, repo / "venv/bin" / name):
         if venv_bin.is_file():
-            return [str(venv_bin)]
+            return [str(venv_bin), *its]
     for nm_bin in (
         repo / "node_modules/.bin" / name,
         repo / "apps/web/node_modules/.bin" / name,
     ):
         if nm_bin.is_file():
-            return [str(nm_bin)]
+            return [str(nm_bin), *its]
     if name in ("ruff", "pyright") and (repo / "pyproject.toml").is_file():
         uv = shutil.which("uv")
         if uv and (repo / ".venv").is_dir():
             return [uv, "run", "--no-sync", name]
     found = shutil.which(name)
     if found:
-        return [found]
+        return [found, *its]
     if name in ("ruff", "pyright"):
         sibling = Path(sys.executable).parent / name
         if sibling.is_file():
-            return [str(sibling)]
+            return [str(sibling), *its]
     return None
 
 
