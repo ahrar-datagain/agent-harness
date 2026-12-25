@@ -70,8 +70,12 @@ _DDL: Final = """
 CREATE TABLE IF NOT EXISTS desk_people(
   thread TEXT NOT NULL, unit TEXT NOT NULL, text TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, unit)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS desk_handed(
+  thread TEXT NOT NULL, unit TEXT NOT NULL, tip TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, unit, tip)
+) STRICT, WITHOUT ROWID;
 """
-"""A table of its own beside the lines. A session that still runs the older harness writes whole rows into theirs."""
+"""Tables of their own beside the lines. A session that still runs the older harness writes whole rows into theirs. A line only
+keeps the last word about a unit, and which commits it has handed in is needed for as long as a version can bring them."""
 
 
 # ---- What is set up on this machine -------------------------------------------------------------------------------------
@@ -191,9 +195,10 @@ def quiet(chosen: Settings) -> list[Quiet]:
             )
         except ValueError:
             raise _wrong(chosen.quiet, f"line {n} is no quiet time, so nothing goes out.") from None  # fmt: skip
-        if end > begin:
-            goes_on = len(more) > 1 and more[1].strip() == "board"
-            found.append(Quiet(begin, end, goes_on))
+        if end <= begin:
+            raise _wrong(chosen.quiet, f"line {n} ends before it begins, so nothing goes out.")  # fmt: skip
+        goes_on = len(more) > 1 and more[1].strip() == "board"
+        found.append(Quiet(begin, end, goes_on))
     return sorted(found)
 
 
@@ -207,8 +212,14 @@ def is_quiet(times: Iterable[Quiet], now: float) -> float:
 
 
 def silent(times: Iterable[Quiet]) -> list[Quiet]:
-    """Those in which the board is silent too."""
-    return [one for one in times if not one.goes_on]
+    """Those in which the board is silent too. Two that touch are one, or the page would count the same hour twice."""
+    found: list[Quiet] = []
+    for one in sorted(one for one in times if not one.goes_on):
+        if found and one.begin <= found[-1].end:
+            last = found.pop()
+            one = last._replace(end=max(last.end, one.end))
+        found.append(one)
+    return found
 
 
 class Known(NamedTuple):
@@ -254,22 +265,39 @@ def described(chosen: Settings) -> list[Known]:
 # ---- What this machine says ---------------------------------------------------------------------------------------------
 
 
-def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> None:
-    """In one sentence for people what a piece is. It holds until somebody says another one, whatever line follows."""
+def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bool:
+    """In one sentence for people what a piece is. It holds until somebody says another one, whatever line follows. True if it
+    takes the place of one that was about a commit handed in since."""
     with desk.writing(state, also=_DDL) as db:
+        ask = "SELECT 1 FROM desk_people p JOIN desk_handed h USING(thread, unit) WHERE thread = ? AND unit = ? AND text <> ?"  # fmt: skip
+        other = db.execute(ask, (mine[1], unit, text)).fetchone()
         row = mine[1], unit, text, now
         db.execute("INSERT OR REPLACE INTO desk_people VALUES(?, ?, ?, ?)", row)
         db.execute("DELETE FROM desk_people WHERE at < ?", (now - 6 * KEPT_S,))
+    return other is not None
 
 
-def _said(state: Path) -> list[Row]:
+def handed(state: Path, mine: Address, unit: str, tip: str, now: float) -> None:
+    """This commit is of this unit, whatever a list of a version calls it later. The first time counts."""
+    with desk.writing(state, also=_DDL) as db:
+        row = mine[1], unit, tip[:SHORT], now
+        db.execute("INSERT OR IGNORE INTO desk_handed VALUES(?, ?, ?, ?)", row)
+        db.execute("DELETE FROM desk_handed WHERE at < ?", (now - 6 * KEPT_S,))
+
+
+def _said(state: Path) -> Row:
+    """What the agents of this machine have said for the board, the newest first."""
+    found: Row = {"said": [], "handed": []}
     with migration_view.opened(desk.store(state)) as db:
-        ask = "SELECT 1 FROM sqlite_schema WHERE name = 'desk_people'"
-        if db is None or not db.execute(ask).fetchone():
-            return []
+        ask = "SELECT count(*) FROM sqlite_schema WHERE name IN ('desk_people', 'desk_handed')"  # fmt: skip
+        if db is None or db.execute(ask).fetchone()[0] != 2:
+            return found
         db.row_factory = sqlite3.Row
         ask = "SELECT * FROM desk_people ORDER BY at DESC LIMIT ?"
-        return [dict(row) for row in db.execute(ask, (desk.MOST,))]
+        found["said"] = [dict(row) for row in db.execute(ask, (desk.MOST,))]
+        ask = "SELECT * FROM desk_handed ORDER BY at DESC LIMIT ?"
+        found["handed"] = [dict(row) for row in db.execute(ask, (2 * desk.MOST,))]
+    return found
 
 
 _COMMIT: Final = re.compile(r"[0-9a-f]{12,64}")
@@ -324,39 +352,59 @@ def _check(at: Path, now: float) -> Row | None:
     commit, rows, odd = pieces_of(_text(at / "pieces.txt"))
     if not commit:
         return None
-    changed = {one.name: one.stat().st_mtime for one in os.scandir(at)}
-    state, when, tests = NONE, changed.get("pieces.txt", now), 0
     hits = [_VERDICT.match(line) for line in _text(at / "verdict.txt").splitlines()]
+    # Only now, so that the time of all that was read is known. A verdict that has just come is there the next time.
+    changed = _changed(at)
+    began = changed.get("pieces.txt", now)
+    state, when, tests = NONE, began, 0
     if last := [hit for hit in hits if hit]:
         if last[-1][2] == at.name and commit.startswith(last[-1][3]):
-            state, when = last[-1][1].lower(), changed["verdict.txt"]
+            state, when = last[-1][1].lower(), changed.get("verdict.txt", now)
             passed = _PASSED.search(last[-1].string)
             tests = int(passed[1]) if passed else 0
     elif now - changed.get("verdict.txt", 0) < WRITTEN_S:
         state = CHECK
-    elif "verdict.txt" not in changed and now - max(changed.values()) < SILENT_S:
+    elif (
+        "verdict.txt" not in changed
+        and now - max(changed.values(), default=0) < SILENT_S
+    ):
         state = CHECK
     about = {"name": threads.one_line(at.name, NAME), "commit": commit, "state": state}
-    return {**about, "at": when, "pieces": rows, "odd": odd, "tests": tests}
+    # A list that somebody has written or repaired later is about a version that was there before its verdict.
+    began = min(began, when)
+    return {**about, "at": when, "began": began, "pieces": rows, "odd": odd, "tests": tests}  # fmt: skip
+
+
+def _changed(folder: Path, only: Callable[[os.DirEntry[str]], bool] = bool) -> dict[str, float]:  # fmt: skip
+    """When each thing in a folder was changed. Checks begin and end while somebody looks, so what has just gone is none."""
+    found: dict[str, float] = {}
+    with os.scandir(folder) as there:
+        for one in there:
+            if only(one):
+                with suppress(FileNotFoundError):
+                    found[one.name] = one.stat(follow_symlinks=False).st_mtime
+    return found
 
 
 def checks(folder: Path, now: float) -> list[Row]:
     """The newest checks of this machine, each in a folder of its own with `pieces.txt` and, at its end, `verdict.txt`."""
-    with os.scandir(folder) as there:
-        found = [
-            (one.stat(follow_symlinks=False).st_mtime, one.path)
-            for one in there
-            if one.is_dir(follow_symlinks=False) and not one.name.endswith(_ENDED)
-        ]
-    found = sorted((one for one in found if one[0] > now - KEPT_S), reverse=True)
+
+    def its(one: os.DirEntry[str]) -> bool:
+        return one.is_dir(follow_symlinks=False) and not one.name.endswith(_ENDED)
+
+    found = sorted(_changed(folder, its).items(), key=lambda one: one[1], reverse=True)
     said, room = list[Row](), 2 * PIECES
-    for _, path in found[:MOST]:
-        # harness: allow-loop-io three small files of each of the newest checks, of which `MOST` count
-        if one := _check(Path(path), now):
-            # All of it goes to every machine, so there is an end to it. The newest check always goes along.
-            if said and (room := room - len(one["pieces"])) < 0:
-                break
-            said.append(one)
+    for name, when in found:
+        if len(said) == MOST or when < now - KEPT_S:
+            break
+        one = None
+        # harness: allow-loop-io three small files of each check of the last days
+        with suppress(FileNotFoundError):
+            one = _check(folder / name, now)
+        # All of it goes to every machine, so there is an end to it. The newest check always goes along.
+        if one and (room := room - len(one["pieces"])) < 0 and said:
+            break
+        said += [one] if one else []
     return said
 
 
@@ -366,10 +414,12 @@ def note(config: paths.HarnessPaths, chosen: Settings) -> Path:
 
 
 def everywhere(config: paths.HarnessPaths, now: float) -> Row:
-    """What this machine tells the others: what its pieces are for people, how its checks stand, and which desk it shows. What
-    is wrong with its settings takes nothing else away, and whoever publishes reads it."""
-    found: Row = {"said": _said(config.state), "checks": [], "shows": [], "wrong": ""}
+    """What this machine tells the others: what its pieces are for people, how its checks stand, and which desk it shows.
+    What is wrong with its settings, or can't be read right now, takes nothing else away. Whoever publishes reads of it."""
+    found: Row = {"said": [], "handed": [], "checks": [], "shows": []}
+    found |= {"wrong": "", "unread": ""}
     try:
+        found |= _said(config.state)
         chosen = settings(config)
         if chosen and chosen.checks:
             found["checks"] = checks(chosen.checks, now)
@@ -380,8 +430,8 @@ def everywhere(config: paths.HarnessPaths, now: float) -> Row:
             found["shows"] = [[*row, asks.get("units", []), asks.get("at", 0.0)]]
     except No as exc:
         found["wrong"] = threads.one_line(exc.said)
-    except (OSError, HarnessError) as exc:
-        found["wrong"] = f"its checks can't be read ({type(exc).__name__})"
+    except (OSError, HarnessError, sqlite3.Error, LookupError, TypeError, ValueError) as exc:  # fmt: skip
+        found["unread"] = f"its part of the board can't be read ({type(exc).__name__})"
     return found
 
 
@@ -405,6 +455,12 @@ def plain(said: Any, form: Forms) -> Row:
             **{"text": text(row["text"]), "at": time_(row["at"])},
         }
 
+    def handed_(row: Row) -> Row:
+        if not _COMMIT.fullmatch(row["tip"]):
+            raise ValueError("no commit")
+        whose = {"thread": id_(row["thread"]), "unit": text(row["unit"])}
+        return {**whose, "tip": row["tip"], "at": time_(row["at"])}
+
     def piece(row: Any) -> list[str]:
         name, own, inside = row
         if not _COMMIT.fullmatch(own) or not _COMMIT.fullmatch(inside):
@@ -422,6 +478,7 @@ def plain(said: Any, form: Forms) -> Row:
                 "tests": int(row["tests"]),
             },  # fmt: skip
             **{"state": str(row["state"]), "at": time_(row["at"])},
+            "began": time_(row["began"]),
             "pieces": form.those(row["pieces"], piece)[:PIECES],
         }
 
@@ -430,9 +487,9 @@ def plain(said: Any, form: Forms) -> Row:
         both = form.those(names, text), form.those(asks, text)
         return [form.addresses(lead), *both, time_(at)]
 
-    each = {"said": described_, "checks": check, "shows": shows}
+    each = {"said": described_, "handed": handed_, "checks": check, "shows": shows}
     found: Row = {name: form.those(said[name], one) for name, one in each.items()}
-    return {**found, "wrong": text(said.get("wrong", ""))}
+    return found | {name: text(said[name]) for name in ("wrong", "unread")}
 
 
 # ---- What is known all together -----------------------------------------------------------------------------------------
@@ -467,22 +524,36 @@ class Board(NamedTuple):
     bare: list[str]
     # Units with one more part on its way of which nobody has said what is new.
     again: list[str]
+    # Units whose writers are asked for a sentence.
+    asks: list[str]
+    # What isn't there because nobody understands it. All the rest is right.
     trouble: list[str]
-    # When each version was first seen to be out, and what it was called then: the next piece gets words of its own.
+    # Why nobody can say how things stand. Then nothing goes out, because the page would say what isn't so.
+    blind: list[str]
+    # Whether that may pass by itself.
+    passes: bool
+    # When each version was first seen to be out, what was said of it by then, and whether that has to be said anew.
     out: dict[str, list[Any]]
+    # When a machine was last heard on which one of these pieces is on its way, or 0 if all of them are.
+    unheard: float = 0
 
 
 class _Check(NamedTuple):
-    name: str
+    """One piece in one check. `at` is when that ended, and `began` when somebody has put the version together."""
+
     commit: str
     state: str
     at: float
+    began: float
     tests: int
+    # What the list calls the piece, its commit in this version, and the machine that has said so.
+    called: str
     inside: str
+    machine: str
 
 
 class _Far(NamedTuple):
-    """How far a commit is. `inside` is what it is called in the version, if it is out."""
+    """How far a commit is. `inside` is what it is called in the version, if it is out, and `machine` where its check runs."""
 
     state: str
     since: float
@@ -490,6 +561,7 @@ class _Far(NamedTuple):
     found: int = 0
     tests: int = 0
     inside: str = ""
+    machine: str = ""
 
 
 class _Row(NamedTuple):
@@ -499,6 +571,10 @@ class _Row(NamedTuple):
     piece: Piece
     # Whether a commit stands behind it, or only a word.
     handed: bool
+    # When it was handed in or put into a version last, or when that word was said.
+    when: float
+    # The machine from which one hears how far it is.
+    machine: str
     # When whoever builds it has said what it is, and when they said anything last.
     described: float = 0
     word: float = 0
@@ -564,7 +640,8 @@ class _Out:
     def __init__(
         self, chosen: Settings, config: paths.HarnessPaths, wanted: Collection[str]
     ) -> None:
-        self.trouble, self.commit, self.since, self.has = "", "", 0.0, set[str]()
+        self.trouble, self.passes = "", False
+        self.commit, self.since, self.has = "", 0.0, set[str]()
         try:
             self.commit, self.since, line = _line(chosen, config)
             self.has = {one[:SHORT] for one in line} & {*wanted}
@@ -572,7 +649,7 @@ class _Out:
             self.trouble = exc.said
         except (HarnessError, OSError, ValueError) as exc:
             name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-            self.trouble = f"What is out can't be read right now ({name}), so no piece is shown as out."  # fmt: skip
+            self.trouble, self.passes = f"What is out can't be read right now ({name}), so no piece is shown as out.", True  # fmt: skip
 
 
 class _All:
@@ -584,24 +661,34 @@ class _All:
         self.chosen, self.now, state = chosen, now, config.state
         self.world = world = desk.world(state, threads.machine())
         self.lead = world.now(chosen.lead)
-        self.trouble = [world.trouble] if world.trouble else []
+        self.trouble: list[str] = []
+        # What nobody can read right now, and whether that may pass by itself.
+        self.blind = [(world.trouble, True)] if world.trouble else []
         self.lines = self._newest()
         self.mine = {world.now(line.sender) for line in self.lines}
-        self.mine |= {who for who, lead_ in world.led.items() if world.now(lead_) == self.lead}  # fmt: skip
+        self.mine |= {world.now(who) for who, lead_ in world.led.items() if world.now(lead_) == self.lead}  # fmt: skip
         tips = {line.tip for line in self.lines if line.ready and line.tip}
         self.reads = readings.known(state, world, now, tips)
         self.known = {name: one for one in described(chosen) for name in one.names}  # fmt: skip
         self.said: dict[tuple[Address, str], tuple[float, str]] = {}
         self.checks: dict[str, list[_Check]] = {}
-        self.names: dict[str, str] = {}
+        self.units: dict[str, tuple[float, Address, str]] = {}
         for machine, shift, said in _parts(state, config, world, now):
             self._add(machine, shift, said)
-        wanted = {one.inside for some in self.checks.values() for one in some}
+        for one in self.reads.readings:
+            if world.now(one.lead) == self.lead:
+                self._hands_in(one.writer, one.unit, one.tip, one.when)
+        for line in self.lines:
+            if line.ready and line.tip:
+                self._hands_in(line.sender, line.unit, line.tip, line.when)
+        self._link()
+        its = [one for some in self.checks.values() for one in some]
+        wanted = {one[:SHORT] for of in its for one in (of.inside, of.commit)}
         self.line = _Out(chosen, config, wanted | {tip[:SHORT] for tip in tips})
+        self.blind += [(self.line.trouble, self.line.passes)] if self.line.trouble else []  # fmt: skip
         self.holds = self._holds()
-        self.trouble += [self.line.trouble] if self.line.trouble else []
         self.before = bool(out)
-        new = {one: [self._since(one), "", ""] for one in self.line.has - out.keys()}
+        new = {one: [self._since(one), "", False] for one in self.line.has - out.keys()}
         self.first: dict[str, list[Any]] = {**new, **{one: [*was] for one, was in out.items()}}  # fmt: skip
 
     def _newest(self) -> list[desk.Line]:
@@ -613,8 +700,9 @@ class _All:
         return [*newest.values()]
 
     def _add(self, machine: str, shift: float, said: Row) -> None:
-        if said.get("wrong"):
-            self.trouble.append(f"One of your machines says: {said['wrong']}")
+        for name, passes in (("wrong", False), ("unread", True)):
+            if said.get(name):
+                self.blind.append((f"One of your machines says: {said[name]}", passes))
         for row in said.get("said", ()):
             who, when = self.world.now((machine, row["thread"])), row["at"] + shift
             # Units of two projects can have one name, so only the words of this lead's own agents count.
@@ -624,13 +712,41 @@ class _All:
             for key in ((who, row["unit"]), (desk.NOBODY, _fold(row["unit"]))):
                 if self.said.get(key, (0.0, ""))[0] < when:
                     self.said[key] = when, row["text"]
+        for row in said.get("handed", ()):
+            who = machine, row["thread"]
+            if self.world.now(who) in self.mine:
+                self._hands_in(who, row["unit"], row["tip"], row["at"] + shift)
         for row in said.get("checks", ()):
             if row.get("odd"):
                 self.trouble.append(f"{row['odd']} lines in the list of {row['name']} can't be understood, so those pieces aren't there.")  # fmt: skip
             for name, own, inside in row["pieces"]:
-                about = row["name"], row["commit"], row["state"], row["at"] + shift, row["tests"]  # fmt: skip
-                self.checks.setdefault(own, []).append(_Check(*about, inside))
-                self.names[own] = name
+                about = row["commit"], row["state"], row["at"] + shift, row["began"] + shift  # fmt: skip
+                one = _Check(*about, row["tests"], name, inside, machine)
+                self.checks.setdefault(own, []).append(one)
+
+    def _hands_in(self, who: Address, unit: str, tip: str, when: float) -> None:
+        """Of one commit the first one who has handed it in. Whoever says it once more is no other one."""
+        last = self.units.get(tip[:SHORT])
+        if not last or when < last[0]:
+            self.units[tip[:SHORT]] = when, self.world.now(who), unit
+
+    def _link(self) -> None:
+        """The list of a version often calls a piece otherwise than the desk does. The commit says that both are one."""
+        for some in self.checks.values():
+            some.sort(key=lambda one: one.began)
+        self.names = {own: some[-1].called for own, some in self.checks.items()}
+        # The last commit of each unit, what the lists call it, and which units have a commit under one name.
+        self.last: dict[tuple[Address, str], str] = {}
+        self.listed: dict[tuple[Address, str], set[str]] = {}
+        named: dict[str, set[tuple[Address, str]]] = {}
+        for own, (_, who, unit) in sorted(self.units.items(), key=lambda one: one[1]):
+            self.last[who, unit] = own
+            if own in self.names:
+                name = _fold(self.names[own])
+                self.listed.setdefault((who, unit), set()).add(name)
+                named.setdefault(name, set()).add((who, unit))
+        # A name that several units have says nothing.
+        self.named = {name: next(iter(its)) for name, its in named.items() if len(its) == 1}  # fmt: skip
 
     def _holds(self) -> list[tuple[_Check, set[str]]]:
         """The newest checks and what is in each of them, the newest first. A list only names what is new against the version
@@ -638,42 +754,50 @@ class _All:
         its, listed = dict[str, _Check](), dict[str, set[str]]()
         for one in [one for some in self.checks.values() for one in some]:
             listed.setdefault(one.commit, set()).add(one.inside)
-            if one.state != NONE and (one.commit not in its or its[one.commit].at < one.at):  # fmt: skip
+            if one.state != NONE and (one.commit not in its or its[one.commit].began < one.began):  # fmt: skip
                 its[one.commit] = one
-        live = sorted(its.values(), key=lambda one: -one.at)[:LIVE]
         out = self.line.commit
+        since = its[out].began if out in its else 0.0
+        # What is out holds nothing any more. A version that has passed and was left out when a newer one went out is no longer
+        # what people get next.
+        live = [one for one in its.values() if one.commit[:SHORT] not in self.line.has and not (one.state == GREEN and one.began < since)]  # fmt: skip
+        live = sorted(live, key=lambda one: -one.began)[:LIVE]
         # harness: allow-loop-io one question for each of the newest checks, of which `LIVE` count
         return [(one, listed[one.commit] | _inside(self.chosen, one.commit, out)) for one in live]  # fmt: skip
 
     def _since(self, commit: str) -> float:
-        """When it went out, as well as anybody can say: when this very version was installed, or now, if the last look didn't
-        have it yet. On the first look of all, when its check was green."""
+        """When it went out, as well as anybody can say: when the version that is out was installed, or now, if the last look
+        didn't have it yet. On the first look of all, when its check was green."""
         its = [one for some in self.checks.values() for one in some if one.inside == commit]  # fmt: skip
-        if any(one.commit == self.line.commit for one in its) and self.line.since:
+        if self.line.since and (self.before or any(one.commit == self.line.commit for one in its)):  # fmt: skip
             return self.line.since
         if self.before:
             return self.now
         return max((one.at for one in its if one.state == GREEN), default=0.0)
 
-    def words(self, who: Address, unit: str, until: float = 0) -> tuple[str, str, float]:  # fmt: skip
-        """What people call it, what it is, and when somebody has said that at the desk. What was said there is newer than the
-        list. `until` leaves out what was said later: then it was about the next piece."""
-        one = self.known.get(_fold(unit))
-        name, says = (one.name, one.says) if one else (nice(unit), "")
-        at, said = self.said.get((who, unit)) or self.said.get((desk.NOBODY, _fold(unit)), (0.0, ""))  # fmt: skip
-        if said and not (until and says and at > until):
-            return name, said, at
-        return name, says, 0.0
+    def about(self, who: Address, unit: str, name: str = "") -> Known | None:
+        """What a person has written of a piece: under its name in the list of a version, which can be one part of it, or under
+        its unit, or under the one name that the lists have for that unit."""
+        if one := self.known.get(_fold(name)) or self.known.get(_fold(unit)):
+            return one
+        its = [self.known.get(name) for name in self.listed.get((who, unit), ())]
+        found = {one.name: one for one in its if one and one.name}
+        return next(iter(found.values())) if len(found) == 1 else None
 
-    def key(self, unit: str) -> str:
+    def word(self, who: Address, unit: str, name: str = "") -> tuple[float, str]:
+        """What somebody has said at the desk for people last, and when."""
+        keys = (who, unit), (desk.NOBODY, _fold(unit)), (desk.NOBODY, _fold(name))
+        return next((self.said[key] for key in keys if key in self.said), (0.0, ""))
+
+    def key(self, who: Address, unit: str, name: str = "") -> str:
         """What two parts of one piece have in common."""
-        one = self.known.get(_fold(unit))
+        one = self.about(who, unit, name)
         return _fold(one.name if one else unit)
 
     def far(self, tip: str, ready: float) -> _Far:
         """How far a commit is that was handed in."""
         short = tip[:SHORT]
-        its = sorted(self.checks.get(short, ()), key=lambda one: one.at)
+        its = self.checks.get(short, [])
         gone = next((one.inside for one in its if one.inside in self.line.has), "")
         if gone := gone or (short if short in self.line.has else ""):
             return _Far(OUT, self.first[gone][0], inside=gone)
@@ -681,7 +805,7 @@ class _All:
         if has := [one for one, has in self.holds if mine & has]:
             # What has passed can go out with that version, also while a newer one that has it too is still being checked.
             last = next((one for one in has if one.state == GREEN), has[0])
-            return _Far(last.state, last.at, tests=last.tests)
+            return _Far(last.state, last.at, tests=last.tests, machine=last.machine)
         from harness_core import readings
 
         one, none = self._reading(tip)
@@ -706,48 +830,63 @@ class _All:
         both = max(its, key=lambda one: one.when, default=None) if plan.joined else None
         return both, not plan.target and not plan.joined
 
-    def _last(self, own: str) -> float:
-        return max(one.at for one in self.checks[own])
-
     def rests(self, who: Address) -> bool:
         """Whether its thread is certainly no longer open. A machine that says nothing proves nothing."""
         return who not in self.world.states and not self.world.machines.get(who[0], "?")
 
-    def _row(self, who: Address, unit: str, far: _Far, handed: bool = True, word: float = 0) -> _Row:  # fmt: skip
-        """What is out keeps the words that it had when it went out."""
-        name, says, at = self.words(who, unit, far.since if far.state == OUT else 0)
+    def _row(self, who: Address, unit: str, far: _Far, when: float, name: str = "", handed: bool = True, word: float = 0) -> _Row:  # fmt: skip
+        """One row. What is out keeps the words that were said of it when it went out."""
+        one, (at, said) = self.about(who, unit, name), self.word(who, unit, name)
         if far.state == OUT:
             was = self.first[far.inside]
-            if not was[2]:
-                was[1:] = [name, says]
-            name, says = was[1], was[2]
-        piece = Piece(unit, name, says, *far[:-1])
-        return _Row(self.key(unit), piece, handed, at, word)
+            # Whatever was said later is about the next part, unless these very words couldn't go out and were asked for anew.
+            if not was[1] and (was[2] or not was[0] or at <= was[0]):
+                was[1] = said
+            said = was[1]
+        about = one.name if one else nice(unit), said or (one.says if one else "")
+        machine = far.machine or who[0]
+        piece = Piece(unit, *about, *far[:5])
+        return _Row(self.key(who, unit, name), piece, handed, when, machine, at, word)
 
     def _from_lines(self) -> Generator[_Row]:
         """What somebody has said at the desk."""
         for line in self.lines:
             who, taken = self.world.now(line.sender), self.world.mark(line.key).over >= line.at  # fmt: skip
             if line.ready and line.tip:
-                yield self._row(who, line.unit, self.far(line.tip, line.when), word=line.when)  # fmt: skip
+                its = self.checks.get(line.tip[:SHORT], ())
+                name = its[-1].called if its else ""
+                if (one := self.known.get(_fold(name))) and not one.name:
+                    # To the versions this commit is nothing for people. Whoever has handed it in calls it a piece all the same.
+                    name = ""
+                when = max(line.when, self._began(line.tip[:SHORT]))
+                yield self._row(who, line.unit, self.far(line.tip, line.when), when, name, word=line.when)  # fmt: skip
                 continue
             state = WAITS if line.ready else RESTS if self.rests(who) else BUILT
             # The lead has said that it is dealt with, and nobody goes on with it. Nothing is left to show.
             if not taken or state == BUILT:
-                yield self._row(who, line.unit, _Far(state, line.when), line.ready, line.when)  # fmt: skip
+                yield self._row(who, line.unit, _Far(state, line.when), line.when, handed=line.ready, word=line.when)  # fmt: skip
 
     def _from_versions(self) -> Generator[_Row]:
-        """What stands in a version. Of the same name only the newest commit is still on its way."""
-        newest: dict[str, str] = {}
-        for own, name in self.names.items():
-            last = newest.get(_fold(name))
-            if not last or self._last(last) < self._last(own):
-                newest[_fold(name)] = own
+        """What stands in a version. Of the same name only the newest commit is still on its way, and of the same unit only the
+        last one that was handed in: whatever a check says later of an older one is about something that was repaired since."""
+        newest = {_fold(self.names[own]): own for own in sorted(self.names, key=self._began)}  # fmt: skip
         tips = {line.tip[:SHORT] for line in self.lines if line.ready}
         for own, name in self.names.items():
-            far = self.far(own, 0.0) if own not in tips else None
-            if far and (far.state == OUT or newest[_fold(name)] == own):
-                yield self._row(desk.NOBODY, name, far)
+            if own in tips:
+                continue
+            far, unit = self.far(own, 0.0), (desk.NOBODY, name)
+            repaired = False
+            if own in self.units:
+                unit = self.units[own][1:]
+                repaired = self.last[unit] != own and far.state != GREEN
+            elif _fold(name) in self.named:
+                unit = self.named[_fold(name)]
+            if far.state == OUT or newest[_fold(name)] == own and not repaired:
+                yield self._row(*unit, far, self._began(own), name)
+
+    def _began(self, own: str) -> float:
+        """When this commit was put into a version last, or 0."""
+        return self.checks[own][-1].began if own in self.checks else 0.0
 
     def rows(self) -> list[_Row]:
         """Of each piece what is out, and what is on its way. A part that only somebody works on is one more piece as soon as
@@ -760,16 +899,16 @@ class _All:
         found: list[_Row] = []
         for its in groups.values():
             out = [row for row in its if row.piece.state == OUT]
-            last = max(out, key=lambda row: row.piece.since, default=None)
+            last = max(out, key=lambda row: (row.piece.since, row.when), default=None)
             if last:
                 found.append(last)
             since = last.piece.since if last else 0.0
             # What was said before it went out was about what is out.
             rest = [row for row in its if row.piece.state != OUT and (row.handed or row.word > since)]  # fmt: skip
             if rest:
-                # What was handed in says more than a word, what people get next more than all else, and what is newer more than
-                # what is older.
-                row = max(rest, key=lambda row: (row.handed, row.piece.state == GREEN, row.piece.since))  # fmt: skip
+                # What was handed in says more than a word, what people get next more than all else, and what was handed in later
+                # more than what was earlier. When a check has ended says nothing: that can be one of a commit repaired since.
+                row = max(rest, key=lambda row: (row.handed, row.piece.state == GREEN, row.when))  # fmt: skip
                 there = last and self.now - since <= SHOWN_S and last.piece.says
                 if last and not row.handed and row.described <= since:
                     row = row._replace(piece=row.piece._replace(says=""))
@@ -785,10 +924,16 @@ class _All:
         for who, (title, worked) in self.world.titles.items():
             unit, works = desk.unit_of(title), self.world.states[who] in desk.WORKS
             if who in self.mine and (works or self.now - worked <= AT_WORK_S):
-                name, says, _ = self.words(who, unit)
-                if says and self.key(unit) not in seen:
-                    found.add(name)
+                one = self.about(who, unit)
+                if (one and one.says or self.word(who, unit)[1]) and self.key(who, unit) not in seen:  # fmt: skip
+                    found.add(one.name if one else nice(unit))
         return sorted(found)
+
+    def unheard(self, rows: Iterable[_Row]) -> float:
+        """When the machine was last heard on which one of these is on its way, if that is long ago."""
+        its = {row.machine for row in rows if row.piece.state != OUT} - {self.world.here, ""}  # fmt: skip
+        when = [self.world.listed.get(machine, self.now) for machine in its]
+        return min((at for at in when if self.now - at > neighbours.SILENT_S), default=0.0)  # fmt: skip
 
 
 def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[Any]], now: float) -> Board:  # fmt: skip
@@ -802,23 +947,30 @@ def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[An
     pieces = [row.piece for row in fresh if row.piece.says or row.again]
     # Those that have moved last come first. The names decide between two of one moment, so that nothing jumps about.
     pieces.sort(key=lambda one: (WAY.index(one.state), -one.since, one.name))
-    bare = sorted({row.piece.unit for row in fresh if not row.piece.says and not row.again})  # fmt: skip
+    bare = [row for row in fresh if not row.piece.says and not row.again]
+    again = {row.piece.unit for row in fresh if row.again}
+    # A sentence that comes now would be about the next part, so nobody is asked for one about what is out.
+    asks = {row.piece.unit for row in bare if row.piece.state != OUT} | again
     times = quiet(chosen)
     return Board(
         at=now,
         pieces=pieces,
         working=every.working({row.key for row in rows}),
-        more=len(bare),
+        more=len({row.piece.unit for row in bare}),
         earlier=len(old),
         quiet=[one for one in silent(times) if one.end > now],
         held=is_quiet(times, now),
-        bare=bare,
-        again=sorted({row.piece.unit for row in fresh if row.again}),
+        bare=sorted({row.piece.unit for row in bare}),
+        again=sorted(again),
+        asks=sorted(asks),
         trouble=every.trouble,
+        blind=[what for what, _ in every.blind],
+        passes=all(passes for _, passes in every.blind),
         # What is no longer in any list and on no desk is forgotten.
         out={**out}
-        if every.line.trouble
+        if every.blind
         else {one: every.first[one] for one in sorted(every.line.has)},  # fmt: skip
+        unheard=every.unheard(row for row in fresh if row.piece.says),
     )
 
 
@@ -832,7 +984,7 @@ def wanted(world: World, lead: Address, unit: str, mine: Address, state: Path) -
                 boards.append((names, [_fold(one) for one in asks], at + shift))
     said = 0.0
     with suppress(sqlite3.Error, OSError, HarnessError):
-        its = [row["at"] for row in _said(state) if (row["thread"], row["unit"]) == (mine[1], unit)]  # fmt: skip
+        its = [row["at"] for row in _said(state)["said"] if (row["thread"], row["unit"]) == (mine[1], unit)]  # fmt: skip
         said = max(its, default=0.0)
     for names, asks, at in boards:
         # What was said in the last minutes, the board can't know yet.
@@ -843,6 +995,7 @@ def wanted(world: World, lead: Address, unit: str, mine: Address, state: Path) -
     return ""
 
 
+OTHER: Final = "It takes the place of your last sentence, also for what you have handed in already. If it is about a new part, say both once more, this one with `--unit NAME`."  # fmt: skip
 NEW_S: Final = 180
 _ASK: Final = 'Say once in plain words what it is good for: `harness desk say --people "..."`, with `--unit NAME` if it is a new piece. No names of clients, no inner words.'  # fmt: skip
 

@@ -107,11 +107,12 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     unchecked = desk.clean(opts.unchecked, "what was not checked", 160) if opts.unchecked else ""  # fmt: skip
     file = desk.clean(opts.file, "the file", 200) if opts.file else ""
     branch, tip = _branch() if text else ("", "")
-    if people:
-        board.describe(state, mine, unit, people, now)
+    other = people and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        return {"ok": True, "unit": unit, "people": people}, [f"So people read it on the board of your lead: {people}"]  # fmt: skip
+        out = [f"So people read it on the board of your lead: {people}"]
+        out += [board.OTHER] if other else []
+        return {"ok": True, "unit": unit, "people": people}, out
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -122,6 +123,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         file=file,
         asks=asks,
     )
+    if opts.ready and tip:
+        board.handed(state, mine, unit, tip, now)
     desk.spread(state, now)
     world = desk.world(state, mine[0])
     # The last look may be a minute old. If T3 can't say more, it isn't known.

@@ -418,7 +418,10 @@ def _board(said: Any) -> Row:
     form = board.Forms(_id, _time, _texts(160), _addresses, _those)
     with suppress(*ODD):
         return board.plain(said, form)
-    return {}
+    # An older harness says nothing of it. What nobody here understands is no reason to believe that there is nothing.
+    return (
+        {"unread": "it says its part in a form that isn't known here"} if said else {}
+    )
 
 
 def _linked(said: Any) -> Row:

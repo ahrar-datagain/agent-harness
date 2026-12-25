@@ -17,6 +17,10 @@ private names is, a sentence with one of them is refused.
 **Your thread is no piece.** Once what you have built is out, it stands under "Out", whatever you do next. The next part is a
 piece of its own: say what it is good for, with `--unit NAME` if it has another name. `harness desk say` reminds you of that too.
 
+**Say it before it goes out.** A sentence that comes later is about the next part, because nobody can tell whether it is about
+what is out. What went out without one stays a number, unless your lead writes it into the list of names. Only if a private name
+stood in your sentence do the words count that you say instead, however late.
+
 ## As a lead
 
 ```sh
@@ -46,11 +50,14 @@ First what people have, then what they get next, then the way there.
 | Also at work, without a word yet on how far | The list of names knows it, and its thread was at work in the last three hours. That a thread is open proves nothing |
 
 - **Of each piece at most two things stand there:** what is out, with the words that it had then, and what is on its way. Of
-  that a commit that was handed in says more than a word. The next part never repeats the sentence that stands under "Out": it
-  says what is new in it, or only its name.
+  that a commit that was handed in says more than a word, one that has passed the check more than any other, and otherwise the
+  last one more than those before. So a check that turns red after its piece was repaired moves nothing back. The next part
+  never repeats the sentence that stands under "Out": it says what is new in it, or only its name.
 - The newest six that are out stand there at once, and the others are folded up below them.
 - **The time of "out"** is when this very version was installed here. If a newer one is already there, it is when the board saw
   it first, up to ten minutes later. On the first day it is when its check was green.
+- A version that has passed and was left out when a newer one went out is no longer "next". Its pieces wait for another check.
+- If a machine on which a piece is on its way hasn't been heard for half an hour, the page says since when.
 - What the lead has dealt with (`harness desk take`) goes once nobody works on it any more.
 - The desk is that of the lead in the settings, or of whoever leads in their place now.
 
@@ -67,6 +74,10 @@ the garden gate = 9c30553faa7a
 
 The commit as it was handed in, then `>` and its commits in the version, the oldest first. Without `>` it went in as it was.
 Twelve letters are enough. Lines that begin with `#` don't count, and those that nobody understands are named to the lead.
+
+The name can be another one than at the desk. `--ready` has noted which commit belongs to which unit, so the board knows that
+both are one piece, also after its thread has said something else. The commit before `>` therefore has to be the one that was
+handed in.
 
 The verdict is the last line of `verdict.txt` that begins with `GREEN` or `RED`, the name of the folder and the commit. If
 `1234 passed` stands in it too, people read how many tests that were. Without one, a check has ended without a result once
@@ -104,7 +115,7 @@ title = "What is out, and what comes next"   # optional
   nothing for people, such as a commit that only joins two others.
 - **A quiet time** is a line `2026-12-26 00:30`, a tab, when it ends, a tab, and what it is, for people. No version goes out
   then, and the board is silent too. Write `board` after one more tab if only versions wait and the board may go on: then the
-  page says "goes out after 02:50". If one line can't be understood, nothing goes out at all.
+  page says "goes out after 02:50". If one line can't be understood, or ends before it begins, nothing goes out at all.
 
 It uses the key with which [walks](walks.md) are sent. For a page that is there already, say once with `--replaces` that the
 board may take its place.
@@ -124,9 +135,13 @@ board may take its place.
   during one the page says until when it lasts.
 - **In a quiet time nothing is touched:** no store, no network, and nothing is begun in the five minutes before. A run takes
   four minutes at most.
+- **What can't be read never becomes a page:** if the commit that is out, what the other machines have said or the checks of one
+  of them can't be read, nothing goes out. The page stays as it is and says of when it is. The lead is told at once if somebody
+  has to repair settings, and otherwise after an hour.
 - **Colophon doesn't answer:** the next try comes after ten minutes, then later, once an hour at the end. After an hour the
-  lead gets one line, and another one when it works again. What needs a person is said at once. If the answer to a send is
-  lost, the next run sees by the content whether it has arrived.
+  lead gets one line, and another one when it works again. Only a look at Colophon can say that: if a run has failed, the next
+  one looks there also if nothing has moved. What needs a person is said at once. If the answer to a send is lost, the next run
+  sees by the content whether it has arrived.
 
 **One second stays open:** Colophon can't be told which version a publish is to replace. Whoever publishes between the look and
 the send is replaced. That is noticed right after, and the lead reads the number of the version that lost its place. It is kept.

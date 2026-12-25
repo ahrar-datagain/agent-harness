@@ -6,6 +6,7 @@ else of that page is touched. Without one the board is a small page by itself.
 All words here are for people who have never seen a commit."""
 
 import html
+import posixpath
 import re
 from datetime import datetime
 from itertools import groupby
@@ -127,7 +128,9 @@ _SCRIPT: Final = """
       if (next && Date.parse(next.dataset.made) > Date.parse(box().dataset.made)) {
         // Whoever has unfolded something keeps it so.
         next.querySelectorAll("details").forEach((one, n) => { one.open = !!box().querySelectorAll("details")[n]?.open; });
-        box().replaceWith(document.adoptNode(next));
+        // The section itself stays, because the page around it may watch where it is.
+        for (const { name, value } of next.attributes) box().setAttribute(name, value);
+        box().replaceChildren(...next.childNodes);
       }
     } catch { /* No connection, or signed out: the board says by itself how old it is. */ }
     age();
@@ -227,7 +230,7 @@ def _step(state: str, its: list[Piece], held: float, clock: _Clock) -> str:
     return f'<div class="hb-step" id="hb-{state}"><div><h3>{sign}{name}</h3>{means}</div>\n<div>{_list(rows[:first])}{more}</div></div>'
 
 
-def _left(found: Board) -> str:
+def _left(found: Board, clock: _Clock) -> str:
     """What isn't shown, in numbers."""
     said: list[str] = []
     if names := found.working:
@@ -236,6 +239,8 @@ def _left(found: Board) -> str:
         said.append(f"{n} more piece{'s that nobody has' if n > 1 else ' that nobody has'} described in plain words yet.")  # fmt: skip
     if n := found.earlier:
         said.append(f"{n} more {'have' if n > 1 else 'has'} gone out in the days before.")  # fmt: skip
+    if found.unheard:
+        said.append(f"One of the machines was last heard at {clock(found.unheard)}. What has moved there since isn't here yet.")  # fmt: skip
     return "\n".join(f'<p class="hb-more">{one}</p>' for one in said)
 
 
@@ -283,7 +288,7 @@ def draw(chosen: Settings, found: Board) -> str:
             f'<p class="hb-when" aria-live="polite">{when}</p>',
             f'<ul class="hb-way" aria-label="How many pieces are where">{way}</ul>',
             *steps,
-            _left(found),
+            _left(found, clock),
             "</section>",
             f"<script>{_SCRIPT}</script>",
             END,
@@ -300,11 +305,13 @@ def _beside(folder: Path, page: str) -> dict[str, bytes]:
     for name in dict.fromkeys(_NAMED.findall(page)):
         if re.match(r"[a-z][a-z0-9+.-]*:|/|\$\{", name, re.I):
             continue
-        at = folder / html.unescape(name)
+        # Colophon lists it under its plain name, whatever way there the page writes.
+        name = posixpath.normpath(html.unescape(name))
+        at = folder / name
         inside = at.resolve().is_relative_to(folder.resolve())
         if not inside or at.is_symlink() or not at.is_file():
             raise No("board_page_wrong", f"The page names {name}, and that is no file in {folder}.")  # fmt: skip
-        found[at.relative_to(folder).as_posix()] = at.read_bytes()
+        found[name] = at.read_bytes()
     return found
 
 
@@ -318,9 +325,9 @@ def files(chosen: Settings, found: Board) -> dict[str, bytes]:
             raise No("board_page_wrong", f"{chosen.page}/index.html can't be read ({type(exc).__name__}).") from None  # fmt: skip
     if (page.count(BEGIN), page.count(END)) != (1, 1) or page.index(BEGIN) > page.index(END):  # fmt: skip
         raise No("board_page_wrong", f"The page needs a place for the board: {BEGIN} and right after it {END}, each once.")  # fmt: skip
-    if chosen.page:
-        beside = _beside(chosen.page, page)
     before, after = page[: page.index(BEGIN)], page[page.index(END) + len(END) :]
+    if chosen.page:
+        beside = _beside(chosen.page, before + after)
     sent = {**beside, "index.html": f"{before}{draw(chosen, found)}{after}".encode()}
     if sum(map(len, sent.values())) > _MOST:
         raise No("board_page_wrong", f"The page and what it names are larger than {_MOST >> 20} MB.")  # fmt: skip

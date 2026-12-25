@@ -55,6 +55,8 @@ def _show(state: Path, now: float) -> Said:
         out.append(f"Out already, and nobody has said what is new in the next part: {', '.join(found.again)}")  # fmt: skip
     out += [f"Only counted, because of a private name or a key in the words: {unit} ({rule})" for unit, rule in bad.items()]  # fmt: skip
     out += found.trouble
+    if found.blind:
+        out.append(f"Nobody can say how all pieces stand, so nothing would go out now: {' '.join(found.blind)}")  # fmt: skip
     if sent := kept.get("sent"):
         out.append(f"Sent last {since(now - sent)} ago, version {kept['number']}: {kept['url']}")  # fmt: skip
     else:
@@ -68,7 +70,7 @@ def _show(state: Path, now: float) -> Said:
     out.append(by_itself.get(timer, f"Its timer is {timer}: `harness desk board on`."))
     pieces = [one._asdict() for one in found.pieces]
     answer = {"pieces": pieces, "counted": found.bare, "again": found.again, "private": bad, "earlier": found.earlier}  # fmt: skip
-    return {"ok": True, **answer, "trouble": found.trouble, "timer": timer, "page": str(at)}, out  # fmt: skip
+    return {"ok": True, **answer, "trouble": [*found.trouble, *found.blind], "timer": timer, "page": str(at)}, out  # fmt: skip
 
 
 def _board(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
