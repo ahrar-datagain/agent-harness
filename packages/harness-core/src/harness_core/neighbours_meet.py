@@ -28,10 +28,13 @@ from harness_core import files, migration_view, neighbours, paths, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
+    DOOR,
     LARGEST,
     REPOSITORY,
     Asked,
     compare,
+    door_of,
+    doors,
     files_beside,
     greeting,
     keep,
@@ -40,6 +43,7 @@ from harness_core.neighbours_list import (
     text,
     unpacked,
 )
+from harness_core.stays import exchanged
 
 VERSION: Final = 1
 PAUSE: Final = 20
@@ -155,7 +159,17 @@ def _have(db: Any, now: float) -> Row:
     for machine, name, number in db.execute("SELECT machine, name, number FROM parts"):
         if machine in has:
             has[machine]["parts"][name] = number
-    return {"v": VERSION, "id": _here(db), "name": my_name(db), "machines": has}
+    here, gaps = _here(db), dict[str, dict[str, int]]()
+    for machine, name, _, door in doors(db):
+        if machine in has and machine != here and door < DOOR:
+            gaps.setdefault(machine, {})[name] = door
+    return {
+        "v": VERSION,
+        "id": here,
+        "name": my_name(db),
+        "machines": has,
+        "gaps": gaps,
+    }
 
 
 def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
@@ -179,14 +193,18 @@ def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
 
 
 def _lacks(db: Any, theirs: Row, now: float) -> list[list[Any]]:
-    """The parts here of which the other one has an older number or none."""
-    has = theirs["machines"]
+    """The parts here of which the other one has an older number or none, or the same one with a gap that is none here."""
+    has, gaps = theirs["machines"], theirs.get("gaps", {})
     rows = db.execute("SELECT machine, name, number, at, said FROM parts").fetchall()
     return [
         [machine, name, number, now - at, said.hex()]
         for machine, name, number, at, said in rows
         if machine != theirs["id"]
-        and number > has.get(machine, {}).get("parts", {}).get(name, 0)
+        for known in [has.get(machine, {}).get("parts", {}).get(name, 0)]
+        if number > known
+        or number == known
+        and name in (gap := gaps.get(machine, {}))
+        and door_of(said) > gap[name]
     ]
 
 
@@ -496,6 +514,8 @@ def serve(argv: Sequence[str] = ()) -> int:
         while time.monotonic() - began < LIFE_S and (head := source.read(4)):
             signal.alarm(LIMIT_S)
             if not _answer(config, _receive(source, head), source, sink, used):
+                break
+            if exchanged():
                 break
             used = cpu()
             signal.alarm(OPEN_S)

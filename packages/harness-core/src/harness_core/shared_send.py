@@ -31,6 +31,7 @@ from harness_core.neighbours_list import digest
 from harness_core.processes import finish_group
 from harness_core.shared import Again, Away, Later, No, Place, Row
 from harness_core.shared_wake import ALIVE_S, OFF_S, mark, wakes, young
+from harness_core.stays import exchanged
 
 LOOKS_S: Final = 3.0
 CALM_S: Final = 10.0
@@ -302,7 +303,7 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
     began = time.monotonic()
     repos: dict[Path, Path] = {}
     read = -float(PROJECTS_S)
-    while time.monotonic() - began < LIFE_S:
+    while time.monotonic() - began < LIFE_S and not exchanged():
         # Longer than any visit. Whoever hangs is ended, and the next hook begins anew.
         signal.alarm(int(2 * SEND_S))
         place = shared.place(config)

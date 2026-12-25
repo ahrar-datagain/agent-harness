@@ -42,6 +42,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
+    DOOR,
     GOES_ON,
     REPOSITORY,
     SAME_S,
@@ -76,6 +77,7 @@ from harness_core.neighbours_meet import (
     my_name,
     quietly,
 )
+from harness_core.stays import exchanged
 from harness_core.threads import Address
 
 ALL_S: Final = 60
@@ -1098,6 +1100,11 @@ def _reads(config: paths.HarnessPaths) -> bool:
     nobody else knows."""
     state = config.state
     _whole(state)
+    with neighbours.writing(state) as db:
+        if migration_view.kept(db, "door").get("door") != DOOR:
+            # After an update the others may have what an older version has dropped here, so each is met soon.
+            now = time.time()
+            keep_all(db, now, {"door": DOOR, "news": now})
     teller, memory, asker = Teller(config), Memory(), pulls_ask.Asker(config)
     # As long as one connection is open, nobody else's is the last one, which would have to clean up each time.
     stays = files.open_sqlite(neighbours.store(state))
@@ -1109,6 +1116,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
             signal.alarm(LIMIT_S)
             neighbours.alive(state)
             now = time.monotonic()
+            old = exchanged()
             if neighbours.handed_over(state):
                 teller.new.set()
             if teller.new.is_set() and now >= next_:
@@ -1127,7 +1135,7 @@ def _reads(config: paths.HarnessPaths) -> bool:
                 cost = _spent() - before
                 compared += cost
                 rests = time.monotonic() + min(LINES * cost, ALL_S)
-            if now >= ready:
+            if now >= ready and not old:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
                     stopped.tells(state, time.time())
@@ -1143,9 +1151,12 @@ def _reads(config: paths.HarnessPaths) -> bool:
                     with neighbours.writing(state) as db:
                         keep(db, time.time(), cost=round(cost, 3))
             asker.goes()
-            over = now - began > LIFE_S and not asker.busy()
+            over = (old or now - began > LIFE_S) and not asker.busy()
             idle = now - last > STAYS_S and now >= ready and not asker.busy()
             if over or (idle and teller.due() == float("inf")):
+                if old:
+                    # What this one has seen it could only say in the old way. So whoever comes next looks once more.
+                    neighbours.notes(state, str(Path.home()))
                 neighbours.leaves(state)
                 # Whoever noted something in this moment took this one for alive.
                 waits = neighbours.noted(state) or neighbours.handed_over(state)

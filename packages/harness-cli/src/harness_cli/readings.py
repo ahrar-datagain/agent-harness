@@ -78,6 +78,8 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         else:
             out.append(f"Nobody has to read {named}.")
     its = readings.known(state, desk.world(state, mine[0]), now)
+    if opts.reader:
+        out += _waiting(its, mine, units)
     plans = [one for one in its.plans if its.world.now(one.lead) == mine]
     if not out:
         for one in sorted(plans, key=lambda one: one.unit):
@@ -87,6 +89,24 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
     return {"ok": True, "plans": rows}, out or [
         "You have named no reader, so nothing that is ready is read by itself: harness desk plan --reader TARGET"
     ]
+
+
+def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list[str]:  # fmt: skip
+    """What was ready before somebody was named to read it. Whoever works hears of it by itself."""
+    out: list[str] = []
+    for line in its.world.of(lead)[0]:
+        plan = its.plan(lead, line.unit)
+        if not line.ready or not line.tip or its.of(line.tip) or not plan or not plan.target:  # fmt: skip
+            continue
+        if units and line.unit not in units:
+            continue
+        to = its.world.now(line.sender)
+        if desk.state_of(its.world, to) in desk.WORKS:
+            out.append(f"{line.unit} is ready already. Its writer hears of the reader between two steps.")  # fmt: skip
+        else:
+            wakes = desk.message(its.world, to, f'A reader is named for {line.unit}. Say `harness desk say "..." --ready` once more, and you get the call.')  # fmt: skip
+            out.append(f"{line.unit} is ready already, and its writer rests. This wakes them: {wakes}")  # fmt: skip
+    return out
 
 
 def _who(target: Row) -> str:
@@ -292,6 +312,7 @@ def ready(
     by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
     step = readings.next_step(its, mine, lead, unit, piece, by, now)
+    readings.waits(state, mine, unit, line["tip"] if step.unnamed else "", now)
     if step.why:
         about = {"id": step.reading.id, "state": step.reading.state} if step.reading else {}  # fmt: skip
         return about or {"why": step.why}, [step.why]

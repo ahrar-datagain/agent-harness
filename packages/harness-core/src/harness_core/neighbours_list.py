@@ -27,6 +27,12 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
+DOOR: Final = 1
+"""Which form `plain` knows. Raise it with every field that is new in there, however deep.
+
+A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
+door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is
+from a time when nobody counted."""
 REPOSITORY: Final = "repo:"
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
@@ -484,14 +490,18 @@ def greeting(said: Row) -> Row:
             "id": _id_or_none(said["id"]),
             "name": _texts(60)(said["name"]),
             "machines": _table(said["machines"], _id, machine),
+            # Which of them have a gap. An older version does not say it.
+            "gaps": _table(
+                said.get("gaps", {}), _id, partial(_table, key=_id, one=_number)
+            ),
         }
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
 
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
-    """Keep the parts that somebody has brought and that are newer. One that does not get through the door is left out,
-    and said of its machine. True if there was anything."""
+    """Keep the parts that somebody has brought and that are newer, or the same with fewer gaps. One that does not get
+    through the door is left out, and said of its machine. True if there was anything."""
     refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get(
         "refused", {}
     )
@@ -507,7 +517,8 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             said = unpacked(bytes.fromhex(raw))
             made = _time(said["made"])
             at = now - max(0.0, _time(age))
-            kept = packed(plain(name, said), made)
+            door = min(_number(said.get("door", 0)), DOOR)
+            kept = packed(plain(name, said), made, door)
             new.append((machine, name, _number(number), at, kept))
             refused.get(machine, {}).pop(name, None)
         except (ValueError, TypeError, KeyError, OverflowError, zlib.error) as exc:
@@ -516,14 +527,19 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             bad = refused.setdefault(whose, {})
             if len(bad) < MOST:
                 bad[threads.one_line(name, 80)] = why
+    has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
+    # Nobody else writes in between: whoever writes here has the only lock.
+    better = [
+        row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
+    ]
     db.executemany(
         """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
-           DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number < ?3""",
-        new,
+           DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
+        sorted(better, key=lambda row: (row[2], door_of(row[4]))),
     )
     if text(refused) != before:
         keep(db, now, refused={machine: of for machine, of in refused.items() if of})
-    return bool(new) or text(refused) != before
+    return bool(better) or text(refused) != before
 
 
 def own(db: Any, machine: str) -> dict[str, tuple[int, Row]]:
@@ -533,8 +549,25 @@ def own(db: Any, machine: str) -> dict[str, tuple[int, Row]]:
     return {name: (number, _known(name, packed)[0]) for name, number, packed in rows}
 
 
-def packed(said: Row, made: float) -> bytes:
-    return zlib.compress(text({**said, "made": made}).encode())
+def packed(said: Row, made: float, door: int = DOOR) -> bytes:
+    return zlib.compress(text({**said, "made": made, "door": door}).encode())
+
+
+@lru_cache(512)
+def door_of(said: bytes) -> int:
+    """The oldest door that a part went through on its way. Whatever that one does not know is missing in it."""
+    try:
+        return _number(unpacked(said).get("door", 0))
+    except (*ODD, zlib.error):
+        return 0
+
+
+def doors(db: Any) -> list[tuple[str, str, int, int]]:
+    """Every part that is kept, with its number and its door."""
+    rows = db.execute("SELECT machine, name, number, said FROM parts").fetchall()
+    return [
+        (machine, name, number, door_of(said)) for machine, name, number, said in rows
+    ]
 
 
 def say(

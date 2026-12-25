@@ -295,6 +295,10 @@ class World:
     )
     # What `who_hears` puts together once for all its answers.
     known: Any = field(default=None, repr=False, compare=False)
+    # What each machine is called, and from when it is what is known of it.
+    told: dict[str, tuple[str, float]] = field(
+        default_factory=dict[str, tuple[str, float]]
+    )
 
     def now(self, address: Address) -> Address:
         """Where a thread is now, or who leads in its place."""
@@ -559,9 +563,11 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
 
 
 def _others(found: World, db: sqlite3.Connection | None) -> None:
-    ask = "SELECT machine, at, said FROM parts WHERE name = 'threads'"
+    ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
+               FROM parts WHERE name = 'threads'"""
     # harness: allow-loop-io the one part of each machine, of which a person has a handful
-    for machine, at, packed in db.execute(ask).fetchall() if db else ():
+    for machine, at, packed, name in db.execute(ask).fetchall() if db else ():
+        found.told[machine] = name, at
         # One that is damaged takes nothing from the others.
         try:
             _part(found, machine, at, json.loads(zlib.decompress(packed)))

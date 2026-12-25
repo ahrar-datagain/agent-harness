@@ -53,6 +53,8 @@ one that is open has not said GO, whatever the word before it is.
 
 | Day | What happens |
 | --- | --- |
+| The lead names a reader after somebody has said "ready" | The writer hears it by itself between two steps, and says "ready" once more. If it rests, `harness desk plan` prints the call that wakes it |
+| The lead's machine has not said who reads | The writer reads that it isn't known, and since when. "Your lead had named no reader" is only said if that machine has said so |
 | "Ready" is said twice, or two threads have the same commit | One reader. As long as it wasn't started the same call comes again |
 | A call was printed and never sent | The writer hears it after 5 minutes, the lead sees it on the line |
 | A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |

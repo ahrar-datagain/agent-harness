@@ -85,7 +85,8 @@ of them. `readings.own` is the model of the writer, `began` is when T3 first kne
 `repo` is the first commit of the repository, which is the same on all machines.
 `told` is 1 once the verdict is on the desk of the lead, and 2 once the writer has read it. `halted` is 1 once the writer
 knows that this reader is to end, and `late` once it knows that the call was never sent. `reading_heard` is what a writer
-has read of readings on a machine that it has left. Of one commit there is one reading that is open or has a verdict,
+has read of readings on a machine that it has left, and with `UNNAMED` before it, for which unit and commit it waits until a
+reader is named. Of one commit there is one reading that is open or has a verdict,
 whoever asks."""
 
 _CHILDREN: Final = "orchestration_v2_projection_subagents"
@@ -112,6 +113,7 @@ _ASKED: Final = f"""
            THEN instr(json_extract(c.payload_json, '$.prompt'), '[reading ') > 0 END
      ORDER BY c.started_at
 """
+UNNAMED: Final = "unnamed "
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
 _VERDICT: Final = re.compile(r"VERDICT ([0-9a-f]{8}) (GO|FIX) ([0-9a-f]{40,64})")
 _FINDING: Final = re.compile(rf"({'|'.join(WEIGHTS)})\b[\s:·-]*(.+)")
@@ -429,6 +431,22 @@ class Step(NamedTuple):
     gives_up: tuple[str, ...] = ()
     round: int = 1
     attempt: int = 1
+    # No reader is known to be named. That can still come from the machine of the lead.
+    unnamed: bool = False
+
+
+def unnamed(its: Known, lead: Address) -> str:
+    """Why nobody reads it if no plan is known here. What the machine of the lead has not said is no answer of the lead."""
+    comes = "As soon as one is known here, you read it between two steps."
+    if lead[0] == its.world.here:
+        return f"Your lead has not named a reader yet, so nobody reads it by itself. {comes}"  # fmt: skip
+    name, at = its.world.told.get(lead[0], ("", 0.0))
+    machine = threads.one_line(name, 60) or "the machine of your lead"
+    # A machine or a way with an older version leaves this out.
+    if "plans" not in its.world.readings.get(lead[0], (0, {}))[1]:
+        since = f" What is known of it is from {_clock(at)}." if at else ""
+        return f"{machine} has said nothing here about who reads, so it isn't known whether your lead has named somebody.{since} {comes} If nothing comes within ten minutes, {machine} may have an older harness: ask your lead then."  # fmt: skip
+    return f"When {machine} last said something new, at {_clock(at)}, your lead had named no reader. {comes}"  # fmt: skip
 
 
 def since_when(piece: Piece, step: Step) -> Reading | None:
@@ -466,7 +484,7 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
         return Step("What the other machines say can't be read right now, so nobody knows whether it was stopped. No reader begins. Say it once more in a minute.")  # fmt: skip
     plan = its.plan(now(lead), unit)
     if not plan:
-        return Step("Your lead has not named a reader yet, so nobody reads it by itself.")  # fmt: skip
+        return Step(unnamed(its, now(lead)), unnamed=True)
     if plan.joined:
         return Step(f"It is read together with {plan.joined}, by the one reader for both. There is nothing for you to start.")  # fmt: skip
     if not plan.target:
@@ -571,6 +589,17 @@ def reserve(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, 
         )
         db.execute("DELETE FROM readings WHERE at < ?", (now - KEPT_S,))
     return id_, True
+
+
+def waits(state: Path, mine: Address, unit: str, tip: str, now: float) -> None:
+    """This writer has said "ready", and no reader is known yet. Without a commit it does not wait any more."""
+    with writing(state) as db:
+        db.execute(
+            "DELETE FROM reading_heard WHERE thread = ? AND substr(id, 1, ?) = ?",
+            (mine[1], len(mark := f"{UNNAMED}{unit}\t"), mark),
+        )
+        if tip:
+            db.execute("INSERT INTO reading_heard VALUES(?, ?, ?)", (mine[1], mark + tip, now))  # fmt: skip
 
 
 def leave(state: Path, id_: str) -> None:
@@ -1022,14 +1051,44 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     return said
 
 
-def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    """What a writer reads between two steps: its verdicts, each once, and that a reader is to end."""
+def _named(state: Path, mine: Address, now: float, room: int) -> str:
+    """That a reader is known since this writer has said "ready", once."""
+    its = known(state, desk.world(state, mine[0]), now)
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT count(*) FROM readings WHERE thread = ? AND (state = 'open' OR told < 2)"
-        waits = bool(db and db.execute(ask, (thread,)).fetchone()[0])
+        ask = "SELECT id FROM reading_heard WHERE thread = ? AND id >= ? AND id < ?"
+        rows = db.execute(ask, (mine[1], UNNAMED, UNNAMED[:-1] + "!")).fetchall() if db else []  # fmt: skip
+    for unit, tip in (row[0].removeprefix(UNNAMED).split("\t") for row in rows):
+        ours = (x for x in its.world.lines if (x.sender, x.unit) == (mine, unit))
+        line = next(ours, None)
+        gone = not line or not line.ready or line.tip != tip or its.of(tip)
+        plan = None if gone or not line else its.plan(its.world.now(line.lead), unit)
+        if not gone and not plan:
+            continue
+        said = ""
+        if plan and plan.target:
+            by = f"{plan.target['providerInstanceId']}/{plan.target['model']}"
+            said = f'Your lead has named a reader for {unit}: {by}. Say `harness desk say "..." --ready` once more for {tip[:12]}, and you get the call.'
+            if len(said) >= room:
+                return ""
+        # harness: allow-loop-io the units of one thread that wait for a reader, mostly one
+        waits(state, mine, unit, "", now)
+        if said:
+            return said
+    return ""
+
+
+def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
+    """What a writer reads between two steps: its verdicts, each once, that a reader is to end, and that one is named."""
+    with migration_view.opened(store(state)) as db:
+        ask = """SELECT (SELECT count(*) FROM readings WHERE thread = ?1 AND (state = 'open' OR told < 2)),
+                        (SELECT count(*) FROM reading_heard WHERE thread = ?1 AND id >= ?2 AND id < ?3)"""
+        about = thread, UNNAMED, UNNAMED[:-1] + "!"
+        open_, unnamed_ = db.execute(ask, about).fetchone() if db else (0, 0)
     if not (here := threads.machine()):
         return ""
-    if not waits:
+    if unnamed_ and (said := _named(state, (here, thread), now, room)):
+        return said
+    if not open_:
         return _from_before(state, (here, thread), now, room) if begins else ""
     look(state, (here, thread), now)
     with migration_view.opened(store(state)) as db:

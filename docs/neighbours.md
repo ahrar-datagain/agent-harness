@@ -257,6 +257,9 @@ its new address. Whoever was told of it before is not told again.
 Each machine keeps the whole list. When two of them meet, each gives the other what it lacks, also what it knows of third
 machines. So any machine may be off.
 
+A machine with an older version drops what it does not know, and passes on the rest. So each part says which version of the
+form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is asked for again from whoever has it without.
+
 They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
 answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
 radar` names it with the reason, and its threads stay in the list with the time it was last heard.
@@ -348,7 +351,9 @@ again for a file once somebody has written it, for all of a folder once its bran
 have changed, and for everything after somebody has set the clock. What a thread was told is kept for a week, and read
 only if it begins again.
 
-The process ends a minute after the last edit, and after ten minutes in any case, so that a new harness takes over.
+The process ends a minute after the last edit, and after ten minutes in any case. As soon as another version of the harness
+lies there it ends within seconds, and the next one looks at everything once more. The same goes for whoever answers another
+machine, and for whoever brings commits to one place.
 
 ## What it does not see
 
