@@ -299,6 +299,33 @@ shell: for a variable or a pipe, write `--prepare "sh -c '…'"`.
   `exit_code` and `ran_s`. Without an exit code it was ended at the limit, or
   there is no such program.
 
+### What a machine has to be able to do, and what comes back
+
+```sh
+harness run --on auto --need small-db --bring out --limit 10m -- sh -c 'run-it > "$HARNESS_OUT/log.txt"'
+```
+
+**`--need small-db` sends the run only to a machine that says it can do that.** The word is yours. A machine says it in its
+own `[room]`, in the one line that may be missing there beside `shared_sets`:
+
+```toml
+can = ["small-db", "copies"]
+```
+
+A run that needs a word which no machine has is refused at once, with the reason for each machine. Write `can` only when this
+version of the harness is installed: an older one refuses a `[room]` with a line that it doesn't know.
+
+**`--bring FOLDER` brings back what the command writes into the folder `$HARNESS_OUT`**, also if the command failed. All of it
+comes or nothing, up to 512 MB, and `brought` in the report says which. Links stay there. If the run is `lost`, nothing comes.
+It is for one command, so not with `--parts`.
+
+**A newer check ends the older one of the same thread**, if it has the same command in the same folder and the commit has moved
+on since. Whoever asks the same again no longer reads the first answer. The older one says so and exits with 130.
+
+- Two on the same commit both run. So does everything with `--commit`, `--for hand-in` and `--for release`.
+- `--instead-of NAME` says it yourself: this run ends the one that the same thread has started with the same name, whatever the
+  command and the commit are.
+
 The folder there has another name each time. A command that needs it in a variable
 says so itself: `-- sh -c 'PACKS="$PWD/packs" exec uv run --no-sync pytest -q'`.
 
@@ -433,7 +460,7 @@ Each row in `parts` of `tests` has the name of its machine in `on`.
 
 **A machine that should take no part** says so itself, in its own `[room]`:
 `shared_sets = false`. That holds for whoever asks, also when it is the one you sit
-at. This is the only line of `[room]` that may be missing. Everything else still
+at. Only this line of `[room]` and `can` may be missing. Everything else still
 runs there.
 
 ### What cannot travel
@@ -666,6 +693,7 @@ done before you start it again.
 | `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |
 | `machines_not_set` | `host.toml` has no `[machines]`, so nothing goes with `--on`. Add it. An empty one is enough for `here`. |
 | `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
+| `machine_lacks` | That machine doesn't say in `can` that it can do what `--need` asks for. |
 | `machine_only_by_name` | It has no `any = true`. Name it with `--on`. |
 | `machine_settings_changed` | Its entry in `host.toml` has changed since it was chosen. The content was not sent. Start it again. |
 | `tool_unknown`, `tool_missing`, `tool_wrong_version` | That machine lacks a program that `--tool` asks for. The line in the output names it, and what is wrong with `[tools]` in its `host.toml`: no such line, no such program there, or one with another version. |
