@@ -17,12 +17,19 @@ NAME: Final = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOST: Final = 50
 _PATIENCE: Final = 3
 """A cleaner may miss a run or two, and what it may not remove today it may remove tomorrow."""
-_UNITS: Final = {"": 1, "B": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30}
+_UNITS: Final = {
+    "": 1,
+    "B": 1,
+    "KB": 1 << 10,
+    "MB": 1 << 20,
+    "GB": 1 << 30,
+    "TB": 1 << 40,
+}
 
 
 def amount(text: str) -> int:
     """A size as people and programs write it: 1536, 300MB, 1.5 GB."""
-    found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([KMG]?B)?", text.strip().upper())
+    found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([KMGT]?B)?", text.strip().upper())
     if not found:
         raise HarnessError("disk_size_invalid")
     return round(float(found[1]) * _UNITS[found[2] or ""])
@@ -57,12 +64,13 @@ def report(
             raise HarnessError("disk_cleaner_too_many")
         old = said.get(name, {})
         row = {"at": now, "every": every, "removed": removed, "could": could}
-        # Since when it goes on as now: that it must not, and that it leaves what it could remove.
+        # Since when it goes on as now: that it must not, and that it leaves much of what it could remove. To remove a little
+        # of that each day changes nothing.
         row |= {"refused": why, "refused_since": 0.0, "idle_since": 0.0}
         if why:
-            row["refused_since"] = old.get("refused_since") or now
-        if could and not removed:
-            row["idle_since"] = old.get("idle_since") or now
+            row["refused_since"] = min(old.get("refused_since") or now, now)
+        if could >= disk.GB and removed < min(disk.GB, could / 10):
+            row["idle_since"] = min(old.get("idle_since") or now, now)
         row["removed_at"] = now if removed else old.get("removed_at", 0.0)
         return {**said, name: row}
 
@@ -83,8 +91,10 @@ def retire(config: paths.HarnessPaths, name: str) -> bool:
 
 
 def _ago(seconds: float) -> str:
-    days = seconds / disk.DAY
-    return f"{days:.0f} days" if days >= 1.5 else f"{seconds / disk.HOUR:.0f} hours"
+    for unit, name in (disk.DAY, "days"), (disk.HOUR, "hours"):
+        if seconds >= 1.5 * unit:
+            return f"{seconds / unit:.0f} {name}"
+    return f"{seconds / 60:.0f} minutes"
 
 
 def _wrong(name: str, row: Mapping[str, Any], now: float) -> str:
@@ -93,12 +103,11 @@ def _wrong(name: str, row: Mapping[str, Any], now: float) -> str:
         return f"{name} has not reported for {_ago(now - row['at'])}, and it should every {_ago(row['every'])}"
     if row["refused"] and now - row["refused_since"] >= patience:
         return f"{name} has refused to work for {_ago(now - row['refused_since'])}: {row['refused']}"
-    if row["could"] >= disk.GB and now - row["idle_since"] >= patience:
-        if row["idle_since"]:
-            return (
-                f"{name} has removed nothing for {_ago(now - row['idle_since'])}, "
-                f"though {disk.gb(row['could'])} GB could go"
-            )
+    if row["idle_since"] and now - row["idle_since"] >= patience:
+        return (
+            f"{name} has left {disk.gb(row['could'])} GB for {_ago(now - row['idle_since'])}, "
+            "though its rules would let that go"
+        )
     return ""
 
 

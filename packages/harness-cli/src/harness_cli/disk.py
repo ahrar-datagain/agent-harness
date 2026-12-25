@@ -138,6 +138,7 @@ def _run(args: argparse.Namespace) -> int:
                     "date": about,
                     "look": dict(last),
                     "grown": {"days": days, "owners": of},
+                    "cleaners": disk_cleaners.read(config),
                 }
             )
         )
@@ -150,6 +151,7 @@ def _run(args: argparse.Namespace) -> int:
         print(f"A clean-up needs somebody: {text}.")
     if not last:
         print("Nobody has looked at this disk yet: harness disk look")
+        _cleaners(config, now)
         return 0
     _show(config, last, days, of, now, args.owner)
     return 0
@@ -198,9 +200,8 @@ def _show(
                 )
     if last["closed"] >= _LEAST:
         size = disk.gb(last["closed"])
-        print(
-            f"{size:>6}  {_more(of, disk_look.CLOSED):>10}  {'':<7} {disk_look.CLOSED}"
-        )
+        name = "Not read, because the time ran out" if last["cut"] else disk_look.CLOSED
+        print(f"{size:>6}  {_more(of, disk_look.CLOSED):>10}  {'':<7} {name}")
         shown = ", ".join(last["closed_folders"][:6])
         rest = len(last["closed_folders"]) - 6
         more = f" and {rest} more" if rest > 0 else ""
@@ -209,7 +210,7 @@ def _show(
     _cleaners(config, now)
     if last["cut"]:
         print(
-            "\n> The time ran out, so every number means at least, and owners can be missing. "
+            "\n> means at least: the time ran out, and owners can be missing. "
             "`harness disk look --minutes 60` reads on longer."
         )
     print(

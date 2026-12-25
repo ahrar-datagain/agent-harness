@@ -23,7 +23,17 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import disk, files, host, paths
 from harness_core.errors import HarnessError
 
-__all__ = ["CLOSED", "HELD", "NOBODY", "Rule", "last", "look", "owners", "rules"]
+__all__ = [
+    "CLOSED",
+    "HELD",
+    "NOBODY",
+    "Rule",
+    "last",
+    "look",
+    "mounts",
+    "owners",
+    "rules",
+]
 
 NOBODY: Final = "Nobody claims this"
 CLOSED: Final = "Can't be read by this user"
@@ -199,6 +209,8 @@ class _Walk:
         self.closed: list[str] = []
         self.cut = False
         self.device = 0
+        # The same part of this disk under a second name. It counts where it really lies.
+        self._again = {at for _, _, at in mounts(Path("/proc/self"))}
         self._linked: set[tuple[int, int]] = set()
         self._entered: set[tuple[int, int]] = set()
 
@@ -214,8 +226,8 @@ class _Walk:
         except OSError:
             return
         self.device = self.device or info.st_dev
-        # The same place under its other name, if the home folder is a disk of its own or a link.
-        if (info.st_dev, info.st_ino) in self._entered:
+        # Another disk than the one with the home folder, or the same place under its other name.
+        if info.st_dev != self.device or (info.st_dev, info.st_ino) in self._entered:
             return
         cut = len(start.rstrip("/"))
         stack = [(start, self._node(called or "/", -1, info), True)]
@@ -263,6 +275,8 @@ class _Walk:
                 key = (info.st_dev, info.st_ino)
                 if entry.name in _SKIPPED or key in self._entered:
                     continue
+                if entry.path in self._again:
+                    continue
                 if deeper:
                     node = self._node(f"{named}/{entry.name}", at, info)
                     stack.append((entry.path, node, True))
@@ -282,6 +296,16 @@ class _Walk:
                 newest = info.st_mtime
         self.sizes[at] += size
         self.newest[at] = newest
+
+
+def mounts(process: Path) -> list[tuple[str, str, str]]:
+    """Which part of which disk lies where, as this process sees it. Nothing on a Mac."""
+    found: list[tuple[str, str, str]] = []
+    with suppress(FileNotFoundError):
+        for row in (process / "mountinfo").read_text(errors="replace").splitlines():
+            _, _, disk_, source, at, *_ = row.replace("\\040", "\0").split(" ")
+            found.append((disk_, source.replace("\0", " "), at.replace("\0", " ")))
+    return found
 
 
 def look(
@@ -317,11 +341,11 @@ def _look(
     rows = _sorted(config, walk, some)
     if open_ := held(walk.device):
         rows.append(_row(HELD, "yes", open_))
-    # Where its folders are closed to this user, what Docker says of itself is better than nothing, and no better.
-    own = next(rule.paths for rule in RULES if rule.owner == DOCKER)
+    # Where some of its folders are closed to this user, what Docker says of itself is better than nothing, and no better.
     left = limit_s - (now() - began)
-    if not walk.cut and left > 0 and {*own} & {*walk.closed}:
-        if told := docker_says(min(_DOCKER_S, left)):
+    if not walk.cut and left > 0 and _of_docker(config.home, walk.closed):
+        seen = sum(row["size"] for row in rows if row["owner"] == DOCKER)
+        if (told := docker_says(min(_DOCKER_S, left))) > seen:
             rows = [row for row in rows if row["owner"] != DOCKER]
             rows.append(_row(DOCKER, "partly", told) | {"told": True})
     rows.sort(key=lambda row: -row["size"])
@@ -363,6 +387,12 @@ def held(device: int, proc: Path = Path("/proc")) -> int:
                     ):
                         seen[info.st_ino] = info.st_blocks * 512
     return sum(seen.values())
+
+
+def _of_docker(home: Path, closed: Iterable[str]) -> bool:
+    own = next(rule.paths for rule in RULES if rule.owner == DOCKER)
+    ways = [f"{home}{at[1:]}" if at.startswith("~") else at for at in own]
+    return any(f"{one}/".startswith(f"{way}/") for one in closed for way in ways)
 
 
 def docker_says(limit_s: float) -> int:

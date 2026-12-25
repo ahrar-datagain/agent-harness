@@ -24,7 +24,7 @@ Looked at 25 Dec 03:10: 10,134,190 files in 412 s
     GB   in 7 days  again?  whose
     58          +3  partly  Docker, by its own word
     52         +11  no      T3
-   >44              no      Codex
+    44          +5  no      Codex
     12          +9          Nobody claims this
                                5.5  ~/notes-of-somebody
     60          +2          Can't be read by this user
@@ -45,10 +45,12 @@ Looked at 25 Dec 03:10: 10,134,190 files in 412 s
 - Projects need no rule: T3 knows its own, and any other folder with a Git repository counts as one. Each has its whole path as
   its name.
 - **"Can't be read by this user"** has a size all the same: what the disk says is taken, without what the look has found.
-- **Docker** keeps its folders to itself on most machines. Only there it is asked (`docker system df`), for a minute at most.
+- **Docker** keeps its folders to itself on most machines. Only there it is asked (`docker system df`), for a minute at most, and
+  believed if it says more than what could be read.
 - **"Deleted, but a program still has it open"** comes back when that program ends.
-- `>` means at least: the time ran out before the whole disk was read. Then it stands at every number, and the look is compared
-  with no other. Neither is one that went by other rules.
+- `>` means at least: the time ran out before the whole disk was read. Then it stands at every number, what is missing stands
+  under "Not read", and the look is compared with no other. Neither is one that went by other rules.
+- A folder that is mounted in a second place counts where it really lies.
 - `again?` says whether it can be made or fetched again. It is no permission to delete.
 
 ## When somebody hears of it
@@ -89,7 +91,8 @@ harness disk cleaned old-scratch --gone       # this program is no more
 `--could` is what it has left, though its rules would let it go. `harness disk` lists all of them with their last run and the day on
 which each last removed something. Somebody hears of one at the start of a session, if
 
-- it leaves a gigabyte or more, and has removed nothing for three of its runs and at least a day,
+- it has left a gigabyte or more in three of its runs and for at least a day, and each time removed less than a tenth of that and
+  less than a gigabyte,
 - it refuses to work for as long as that, with its reason,
 - it hasn't reported for as long as that.
 
@@ -105,6 +108,9 @@ two small files, and takes a reading of its own only if the last one is an hour 
 
 ## What it doesn't do
 
-- It looks for owners only on the disk that holds the home folder.
+- It looks for owners only on the disk that holds the home folder. If that is another one than the disk with `/`, the system
+  isn't in the list.
+- On a Mac "Can't be read by this user" is mostly the system itself, on a sealed disk of its own, and what Time Machine still
+  keeps of deleted files. Both take from the same free space.
 - A Mac has no timer for it. There every session start takes a reading, and a look has to be started by hand.
 - It cleans up nothing, and it doesn't check what a cleaner says of itself. What may go by itself is the next piece.

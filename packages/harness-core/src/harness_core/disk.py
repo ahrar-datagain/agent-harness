@@ -274,8 +274,8 @@ def line(
     date, size, free = _today(config, said, now)
     text = " ".join(others(config))
     if not date.level:
-        return f"Disk: {text} Tell your user." if text else ""
-    text = f"Disk: {words(date, size, free, needs(config))} {text}".rstrip()
+        return f"{text} Tell your user." if text else ""
+    text = f"{words(date, size, free, needs(config))} {text}".rstrip()
     days, of = grown(said["looks"])
     most = sorted(((n, name) for name, n in of.items() if n >= GB), reverse=True)[:3]
     if most:

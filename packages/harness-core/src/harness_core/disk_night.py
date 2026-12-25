@@ -22,12 +22,11 @@ _AGAIN_S: Final = 20 * disk.HOUR
 
 def due(since: float, now: float) -> bool:
     """At night if the last look is of another night. By day only if it is missing for days, because the machine is off at
-    night: people have releases by day, and not every disk lets a quiet reader wait. `since` is the last look, or when the
-    timer was set up, so the first look waits for the night too."""
+    night: people have releases by day, and not every disk lets a quiet reader wait. `since` is `disk_said.looked`, so the
+    first look waits for the night too. If that is still to come, the clock was wrong once, and the night is early enough."""
     age = now - since
-    if age < 0 or age > disk.LATE_S:
-        return True
-    return age > _AGAIN_S and datetime.fromtimestamp(now).hour in NIGHT
+    night = datetime.fromtimestamp(now).hour in NIGHT
+    return age > disk.LATE_S or night and not 0 <= age <= _AGAIN_S
 
 
 def hourly(
@@ -36,7 +35,7 @@ def hourly(
     """What the timer starts. It returns the look, if it was time for one."""
     said = disk.note(config, now())
     first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
-    if not (first or due(looked(said), now())) or disk.paused(config):
+    if not (first or due(looked(said, now()), now())) or disk.paused(config):
         return None
     try:
         return disk_look.look(config, now=now)

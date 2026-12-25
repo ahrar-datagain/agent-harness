@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -67,7 +68,7 @@ def _free(monkeypatch: pytest.MonkeyPatch, free: float, size: float = 581) -> No
 
 
 def _line(config: paths.HarnessPaths, now: float) -> str:
-    return disk.line(config, disk.read(config), now, keep=True)
+    return disk_said.told(config, now)
 
 
 def _level(rows: list[tuple[float, float]], size: float = 581, floor: int = 29) -> str:
@@ -306,6 +307,7 @@ class Whole:
         self.root = root
         self.config = replace(config, home=Path("/people/ann"))
         (root / "people/ann").mkdir(parents=True)
+        self.device = root.stat().st_dev
 
     def file(self, path: str, kb: int = 200, age_days: float = 1) -> Path:
         at = self.root / path.lstrip("/")
@@ -479,6 +481,34 @@ def test_only_one_looks_at_a_time(
         assert disk_night.hourly(whole.config, lambda: time.time() + 9 * DAY) is None
 
 
+def test_a_folder_mounted_a_second_time_counts_where_it_lies(
+    whole: Whole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deep = "/people/ann/.codex/1/2/3/4/5/6/7/8"
+    whole.file(f"{deep}/file", 300)
+    # For the kernel it is a folder on the same disk. That it is the same one only stands in the list of mounts.
+    again = whole.file("/srv/1/2/3/4/5/6/7/8/file", 300).parent
+
+    def mounts(_: Path) -> list[tuple[str, str, str]]:
+        return [("8:1", "/", "/"), ("8:1", str(whole.root) + deep, str(again))]
+
+    assert whole.sizes() == {"Codex": 300, disk_look.NOBODY: 300}
+    monkeypatch.setattr(disk_look, "mounts", mounts)
+    assert whole.sizes() == {"Codex": 300}
+
+
+def test_only_the_disk_with_the_home_folder_is_read(whole: Whole) -> None:
+    if not os.path.isdir("/dev/shm") or os.stat("/dev/shm").st_dev == whole.device:
+        pytest.skip("there is no other disk")
+    whole.file("/usr/file", 300)
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as home:
+        Path(home, "file").write_bytes(b"x" * (400 << 10))
+        said = disk_look.look(
+            whole.config, roots=[(home, "/people/ann"), (str(whole.root), "")]
+        )
+    assert [row["owner"] for row in said["owners"]] == [disk_look.NOBODY]
+
+
 def test_a_home_folder_that_is_a_link_counts_once(whole: Whole) -> None:
     whole.file("/people/ann/.codex/file", 300)
     (whole.root / "people/ann").rename(whole.root / "elsewhere")
@@ -515,6 +545,15 @@ def test_docker_is_asked_because_its_folders_are_closed(
     assert said["closed"] < 281 * GB - round(59e9)
     program.write_text("#!/bin/sh\nexit 1\n")
     assert "told" not in _of(whole.look(), "Docker")
+    # One closed folder of it is enough, but not to believe a smaller number than the one that was read.
+    shut.chmod(0o700)
+    inner = whole.file("/var/lib/docker/overlay2/file").parent
+    inner.chmod(0)
+    request.addfinalizer(lambda: inner.chmod(0o700))
+    program.write_text("#!/bin/sh\necho 100kB\n")
+    assert "told" not in _of(whole.look(), "Docker")
+    program.write_text("#!/bin/sh\necho 1GB\n")
+    assert _of(whole.look(), "Docker")["size"] == 10**9
 
 
 def test_a_deleted_file_that_is_still_open_counts_once(tmp_path: Path) -> None:
@@ -549,7 +588,11 @@ def _at(hour: int) -> float:
 
 @pytest.mark.parametrize(
     ("hours_ago", "hour", "due"),
-    [(24, 3, True), (24, 14, False), (2, 3, False), (31, 14, False), (73, 14, True)],
+    [
+        *((24, 3, True), (24, 14, False), (2, 3, False), (31, 14, False)),
+        # Missed for three days. And a clock that was ahead is no reason to look by day.
+        *((73, 14, True), (-0.001, 14, False), (-2400, 14, False), (-2400, 3, True)),
+    ],
 )
 def test_the_look_belongs_in_the_night(hours_ago: float, hour: int, due: bool) -> None:
     assert disk_night.due(_at(hour) - hours_ago * 3600, _at(hour)) is due
@@ -576,12 +619,18 @@ def _set_up(when: float) -> None:
         os.utime(units / name, (when, when))
 
 
+@pytest.mark.parametrize("timer", [True, False])
 def test_the_first_look_waits_for_the_night_too(
-    config: paths.HarnessPaths, looks: list[float], monkeypatch: pytest.MonkeyPatch
+    config: paths.HarnessPaths,
+    looks: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    timer: bool,
 ) -> None:
     _free(monkeypatch, 300)
     noon = _at(12)
-    _set_up(noon)
+    if timer:
+        # Without one another scheduler calls it, as on a Mac.
+        _set_up(noon)
     disk_night.hourly(config, lambda: noon + 600)
     assert not looks
     disk_night.hourly(config, lambda: noon + 15 * 3600)
@@ -632,7 +681,9 @@ def test_a_timer_that_has_stopped_is_said(
     assert disk_said.told(config, NOW + 5 * DAY, keep=False) == said
 
 
-@pytest.mark.parametrize("state", ["none", "ok", "off", "old", "elsewhere"])
+@pytest.mark.parametrize(
+    "state", ["none", "ok", "off", "old", "elsewhere", "disk_unit_foreign"]
+)
 def test_the_doctor_says_that_the_timer_stands_still(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
@@ -641,6 +692,8 @@ def test_the_doctor_says_that_the_timer_stands_still(
     # A machine without one has not asked for it.
     assert len(checks) == (state not in ("none", "ok"))
     assert all(one.code == "workspace.disk_timer" for one in checks)
+    # A file that somebody else has written is not to be written over.
+    assert all(("--apply" in one.next) is ("_" not in state) for one in checks)
 
 
 def test_the_timer_calls_the_installed_harness(config: paths.HarnessPaths) -> None:
@@ -798,6 +851,26 @@ def test_a_broken_record_is_said_and_stops_nothing(
     assert "state_file_invalid" in disk_said.told(config, NOW)
 
 
+@pytest.mark.parametrize("broken", ["record.json", "cleaners.json"])
+def test_each_thing_is_said_whatever_is_wrong_with_the_others(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    _free(monkeypatch, 300)
+    _set_up(NOW)
+    disk_cleaners.report(config, "broom", NOW, every=900, refused="busy")
+    disk_cleaners.report(config, "broom", NOW + 4 * DAY, every=900, refused="busy")
+    disk.note(config, NOW, {"at": NOW, "used": 0, "owners": {}, "cut": False})
+    _free(monkeypatch, 1)
+    said = disk_said.told(config, NOW + 4 * DAY)
+    for part in ("Disk: 1.0 of 581 GB", "for 4 days: busy", "has not come since"):
+        assert said.count(part) == 1
+    (disk.folder(config) / broken).write_text("{")
+    said = disk_said.told(config, NOW + 4 * DAY)
+    assert said.startswith("Disk: 1.0 of 581 GB") and "state_file_invalid" in said
+    assert "Tell your user." in said and "has not come since" in said
+    assert ("busy" in said) is (broken == "record.json")
+
+
 # --- those who clean up ------------------------------------------------------------------------------------------------
 
 
@@ -814,12 +887,33 @@ def test_a_cleaner_that_only_reports_for_weeks_is_said(
     _free(monkeypatch, 300)
     assert _says(config, 0, could=70 * GB) == []
     assert _says(config, 0.5, could=70 * GB) == []
-    said = "broom has removed nothing for 49 days, though 70 GB could go"
+    said = "broom has left 70 GB for 49 days, though its rules would let that go"
     assert _says(config, 49, could=70 * GB) == [said]
     told = disk_said.told(config, NOW + 49 * DAY)
     assert told == f"Disk: A clean-up needs somebody: {said}."
-    # Once it has removed something it is well, whatever it had to leave.
+    # Once it has removed much it is well, whatever it had to leave.
     assert _says(config, 50, removed=GB, could=69 * GB) == []
+
+
+def test_a_little_each_day_is_no_progress(config: paths.HarnessPaths) -> None:
+    for day in range(5):
+        said = _says(config, day, removed=4096, could=70 * GB)
+        assert bool(said) is (day >= 1)
+    # Half of what it had is much, also of a small amount.
+    assert _says(config, 6, removed=GB // 2, could=GB) == []
+
+
+def test_it_counts_from_when_it_was_much(config: paths.HarnessPaths) -> None:
+    for day in range(30):
+        assert _says(config, day, could=10 << 20) == []
+    assert _says(config, 30, could=6 * GB // 5) == []
+    assert _says(config, 32, could=6 * GB // 5)
+
+
+def test_a_clock_that_was_ahead_hides_no_cleaner(config: paths.HarnessPaths) -> None:
+    _says(config, 100, could=70 * GB, refused="busy")
+    assert _says(config, 1, could=70 * GB, refused="busy") == []
+    assert _says(config, 3, could=70 * GB, refused="busy")
 
 
 def test_a_cleaner_that_must_not_work_says_why_and_how_long(
@@ -849,6 +943,9 @@ def test_a_cleaner_that_is_silent_is_missed_until_it_is_gone_for_good(
     assert disk_cleaners.trouble(config, NOW + 0.9 * DAY) == []
     (said,) = disk_cleaners.trouble(config, NOW + 5 * DAY)
     assert said == "broom has not reported for 5 days, and it should every 6 hours"
+    _says(config, 0)
+    (said,) = disk_cleaners.trouble(config, NOW + 1.1 * DAY)
+    assert said == "broom has not reported for 26 hours, and it should every 15 minutes"
     assert disk_cleaners.retire(config, "broom")
     assert not disk_cleaners.retire(config, "broom")
     assert disk_cleaners.trouble(config, NOW + 5 * DAY) == []
@@ -856,7 +953,13 @@ def test_a_cleaner_that_is_silent_is_missed_until_it_is_gone_for_good(
 
 @pytest.mark.parametrize(
     ("text", "size"),
-    [("0", 0), ("1536", 1536), ("300MB", 300 << 20), ("1.5 gb", 3 << 29)],
+    [
+        ("0", 0),
+        ("1536", 1536),
+        ("300MB", 300 << 20),
+        ("1.5 gb", 3 << 29),
+        ("2TB", 2 << 40),
+    ],
 )
 def test_sizes_are_written_as_people_write_them(text: str, size: int) -> None:
     assert disk_cleaners.amount(text) == size
@@ -890,9 +993,11 @@ def test_the_command_shows_the_last_look(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _free(monkeypatch, 300)
+    disk_cleaners.report(config, "mop", time.time(), every=900)
     assert harness_cli.main(["disk"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("300 of 581 GB are free.\nNobody has looked at this disk yet")
+    assert "  mop: ran " in out
     home = str(config.home)
 
     def row(owner: str, size: float, *folders: str, **more: Any) -> dict[str, Any]:
@@ -921,12 +1026,22 @@ def test_the_command_shows_the_last_look(
     out = capsys.readouterr().out
     assert "has never removed anything. It refuses: busy" in out
     assert "~/a\n" in out and "~/a/b" not in out and "/srv/x" in out
-    assert "   >12" in out and "every number means at least" in out
-    assert "255" in out and "/root, /srv/checks" in out
+    assert "   >12" in out and "> means at least: the time ran out" in out
+    # Nobody knows whether this user could have read the rest.
+    assert "Not read, because the time ran out" in out
+    assert disk_look.CLOSED not in out and "/root, /srv/checks" in out
+    (disk.folder(config) / "look.json").write_text(json.dumps(said | {"cut": False}))
+    assert harness_cli.main(["disk"]) == 0
+    out = capsys.readouterr().out
+    assert "   255" in out and disk_look.CLOSED in out and ">" not in out
     assert harness_cli.main(["disk", "--owner", "cod"]) == 0
     assert "~/.codex, newest file" in capsys.readouterr().out
     assert harness_cli.main(["disk", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["look"]["closed"] == 255 * GB
+    told = json.loads(capsys.readouterr().out)
+    assert told["look"]["closed"] == 255 * GB and [*told["cleaners"]] == [
+        "broom",
+        "mop",
+    ]
 
 
 def test_the_command_really_looks(

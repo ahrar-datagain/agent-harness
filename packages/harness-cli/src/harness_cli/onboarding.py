@@ -374,6 +374,8 @@ def _disk_checks() -> list[Check]:
     }
     message = words.get(timer, f"The timer that watches the disk: {timer}.")
     step = "Run harness disk hourly --apply."
+    if timer not in words:
+        step = "Run harness disk hourly. It says which file to look at."
     return [Check("workspace", "workspace.disk_timer", "you", message, step)]
 
 
