@@ -189,3 +189,18 @@ It does not keep the two copies in step afterwards, and it sets up no machine: a
 The move uses a request of T3 that T3 promises to nobody. Before each use the command sends it for a thread that doesn't
 exist. If the answer isn't the known one, nothing is moved, the command says so, and `--card` leads through T3's own card.
 T3's own record of the thread decides whether it has gone, never our notes. If that can't be read, nothing is touched.
+
+### After an update of T3
+
+**A T3 with a large store can need minutes for its first start after an update. Don't restart it in that time.** It converts
+the store first and answers everything with a 503 until then. `curl -s http://127.0.0.1:3773/` on that machine says
+`{"status":"starting", …}` and at which step it is. A store of 55 GB took five minutes, and the link to other machines
+about one more.
+
+A move that is asked for meanwhile moves nothing and says why. If it is the T3 over there: `T3 on big doesn't answer over
+its link right now`. If it is the one here, it says that T3 can't be asked, or that a command of `t3` failed. `--card`
+doesn't help then either. Give the same command again once T3 answers.
+
+**The new T3 takes up the turns that the update cut off by itself**, within seconds. So look at a thread before you write
+"continue" to it, and write only to one that stays at rest. What it had running in the background is gone, and T3 tells it
+so. A move waits for the end of such a turn, as for any other.
