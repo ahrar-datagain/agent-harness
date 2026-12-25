@@ -332,16 +332,8 @@ def repository_review(
     )
 
 
-def push_selection(
-    repo: Repository,
-    remote: str,
-    raw: bytes,
-    known: bool,
-    state: State,
-    *,
-    shared: bool,
-) -> Selection:
-    """Use only the supplied ref input and this receiver's tracking namespace."""
+def push_selection(repo: Repository, raw: bytes, address: str) -> Selection:
+    """Use only the supplied ref input, and what the remote at this address has. Without an address all history counts."""
     refs: list[str] = []
     positive: list[str] = []
     negative: list[str] = []
@@ -358,13 +350,11 @@ def push_selection(
             continue
         positive.append(tip)
         refs.extend([local, dest])
-        if known:
+        if address:
             negative.append(previous)
     return repo.revisions(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),
         list(dict.fromkeys(refs)),
-        tracking=state.exclusions(repo, remote)
-        if shared and remote and negative
-        else (),
+        address=address,
     )

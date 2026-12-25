@@ -12,7 +12,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Final
 
 from harness_core.errors import HarnessError
@@ -48,6 +48,8 @@ def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 GIT_S: Final = 120
+# So long a push waits for the remote to say what it has.
+ASK_S: Final = 20
 _ends: float | None = None
 
 
@@ -331,8 +333,9 @@ class Repository:
         negative: list[str],
         refs: list[str],
         *,
-        tracking: Sequence[str] = (),
+        address: str = "",
     ) -> Selection:
+        """What the first have and the second don't. `address` is asked what it has if one of the second is not here."""
         selection = Selection(
             refs=refs, range_hint=positive[0] if len(positive) == 1 else ""
         )
@@ -340,7 +343,7 @@ class Repository:
             return selection
         # Validate all positive tips and peel tags in one call. Missing
         # exclusions can only expand the walk, never suppress a finding.
-        queries = [*positive, *(s + "^{}" for s in positive), *negative, *tracking]
+        queries = [*positive, *(s + "^{}" for s in positive), *negative]
         objects = (
             self.run(
                 "cat-file",
@@ -395,11 +398,8 @@ class Repository:
         if not roots:
             return selection
         # Both zero (new ref) and an unavailable old object (force push)
-        # produce a missing row. Validate tracking candidates in this same
-        # batch, but use them only when an advertised boundary is missing.
-        past = objects[2 * n : 2 * n + len(negative)]
-        if any(row.endswith(" missing") for row in past):
-            past.extend(objects[2 * n + len(negative) :])
+        # produce a missing row.
+        past = objects[2 * n :]
         exclude = [
             "^" + oid(row.split()[0])
             for row in past
@@ -409,7 +409,12 @@ class Repository:
         # With multiple exclusions a walk from the tip is a safe superset.
         if selection.range_hint and len(exclude) == 1:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
-        above = self._parents(roots + exclude)
+        above = None
+        if address and any(row.endswith(" missing") for row in past):
+            above = self._beyond(address, roots + exclude)
+            selection.unanswered = above is None
+        if above is None:
+            above = self._parents(roots + exclude)
         selection.commits = [*above]
         kept = self._kept(roots, above)
         # They come first, so that a finding is named by the commit that made the change if there is one.
@@ -420,10 +425,35 @@ class Repository:
         selection.parse(self._changes(selection.commits))
         return selection
 
-    def _parents(self, asked: Sequence[str]) -> dict[str, list[str]]:
+    def _parents(
+        self, asked: Sequence[str], env: dict[str, str] | None = None
+    ) -> dict[str, list[str]]:
         how = ("rev-list", "--topo-order", "--parents", "--stdin")
-        rows = self.run(*how, data=lines(asked)).decode().splitlines()
+        rows = git(self.root, *how, data=lines(asked), env=env).decode().splitlines()
         return {commit: parents for commit, *parents in map(str.split, rows)}
+
+    def _beyond(self, address: str, asked: list[str]) -> dict[str, list[str]] | None:
+        """The same without what the remote has now, by its own word. None if it does not say.
+
+        Our last fetch is no proof: somebody can have deleted or replaced a branch there since. What the remote has and
+        we lack goes into a folder that is gone afterwards, and nothing in the repository changes. Nobody is asked for
+        a password, because whoever gave one for the push would have to give it twice.
+        """
+        ask = ("fetch", "--dry-run", "--porcelain", "--no-auto-maintenance", "--")
+        refs = [f"refs/{kind}/*:refs/there/{kind}/*" for kind in ("heads", "tags")]
+        words = ("-c", "credential.interactive=false", *ask, address, *refs)
+        with TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            env = os.environ | {
+                "GIT_OBJECT_DIRECTORY": folder,
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.common / "objects"),
+                "SSH_ASKPASS_REQUIRE": "never",
+            }
+            try:
+                with within(ASK_S):
+                    rows = git(self.root, *words, env=env).decode().splitlines()
+            except LeakError:
+                return None
+            return self._parents([*asked, *("^" + row.split()[2] for row in rows)], env)
 
     def _changes(self, asked: Sequence[str]) -> bytes:
         how = ("diff-tree", "--stdin", "--always", "--root", "-r", "-c", *_RAW)
@@ -513,6 +543,8 @@ class Selection:
     refs: list[str] = field(default_factory=list[str])
     direct: list[BlobRef] = field(default_factory=list[BlobRef])
     gitlinks: list[str] = field(default_factory=list[str])
+    # The remote was asked what it has, and did not say.
+    unanswered: bool = False
 
     def parse(self, raw: bytes, names: Sequence[str] = ()) -> None:
         """N parent modes, result mode, N old IDs, result ID, status and raw path.

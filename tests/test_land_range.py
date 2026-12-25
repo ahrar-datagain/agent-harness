@@ -15,7 +15,6 @@ from harness_cli import release_check
 from harness_core import land, leak, paths, radar
 from harness_core.leak import repository
 from harness_core.leak.model import Match
-from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository
 from harness_core.leak.review import WorkspaceScan, push_selection
 
@@ -325,8 +324,13 @@ def pushed(day: Day, tips: list[str], previous: str = "0" * 40) -> list[Match]:
     rows = "".join(
         f"x {tip} refs/heads/b{n} {previous}\n" for n, tip in enumerate(tips)
     )
+    # The remote has what we saw there last.
+    there = day.at / "offline"
+    day.git(day.at, "init", "-q", "--bare", str(there))
+    refs = "+refs/remotes/origin/*:refs/heads/*"
+    day.git(there, "fetch", "-q", "--prune", str(day.root), refs)
     repo = Repository.at(day.root)
-    out = push_selection(repo, "origin", rows.encode(), True, State(), shared=True)
+    out = push_selection(repo, rows.encode(), str(there))
     return WorkspaceScan(day.config).review(repo).inspect(out)
 
 
@@ -557,22 +561,14 @@ def test_two_branches_in_one_push_do_not_answer_for_each_other(day: Day) -> None
         assert pushed(day, tips) == []
 
 
-@pytest.mark.parametrize("known", [False, True])
-def test_a_key_that_a_release_took_out_is_not_brought_back(
-    day: Day, known: bool
-) -> None:
+def test_a_key_that_a_release_took_out_is_not_brought_back(day: Day) -> None:
     """The branch is published already. Which other branches the remote has, nobody told the push."""
-    before = write(day, day.root, f"key={KEY}\n")
-    day.publish(before)
+    day.publish(write(day, day.root, f"key={KEY}\n"))
     there = day.folder("b1")
-    release = day.folder("release")
-    taken = write(day, release, "key=\n")
-    if known:
-        day.git(day.root, "update-ref", "refs/remotes/origin/release", taken)
-    day.git(day.root, "symbolic-ref", "refs/remotes/origin/HEAD", LINE)
-    day.git(there, "merge", "-q", "--no-ff", "-s", "ours", "--no-edit", "release")
-    bad = day.head(there)
-    assert [m.commit for m in pushed(day, [bad], before)] == [bad[:12]]
+    published = day.commit(there, "mine")
+    write(day, day.folder("release"), "key=\n")
+    bad = bad_merge(day, there, "-s ours", "release")
+    assert [m.commit for m in pushed(day, [bad], published)] == [bad[:12]]
 
 
 @pytest.mark.parametrize("how", ["all of it", "a part", "only another name"])

@@ -191,8 +191,7 @@ def _protect(repo: Repository, preview: bool) -> int:
                 raise leak.LeakError("leak_state_invalid", rule="G.2")
             state.approvals = latest.approvals
             state.remotes = latest.remotes
-            state.stale = latest.stale
-        state.remember(repo, hooks.addresses(repo, state), initial=latest is None)
+        state.remember(hooks.addresses(repo, state))
         hooks.register(repo, state)
     print(
         f"Commits and pushes are checked in this repository. Run {_command(check.rules)} status to verify."
@@ -296,7 +295,7 @@ def _remember(
             if not state or state.key != check.state.key:
                 return {}
             if address and not findings:
-                state.remember(repo, [address])
+                state.remember([address])
             ids = {
                 item.signature: i
                 for i, item in state.approvals.items()
@@ -509,9 +508,13 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
             print(
                 "Checking full history because this remote address is new.", flush=True
             )
-        shared = hooks.same_receiver(repo, argv[1], argv[2])
-        selected = push_selection(repo, argv[1], raw, known, state, shared=shared)
-        if known and len(selected.commits) >= 1000:
+        selected = push_selection(repo, raw, argv[2] if known else "")
+        if selected.unanswered:
+            print(
+                "Checking full history because the remote did not say what it has. If you have not fetched for a while, run git fetch and push again.",
+                flush=True,
+            )
+        elif known and len(selected.commits) >= 1000:
             print("Checking the outgoing history. This may take a moment.", flush=True)
         return _show(
             check,

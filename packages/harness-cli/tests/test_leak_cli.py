@@ -3,12 +3,18 @@
 import errno
 import os
 import select
+import shutil
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -84,6 +90,11 @@ class Repo:
 
     def commit(self, message: str = "example") -> None:
         self.git("commit", "-qm", message)
+
+    def publish(self, there: Path, *refs: str) -> None:
+        """Bring these to a remote, as a push would do it."""
+        self.git("init", "--bare", "-q", str(there))
+        self.git(f"--git-dir={there}", "fetch", "-q", str(self.root), *refs)
 
     def native(self) -> bool:
         return (
@@ -319,9 +330,8 @@ def test_push_coverage(repo: Repo) -> None:
     repo.add("one", key())
     repo.commit()
     remote = repo.root.parent / "remote"
-    repo.git("init", "--bare", "-q", str(remote))
+    repo.publish(remote, "HEAD:refs/heads/main")
     repo.git("remote", "add", "example", str(remote))
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
     repo.cli("protect")
     repo.add("one", "safe")
     repo.commit()
@@ -336,7 +346,7 @@ def test_push_coverage(repo: Repo) -> None:
     repo.commit()
     out = push(ok=1)
     assert "new:1:" in out and "one:1:" not in out
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    repo.publish(remote, "HEAD:refs/heads/main")
     repo.git("tag", "-a", "example-tag", "-m", TERM)
     assert "denylist:L1" in push("refs/tags/example-tag", ok=1)
     assert "denylist:L1" in push("main:refs/heads/acmeexample", ok=1)
@@ -847,43 +857,202 @@ def test_agent_terminal_cannot_approve(repo: Repo, variable: str) -> None:
     repo.cli("scan", "--staged", ok=3)
 
 
-@pytest.mark.parametrize("old_tip", ["creation", "missing", "available"])
-def test_known_receiver_walk_count(
-    repo: Repo, old_tip: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for k, v in repo.env.items():
-        monkeypatch.setenv(k, v)
-    from harness_core.leak.registration import State
-    from harness_core.leak.repository import Repository
+@pytest.fixture
+def asked(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., tuple[Any, int]]:
+    """What a push of these to this address looks through, and how often it asks the remote."""
+    for name, value in repo.env.items():
+        monkeypatch.setenv(name, value)
+    from harness_core.leak import repository
     from harness_core.leak.review import push_selection
 
+    def ask(address: object, *rows: tuple[str, str]) -> tuple[Any, int]:
+        raw = "".join(f"x {t} refs/heads/b{n} {o}\n" for n, (t, o) in enumerate(rows))
+        here = repository.Repository.at(repo.root)
+        with patch.object(repository, "git", wraps=repository.git) as calls:
+            out = push_selection(here, raw.encode(), str(address))
+        return out, sum("fetch" in call.args for call in calls.call_args_list)
+
+    return ask
+
+
+def test_the_remote_is_asked_once_and_only_for_what_it_did_not_name(
+    repo: Repo, asked: Callable[..., tuple[Any, int]]
+) -> None:
+    there = repo.root.parent / "there"
     repo.add("one", "base")
     repo.commit()
     base = repo.git("rev-parse", "HEAD")
-    repo.git("update-ref", "refs/remotes/example/main", base)
+    repo.publish(there, "HEAD:refs/heads/main")
     repo.add("one", "outgoing")
     repo.commit()
     tip = repo.git("rev-parse", "HEAD")
-    previous = {
-        "creation": "0" * len(tip),
-        "missing": "f" * len(tip),
-        "available": base,
-    }[old_tip]
-    payload = f"HEAD {tip} refs/heads/example {previous}\n".encode()
-    gitdir = repo.root / ".git"
-    source = Repository(repo.root, gitdir, gitdir)
-    state = State()
-    walk = push_selection(source, "example", payload, True, state, shared=True)
-    assert walk.commits == [tip]
-    state.remember(source, [state.remote("example", "new")])
-    stale = push_selection(source, "example", payload, True, state, shared=True)
-    assert stale.commits == ([tip] if old_tip == "available" else [tip, base])
-    assert push_selection(
-        source, "example", payload, False, state, shared=True
-    ).commits == [
-        tip,
-        base,
-    ]
+    new, lacked = "0" * 40, "f" * 40
+    for rows, times in (
+        # The remote has this branch, and has just said where it is. Or it is to be deleted.
+        ([(tip, base)], 0),
+        ([(new, tip)], 0),
+        ([(tip, new)], 1),
+        # Somebody else has pushed onto it, and we never fetched that.
+        ([(tip, lacked)], 1),
+        ([(tip, new), (base, new), (tip, base), (new, tip)], 1),
+    ):
+        out, questions = asked(there, *rows)
+        assert (out.commits, questions) == ([tip] * ((new, tip) not in rows[:1]), times)
+        assert not out.unanswered
+    # An address that is new here is not trusted, and not asked.
+    out, questions = asked("", (tip, base))
+    assert (out.commits, questions) == ([tip, base], 0)
+
+
+@pytest.mark.parametrize("since", ["deleted", "rewritten", "made anew"])
+def test_what_the_last_fetch_saw_there_is_no_proof(repo: Repo, since: str) -> None:
+    """A key went out by mistake and was fetched here. Somebody takes it away there. A new branch would bring it back."""
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    there = repo.root.parent / "there"
+    repo.add("one", "one")
+    repo.commit()
+    repo.publish(there, "HEAD:refs/heads/main")
+    repo.git("remote", "add", "example", str(there))
+    repo.cli("protect")
+    repo.git("switch", "-qc", "topic")
+    repo.add("two", key())
+    repo.git("commit", "--no-verify", "-qm", "by mistake")
+    repo.publish(there, "HEAD:refs/heads/topic")
+    repo.git("fetch", "-q", "example")
+    repo.add("two", "two")
+    repo.commit()
+    push = ("push", "--dry-run", "example", "topic:refs/heads/next")
+    assert "token." not in repo.git(*push)
+    if since == "deleted":
+        repo.git(f"--git-dir={there}", "update-ref", "-d", "refs/heads/topic")
+    elif since == "rewritten":
+        repo.publish(there, "+main:refs/heads/topic")
+    else:
+        shutil.rmtree(there)
+        repo.git("init", "--bare", "-q", str(there))
+    assert repo.git("rev-parse", "example/topic") == repo.git("rev-parse", "HEAD~1")
+    assert "two:1:" in repo.git(*push, ok=1)
+
+
+@pytest.mark.parametrize("name", ["heads/main", "tags/v1"])
+def test_what_went_on_there_is_no_reason_to_look_through_all(
+    repo: Repo, name: str
+) -> None:
+    """An ordinary day. What we lack is only looked at, and nothing of it stays here."""
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    # After a commit Git tidies up in the background. Here only the push may do anything.
+    repo.git("config", "maintenance.auto", "false")
+    there = repo.root.parent / "there"
+    repo.add("one", key())
+    repo.commit()
+    repo.git("switch", "-qc", "other")
+    repo.add("two", "somebody else")
+    repo.commit()
+    repo.publish(there, f"other:refs/{name}")
+    repo.git("switch", "-q", "main")
+    repo.git("branch", "-qD", "other")
+    repo.git("reflog", "expire", "--expire=now", "--all")
+    repo.git("prune", "--expire=now")
+    repo.git("remote", "add", "example", str(there))
+    repo.cli("protect")
+    repo.add("three", "mine")
+    repo.commit()
+
+    def here() -> list[tuple[str, int]]:
+        files = (repo.root / ".git").rglob("*")
+        return sorted((str(f), f.stat().st_mtime_ns) for f in files if f.is_file())
+
+    repo.git("config", "maintenance.auto", "true")
+    before = here()
+    repo.env["GIT_TRACE"] = str(repo.home / "trace")
+    out = repo.git("push", "--dry-run", "example", "main:refs/heads/next")
+    assert "token." not in out and "Checking" not in out
+    assert here() == before
+    assert "git maintenance" not in (repo.home / "trace").read_text()
+
+
+def test_without_an_answer_only_what_the_remote_named_is_left_out(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.add("one", key())
+    repo.commit()
+    base = repo.git("rev-parse", "HEAD")
+    # What we saw there last doesn't count either.
+    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    repo.git("remote", "add", "example", "gone")
+    repo.cli("protect")
+    repo.add("one", "clean")
+    repo.commit()
+    tip = repo.git("rev-parse", "HEAD")
+    new = f"HEAD {tip} refs/heads/next {'0' * 40}\n"
+    known = f"HEAD {tip} refs/heads/main {base}\n"
+    why = "because the remote did not say what it has"
+    hook = ("_hook", "pre-push", "example", "gone")
+    out = repo.cli(*hook, data=new.encode(), ok=3)
+    assert why in out and "one:1:" in out
+    assert why in repo.cli(*hook, data=(new + known).encode())
+    assert "Checking" not in repo.cli(*hook, data=known.encode())
+
+
+@pytest.mark.parametrize(
+    "remote", ["wants a password", "has no key of ours", "is deaf"]
+)
+def test_a_push_waits_for_nobody_while_it_asks(
+    repo: Repo,
+    asked: Callable[..., tuple[Any, int]],
+    monkeypatch: pytest.MonkeyPatch,
+    remote: str,
+) -> None:
+    from harness_core.leak import repository
+
+    repo.add("one", "one")
+    repo.commit()
+    tip = repo.git("rev-parse", "HEAD")
+    mark = repo.home / "somebody was asked"
+    program = repo.home / "program"
+    program.write_text(f"#!/bin/sh\necho \"$SSH_ASKPASS_REQUIRE\" >>'{mark}'\nexit 1\n")
+    program.chmod(0o700)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "http:ssh:git")
+    monkeypatch.setenv("GIT_ASKPASS", str(program))
+    monkeypatch.setenv("GIT_SSH_COMMAND", str(program))
+    monkeypatch.setattr(repository, "ASK_S", 2 if remote == "is deaf" else 40)
+
+    class Wants(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="example"')
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Wants) as server,
+        socket.socket() as deaf,
+    ):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        deaf.bind(("127.0.0.1", 0))
+        deaf.listen()
+        address = {
+            "wants a password": f"http://127.0.0.1:{server.server_port}/there",
+            "has no key of ours": "ssh://example.invalid/there",
+            "is deaf": f"git://127.0.0.1:{deaf.getsockname()[1]}/there",
+        }[remote]
+        began = time.monotonic()
+        out, questions = asked(address, (tip, "0" * 40))
+        server.shutdown()
+    assert (out.unanswered, out.commits, questions) == (True, [tip], 1)
+    assert time.monotonic() - began < 20
+    # The program for ssh runs, and is told to ask nobody.
+    said = set(mark.read_text().split()) if mark.exists() else set[str]()
+    assert said == ({"never"} if remote == "has no key of ours" else set())
 
 
 def test_single_revision_checks_the_root(repo: Repo) -> None:
@@ -940,29 +1109,22 @@ def test_split_destination_new_fetch_cannot_bound_push(repo: Repo, when: str) ->
         ("example::acme/example", False),
     ],
 )
-def test_receiver_comparison_after_git_rewrites(
+def test_one_place_can_have_several_addresses(
     repo: Repo, push: str, same: bool
 ) -> None:
     if not repo.native():
         repo.cli("protect", ok=3)
         return
-    # Remote lookups and hook input only. These URLs are never contacted.
-    fetch = "https://example.com:443/acme/example/"
-    repo.git("remote", "add", "example", fetch)
-    repo.git("config", f"url.{push}.pushInsteadOf", fetch)
-    assert repo.git("remote", "get-url", "--push", "example") == push
-    repo.add("one", key())
-    repo.commit()
-    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
-    repo.cli("protect")
+    # Git may use files only in here, so none of these is ever contacted.
+    repo.git("remote", "add", "example", "https://example.com:443/acme/example/")
     repo.add("one", "clean")
     repo.commit()
+    repo.cli("protect")
     tip = repo.git("rev-parse", "HEAD")
     raw = f"HEAD {tip} refs/heads/example {'0' * len(tip)}\n".encode()
-    report = repo.cli(
-        "_hook", "pre-push", "example", push, data=raw, ok=0 if same else 3
-    )
-    assert ("token." in report) == (not same)
+    report = repo.cli("_hook", "pre-push", "example", push, data=raw)
+    assert ("because this remote address is new" in report) == (not same)
+    assert ("because the remote did not say" in report) == same
 
 
 def test_split_receiver_rechecks_after_approval_revoked(repo: Repo) -> None:
