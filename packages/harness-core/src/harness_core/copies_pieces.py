@@ -81,8 +81,8 @@ class Row(NamedTuple):
 
 
 class Open(NamedTuple):
-    """A file that is in no commit yet: what became of it, and how Git marks it and its number in the last commit. The last
-    two are given only for what was staged and has been changed again since, and for a submodule: the commit it stands on."""
+    """A file that is in no commit yet: what became of it, and how Git marks it and its number in the last commit. The next
+    two are given only for what was staged and has been changed again since."""
 
     path: str
     how: str
@@ -90,6 +90,8 @@ class Open(NamedTuple):
     before: str = ""
     mode: str = ""
     oid: str = ""
+    stands: str | None = None
+    """Of a submodule the commit that it stands on. Empty if nobody can say it."""
 
 
 NEW: Final = "new"
@@ -133,6 +135,8 @@ class Piece:
     aside: list[tuple[str, Row]] = field(default_factory=list[tuple[str, Row]])
     """What a stash holds beside its files: those of the commits that it was made on, other versions that were staged, and
     files that were in no commit."""
+    lost: list[str] = field(default_factory=list[str])
+    """Which of these cannot be read, because Git lacks a part of them."""
     checkout: Checkout | None = None
 
 
@@ -400,9 +404,8 @@ def _open(checkout: Checkout) -> None:
                 then = (was, before) if before.strip("0") else ("", "")
                 twice = "." not in xy and staged != _NOBODY
                 also = (staged, oid) if twice else ("", "")
-                if mode == PART:
-                    also = PART, _head(checkout.at / path)
-                found[path] = Open(path, how, *then, *also)
+                stands = _head(checkout.at / path) if mode == PART else None
+                found[path] = Open(path, how, *then, *also, stands)
             case "u":
                 _, _, _, _, was, _, _, _, before, _, path = row.split(" ", 10)
                 then = (was, before) if before.strip("0") else ("", "")
@@ -724,15 +727,21 @@ def _aside(repo: Path, commits: Mapping[str, Commit], stashes: Sequence[Piece]) 
             loose[one.tip] = _empty(new), trees[2]
     pairs = {pair for two in staged.values() for pair in two} | {*loose.values()}
     pairs |= {one.under for one in stashes if any(one.under)}
-    found = {pair: these or [] for pair, these in changes(repo, pairs)}
+    found = dict(changes(repo, pairs))
     for one in stashes:
+
+        def rows(where: str, pair: Pair, one: Piece = one) -> list[Row]:
+            if (these := found[pair]) is None and where not in one.lost:
+                one.lost.append(where)
+            return these or []
+
         if any(one.under):
-            one.aside += [(UNDER, row) for row in found[one.under]]
+            one.aside += [(UNDER, row) for row in rows(UNDER, one.under)]
         if one.tip in staged:
-            since, other = (found[pair] for pair in staged[one.tip])
+            since, other = (rows(STAGED, pair) for pair in staged[one.tip])
             again = {row.path for row in other}
             one.aside += [
                 (STAGED, row) for row in since if row.path in again and row.oid
             ]
         if one.tip in loose:
-            one.aside += [(UNTRACKED, row) for row in found[loose[one.tip]]]
+            one.aside += [(UNTRACKED, row) for row in rows(UNTRACKED, loose[one.tip])]

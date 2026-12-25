@@ -79,7 +79,8 @@ Of a branch the copy has its last state and not those in between. So a folder wi
 own as soon as they stand on another commit than the last one of a piece, also if a branch went on from there.
 
 **A submodule that is checked out** is a repository of its own in the copy, with its branches, stashes and open files. In the piece
-around it stands only the commit that it is on. A repository inside another one that is no submodule is named and not copied.
+around it stands only the commit that it is on, and the one that was staged if that is another one. `--ask` for a project asks the
+servers of its submodules too. A repository inside another one that is no submodule is named and not copied.
 
 What Git ignores isn't looked at. Repositories that no project in T3 knows are named if they lie beside one that is known, and
 not copied.
@@ -115,8 +116,11 @@ name, then its size, and only then what is in it. The lines that changed are wor
   Nearly all of them are inventions of a test. The list counts such files as `may hold a password`, and `MISSING.txt` names each.
 - Of a link only goes in where it leads to. Nobody follows it.
 
-When a rule here changes, the next run first looks at everything in the copy again: names, words, kinds and contents, also of work
-that is gone from the machine and what the last run wrote down. What may no longer be there goes away, and the lists say so.
+**When a rule here changes, the next run first makes the whole copy anew**, in `.new` inside it, out of what `state.json` names:
+names, words, kinds and contents, also of work that is gone from the machine. Only when that is whole does it take the place of
+the one before, so a run that is cut off leaves one whole copy. What may no longer be there stays behind, and the lists say so.
+Versions that stay the same are linked and not written again. The folder belongs to the harness: a file that somebody else has put
+into `pieces/`, `lines/`, `old/`, `files/` or `lists/` goes away then.
 
 **The copy can hold clients' names and other private text from the code.** Only the owner's account can read its folder, and it
 must never lie in a repository, also in one without a checkout: the command refuses that.

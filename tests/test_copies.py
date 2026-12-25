@@ -399,7 +399,10 @@ def test_a_new_rule_that_was_cut_off_is_applied_again(
     monkeypatch.setattr(credential_text, "in_code", word)
     monkeypatch.setattr(copies, "RULE", "another")
     # Wherever it ends, the next run has what it needs to say of each file what is there.
-    for name in ("atomic_write", "unlink"):
+    for place, name in (
+        *((files, "atomic_write"), (os, "link"), (shutil, "rmtree")),
+        *((Path, "replace"), (copies, "_on_disk"), (copies, "_keep")),
+    ):
         for n in range(1, 9):
             left_ = itertools.count(n, -1)
 
@@ -408,8 +411,9 @@ def test_a_new_rule_that_was_cut_off_is_applied_again(
                     raise KeyboardInterrupt
                 real_(*args, **named)
 
+            # Each time the rule is another one again, so that there is something to do.
+            monkeypatch.setattr(copies, "RULE", f"{name} {n}")
             with monkeypatch.context() as patch:
-                place = files if name == "atomic_write" else Path
                 real_ = getattr(place, name)
                 patch.setattr(place, name, fail)
                 with suppress(KeyboardInterrupt):
@@ -2076,19 +2080,22 @@ def test_that_a_new_rule_was_applied_is_written_down_after_it_is_on_the_disk(
     repo.commit("a.py", "1\n", repo.branch("work"))
     copied()
     calls: list[str] = []
-    for name in ("_texts_again", "_on_disk", "_keep"):
+    for name in ("_text_again", "_on_disk", "_keep", "_put_in_place"):
 
         def said(
             *args: Any, name: str = name, real: Any = getattr(copies, name)
-        ) -> None:
+        ) -> Any:
             calls.append(name)
-            real(*args)
+            return real(*args)
 
         monkeypatch.setattr(copies, name, said)
     monkeypatch.setattr(copies, "RULE", "another")
     copied()
     # Without electricity in between nobody would look at it again.
-    assert calls == ["_texts_again", "_on_disk", "_keep", "_on_disk", "_keep"]
+    assert calls == [
+        *("_put_in_place", "_text_again", "_on_disk", "_keep"),
+        *("_put_in_place", "_on_disk", "_on_disk", "_keep"),
+    ]
 
 
 def test_what_a_killed_run_left_half_done_goes_away(
@@ -2154,3 +2161,293 @@ def test_a_name_that_was_taken_out_stays_named_after_the_next_rule(
         assert gone["lacks"] == {"file* with a password or key in the name": 1}
         ((*_, said, _),) = table(root, gone["text"])
         assert said == f"out: {copies_allowed.SAID}"
+
+
+# ---- After a new rule the copy is made anew -----------------------------------------------------------------------------------
+
+
+def words(monkeypatch: pytest.MonkeyPatch, rule: str = "another") -> None:
+    """A new rule, which finds `NEWSECRET` in names and in files."""
+    for name in ("find", "in_code"):
+        real = getattr(credential_text, name)
+
+        def found(said: str, real: Any = real) -> list[Any]:
+            its = re.finditer("NEWSECRET", said)
+            new = [credential_text.Found(*one.span(), "word", True) for one in its]
+            return sorted(new + real(said))
+
+        monkeypatch.setattr(credential_text, name, found)
+    monkeypatch.setattr(copies, "RULE", rule)
+
+
+def nowhere(root: Path) -> None:
+    assert not [at for at, data in everything(root) if b"NEWSECRET" in data]
+    assert not [*root.rglob("*NEWSECRET*")]
+
+
+def test_what_only_something_gone_needs_comes_along_under_its_new_name(
+    tmp_path: Path, t3: T3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A common line that nobody stands on any more, and a week of old states that no repository has any more."""
+    repo = Repo(tmp_path / "home/away/NEWSECRET")
+    t3.projects.append(repo.at)
+    repo("remote", "add", "origin", SERVER)
+    repo.write(".harness.toml", '[copies]\nold = ["refs/keep"]\n')
+    repo.commit("app.py", "one\n")
+    repo.published()
+    base = repo("rev-parse", "HEAD")
+    repo.commit("old.py", "old = 1\n")
+    repo("update-ref", "refs/keep/NEWSECRET", "HEAD")
+    repo("reset", "-q", "--hard", base)
+    repo.commit("shared.py", "shared = 1\n")
+    for n in range(5):
+        repo("branch", f"n{n}")
+    repo.commit("own.py", "own = 1\n", repo.branch("work"))
+    copied()
+    repo("worktree", "remove", "--force", str(repo.at.parent / "work"))
+    repo("branch", "-D", *(f"n{n}" for n in range(5)), "work")
+    repo("reset", "-q", "--hard", base)
+    repo("update-ref", "-d", "refs/keep/NEWSECRET")
+    root, state = copied()
+    # Its settings lie there in no commit.
+    assert [*the(state, "~/away/NEWSECRET")] == ["main"]
+    words(monkeypatch)
+    for _ in range(2):
+        root, state = copied()
+        nowhere(root)
+        ((name, one),) = state["repos"].items()
+        place = name.removeprefix("~/")
+        assert re.fullmatch(r"away/\[word removed\] [0-9a-f]{8}", place)
+        ((_, week),) = one["old"].items()
+        assert week["states"] == 1 and "old.py" in text(root, week)
+        assert [row[-1] for row in table(root, week["text"])] == ["old.py"]
+        gone = {its["name"]: its for its in one["gone"].values()}
+        about = (root / f"{gone['work']['text']}.files").read_text()
+        (line,) = re.findall(r"^line\t(\w+)$", about, re.M)
+        assert table(root, f"lines/{place}/{line[:12]}")[0][-1] == "shared.py"
+        stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+        for said in (b"old = 1", b"shared = 1", b"own = 1"):
+            assert said in stored
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_what_a_run_that_was_cut_off_has_left_does_not_come_along(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, first: bool
+) -> None:
+    if not first:
+        copied()
+    folder = repo.branch("NEWSECRET-work")
+    repo.commit("a.py", "1\n", folder)
+
+    def cut_off(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, suppress(KeyboardInterrupt):
+        patch.setattr(copies, "_on_disk", cut_off)
+        copied()
+    root = copies.folder(paths.resolve())
+    assert [*root.rglob("*NEWSECRET*")]
+    repo("worktree", "remove", "--force", str(folder))
+    repo("branch", "-D", "NEWSECRET-work")
+    words(monkeypatch)
+    root, _ = copied()
+    nowhere(root)
+
+
+def test_the_state_has_no_old_word_as_soon_as_it_says_that_the_rule_is_new(
+    repo: Repo, t3: T3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also for what it only names: a repository that no project knows, and one that no call has named yet."""
+    Repo(repo.at.parent / "NEWSECRET-stranger").commit("a.py", "1\n")
+    other = Repo(repo.at.parent.parent / "away/NEWSECRET-waits")
+    other.commit("a.py", "1\n")
+    t3.projects.append(other.at)
+    root, state = copied("shop")
+    assert state["unknown"] and state["waiting"]
+    words(monkeypatch)
+
+    def cut_off(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, suppress(KeyboardInterrupt):
+        patch.setattr(copies, "_places", cut_off)
+        copied()
+    assert copies.state_of(root)["rule"] == "another"
+    nowhere(root)
+
+
+def test_a_folder_that_gets_another_name_is_still_the_same_piece(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alone = repo.at.parent / "alone-NEWSECRET"
+    repo("worktree", "add", "-q", "--detach", str(alone))
+    repo.commit("a.py", "1\n", alone)
+    copied()
+    words(monkeypatch)
+    root, state = copied()
+    nowhere(root)
+    ((name, piece),) = the(state).items()
+    assert re.fullmatch(r"~/work/alone-\[word removed\] [0-9a-f]{8}", name)
+    assert piece["folder"] == name and not state["repos"]["~/work/shop"]["gone"]
+
+
+def test_a_new_rule_after_a_first_run_without_a_list(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.commit("a.py", "1\n", repo.branch("work"))
+    root, _ = copied()
+    shutil.rmtree(root / "lists")
+    (root / "LIST.txt").unlink()
+    words(monkeypatch)
+    root, state = copied()
+    assert (root / "LIST.txt").exists() and [*the(state)] == ["work"]
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_what_stays_the_same_is_not_written_twice(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, links: bool
+) -> None:
+    folder = repo.branch("work")
+    repo.commit("a.py", "a = 1\n", folder)
+    repo.commit("b.py", "b = 'NEWSECRET'\n", folder)
+    root, _ = copied()
+    before = {at.name: at.stat().st_ino for at in root.glob("files/*/*")}
+    words(monkeypatch)
+    if not links:
+
+        def no(*_: object, **__: object) -> None:
+            raise OSError
+
+        monkeypatch.setattr(os, "link", no)
+    root, state = copied()
+    now = {at.name: at.stat() for at in root.glob("files/*/*")}
+    same = [name for name in now if before.get(name) == now[name].st_ino]
+    assert len(now) == 2 and len(same) == links
+    # Nothing of the one before is left that could still lead to them.
+    assert {one.st_nlink for one in now.values()} == {1}
+    assert not (root / ".new").exists() and rests(root) == ["word"]
+    assert left(state) == {"~/work/shop": ["1 file with a password or key cut out"]}
+
+
+def test_a_piece_without_its_table_is_named(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = repo.branch("work")
+    repo.commit("a.py", "1\n", folder)
+    root, state = copied()
+    (root / f"{the(state)['work']['text']}.files").unlink()
+    repo("worktree", "remove", "--force", str(folder))
+    repo("branch", "-D", "work")
+    monkeypatch.setattr(copies, "RULE", "another")
+    root, state = copied()
+    (gone,) = state["repos"]["~/work/shop"]["gone"].values()
+    assert gone["lacks"] == {copies.NO_TABLE: 1}
+    assert "a.py" in text(root, gone)
+    assert copies.NO_TABLE in " ".join((root / "LIST.txt").read_text().split())
+
+
+@pytest.mark.parametrize("deep", ["", "/shop"])
+def test_a_folder_with_a_secret_in_its_name_is_found_again(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, deep: str
+) -> None:
+    """Nobody writes its name down, and no project knows it."""
+    away = repo.at.parent.parent / "away"
+    # One beside it differs only in the secret.
+    other = Repo(away / f"x-{'ghp_' + 'b2C3d4E5f6A1' * 3}{deep}")
+    other.commit("a.py", "1\n")
+    its, new = (Repo(away / f"x-{one}{deep}") for one in (TOKEN, "NEWSECRET"))
+    for one in (its, new):
+        one.commit("a.py", "a = 1\n")
+        copied(str(one.at))
+    words(monkeypatch)
+    for n in (2, 3):
+        its.write("a.py", f"a = {n}\n")
+        new.write("a.py", f"b = {n}\n")
+        root, state = copied()
+        nowhere(root)
+        stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+        assert f"a = {n}\n".encode() in stored and f"b = {n}\n".encode() in stored
+        assert [len(one["pieces"]) for one in state["repos"].values()] == [1, 1, 0]
+        assert not [one for one in state["repos"].values() if one["gone"]]
+    shutil.rmtree(its.at)
+    _, state = copied()
+    assert sorted(len(one["gone"]) for one in state["repos"].values()) == [0, 0, 1]
+
+
+# ---- What Git lacks, and submodules ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tree", "where"),
+    [
+        ("stash^1:deep", copies_pieces.UNDER),
+        ("stash^2:deep", copies_pieces.STAGED),
+        ("stash^3:new", copies_pieces.UNTRACKED),
+    ],
+)
+def test_a_stash_of_which_git_lacks_a_part_is_named(
+    repo: Repo, tree: str, where: str
+) -> None:
+    folder = repo.branch("work")
+    repo.commit("deep/one.py", "one = 1\n", folder)
+    repo.write("deep/one.py", "one = 2\n", folder)
+    repo("add", "-u", at=folder)
+    repo.write("deep/one.py", "one = 3\n", folder)
+    repo.write("new/loose.py", "loose = 1\n", folder)
+    repo("stash", "push", "-q", "-u", at=folder)
+    repo("reset", "-q", "--hard", "origin/main", at=folder)
+    _, state = copied()
+    assert not left(state)
+    oid = repo("rev-parse", tree)
+    (repo.at / ".git/objects" / oid[:2] / oid[2:]).unlink()
+    root, state = copied()
+    (piece,) = (one for name, one in the(state).items() if name != "work")
+    said = f"{copies_text.WHERE[where].lower()}: {copies.LOST}"
+    assert piece["lacks"][said] == 1 and said in left(state)["~/work/shop"]
+    assert said in " ".join((root / "LIST.txt").read_text().split())
+    assert text(root, piece).startswith("NOT COMPLETE")
+    # The rest of it is still there.
+    stored = b"".join(data for at, data in everything(root) if "files" in at.parts)
+    assert (b"loose = 1" in stored) and (b"one = 1" in stored)
+
+
+def test_the_servers_of_submodules_are_asked_too(
+    inside: tuple[Repo, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, sub = inside
+    tip = repo.commit("lib.py", "two\n", sub)
+    asked: list[Path] = []
+
+    def ask(at: Path, *_: object) -> tuple[dict[str, str], list[str]]:
+        asked.append(at)
+        return {"origin/main": tip} if at == sub else {}, []
+
+    monkeypatch.setattr(copies_pieces, "ask_servers", ask)
+    copied()
+    assert not asked
+    for only, whom in ((), "all"), (("work/shop",), "work/shop"):
+        shutil.rmtree(copies.folder(paths.resolve()))
+        _, state = copied(*only, ask=(whom,))
+        assert asked == [repo.at, sub], whom
+        its = state["repos"]["~/work/shop/sub"]
+        assert its["server"]["origin/main"][0] == tip and not its["pieces"]
+        asked.clear()
+    # A later run knows it from the start, and asks it once.
+    copied(ask=("all",))
+    assert sorted(asked) == [repo.at, sub]
+
+
+def test_a_submodule_that_was_staged_and_went_on_has_both_commits(
+    inside: tuple[Repo, Path],
+) -> None:
+    repo, sub = inside
+    first = repo.commit("lib.py", "two\n", sub)
+    repo("add", "sub")
+    second = repo.commit("lib.py", "three\n", sub)
+    root, state = copied()
+    rows = table(root, the(state)["main"]["text"])
+    assert [row[:4] for row in rows] == [
+        ["open", "changed", "160000", second],
+        ["staged", "changed", "160000", first],
+    ]
+    assert not left(state)
