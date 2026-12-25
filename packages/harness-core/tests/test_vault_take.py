@@ -84,6 +84,21 @@ def test_a_card_goes_into_the_vault_and_is_used_by_name(
     assert len(vault.entries(conf)) == 1
 
 
+def test_what_an_agent_passes_on_from_a_message_goes_the_same_way(
+    conf: paths.HarnessPaths,
+) -> None:
+    def passed_on() -> str:
+        return ask({"status": "saved", "file": file("a1", VALUE)}, value=VALUE)
+
+    said = passed_on()
+    assert 'in the vault as "key-of-the-mail-service"' in said and VALUE not in said
+    assert "it still stands in that message" in said
+    assert vault.entries(conf)[0]["chat"]
+    # What is known already was said once, and a card stands in no message.
+    assert "still stands" not in passed_on()
+    assert "still stands" not in one("Second-Invented-2", label="Key of the map")
+
+
 def test_a_card_with_fields_keeps_what_may_be_read_apart(
     conf: paths.HarnessPaths,
 ) -> None:

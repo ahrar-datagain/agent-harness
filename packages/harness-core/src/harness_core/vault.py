@@ -903,12 +903,14 @@ def take(
     shown: Collection[str] = (),
     page: str = "",
     at: str = "",
+    chat: bool = False,
 ) -> Row:
     """Take in what a person has given without a name for it, whoever has asked for it. Says under which ``name`` it is
     and its ``state``: ``new``, ``known`` or ``broken`` if the same is there already, ``renewed``, or ``later`` if the
-    keeper is silent and it waits here. ``at`` is the time of the message it was typed into."""
-    more = {"fields": dict(fields), "shown": [*shown], "page": page, "chat": bool(at)}
-    said = {"label": label, "what": what, **more}
+    keeper is silent and it waits here. ``at`` is the time of the message it was typed into, and ``chat`` says that it was
+    a message if nobody knows which."""
+    more = {"fields": dict(fields), "shown": [*shown], "page": page}
+    said = {"label": label, "what": what, "chat": chat or bool(at), **more}
     try:
         got = _ask(conf, "take", **said)
     except HarnessError as exc:

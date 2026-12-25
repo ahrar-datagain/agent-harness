@@ -51,6 +51,8 @@ In a thread of T3, with the harness's hooks:
   there, it becomes that one's.
 - **A password or key in a message** goes in as well, if there is no doubt that it is one. The agent hears the name at
   its next step, and tells the person once that the value still stands in that message.
+- **What no hook has named** an agent passes on itself: T3's `request_secret` with the text as its `value` and
+  `delivery: "file"`. No card opens, and it goes the same way as what is typed into one.
 - **Not kept:** a code that passes, such as one for a sign-in in two steps, and whatever a card says that nobody keeps.
 
 Such an entry has the kind `unsorted` until an agent says what it is:
@@ -68,7 +70,7 @@ What each kind allows stands in one place, `KINDS` in `vault.py`.
 
 | Kind | What it is | For which projects | While the keeper is silent |
 | --- | --- | --- | --- |
-| `fact` | Something to know, such as an address or a customer number. All of it may be read | Those it was given for | 24 hours |
+| `fact` | Something to know, such as an address or a customer number. **Everybody in `users` may read all of it** | Those it was given for | 24 hours |
 | `test-account` | A sign-in to a site for tests | All | 24 hours |
 | `service-key` | A key or a sign-in for a service | Those it was given for | Not usable |
 | `unsorted` | From a card without a name, until somebody sorts it | Those it was given for | Not usable |

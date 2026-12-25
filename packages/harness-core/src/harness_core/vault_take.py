@@ -34,6 +34,7 @@ _PASSES: Final = re.compile(
 """A code that is over in a minute, or a card that has told the person that nobody keeps it. Then nobody does."""
 _WORD: Final = re.compile(r"\S{1,400}")
 _KEY: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{16,}[,;.]?")
+_STANDS: Final = "Tell the person once that it still stands in that message, and can be changed when it suits them."
 _running: Final[list[subprocess.Popen[bytes]]] = []
 """They go on without us. Python would complain about one that nobody holds any more."""
 
@@ -69,6 +70,8 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
         **{key: str(args.get(key) or "") for key in ("label", "reason", "url")},
         "fields": cast(list[Any], fields) if isinstance(fields, list) else [],
         "files": found,
+        # Not from a person: the agent has passed on what one had written in the conversation.
+        "chat": bool(args.get("value")),
     }
     try:
         if "card" not in vault.settings(paths.resolve()).take:
@@ -126,10 +129,11 @@ def _from_card(said: Row) -> str:
     hide = [value for one, value in values.items() if one not in shown]
     what = _short(said["reason"] or said["label"], hide) or "from a card"
     label = _short(said["label"], hide)
-    done = vault.take(
-        conf, label, what=what, fields=values, shown=shown, page=said["url"]
-    )
+    more: Row = {"shown": shown, "page": said["url"], "chat": said["chat"]}
+    done = vault.take(conf, label, what=what, fields=values, **more)
     text = _told(done, me.agent, vault.may(conf, me.agent))
+    if said["chat"] and done["state"] in ("new", "renewed", "later"):
+        text += f" {_STANDS}"
     if me.agent in rules.never:
         if done["state"] == "later":
             return text
@@ -187,8 +191,8 @@ def typed(conf: paths.HarnessPaths, thread: str, at: object, text: str) -> str:
             if not any(word and _KEY.fullmatch(word[0]) for word in words):
                 return ""
             return (
-                "The last message of the person may hold a password or a key. If it does, put it into the vault, by a pipe and"
-                " never in a command line: `harness vault give NAME --kind KIND --for WHAT --from-chat --stdin FIELD`."
+                "The last message of the person may hold a password or a key. If it does, give it to T3's `request_secret` as"
+                ' its `value`, with `delivery: "file"`: from there it goes into the vault. Never write it into a command.'
             )
         values = [*sure.items()][:MOST]
         said = {"do": "typed", "thread": thread, "at": str(at), "values": values}
@@ -232,9 +236,7 @@ def _from_message(said: Row) -> None:
                     f"Say what it is: `{sort}`, with `--field password --text user=NAME` for a sign-in. If it is no secret:"
                     f" `harness vault take-out {name}`."
                 )
-            lines.append(
-                "Tell the person once that it still stands in that message, and can be changed when it suits them."
-            )
+            lines.append(_STANDS)
     waiting.tell(conf.state, said["thread"], " ".join(lines))
 
 
