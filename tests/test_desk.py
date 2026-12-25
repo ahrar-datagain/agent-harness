@@ -2,11 +2,14 @@
 
 import json
 import re
+import sqlite3
 import time
 import zlib
 from collections.abc import Callable, Collection
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Final
+from unittest.mock import patch
 
 import pytest
 from tests.test_neighbours import AHEAD, Machine, closes, stamp
@@ -702,3 +705,25 @@ def test_a_thread_that_has_gone_leaves_nothing_behind(lead: Desk) -> None:
     assert who_hears.fresh(world)
     assert gone not in world.last and gone not in world.states
     assert ("other", "mcp:gone") in world.last
+
+
+def test_the_shared_picture_is_new_once_somebody_has_been_told(tmp_path: Path) -> None:
+    """Several parts and agents want the same picture within a few seconds. But what was said to one of them is in the store,
+    and with an old picture it would be said again."""
+    made: list[int] = []
+    store = tmp_path / "desk.sqlite3"
+
+    def ask() -> int:
+        return desk.kept("test", tmp_path, lambda: made.append(1) or len(made), store)
+
+    assert [ask(), ask()] == [1, 1]
+    with closing(sqlite3.connect(store)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE told(x)")
+        db.commit()
+        assert [ask(), ask()] == [2, 2]
+        db.execute("INSERT INTO told VALUES(1)")
+        db.commit()
+        assert [ask(), ask()] == [3, 3]
+    with patch.object(desk, "_KEPT_S", 0):
+        assert ask() != ask()

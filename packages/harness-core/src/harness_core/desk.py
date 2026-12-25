@@ -23,14 +23,14 @@ import sqlite3
 import time
 import zlib
 from collections import Counter
-from collections.abc import Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import migration_view, neighbours, t3_runs, threads
 from harness_core.errors import HarnessError
@@ -633,6 +633,40 @@ def world(state: Path, here: str) -> World:
     _rests(found)
     _led_by(found)
     return found
+
+
+_KEPT_S: Final = 5
+_kept: dict[str, tuple[float, object, Any]] = {}
+
+
+def kept[T](what: str, state: Path, make: Callable[[], T], *stores: Path) -> T:
+    """The same picture for all that is asked within a few seconds in one program. With many machines it takes a while to put
+    together, and between two steps of every agent several parts want it.
+
+    What was said to somebody stands in one of the `stores`. Once one of them has changed the picture is made anew, so nothing
+    is said twice. What the other machines have said may be those few seconds older."""
+
+    def stamp() -> object:
+        found: list[object] = [state]
+        for at in stores:
+            for one in (at, at.with_name(at.name + "-wal")):
+                with suppress(OSError):
+                    info = one.stat()
+                    found.append((one.name, info.st_mtime_ns, info.st_size))
+        return found
+
+    now, mark = time.monotonic(), stamp()
+    if (old := _kept.get(what)) and now - old[0] < _KEPT_S and old[1] == mark:
+        return cast(T, old[2])
+    # Its mark is from before, so whoever writes meanwhile is not missed.
+    made = make()
+    _kept[what] = now, mark, made
+    return made
+
+
+def glimpse(state: Path, here: str) -> World:
+    """`world` for whoever only reads."""
+    return kept(f"desk {here}", state, lambda: world(state, here), store(state))
 
 
 def _led_by(world: World) -> None:
@@ -1395,7 +1429,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     """What a thread reads between two steps, as a lead and as somebody who has one."""
     if not (here := threads.machine()):
         return ""
-    found, mine, done = world(state, here), (here, thread), _Shown()
+    found, mine, done = glimpse(state, here), (here, thread), _Shown()
     if (heir := found.now(mine)) != mine:
         out = [_led(state, mine, heir, room, done)]
     else:
@@ -1412,7 +1446,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
 
 def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
     """A "don't" about a piece, once for each thread whose branch has commits that the open thread of this piece made first."""
-    found, has, done = world(state, threads.machine()), set[str](), _Shown()
+    found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
         told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
     known = {who: unit_of(title) for who, (title, _) in found.titles.items()}

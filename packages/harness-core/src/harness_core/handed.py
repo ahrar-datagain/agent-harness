@@ -352,9 +352,9 @@ def everywhere(state: Path, now: float) -> list[Row]:
     return sorted(rows, key=lambda row: -max(row["begun"], row["ended"]))[:MOST]
 
 
-def world(state: Path, here: str, now: float) -> World:
+def world(state: Path, here: str, now: float, board: desk.World | None = None) -> World:
     """What runs and what has ended, on all machines. What others have said went through the door of the list."""
-    found = World(desk.world(state, here))
+    found = World(board or desk.world(state, here))
 
     def add(machine: str, row: Row, shift: float) -> None:
         about = {key: row[key] for key in _SAID}
@@ -397,6 +397,15 @@ def world(state: Path, here: str, now: float) -> World:
         add(here, row, 0)
     found.out, found.heard[here] = {one.id: one for one in out}, now
     return found
+
+
+def glimpse(state: Path, here: str, now: float) -> World:
+    """`world` for whoever only reads between two steps (`desk.kept`)."""
+
+    def make() -> World:
+        return world(state, here, now, desk.glimpse(state, here))
+
+    return desk.kept(f"handed {here}", state, make, store(state), desk.store(state))
 
 
 def _turn(machine: str, row: Row, shift: float) -> Turn:
@@ -1131,7 +1140,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     with suppress(sqlite3.Error):
         settle(state, now, asks=False)
     said, ids, left = [HEAD], list[str](), room - len(HEAD) - 60
-    found, mine = world(state, here, now), (here, thread)
+    found, mine = glimpse(state, here, now), (here, thread)
     # It takes a step just now, whatever the last look has seen.
     found.board.states[mine] = "running"
     found.board.done.discard(mine)

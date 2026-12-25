@@ -148,7 +148,8 @@ class Worker(NamedTuple):
 class Front:
     def __init__(self, config: paths.HarnessPaths, nurse: socket.socket) -> None:
         self.config, self.nurse = config, nurse
-        self.idle = asyncio.Queue[Worker]()
+        # The one that was busy last comes first again: what it has just read is still good, and the others sleep.
+        self.idle = asyncio.LifoQueue[Worker]()
         self.waiting = self.there = self.busy = 0
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str]]](list)

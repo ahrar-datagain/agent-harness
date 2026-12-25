@@ -88,6 +88,11 @@ def _check_shape(db: sqlite3.Connection, columns: _Columns, indexes: _Indexes) -
             raise HarnessError("t3_run_schema")
 
 
+_fits: set[tuple[object, ...]] = set()
+"""Which form was looked at already in this program. T3 counts each change of its tables up, so an old answer never stands for a
+new form."""
+
+
 def _deny(*_: object) -> int:
     return sqlite3.SQLITE_DENY
 
@@ -126,7 +131,17 @@ def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _check_shape(db, columns, indexes)
+        shape = (
+            *(
+                info.st_dev,
+                info.st_ino,
+                *db.execute("PRAGMA schema_version").fetchone(),
+            ),
+            *(repr(columns), repr(indexes)),
+        )
+        if shape not in _fits:
+            _check_shape(db, columns, indexes)
+            _fits.add(shape)
         # Initialize the built-in virtual table before denying DDL.
         db.execute("PRAGMA main.table_info(json_each)")
         yield db
