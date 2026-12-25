@@ -45,7 +45,7 @@ from harness_core.vault_rules import (
     Who,
     allow,
     checked,
-    fits,
+    known,
     may,
     no,
     settings,
@@ -232,7 +232,7 @@ def _copy(conf: paths.HarnessPaths, me: Who, do: str, name: str) -> Row | None:
         rows = db.execute(mine, (do, name, me.agent, now)).fetchall()
         copy = db.execute("SELECT id FROM copies WHERE (do, name) = (?, ?)", (do, name)).fetchone()  # fmt: skip
     if copy is None or not any(
-        not row["project"] or fits(row["project"], me.project) for row in rows
+        row["project"] in ("", known(me.project)) for row in rows
     ):
         return None
     try:
@@ -431,7 +431,7 @@ def _answered(conf: paths.HarnessPaths, me: Who, do: str, said: Row) -> Row:
     if do != "hello" and (keeper := settings(conf).keeper):
         # What lies here is not the vault any more, and nobody would hear of it.
         raise no("moved", machine=keeper)
-    return vault_list.DO[do](conf, me, said)
+    return vault_list.DO[do](conf, me, said | {"far": True})
 
 
 # ---- When a keeper is set -------------------------------------------------------------------------------------------
@@ -543,9 +543,11 @@ def give(
 ) -> Row:
     """Keep something under a name. What is there already stays for a week, and of it stays whatever is not said now: the
     kind, what it is for, the page, the projects, and the fields that agents may read. ``shown`` names those, ``chat``
-    says that it was typed into a conversation, where it still stands."""
+    says that it was typed into a conversation, where it still stands. Says whether it is ``new``. If it is another kind
+    now, or for other projects, ``silent`` are the machines that may still go on with a copy of before (`take_out`)."""
     more = {"fields": dict(fields), "shown": [*shown], "projects": [*projects]}
-    return _ask(conf, "give", name=name, kind=kind, what=what, page=page, chat=chat, **more)  # fmt: skip
+    got = _ask(conf, "give", name=name, kind=kind, what=what, page=page, chat=chat, **more)  # fmt: skip
+    return {"name": name, "new": got["new"], "silent": _tell(conf, got)}
 
 
 def take(
@@ -635,12 +637,13 @@ def sort(
     projects: Collection[str] = (),
     texts: Mapping[str, str] | None = None,
     field: str = "",
-) -> None:
+) -> list[str]:
     """Say of something what it is, and put it under the name it belongs to. Under a name that is there it is the new
-    value. ``field`` renames its one hidden field, and ``texts`` are more fields that agents may read."""
+    value. ``field`` renames its one hidden field, and ``texts`` are more fields that agents may read. Says which machines
+    may still go on with a copy of before (`take_out`)."""
     more = {"projects": [*projects], "fields": dict(texts or {}), "field": field}
     got = _ask(conf, "sort", name=name, to=to, kind=kind, what=what, page=page, **more)
-    _tell(conf, name, to, [got["typed"]])
+    return _tell(conf, got)
 
 
 def read(conf: paths.HarnessPaths, name: str) -> dict[str, str]:
@@ -660,7 +663,7 @@ def listing(conf: paths.HarnessPaths) -> Listing:
     """All that this project may have, with the last use of each, and no value. If the keeper is silent, as this machine has
     last seen it."""
     me, keeper = who(conf), settings(conf).keeper
-    key = (me.agent, me.project)
+    key = (me.agent, known(me.project))
     try:
         got = _ask(conf, "list")
     except HarnessError as exc:
@@ -709,39 +712,42 @@ def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> None:
 def take_out(conf: paths.HarnessPaths, name: str) -> list[str]:
     """Out of the vault, and the copies of it on every machine that has used it lately. Says which of those did not answer:
     there it can still be used while the keeper is silent."""
-    got = _ask(conf, "take-out", name=name)
-    silent = _tell(conf, name, "", [got["typed"], *got["copies"]])
-    return [at for at in got["copies"] if at in silent]
+    return _tell(conf, _ask(conf, "take-out", name=name))
 
 
-def _tell(conf: paths.HarnessPaths, name: str, to: str, at: Collection[str]) -> set[str]:  # fmt: skip
-    """This machine and the others here have the name no more, or it is ``to`` now. Says which did not answer."""
-    me, known, said = who(conf), machines.load(conf), {"name": name, "to": to}
+def _tell(conf: paths.HarnessPaths, got: Row) -> list[str]:
+    """This machine, those with a copy and the one where it was typed hear which ``names`` it has no more, and which one it
+    has now. Says which of those with a copy did not answer."""
+    said = {"names": got["names"]}
     _renamed(conf, said)
-    others = {*at} - {"", me.machine}
+    me, reached = who(conf), machines.load(conf)
+    others = {*got["copies"], got.get("typed", "")} - {"", me.machine}
 
     def told(one: str) -> bool:
         try:
-            return one in known and far(conf, me, one, "forget", said, FORGET_S) == {}
+            return one in reached and far(conf, me, one, "forget", said, FORGET_S) == {}
         except HarnessError:
             return False
 
     if not others:
-        return set()
+        return []
     with ThreadPoolExecutor(len(others)) as pool:
-        return {one for one, ok in zip(others, pool.map(told, others)) if not ok}
+        silent = {one for one, ok in zip(others, pool.map(told, others)) if not ok}
+    return sorted(silent & {*got["copies"]})
 
 
 def _renamed(conf: paths.HarnessPaths, said: Row) -> Row:
     """No copy of it stays here, and `typed_names` gives the name that it has now, or none."""
-    name, to = str(said["name"]), str(said["to"])
-    if name == to or not (conf.state / "vault/here.sqlite3").exists():
+    names = cast(dict[str, str], said["names"])
+    if not names or not (conf.state / "vault/here.sqlite3").exists():
         return {}
-    _forget(conf, name)
+    for name in names:
+        _forget(conf, name)
+    new = [(to, name) for name, to in names.items() if to not in ("", name)]
+    over = [(name,) for name, to in names.items() if to != name]
     with _here(conf, change=True) as db:
-        if to:
-            db.execute("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", (to, name))
-        db.execute("DELETE FROM typed WHERE name = ?", (name,))
+        db.executemany("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", new)
+        db.executemany("DELETE FROM typed WHERE name = ?", over)
     return {}
 
 

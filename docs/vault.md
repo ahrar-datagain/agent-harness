@@ -16,8 +16,8 @@ harness vault read shop-admin                                     # the fields t
 used by its name from then on.
 
 - What the command prints is read first, and the value is taken out: as it is, in the ways that JSON, HTML, addresses,
-  shells and Python write it, in base64 and hex, and also where a long one is broken into lines. A command can still write
-  it into a file, turn it round or print a part of it, so look at what you start.
+  shells and Python write it, in base64 and hex, and also where a long one is broken into lines, even if they come slowly.
+  A command can still write it into a file, turn it round or print a part of it, so look at what you start.
 - **A file is gone when its command ends**, also when the harness itself is stopped or killed. After a power cut the next
   use of the vault removes it.
 - **Never put a value into a command line.** Every program of the machine can read it there.
@@ -45,7 +45,8 @@ that, open something to more projects than before, or turn it into another kind.
 
 **To take something out does not close it.** The password still opens the site until it is changed there. The command
 also removes the copies on every machine that has used it lately. If one of those does not answer, it names it: there the
-copy can still be used for up to a day, while the vault does not answer.
+copy can still be used for up to a day, while the vault does not answer. The same goes for another name, another kind and
+other projects.
 
 **A hidden value has at least 4 signs.** A shorter one is a part of ordinary words and could not be taken out of what a
 command prints.
@@ -90,10 +91,18 @@ What each kind allows stands in one place, `KINDS` in `vault_rules.py`.
 | `live-sign-in`, `release-key` | A sign-in that customers' sites take, a key that only a release may use | | **Refused so far** |
 
 **A project** is a repository: the same in all its folders, worktrees and clones on every machine, whatever the folder is
-called. Two repositories with one name are two, because the first commit counts too. Several repositories are one project
-only in a folder that is marked as a workspace, with a `t3.json` or `.harness.toml` or as a team of the harness. A person
-can also name projects with `--project`, and there the plain name is enough. `harness vault` shows an agent what its own
-project may have, and how many more there are.
+called. Two repositories with one name are two, because the first commit counts too. `harness vault` shows an agent what
+its own project may have, and how many more there are.
+
+- **Several repositories in one folder:** whoever stands in the folder itself works in all of them. What is given there is
+  for each of them, also where one lies alone on another machine. What is given in one of them is for that one, and for
+  whoever stands in the folder. They are one project, so that each may have what was given in the other, only if the
+  folder is marked as a workspace: with a `t3.json` or `.harness.toml`, or as a team of the harness. The home folder and
+  the one in which all projects lie are never a project of that sort.
+- **Without a first commit** there is only the folder, on this machine: a folder without Git, a new repository, or a clone
+  that was cut short (`--depth`). For a new repository that changes by itself: the first use after its first commit opens
+  what was given before to all its clones.
+- **A person can name projects** with `--project`. There the plain name is enough, and it means every one of that name.
 
 ## One vault for several machines
 
@@ -117,6 +126,9 @@ was cut off, and nothing leaves a machine before the keeper has it.
   leads to the same vault everywhere.
 - **A machine with an older harness is passed over.** Until it is renewed and the command is typed again, it has no vault.
 - **To move the vault from one keeper to another** is not built yet. The command refuses that.
+- **In the list of uses** a machine has the name that the others gave it. Until they have
+  [met](neighbours.md), it has the one that it gives itself, with four signs behind it, because several can call
+  themselves the same.
 
 What it writes is `vault.toml` in the harness's folder for settings (`~/.config/agent-harness`). You can also change it by
 hand:

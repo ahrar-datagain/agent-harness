@@ -143,6 +143,8 @@ class Mask:
         self._long = {word for word in joined if len(word) >= _LONG}
         self._most = 2 * max(map(len, self._words), default=0) + _CHUNK
         self._left = b""
+        self._told = 0
+        """Of what is held, so much at its beginning has gone out already, as it was or as a note (`line`)."""
         self.line_waits = False
 
     def _held(self, text: bytes, words: Iterable[bytes]) -> int:
@@ -165,44 +167,54 @@ class Mask:
                 at = text.find(word, at + 1)
 
     def feed(self, data: bytes) -> bytes:
-        return self._masked(self._left + data)
+        out = self._out(self._left + data)
+        self.line_waits = b"\n" in self._left[self._told :]
+        return out
 
     def line(self) -> bytes:
         """What waits only for the next line. Half a value on one line goes on waiting."""
-        return self._masked(self._left, lines=False)
+        self.line_waits = False
+        lines = self._left.rfind(b"\n") + 1
+        return self._out(self._left, max(lines, self._held(self._left, self._words)))
 
     def end(self) -> bytes:
-        return self._masked(self._left, ended=True)
+        out = self._out(self._left, len(self._left))
+        self._left, self._told = b"", 0
+        return out
 
-    def _masked(self, text: bytes, *, ended: bool = False, lines: bool = True) -> bytes:
+    def _out(self, text: bytes, early: int = -1) -> bytes:
+        """What can go out of all that is held now. With ``early`` all up to there goes, before anybody knows whether the
+        rest of a value comes. A part of one that is too long for chance goes as a note, and it is still held, because the
+        next line can go on with it."""
         joined = _Joined(text)
         hits = [*self._hits(text, self._words)]
         for start, end in self._hits(joined.text, self._long):
             hits.append((joined.back(start), joined.back(end - 1) + 1))
+        again = self._held(joined.text, self._long)
+        begins = joined.back(again) if again < len(joined.text) else len(text)
+        held = min(begins, self._held(text, self._words))
+        to = held if early < 0 else early
+        if begins < to and len(joined.text) - again >= _LONG:
+            hits.append((begins, len(text[:to].rstrip())))
         spans: list[tuple[int, int]] = []
         for start, end in sorted(hits):
             if spans and start < spans[-1][1]:
                 start, last = spans.pop()
                 end = max(end, last)
             spans.append((start, end))
-        held = len(text)
-        if not ended:
-            held = self._held(text, self._words)
-            again = self._held(joined.text, self._long) if lines else len(joined.text)
-            if again < len(joined.text):
-                held = min(held, joined.back(again))
-            for start, end in reversed(spans):
-                if start < held < end:
-                    # What begins in the middle of a value may go on, so all of it waits. But not for ever.
-                    held = start if len(text) - start < self._most else end
-        self._left = text[held:]
-        self.line_waits = lines and b"\n" in self._left
-        out, at = b"", 0
+        for start, end in reversed(spans):
+            if start < to < end:
+                # What begins in the middle of a value may go on, so all of it waits. But not for ever.
+                to = start if len(text) - start < self._most else end
+        out, at = b"", self._told
         for start, end in spans:
-            if end <= held:
+            if at < end <= to:
                 out += text[at:start] + NOTE
                 at = end
-        return out + text[at:held]
+        out += text[at:to]
+        held = min(held, to)
+        self._left, self._told = text[held:], max(at, to) - held
+        return out
 
 
 def _pass_on(source: IO[bytes], to: int, mask: Mask) -> None:

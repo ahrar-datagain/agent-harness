@@ -1,12 +1,13 @@
 """Which project asks, however it is reached, and that no other one gets at what belongs to it. All values are invented."""
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from harness_core import actor, paths, vault, vault_rules
+from harness_core import actor, paths, vault
 from harness_core.errors import HarnessError
 
 FIRST, SECOND = "First-Invented-1", "Second-Invented-2"
@@ -43,6 +44,15 @@ def refused(code: str) -> Any:
     return pytest.raises(HarnessError, match=rf"error code={code}\b")
 
 
+def may_use(conf: paths.HarnessPaths, name: str = "map") -> bool:
+    try:
+        with vault.using(conf, name, what="look"):
+            return True
+    except HarnessError as exc:
+        assert exc.code == "vault_other_project"
+        return False
+
+
 def test_a_project_is_the_same_in_every_folder_clone_and_worktree(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -53,13 +63,34 @@ def test_a_project_is_the_same_in_every_folder_clone_and_worktree(
     key(conf)
     for folder in (app, tmp_path / "elsewhere", tmp_path / "copy"):
         monkeypatch.chdir(folder)
-        with vault.using(conf, "map", what="look") as entry:
-            assert entry.fields["key"] == FIRST
+        assert may_use(conf), folder
     # Another one of the same name is another one.
     monkeypatch.chdir(repository(tmp_path / "b/app", "of b"))
-    with refused("vault_other_project"), vault.using(conf, "map", what="look"):
-        pass
+    assert not may_use(conf)
     assert vault.listing(conf) == ([], 1, 0)
+
+
+def test_a_name_alone_opens_nothing(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder without Git, a repository without a commit and one that is cut short have no first commit to go by."""
+    whole = repository(tmp_path / "a/app", "of a")
+    (tmp_path / "plain/app/docs").mkdir(parents=True)
+    (tmp_path / "other/app").mkdir(parents=True)
+    for name in ("new", "newer"):
+        (tmp_path / name / "app").mkdir(parents=True)
+        git(tmp_path / name / "app", "init", "-q")
+    git(whole, "commit", "-q", "--allow-empty", "-m", "second")
+    cut = ["git", "clone", "-q", "--depth", "1", f"file://{whole}", str(tmp_path / "cut/app")]  # fmt: skip
+    subprocess.run(cut, check=True, timeout=20)
+    all_ = ("a/app", "plain/app", "other/app", "new/app", "newer/app", "cut/app")
+    for giver in all_:
+        monkeypatch.chdir(tmp_path / giver)
+        vault.give(conf, giver.replace("/", "-"), kind="service-key", what="x", fields={"key": FIRST})  # fmt: skip
+    for asker in all_:
+        monkeypatch.chdir(tmp_path / asker)
+        found = [giver for giver in all_ if may_use(conf, giver.replace("/", "-"))]
+        assert found == [asker]
 
 
 def test_the_repositories_of_a_marked_workspace_are_one_project(
@@ -70,15 +101,105 @@ def test_the_repositories_of_a_marked_workspace_are_one_project(
     key(conf)
     monkeypatch.chdir(both[1])
     # That they lie side by side says nothing yet.
-    with refused("vault_other_project"), vault.using(conf, "map", what="look"):
-        pass
+    assert not may_use(conf)
     (tmp_path / "shop/t3.json").write_text("{}")
+    (tmp_path / "shop/docs/plans").mkdir(parents=True)
     monkeypatch.chdir(both[0] / "packages")
     vault.give(conf, "all", kind="service-key", what="x", fields={"key": SECOND})
-    for folder in (both[1], tmp_path / "shop"):
+    for folder in (both[1], tmp_path / "shop", tmp_path / "shop/docs/plans"):
         monkeypatch.chdir(folder)
-        with vault.using(conf, "all", what="look") as entry:
-            assert entry.fields["key"] == SECOND
+        assert may_use(conf, "all") and may_use(conf), folder
+    # On another machine one of them may lie alone, or beside others in a folder of another name.
+    copy = ["git", "clone", "-q", str(both[0]), str(tmp_path / "far/shop-back")]
+    subprocess.run(copy, check=True, timeout=20)
+    monkeypatch.chdir(tmp_path / "far/shop-back")
+    assert may_use(conf, "all")
+    vault.give(conf, "alone", kind="service-key", what="x", fields={"key": FIRST})
+    monkeypatch.chdir(both[1])
+    assert may_use(conf, "alone")
+    # A repository that two workspaces share opens neither of them to the other.
+    monkeypatch.chdir(repository(tmp_path / "bank/own", "own"))
+    subprocess.run(copy[:-1] + [str(tmp_path / "bank/back")], check=True, timeout=20)
+    (tmp_path / "bank/t3.json").write_text("{}")
+    assert not may_use(conf, "all")
+
+
+def test_whoever_stands_in_the_folder_of_several_works_in_all_of_them(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Most of them have no mark, and T3 opens a thread in the folder itself."""
+    shop = tmp_path / "shop"
+    back, front = (repository(shop / name, name) for name in ("back", "front"))
+    (shop / "notes/old").mkdir(parents=True)
+    monkeypatch.chdir(back)
+    vault.give(conf, "of-back", kind="service-key", what="x", fields={"key": FIRST})
+    monkeypatch.chdir(shop)
+    vault.give(conf, "of-all", kind="service-key", what="x", fields={"key": SECOND})
+    [row, _] = vault.entries(conf)
+    assert (row["name"], row["projects"]) == ("of-all", ["shop"])
+    # Also in a folder of a thread, with a checkout of each.
+    task = tmp_path / "task"
+    for main in (back, front):
+        git(main, "worktree", "add", "-q", str(task / main.name))
+    for folder in (shop, shop / "notes/old", task):
+        monkeypatch.chdir(folder)
+        assert may_use(conf, "of-all") and may_use(conf, "of-back"), folder
+    for folder in (front, task / "front"):
+        monkeypatch.chdir(folder)
+        assert may_use(conf, "of-all") and not may_use(conf, "of-back")
+    # The folder in which all projects lie is none.
+    monkeypatch.chdir(tmp_path)
+    assert not may_use(conf, "of-all") and not may_use(conf, "of-back")
+
+
+def test_what_is_given_before_the_first_commit_stays_usable(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.chdir(app)
+    git(app, "init", "-q")
+    for name in ("map", "mail"):
+        vault.give(conf, name, kind="service-key", what="x", fields={"key": FIRST})
+    git(app, "commit", "-q", "--allow-empty", "-m", "first")
+    clone = ["git", "clone", "-q", str(app), str(tmp_path / "far/app")]
+    subprocess.run(clone, check=True, timeout=20)
+    monkeypatch.chdir(tmp_path / "far/app")
+    assert not may_use(conf) and not may_use(conf, "mail")
+    # The first use or new value from the folder itself says which project it is, and then every clone has it.
+    monkeypatch.chdir(app)
+    assert may_use(conf)
+    vault.give(conf, "mail", fields={"key": SECOND})
+    monkeypatch.chdir(tmp_path / "far/app")
+    assert may_use(conf) and may_use(conf, "mail")
+
+
+def test_a_home_that_is_kept_in_git_makes_no_project_of_all_that_is_in_it(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = repository(tmp_path / "home", "settings")
+    app, other = (repository(home / name, name) for name in ("app", "other"))
+    monkeypatch.chdir(app)
+    key(conf)
+    for folder in (other, home, home / "packages"):
+        monkeypatch.chdir(folder)
+        assert not may_use(conf), folder
+
+
+def test_two_machines_that_call_themselves_the_same_are_two(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alone = vault.who(conf).machine
+    assert alone == os.uname().nodename
+    names: set[str] = set()
+    for one in ("a", "b"):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / one))
+        at = paths.resolve()
+        at.ensure_config_dir(at.host_toml.parent)
+        row = "ssh = 'x'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
+        at.host_toml.write_text("[machines.keeper]\n" + row)
+        names.add(vault.who(at).machine)
+    assert len(names) == 2 and all(one.startswith(alone + "-") for one in names)
 
 
 def test_no_other_project_changes_what_belongs_to_one(
@@ -112,16 +233,21 @@ def test_no_other_project_changes_what_belongs_to_one(
 def test_a_person_names_a_project_by_its_plain_name(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = repository(tmp_path / "app", "of a")
-    monkeypatch.chdir(app)
+    monkeypatch.chdir(repository(tmp_path / "app", "of a"))
     key(conf, projects=["app", "docs"])
     [row] = vault.entries(conf)
     assert row["projects"] == ["app", "docs"]
-    # What it is stays exact for the project that gave it, and a name alone fits every repository of that name.
-    assert vault_rules.fits("app", vault_rules.project(conf))
+    # The one where it was given is exact. Of the other only the name is known.
     monkeypatch.chdir(repository(tmp_path / "docs", "of docs"))
-    with vault.using(conf, "map", what="look"):
-        pass
+    assert may_use(conf)
     monkeypatch.chdir(repository(tmp_path / "b/app", "of b"))
-    with refused("vault_other_project"), vault.using(conf, "map", what="look"):
-        pass
+    assert not may_use(conf)
+    # A person who changes something else means the same projects as before.
+    monkeypatch.delenv("CLAUDECODE")
+    key(conf, SECOND, projects=["app"])
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert not may_use(conf)
+    monkeypatch.chdir(tmp_path / "docs")
+    assert not may_use(conf)
+    monkeypatch.chdir(tmp_path / "app")
+    assert may_use(conf)

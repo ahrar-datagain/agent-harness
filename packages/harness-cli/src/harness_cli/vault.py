@@ -232,6 +232,16 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
     return shown | hidden, [*shown]
 
 
+def _still(silent: list[str]) -> int:
+    """After a change that has to reach every copy."""
+    if silent:
+        print(
+            f"These have used it lately and did not answer: {', '.join(silent)}. A copy can still be used there for up to a day while"
+            " the vault does not answer."
+        )
+    return 3 if silent else 0
+
+
 def _do(args: argparse.Namespace, command: list[str]) -> int:
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
@@ -262,6 +272,7 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         print(f"{args.name} {new}.")
         if args.from_chat and len(fields) > len(shown):
             print("It still stands in the conversation where it was typed.")
+        return _still(done["silent"])
     elif args.do == "run":
         return vault.run(conf, args.name, command, [*args.env, *args.file], limit=args.limit)  # fmt: skip
     elif args.do == "read":
@@ -270,19 +281,15 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "take-out":
         silent = vault.take_out(conf, args.name)
         print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")  # fmt: skip
-        if silent:
-            print(
-                f"These have used it lately and did not answer: {', '.join(silent)}. A copy can still be used there for up to a day while"
-                " the vault does not answer."
-            )
-            return 3
+        return _still(silent)
     elif args.do == "back":
         vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
     elif args.do == "sort":
         more = {"page": args.page, "projects": args.project, "field": args.field}
-        vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip
+        silent = vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip
         print(f"{args.name} is {args.to} now.")
+        return _still(silent)
     elif args.do == "keeper":
         lists = {key: getattr(args, key) for key in vault_keeper.LISTS}
         if args.name:

@@ -2,12 +2,12 @@
 
 A hook reads the settings between two steps of an agent (`vault_take`), so what only the rest needs is loaded there."""
 
+import hmac
 import os
 import re
 import subprocess
 import tomllib
-from collections.abc import Collection, Sequence
-from functools import cache
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -61,7 +61,7 @@ class Who(NamedTuple):
     """Of T3, of the agent itself, or the terminal."""
     machine: str
     project: str
-    """Its name, and behind a # the first commit of it (`project`)."""
+    """By what it is known (`project`). A person reads only its name (`called`)."""
 
 
 def who(conf: paths.HarnessPaths) -> Who:
@@ -74,41 +74,79 @@ def who(conf: paths.HarnessPaths) -> Who:
 
 
 def here(conf: paths.HarnessPaths) -> str:
-    """This machine by the name that people and the others know, because somebody looks for it when a machine is gone."""
-    from harness_core import neighbours
+    """This machine by the name that people and the others know, because somebody looks for it when a machine is gone. Until
+    the others have said it, what it calls itself. Several can call themselves the same, so then it has an ending too."""
+    from harness_core import machines, neighbours, vault_store
 
-    return neighbours.name_here(conf.state) or os.uname().nodename
+    if name := neighbours.name_here(conf.state):
+        return name
+    ending = vault_store.own_key(conf, "machine").hex()[:4]
+    return os.uname().nodename + f"-{ending}" * bool(machines.load(conf))
 
 
 def project(conf: paths.HarnessPaths) -> str:
     """The project of this folder, the same in all its subfolders, worktrees and clones on every machine.
 
-    A clone can have another folder, so its name is that of the repository it comes from. Two repositories can have one
-    name, so the first commit of the history stands behind it. Several repositories in a marked workspace are one project."""
+    A clone can have another folder, and two repositories can have one name. So a repository is known by the name of where
+    it comes from and the first commit of its history: ``app#1f3c``. What has no such commit is known only as this folder
+    of this machine, ``app#~9b2e``, and that also stands behind the first commit for what was given before there was one.
+    A folder with several repositories has them behind its own name: ``shop#~77aa|back#1f3c|front#80d1``."""
     from harness_core import radar
 
     here_ = Path.cwd()
-    inside = (one for one in (here_, *here_.parents) if (one / ".git").exists())
-    home = radar.canonical_workspace(next(inside, here_))
-    return _named(home.parent if radar.is_workspace(home.parent, conf.state) else home)
+    with radar.one_look():
+        above = (here_, *here_.parents)
+        if inside := next((one for one in above if (one / ".git").exists()), None):
+            home = radar.canonical_workspace(inside)
+            if not (home / ".git").exists():
+                return _folder(conf, home, radar.discover_repos(home))
+            if _marked(conf, home.parent):
+                return _folder(conf, home.parent, radar.discover_repos(home.parent))
+            return _repository(conf, home)
+        for one in above:
+            # Whoever stands in the folder of several works in all of them. One of them alone says nothing of the others.
+            home = radar.canonical_workspace(one)
+            repos = [] if radar.merely_holds(home) else radar.discover_repos(home)
+            if repos or _marked(conf, home):
+                return _folder(conf, home, repos)
+    return _folder(conf, here_, [])
 
 
-@cache
-def _named(ws: Path) -> str:
-    if not (ws / ".git").exists():
-        return _plain(ws.name)
+def _marked(conf: paths.HarnessPaths, folder: Path) -> bool:
+    """A repository around others is none: whoever keeps the settings of their home in Git has all of them in it."""
+    from harness_core import radar
+
+    alone = folder == conf.home or (folder / ".git").exists()
+    return not alone and radar.is_workspace(folder, conf.state)
+
+
+def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:
+    known_ = {known(_repository(conf, one)) for one in repos}
+    of = sorted(one for one in known_ if _ids(one))
+    return "|".join([f"{_plain(ws.name)}#~{_place(conf, ws)}", *of])
+
+
+def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
     url = _git(ws, "config", "--get", "remote.origin.url")
     name = re.split(r"[/:]", url.rstrip("/").removesuffix(".git"))[-1]
     first = ""
-    # Of a shallow clone the first commit is another one, so there the name has to do.
+    # Of a shallow clone the first commit is another one.
     if _git(ws, "rev-parse", "--is-shallow-repository") == "false":
         roots = _git(ws, "rev-list", "--first-parent", "--max-parents=0", "HEAD")
         first = roots.split("\n")[-1][:12]
-    return "#".join(filter(None, (_plain(name) or _plain(ws.name), first)))
+    return f"{_plain(name) or _plain(ws.name)}#{first}~{_place(conf, ws)}"
+
+
+def _place(conf: paths.HarnessPaths, folder: Path) -> str:
+    """A folder of this machine, of which nobody else learns the path."""
+    from harness_core import vault_store
+
+    key = vault_store.own_key(conf, "folders")
+    return hmac.digest(key, os.fsencode(folder), "sha256").hex()[:12]
 
 
 def _plain(name: str) -> str:
-    return "".join(sign for sign in name if sign.isprintable() and sign != "#")[:100]
+    return "".join(one for one in name if one.isprintable() and one not in "#|")[:100]
 
 
 def _git(ws: Path, *args: str) -> str:
@@ -131,19 +169,62 @@ def as_typed(value: str) -> str:
     return value + "\n" * key
 
 
-def fits(one: str, other: str) -> bool:
-    """Whether two names mean one project. Where one of them has no first commit, as a person writes it, the name has to
-    do."""
-    (name, _, first), (name_2, _, first_2) = one.partition("#"), other.partition("#")
-    return name == name_2 and (not first or not first_2 or first == first_2)
-
-
-def within(projects: Collection[str], others: Collection[str]) -> bool:
-    return all(any(fits(one, other) for other in others) for one in projects)
-
-
 def called(project_: str) -> str:
-    return project_.partition("#")[0]
+    return re.split(r"[#|]", project_, maxsplit=1)[0]
+
+
+def _ids(project_: str) -> frozenset[str]:
+    """The repositories of which the first commit is known."""
+    head, *of = project_.split("|")
+    first = head.partition("#")[2].partition("~")[0]
+    return frozenset([*of, f"{called(head)}#{first}"] if first else of)
+
+
+def known(project_: str) -> str:
+    """As it is written down: the folder only where nothing else is known of it."""
+    head, *of = project_.split("|")
+    return "|".join([head.partition("~")[0].rstrip("#") if of or _ids(head) else head, *of])  # fmt: skip
+
+
+def fits(given: str, asker: str) -> bool:
+    """Whether something for the project ``given`` is for whoever asks from ``asker``.
+
+    The same folder with several repositories can be marked on one machine and not on another, and one of them can lie
+    alone there. So all repositories of one have to be in the other. That two have one in common is not enough. A name
+    alone is what a person wrote, and means each project and each repository of this name."""
+    if "#" not in given and "|" not in given:
+        return given in (called(asker), *map(called, _ids(asker)))
+    these, those = _ids(given), _ids(asker)
+    if these:
+        return bool(those) and (these <= those or those <= these)
+    folder, there = (one.split("|")[0].partition("~")[2] for one in (given, asker))
+    return bool(folder) and folder == there
+
+
+def grown(projects: Collection[str], asker: str) -> list[str]:
+    """The same projects, where one was only a folder and has a first commit by now. From then on every clone has it."""
+    known_ = known(asker) if _ids(asker) else ""
+    return [
+        known_ if known_ and "#" in one and not _ids(one) and fits(one, asker) else one
+        for one in projects
+    ]
+
+
+def meant(one: str, projects: Iterable[str]) -> str:
+    """The project of these that a person means by a name, or one of its repositories. Else what they wrote."""
+    for project_ in projects:
+        if one == called(project_):
+            return project_
+        for of in sorted(_ids(project_)):
+            if one == called(of):
+                return of
+    return one
+
+
+def inside(one: str, projects: Collection[str]) -> bool:
+    """Whether this project opens nothing that these do not open already."""
+    ids = _ids(one)
+    return one in projects or any(ids and ids <= _ids(other) for other in projects)
 
 
 # ---- What the settings say -------------------------------------------------------------------------------------------

@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from harness_core import paths, vault_rules, vault_store
 from harness_core.errors import HarnessError
-from harness_core.vault_rules import FIELD, KINDS, PERSON, Row, Who, no, within
+from harness_core.vault_rules import FIELD, KINDS, PERSON, Row, Who, no
 
 OLDER_S: Final = 7 * 86_400
 """How long the value before the present one is kept."""
@@ -41,7 +41,7 @@ _TABLES: Final = """
     CREATE TABLE IF NOT EXISTS uses(
         id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, name TEXT NOT NULL, n INTEGER NOT NULL,
         at INTEGER NOT NULL, agent TEXT NOT NULL, thread TEXT NOT NULL, machine TEXT NOT NULL, project TEXT NOT NULL,
-        what TEXT NOT NULL, worked INTEGER) STRICT;
+        what TEXT NOT NULL, worked INTEGER, copied INTEGER NOT NULL DEFAULT 0) STRICT;
     CREATE INDEX IF NOT EXISTS uses_name ON uses(name, id);
     CREATE INDEX IF NOT EXISTS uses_at ON uses(at);
     CREATE INDEX IF NOT EXISTS given_until ON given(until) WHERE until > 0;
@@ -136,6 +136,10 @@ def _entry(db: sqlite3.Connection, me: Who, name: str) -> sqlite3.Row:
         raise no("unknown", **{"near": one for one in near[:1]})
     if not _mine(row, me):
         raise no("other_project", project=vault_rules.called(me.project))
+    if (now := vault_rules.grown(_projects(row), me.project)) != _projects(row):
+        grown = "UPDATE entries SET projects = ? WHERE name = ?"
+        db.execute(grown, (json.dumps(now), name))
+        row = _find(db, name) or row
     return row
 
 
@@ -144,7 +148,8 @@ def _projects(row: sqlite3.Row) -> list[str]:
 
 
 def _mine(row: sqlite3.Row, me: Who) -> bool:
-    return not KINDS[row["kind"]].bound or within([me.project], _projects(row))
+    bound, for_ = KINDS[row["kind"]].bound, _projects(row)
+    return not bound or any(vault_rules.fits(one, me.project) for one in for_)
 
 
 def _may_change(db: sqlite3.Connection, me: Who, name: str) -> sqlite3.Row:
@@ -165,11 +170,32 @@ _NOTE_USE: Final = """
 """
 
 
-def _noted(db: sqlite3.Connection, name: str, n: int, me: Who, what: str) -> str:
-    """Written down before anything is given out. If it can't be, nothing is."""
+def _noted(db: sqlite3.Connection, name: str, n: int, me: Who, what: str, copy_s: int = 0) -> str:  # fmt: skip
+    """Written down before anything is given out, and until when a copy of it can lie there. If it can't be, nothing is."""
     row = _used(name, n, me, what)
     db.execute(_NOTE_USE, row)
+    if copy_s:
+        until = "UPDATE uses SET copied = ? WHERE ref = ?"
+        db.execute(until, (int(time.time()) + copy_s, row[0]))
     return row[0]
+
+
+def _spread(db: sqlite3.Connection, name: str, to: str) -> Row:
+    """For whoever changes what this entry is: on which machines a ``copies`` of it can still lie, and under which
+    ``names``, each with the one that it has from now on. A machine that did not hear of an earlier change can still have
+    it under a name from before that."""
+    was = """WITH RECURSIVE was(name) AS (
+        VALUES(?1) UNION SELECT u.name FROM uses u JOIN was w ON u.what = ?2 || w.name) """
+    before = f"{was} SELECT w.name, e.name AS other FROM was w LEFT JOIN entries e ON e.name = w.name"
+    names = {
+        # One of them can be the name of something else by now. Then only the copy of it goes.
+        row["name"]: row["name"] if row["other"] and row["name"] != name else to
+        for row in db.execute(before, (name, _NOW)).fetchall()
+    }
+    there = f"{was} SELECT DISTINCT machine FROM uses WHERE name IN was AND copied > ?3 ORDER BY machine"
+    rows = db.execute(there, (name, _NOW, int(time.time())))
+    copies = [str(row["machine"]) for row in rows]
+    return {"names": names, "copies": copies}
 
 
 # ---- What may be kept ------------------------------------------------------------------------------------------------
@@ -260,10 +286,15 @@ def _given(
     before: sqlite3.Row | None = None,
 ) -> Row:
     """The new value under this name. What was there goes on lying there for a week. ``before`` is the entry that it was
-    until now: whoever sorts it has not given it."""
+    until now: whoever sorts it has not given it. If it is something else than it was, or for others, it says where a copy
+    of before can lie (`_spread`)."""
     name, one, now = str(said["name"]), _whole(said), int(time.time())
-    named = [me.project if vault_rules.fits(one, me.project) else one for one in said["projects"]]  # fmt: skip
-    n, projects = _next(db, name), sorted({*named} or {me.project})
+    n = _next(db, name)
+    projects = sorted({*said["projects"]} or {vault_rules.known(me.project)})
+    spread: Row = {"names": {}, "copies": []}
+    old = _find(db, name)
+    if old and (old["kind"], _projects(old)) != (said["kind"], projects):
+        spread = _spread(db, name, name)
     id_, mark = vault_store.new_id(), _mark(conf, one.values, one.shown)
     _kept(conf, id_, one.values)
     older = db.execute(
@@ -277,7 +308,7 @@ def _given(
     db.execute(_NOTE_GIVEN, row)
     entry = (name, said["kind"], one.what, json.dumps(projects), n)
     db.execute("INSERT OR REPLACE INTO entries VALUES(?, ?, ?, ?, ?)", entry)
-    return {"name": name, "new": not older.rowcount}
+    return spread | {"name": name, "new": not older.rowcount}
 
 
 def _mark(
@@ -298,6 +329,10 @@ def _give(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             if me.agent != PERSON and not _mine(old, me):
                 raise no("name_taken")
             said = _renewed(conf, old, me, said)
+        else:
+            here = [vault_rules.known(me.project)]
+            meant = [vault_rules.meant(one, here) for one in said["projects"]]
+            said = said | {"projects": meant}
         return _given(conf, db, me, said)
 
 
@@ -318,17 +353,17 @@ def _renewed(conf: paths.HarnessPaths, old: sqlite3.Row, me: Who, said: Row) -> 
 
 def _unsaid(old: sqlite3.Row, me: Who, said: Row) -> Row:
     """What an entry is, where nobody says it anew. And whether this one may say it."""
-    said, projects = dict(said), _projects(old)
+    said, projects = dict(said), vault_rules.grown(_projects(old), me.project)
     for one, value in (("kind", old["kind"]), ("what", old["what"])):
         said[one] = said[one] or value
     said["page"] = old["page"] if said["page"] is None else said["page"]
     # A person writes only the name of a project. That means the one that is there, and not every other of this name.
+    here = [*projects, vault_rules.known(me.project)]
     said["projects"] = [
-        next((old_ for old_ in projects if vault_rules.fits(one, old_)), one)
-        for one in said["projects"]
+        vault_rules.meant(one, here) for one in said["projects"]
     ] or projects
     if me.agent != PERSON:
-        wider = not {*said["projects"]} <= {*projects}
+        wider = not all(vault_rules.inside(one, projects) for one in said["projects"])
         other = said["kind"] != old["kind"] and old["kind"] != "unsorted"
         if other or (KINDS[old["kind"]].bound and wider):
             raise no("loosened")
@@ -470,10 +505,13 @@ def _sort(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             new = _renewed(conf, old, me, new)
         else:
             new = _unsaid(row, me, new)
-        _given(conf, db, me, new, row)
+        done = _given(conf, db, me, new, row)
         if to != name:
+            spread = _spread(db, name, to)
+            done["names"] |= spread["names"]
+            done["copies"] = [*{*done["copies"], *spread["copies"]}]
             _dropped(db, me, name, _NOW + to)
-    return {"name": to, "typed": row["machine"] if row["chat"] else ""}
+    return done | {"typed": row["machine"] if row["chat"] else ""}
 
 
 # ---- Used ------------------------------------------------------------------------------------------------------------
@@ -486,11 +524,17 @@ def _open(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
             raise no("not_ready", kind=row["kind"])
         if row["broken_at"]:
             raise no("broken")
-        use = _noted(db, row["name"], row["n"], me, str(said["what"]))
+        copy_s = _copy_s(row, said)
+        use = _noted(db, row["name"], row["n"], me, str(said["what"]), copy_s)
     values = _read(conf, row["id"])
     hidden = [one for one, is_hidden in json.loads(row["fields"]).items() if is_hidden]
     more = {"page": row["page"], "use": use, **_copy_for(row, me)}
     return {"fields": values, "hidden": hidden, **more}
+
+
+def _copy_s(row: sqlite3.Row, said: Row) -> int:
+    """The machine that keeps the vault makes no copy for itself."""
+    return KINDS[row["kind"]].copy_s if said.get("far") else 0
 
 
 def _copy_for(row: sqlite3.Row, me: Who) -> Row:
@@ -499,7 +543,7 @@ def _copy_for(row: sqlite3.Row, me: Who) -> Row:
     return {
         "n": row["n"],
         "copy_s": kind.copy_s,
-        "project": me.project if kind.bound else "",
+        "project": vault_rules.known(me.project) if kind.bound else "",
     }
 
 
@@ -510,7 +554,7 @@ def _facts(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
         open_ = [one for one, hidden in json.loads(row["fields"]).items() if not hidden]
         if not open_:
             raise no("nothing_to_read")
-        _noted(db, row["name"], row["n"], me, READ)
+        _noted(db, row["name"], row["n"], me, READ, _copy_s(row, said))
     values = _read(conf, row["id"])
     return {"fields": {one: values[one] for one in open_}, **_copy_for(row, me)}
 
@@ -543,17 +587,12 @@ def _dropped(db: sqlite3.Connection, me: Who, name: str, why: str) -> None:
 
 
 def _take_out(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
-    """And on which machines a copy of it can still lie, by whoever used it there."""
-    here = vault_rules.here(conf)
+    """And where a copy of it can still lie (`_spread`)."""
     with _change(conf) as db:
         row = _may_change(db, me, str(said["name"]))
-        name, copy_s = row["name"], KINDS[row["kind"]].copy_s
-        since = int(time.time()) - copy_s
-        there = "SELECT DISTINCT machine FROM uses WHERE name = ? AND at >= ? AND machine != ? ORDER BY machine"
-        used_ = db.execute(there, (name, since, here)).fetchall() if copy_s else []
-        _dropped(db, me, name, "taken out")
-    typed = row["machine"] if row["chat"] else ""
-    return {"name": name, "copies": [str(one["machine"]) for one in used_], "typed": typed}  # fmt: skip
+        spread = _spread(db, row["name"], "")
+        _dropped(db, me, row["name"], "taken out")
+    return spread | {"typed": row["machine"] if row["chat"] else ""}
 
 
 def _back(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
@@ -702,7 +741,8 @@ def _moved(conf: paths.HarnessPaths, one: Row) -> Row:
     with _change(conf) as db:
         for row in db.execute(known, (mark,)).fetchall():
             narrow = KINDS[row["kind"]].bound
-            if narrow and not (bound and within(projects, _projects(row))):
+            same = all(vault_rules.inside(one, _projects(row)) for one in projects)
+            if narrow and not (bound and same):
                 continue
             if _alike(conf, row, whole.page, whole.says):
                 if now["broken_at"]:

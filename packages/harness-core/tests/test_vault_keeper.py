@@ -1,7 +1,9 @@
 """One command lets one machine keep the vault for all, and nothing that another one has kept until then is lost."""
 
 import json
+import shutil
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -43,7 +45,7 @@ exec {ask}
 
 @pytest.fixture
 def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
-    """Three of them, `here`, `one` and `keeper`, each with its own folders, and a program in the place of ssh. With `off`
+    """Three of them, `here`, `one` and `keeper`, each with a clone of one repository, and a program in the place of ssh. With `off`
     in its folder one is silent, with `old` its harness knows no vault, and with `cut` the answer to a hand-over is lost."""
     for key in actor.AGENT_ENVIRONMENT:
         monkeypatch.delenv(key, raising=False)
@@ -64,8 +66,13 @@ def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
         program.write_text(text)
         program.chmod(0o700)
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
+    shop = tmp_path / "here/shop"
+    shop.mkdir()
+    for do in ("init -q", "-c user.name=x -c user.email=x@example.org commit -q --allow-empty -m first"):  # fmt: skip
+        subprocess.run(["git", "-C", str(shop), *do.split()], check=True, timeout=20)
     for name, knows in (("keeper", ""), ("one", "keeper"), ("here", "keeper one")):
-        (tmp_path / name / "shop").mkdir(parents=True)
+        if name != "here":
+            shutil.copytree(shop, tmp_path / name / "shop")
         conf = at(name)
         conf.ensure_config_dir(conf.host_toml.parent)
         conf.host_toml.write_text("".join(map(row, knows.split())))
@@ -194,6 +201,64 @@ def test_taken_out_is_out_on_every_machine_that_has_it(
     said = capfd.readouterr().out
     assert "map is out of the vault." in said and "did not answer: one." in said
     assert (lies(one, "copies"), lies(here, "copies"), lies(keeper, "values")) == (1, 0, 0)  # fmt: skip
+
+
+def test_whoever_renames_or_narrows_it_leaves_no_copy_of_before(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    one, here = machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+    changes = {
+        "named": ["sort", "named", "shop"],
+        "kept": ["give", "kept", "--kind", "service-key", "--text", "user=admin"],
+        "sorted": ["sort", "sorted", "sorted", "--kind", "service-key"],
+    }
+    (tmp_path / "typed").write_text(SECOND)
+    changes["kept"] += ["--file", f"password={tmp_path / 'typed'}"]
+    for off in (False, True):
+        for name, change in changes.items():
+            give(here, name, FIRST)
+            tried(one, name, True)
+            assert lies(one, "copies") == 1
+            if off:
+                (tmp_path / "one/off").touch()
+            assert main(["vault", *change]) == (3 if off else 0), name
+            said = capfd.readouterr().out
+            assert ("did not answer: one." in said) == off and lies(
+                one, "copies"
+            ) == off
+            (tmp_path / "one/off").unlink(missing_ok=True)
+            vault.take_out(here, "shop" if name == "named" else name)
+            vault_store.gone(one, "copies", vault_store.ids(one, "copies"))
+            with sqlite3.connect(one.state / "vault/here.sqlite3") as db:
+                db.execute("DELETE FROM copies")
+            db.close()
+    # A new password alone takes nothing from anybody.
+    give(here, "mail", FIRST)
+    tried(one, "mail", True)
+    give(here, "mail", SECOND)
+    assert lies(one, "copies") == 1
+
+
+def test_a_copy_under_an_earlier_name_is_found_when_it_is_taken_out(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    one, here = machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+    give(here, "first", FIRST)
+    tried(one, "first", True)
+    (tmp_path / "one/off").touch()
+    for was, to in (("first", "second"), ("second", "third")):
+        assert main(["vault", "sort", was, to]) == 3
+        assert "did not answer: one." in capfd.readouterr().out
+    # Meanwhile something else has got the name that was free.
+    give(here, "first", SECOND)
+    assert main(["vault", "take-out", "third"]) == 3
+    assert "did not answer: one." in capfd.readouterr().out and lies(one, "copies")
+    (tmp_path / "one/off").unlink()
+    give(here, "third", THIRD)
+    assert main(["vault", "take-out", "third"]) == 0 and not lies(one, "copies")
+    assert tried(one, "first", True) == SECOND
 
 
 def test_a_word_from_a_message_has_the_name_that_it_got_elsewhere(

@@ -41,6 +41,10 @@ _REF: Final = (
     ' `delivery: "file"` for whatever is needed more than once, and it goes into the vault by itself.'
 )
 _WORD: Final = re.compile(r"\S{1,400}")
+_GENERIC: Final = "generic secret"
+_LABEL: Final = re.compile(r"""[\w. -]{0,60}["'`]?\s*(?:=>|:=|[:=])\s*""")
+_SECRET: Final = re.compile(r"pass|pw|secret|key|token|cred|auth|pin", re.IGNORECASE)
+_SCHEME: Final = re.compile(r"\A(?:bearer|basic)\s+", re.IGNORECASE)
 _KEY: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{16,}[,;.]?")
 _STANDS: Final = "Tell the person once that it still stands in that message, and can be changed when it suits them."
 _running: Final[list[subprocess.Popen[bytes]]] = []
@@ -204,23 +208,56 @@ def _told(done: Row, agent: str) -> str:
 # ---- A message -------------------------------------------------------------------------------------------------------
 
 
+def _rank(one: credential_text.Found) -> tuple[int, int]:
+    """Several rules can find one place. The best is the one that knows what it is, and the worst takes the label along."""
+    generic, possible = one.kind == _GENERIC, one.kind.startswith("possible ")
+    plain = one.kind == "password"
+    return 3 * generic or 2 * possible or 1 * plain, one.start - one.end
+
+
+def _value(text: str, one: credential_text.Found) -> str:
+    """The value alone, as whoever uses it needs it. Nothing if this is another field."""
+    value = text[one.start : one.end]
+    if one.kind == "dsn secret":
+        # An address with a password in it is of use only as a whole.
+        whole = _WORD.match(text, one.start)
+        return whole[0].rstrip("\"'`,;.)>") if whole else value
+    if one.kind == _GENERIC or one.kind.startswith("possible "):
+        if (label := _LABEL.match(value)) and label.end() < len(value):
+            if one.kind != _GENERIC and not _SECRET.search(label[0]):
+                return ""
+            value = value[label.end() :]
+        value = _SCHEME.sub("", value)
+        if value[0] in "\"'`":
+            value = value[1:].removesuffix(value[0])
+    pair = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(value[:1])
+    return value[1:] if pair and text[one.end : one.end + 1] == pair else value
+
+
 def _sure(text: str) -> tuple[dict[str, str], list[str]]:
     """What in a message is surely a secret, each once with its kind, and the words that only may be one."""
     sure: dict[str, str] = {}
     guesses: list[str] = []
+    places: list[list[credential_text.Found]] = []
     end = 0
     for one in credential_text.find(text):
-        before = re.split(r"[\n,;.]", text[max(0, one.start - 60) : one.start])[-1]
-        kind = one.kind.removeprefix("possible ")
-        if kind == "code" or _PASSES.search(before):
-            end = max(end, one.end)
-        elif not one.sure:
-            word = _WORD.match(text, one.start)
-            guesses += [word[0]] if word else []
-        elif one.start >= end:
-            # Several rules can find the same place, or a part of it.
-            end = one.end
-            sure.setdefault(text[one.start : one.end], kind)
+        if one.start >= end:
+            places.append([])
+        places[-1].append(one)
+        end = max(end, one.end)
+    for place in places:
+        first = place[0].start
+        before = re.split(r"[\n,;.]", text[max(0, first - 60) : first])[-1]
+        said = before + text[first : place[0].end]
+        if any(one.kind.endswith("code") for one in place) or _PASSES.search(said):
+            continue
+        if good := [one for one in place if one.sure]:
+            best = min(good, key=_rank)
+            if value := _value(text, best):
+                kind = "secret" if best.kind == _GENERIC else best.kind
+                sure.setdefault(value, kind.removeprefix("possible "))
+        elif word := _WORD.match(text, first):
+            guesses.append(word[0])
     return sure, guesses
 
 

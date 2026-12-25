@@ -133,6 +133,28 @@ def test_a_mask_holds_back_only_what_can_still_be_the_value() -> None:
     assert masked.Mask([]).feed(b"as it is") == b"as it is"
 
 
+def test_a_part_that_waits_too_long_goes_as_a_note_and_the_rest_is_still_known() -> None:  # fmt: skip
+    token = "".join(f"Tok{n:02}en-" for n in range(8))
+    mask = masked.Mask([token])
+    assert mask.feed(b"see:\n" + token[:30].encode() + b"\n") == b"see:\n"
+    assert mask.line_waits and mask.line() == masked.NOTE + b"\n"
+    assert not mask.line_waits and mask.line() == b""
+    assert mask.feed(token[30:].encode() + b"\nend\n") == masked.NOTE + b"\nend\n"
+    # In narrow lines the first one is too short to know it by. The others are not.
+    out = b""
+    for at in range(0, 64, 10):
+        out += mask.feed(token[at : at + 10].encode() + b"\n") + mask.line()
+    assert out.startswith(token[:10].encode() + b"\n" + masked.NOTE)
+    assert token[10:18].encode() not in out and token[-8:].encode() not in out
+    # What only looked like it goes on as it is.
+    assert mask.feed(token[:30].encode() + b"\n") + mask.line() == masked.NOTE + b"\n"
+    assert mask.feed(b"something else\n") == b"something else\n"
+    assert mask.feed(token[:9].encode() + b"\n") + mask.line() == token[:9].encode() + b"\n"  # fmt: skip
+    assert mask.feed(b"something else\n") == b"something else\n"
+    # And where the stream ends in the middle of it.
+    assert mask.feed(b"x " + token[:30].encode()) + mask.end() == b"x " + masked.NOTE
+
+
 def test_a_whole_answer_of_a_site_is_cleaned() -> None:
     value = 'a<b&"c"-Invented'
     page = f"<p>{html.escape(value)}</p> you typed {value}, {json.dumps(value)}"
@@ -200,6 +222,25 @@ def test_a_short_value_and_a_broken_line_are_masked_in_base64() -> None:
     # The ordinary text around it keeps its lines.
     text = f"one\n  two\n{token[:50]}\n{token[50:]}\nthree\n"
     assert masked.clean(text, [token]) == "one\n  two\n[vault value removed]\nthree\n"
+
+
+def test_a_value_whose_lines_come_with_pauses_is_masked(
+    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
+) -> None:
+    token = "".join(f"Tok{n:02}en-" for n in range(24))
+    give(conf, "long", kind="service-key", fields={"key": token}, shown=[])
+    code = SHOW + (
+        "import base64, time\n"
+        "print('begin', flush=True)\n"
+        "for line in base64.encodebytes(v.encode()).decode().splitlines():\n"
+        "    print(line, flush=True); time.sleep(0.5)\n"
+        "print('end')"
+    )
+    vault.run(conf, "long", [sys.executable, "-c", code], [vault.Place("X")], limit=20)
+    said = capfd.readouterr().out
+    wide = base64.b64encode(token.encode()).decode()
+    assert not any(wide[n : n + 12] in said for n in range(len(wide) - 12))
+    assert said.startswith("begin\n[vault value removed]\n") and said.endswith("\nend\n")  # fmt: skip
 
 
 def test_a_long_output_is_read_as_fast_as_it_comes() -> None:
@@ -524,12 +565,16 @@ def test_many_at_once_lose_nothing(conf: paths.HarnessPaths) -> None:
     assert vault.entries(conf)[0]["n"] == 6 and len(vault.uses(conf)) == 6
 
 
-def test_twenty_programs_at_once_get_what_they_ask_for(
-    conf: paths.HarnessPaths, tmp_path: Path
+@pytest.mark.parametrize(("many", "first"), [(12, False), (20, True)])
+def test_many_programs_at_once_get_what_they_ask_for(
+    conf: paths.HarnessPaths, tmp_path: Path, many: int, first: bool
 ) -> None:
-    give(conf)
+    """On two cores, and also where all of them are the first ones that ever use it."""
+    if not first:
+        give(conf)
     code = (
-        "import sys, time, pathlib\n"
+        "import os, sys, time, pathlib\n"
+        "if hasattr(os, 'sched_setaffinity'): os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])\n"
         "from harness_core import paths, vault\n"
         "at, go = int(sys.argv[1]), pathlib.Path(sys.argv[2])\n"
         "conf = paths.resolve()\n"
@@ -539,9 +584,9 @@ def test_twenty_programs_at_once_get_what_they_ask_for(
         "for n in range(3):\n"
         "    vault.give(conf, f'of-{at}', kind='service-key', what='x', fields={'key': f'Invented-{at}-{n}'})\n"
         "    vault.entries(conf)\n"
-        "    with vault.using(conf, 'shop-admin', what='look') as entry: entry.worked(True)\n"
         "    with vault.using(conf, f'of-{at}', what='look') as entry:\n"
         "        assert entry.fields == {'key': f'Invented-{at}-{n}'}\n"
+        "        entry.worked(True)\n"
     )
     env = os.environ | {"PYTHONPATH": ":".join(p for p in sys.path if p)}
     all_ = [
@@ -552,15 +597,16 @@ def test_twenty_programs_at_once_get_what_they_ask_for(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        for n in range(20)
+        for n in range(many)
     ]
     for one in all_:
         assert one.stdout and one.stdout.readline() == "ready\n"
     before = time.monotonic()
     (tmp_path / "go").touch()
-    assert [one.communicate(timeout=60)[1] for one in all_] == [""] * 20
-    assert time.monotonic() - before < 20
-    assert len(vault.entries(conf)) == 21 and lies(conf) == 61
+    assert [one.communicate(timeout=60)[1] for one in all_] == [""] * many
+    assert time.monotonic() - before < 30
+    known = 0 if first else 1
+    assert len(vault.entries(conf)) == many + known and lies(conf) == 3 * many + known
 
 
 def test_a_look_waits_for_nobody_who_writes(

@@ -31,6 +31,8 @@ def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
+    # Many tests at once make a machine slow, and only one of these is about that.
+    monkeypatch.setattr(vault_take, "WAIT_S", 30.0)
     return paths.resolve()
 
 
@@ -258,7 +260,6 @@ def test_what_the_keeper_allows_counts_and_not_only_what_stands_here(
     says.write_text("users = ['claude', 'antigravity', 'shell']\nnever = ['codex']\n")
     says.chmod(0o600)
     at = paths.t3_home() / "userdata/secrets/files/a1"
-    monkeypatch.setattr(vault_take, "WAIT_S", 15.0)
     with monkeypatch.context() as patch:
         be_codex(patch)
         assert "is to get no value" in one() and not at.exists()
@@ -275,7 +276,6 @@ def test_the_file_goes_also_while_the_keeper_is_silent_or_slow(
     at = paths.t3_home() / "userdata/secrets/files/a1"
     be_codex(monkeypatch)
     (there / "off").touch()
-    monkeypatch.setattr(vault_take, "WAIT_S", 15.0)
     said = one()
     assert "sealed on this machine" in said and "is to get no value" in said
     assert not at.exists()
@@ -339,13 +339,49 @@ def test_a_message_belongs_to_its_thread_whoever_hands_it_over(
     monkeypatch.delenv("T3CODE_THREAD_ID")
     text = f"The user is cloud and the password is {VALUE}, the password: {VALUE}"
     vault_take.typed(conf, "beta", AT, text, str(tmp_path / "docs"))
-    until = time.monotonic() + 20
-    while not (found := names(conf, thread="beta")) and time.monotonic() < until:
-        time.sleep(0.05)
-    assert found == ["chat-password"] and names(conf) == []
+    for child in vault_take._running:  # pyright: ignore[reportPrivateUsage]
+        child.wait(30)
+    assert names(conf, thread="beta") == ["chat-password"] and names(conf) == []
     monkeypatch.chdir(tmp_path / "docs")
     [row] = vault.entries(conf)
     assert (row["thread"], row["projects"]) == ("beta", ["docs"])
+    with vault.using(conf, "chat-password", what="look") as entry:
+        assert entry.fields == {"value": VALUE}
+
+
+KEY = "A1b2C3d4E5f6" + "G7h8I9j0K1l2M3n4"
+OF_GIT = "ghp" + "_a1B2c3D4e5F6" + "g7H8i9J0k1L2m3N4o5P6q7R8"
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        (f"password: {VALUE}", [VALUE]),
+        (f"Password: {VALUE}, user is cloud", [VALUE]),
+        (f"password={VALUE}, user=x", [VALUE]),
+        (f"the password is {VALUE}, the password: {VALUE}", [VALUE]),
+        (f"the password is `{VALUE}`.", [VALUE]),
+        (f"'password': '{VALUE}',", [VALUE]),
+        (f'{{"user": "cloud", "password": "{VALUE}"}}', [VALUE]),
+        (f"password: ({VALUE})", [VALUE]),
+        (f"Password:\n{VALUE}\n", [VALUE]),
+        (f"| password | {VALUE} |", [VALUE]),
+        (f"MAIL_API_KEY={KEY}", [KEY]),
+        (f'client secret: "{KEY}"', [KEY]),
+        (f"Authorization: Bearer {KEY}", [KEY]),
+        (f"GITHUB_TOKEN={OF_GIT}", [OF_GIT]),
+        (f"token: {OF_GIT} and password: {VALUE}", [OF_GIT, VALUE]),
+        (
+            f"use postgres://app:{VALUE}@db.example.org/x.",
+            [f"postgres://app:{VALUE}@db.example.org/x"],
+        ),  # fmt: skip
+    ],
+)
+def test_only_the_value_itself_is_kept_and_not_what_stands_around_it(
+    text: str, values: list[str]
+) -> None:
+    sure, _ = vault_take._sure(text)  # pyright: ignore[reportPrivateUsage]
+    assert [*sure] == values
 
 
 @pytest.mark.parametrize(
