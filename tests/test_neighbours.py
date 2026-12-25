@@ -1073,8 +1073,25 @@ def test_a_list_that_was_lost_goes_on_with_its_numbers(
     assert "mcp:gamma" in {row["thread"] for row in listed}
 
 
+def closes(on: Machine, name: str, how: str) -> None:
+    """What T3 makes of an entry that somebody closes. Of a deleted one nothing is left but the entry itself."""
+    now = stamp(time.time())
+    about = {"settled": {"settledOverride": "settled", "settledAt": now}, "archived": {"archivedAt": now}, "deleted": {"deletedAt": now}}  # fmt: skip
+    table = "orchestration_v2_projection_threads"
+    on.sql(
+        f"UPDATE {table} SET payload_json = json_patch(payload_json, ?) WHERE thread_id = ?",
+        json.dumps(about[how] | {"updatedAt": now}),
+        f"mcp:{name}",
+    )
+    if how == "deleted":
+        on.sql(f"UPDATE {table} SET title = 'Deleted thread' WHERE thread_id = ?", f"mcp:{name}")  # fmt: skip
+        for what in ("messages", "runs"):
+            on.sql(f"DELETE FROM orchestration_v2_projection_{what} WHERE thread_id = ?", f"mcp:{name}")  # fmt: skip
+
+
+@pytest.mark.parametrize("closed", ["", "settled", "archived", "deleted"])
 def test_a_moved_thread_has_its_new_address_and_keeps_what_it_made(
-    one: Machine, another: Callable[[str], Machine]
+    one: Machine, another: Callable[[str], Machine], closed: str
 ) -> None:
     two = another("two")
     a, b = pair(one, two)
@@ -1083,6 +1100,8 @@ def test_a_moved_thread_has_its_new_address_and_keeps_what_it_made(
     one.look()
     gone = {"state": "departed", "environmentId": two.id, "threadId": "mcp:alpha-2"}
     one.thread("alpha", folder=a, handoff=gone)
+    if closed:
+        closes(one, "alpha", closed)
     one.git("worktree", "remove", "--force", str(a))
     one.git("branch", "-D", "alpha")
     two.thread("alpha-2")
@@ -1093,6 +1112,21 @@ def test_a_moved_thread_has_its_new_address_and_keeps_what_it_made(
     said = two.told("beta")
     assert f't3_thread_send(threadId="mcp:alpha-2", environmentId="{two.id}")' in said
     assert "The work of beta" in two.told("alpha-2")
+
+
+def test_only_the_last_two_thousand_that_have_left_are_followed(one: Machine) -> None:
+    """T3 keeps the entry of each one for ever, and the list goes to all machines."""
+    one.sql(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)"
+        " INSERT INTO orchestration_v2_projection_threads SELECT 'gone' || i, 'project', 'Deleted thread',"
+        " json_object('deletedAt', 'x', 'updatedAt', strftime('%Y-%m-%dT%H:%M:%fZ', '2026-12-01', '+' || i || ' minutes'),"
+        " 'handoff', json_object('state', 'departed', 'environmentId', 'two', 'threadId', 'new' || i)) FROM n"
+    )
+    began = time.monotonic()
+    seen = threads.look(time.time())
+    assert time.monotonic() - began < 1
+    assert seen and seen.moved.keys() == {f"gone{i}" for i in range(501, 2501)}
+    assert seen.left.keys() == seen.moved.keys() and not seen.threads
 
 
 def test_clocks_that_differ_change_nothing(

@@ -73,8 +73,8 @@ _LATEST: Final = f"""
                WHERE x.thread_id = o.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1),
              (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
 """
-# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says
-# where it went.
+# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says where it
+# went. Most often somebody closes that old entry soon, and T3 still says it then, also of a deleted one.
 _OPEN: Final = f"""
     WITH open AS MATERIALIZED (
       SELECT t.thread_id, t.project_id, t.title,
@@ -82,8 +82,8 @@ _OPEN: Final = f"""
              {_json("t", "handoff.state", "handoff.environmentId", "handoff.threadId")} gone,
              {_json("t", "updatedAt")} updated
         FROM {_THREADS} t
-       WHERE {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
-         AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
+       WHERE {_json("t", "handoff.state")} = 'departed' OR {_json("t", "archivedAt")} IS NULL
+         AND {_json("t", "deletedAt")} IS NULL AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
            r.status, r.requested_at, r.completed_at
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
@@ -122,6 +122,10 @@ class Thread(NamedTuple):
     ticket: str
 
 
+_MOVED: Final = 2000
+"""So many threads that have left are followed, those that left last. T3 keeps the entry of each one for ever."""
+
+
 class Look(NamedTuple):
     machine: str
     threads: list[Thread]
@@ -131,7 +135,7 @@ class Look(NamedTuple):
     heard: dict[tuple[str, Address], float]
     # Why T3 could not be read. Empty if it was.
     trouble: str = ""
-    # When something last happened to a thread that has left: that it left.
+    # When something last happened to a thread that has left: that it left, or that somebody closed its old entry.
     left: Mapping[str, float] = MappingProxyType({})
 
 
@@ -215,6 +219,8 @@ def look(since: float) -> Look | None:
                 left[row[0]] = _seconds(row[6])
             continue
         found.append(_thread(row, about))
+    last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
+    moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
     heard: dict[tuple[str, Address], float] = {}
     for to, local, linked, machine_, when in wrote:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))

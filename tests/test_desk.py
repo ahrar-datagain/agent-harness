@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.test_neighbours import Machine, stamp
+from tests.test_neighbours import Machine, closes, stamp
 from tests.test_neighbours import another as another
 from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
@@ -270,17 +270,21 @@ def test_the_clock_of_the_other_machine_changes_nothing(
     assert "There is room now" in far.reads()
 
 
+@pytest.mark.parametrize("closed", ["", "settled", "deleted"])
 def test_a_lead_that_has_moved_finds_its_desk_there(
     lead: Desk,
     writer: Desk,
     another: Callable[[str], Machine],
-    capsys: pytest.CaptureFixture[str],  # fmt: skip
+    capsys: pytest.CaptureFixture[str],
+    closed: str,
 ) -> None:
     two = another("two")
     two.thread("delta", own=False)
     writer.say("Done", "--ready", "--dont", "Not before noon")
     gone: dict[str, Any] = {"handoff": {"state": "departed", "environmentId": two.id, "threadId": "mcp:delta"}}  # fmt: skip
     lead.on.thread("alpha", own=False, **gone)
+    if closed:
+        closes(lead.on, "alpha", closed)
     lead.on.look()
     two.look()
     two.meets(lead.on)
