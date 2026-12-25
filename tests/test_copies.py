@@ -2310,6 +2310,12 @@ def test_what_stays_the_same_is_not_written_twice(
     folder = repo.branch("work")
     repo.commit("a.py", "a = 1\n", folder)
     repo.commit("b.py", "b = 'NEWSECRET'\n", folder)
+    repo.commit("c.py", "c = 1\n", folder)
+    copied()
+    # What is gone from the repository can come from nowhere else.
+    repo("reset", "-q", "--hard", "HEAD~1", at=folder)
+    repo("worktree", "remove", "--force", str(folder))
+    repo("branch", "-D", "work")
     root, _ = copied()
     before = {at.name: at.stat().st_ino for at in root.glob("files/*/*")}
     words(monkeypatch)
@@ -2322,11 +2328,30 @@ def test_what_stays_the_same_is_not_written_twice(
     root, state = copied()
     now = {at.name: at.stat() for at in root.glob("files/*/*")}
     same = [name for name in now if before.get(name) == now[name].st_ino]
-    assert len(now) == 2 and len(same) == links
+    assert {*now} == kept(root) and (len(now), len(same)) == (3, 2 * links)
     # Nothing of the one before is left that could still lead to them.
     assert {one.st_nlink for one in now.values()} == {1}
     assert not (root / ".new").exists() and rests(root) == ["word"]
-    assert left(state) == {"~/work/shop": ["1 file with a password or key cut out"]}
+    (gone,) = state["repos"]["~/work/shop"]["gone"].values()
+    assert gone["lacks"] == {"file* with a password or key cut out": 1}
+
+
+def test_a_version_that_is_not_there_is_not_called_whole(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = repo.branch("work")
+    repo.commit("a.py", "1\n", folder)
+    copied()
+    repo("worktree", "remove", "--force", str(folder))
+    repo("branch", "-D", "work")
+    root, _ = copied()
+    for at in root.glob("files/*/*"):
+        at.unlink()
+    monkeypatch.setattr(copies, "RULE", "another")
+    root, state = copied()
+    (gone,) = state["repos"]["~/work/shop"]["gone"].values()
+    ((*_, said, _),) = table(root, gone["text"])
+    assert said == "out: it is no longer in the copy" and gone["lacks"]
 
 
 def test_a_piece_without_its_table_is_named(
@@ -2369,6 +2394,10 @@ def test_a_folder_with_a_secret_in_its_name_is_found_again(
         assert f"a = {n}\n".encode() in stored and f"b = {n}\n".encode() in stored
         assert [len(one["pieces"]) for one in state["repos"].values()] == [1, 1, 0]
         assert not [one for one in state["repos"].values() if one["gone"]]
+    # One that Git cannot read at the moment is not gone.
+    (its.at / ".git/HEAD").rename(its.at / ".git/away")
+    _, state = copied()
+    assert not [one for one in state["repos"].values() if one["gone"]]
     shutil.rmtree(its.at)
     _, state = copied()
     assert sorted(len(one["gone"]) for one in state["repos"].values()) == [0, 0, 1]
@@ -2432,9 +2461,26 @@ def test_the_servers_of_submodules_are_asked_too(
         its = state["repos"]["~/work/shop/sub"]
         assert its["server"]["origin/main"][0] == tip and not its["pieces"]
         asked.clear()
-    # A later run knows it from the start, and asks it once.
-    copied(ask=("all",))
-    assert sorted(asked) == [repo.at, sub]
+    # A later run knows it from the start, and asks it once, also if the call only names the project around it.
+    for whom in ("all", "work/shop"):
+        copied(ask=(whom,))
+        assert sorted(asked) == [repo.at, sub], whom
+        asked.clear()
+    # So it is if its turn comes before that of the project.
+    folder = repo.at.parent / "a-folder"
+    repo("worktree", "add", "-q", "--detach", str(folder))
+    allow = "-c", "protocol.file.allow=always"
+    repo(*allow, "submodule", "update", "-q", "--init", at=folder)
+    repo("remote", "set-url", "origin", "https://git.example/b.git", at=folder / "sub")
+    copied()
+    assert not asked
+    _, state = copied(ask=("work/shop",))
+    assert sorted(asked) == [folder / "sub", repo.at, sub]
+    assert [*state["repos"]] == [
+        "~/work/a-folder/sub",
+        "~/work/shop",
+        "~/work/shop/sub",
+    ]
 
 
 def test_a_submodule_that_was_staged_and_went_on_has_both_commits(

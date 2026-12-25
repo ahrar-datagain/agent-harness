@@ -1126,7 +1126,9 @@ def write(
         )
         nobody = _Answer(0, {}, [])
         # The list grows by the submodules that are found on the way. Nobody knows them but the repository around them.
+        done: set[str] = set()
         for name in chosen:
+            done.add(name)
             was = repos.get(name, {})
             try:
                 if shutil.disk_usage(root).free < FREE_GB * 1e9:
@@ -1144,15 +1146,20 @@ def write(
                     settings[name],
                     answers.get(name, nobody),
                 )
-                new = {shown(at): at for at in inside}
-                new = {one: at for one, at in new.items() if one not in chosen}
+                its = {shown(at): at for at in inside}
+                new = {one: at for one, at in its.items() if one not in settings}
                 places.main.update(new)
-                chosen += new
                 settings |= {one: _settings(at) for one, at in new.items()}
-                if name in asks:
-                    asks += new
-                    lasting = {one: settings[one][1] for one in new}
-                    answers |= _asked(new, lasting, mine)
+                ask_now = its if name in asks else {}
+                ask_now = {one: at for one, at in ask_now.items() if one not in answers}
+                if ask_now:
+                    lasting = {one: settings[one][1] for one in ask_now}
+                    answers |= _asked(ask_now, lasting, mine)
+                    asks += ask_now
+                # One whose turn was before has another one, because more is known of it now.
+                chosen += [
+                    one for one in its if one in new or one in ask_now.keys() & done
+                ]
             except _ERRORS as exc:
                 repos[name] = _EMPTY | was | {"trouble": [_said(exc, bool(was))]}
         if not only:
@@ -1218,8 +1225,7 @@ def _said(exc: Exception, was: bool) -> str:
 def _left(repos: dict[str, Row], places: _Places) -> None:
     """The pieces of a repository whose folder is gone are named with the others that are gone."""
     for name, one in repos.items():
-        there = name in places.main or os.path.lexists(_where(name) / ".git")
-        if not there and one["pieces"]:
+        if name not in places.main and one["pieces"]:
             since = {"since": time.time(), "reached": False}
             gone = {key: piece | since for key, piece in one["pieces"].items()}
             repos[name] = one | {"pieces": {}, "gone": one["gone"] | gone}
