@@ -43,6 +43,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness memory [find|add|retire|status]` — What we know or have decided, as [dated notes](docs/memory.md): a few pointers for a question and its related words, a note recorded in one call, one that no longer holds replaced or retired where it is, with a way back
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
+- `harness commits [status | send | service]` — [Every commit goes to one place by itself](docs/commits.md), on all machines: what has arrived there, and what has not with the reason
 - `harness history [find|status|write|forget|nightly]` — What was said in T3, Codex and Claude as plain text, one `.txt` per conversation and day, brought up to date every night, with secrets replaced and a search over all of it
 - `harness t3-sync [--check | --apply]` — Self-healing T3 delivery bridge for the installed T3 version
 
@@ -82,6 +83,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go, `spread.py` shares one set between several
 - `packages/harness-core/src/harness_core/move.py` — A thread that moves: the record, the way there and back (`move_there.py`: the other end, sent along; `move_code.py`: its code on this side; `move_t3.py`: the one request to T3; `move_projects.py`: whole projects and the table)
 - `packages/harness-core/src/harness_core/copies.py` — The copy of unfinished work: one run, and what holds wherever it ends (`copies_pieces.py`: what counts as unfinished; `copies_allowed.py`: the one rule for what may go along, and `open_file.py` the one way to read an open file; `copies_compare.py`: which lines changed; `copies_text.py`: what people read)
+- `packages/harness-core/src/harness_core/shared.py` — The one place for the commits of all machines: which it is, who may talk to it, and what a commit is called there (`shared_git.py`: the one way in which commits are handed out and taken in; `shared_send.py`: what goes and when; `shared_take.py`: how the place takes it; `shared_wake.py`: what a hook does; `shared_service.py`: the service for commits from a shell)
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
@@ -111,6 +113,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Messages that wait in T3's queue, who reads them and when: [docs/waiting-messages.md](docs/waiting-messages.md)
 - The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
+- Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
 - The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)
 

@@ -42,6 +42,7 @@ _UTILITY_COMMANDS = {
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "run"),
     "history": ("harness_cli.history", "run"),
+    "commits": ("harness_cli.commits", "run"),
     "memory": ("harness_cli.memory", "run"),
 }
 
@@ -100,6 +101,7 @@ def _usage() -> str:
         f"  machines    Who has room on this machine, who waits, and what is idle\n"
         f"  move        Take a thread or a project to another machine, or see what stands where and what is on its way\n"
         f"  copies      Keep all unfinished work of this machine as text that anyone can open, with a list of what is missing\n"
+        f"  commits     Every commit goes to one place by itself: what is there, and send it now (status, send)\n"
         f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
         f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
         f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"

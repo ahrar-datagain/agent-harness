@@ -8,11 +8,12 @@ import shutil
 import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import content, host, paths, telemetry, trip
+from harness_core import content, files, host, paths, telemetry, trip
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
 from harness_core.run_service import Outcome, Size
@@ -25,8 +26,12 @@ ALL: Final = "all"
 SHELL: Final = "shell"
 CLICK: Final = "move_without_click"
 NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others.
+NOT_HERE: Final = "not_here"  # The projects of which it gets no commit.
+COMMITS: Final = "commits"  # The commits of all others lie there too.
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
+_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS}
+_WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (
     "ssh",
@@ -47,7 +52,10 @@ _SSH: Final = (
 def load(
     config: paths.HarnessPaths, table: str = "machines"
 ) -> dict[str, Mapping[str, Any]]:
-    """Read every `[machines.NAME]` in host.toml. A wrong one is refused by name."""
+    """Read every `[machines.NAME]` in host.toml. A wrong one is refused by name.
+
+    A word that nobody here knows costs only itself: a newer harness may have it on another machine, and the file is mostly
+    the same on all of them. `unknown` names it."""
     found = host.settings(config).get(table, {})
     if not isinstance(found, dict):
         raise HarnessError("machine_settings_invalid", detail={"key": table})
@@ -57,13 +65,15 @@ def load(
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
-        # Both are of no use for a machine that only runs something. Whoever writes them there means something else.
-        more = {CLICK, NUMBERS} if table == "machines" else set[str]()
+        for word in values.keys() - _WORDS:
+            del values[word]
+        # They are of no use for a machine that only runs something. Whoever writes them there means something else.
+        more = {*_ONLY_OURS, NOT_HERE} if table == "machines" else set[str]()
         may = {ANY, SHELL, *more}
         wrong = values.keys() - may ^ {*_TEXTS, "checkouts"}
         wrong |= {
             one
-            for one in (ANY, CLICK, NUMBERS)
+            for one in (ANY, *_ONLY_OURS)
             if type(values.get(one, False)) is not bool
         }
         wrong |= {
@@ -73,21 +83,50 @@ def load(
             or not values[key]
             or not values[key].isprintable()
         }
-        folders = values.get("checkouts")
-        if not isinstance(folders, list) or not all(
-            type(item) is str and item.startswith(("/", "~/")) and item.isprintable()
-            for item in cast(list[object], folders)
-        ):
-            wrong.add("checkouts")
-        if wrong:
-            known = {*_TEXTS, "checkouts", ANY, SHELL, CLICK, NUMBERS}
-            key = min(wrong & known, default="unknown_setting")
-            raise HarnessError(
-                "machine_settings_invalid", detail={"machine": name, "key": key}
+        wrong |= {
+            key
+            for key, folders in (
+                ("checkouts", values.get("checkouts")),
+                (NOT_HERE, values.get(NOT_HERE, [])),
             )
-    if sum(row.get(NUMBERS, False) for row in machines.values()) > 1:
-        raise HarnessError("machine_settings_invalid", detail={"key": NUMBERS})
+            if not isinstance(folders, list)
+            or not all(
+                type(item) is str
+                and item.startswith(("/", "~/"))
+                and item.isprintable()
+                for item in cast(list[object], folders)
+            )
+        }
+        if wrong:
+            raise HarnessError(
+                "machine_settings_invalid", detail={"machine": name, "key": min(wrong)}
+            )
+    for key in (NUMBERS, COMMITS):
+        if sum(row.get(key, False) for row in machines.values()) > 1:
+            raise HarnessError("machine_settings_invalid", detail={"key": key})
     return machines
+
+
+def unknown(config: paths.HarnessPaths) -> list[str]:
+    """A line for each word in the tables of the machines that nobody here knows, and for each project in `not_here` that is
+    not there. It does nothing, and nobody should believe that it does."""
+    found = host.settings(config)
+    gone = [
+        f"{item!r} in {NOT_HERE} of [machines.{name}] of host.toml is no folder here, so it keeps nothing away."
+        for name, row in load(config).items()
+        for item in row.get(NOT_HERE, ())
+        if not host.place(config, item).is_dir()
+    ]
+    return gone + [
+        f"{word!r} in [{table}.{name}] of host.toml does nothing here. It is misspelled, or this harness is too old for it."
+        for table in ("machines", "helpers")
+        for name, row in _rows(found.get(table)).items()
+        for word in sorted(_rows(row).keys() - _WORDS)
+    ]
+
+
+def _rows(table: object) -> dict[str, Any]:
+    return cast(dict[str, Any], table) if isinstance(table, dict) else {}
 
 
 def helpers(config: paths.HarnessPaths, repo: Path) -> dict[str, Mapping[str, Any]]:
@@ -99,6 +138,33 @@ def helpers(config: paths.HarnessPaths, repo: Path) -> dict[str, Mapping[str, An
     if twice := {*rows} & {*load(config)}:
         raise HarnessError("machine_settings_invalid", detail={"machine": min(twice), "key": "name"})  # fmt: skip
     return {name: row for name, row in rows.items() if _listed(config, row, repo)}
+
+
+def may_have(config: paths.HarnessPaths, name: str, repo: Path) -> bool:
+    """Whether a machine may have the commits of a repository. Whoever sends or gives them asks here.
+
+    A machine in `[machines]` may, since those are the owner's own, unless its `not_here` names the project. Its `checkouts`
+    say which runs may go there, and that is something else. A helper gets no commit of anybody, only those of the harness
+    itself."""
+    if name in load(config, "helpers"):
+        own = _own(config)
+        return bool(own) and own == content.common(repo)
+    row = load(config).get(name)
+    if row is None:
+        return False
+    # A project can be a folder with several repositories in it.
+    store = content.common(repo)
+    kept = (host.place(config, item).resolve() for item in row.get(NOT_HERE, ()))
+    return not any(store.is_relative_to(folder) for folder in kept)
+
+
+def _own(config: paths.HarnessPaths) -> Path | None:
+    """Where the harness itself is developed on this machine, if it is."""
+    kept: object = files.read_state(config.state / "checkout.json", default={})
+    path = cast(dict[str, Any], kept).get("path") if isinstance(kept, dict) else None
+    with suppress(HarnessError):
+        return content.common(Path(path)) if isinstance(path, str) else None
+    return None
 
 
 def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], repo: Path) -> bool:

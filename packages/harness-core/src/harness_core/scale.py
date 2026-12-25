@@ -389,9 +389,11 @@ def hook() -> None:
     if isinstance(data, dict):
         # This process runs at every turn anyway, so it brings the migrations along.
         # It brings what is to be said about other threads as well, also after an edit.
-        from harness_core import migration_view, neighbours
+        # And it says that there may be a new commit, which then goes to the one place by itself.
+        from harness_core import migration_view, neighbours, shared_wake
 
         payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
+        shared_wake.at_event(state)
         said = migration_view.at_event(event, payload, state)
         # After an edit Antigravity can take no text.
         others = neighbours.at_event(payload, state, not acp or event != "PostToolUse")

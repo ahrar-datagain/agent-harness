@@ -598,10 +598,11 @@ def machines(argv: Sequence[str]) -> int:
         asked = {name: pool.submit(_look, row) for name, row in others.items()}
         views = {machines_.HERE: room.look(config)}
         views |= {name: answer.result() for name, answer in asked.items()}
-    ends = machines_.ends(config)
+    ends, unknown = machines_.ends(config), machines_.unknown(config)
     if args.json:
         rows = [{"name": name, **view} for name, view in views.items()]
-        print(json.dumps({"schema": 1, "machines": rows, "trips": ends}))
+        said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown}
+        print(json.dumps(said))
         return 0
     for name, view in views.items():
         if others:
@@ -616,6 +617,8 @@ def machines(argv: Sequence[str]) -> int:
     if ends:
         told = ", ".join(f"{count} {how}" for how, count in ends.items())
         print(f"Trips of the last 30 days: {told}")
+    for one in unknown:
+        print(one)
     return 0
 
 

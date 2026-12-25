@@ -48,7 +48,6 @@ def git(folder: Path, *argv: str) -> None:
         (GOOD.replace("big", "any"), "name"),
         (GOOD.replace("big", "all"), "name"),
         (GOOD + 'any = "yes"\n', "any"),
-        (GOOD + "port = 3\n", "unknown_setting"),
         (GOOD + "shell = true\n", "shell"),
         (GOOD + 'shell = ""\n', "shell"),
         (GOOD + 'shell = "bash\\n-s"\n', "shell"),
@@ -69,6 +68,66 @@ def test_a_wrong_setting_is_refused_by_name(
         machines.load(config)
     assert error.value.code == "machine_settings_invalid"
     assert error.value.detail["key"] == key
+
+
+def test_a_word_that_nobody_here_knows_costs_only_itself(
+    config: paths.HarnessPaths,
+) -> None:
+    """A newer harness has it. All machines have the same table, and this one still knows all the others."""
+    helper = GOOD.replace("machines.big", "helpers.extra")
+    config.host_toml.write_text(GOOD + "port = 3\nany = true\n" + helper + "x = 1\n")
+    (row,) = machines.load(config).values()
+    assert row["any"] and "port" not in row
+    first, second = machines.unknown(config)
+    assert first.startswith("'port' in [machines.big] of host.toml does nothing here")
+    assert second.startswith("'x' in [helpers.extra]")
+    config.host_toml.write_text(GOOD)
+    assert not machines.unknown(config)
+
+
+def test_a_project_that_is_kept_away_from_a_machine(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    code, other = tmp_path / "group/code", tmp_path / "other"
+    for folder in (code, other):
+        git(tmp_path, "init", "-q", str(folder))
+    git(code, "commit", "-qm", "x", "--allow-empty")
+    git(code, "worktree", "add", "-q", "--detach", str(tmp_path / "tree"))
+
+    def may(text: str, *folders: Path) -> list[bool]:
+        config.host_toml.write_text(GOOD + text)
+        return [machines.may_have(config, "big", folder) for folder in folders]
+
+    # `checkouts` says which runs may go there. It says nothing of commits.
+    assert may("", code, other) == may("not_here = []\n", code, other) == [True, True]
+    for folder in ("~/group/code", "~/group", str(code)):
+        said = may(f'not_here = ["{folder}"]\n', code, tmp_path / "tree", other)
+        assert said == [False, False, True] and not machines.unknown(config)
+    assert may('not_here = ["~/grop"]\n', code) == [True]
+    (line,) = machines.unknown(config)
+    assert line.startswith("'~/grop' in not_here of [machines.big] of host.toml is no")
+    for wrong in ('"~/group"', '["group"]', "[3]"):
+        with pytest.raises(HarnessError, match="machine_settings_invalid"):
+            may(f"not_here = {wrong}\n", code)
+    # Nobody else has any of it, except a helper that of the harness itself.
+    helper = GOOD.replace("machines.big", "helpers.extra")
+    config.host_toml.write_text(GOOD + helper)
+    assert not machines.may_have(config, "small", code)
+    assert not machines.may_have(config, "extra", code)
+    config.state.mkdir(parents=True)
+    (config.state / "checkout.json").write_text(f'{{"path": "{tmp_path / "tree"}"}}')
+    assert machines.may_have(config, "extra", code)
+    assert not machines.may_have(config, "extra", other)
+
+
+@pytest.mark.parametrize("word", [machines.NUMBERS, machines.COMMITS])
+def test_only_one_machine_is_the_one_for_all_others(
+    config: paths.HarnessPaths, word: str
+) -> None:
+    more = f"{word} = true\n"
+    config.host_toml.write_text(GOOD + more + GOOD.replace("big", "small") + more)
+    with pytest.raises(HarnessError, match="machine_settings_invalid"):
+        machines.load(config)
 
 
 def test_only_a_listed_checkout_and_its_worktrees_may_go(
