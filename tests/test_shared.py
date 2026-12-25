@@ -2,13 +2,16 @@
 
 `a` is the place. `b` and `c` have a clone of the same repository each, and `h` is a helper."""
 
+import fcntl
 import hashlib
 import json
 import os
+import random
 import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -17,14 +20,19 @@ import pytest
 
 from harness_cli import commits
 from harness_core import (
+    files,
     machines,
     migration_view,
     neighbours,
     paths,
+    room,
     shared,
+    shared_git,
     shared_send,
+    shared_tidy,
     shared_wake,
 )
+from harness_core.errors import HarnessError
 
 pytestmark = [
     pytest.mark.usefixtures("isolated_agent_environment"),
@@ -59,8 +67,11 @@ os.execvpe("sh", ["sh", "-c", command[0]], env)
 LAUNCHER = """#!{python}
 import os, sys, time
 from pathlib import Path
-from harness_core import shared, shared_git, shared_take
+from harness_core import shared, shared_git, shared_take, shared_tidy
 word = os.environ.get("LAUNCH", "")
+zone = Path(os.environ["HOME"], "tidies")
+if zone.exists(): os.environ["TZ"] = zone.read_text(); time.tzset()
+else: shared_tidy.begins = lambda config: None
 shared._boot = lambda: Path(os.environ["HOME"], "boot").read_text()
 if word == "full": shared_take.FREE = 1 << 60
 if word == "busy": shared_take.LOCK_S = 0.1
@@ -444,6 +455,347 @@ def test_a_project_can_be_kept_away_from_a_machine(world: World) -> None:
 
 
 # --- names --------------------------------------------------------------------------------------------------------------
+
+
+# --- once a night -------------------------------------------------------------------------------------------------------
+
+
+def loose(repo: Path, below: str) -> dict[str, tuple[bytes, int, int]]:
+    """The names that have a file of their own."""
+    top = repo / ".git"
+    return {
+        str(file.relative_to(top)): (file.read_bytes(), file.stat().st_ino, file.stat().st_mtime_ns)
+        for file in (top / below).rglob("*") if file.is_file()
+    }  # fmt: skip
+
+
+def zone(hour: int) -> str:
+    """A time zone in which it is this hour now."""
+    return f"XXX{time.gmtime().tm_hour - hour:+}"
+
+
+@pytest.fixture
+def clock() -> Iterator[Callable[[int], None]]:
+    """The clock of the place says that it is this hour."""
+    with pytest.MonkeyPatch.context() as patch:
+
+        def at(hour: int) -> None:
+            patch.setenv("TZ", zone(hour))
+            time.tzset()
+
+        yield at
+    time.tzset()
+
+
+def tidy(world: World) -> dict[str, Any]:
+    world.patch.setenv("HOME", str(world.a.home))
+    kept = {ref: oid for ref, oid in world.a.names().items() if "/before/" in ref}
+    all_ = {*world.a.git("rev-list", "--glob=refs/shared", "--remotes").split()}
+    said = shared_tidy.tidy(world.a.config, world.a.repo)
+    # Whatever it does: no commit has lost its last name, and nothing but a state from before has gone.
+    assert {*world.a.git("rev-list", "--glob=refs/shared", "--remotes").split()} == all_
+    assert {ref: oid for ref, oid in kept.items() if ref not in world.a.names()} == said["went"]  # fmt: skip
+    return said
+
+
+def test_a_picture_that_was_replaced_is_never_taken_for_the_new_one(
+    world: World,
+) -> None:
+    """The first draft would have deleted this one after 30 days: same author, same time, same title, and Git shows no line
+    of a picture. What it had instead is nowhere else."""
+    a, b = world.a, world.b
+    same = {"GIT_AUTHOR_DATE": "1766600000 +0000", "GIT_COMMITTER_DATE": "1766600000 +0000"}  # fmt: skip
+    for key, value in same.items():
+        world.patch.setenv(key, value)
+    b.git("switch", "-qc", "logo")
+    picture = b.repo / "logo.bin"
+    picture.write_bytes(b"\0\1the first one")
+    b.git("add", "logo.bin")
+    b.git("commit", "-qm", "The logo")
+    first = b.git("rev-parse", "HEAD")
+    world.send()
+    picture.write_bytes(b"\0\1quite another")
+    b.git("commit", "-qa", "--amend", "--no-edit")
+    world.send()
+    (ref,) = (ref for ref in a.names() if "/before/" in ref)
+    assert not tidy(world)["went"] and a.names()[ref] == first
+    assert "the first one" in a.git("show", f"{first}:logo.bin")
+
+
+def test_the_names_of_the_place_are_packed_and_all_others_stay(world: World) -> None:
+    a, b, c = world.a, world.b, world.c
+    for n, one in enumerate((b, c)):
+        one.git("switch", "-qc", "one")
+        one.commit(f"{n}")
+        world.send(one)
+    for name in ("refs/heads/mine", "refs/t3/x/1", "refs/tags/v1", "refs/sharedness/x", "refs/harness/open/y"):  # fmt: skip
+        a.git("update-ref", name, "HEAD")
+    a.git("update-ref", "refs/t3/packed", "HEAD")
+    a.git("pack-refs", "--include", "refs/t3/packed")
+    others = {ref: file for ref, file in loose(a.repo, "refs").items() if not ref.startswith("refs/shared/")}  # fmt: skip
+    objects = loose(a.repo, "objects")
+    names = a.names("refs")
+    assert len(others) >= 6 and loose(a.repo, "refs/shared")
+    assert tidy(world)["names"] == len(a.names())
+    assert not loose(a.repo, "refs/shared") and a.names("refs") == names
+    assert loose(a.repo, "refs") == others
+    # The commits are not packed. What we had packed could be thrown away, see docs/git-packs.md.
+    assert loose(a.repo, "objects") == objects
+    # The next visits find all as it was: a branch that is rewritten, one that is gone, and a new one.
+    old = b.git("rev-parse", "HEAD")
+    new = b.commit("other", "--amend")
+    b.git("branch", "two")
+    assert world.send()["said"]["done"] == 2
+    b.git("branch", "-D", "two")
+    world.send()
+    found = a.names()
+    assert found["refs/shared/b/heads/one"] == new
+    assert "refs/shared/b/heads/two" not in found and old in found.values()
+
+
+@pytest.mark.parametrize(
+    ("lies", "goes"),
+    [
+        ("nowhere else", False),
+        ("in a branch of that machine", True),
+        ("in a later state of it", True),
+        ("on the published line", True),
+        ("in a branch of the place itself", False),
+        ("in the open work of that machine", False),
+        ("in a branch of another machine", False),
+        ("in the same commit under another name from before", False),
+        ("behind a name that is damaged", False),
+        ("behind a folder that nobody may read", False),
+        ("behind a link into a folder that is not there", False),
+    ],
+)
+def test_the_name_of_a_state_goes_only_if_its_commit_lies_in_one_that_stays(
+    world: World, lies: str, goes: bool
+) -> None:
+    """A branch of the place can be deleted there and leaves nothing. Open work is taken anew every few minutes."""
+    a = world.a
+    tree = a.git("rev-parse", "HEAD^{tree}")
+    state = a.git("commit-tree", "-p", "HEAD", "-m", "the state", tree)
+    after = a.git("commit-tree", "-p", state, "-m", "what came after it", tree)
+    before = "refs/shared/b/before/heads/fix/20261224T010203Z-0123456789ab"
+    a.git("update-ref", before, state)
+    where = {
+        "in a branch of that machine": "refs/shared/b/heads/other",
+        "in a later state of it": "refs/shared/b/before/heads/x/20261225T010203Z-0123456789ab",
+        "on the published line": "refs/remotes/origin/main",
+        "in a branch of the place itself": "refs/heads/mine",
+        "in the open work of that machine": "refs/shared/b/open/shop-1a2b",
+        "in a branch of another machine": "refs/shared/c/heads/other",
+        "in the same commit under another name from before": "refs/shared/b/before/heads/y/20261225T010203Z-0123456789ab",
+    }.get(lies, "refs/shared/b/heads/other" if "behind" in lies else "")
+    if where:
+        a.git("update-ref", where, state if "same commit" in lies else after)
+    if "behind" in lies:
+        lost = a.repo / ".git/refs/shared/b/heads/lost"
+        if "damaged" in lies:
+            lost.write_text("no number\n")
+        elif "folder" in lies:
+            lost.mkdir(0)
+        else:
+            lost.symlink_to(world.base / "gone/x")
+        world.patch.setenv("HOME", str(a.home))
+        names = loose(a.repo, "refs/shared/b/before")
+        said = shared_tidy.tidy(a.config, a.repo)
+        if "folder" in lies:
+            lost.chmod(0o700)
+        # Nothing is packed either.
+        assert said == {"why": shared_tidy.UNSURE}
+        assert names and loose(a.repo, "refs/shared/b/before") == names
+    else:
+        assert (tidy(world)["went"] == {before: state}) is goes
+        assert (before in a.names()) is not goes
+
+
+def test_no_commit_ever_loses_its_last_name(world: World) -> None:
+    """Many states that lie in each other in every way, from three machines, and each day some branches move or go."""
+    a, chance = world.a, random.Random(25)
+    tree = a.git("rev-parse", "HEAD^{tree}")
+    made = [a.git("rev-parse", "HEAD")]
+    went = 0
+    for day in range(6):
+        for n in range(14):
+            made.append(
+                a.git(
+                    "commit-tree",
+                    *("-p", chance.choice(made[-9:])),
+                    *("-m", f"{day} {n}", tree),
+                )
+            )
+            machine = chance.choice("bcd")
+            name = f"heads/b{chance.randrange(4)}"
+            if chance.random() < 0.6:
+                name = f"before/{name}/202612{10 + day}T0102{n:02}Z-{made[-1][:12]}"
+            a.git("update-ref", f"refs/shared/{machine}/{name}", made[-1])
+        went += len(tidy(world)["went"])
+        assert not tidy(world)["went"]
+    assert went > 5 and sum("/before/" in ref for ref in a.names()) > 5
+
+
+def test_it_is_done_once_a_night_and_never_while_the_room_is_paused(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    clock: Callable[[int], None],
+) -> None:
+    a, b = world.a, world.b
+    begun: list[str] = []
+
+    def away(code: str, *_: object) -> None:
+        begun.append(code)
+
+    world.patch.setattr(migration_view, "away", away)
+    b.git("switch", "-qc", "one")
+    b.commit("one")
+    world.send()
+    b.commit("two", "--amend")
+    world.send()
+    b.git("branch", "two", world.a.names()[next(x for x in a.names() if "/before/" in x)])  # fmt: skip
+    world.send()
+    world.patch.setenv("HOME", str(a.home))
+    # Another project holds our starts, as docs/room.md tells it to.
+    pause = a.home / "pause"
+    own = room.proposal(a.config).replace("~/check-room/pause", str(pause))
+    a.config.host_toml.write_text(a.config.host_toml.read_text() + own)
+    theirs = os.open(pause, os.O_RDWR | os.O_CREAT)
+    fcntl.flock(theirs, fcntl.LOCK_SH)
+    assert room.paused(a.config)
+
+    def visits() -> int:
+        begun.clear()
+        for _ in "123":
+            shared_tidy.begins(a.config)
+        return len(begun)
+
+    def later(seconds: float, *keys: str) -> None:
+        kept = shared.kept(a.config, shared_tidy.KEPT)
+        for row in (kept, *kept.get("repos", {}).values()):
+            for key in keys:
+                row[key] = row.get(key, 0) - seconds
+        shared.keep(a.config, shared_tidy.KEPT, kept)
+
+    # Never by day. It is no try either, so the first visit at night starts it.
+    for hour in (0, 4, 5, 6, 11, 15, 23):
+        clock(hour)
+        assert visits() == 0, hour
+    shared_tidy.reader()
+    assert not shared.kept(a.config, shared_tidy.KEPT)
+    clock(2)
+    # Of several visits at one moment one starts it, and after a pause it is tried again in a quarter of an hour.
+    assert visits() == 1 and "shared_tidy import reader" in begun[0]
+    shared_tidy.reader()
+    assert loose(a.repo, "refs/shared") and visits() == 0
+    later(shared_tidy.AGAIN_S, "tried")
+    assert visits() == 1
+    os.close(theirs)
+    assert not room.paused(a.config)
+    # What began at night does not go on by day.
+    clock(4)
+    shared_tidy.reader()
+    assert loose(a.repo, "refs/shared")
+    clock(2)
+    # Somebody else is at it: then this one leaves at once.
+    lock = shared.file(a.config, "tidy.lock")
+    with files.exclusive_lock(lock, timeout_s=0):
+        shared_tidy.reader()
+    assert loose(a.repo, "refs/shared")
+    shared_tidy.reader()
+    assert not loose(a.repo, "refs/shared")
+    later(shared_tidy.AGAIN_S, "tried")
+    assert visits() == 0
+    capsys.readouterr()
+    assert commits.run([]) == 0
+    said = capsys.readouterr().out
+    assert "The names were last put together 0 min ago" in said
+    assert (
+        "1 state from before went then, because its commit also lies" in said
+        and "No commit went." in said
+    )
+    # The next night, and a repository that can't be read holds up no other one.
+    later(3 * 3600, "at", "tried")
+    assert visits() == 0
+    later(18 * 3600, "at", "tried")
+    assert visits() == 1
+
+
+def test_what_failed_is_never_said_to_be_done(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    clock: Callable[[int], None],
+) -> None:
+    a, now = world.a, time.time()
+    world.send()
+    world.patch.setenv("HOME", str(a.home))
+    clock(2)
+    head, old = a.git("rev-parse", "HEAD"), "refs/shared/b/before/heads/x/20261225T010203Z-0123456789ab"  # fmt: skip
+    a.git("update-ref", old, head)
+    # Git has lost its power in the middle of it.
+    lock = a.repo / ".git/packed-refs.lock"
+    lock.touch()
+
+    def said(night: float) -> str:
+        world.patch.setattr(time, "time", lambda: now + night * 86_400)
+        shared_tidy.reader()
+        capsys.readouterr()
+        commits.run([])
+        return capsys.readouterr().out
+
+    failed = f"In 1 of 1 repositories the last try failed, such as {a.repo}: Git or the disk refused it. No name went there"
+    out = said(0)
+    assert "The names could not be put together yet." in out and failed in out
+    assert "last put together" not in out and old in a.names()
+    lock.unlink()
+    out = said(1)
+    assert "last put together 0 min ago" in out and "the last try" not in out
+    assert "1 state from before went then" in out and old not in a.names()
+    # The night after that it fails again. What was done, and when, stays true.
+    lock.touch()
+    a.git("update-ref", "refs/shared/b/heads/new", head)
+    out = said(2)
+    assert "last put together 24 h ago" in out or "last put together 1 day" in out
+    assert "1 state from before went then" in out and failed in out
+
+    # Whatever is no project any more says nothing, at once and for good.
+    def none(_: object) -> dict[Path, Path]:
+        return {}
+
+    world.patch.setattr(shared, "repositories", none)
+    commits.run([])
+    assert "the last try" not in capsys.readouterr().out
+    said(3)
+    assert not shared.kept(a.config, shared_tidy.KEPT)["repos"]
+
+
+def test_if_the_names_cannot_be_put_together_none_goes(world: World) -> None:
+    """What went would be in no list, because the night counts as failed."""
+    a = world.a
+    old = "refs/shared/b/before/heads/x/20261225T010203Z-0123456789ab"
+    a.git("update-ref", old, "HEAD")
+    a.git("update-ref", "refs/shared/b/heads/x", "HEAD")
+    world.patch.setenv("HOME", str(a.home))
+
+    def fails(_: Path) -> None:
+        raise HarnessError("leak_git_failed")
+
+    world.patch.setattr(shared_git, "pack_names", fails)
+    with pytest.raises(HarnessError):
+        shared_tidy.tidy(a.config, a.repo)
+    assert old in a.names()
+
+
+def test_after_a_visit_it_really_begins(world: World) -> None:
+    a, b = world.a, world.b
+    (a.home / "tidies").write_text(zone(2))
+    b.git("switch", "-qc", "one")
+    b.commit("one")
+    world.send()
+    until = time.monotonic() + 30
+    while loose(a.repo, "refs/shared") and time.monotonic() < until:
+        time.sleep(0.1)
+    assert not loose(a.repo, "refs/shared") and ours(a.names())
 
 
 # --- by itself ----------------------------------------------------------------------------------------------------------

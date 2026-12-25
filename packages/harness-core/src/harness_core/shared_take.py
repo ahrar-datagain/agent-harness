@@ -9,8 +9,7 @@ was ever here has a name."""
 import os
 import shutil
 import time
-from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Final, NamedTuple, cast
@@ -19,7 +18,7 @@ from harness_core import files, own_changes, parity, paths, shared, shared_git
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, lines
 from harness_core.neighbours_list import digest
-from harness_core.shared import BEFORE, HEADS, Later, Name, No, Row
+from harness_core.shared import BEFORE, HEADS, OPEN, Later, Name, No, Row
 
 LOCK_S: Final = 60.0
 """How long one machine waits for another one that is just being served in the same repository."""
@@ -36,8 +35,11 @@ class Twice(No):
         self.clone = clone
 
 
-def take(config: paths.HarnessPaths) -> int:
-    """`harness commits take`, started over ssh. It answers on the same line, also if it refuses."""
+def take(config: paths.HarnessPaths, then: Callable[[paths.HarnessPaths], None]) -> int:
+    """`harness commits take`, started over ssh. It answers on the same line, also if it refuses.
+
+    What is to come `then`, after a visit that was let in, begins before the last word. After that the other end closes the
+    line, and this process can be ended with it."""
     os.nice(10)
     done: Row
     try:
@@ -50,6 +52,8 @@ def take(config: paths.HarnessPaths) -> int:
         done = shared.refusal(Later(f"{exc.code} there"))
     except OSError as exc:
         done = shared.refusal(Later(f"{type(exc).__name__} there"))
+    if "no" not in done:
+        then(config)
     with suppress(BrokenPipeError):
         # Git at the other end can still listen: if nothing was fetched, or if it was broken off. The first four signs say
         # that there is nothing more. Where it waits for something else, it ends with the next four.
@@ -148,18 +152,22 @@ def has(main: Path, who: str) -> _Has:
     return found
 
 
-def lies(config: paths.HarnessPaths) -> dict[str, dict[str, Counter[str]]]:
-    """How many names lie here, by the repository, the machine and the kind. What was before counts by itself."""
-    found: dict[str, dict[str, Counter[str]]] = {}
+def lies(config: paths.HarnessPaths) -> dict[str, dict[str, Row]]:
+    """How many names lie here, by the repository, the machine and the kind. What was before counts by itself, with the time
+    `since` which the first of it is over."""
+    found: dict[str, dict[str, Row]] = {}
     for main in shared.repositories(config).values():
         # harness: allow-loop-io one question for each repository
         raw = parity.read(
             main, "for-each-ref", "--format=%(refname)", f"{shared.AREA}/"
         )
-        for name in map(shared.named, os.fsdecode(raw).splitlines()):
+        for name in map(shared.named, os.fsdecode(raw).split("\n")):
             if name:
-                of = found.setdefault(str(main), {}).setdefault(name.machine, Counter())
+                none = {HEADS: 0, OPEN: 0, BEFORE: 0, "since": 0.0}
+                of = found.setdefault(str(main), {}).setdefault(name.machine, none)
                 of[BEFORE if name.over else name.kind] += 1
+                if name.since:
+                    of["since"] = min(of["since"] or name.since, name.since)
     return found
 
 

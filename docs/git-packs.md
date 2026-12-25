@@ -27,6 +27,10 @@ With the setting, step 4 leaves nothing out. We tried a second fetch at every mo
 2.56.1: no commit with a name was lost, also in a partial clone, with `gc.bigPackThreshold`, with
 `repack.writeBitmaps`, and with packs that somebody keeps for good. `git gc` by hand is covered too.
 
+**Git's task `loose-objects` is no way around it.** `git maintenance run --task=loose-objects` also packs what somebody has
+only staged. We tried it: a later `git repack -a -d` then deleted the staged file, because no commit has it yet. So the
+harness packs no files of a repository in which people work, only [the names below `refs/shared`](commits.md#what-goes-away-again).
+
 **`maintenance.auto=false` prevents only part of it.** Git then no longer tidies up after a fetch, but `git gc` by hand can
 still lose a commit, and the packs pile up. You don't need it with the setting above. `gc.auto=0` doesn't stop Git 2.54.0.
 

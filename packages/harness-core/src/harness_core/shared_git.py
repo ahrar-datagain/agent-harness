@@ -21,11 +21,11 @@ from secrets import token_hex
 from tempfile import TemporaryFile
 from typing import Final
 
-from harness_core import calm_git, files, paths
+from harness_core import calm_git, files, parity, paths
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git
 from harness_core.processes import finish_group
-from harness_core.shared import Later
+from harness_core.shared import AREA, Later
 
 FEW: Final = 2000
 """Up to so many objects are kept one by one, as if they had been committed here. Only of more Git makes a pack. Two fetches
@@ -146,6 +146,12 @@ def update(repo: Path, orders: Iterable[str]) -> None:
     """Names that change together, or not at all. Each order is a line for `git update-ref --stdin`."""
     if said := "".join(f"{one}\n" for one in orders):
         git(repo, "update-ref", "--stdin", data=os.fsencode(said), env=_here(repo))
+
+
+def pack_names(repo: Path) -> None:
+    """Put the names of the shared place into the one file that Git has for that. All others stay where they are."""
+    if not (parity.store(repo) / "reftable").is_dir():
+        git(repo, "pack-refs", "--include", f"{AREA}/*", env=_here(repo))
 
 
 def fetch(

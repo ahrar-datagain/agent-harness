@@ -15,11 +15,13 @@ from typing import Any
 from harness_core import (
     neighbours,
     paths,
+    screen,
     shared,
     shared_give,
     shared_send,
     shared_service,
     shared_take,
+    shared_tidy,
     user_timer,
 )
 from harness_core.errors import HarnessError
@@ -83,21 +85,84 @@ def _show(config: paths.HarnessPaths, place: shared.Place, rows: dict[str, Any])
 def _place(config: paths.HarnessPaths, as_json: bool) -> int:
     """On the place itself, whether or not its own settings say that it is the one."""
     found = shared_take.lies(config)
+    tidied = shared.kept(config, shared_tidy.KEPT)
     if as_json:
-        print(json.dumps({"here": found}))
+        print(json.dumps({"here": found, "tidied": tidied}))
         return 0
     print("The commits of all machines come here.")
+    now, before = time.time(), 0
     for at, of in sorted(found.items()):
+        print(f"  {at}")
         for machine, count in sorted(of.items()):
+            heads = count[shared.HEADS]
+            text = f"    from {machine}: {heads} branch{'es' * (heads != 1)}"
+            if count[shared.OPEN]:
+                text += f", {count[shared.OPEN]} with open work"
+            if old := count[shared.BEFORE]:
+                before += old
+                text += f", {_states(old)}"
+                if since := count["since"]:
+                    text += f", the first {neighbours.since(now - since)} ago"
+            print(text)
+        names = sum(n for count in of.values() for key, n in count.items() if key != "since")  # fmt: skip
+        if names > shared_tidy.MANY:
             print(
-                f"  {at}, from {machine}: {count[shared.HEADS]} branches, {count[shared.OPEN]} with open work, "
-                f"{count[shared.BEFORE]} states from before"
+                f"    These are {names:,} names. From about {shared_tidy.MANY:,} on they slow Git down here."
             )
     if not found:
         print("Nothing has come yet.")
+        return 0
+    if before:
+        print(
+            "A state from before is what a branch had until somebody rewrote or deleted it. It stays, so that no commit is "
+            "lost, and it costs nothing. `harness radar who --commit NUMBER` finds it."
+        )
+    live = {str(main) for main in shared.repositories(config).values()}
+    rows = tidied.get("repos", {}).items()
+    print(_tidied({at: row for at, row in rows if at in live}, now))
     return 0
 
 
+def _states(count: int) -> str:
+    return f"{count} state{'s' * (count != 1)} from before"
+
+
+def _tidied(repos: dict[str, dict[str, Any]], now: float) -> str:
+    """What was done with the names last, for a person."""
+    if not repos:
+        return "At night the names are put together, so that Git stays fast. That has not been done yet."
+    last = max(row.get("at", 0) for row in repos.values())
+    out = "The names could not be put together yet."
+    if last:
+        out = f"The names were last put together {neighbours.since(now - last)} ago, so that Git stays fast."
+    # Of that night only. What was not reached in it has an older one.
+    night = 3600 * len(shared_tidy.NIGHT)
+    of_it = {
+        at: row["went"]
+        for at, row in repos.items()
+        if row.get("went") and last - row.get("at", 0) < night
+    }
+    if count := sum(map(len, of_it.values())):
+        at, one = min(of_it), count == 1
+        out += (
+            f" {_states(count)} went then, because {'its commit also lies' if one else 'their commits also lie'} in a "
+            f"branch, in a later state or on the published line. No commit went. {'It' if one else 'One of them'} was "
+            f"{screen.name(min(of_it[at]))} in {at}."
+        )
+    if bad := {at: row["why"] for at, row in repos.items() if row.get("why")}:
+        at = min(bad)
+        why = _WHY.get(bad[at], "Git or the disk refused it")
+        out += (
+            f" In {len(bad)} of {len(repos)} repositories the last try failed, such as {at}: {why}. No name went "
+            "there, and the next night tries again."
+        )
+    return out
+
+
+_WHY = {
+    shared_tidy.UNSURE: "a name there can't be read",
+    "state_lock_busy": "others were at work in it",
+}
 _MESSAGES = {
     "commits_unit_foreign": "There is a file of the same name that the harness has not written. Nothing was changed.",
     "commits_not_installed": "The service calls the installed harness, so set it up with it: "
@@ -144,7 +209,7 @@ def _by_itself() -> str:
 def run(argv: Sequence[str]) -> int:
     config = paths.resolve()
     if [*argv] == ["take"]:
-        return shared_take.take(config)
+        return shared_take.take(config, shared_tidy.begins)
     if [*argv] == ["give"]:
         return shared_give.give(config)
     if [*argv] == ["notes"]:

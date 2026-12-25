@@ -235,6 +235,16 @@ def set_up(config: paths.HarnessPaths) -> None:
     files.atomic_write(config.host_toml, proposal(config).encode(), replace=False)
 
 
+def paused(config: paths.HarnessPaths) -> bool:
+    """Whether another project holds our starts now, for small work that takes no room and still waits for that. Without a
+    `[room]` nobody can, and where it can't be read nobody knows."""
+    try:
+        with _free(ceiling(config).pause) as free:
+            return not free
+    except HarnessError as error:
+        return error.code != "room_not_set"
+
+
 def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
@@ -389,6 +399,38 @@ def against_sessions(user: Path) -> float | None:
     return weight / min(sessions)
 
 
+@contextmanager
+def _free(path: Path | None) -> Generator[bool]:
+    """Whether no other project holds our starts. The file stays locked until the block is over."""
+    if path is None:
+        yield True
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        raise _unreadable(path, error) from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        except OSError as error:
+            raise _unreadable(path, error) from None
+        yield True
+    finally:
+        os.close(fd)
+
+
+def _unreadable(path: Path, error: OSError) -> HarnessError:
+    return HarnessError(
+        "room_pause_unreadable",
+        paths=[path],
+        detail={"errno": errno.errorcode.get(error.errno or 0, "E0")},
+    )
+
+
 class Room:
     def __init__(
         self,
@@ -447,38 +489,6 @@ class Room:
     def _gate(self) -> Generator[None]:
         with files.exclusive_lock(self.folder / "gate", timeout_s=6 * START_S):
             yield
-
-    @contextmanager
-    def _pause(self) -> Generator[bool]:
-        """Whether no other project holds our starts. The file stays locked until the start is over."""
-        path = self.limits.pause
-        if path is None:
-            yield True
-            return
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-        except OSError as error:
-            raise HarnessError(
-                "room_pause_unreadable",
-                paths=[path],
-                detail={"errno": errno.errorcode.get(error.errno or 0, "E0")},
-            ) from None
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-            except OSError as error:
-                raise HarnessError(
-                    "room_pause_unreadable",
-                    paths=[path],
-                    detail={"errno": errno.errorcode.get(error.errno or 0, "E0")},
-                ) from None
-            yield True
-        finally:
-            os.close(fd)
 
     def _minute(
         self,
@@ -670,7 +680,7 @@ class Room:
             self.unsettled = error
             return "settings_invalid", before
         self._possible(ask.size, ask.folder)
-        with self._pause() as free:
+        with _free(self.limits.pause) as free:
             if not free:
                 return "paused", before
             runs = self.services.runs()
@@ -702,7 +712,7 @@ class Room:
             if (match := _TICKET.fullmatch(name))
             and not unheld(self.folder / "waiting" / name)
         )
-        with self._pause() as free:
+        with _free(self.limits.pause) as free:
             paused = not free
         known = {run.name for run in held}
         first = "paused" if paused else "in_line" if waiting else ""

@@ -134,8 +134,11 @@ class Name(NamedTuple):
         """When it was over, in seconds. Nothing for a name that still holds."""
         if not self.over:
             return 0.0
-        then = time.strptime(self.over.partition("-")[0], _STAMP)
-        return float(calendar.timegm(then))
+        with suppress(ValueError):
+            then = time.strptime(self.over.partition("-")[0], _STAMP)
+            return float(calendar.timegm(then))
+        # Nobody here has written such a time.
+        return 0.0
 
 
 def named(ref: str) -> Name | None:

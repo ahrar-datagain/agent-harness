@@ -99,9 +99,42 @@ the next hook of any agent. `harness commits` says so.
 
 ## What goes away again
 
-**Nothing goes away by itself yet.** `harness commits` at the place counts the names of each machine. Whoever is sure removes
-one there with `git update-ref -d NAME`. One thing only: a branch that went on still has all that it had, so it has no name for
-what was before.
+**No commit goes away.** What a branch had before somebody rewrote or deleted it stays as a state from before. `harness
+commits` at the place counts them for each machine and says how old the first one is:
+
+```
+$ harness commits
+The commits of all machines come here.
+  /home/me/Documents/shop
+    from big: 41 branches, 2 with open work, 18 states from before, the first 3 days ago
+A state from before is what a branch had until somebody rewrote or deleted it. It stays, so that no commit is lost, and it
+costs nothing. `harness radar who --commit NUMBER` finds it.
+The names were last put together 5 hours ago, so that Git stays fast.
+```
+
+**Once a night the place does two things by itself**, between one and four o'clock by its own clock. It begins after a visit,
+in the background, at the lowest priority, and does one repository after another:
+
+1. **It puts the names together in one file.** A visit writes a file for each name, and with 50,000 of those the start of a
+   session took 2.3 seconds instead of 1.0. In one file it took 1.2. That is about the names below `refs/shared` only. All
+   other names there stay as they are, and nobody waits for it.
+2. **A state from before goes if its commit also lies in a name that stays**: a branch of the same machine as it is now, a
+   later state of that machine, or the published line. It is found there as before. Nothing goes because of a branch of
+   somebody at the place, of another machine or of open work: those can be gone tomorrow. `harness commits` names one that
+   went, `harness commits --json` all of the last night.
+
+While a name of the shared place can't be read there, neither is done in that repository. `harness commits` says so.
+
+**The commits themselves are not packed.** Git can [lose a pack](git-packs.md) while several fetch, and what had come from
+another machine could be lost with it. What is stored one by one can't be lost that way.
+
+**While another project [goes first](room.md#let-another-project-go-first)** at the place, nothing of this begins. It is tried
+again with a visit after 15 minutes, for as long as it is night. So a release at night that needs a quiet machine takes that
+pause. A night without a visit is left out.
+
+From about 20,000 names in one repository on, `harness commits` says that they slow Git down.
+
+Whoever is sure removes a name there with `git update-ref -d NAME`.
 
 ## Days that go wrong
 
@@ -116,6 +149,7 @@ what was before.
 | The file of a branch is damaged, or a file beside the branches has a name that Git does not allow (`main 2`) | All other branches go. This one is named, and it is not taken for deleted |
 | The name of a branch has a sign in it that nobody sees, or that is no text | All other branches go. This one is named with that sign spelled out, and goes once somebody has given it another name |
 | A name at the place is damaged | Git takes nothing into that repository until it is repaired. That is said with the name, and all other repositories go on |
+| The place loses its power in the very moment in which the names are put together | Git leaves the file `packed-refs.lock` in the `.git` of that repository, and nothing of it comes any more: `leak_git_failed there`. Once no Git runs there, delete that file |
 | A repository is damaged in another way, on either side | That one stays behind with the reason, and all others go on |
 | The repository is no project of T3 there | It is named, and asked for again after an hour, or at once with `harness commits send` |
 | Two repositories there have the same first commit | The one with the same address or folder counts, else the same name. If that is not one, it is named and nothing goes |
