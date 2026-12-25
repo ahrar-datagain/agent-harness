@@ -664,7 +664,7 @@ def _sent(one: Row) -> str:
         said += f", {one['on_top']} commit(s) after it"
     for who in one["who"]:
         title, state = screen.line(who["title"], 80), screen.line(who["state"], 40)
-        way = neighbours.send(who["machine"], who["thread"])
+        way = neighbours.send(who["machine"], who["thread"], who["state"])
         said += f". Thread “{title}”, {state}: {way}" if title else f". {way}"
     return f"{said}."
 

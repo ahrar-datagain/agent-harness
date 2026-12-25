@@ -321,7 +321,7 @@ def _tells(state: Path, world: World, now: float) -> str:
         known |= named
         left = [ask for ask in asks if ask.id not in named]
         # All of it in one message, or there would be a second one for the rest.
-        lines = {ask.id: desk.asked(ask, now) for ask in left[: desk.SHOWN]}
+        lines = {ask.id: desk.asked(world, ask, now) for ask in left[: desk.SHOWN]}
         lines |= {ask.id: desk.named(ask, now) for ask in left[desk.SHOWN :]}
         if who_hears.wake(state, world, lead, lines, now):
             reached.add(lead)

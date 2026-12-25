@@ -1319,10 +1319,11 @@ def _about(all_: World, who: Address) -> Row:
     """What is said about a thread in a line."""
     row = all_.people[who]
     name, _, heard = all_.machines.get(who[0], (who[0], 0.0, 0.0))
-    parent = row["parent"] if (who[0], row["parent"]) in all_.people else ""
+    above = all_.people.get((who[0], row["parent"]))
     return {
         **{key: row[key] for key in ("title", "state", "last", "finished", "branch")},
-        **{"machine": name, "heard": heard, "parent": parent},
+        **{"machine": name, "heard": heard, "parent": row["parent"] if above else ""},
+        **({"parent_state": above["state"]} if above else {}),
     }
 
 
@@ -1423,7 +1424,7 @@ def lines_of(found: Row, now: float) -> list[str]:
                 f"migrations {', '.join(row['migrations'])}"
                 if row["migrations"]
                 else "",
-                neighbours.send(row["environment"], row["thread"])
+                neighbours.send(row["environment"], row["thread"], row["state"])
                 if not row["finished"]
                 else "",
             ]

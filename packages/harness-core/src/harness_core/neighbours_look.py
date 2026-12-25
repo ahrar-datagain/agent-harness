@@ -1084,9 +1084,11 @@ def _say_all(
         **more,
     }
     changed = say(db, here, {**new, THREADS: said}, now)
-    # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one.
+    # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one. That somebody
+    # waits for a person is rare, and as long as it stands nobody gets their address.
     calm = {
         id_: {k: v for k, v in row.items() if k not in ("state", "last")}
+        | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()
     }
     # That a disk is too full is news. How many GB are left is not. The same goes for what somebody has read.

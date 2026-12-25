@@ -531,7 +531,9 @@ def run_radar(argv: Sequence[str]) -> int:
                     print(f"  {row['path']}: {desc}")
                 for one in cast(list[dict[str, Any]], row["changing"]):
                     where = ", ".join(one["places"]) or "the file"
-                    way = neighbours.send(one["environment"], one["thread"])
+                    way = neighbours.send(
+                        one["environment"], one["thread"], one["state"]
+                    )
                     way = "finished, don't write there" if one["finished"] else way
                     print(
                         f"    {neighbours.called(one)} on {one['machine']} changes {where} · {way}"

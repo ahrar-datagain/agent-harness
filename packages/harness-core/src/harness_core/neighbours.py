@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from harness_core import files, migration_view
+from harness_core import files, migration_view, threads
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
@@ -141,11 +141,19 @@ ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
 """An environment or a thread of T3. Whatever else somebody has written there could end the command that is made of it."""
 
 
-def send(machine: str, thread: str) -> str:
-    """How to write to a thread, in the form that T3's own tool takes."""
+def send(machine: str, thread: str, state: str) -> str:
+    """How to write to a thread, in the form that T3's own tool takes, or that nobody does so now. `state` is how it was last
+    heard of. Where nobody knows that, it is empty."""
+    if state == threads.WAITS:
+        return HELD
     if not (ADDRESS.fullmatch(machine) and ADDRESS.fullmatch(thread)):
         return "its address can't be read"
     return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}")`'
+
+
+HELD: Final = "it waits for a person, so send it nothing now"
+"""T3 refuses a message to a turn that waits for an answer. One that has ended its turn would begin another one past the
+question, or stay here although a person has just been asked to move it."""
 
 
 def _where(things: Collection[Mapping[str, Any]]) -> str:
@@ -208,18 +216,22 @@ def about(things: list[Row], now: float) -> list[str]:
         way = f"That thread is done, don't write to it. Its work is not published yet{on}."
         if peer["parent"]:
             who = "If your lines meet, ask" if light else "Ask"
-            way += f" {who} the one it worked for: {send(to[0], peer['parent'])}"
+            way += f" {who} the one it worked for: {send(to[0], peer['parent'], peer.get('parent_state', ''))}"
+    elif peer["state"] == threads.WAITS:
+        # It reads its own line of this once it goes on, before it changes anything.
+        when = "If your lines meet, settle it" if light else "Settle it"
+        way = f"{when} once that thread goes on, which `harness radar` shows: {HELD}."
     elif light:
-        way = f"Write to it only if your lines meet: {send(*to)}"
+        way = f"Write to it only if your lines meet: {send(*to, peer['state'])}"
     else:
         # Whoever rests is not woken by us. It reads its own line when it goes on, before it changes anything. Only one
         # of the two is to begin, or two messages cross each other every time.
         way = (
             "Settle it directly with that thread, and copy the lead only on a decision. "
             + (
-                f"Write to it now: {send(*to)}"
+                f"Write to it now: {send(*to, peer['state'])}"
                 if peer["begins"]
-                else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to)}"
+                else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to, peer['state'])}"
             )
         )
     return [first, _lines(things) + way]
@@ -566,10 +578,10 @@ def at_event(payload: Mapping[str, Any], state: Path, tells: bool = True) -> str
 
 def named(rows: Iterable[tuple[Any, ...]], now: float) -> list[str]:
     said: list[str] = []
-    for name, heard, threads in rows:
+    for name, heard, many in rows:
         ago = now - heard
         when = "" if ago < 60 else f", heard {since(ago)} ago"
-        said.append(f"{name} {threads} threads{when}")
+        said.append(f"{name} {many} threads{when}")
     return said
 
 
@@ -735,7 +747,7 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
         way = (
             "finished, don't write there"
             if one["finished"]
-            else send(*address(one["peer"]))
+            else send(*address(one["peer"]), one["state"])
         )
         out.append(
             f"  * {called(one)} on {one['machine']}: {_where(things)} · {known} · {way}"

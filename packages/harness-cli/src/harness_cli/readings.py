@@ -101,7 +101,9 @@ def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list
         if units and line.unit not in units:
             continue
         to = its.world.now(line.sender)
-        if desk.state_of(its.world, to) in desk.WORKS:
+        if held := desk.held(its.world, to):
+            out.append(f"{line.unit} is ready already. Its writer {held}")
+        elif desk.state_of(its.world, to) in desk.WORKS:
             out.append(f"{line.unit} is ready already. Its writer hears of the reader between two steps.")  # fmt: skip
         else:
             wakes = desk.message(its.world, to, f'A reader is named for {line.unit}. Say `harness desk say "..." --ready` once more, and you get the call.')  # fmt: skip
@@ -139,7 +141,9 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
     for one in runs:
         to = its.world.now(one.writer)
         said = f"{one.unit}: its reader, reading {one.id}, has run for {neighbours.since(now - one.when)}. Among agents only its writer can end it"  # fmt: skip
-        if desk.state_of(its.world, to) in desk.WORKS:
+        if held := desk.held(its.world, to):
+            out.append(f"{said}, who {held}")
+        elif desk.state_of(its.world, to) in desk.WORKS:
             out.append(f"{said}, who reads that at the next step.")
         else:
             wakes = desk.message(its.world, to, f"The reading of {one.unit} was stopped. End its reader.")  # fmt: skip

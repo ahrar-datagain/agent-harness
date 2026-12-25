@@ -11,6 +11,7 @@ from collections.abc import Collection, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple, cast
 
@@ -57,6 +58,8 @@ _INDEXES: Final = {
     # Only what somebody wrote to a thread is in this one. Its own answers are the many.
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+    # Without it each thread would cost a look at all questions that were ever asked.
+    _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
 
 
@@ -82,7 +85,8 @@ _LATEST: Final = f"""
 # over already. It is over if the agent asks and ends its turn. With `message` a turn that runs goes on without the answer. A
 # question of an earlier turn stays open for weeks, and its thread has gone on since.
 _ASKED: Final = f"""
-    EXISTS (SELECT 1 FROM {_REQUESTS} q WHERE q.thread_id = o.thread_id AND q.status = 'pending' AND q.kind = 'user_input'
+    EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
+             WHERE q.thread_id = o.thread_id AND q.status = 'pending' AND q.kind = 'user_input'
                AND CASE WHEN r.status = 'running' THEN coalesce({_json("q", "responseCapability.type")}, '') <> 'message'
                         ELSE r.status IN ('completed', 'interrupted')
                              AND q.created_at >= coalesce({_json("r", "startedAt")}, r.requested_at) END)
@@ -216,14 +220,18 @@ def _going() -> set[str]:
     # Hooks ask as well, and all of `move` would take them a fifth of their time.
     from harness_core import move_there
 
-    since, going = time.time() - CLICK_S, set[str]()
+    since, going, files = time.time() - CLICK_S, set[str](), list[Path]()
     with suppress(OSError, HarnessError):
-        for file in (paths.resolve().state / "moves").glob("*.json"):
+        files += (paths.resolve().state / "moves").glob("*.json")
+    for file in files:
+        # One can go meanwhile, or be damaged, and all others count.
+        with suppress(OSError):
             # What was written longer ago is over, so of a thousand moves only the last few are read.
-            if file.stat().st_mtime > since and (its := move_there.read(file)):
-                leaves = its.get("stage") in ("sending", "sent", "leaving", "card")
-                if leaves and its.get("at", 0) > since:
-                    going.add(str(its.get("thread")))
+            its = move_there.read(file) if file.stat().st_mtime > since else {}
+            leaves = its.get("stage") in ("sending", "sent", "leaving", "card")
+            at = its.get("at")
+            if leaves and isinstance(at, int | float) and at > since:
+                going.add(str(its.get("thread")))
     return going
 
 

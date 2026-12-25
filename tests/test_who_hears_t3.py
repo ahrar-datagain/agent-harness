@@ -5,8 +5,9 @@ The threads, the machines and T3 are invented."""
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from tests.test_neighbours import one as one
 from tests.test_waiting import ME, MIN
 from tests.test_waiting import queue as queue
 
-from harness_core import desk, move, move_there, who_hears
+from harness_core import desk, move, move_there, threads, who_hears
 from harness_core.desk import NOBODY
 from harness_core.threads import Address
 from harness_core.who_hears import WAKE
@@ -213,6 +214,52 @@ def test_h4_an_answered_question_and_an_approval_keep_nobody_asleep(
     asked(lead.on, "alpha", "live", 60, **more)
     lead.on.look()
     assert wakes(lead.on) and len(t3.calls()) == 1
+
+
+def test_h4_a_question_that_comes_while_it_is_claimed_is_not_answered(
+    lead: Desk, t3: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To claim it can take seconds, and it is the harness that would answer the person's question."""
+    lead.on.runs("alpha", "completed", ago=300)
+    lead.on.look()
+    real = who_hears.claim
+
+    def claims(state: Path, who: str, way: str, keys: Collection[str], now: float) -> list[str]:  # fmt: skip
+        found = real(state, who, way, keys, now)
+        asked(lead.on, "alpha", "message", 1)
+        return found
+
+    monkeypatch.setattr(who_hears, "claim", claims)
+    assert not wakes(lead.on) and not t3.calls()
+
+
+@pytest.mark.parametrize("at", [None, "2026-12-25", [], {}])
+def test_h4_a_damaged_note_of_a_move_hides_nobody_else(at: object, lead: Desk) -> None:
+    """One look has all threads of this machine, and the other machines hear of them by it."""
+    lead.on.thread("beta", own=False)
+    for name in ("alpha", "beta"):
+        lead.on.runs(name, "completed")
+    leaves(lead.on, "beta", "card")
+    folder = lead.on.config.state / "moves"
+    text = json.dumps({"stage": "card", "thread": ME, "at": at})
+    for n in range(8):
+        (folder / f"{n}{n}.json").write_text(text)
+        # It is gone before it could be read.
+        (folder / f"a{n}.json").symlink_to(folder / "gone")
+    lead.on.look()
+    found = seen(lead.on)
+    assert not found.trouble and not found.machines[lead.on.id]
+    states = [found.states[lead.on.id, f"mcp:{name}"] for name in ("alpha", "beta")]
+    assert states == ["completed", "waiting"]
+
+
+def test_h4_without_its_index_of_questions_t3_counts_as_unread(lead: Desk) -> None:
+    """Each thread would cost a look at all questions that were ever asked, in every hook, and nobody would notice."""
+    index = "orchestration_v2_projection_runtime_requests_thread_status_idx"
+    lead.on.here()
+    assert (found := threads.look(time.time())) and not found.trouble
+    lead.on.sql(f"DROP INDEX {index}")
+    assert (found := threads.look(time.time())) and found.trouble
 
 
 def test_a_child_that_has_got_a_new_task_is_no_longer_done(lead: Desk) -> None:

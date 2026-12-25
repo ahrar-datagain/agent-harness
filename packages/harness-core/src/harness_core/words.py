@@ -1056,7 +1056,7 @@ def elsewhere(
             row: Row = said["threads"].get(thread, {})
             if repos & {*row.get("repos", ())} or project and title == project:
                 about: Row = {"machine": machine, "thread": thread}
-                about |= {"called": row.get("title", "")}
+                about |= {"called": row.get("title", ""), "state": row.get("state", "")}
                 found.append(about | Count(*count)._asdict())
     found += [row for row in went if (row["machine"], row["thread"]) not in known]
     return sorted(
@@ -1123,7 +1123,7 @@ def render(found: Row, full: bool = False) -> list[str]:
     matters: list[Matter] = found["matters"]
     bare: list[Word] = found["bare"]
     away = [
-        f'On {row["name"]}, in "{row["called"] or row["thread"]}": {_many(row)}. The list lies there: {neighbours.send(row["machine"], row["thread"])}'
+        f'On {row["name"]}, in "{row["called"] or row["thread"]}": {_many(row)}. The list lies there: {neighbours.send(row["machine"], row["thread"], row.get("state", ""))}'
         for row in found["elsewhere"]
     ]
     away += [

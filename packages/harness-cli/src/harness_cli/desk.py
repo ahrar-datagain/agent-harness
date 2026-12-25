@@ -132,6 +132,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     found = who_hears.hears(world, lead, x=mine)
     to = found.whom or world.now(lead)
     line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now)) if text else ""  # fmt: skip
+    held = desk.held(world, to) if found.whom else ""
     if asks:
         said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
@@ -139,7 +140,9 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         ]
         call = desk.message(world, to, " ".join([*said, *([line] if line else [])]))
         out = [
-            f"This cannot wait, so send it now as well: {call}"
+            f"This cannot wait, but your lead {held} Say it to your user here as well."
+            if held
+            else f"This cannot wait, so send it now as well: {call}"
             if found.whom
             else f"This cannot wait. {_nobody(found)} Say it to your user here as well.",
             *(
@@ -149,6 +152,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         ]
     elif not found.whom:
         out = [f"It lies on the desk. {_nobody(found)}"]
+    elif held:
+        out = [f"It lies on the desk. Your lead {held}"]
     else:
         out = _lies(desk.message(world, to, line), found.how, opts.ready, to[0] == mine[0])  # fmt: skip
     if found.whom and found.passed:
@@ -225,7 +230,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     lines, asks = world.of(mine)
     my_lines, my_asks = world.said_by(mine)
     notes = core.on_desk(state, world, [*lines, *my_lines], now)
-    out = [desk.asked(ask, now) for ask in asks]
+    out = [desk.asked(world, ask, now) for ask in asks]
     out += [desk.shown(line, now, notes.get(line.key, "")) for line in lines]
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
@@ -240,7 +245,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         out += ["What your lead has from you:"]
     for ask in my_asks:
         read = "read" if world.read(ask) else "not read yet"
-        out.append(f"{desk.asked(ask, now, answers=False)} · {read} · {ask.id}")
+        out.append(f"{desk.asked(world, ask, now, answers=False)} · {read} · {ask.id}")
     for line in my_lines:
         mark = world.mark(line.key)
         read = "read" if world.read(line) else "not read yet"
@@ -274,7 +279,7 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
     """At a shell without a thread. Reading it there changes nothing for anybody."""
     world = _world(state, mine)
     lines, asks = world.of(mine)
-    out = [desk.asked(ask, now) for ask in asks]
+    out = [desk.asked(world, ask, now) for ask in asks]
     out += [desk.shown(line, now) for line in lines]
     if out:
         out = [f"What no lead hears of: {len(asks)} open, {len(lines)} lines", *out]
@@ -293,7 +298,9 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     ask = desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)
     to = world.now(ask.sender)
-    if desk.state_of(world, to) in desk.WORKS:
+    if held := desk.held(world, to):
+        out = f"{ask.unit} {held}"
+    elif desk.state_of(world, to) in desk.WORKS:
         out = f"{ask.unit} reads it at their next step."
     else:
         call = desk.message(world, to, f'To "{ask.text}": {text}')

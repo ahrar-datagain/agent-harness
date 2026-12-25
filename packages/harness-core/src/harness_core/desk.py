@@ -300,7 +300,8 @@ class World:
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
-
+    # Whether T3 was asked how the threads of this machine are, and not only the last look.
+    fresh: bool = False
     # What `who_hears` puts together once for all its answers.
     known: Any = field(default=None, repr=False, compare=False)
     # What each machine is called, and from when it is what is known of it.
@@ -742,12 +743,30 @@ def about(mine: Address) -> tuple[str, Address | None]:
 
 
 def state_of(world_: World, who: Address) -> str:
-    """How T3 calls the last turn of a thread. On this machine as it is now, elsewhere as of the last exchange."""
-    if who[0] == world_.here:
+    """How a thread is, as every list has it: on this machine as it is now, elsewhere as of the last exchange. T3's own word
+    for its last turn says nothing of a person that the thread waits for."""
+    if who[0] == world_.here and not world_.fresh:
+        from harness_core import who_hears
+
+        who_hears.fresh(world_)
+    if who[0] == world_.here and who not in world_.states:
+        # A thread that somebody has settled can still have a turn, and no list has it.
         with suppress(HarnessError), _t3() as db:
             row = db.execute(_STATE, (who[1],)).fetchone()
             return str(row[0]) if row else ""
     return world_.states.get(who, "")
+
+
+def held(world_: World, who: Address) -> str:
+    """Why nobody writes to a thread now, as the rest of a sentence about it. Empty if somebody can. All that is said here
+    lies on a desk already, and T3 would refuse a message, or begin a turn that keeps the thread here or passes over the
+    question."""
+    if state_of(world_, who) != threads.WAITS:
+        return ""
+    when = "waits for a person right now"
+    if who[0] != world_.here:
+        when = "waited for a person when this machine last heard of them"
+    return f"{when}, and reads it once they go on. So send nothing."
 
 
 def unit_of(title: str) -> str:
@@ -1001,8 +1020,9 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{left}{file}"
 
 
-def asked(ask: Ask, now: float, *, answers: bool = True) -> str:
-    ago, way = since(now - ask.when), neighbours.send(*ask.sender)
+def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
+    state = world_.states.get(ask.sender, "")
+    ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
     if ask.kind == RESTS:
         return f"{ask.unit} RESTS since {ago}, and its last line is a report, not ready: {ask.text}. If it is to go on: {way}"
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
@@ -1022,7 +1042,10 @@ def named(ask: Ask, now: float) -> str:
 
 
 def message(world_: World, to: Address, text: str) -> str:
-    """The call that brings a line to a thread. ``auto`` also wakes one that rests, which ``steer`` refuses."""
+    """The call that brings a line to a thread, or that there is none now. ``auto`` also wakes one that rests, which ``steer``
+    refuses. Whoever writes a sentence around it asks `held` first."""
+    if held(world_, to):
+        return "nothing now, because it waits for a person and reads what lies here once it goes on"  # fmt: skip
     there = f'environmentId="{to[0]}", ' if to[0] != world_.here else ""
     return f'`t3_thread_send({there}threadId="{to[1]}", mode="auto", message={json.dumps(text, ensure_ascii=False)})`'
 
@@ -1211,7 +1234,7 @@ def _for_lead(
             fresh = [line for line in fresh if line.ready]
     # Those that are ready first. Of the others the newest say the most.
     fresh.sort(key=lambda line: (not line.ready, -line.when))
-    texts = [(ask.id, asked(ask, now)) for ask in late[:SHOWN]]
+    texts = [(ask.id, asked(found, ask, now)) for ask in late[:SHOWN]]
     notes = _notes(state, found, fresh[:SHOWN], now)
     texts += [(x.key, shown(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
     out, names = _fits(texts, room - len(HEAD) - 80)
@@ -1309,6 +1332,8 @@ def _nobody_read(world_: World, line: Line, now: float) -> str:
     begin = f"Nobody has read your line on {line.unit} for {since(now - line.when)}, and"  # fmt: skip
     if not found.whom:
         return f"{begin} nobody leads you now who could. It stays there for whoever takes over with `harness desk take-over`."
+    if why := held(world_, found.whom):
+        return f"{begin} your lead {why}"
     how = {
         who_hears.WAKE: "your lead rests. This wakes them",
         who_hears.LATER: "the last turn of your lead ended with an error. This may wake them",

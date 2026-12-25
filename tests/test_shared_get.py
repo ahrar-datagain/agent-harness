@@ -180,7 +180,7 @@ def test_a_number_alone_leads_to_whoever_made_it(
     out = capsys.readouterr().out
     assert "On place, where the commits of all machines lie:" in out
     assert commit[:7] in out and "sort by time" in out
-    way = neighbours.send(world.two.id, "mcp:beta")
+    way = neighbours.send(world.two.id, "mcp:beta", "running")
     line = f"    From two: branch 'beta'. Thread “The work of beta”, running: {way}.\n"
     assert line in out and "run this on the other machines" not in out
     assert "came here" not in out and world.lines == 1 and "refs/shared" not in out
@@ -296,7 +296,8 @@ def test_open_work_and_what_a_branch_had_before_are_named(
     out = capsys.readouterr().out
     assert f" show --first-parent {snapshot[:12]}\n" in out
     way, gone = (
-        neighbours.send(*to) for to in ((world.two.id, "mcp:beta"), ("env", "mcp:gone"))
+        neighbours.send(*to, "")
+        for to in ((world.two.id, "mcp:beta"), ("env", "mcp:gone"))
     )
     assert (
         f"'project-0a1b2c3d'. Thread “The work of beta”, running: {way}. {gone}." in out
@@ -863,7 +864,7 @@ def test_a_line_that_goes_on_in_the_next_one_stops_nothing(
     assert world.who(open_) == 0
     out = capsys.readouterr().out
     assert "open work of the folder 'project-0a1b2c3d'" in out
-    assert neighbours.send("environment-two", "mcp:beta") in out
+    assert neighbours.send("environment-two", "mcp:beta", "") in out
 
 
 # --- nothing that the other end says is taken as it comes ----------------------------------------------------------------

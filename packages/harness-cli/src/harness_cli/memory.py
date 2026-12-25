@@ -360,7 +360,7 @@ def _asks_back(seen: ask.Seen) -> list[str]:
         return []
     from harness_core import neighbours
 
-    way = neighbours.send(seen.record.environment, seen.record.thread)
+    way = neighbours.send(seen.record.environment, seen.record.thread, "")
     return [f"whoever retired it can be asked: {way}"]
 
 

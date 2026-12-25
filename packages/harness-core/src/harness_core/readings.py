@@ -1013,11 +1013,16 @@ def _heard(its: Known, one: Reading) -> str:
         lead = its.world.now(one.lead)
         ask = next((x for x in its.world.asks if x.sender == one.writer and x.text == stuck), None)  # fmt: skip
         way = f" (harness desk answer {ask.id})" if ask else ""
+        said = f"{one.unit} doesn't get further by itself. {stuck} It lies on your lead's desk as stuck."
+        if held := desk.held(its.world, lead):
+            return f"{said} Your lead {held}"
         wakes = desk.message(its.world, lead, f"{one.unit} IS STUCK: {stuck}{way}")
-        return f"{one.unit} doesn't get further by itself. {stuck} It lies on your lead's desk as stuck. Send it now as well: {wakes}"
+        return f"{said} Send it now as well: {wakes}"
     if one.state == GO:
         lead = its.world.now(one.lead)
         said = f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own."
+        if held := desk.held(its.world, lead):
+            return f"{said} It lies on your lead's desk. Your lead {held}"
         if desk.state_of(its.world, lead) in desk.WORKS:
             return f"{said} Your lead has it on the desk, so there is nothing to send."
         short = desk.key(one.writer[1], one.unit)[: desk.SHORT]

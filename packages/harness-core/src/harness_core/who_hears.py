@@ -379,7 +379,7 @@ def fresh(world: World) -> bool:
     """Take the states of this machine anew from T3, which takes some 20 ms. The last look may be a minute old, and who rested
     then may wait for a person by now. False, if T3 can't say it."""
     here, now = world.here, time.time()
-    look = threads.look(now)
+    look, world.fresh = threads.look(now), True
     if look is None or look.trouble or look.machine != here:
         world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
         return False
@@ -460,11 +460,14 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return False
     from harness_core import move_t3, move_there
 
+    if not (new := claim(state, whom[1], "woke", new, now)):
+        return False
     asks = True
     with suppress(move_there.No):
-        # Also a question from long ago. This would be its answer, in the name of a person.
+        # Also a question from long ago. This would be its answer, in the name of a person. So it is the last thing before
+        # the message: to claim it can take seconds.
         asks = move_there.asks(whom[1])
-    if asks or not (new := claim(state, whom[1], "woke", new, now)):
+    if asks:
         return False
     text = "\n".join([head, *(lines[key] for key in new)])
     with suppress(move_t3.Changed):

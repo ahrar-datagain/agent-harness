@@ -176,7 +176,7 @@ The first that is known counts.
 | No. | L | Who hears it | `how` |
 | --- | --- | --- | --- |
 | C1 | works, or its first turn waits in the queue | L | `step` |
-| C2 | waits for a person: for the answer to a question, also if its turn is over since. That is also whoever rests only until a click moves them to another machine, for a day | L, after the answer. T3 would take a message for the answer, and after the click it would keep them here | `step` |
+| C2 | waits for a person: for the answer to a question, also if its turn is over since. That is also whoever rests only until a click moves them to another machine, for a day | L, after the answer. T3 would take a message for the answer, and after the click it would keep them here. So whoever has news for them is told to send nothing, by every command that otherwise prints a message for them | `step` |
 | C3, C4 | rests, or has had no turn yet after a move | L | `wake` |
 | C5 | ended with an error | L, when it goes on. That it has stopped is news of its own. After an hour: whoever is above L | `later` |
 | C6–C8 | is settled, was stopped by hand, or is a child of T3 that has done its task | whoever is above L. `passed` names L and why | by their state |

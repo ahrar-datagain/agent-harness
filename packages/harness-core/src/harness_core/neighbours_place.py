@@ -329,9 +329,10 @@ def _machine(all_: World, id_: str) -> tuple[str, float, float]:
 def _who(all_: World, who: Address, held: Mapping[str, Collection[str]]) -> Row:
     row, (name, _, heard) = all_.people[who], _machine(all_, who[0])
     keep = ("title", "ticket", "state", "last", "finished", "branch")
-    parent = row["parent"] if (who[0], row["parent"]) in all_.people else ""
+    above = all_.people.get((who[0], row["parent"]))
     return {
-        **{**{key: row[key] for key in keep}, "parent": parent},
+        **{**{key: row[key] for key in keep}, "parent": row["parent"] if above else ""},
+        **({"parent_state": above["state"]} if above else {}),
         **{"environment": who[0], "thread": who[1], "machine": name, "heard": heard},
         "holds": {file: sorted(places) for file, places in held.items()},
     }
@@ -366,11 +367,11 @@ def _start(at: str, project: Row, held: Sequence[Row], asked: Row) -> Row:
 def _way(one: Row) -> str:
     """How to reach whoever has it. A message to a child that is done would give it a new task."""
     if not one["finished"]:
-        return neighbours.send(one["environment"], one["thread"])
+        return neighbours.send(one["environment"], one["thread"], one["state"])
     on = f' on the branch "{one["branch"]}"' if one["branch"] else ""
     said = f"it is done, and its work is not published yet{on}"
     if one["parent"]:
-        said += f". Ask the one it worked for: {neighbours.send(one['environment'], one['parent'])}"
+        said += f". Ask the one it worked for: {neighbours.send(one['environment'], one['parent'], one.get('parent_state', ''))}"
     return said
 
 

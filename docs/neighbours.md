@@ -38,6 +38,9 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
     about it, nothing more is said of it. A talk from before it began does not count.
   - Each place is asked for once a minute at most, for up to 300 files and 15 seconds in one go. Who was never answered comes
     first. No hook and no other machine waits for it: only the one process that looks here asks Git.
+- **Whoever waits for a person is named without an address**, for an answer or for the click that moves them. T3 refuses a
+  message to a turn that waits, and a thread that has ended its turn would begin another one past the question, or stay
+  where it is. It reads its own line once it goes on, and `harness radar` has the address again then.
 - **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
   other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then
   those who were at it last.
