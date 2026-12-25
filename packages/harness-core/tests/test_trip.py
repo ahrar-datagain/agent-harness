@@ -747,6 +747,26 @@ def test_auto_without_a_store_uses_one_fresh_copy(
     wait_for(world.nothing_left)
 
 
+def test_an_unstartable_command_keeps_its_place_without_retrying(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(world.repo)
+    paths.resolve().host_toml.write_text(ROOM + "\n[machines]\n")
+    flags = ["--on", "auto", "--limit", "10s", "--report"]
+    for command, why in (
+        ("./missing", "FileNotFoundError"),
+        ("./file", "PermissionError"),
+    ):
+        report = world.base / why
+        assert cli.run([*flags, str(report), "--", command]) == 70
+        row = results.read_report(report)
+        assert (row["outcome"], row["reason"]) == ("not_started", why)
+        assert "Trying a fresh copy" not in capsys.readouterr().err
+    report = world.base / "next"
+    assert cli.run([*flags, str(report), "--", "true"]) == 0
+    assert results.read_report(report)["workplace"]["warm"]
+
+
 def test_reusing_a_place_never_reuses_a_writers_changes(world: World) -> None:
     reuse = ("demo", content.commit_of(world.repo, "HEAD"))
     first = world.go("touch leftover; setsid sleep 30 &", reuse=reuse)

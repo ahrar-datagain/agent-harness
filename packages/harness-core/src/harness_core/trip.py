@@ -1193,15 +1193,21 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
             steps = Steps()
             enter = steps.fresh()
             since = time.monotonic()
-            with subprocess.Popen(
-                job["argv"],
-                cwd=p.path,
-                env=env,
-                pass_fds=(p.hold,),
-                start_new_session=True,
-                preexec_fn=enter,
-            ) as child:
-                started = True
+            try:
+                child = subprocess.Popen(
+                    job["argv"],
+                    cwd=p.path,
+                    env=env,
+                    pass_fds=(p.hold,),
+                    start_new_session=True,
+                    preexec_fn=enter,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                if isinstance(error, OSError) and error.filename == p.path:
+                    raise  # The child could not enter the workspace itself.
+                return record(Outcome("not_started", reason=type(error).__name__))
+            started = True
+            with child:
                 try:
                     code = child.wait(timeout=job["limit"])
                 except subprocess.TimeoutExpired:
