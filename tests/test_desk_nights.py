@@ -176,6 +176,8 @@ def test_a_machine_that_goes_silent_later_is_noticed_where_the_thread_is(
         if phone.calls():
             break
         assert due(lead.on) < float("inf"), f"after {waited / MIN:.0f} min"
+        if not waited and state == "running":
+            assert due(lead.on) > 10 * MIN, "whoever works reads it by themselves"
         # The other one is asked again before anybody calls it silent.
         assert due(lead.on) <= 20 * MIN or waited > 20 * MIN
         waited += (left := due(lead.on) + 1)
@@ -630,6 +632,25 @@ def test_only_what_no_message_has_brought_makes_a_lead_deaf(
     sees(lead.on)
     assert len(t3.calls()) == 1
     assert (ME, "deaf") not in stopped._told(lead.on.config.state)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_report_that_nobody_reads_makes_no_lead_deaf(
+    lead: Desk, writer: Desk, t3: Program, phone: Program, later: Later
+) -> None:
+    """Hours later something urgent comes, and then the hour begins."""
+    writer.say("Half done")
+    for name in ("alpha", "beta"):
+        lead.on.runs(name, "completed")
+    t3.works(False)
+    for _ in range(3):
+        later(31 * MIN)
+        sees(lead.on)
+    assert t3.calls()
+    launched(lead.on, "gamma", "STOCK: counts", "mcp:alpha")
+    stops(lead.on, "gamma", REFUSED)
+    later(6 * MIN)
+    both(lead.on, later)
+    assert phone.calls() == []
 
 
 def test_a_note_of_an_older_harness_takes_nothing_away(lead: Desk) -> None:

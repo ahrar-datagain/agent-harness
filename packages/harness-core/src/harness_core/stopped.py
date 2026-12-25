@@ -323,7 +323,7 @@ def _tells(state: Path, world: World, now: float) -> str:
         # All of it in one message, or there would be a second one for the rest.
         lines = {ask.id: desk.asked(ask, now) for ask in left[: desk.SHOWN]}
         lines |= {ask.id: desk.named(ask, now) for ask in left[desk.SHOWN :]}
-        if not left or who_hears.wake(state, world, lead, lines, now):
+        if who_hears.wake(state, world, lead, lines, now):
             reached.add(lead)
         desk.seen(state, lead, [], asks if lead in reached else [ask for ask in asks if ask.id in named], now)  # fmt: skip
     # Only what can't wait makes somebody deaf. A report that nobody reads is not worth the phone.
