@@ -140,7 +140,12 @@ def _here(
 # ---- Here, or on the machine that keeps it --------------------------------------------------------------------------
 
 
-_OVER: Final = ("vault_unknown", "vault_broken", "vault_not_ready")
+_OVER: Final = (
+    "vault_unknown",
+    "vault_broken",
+    "vault_not_ready",
+    "vault_machine_shut",
+)
 """After one of these nobody may go on with a copy of it."""
 
 
@@ -371,8 +376,51 @@ def far(
     said: Mapping[str, Any],
     limit: float = 0,
 ) -> Row:
+    asked: Row = {"v": PROTOCOL, "do": do, "who": me, "said": said}
+    shows = do in vault_list.DO and do != "hello"
+    # Once more, if the keeper has only now left on this machine by what it knows it.
+    for _ in range(2):
+        data = asked | ({"from": _shows(conf)} if shows else {})
+        try:
+            return _line(conf, keeper, json.dumps(data).encode(), limit)
+        except HarnessError as exc:
+            if exc.code == "vault_unseen":
+                break
+            if exc.code != "vault_seen_now":
+                raise
+    raise no("keeper_silent", machine=keeper)
+
+
+def _shows(conf: paths.HarnessPaths) -> Row:
+    """By what the keeper knows this machine, or nothing as long as this one doesn't know what the others call it."""
+    from harness_core import shared
+
+    try:
+        return shared.me(conf)
+    except shared.Away:
+        return {}
+
+
+def _seen(conf: paths.HarnessPaths, shown: object) -> None:
+    """Only a machine in `[machines]` here gets anything, and none with `no_vault`. So a new one is shut until somebody writes
+    it down here, whatever its own settings say or don't say. It shows what this one has left there over a line of its own, so
+    it can't just say another name. That is no wall against somebody who can sign in here: they don't need to ask."""
+    from harness_core import shared
+
+    try:
+        name = shared.caller(conf, {"who": shown})
+    except shared.Again:
+        raise no("seen_now") from None
+    except shared.Later:
+        raise no("unseen") from None
+    except shared.No:
+        name = ""
+    if not name or machines.load(conf)[name].get(machines.NO_VAULT):
+        raise no("machine_shut")
+
+
+def _line(conf: paths.HarnessPaths, keeper: str, data: bytes, limit: float) -> Row:
     there = machines.reach(machines.load(conf)[keeper])
-    data = json.dumps({"v": PROTOCOL, "do": do, "who": me, "said": said}).encode()
     with subprocess.Popen(
         [*there.reach, there.shell or _CALL],
         stdin=subprocess.PIPE,
@@ -425,7 +473,7 @@ def answer() -> int:
             raise no("keeper_old")
         conf, me = paths.resolve(), Who(*(str(one) for one in asked["who"]))
         allow(conf, me, do)
-        said: Row = {"yes": _answered(conf, me, do, asked["said"])}
+        said: Row = {"yes": _answered(conf, me, do, asked["said"], asked.get("from"))}
     except HarnessError as exc:
         said = {"no": exc.code, "detail": dict(exc.detail)}
     except OSError, sqlite3.Error, ValueError, KeyError, TypeError, StopIteration:
@@ -434,7 +482,9 @@ def answer() -> int:
     return 0
 
 
-def _answered(conf: paths.HarnessPaths, me: Who, do: str, said: Row) -> Row:
+def _answered(
+    conf: paths.HarnessPaths, me: Who, do: str, said: Row, shown: object
+) -> Row:
     if do == "keeper":
         from harness_core import vault_keeper
 
@@ -446,9 +496,11 @@ def _answered(conf: paths.HarnessPaths, me: Who, do: str, said: Row) -> Row:
         return {"called": sorted(called_here(conf)), "told": sorted(told)}
     if do == "hello" and said.get("name"):
         return hello(conf) | {"leads_to": _leads_to(conf, me, str(said["name"]))}
-    if do != "hello" and (keeper := settings(conf).keeper):
-        # What lies here is not the vault any more, and nobody would hear of it.
-        raise no("moved", machine=keeper)
+    if do != "hello":
+        if keeper := settings(conf).keeper:
+            # What lies here is not the vault any more, and nobody would hear of it.
+            raise no("moved", machine=keeper)
+        _seen(conf, shown)
     return vault_list.DO[do](conf, me, said | {"far": True})
 
 

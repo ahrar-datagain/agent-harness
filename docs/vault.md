@@ -144,6 +144,11 @@ was cut off, and nothing leaves a machine before the keeper has it.
   the keeper has is replaced.
 - **Each machine has to know the keeper by the same name** in its own `host.toml`. The command compares whether the name
   leads to the same vault everywhere. On the keeper itself type the name that the others have for it: it asks them.
+- **The keeper gives nothing to a machine that it doesn't know**, and takes nothing from it, whatever the files on that machine
+  say. It has to stand in `[machines]` on the keeper, and the keeper has to be able to sign in to it: that is how it
+  [proves who it is](commits.md#who-may-bring-and-take). A machine in `[helpers]` gets nothing. To shut out one that
+  has to stand in `[machines]`, write `no_vault = true` in its table there. All this is against mistakes: whoever can sign in
+  to the keeper as the same user doesn't need to ask.
 - **A machine with an older harness is passed over.** Until it is renewed and the command is typed again, it has no vault.
 - **To move the vault from one keeper to another** is not built yet. The command refuses that.
 - **In the list of uses** a machine has the name that the others gave it. Until they have

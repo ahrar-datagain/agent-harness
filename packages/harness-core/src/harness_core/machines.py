@@ -29,9 +29,10 @@ NUMBERS: Final = "numbers"  # It gives the numbers of migrations, for all others
 NOT_HERE: Final = "not_here"  # The projects of which it gets no commit.
 COMMITS: Final = "commits"  # The commits of all others lie there too.
 COPY: Final = "copy"  # What was made here goes there as well, and nothing else.
+NO_VAULT: Final = "no_vault"  # The vault of this machine gives nothing to it and takes nothing from it.
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
-_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY}
+_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY, NO_VAULT}
 _WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (

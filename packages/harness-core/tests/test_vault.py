@@ -665,31 +665,46 @@ def test_a_wrong_setting_opens_nothing(conf: paths.HarnessPaths, text: str) -> N
         vault.entries(conf)
 
 
+ROW = "[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
+
+
 def _keeper(conf: paths.HarnessPaths, tmp_path: Path, script: str) -> None:
     """Another machine, as far as this one can see: a program in place of ssh runs what it is told in another home, where
-    `harness` does what `script` says. With a file `off` there, that machine does not answer."""
+    `harness` does what `script` says. With a file `off` there, that machine does not answer. It reaches this one as `one`."""
     far = tmp_path / "there"
     for at, text in (
-        (tmp_path / "bin/ssh", f"[ -e {far}/off ] && exit 255\nfor last; do :; done\necho 'Welcome!'\nHOME={far} exec /bin/sh -c \"$last\""),
+        (tmp_path / "bin/ssh", f"for one; do to=$last last=$one; done\necho 'Welcome!'\n[ $to = one ] && HOME={tmp_path}/here exec /bin/sh -c \"$last\"\n[ -e {far}/off ] && exit 255\nHOME={far} exec /bin/sh -c \"$last\""),
         (far / ".local/bin/harness", script),
     ):  # fmt: skip
         at.parent.mkdir(parents=True)
         at.write_text(f"#!/bin/sh\n{text}\n")
         at.chmod(0o700)
-    row = "[machines.keeper]\nssh = 'k'\nfolder = '~/x'\npython = 'p'\nuv = 'u'\ncheckouts = []\n"
     settings(conf, "keeper = 'keeper'\n")
-    conf.host_toml.write_text(row)
+    conf.host_toml.write_text(ROW)
 
 
 @pytest.fixture
 def there(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    """The other machine's folder."""
-    there = tmp_path / "there"
-    code = "from harness_core import vault; vault.answer()"
+    """The other machine's folder. It knows this one."""
+    there, here = tmp_path / "there", tmp_path / "here/.local/bin/harness"
     src = ":".join(p for p in sys.path if p)
-    _keeper(conf, tmp_path, f"cd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state PYTHONPATH={src} exec {sys.executable} -B -c '{code}'")  # fmt: skip
+    run = f"PYTHONPATH={src} exec {sys.executable} -B -c 'from harness_core import paths, shared, vault; "
+    _keeper(conf, tmp_path, f"cd / && XDG_CONFIG_HOME={there}/config XDG_STATE_HOME={there}/state {run}vault.answer()'")  # fmt: skip
+    here.parent.mkdir(parents=True)
+    here.write_text(
+        f"#!/bin/sh\nXDG_STATE_HOME={tmp_path}/state {run}shared.hold(paths.resolve())'\n"
+    )
+    here.chmod(0o700)
+    host = there / "config/agent-harness/host.toml"
+    host.parent.mkdir(parents=True, mode=0o700)
+    host.write_text(ROW.replace("keeper", "one").replace("'k'", "'one'"))
+
+    def one(state: Path) -> str:
+        return "one"
+
+    monkeypatch.setattr("harness_core.neighbours.name_here", one)
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
     return there
 
@@ -729,12 +744,45 @@ def test_another_project_that_asks_takes_no_copy_away(
     assert vault.read(conf, "customer") == {"number": "4711"}
 
 
+def test_a_machine_that_the_keeper_has_not_written_down_gets_nothing(
+    conf: paths.HarnessPaths, there: Path, tmp_path: Path
+) -> None:
+    """Whatever its own files say, and under whichever name it comes."""
+    key: dict[str, Any] = {"kind": "service-key", "fields": {"key": VALUE}, "shown": []}
+
+    def use() -> None:
+        with vault.using(conf, "map", what="look"):
+            pass
+
+    give(conf, "map", **key)
+    use()
+    host = there / "config/agent-harness/host.toml"
+    row, helper = host.read_text(), host.read_text().replace("[machines", "[helpers")
+    for text in ("", row.replace(".one]", ".two]"), f"{row}no_vault = true\n", helper, row + helper):  # fmt: skip
+        host.write_text(text)
+        for ask in (use, lambda: give(conf, "new", **key), lambda: vault.entries(conf)):
+            with refused("vault_machine_shut"):
+                ask()
+    host.write_text(row)
+    use()
+    # Another one that only takes the name gets nothing either: what shows who it is goes to the one that has the name.
+    real = tmp_path / "here/.local/bin/harness"
+    real.write_text(real.read_text().replace(f"{tmp_path}/state", f"{tmp_path}/real"))
+    (conf.state / "shared/secret.json").unlink()
+    (there / "state/agent-harness/shared/secrets.json").unlink()
+    with refused("vault_keeper_silent"):
+        use()
+    assert (tmp_path / "real/agent-harness/shared/secret.json").exists()
+    assert not (conf.state / "shared/secret.json").exists()
+
+
 @pytest.mark.parametrize("shell", ["sh"])
 @pytest.mark.parametrize("on_path", [False])
 def test_every_shell_and_every_place_of_the_harness_will_do(
     conf: paths.HarnessPaths, there: Path, tmp_path: Path, shell: str, on_path: bool
 ) -> None:
     """A shell that takes its commands from the same line as the question, and may read ahead of its command."""
+    assert vault.entries(conf) == []
     ssh = tmp_path / "bin/ssh"
     ssh.write_text(f"#!/bin/sh\nHOME={there} exec /bin/{shell}\n")
     conf.host_toml.write_text(conf.host_toml.read_text() + f"shell = '{shell}'\n")

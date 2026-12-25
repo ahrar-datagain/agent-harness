@@ -53,7 +53,12 @@ SAYS: Final[dict[str, str]] = {
     "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
     "vault_settings": "vault.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines] of host.toml; `users`"
     " and `never`, lists of claude, codex, antigravity, and for users also shell or any; and `take`, a list of card and chat.",
-    "vault_keeper_silent": "{machine}, which keeps the vault, did not answer.",
+    "vault_keeper_silent": "{machine}, which keeps the vault, did not answer, or it could not sign in to this machine to see which one"
+    " it is.",
+    "vault_machine_shut": "The machine that keeps the vault gives nothing to this one: [machines] of its host.toml doesn't name it, or"
+    " says `no_vault` for it, or this machine doesn't know yet what the others call it (`harness radar` there says it).",
+    "vault_unseen": "The machine that keeps the vault could not sign in to this one to see which one it is.",
+    "vault_seen_now": "The machine that keeps the vault has only now seen which one this is. Do the same again.",
     "vault_keeper_old": "The harness on {machine}, which keeps the vault, is older and doesn't know the question.",
     "vault_keeper_unknown": 'host.toml has no [machines.{machine}] there. docs/room.md shows the lines, under "Allow a machine".',
     "vault_keeper_has_one": "{machine} asks another machine itself: {keeper}. Name that one, or take `keeper` out of its vault.toml.",
