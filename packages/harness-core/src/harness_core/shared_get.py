@@ -115,16 +115,19 @@ def ask(
     found["got"] = got if get else None
     try:
         place = shared.place(config)
-        found["alone"] = not place
-        if not place and not get:
-            return None
-        asks = _Asks(ws, words)
-        if get:
-            for word in words:
-                _have(asks, word, got)
     except HarnessError as exc:
         why = f"host.toml here is wrong ({exc.code}), and says which machine it is"
         return {**found, "name": "The shared place", "why": why}
+    found["alone"] = not place
+    if not place and not get:
+        return None
+    try:
+        asks = _Asks(ws, words)
+        for word in words if get else ():
+            _have(config, asks, word, got)
+    except HarnessError as exc:
+        why = f"it could not be done here ({exc.code})"
+        return {**found, "name": "This list", "why": why}
     except shared.No as no:
         return {**found, "name": "This list", "why": str(no)}
     if place and place.here:
@@ -153,7 +156,7 @@ def ask(
                 found |= {**said, "cannot": asks.cannot}
                 _only_more(found["repos"], listed)
                 _one_meaning(asks, said, place.name, got)
-                left = _left(asks, said["repos"], got) if get else []
+                left = _left(config, asks, said["repos"], got) if get else []
                 if not left:
                     break
                 at, ends = left[0]
@@ -186,11 +189,9 @@ def _bring(
 ) -> None:
     """Add to `got` those of these commits that are here now, whole, also if the line breaks off after some of them. One at a
     time brings something into a repository."""
-    lock = shared.file(config, f"got-{digest(str(parity.store(repo)))}.lock")
-    files.ensure_private_dir(lock.parent, base=config.state)
-    with files.exclusive_lock(lock, timeout_s=LIMIT_S):
+    with _alone(config, repo, "getting", LIMIT_S):
         # Somebody else can have brought them in the meantime.
-        _keep(repo, ends, got)
+        _keep(config, repo, ends, got)
         left = {word: commit for word, commit in ends.items() if word not in got}
         if not left:
             return
@@ -201,10 +202,21 @@ def _bring(
             if anew or _whole(repo, "--all"):
                 raise
         finally:
-            _keep(repo, left, got, came=True)
+            _keep(config, repo, left, got, came=True)
             # Only one at a time is here, so every other name of this kind is left of one that was cut off.
             old = _names(repo, NEW).items()
             shared_git.update(repo, [f"delete {ref} {oid}" for ref, oid in old])
+
+
+@contextmanager
+def _alone(
+    config: paths.HarnessPaths, repo: Path, what: str, limit: float
+) -> Generator[None]:
+    """Only one at a time does this in a repository, from whichever of its folders."""
+    lock = shared.file(config, f"{what}-{digest(str(parity.store(repo)))}.lock")
+    files.ensure_private_dir(lock.parent, base=config.state)
+    with files.exclusive_lock(lock, timeout_s=limit):
+        yield
 
 
 @contextmanager
@@ -339,7 +351,7 @@ def _only_more(repos: Sequence[Row], listed: Row) -> None:
 
 
 def _left(
-    asks: _Asks, repos: Sequence[Row], got: dict[str, Row]
+    config: paths.HarnessPaths, asks: _Asks, repos: Sequence[Row], got: dict[str, Row]
 ) -> list[tuple[Row, dict[str, str]]]:
     """Each repository over there with the commits that are still to come from it. What a name stands for is known only
     now, so it can be here already."""
@@ -355,7 +367,7 @@ def _left(
             )
         name, commit = have[0]["repo"], _end(have[0], word)
         # harness: allow-loop-io the few commits that somebody has typed
-        _keep(asks.repos[name], {word: commit}, got)
+        _keep(config, asks.repos[name], {word: commit}, got)
         if word not in got:
             left.setdefault(name, (have[0], {}))[1][word] = commit
     return [*left.values()]
@@ -395,18 +407,25 @@ def _whole(repo: Path, commit: str) -> bool:
     return not _git(repo, *how).returncode
 
 
-def _have(asks: _Asks, word: str, got: dict[str, Row]) -> None:
+def _have(
+    config: paths.HarnessPaths, asks: _Asks, word: str, got: dict[str, Row]
+) -> None:
     """Add the commit to `got` if it is here already."""
     if len({known[word] for known in asks.here.values() if word in known}) > 1:
         raise shared.No(f"more than one repository here has a commit {word}")
     for name, known in asks.here.items():
         # harness: allow-loop-io only the repository that has it is asked further
         if word in known and word not in got:
-            _keep(asks.repos[name], {word: known[word]}, got)
+            _keep(config, asks.repos[name], {word: known[word]}, got)
 
 
 def _keep(
-    repo: Path, ends: Mapping[str, str], got: dict[str, Row], *, came: bool = False
+    config: paths.HarnessPaths,
+    repo: Path,
+    ends: Mapping[str, str],
+    got: dict[str, Row],
+    *,
+    came: bool = False,
 ) -> None:
     """Add to `got` those of these commits that are whole here. One that no name keeps gets one, before Git throws it away."""
     whole = {commit for commit in ends.values() if _whole(repo, commit)}
@@ -416,14 +435,18 @@ def _keep(
     with suppress(HarnessError, OSError, ValueError):
         line = who_has.published(repo)
     stay = (*_STAY, *([f"refs/remotes/{line}"] if line else []))
-    for commit in whole:
-        asked = ("for-each-ref", "--count=1", f"--contains={commit}", *stay)
-        # harness: allow-loop-io the few commits that somebody has typed
-        if not _git(repo, *asked).stdout:
-            # So one name stays for each line of work, however often somebody asks for its newest.
-            old = _names(repo, GOT, f"--merged={commit}").items()
-            orders = [f"delete {ref} {oid}" for ref, oid in old]
-            shared_git.update(repo, [f"update {GOT}{commit} {commit}", *orders])
+    # Git changes such names together or not at all. So nobody else changes one between the look at them and that. This is
+    # another lock than the one for a transfer: nobody waits minutes for that to hear that a commit is here.
+    with _alone(config, repo, "got", ANSWER_S):
+        for commit in whole:
+            asked = ("for-each-ref", "--count=1", f"--contains={commit}", *stay)
+            # harness: allow-loop-io the few commits that somebody has typed
+            if not _git(repo, *asked).stdout:
+                # So one name stays for each line of work, however often somebody asks for its newest.
+                old = _names(repo, GOT, f"--merged={commit}").items()
+                orders = [f"delete {ref} {oid}" for ref, oid in old]
+                shared_git.update(repo, [f"update {GOT}{commit} {commit}", *orders])
+        names = _names(repo, GOT)
     about = {"folder": str(repo), "name": "", "came": came}
     rows = {
         commit: {
@@ -435,7 +458,6 @@ def _keep(
     }
     got |= {word: rows[commit] for word, commit in ends.items() if commit in rows}
     # One of them can have another one in its history, also one from before. Then one name keeps both.
-    names = _names(repo, GOT)
     for row in got.values():
         if row["folder"] == str(repo):
             name = GOT + row["commit"]

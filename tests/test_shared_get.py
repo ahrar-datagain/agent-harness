@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, cast
 
@@ -435,6 +435,41 @@ def test_several_who_get_at_once_lose_nothing(world: World) -> None:
         world.one.git("rev-list", "--objects", "--quiet", commit)
     names = world.one.git("for-each-ref", "--format=%(objectname)", shared_get.GOT)
     assert commits[-1] in names
+
+
+def test_two_who_find_the_same_commit_at_the_same_moment_both_have_it(
+    world: World,
+) -> None:
+    """The second one comes after the first one has read which names go, and before it has changed them."""
+    at, first = beta(world)
+    _edit(at)
+    second = world.two.commits(at, "goes on")
+    git, config = world.one.git, world.one.config
+    git("fetch", "-q", str(world.two.root), second)
+    git("update-ref", shared_get.GOT + first, first)
+    world.one.here()
+    found: dict[str, Any] = {"repos": [], "unknown": []}
+
+    def get() -> Any:
+        return shared_get.ask(config, world.one.root, found, [second], True)
+
+    inside = cast(Any, shared_get)
+    names, other = inside._names, list[Any]()
+    with ThreadPoolExecutor(1) as pool:
+
+        def slow(repo: Path, area: str, *more: str) -> dict[str, str]:
+            known = names(repo, area, *more)
+            if more and not other:
+                other.append(pool.submit(get))
+                wait(other, 1)
+            return known
+
+        world.patch.setattr(shared_get, "_names", slow)
+        said = [get(), other[0].result()]
+    for one in said:
+        assert not one["why"] and one["got"][second]["name"] == shared_get.GOT + second
+    held = git("for-each-ref", "--format=%(refname)", shared_get.GOT)
+    assert held == shared_get.GOT + second
 
 
 def test_the_other_end_answers_only_what_it_was_asked(world: World) -> None:
