@@ -260,6 +260,16 @@ def test_c10_nobody_is_told_of_themselves() -> None:
     assert [*who_hears.of(found, X).passed] == [(X, "itself")]
 
 
+def test_c10_the_time_says_nothing_about_who_is_above_the_one_before() -> None:
+    found = world(
+        led={X: L, L: B},
+        heirs=[(80.0, B, P), (100.0, L, X)],
+        states=dict.fromkeys((X, B, P), "running"),
+    )
+    assert heard(who_hears.of(found, X, 90.0)) == (P, STEP)
+    assert who_hears.leads(found, X, 90.0) == P
+
+
 def test_c11_all_who_can_not_hear_it_are_passed_in_order() -> None:
     led = {X: L, L: K, K: P, P: B}
     states = {K: "cancelled", P: "completed", B: "interrupted"}
@@ -342,8 +352,9 @@ def test_c19_who_is_newer_than_the_list_is_not_settled(how: str) -> None:
         "was named": {"lines": [line(X, FAR, 5000)]},
         "began it": {"led": {X: FAR}, "noted": {X: 5000.0}},
     }[how]
-    before, after = (world(listed={"m2": at}, **more) for at in (4900.0, 5200.0))
+    before, just, after = (world(listed={"m2": at}, **more) for at in (4900.0, 5060.0, 5200.0))  # fmt: skip
     assert heard(who_hears.of(before, X)) == (FAR, UNKNOWN)
+    assert heard(who_hears.of(just, X)) == (FAR, UNKNOWN), "two clocks are never the same"  # fmt: skip
     assert [*who_hears.of(after, X).passed] == [(FAR, "settled")]
 
 

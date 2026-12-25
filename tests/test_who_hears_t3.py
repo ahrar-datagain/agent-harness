@@ -296,8 +296,9 @@ def test_who_is_above_a_lead_that_was_settled_before_anybody_looked(
         lead.on.thread(name, own=False, settledOverride="settled")
     two.look()
     lead.on.look()
-    assert who_hears.leads(seen(lead.on), (lead.on.id, "mcp:beta")) == (lead.on.id, ME)
     lead.on.meets(two)
+    for on in (lead.on, two):
+        assert who_hears.leads(seen(on), (lead.on.id, "mcp:beta")) == (lead.on.id, ME)
     lead.on.look()
     for on in (lead.on, two):
         lead.on.meets(two)
