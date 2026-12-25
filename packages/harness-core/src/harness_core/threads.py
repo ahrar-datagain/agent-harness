@@ -59,6 +59,13 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
+# A message that waits in the queue is the newest turn, but the one before it says whether the thread works. Only of a
+# thread that has not begun yet it is all there is.
+_LATEST: Final = f"""
+    coalesce((SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+               WHERE x.thread_id = o.thread_id AND x.status <> 'queued' ORDER BY x.ordinal DESC LIMIT 1),
+             (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
+"""
 # Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says
 # where it went.
 _OPEN: Final = f"""
@@ -73,8 +80,7 @@ _OPEN: Final = f"""
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
            r.status, r.requested_at, r.completed_at
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
-      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = (
-           SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id)
+      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}
 """
 _HEARD: Final = f"""
     SELECT m.thread_id, {_json("m", "senderThreadId")} here, {_json("m", "linkedSender.threadId")} there,

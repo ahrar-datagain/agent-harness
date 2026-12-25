@@ -104,6 +104,9 @@ the runtime gap.
    work before accepting. Follow the transfer checks below and the enrolled
    team's inspect/accept procedure. Use the host guide to settle the old
    thread only after confirmed transfer and with settlement authority.
+   The new lead runs `harness desk take-over THREAD` once, with the old
+   lead's ID, and `--at MACHINE` if that was elsewhere. Without it the
+   open questions and "don't"s stay on the old lead's desk.
 
 The advisory uses positive integers in the workspace's `[handoff]` table.
 Tune the initial values to local practice. They came from 19 h 48 min of

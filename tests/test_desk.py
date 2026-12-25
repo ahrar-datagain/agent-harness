@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.test_neighbours import Machine
+from tests.test_neighbours import Machine, stamp
 from tests.test_neighbours import another as another
 from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
@@ -90,6 +90,24 @@ def launched(on: Machine, name: str, title: str, by: str, machine: str = "") -> 
     )
 
 
+def gets(on: Machine, to: str, by: str, text: str) -> None:
+    """A thread gets a message with these words."""
+    said = {"text": text, "createdBy": "agent", "senderThreadId": f"mcp:{by}"}
+    on.sql(
+        "INSERT INTO orchestration_v2_projection_messages VALUES(?, ?, 'user', ?, ?)",
+        *(f"{to}{time.time_ns()}", f"mcp:{to}", stamp(time.time() + 1)),
+        json.dumps(said),
+    )
+
+
+def slow(on: Machine, wrong: float) -> None:
+    """Whatever answers there in an exchange has a wrong clock."""
+    does = f"import time; real = time.time; time.time = lambda: real() + {wrong}; import harness_cli, sys; sys.exit(harness_cli.main())"
+    (on.home / ".local/bin/harness").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(does)} "$@"\n'
+    )
+
+
 def ids(said: str) -> list[str]:
     return re.findall(r"desk (?:close|answer) ([0-9a-f]{6})", said)
 
@@ -148,9 +166,9 @@ def test_a_question_is_sent_and_shown_here_only_if_no_message_came(
     assert "ORDERS IS STUCK, 2 min ago: The server is gone" in lead.reads()
     assert lead.reads() == ""
     # The second time the message comes, and nothing repeats it.
-    writer.say("--stuck", "The disk is full")
-    lead.on.wrote("alpha", lead.on, "beta", time.time() + 1)
-    lead.on.look(time.time() + 2)
+    call = re.search(r"message=(\".*\")\)`", writer.say("--stuck", "The disk is full"))
+    assert call
+    gets(lead.on, "alpha", "beta", json.loads(call[1]))
     later(2 * MIN)
     assert lead.reads() == ""
     assert "The disk is full" in lead.run()
@@ -231,11 +249,7 @@ def test_the_clock_of_the_other_machine_changes_nothing(
     two = another("two")
     launched(two, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
     far = Desk(two, "gamma", capsys)
-    # Whatever answers there in an exchange has the wrong clock too.
-    does = f"import time; real = time.time; time.time = lambda: real() + {wrong}; import harness_cli, sys; sys.exit(harness_cli.main())"
-    (two.home / ".local/bin/harness").write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(does)} "$@"\n'
-    )
+    slow(two, wrong)
     later(wrong)
     [id_] = set(ids(far.say("Counts fit", "--stuck", "No disk")))
     two.look()
@@ -446,7 +460,9 @@ def test_a_dont_is_named_and_what_cannot_be_read_is_said(
     lead.on.here()
     [said] = desk.donts(state, ME)
     assert said.startswith("ORDERS says since 0 min: Don't release before the walk (`harness desk`, ")  # fmt: skip
-    assert desk.donts(state, "mcp:beta") == [] == desk.donts(state, "")
+    assert desk.donts(state, "mcp:beta") == [said], "its lead is above it"
+    lead.on.thread("other", own=False)
+    assert desk.donts(state, "mcp:other") == [] == desk.donts(state, "")
     lead.on.look()
     (at := neighbours.store(state)).write_bytes(b"no database" * 99)
     [said, more] = desk.donts(state, ME)

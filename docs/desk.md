@@ -24,8 +24,10 @@ harness desk                                                      # what your le
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
   something the lead relies on is wrong or must not happen yet. Say it with a line in one call, or alone.
 - **With `--word` say what you do until then,** and do it. Wait only if it can't be undone.
-- The answer to the command says whether there is anything to send. What can't wait goes out as a message as well, and a lead
-  that rests is woken by one. The call is printed, with `mode="auto"`: T3 refuses `steer` for a thread that rests.
+- The answer to the command says whether there is anything to send. What can't wait goes out as a message as well, and so does
+  what is ready, or a lead whose turn ends right then never reads it. A report goes out only if the lead rests. The call is
+  printed, with `mode="auto"`: T3 refuses `steer` for a thread that rests. Send the words as they are printed: the ID in them
+  says that this line has come, and it isn't shown a second time.
 - 300 letters at most. What needs more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
 - If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.
@@ -36,6 +38,7 @@ harness desk                                                      # what your le
 harness desk                      # what lies there: first what is open, then the lines
 harness desk answer ID "Yes"      # whoever asked reads it at their next step
 harness desk take UNIT ...        # dealt with. The next line of that unit comes back by itself
+harness desk take-over THREAD     # you lead in the place of that thread now
 ```
 
 Between two steps you read by yourself what is new:
@@ -43,13 +46,21 @@ Between two steps you read by yourself what is new:
 | What | When |
 | --- | --- |
 | A question, somebody who is stuck, a don't | At once, as a message. If none came within a minute, at your next step |
-| Lines | At the beginning of a turn, and then every 10 minutes at most, those that are ready first |
+| What is ready | At the next step, if no message has brought it |
+| Reports | At the beginning of a turn, and then every 10 minutes at most |
 
 What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
 dealt with. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
-**Landing and `harness candidate` name an open don't first and go on.** Nothing is blocked. If it can't be read whether
-there is one, they say that.
+**`harness land`, `harness work land` and `harness candidate` name an open don't and go on.** Nothing is blocked. If it can't
+be read whether there is one, they say that. It doesn't have to be your own desk: they name what lies with you or with a lead
+above you, and what anybody has said who works in the same repository. So whoever puts versions together hears it too, and a
+person at a shell.
+
+**When the lead changes, the new one runs `harness desk take-over THREAD` once,** with the ID of the one before, and
+`--at MACHINE` if that was elsewhere. All that lies there is theirs then, and whatever agents say to the old lead comes to
+them. `harness work handoff --lead` prints the command. The old lead sees in `harness desk` who leads now, and takes it back in
+the same way.
 
 ## The days it has to hold
 
@@ -59,6 +70,9 @@ there is one, they say that.
 | A turn of 40 minutes | Lines at a break. Nobody gets into one long command, T3 can't either |
 | A summary | What is open is in `harness desk`, not in the conversation |
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
+| Another thread leads from now on | `harness desk take-over` brings all of it, also what comes later |
+| A message waits in the lead's queue | The lead works all the same. Nobody is told that it rests |
+| The lead is on another machine, and what is known of it is old | A report wakes nobody. Its writer hears after 10 minutes if nobody has read it |
 | No connection between two machines | The line comes with the next exchange. What can't wait went out as a message |
 | A wrong label | A quiet line shows its text at the next break. So something urgent in it is seen, only later |
 | An agent without the command, or whose hooks nobody has trusted | It writes messages as always |

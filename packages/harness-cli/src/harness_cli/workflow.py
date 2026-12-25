@@ -1536,7 +1536,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(json.dumps({"ok": False, "code": exc.code, **exc.detail}))
         raise
     # Before anything lands. It stops nobody, and whoever lands decides.
-    donts = desk.donts(config.state, radar.current_actor().thread_id)
+    donts = desk.donts(config.state, radar.current_actor().thread_id, ws)
     if not opts.json:
         for told in donts:
             print(f"  [don't] {told}", flush=True)
@@ -3059,6 +3059,9 @@ def _run_work(
         else:
             if opts.lead:
                 print(f"Saved in harness state at {ho['saved_path']}")
+                with contextlib.suppress(HarnessError):
+                    machine, thread = desk.me()
+                    print(f"What agents say to you comes to the next lead once they run: `harness desk take-over {thread} --at {machine}`")  # fmt: skip
             print(ho["markdown"])
         return 0 if ho["ok"] else 3
 
@@ -3162,12 +3165,19 @@ def _run_work(
             "older": _older_comments,
             "ruleset": ruleset,
         }
+        donts: list[str] = []
         if action == "land":
+            # Before anything is closed. It stops nobody, and whoever lands decides.
+            donts = desk.donts(config.state, actor.thread_id, ws)
+            for told in donts if not as_json else ():
+                print(f"  [don't] {told}", flush=True)
             kwargs["landed_sha"] = opts.landed_sha
             kwargs["landed_repo"] = opts.landed_repo
         res = _ticket_call(
             action, as_json, ruleset, lambda: fn(config, ws, actor, **kwargs)
         )
+        if action == "land":
+            res["donts"] = donts
         watchdog.command_result(config, ws, actor, "work " + action, res)
         decided = cast(dict[str, Any], res.get("decision") or {})
         main = cast(dict[str, str], decided.get("main_folder") or {})

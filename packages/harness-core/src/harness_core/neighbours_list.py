@@ -315,11 +315,16 @@ def _desk(said: Any) -> Row:
         what, (seen, over, text_, first) = both
         return _id(what), [_time(seen), _time(over), _texts(400)(text_), _time(first)]
 
+    def heir(both: Any) -> list[Any]:
+        old, new, at = both
+        return [_addresses(old), _addresses(new), _time(at)]
+
     with suppress(*ODD):
         return {
             "lines": _those(said["lines"], line),
             "asks": _those(said["asks"], ask),
             "marks": dict(_those([*said["marks"].items()], mark)),
+            "heirs": _those(said.get("heirs", []), heir),
         }
     return {}
 

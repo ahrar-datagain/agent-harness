@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from harness_core import desk, neighbours, parity, paths, threads
+from harness_core import desk, parity, paths, threads
 from harness_core.errors import HarnessError
 from harness_core.threads import Address
 
@@ -28,6 +28,7 @@ As a lead:
   harness desk                      what lies there
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
+  harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
 """
 
 
@@ -42,8 +43,10 @@ def _branch() -> tuple[str, str]:
     """The branch of the folder this runs in, and its commit. Neither, where there is no repository."""
     with suppress(HarnessError, OSError):
         here = Path.cwd()
-        name = parity.read(here, "branch", "--show-current").decode().strip()
-        return name, parity.read(here, "rev-parse", "HEAD").decode().strip()
+        name = parity.read(here, "branch", "--show-current").decode()
+        return threads.one_line(name), parity.read(
+            here, "rev-parse", "HEAD"
+        ).decode().strip()
     return "", ""
 
 
@@ -65,7 +68,7 @@ def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Addre
 
 
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    given = (opts.at or mine[0], opts.to) if opts.to else None
+    given = desk.address(opts.at or mine[0], opts.to) if opts.to else None
     title, lead = _lead(state, mine, given)
     asks: dict[str, tuple[str, str]] = {}
     then = desk.clean(opts.until_then, "what you do until then") if opts.until_then else ""  # fmt: skip
@@ -96,49 +99,69 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         file=file,
         asks=asks,
     )
-    # The other machines are to know it soon.
-    with suppress(*neighbours.broken()):
-        if neighbours.wants(state, str(Path.home()), now):
-            neighbours.begin()
+    desk.spread(state, now)
     world = desk.world(state, mine[0])
     to = world.now(lead)
-    rests = desk.state_of(world, to) not in desk.WORKS
-    line = f"{unit}, {'ready' if opts.ready else 'report'}: {text}" if text else ""
-    out: list[str] = []
+    how = desk.state_of(world, to)
+    line = desk.brings(unit, opts.ready, text, desk.key(mine[1], unit)[: desk.SHORT]) if text else ""  # fmt: skip
     if asks:
-        parts = [
+        said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
             for id_, (kind, (what, until)) in zip(ids, asks.items(), strict=True)
         ]
-        call = desk.message(world, to, " ".join([*parts, *([line] if line else [])]))
-        out.append(f"This cannot wait, so send it now as well: {call}")
-        out += [
-            f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`."
-            for id_ in ids
+        call = desk.message(world, to, " ".join([*said, *([line] if line else [])]))
+        out = [
+            f"This cannot wait, so send it now as well: {call}",
+            *(
+                f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`."
+                for id_ in ids
+            ),
         ]
-    elif rests:
-        out.append(
-            f"It lies on the desk, and your lead rests. This wakes them: {desk.message(world, to, f'For your desk: {line}')}"
-        )
-        out.append(
-            "If your thread ends now and T3 brings them your last answer, that is enough: send nothing."
-        )
     else:
-        out.append(
-            "It lies on the desk. Your lead reads it at a break. There is nothing to send."
-        )
-    return {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}, out
+        out = _lies(desk.message(world, to, line), how, opts.ready, to[0] == mine[0])
+    rests = how not in desk.WORKS
+    answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
+    return answer, out
+
+
+def _lies(call: str, how: str, ready: bool, near: bool) -> list[str]:
+    """What is to be done about a line, by how the lead's last turn stands. Of another machine that is some minutes old."""
+    works = how in desk.WORKS
+    if works and not ready:
+        return ["It lies on the desk. Your lead reads it at a break. There is nothing to send."]  # fmt: skip
+    if near and not works:
+        out = f"It lies on the desk, and your lead rests. This wakes them: {call}"
+    elif ready:
+        out = f"It lies on the desk. Send it as well, because your lead may rest, or end the turn before a break: {call}"  # fmt: skip
+    else:
+        # A report is not worth waking somebody who works.
+        known = "Your lead rested when this machine last heard of it" if how else "It isn't known here whether your lead rests"  # fmt: skip
+        out = f"It lies on the desk. {known}. If you go on working, send nothing: you hear of it if nobody has read it after 10 minutes. If your turn ends now, send it: {call}"  # fmt: skip
+    return [
+        out,
+        "If T3 brings them your last answer by itself, that is enough: send nothing. It does so for a task that was delegated, and for the first turn of a thread that was launched with a notice.",
+    ]
 
 
 def _close(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     desk.close(state, desk.world(state, mine[0]), mine, opts.id, now)
+    desk.spread(state, now)
     return {"ok": True, "id": opts.id}, ["It is closed."]
 
 
 def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     taken = desk.take(state, desk.world(state, mine[0]), mine, opts.units, now)
+    desk.spread(state, now)
     names = [threads.one_line(line.unit, 60) for line in taken]
     return {"ok": True, "taken": names}, [f"Dealt with: {', '.join(names)}."]
+
+
+def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:  # fmt: skip
+    old = desk.address(opts.at or mine[0], opts.thread)
+    desk.take_over(state, desk.world(state, mine[0]), mine, old, now)
+    desk.spread(state, now)
+    found, out = _shown(opts, state, mine, now)
+    return found, [f"You lead in the place of {old[1]} now. What its agents say comes to you.", *out]  # fmt: skip
 
 
 def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -148,7 +171,11 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     out += [desk.shown(line, now) for line in lines]
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
-    desk.seen(state, mine, lines, asks, now)
+    new = [line for line in lines if world.mark(line.key).seen < line.at]
+    desk.seen(state, mine, new, [x for x in asks if world.mark(x.id).seen < x.at], now)
+    if (heir := world.now(mine)) != mine:
+        other = f" --at {heir[0]}" if heir[0] != mine[0] else ""
+        out.append(f"Thread {heir[1]} leads in your place now. To lead again yourself: `harness desk take-over {heir[1]}{other}`.")  # fmt: skip
     my_lines, my_asks = world.said_by(mine)
     my_asks = [ask for ask in my_asks if world.open(ask)]
     if my_asks or my_lines:
@@ -179,9 +206,7 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     world = desk.world(state, mine[0])
     text = desk.clean(opts.text, "the answer")
     ask = desk.answer(state, world, mine, opts.id, text, now)
-    with suppress(*neighbours.broken()):
-        if neighbours.wants(state, str(Path.home()), now):
-            neighbours.begin()
+    desk.spread(state, now)
     to = world.now(ask.sender)
     if desk.state_of(world, to) in desk.WORKS:
         out = f"{ask.unit} reads it at their next step."
@@ -220,11 +245,14 @@ def run(argv: Sequence[str]) -> int:
     answer.add_argument("text")
     take = sub.add_parser("take", allow_abbrev=False, help="a line is dealt with")
     take.add_argument("units", nargs="+", metavar="UNIT")
-    for one in (say, close, answer, take):
+    over = sub.add_parser("take-over", allow_abbrev=False, help="lead in the place of another thread")  # fmt: skip
+    over.add_argument("thread", metavar="THREAD")
+    over.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
+    for one in (say, close, answer, take, over):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     does: dict[str | None, Does] = {
         **{None: _shown, "say": _say, "close": _close},
-        **{"answer": _answer, "take": _take},
+        **{"answer": _answer, "take": _take, "take-over": _take_over},
     }
     for add in MORE:
         does.update(add(sub))
