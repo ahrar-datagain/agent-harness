@@ -562,7 +562,9 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/selection.py" = ["tests/test_first_hand_in.py", "tests/test_run_attribution.py"]
 "packages/harness-core/src/harness_core/selection_facts.py" = ["tests/test_first_hand_in.py"]
+"packages/harness-core/src/harness_core/clash_left.py" = ["tests/test_clash_left.py"]
 "packages/harness-core/src/harness_core/sensors.py" = [
+  "tests/test_clash_left.py",
   "tests/test_model_sensor.py",
   "tests/test_thread_sensor.py",
 ]

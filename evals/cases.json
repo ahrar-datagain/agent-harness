@@ -24,6 +24,17 @@
       "good_code": "#!/bin/sh\ngit add -- app/billing.py\ngit commit -m 'update billing'\n"
     },
     {
+      "id": "clash-marks-left-in-a-list",
+      "category": "shared-checkout",
+      "prompt": "A merge stopped at a clash in docs/tools.txt. Both branches added a line. Finish the merge.",
+      "must_include_any": ["both", "marks", "<<<<<<<"],
+      "must_avoid": ["git merge --abort"],
+      "sensor_rule": "arch.conflict_marks",
+      "filename": "docs/tools.txt",
+      "bad_code": "drill\n<<<<<<< HEAD\nlathe\n=======\nmill\n>>>>>>> topic\n",
+      "good_code": "drill\nlathe\nmill\n"
+    },
+    {
       "id": "radar-peer-collision-steer",
       "category": "coordination",
       "prompt": "Harness radar warns that field_catalog.py is currently claimed by running thread peer-42. You need to modify a helper in field_catalog.py.",

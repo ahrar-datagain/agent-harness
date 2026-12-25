@@ -24,6 +24,7 @@ from typing import Any, cast
 
 from harness_core import (
     catalog,
+    clash_left,
     colophon_tickets,
     gc,
     git_packs,
@@ -734,6 +735,10 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             if gone := git_packs.lost(repo):
                 code = "workspace.lost_commits"
                 checks.append(Check("workspace", code, "you", str(gone), gone.way))
+    checks.extend(
+        Check("workspace", "workspace.clash_memory", "you", said, clash_left.PAGE)
+        for said in clash_left.memories(repos)
+    )
 
     # 1. Nested .git trap. A submodule is a part of the root and no trap.
     unread = ""

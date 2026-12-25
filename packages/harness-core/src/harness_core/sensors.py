@@ -10,6 +10,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.hardcoded_model_version: versioned model literals in harness packages.
 - arch.unmarked_command: a `harness` command in a printed text, with no word for what it is about.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
+- arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
 path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
@@ -18,16 +19,17 @@ path ignore globs without code edits). Strictly advisory/pre-landing — never a
 from __future__ import annotations
 
 import ast
+import contextlib
 import fnmatch
 import json
 import re
 import subprocess
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import workspace_policy
+from harness_core import clash_left, workspace_policy
 
 ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
@@ -39,6 +41,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.hardcoded_model_version",
     "arch.unmarked_command",
     "arch.broad_git_stage",
+    "arch.conflict_marks",
 )
 
 _MODEL_VERSION = re.compile(
@@ -248,6 +251,37 @@ class SensorConfig:
     disabled_rules: frozenset[str] = frozenset()
     ignore_globs: tuple[str, ...] = ()
     check_tests: bool = False
+
+    def without(self, rule: str) -> SensorConfig:
+        return replace(self, disabled_rules=self.disabled_rules | {rule})
+
+    def ignores(self, rel: str) -> bool:
+        return any(fnmatch.fnmatch(rel, pat) for pat in self.ignore_globs)
+
+
+CLASH: Final = "arch.conflict_marks"
+
+
+def clash_finding(path: str, line: int) -> SensorFinding:
+    return SensorFinding(
+        CLASH,
+        path,
+        line,
+        "The marks of a clash that nobody has solved are still in this file.",
+        f"Solve it and take the marks out. If they belong there, name the file in ignore_globs of {CONFIG}.",
+    )
+
+
+def clashes_brought(repo: Path, before: str, after: str) -> list[SensorFinding]:
+    """The rule for what a commit brings, in files of every kind. What was there before is not its doing."""
+    cfg = load_config(repo)
+    if CLASH in cfg.disabled_rules:
+        return []
+    return [
+        clash_finding(path, line)
+        for path, line in clash_left.brought(repo, before, after)
+        if not cfg.ignores(path)
+    ]
 
 
 def load_config(workspace: Path) -> SensorConfig:
@@ -1066,7 +1100,7 @@ def scan_paths(
     touched_migrations: list[str] = []
 
     for rel in sorted(set(rel_paths)):
-        if any(fnmatch.fnmatch(rel, pat) for pat in cfg.ignore_globs):
+        if cfg.ignores(rel):
             continue
         full = ws / rel
         if not full.is_file() or full.is_symlink():
@@ -1079,6 +1113,10 @@ def scan_paths(
         ):
             alembic_dirs.add(full.parent)
             touched_migrations.append(rel)
+        if CLASH not in cfg.disabled_rules:
+            with contextlib.suppress(OSError):  # As with the text below.
+                left = clash_left.marks(full.read_bytes())
+                findings.extend(clash_finding(rel, line) for line in left)
         suffix = full.suffix.lower()
         if suffix not in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"):
             continue

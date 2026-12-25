@@ -1821,7 +1821,7 @@ def snapshot(
         if include_scratch
         else []
     )
-    from harness_core import git_packs, migration_view, neighbours, pulls
+    from harness_core import clash_left, git_packs, migration_view, neighbours, pulls
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
@@ -1886,6 +1886,9 @@ def snapshot(
         "leftovers": inventory,
         # Also of one that could not be read: a missing commit can be the reason.
         "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
+        "clash_memories": clash_left.memories(
+            [Path(r["path"]) for r in inventory["repos"]]
+        ),
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
         "around_missing": [
@@ -1973,6 +1976,7 @@ def format_radar_text(data: dict[str, Any]) -> str:
     for issue in inventory.get("issues", []):
         lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
     lines.extend(f"MISSING COMMIT {one}" for one in data.get("lost_commits", []))
+    lines.extend(data.get("clash_memories", []))
     repos = cast(list[dict[str, Any]], data["repos"])
     if repos:
         lines.append("Repos: " + " | ".join(_format_repo_chip(r) for r in repos))
@@ -2180,6 +2184,7 @@ def build_brief(
     if wrong := line_versions.trouble(config):
         reminders.append(wrong)
 
+    reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
     if data.get("checkout", "root") == "root":
@@ -2958,7 +2963,9 @@ def _scan_post_edit_whispers(
         return "", [], {}
 
     known = partial(migration_view.headers, config.state)
-    findings = sensors.scan_paths(ws, scannable, known=known)
+    # Whoever solves a clash saves the file with the other ones still marked.
+    cfg = sensors.load_config(ws).without(sensors.CLASH)
+    findings = sensors.scan_paths(ws, scannable, config=cfg, known=known)
     by_path: dict[str, list[Any]] = {}
     for f in findings:
         by_path.setdefault(f.path, []).append(f)

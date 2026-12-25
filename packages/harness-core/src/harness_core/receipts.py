@@ -68,6 +68,7 @@ HIGH_CONFIDENCE_SENSOR_RULES: Final[frozenset[str]] = frozenset(
         "arch.n_plus_one_loop",
         "arch.hardcoded_customer_branch",
         "arch.broad_git_stage",
+        "arch.conflict_marks",
     }
 )
 

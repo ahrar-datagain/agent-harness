@@ -1096,13 +1096,21 @@ def _fetch_content(repo: Path, source: str) -> str:
 
 
 def _scan_commit_sensors(
-    repo: Path, source_sha: str, changed_files: list[str]
+    repo: Path, target_sha: str, source_sha: str, changed_files: list[str]
 ) -> tuple[list[dict[str, Any]], str]:
     """Run AST sensors on existing committed files from `source_sha` via one batched `git archive` call.
+
+    The marks of a clash are looked for in every file, and only in what is not on `target_sha` already.
 
     Returns `(findings, scan_error)`. Distinguishes scanner failures from clean scans so deleted files
     or archive errors can never silently bypass verification.
     """
+    try:
+        clashes = [
+            f.to_dict() for f in sensors.clashes_brought(repo, target_sha, source_sha)
+        ]
+    except HarnessError as exc:
+        return [], f"Git could not compare {source_sha[:12]} ({exc.code})."
     scannable = [
         p
         for p in changed_files
@@ -1110,7 +1118,7 @@ def _scan_commit_sensors(
         in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
     ]
     if not scannable:
-        return [], ""
+        return clashes, ""
 
     # Filter out paths deleted in `source_sha` so `git archive` never fails with exit 128 on deleted files!
     ls = _run_git(repo, ["ls-tree", "-r", "--name-only", source_sha, "--", *scannable])
@@ -1121,7 +1129,7 @@ def _scan_commit_sensors(
         )
     existing_scannable = [ln.strip() for ln in ls.stdout.splitlines() if ln.strip()]
     if not existing_scannable:
-        return [], ""
+        return clashes, ""
 
     # Include touched Alembic/migrations directories so multi-head analysis sees the full dir.
     archive_paths: set[str] = set(existing_scannable)
@@ -1168,9 +1176,9 @@ def _scan_commit_sensors(
                 [],
                 f"failed to extract archive for AST scan on {source_sha[:12]}: {exc}",
             )
-        config = sensors.load_config(repo)
+        config = sensors.load_config(repo).without(sensors.CLASH)
         found = sensors.scan_paths(root, existing_scannable, config=config)
-        return [f.to_dict() for f in found], ""
+        return clashes + [f.to_dict() for f in found], ""
 
 
 def _state(
@@ -2920,7 +2928,7 @@ def land_branch(
     sensor_findings, sensor_scan_error = (
         ([], "")
         if absent
-        else _scan_commit_sensors(repo, left or source_sha, comes.changes)
+        else _scan_commit_sensors(repo, target_sha, left or source_sha, comes.changes)
     )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.

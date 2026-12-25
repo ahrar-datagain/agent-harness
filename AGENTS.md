@@ -90,6 +90,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/shared_get.py` — A commit from another machine, by its number: ask the shared place, bring it here, prove that it is whole (`shared_give.py`: the other end, which decides who gets what)
 - `packages/harness-core/src/harness_core/reach.py` — Relatives of the changed places, found by the rare names in the code. Its figures are measured, and whoever changes the order measures again
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
+- `packages/harness-core/src/harness_core/clash_left.py` — What is left of a clash: marks in a file, and answers that Git fills in unasked
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)
@@ -123,6 +124,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Every commit on one machine for all, what it is called there and who may take it: [docs/commits.md](docs/commits.md)
 - Commits that Git loses while several fetch, and why to fetch with a name: [docs/git-packs.md](docs/git-packs.md)
 - The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)
+- What is left of a clash: marks in a file, and answers that Git fills in unasked: [docs/clashes.md](docs/clashes.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 

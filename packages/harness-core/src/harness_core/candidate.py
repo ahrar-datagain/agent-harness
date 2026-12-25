@@ -21,6 +21,7 @@ from harness_core import (
     paths,
     radar,
     receipts,
+    sensors,
     work,
     workspace_policy,
 )
@@ -1157,6 +1158,21 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
     }
 
 
+def _no_clash_left(repos: dict[str, Path], member: Member) -> None:
+    """Whoever builds on a unit gets its files. A clash that is only marked is not solved."""
+    for key, source in member.sources.items():
+        # harness: allow-loop-io one question for each repository
+        left = sensors.clashes_brought(repos[key], source.parent, source.tip)
+        if left:
+            places = ", ".join(f"{f.path}:{f.line}" for f in left[:3])
+            more = f" and {len(left) - 3} more" if len(left) > 3 else ""
+            raise work.LocalRefusal(
+                "candidate_clash_left",
+                f"{member.unit} still has the marks of a clash in {key}: {places}{more}."
+                f" {left[0].fix} Commit it and hand in again.",
+            )
+
+
 def locate(
     config: paths.HarnessPaths, workspace: Path
 ) -> tuple[Store, dict[str, Path]]:
@@ -1412,6 +1428,8 @@ def run(
                     raise HarnessError("candidate_changed")
                 store.refs(old, "prune")
         return _answer(old, preview=not writing) | notes
+    if action in ("accept", "preview"):
+        _no_clash_left(repos, next(m for m in members if m.unit == unit))
     with ExitStack() as stack:
         targets: dict[str, Path] = {}
         for key in proposed.base:

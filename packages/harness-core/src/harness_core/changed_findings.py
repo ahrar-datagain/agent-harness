@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import parity, radar, receipts, sensors
+from harness_core import clash_left, parity, radar, receipts, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
 from harness_core.leak.model import BlobRef, Match
@@ -245,7 +245,8 @@ def _sensor_rows(
     nodes: dict[str, dict[int, list[str]]] = {}
     for finding in sensors.scan_paths(root, files, config=cfg):
         path = finding.path
-        if finding.rule.startswith("arch.alembic"):
+        # A file with such marks need not be Python, nor text that can be read.
+        if finding.rule.startswith("arch.alembic") or finding.rule == sensors.CLASH:
             signature = finding.message
         else:
             if path not in sources:
@@ -569,10 +570,14 @@ def compare(
                     )
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
+                marked = {
+                    p for p in selected if clash_left.marks((repo / p).read_bytes())
+                }
                 source_prior = {
                     name: ref
                     for name, ref in prior.items()
-                    if name.endswith(
+                    if name in marked
+                    or name.endswith(
                         (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
                     )
                 }
