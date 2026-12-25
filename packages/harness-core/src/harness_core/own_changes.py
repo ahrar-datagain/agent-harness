@@ -222,6 +222,8 @@ def loose(
     """What is in no commit yet: when each file was changed, and its places, each with the mark of its content.
 
     `store` is where Git keeps what belongs to all checkouts of the repository."""
+    from harness_core import parity
+
     raw = ask(
         checkout,
         *("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "-uall"),
@@ -236,6 +238,8 @@ def loose(
             rows[path] = row[:4]
     if not rows:
         return {}
+    if head.endswith(" (initial)") and parity.stands_on_damaged(checkout):
+        raise HarnessError("branch_unreadable")
     at: Places = {}
     if tracked := {path: kind for path, kind in rows.items() if kind[0] != "?"}:
         if any(path.endswith(".gitattributes") for path in rows):

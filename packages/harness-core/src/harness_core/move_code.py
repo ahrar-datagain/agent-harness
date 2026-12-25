@@ -138,6 +138,8 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
         raise No(f"{repo.name} is in the middle of {half}. Finish it or end it first.")
     commit = run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
     if not commit:
+        if own := _damaged(repo, lambda ref: ref == parity.stands_on(repo)):
+            raise No(f"{own[0]}. Then it can go along.")
         raise No(f"{repo.name} has no commit yet, so it can't go along.")
     branch = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     name = home.name if kind == "one" else repo.name
@@ -320,6 +322,13 @@ def is_named_after(ref: str, own: Iterable[str]) -> bool:
     return any(_spelled(one) in _spelled(ref) for one in own if one)
 
 
+def _damaged(repo: Path, wanted: Callable[[str], bool]) -> list[str]:
+    """How each of these names comes back that is here and that Git cannot read."""
+    broken: dict[str, parity.Way] = {}
+    parity.ref_inventory(repo, broken=broken)
+    return [f"{repo.name}: {way}" for ref, way in broken.items() if wanted(ref)]
+
+
 def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
     """What only this machine holds of a repository and nobody has mentioned, in one line for each kind.
 
@@ -346,6 +355,10 @@ def stays(row: Mapping[str, Any], own: Sequence[str]) -> list[str]:
     said = [
         f"{name}: the submodule {one.relative_to(repo)} comes there empty, until `git submodule update --init`"
         for one in submodules(repo)
+    ]
+    said += [
+        f"{one}. Until then it stays here"
+        for one in _damaged(repo, lambda ref: is_named_after(ref, own))
     ]
     if kept := [ref for ref, one in mine.items() if one in alone]:
         said.append(

@@ -210,6 +210,11 @@ radar` names it with the reason, and its threads stay in the list with the time 
 A repository or a folder in which Git fails is left alone in the same way. What was last read of it goes on, and `harness
 radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
 
+**If the file of a branch is damaged**, for example empty after the power went off, its thread keeps the changes that it
+had. Git itself then calls every file in that folder new, and none of that counts. `harness radar` names the folder with
+`branch_unreadable`. In the folder itself `harness brief` and `harness radar` have the command that
+[brings the branch back](parity.md).
+
 **From an edit on one machine until a thread on another one can know it: a few seconds in a repository of ordinary
 size, and about ten where a look is expensive.** Measured between three machines at a load of 35 to 55, with a small
 invented repository: half within 0.2 seconds, or 6 seconds with a very busy machine, and at most 16. In a workspace

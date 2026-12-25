@@ -1,8 +1,10 @@
 """The file of a branch or a line is damaged, for example empty after the power went off. Git leaves such a name out of
 every list. That is not the same as a name that isn't there, and whoever decides something must not take it for that."""
 
+import json
 import os
 import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,9 @@ from harness_core import (
     candidate,
     land,
     landings,
+    move_code,
+    move_there,
+    neighbours_list,
     own_changes,
     parity,
     paths,
@@ -21,11 +26,13 @@ from harness_core import (
     radar,
     strict_verification,
     ui_proof,
+    unit_board,
     work,
     work_scope,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.neighbours import CLASH
 
 from .check_who_has import ACTOR as AUTHOR
 from .check_who_has import Day
@@ -641,3 +648,162 @@ def test_where_no_log_says_where_it_stood_the_last_list_goes_on(one: Machine) ->
     )
     file.write_bytes(was)
     assert holds(one, 3 * ALL_S) == {"alpha": ["total"], "beta": ["other"]}
+
+
+def why(machine: Machine) -> str:
+    return " ".join(machine.seen()["machines"][0]["unread"])
+
+
+@pytest.mark.parametrize("log", [True, False], ids=["with a log", "without one"])
+def test_a_thread_whose_branch_is_damaged_keeps_its_changes_and_no_others(
+    one: Machine, log: bool
+) -> None:
+    """Git calls every file in its folder new. So first the thread had no change any more, and soon all files."""
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.edits(a, "found = 0", "found = 7")
+    one.commits(a, "of alpha")
+    one.edits(a, "found = 1", "found = 8")
+    one.edits(b, "{}", "[]", "words.json")
+    was = {"alpha": ["other", "total"], "beta": []}
+    assert holds(one) == was and not why(one)
+    file = hurts(one.root, "refs/heads/alpha")
+    kept = file.parents[2] / "logs/refs/heads/alpha"
+    said = parity.unreadable(a) if log else ""
+    if not log:
+        kept.unlink()
+    for later in (0, ALL_S, 4 * ALL_S, 9 * ALL_S):
+        one.ask(a)
+        assert holds(one, later) == was
+        (row,) = [
+            row
+            for row in neighbours_list.listing(one.config.state, None, 0)["threads"]
+            if row["thread"] == "mcp:alpha"
+        ]
+        assert set(row["changes"]["project"]) == {"app.py"}
+        assert "could not read alpha of project (branch_unreadable)" in why(one)
+    assert not one.told("beta")
+    if log:
+        mends(said)
+        one.edits(a, "found *= row", "found += 2 * row")
+        assert holds(one, 30 * ALL_S) == was and not why(one)
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["", "in another folder"])
+def test_what_a_damaged_branch_made_is_known_to_whoever_looks_for_the_first_time(
+    one: Machine, again: bool
+) -> None:
+    a = one.thread("alpha")
+    one.edits(a, "found = 0", "found = 7")
+    one.commits(a, "of alpha")
+    if again:
+        # Now only the log of the branch says that it was made there.
+        one.git("worktree", "remove", "--force", str(a))
+        one.git("worktree", "add", "-q", str(a), "alpha")
+    hurts(one.root, "refs/heads/alpha")
+    assert holds(one) == {"alpha": ["total"]}
+
+
+def test_a_new_branch_without_a_commit_is_not_a_damaged_one(one: Machine) -> None:
+    a = one.thread("alpha")
+    one.edits(a, "found = 0", "found = 7")
+    one.commits(a, "of alpha")
+    assert holds(one)["alpha"] == ["total"]
+    one.git("switch", "-q", "--orphan", "fresh", at=a)
+    (a / "own.py").write_text("x = 1\n")
+    one.ask(a)
+    assert holds(one, ALL_S)["alpha"] == [] and not why(one)
+
+
+def test_a_damaged_branch_does_not_keep_others_from_hearing_of_a_clash(
+    one: Machine,
+) -> None:
+    a, b, third = (one.thread(name) for name in ("alpha", "beta", "gamma"))
+    one.edits(third, "found = 0", "found = 5")
+    one.look()
+    hurts(one.root, "refs/heads/gamma")
+    one.edits(a, "found = 0", "found = 7")
+    one.edits(b, "found = 0", "found = 9")
+    for later in (0, ALL_S):
+        one.look(time.time() + later)
+    found = {
+        thing["peer"]: thing.get("lines") for thing in one.seen("alpha")["overlaps"]
+    }
+    assert {who.rpartition(":")[2]: lines for who, lines in found.items()} == {
+        "beta": CLASH,
+        "gamma": "",
+    }
+
+
+# ---- Whoever else only shows ----------------------------------------------------------------------------------------------
+
+
+def test_the_board_names_what_it_cannot_measure(day: Day) -> None:
+    for ref in ("refs/heads/third", QA):
+        hurts(day.root, ref)
+    board = unit_board.observe(day.config, day.root)
+    named = [i["scope"] for i in board["unknowns"] if i["reason"] == "name_unreadable"]
+    assert sorted(named) == ["repo/origin/qa", "repo/third"]
+    said = unit_board.render(board)
+    assert "  ? repo/third tip name_unreadable" in said
+    assert "How a branch comes back that Git cannot read: harness radar" in said
+    assert str(day.root) not in said + json.dumps(board)
+    assert any(unit["branch"] == "mine" for unit in board["units"])
+    # The line it would use is still that one, and not the next.
+    assert board["repos"][0]["remote"] == "origin/qa"
+
+
+@pytest.mark.parametrize("line", [LINE, QA])
+def test_the_board_does_not_call_a_damaged_line_wrong(day: Day, line: str) -> None:
+    git(day.root, "update-ref", QA, "main")
+    name = line.removeprefix(parity.REMOTE)
+    (day.root / ".harness.toml").write_text(f'[parity]\nline = "{name}"\n')
+    hurts(day.root, line)
+    board = unit_board.observe(day.config, day.root)
+    reasons = {i["reason"] for i in board["unknowns"]}
+    assert "name_unreadable" in reasons and "invalid_remote_line" not in reasons
+    # And nothing is measured against another one in its place.
+    (header,) = board["repos"]
+    assert header["remote"] == name and not header["comparison_head"]
+
+
+def test_a_thread_that_moves_hears_what_is_damaged(day: Day) -> None:
+    folder = day.at / "mine"
+    row = move_code.describe(folder, "one")
+    hurts(day.root, "refs/heads/third")
+    assert not [one for one in move_code.stays(row, ["mine"]) if "third" in one]
+    (said,) = [one for one in move_code.stays(row, ["third"]) if "third" in one]
+    assert said.startswith("mine: Git cannot read the branch third: `mv ")
+    assert said.endswith("` brings it back. Until then it stays here")
+    hurts(day.root, "refs/heads/mine")
+    with pytest.raises(move_there.No, match="Git cannot read the branch mine") as no:
+        move_code.describe(folder, "one")
+    mends(str(no.value))
+    assert move_code.describe(folder, "one") == row
+
+
+def test_a_damaged_stash_comes_back_from_its_log(day: Day) -> None:
+    (day.root / "item").write_text("open")
+    git(day.root, "stash", "-q")
+    stood = git(day.root, "rev-parse", "stash")
+    hurts(day.root, "refs/stash")
+    _, way = issues(day)["parity_name_unreadable"]
+    mends(way)
+    assert git(day.root, "rev-parse", "stash") == stood
+
+
+def test_a_thread_hears_first_that_its_own_branch_is_damaged(day: Day) -> None:
+    folder = day.at / "mine"
+    hurts(day.root, "refs/heads/third")
+    said, _ = radar.build_brief(day.config, folder, self_thread="author")
+    assert "Git cannot read" not in said and "name_unreadable=1" in said
+    file = hurts(day.root, "refs/heads/mine")
+    said, _ = radar.build_brief(day.config, folder, self_thread="author")
+    (line,) = [
+        one for one in said.splitlines() if "Git cannot read the branch mine" in one
+    ]
+    assert f": `mv {file} " in line and line.endswith("` brings it back.")
+    # In the root as well, whatever it follows.
+    hurts(day.root, "refs/heads/main")
+    said, _ = radar.build_brief(day.config, day.root, self_thread="author")
+    assert "Git cannot read the branch main: `mv " in said
+    assert "Git cannot read the branch mine" not in said

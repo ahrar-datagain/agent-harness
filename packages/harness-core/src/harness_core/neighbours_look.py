@@ -315,6 +315,17 @@ def _repository(
         for tree in parity.worktrees(main)
         if "prunable" not in tree
     ]
+    # A branch that Git cannot read counts from where it stood last.
+    lost = {
+        one.branch: parity.stood(main, one.branch)
+        for one in checkouts
+        if not one.head and parity.stands_on_damaged(Path(one.folder))
+    }
+    there = own_changes.here(main, {*lost.values()} - {""})
+    checkouts = [
+        one._replace(head=lost[one.branch]) if lost.get(one.branch) in there else one
+        for one in checkouts
+    ]
     open_ = [checkout for checkout in checkouts if checkout.folder in asked.theirs]
     said = {*asked.open.get(id_, ())}
     done = memory.published(main, tips, now)
@@ -324,7 +335,7 @@ def _repository(
     found = memory.commits(main, [c.head for c in open_], tips)
     logs: dict[str, own_changes.Log] = {}
     beside = parity.store(main) / "logs"
-    for ref in parity.ref_inventory(main)[0]:
+    for ref in {**parity.ref_inventory(main)[0], **lost}:
         if ref.startswith("refs/heads/"):
             logs[ref] = memory.log(beside / ref)
     for checkout in checkouts:
@@ -353,6 +364,10 @@ def _repository(
     for checkout, one in zip(open_, of_each, strict=True):
         last: Row = before.get(checkout.folder, {})
         loose = asked.loose.get(checkout.folder, {})
+        if not checkout.head and checkout.branch in lost:
+            # Nobody knows where it stood. What it had made then goes on.
+            own_[checkout.folder] = last
+            continue
         own_[checkout.folder] = {
             key: [
                 mine.first,

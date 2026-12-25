@@ -32,7 +32,9 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines, oid
 
 type Row = dict[str, Any]
-type Inventory = tuple[dict[str, str], dict[str, str], list[dict[str, str]]]
+type Inventory = tuple[
+    dict[str, str], dict[str, str], list[dict[str, str]], dict[str, parity.Way]
+]
 _READ_ERRORS = (HarnessError, OSError, ValueError, TypeError, KeyError, sqlite3.Error)
 
 
@@ -113,8 +115,9 @@ class _Board:
 
 
 def _pin(repo: Path) -> Inventory:
-    refs, upstreams = parity.ref_inventory(repo)
-    return refs, upstreams, parity.worktrees(repo)
+    broken: dict[str, parity.Way] = {}
+    refs, upstreams = parity.ref_inventory(repo, broken=broken)
+    return refs, upstreams, parity.worktrees(repo), broken
 
 
 def _location(path: Path, ws: Path, position: int) -> str | int:
@@ -179,11 +182,13 @@ def _comparison(
     remote_tip: str | None,
     *,
     configured: bool,
+    damaged: bool,
     fallback: bool,
     shallow: bool,
 ) -> None:
     local = header["head"]
-    if not header["remote"] or (configured and not remote_tip):
+    # A damaged line is named already, and it is no wrong one.
+    if not header["remote"] or (configured and not remote_tip and not damaged):
         board.issue(
             "remote",
             "invalid_remote_line" if configured else "tracking_unavailable",
@@ -231,16 +236,19 @@ def _inventory(
 ) -> Inventory:
     parity.checked_checkout(repo, main=repo)
     pinned = _pin(repo)
-    refs, upstream, trees = pinned
+    refs, upstream, trees, broken = pinned
     heads = {k[11:]: v for k, v in refs.items() if k.startswith("refs/heads/")}
     root_ref = trees[0].get("branch", "")
     root = root_ref.removeprefix("refs/heads/")
     override = parity.line_override(policy, repo.name)
-    line, source = parity.resolve_line(refs, upstream, root_ref, override)
+    line, _ = parity.resolve_line(refs, upstream, root_ref, override, broken)
+    for ref in broken:
+        spelled = ref.removeprefix("refs/heads/").removeprefix(parity.REMOTE)
+        board.issue("tip", "name_unreadable", {"id": f"{name}/{spelled}"})
     remote = line.removeprefix(parity.REMOTE) if line else ""
     line_branch = remote.partition("/")[2]
     line_names = parity.PROTECTED_BRANCHES
-    if source == "config" and line_branch:
+    if override and line_branch:
         line_names = line_names | {line_branch}
     fallback = root not in line_names
     target = line_branch if fallback else root
@@ -273,7 +281,8 @@ def _inventory(
         repo,
         header,
         refs.get(line or "") if target else None,
-        configured=source == "config",
+        configured=bool(override),
+        damaged=line in broken,
         fallback=fallback,
         shallow=shallow,
     )
@@ -1199,6 +1208,8 @@ def render(board: Row) -> str:
             out.append(
                 f"  ? {_text(issue['scope'])} {issue['field']} {issue['reason']}"
             )
+    if any(i["reason"] == "name_unreadable" for i in board["unknowns"]):
+        out.append("  How a branch comes back that Git cannot read: harness radar")
     if any(i["reason"] == "merge_failed" for i in board["unknowns"]):
         if old := git_version.too_old():
             out.append("  " + old)

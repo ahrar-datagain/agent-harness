@@ -689,6 +689,13 @@ def stands_on(checkout: Path) -> str:
     return ""
 
 
+def stands_on_damaged(checkout: Path) -> str:
+    """The branch of a checkout that Git calls new, if there is a file of that name: then it cannot be read. For Git both
+    look alike, and it calls every file in there new."""
+    branch = stands_on(checkout)
+    return branch if branch and (store(checkout) / branch).is_file() else ""
+
+
 def worktrees(repo: Path) -> list[dict[str, str]]:
     blocks = read(repo, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
     result: list[dict[str, str]] = []
@@ -875,7 +882,7 @@ def _way_back(repo: Path, ref: str, named_wrong: bool) -> Way:
     if named_wrong:
         return Way(f"Git allows no branch called {name}: move {file} away")
     then = ["fetch", name.partition("/")[0]]
-    if branch:
+    if not ref.startswith(REMOTE):
         if not (last := stood(repo, ref)):
             return Way(
                 f"{what}: move {file} away. Git's log does not say where it stood"
@@ -1149,6 +1156,20 @@ def own_checkout(snapshot: Row, repo: Row) -> str:
     """
     inner = Path(repo["path"]).relative_to(snapshot["canonical_workspace"])
     return str(Path(snapshot["workspace"]) / inner)
+
+
+def own_damage(snapshot: Row) -> list[str]:
+    """How the branch of this very checkout comes back, where Git cannot read it."""
+    found: list[str] = []
+    for repo in snapshot["repos"]:
+        here = own_checkout(snapshot, repo)
+        on = {t["path"]: t["branch"] for t in (repo, *repo["worktrees"])}.get(here)
+        codes = "parity_name_unreadable", "parity_line_missing"
+        if on and any(
+            i["code"] in codes and i["paths"] == [on] for i in repo["issues"]
+        ):
+            found.append(unreadable(Path(here)))
+    return found
 
 
 def about_here(snapshot: Row, issue: Row) -> bool:

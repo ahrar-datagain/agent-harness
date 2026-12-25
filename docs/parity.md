@@ -665,7 +665,8 @@ line such as `qa`, or on the line named by policy, supplies the local tip.
 When the local line is strictly behind, landing first catches up, so the
 board uses the cached remote tip. A known local line still works without
 a remote. Shallow history or an unresolved explicit line leaves the
-comparison unknown.
+comparison unknown. A branch that Git cannot read is one of the unknowns
+(`name_unreadable`), and no other line is measured against in its place.
 
 When both counts are positive, the local and cached lines have diverged.
 The board still measures each topic against the cached remote tip.

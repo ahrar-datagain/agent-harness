@@ -2149,6 +2149,8 @@ def build_brief(
         issues = [i for i in issues if not parity.is_config_error(i["code"])]
     # Files left in another checkout are for whoever works there. `harness radar` has them.
     issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
+    # Every other command of Git fails here until then.
+    reminders += parity.own_damage(data["leftovers"])
     try:
         latest = handoff.latest_packet(config, workspace)
         if latest:

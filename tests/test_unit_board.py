@@ -1236,7 +1236,7 @@ def test_changed_pin_keeps_captured_key(
     pins = 0
 
     def move(
-        repo: Path, inventory: bytes | None = None
+        repo: Path, inventory: bytes | None = None, **named: Any
     ) -> tuple[dict[str, str], dict[str, str]]:
         nonlocal pins
         if repo == first:
@@ -1247,7 +1247,7 @@ def test_changed_pin_keeps_captured_key(
                 raise OSError
             if pins == 2:
                 git(repo, "update-ref", "refs/heads/feature", "main")
-        return read(repo, inventory)
+        return read(repo, inventory, **named)
 
     monkeypatch.setattr(parity, "ref_inventory", move)
     report = unit_board.observe(paths.resolve(), root)

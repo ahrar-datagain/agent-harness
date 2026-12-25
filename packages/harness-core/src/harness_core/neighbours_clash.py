@@ -336,7 +336,8 @@ def _merges(
     """For each file that Git can merge by lines the places where it would not. None if it merges all of it."""
     main = repo.parent if repo.name == ".git" else repo
     heads = {
-        os.path.realpath(tree["worktree"]): tree.get("HEAD", "")
+        os.path.realpath(tree["worktree"]): tree.get("HEAD", "").strip("0")
+        and tree["HEAD"]
         for tree in parity.worktrees(main)
     }
     wanted: dict[str, set[str]] = defaultdict(set)
