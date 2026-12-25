@@ -760,10 +760,15 @@ def test_a_move_goes_on_while_the_neighbours_wait_for_a_machine_that_says_nothin
         goes_on.set()
 
 
+@pytest.mark.parametrize("another", [False, True])
 def test_a_look_that_ends_does_not_wait_for_a_move_and_the_next_one_begins(
-    world: World,
+    world: World, another: bool
 ) -> None:
     """After ten minutes, or once another version is there. Otherwise this machine would hear and say nothing meanwhile."""
+
+    def exchanged() -> bool:
+        return another
+
     _ready(world)
     _soon(world)
     back = _away(world, "arrive")
@@ -785,9 +790,12 @@ def test_a_look_that_ends_does_not_wait_for_a_move_and_the_next_one_begins(
     with _looks(world) as first:
         assert waits.wait(20)
         world.patch.setattr(neighbours, "begin", began.set)
-        world.patch.setattr(neighbours_look, "LIFE_S", 0)
-        assert began.wait(20) and first.is_alive(), "it ends only its step"
-        world.patch.setattr(neighbours_look, "LIFE_S", 600)
+        with world.patch.context() as patch:
+            if another:
+                patch.setattr(neighbours_look, "exchanged", exchanged)
+            else:
+                patch.setattr(neighbours_look, "LIFE_S", 0)
+            assert began.wait(20) and first.is_alive(), "it ends only its step"
         world.patch.setattr(neighbours_look, "look", look)
         neighbours.notes(world.config.state, str(world.config.home))
         with _looks(world):
