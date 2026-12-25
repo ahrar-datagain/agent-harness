@@ -19,7 +19,9 @@ _HOLDS: Final = re.compile(
     | \.terraformrc | terraform\.rc | wp-config\.php | (key|keystore)\.properties
     | \.?credentials(\.json)? | credentials\.tfrc\.json
     | auth\.json | oauth_creds\.json | \.claude\.json | antigravity-oauth-token
-    | token\.json | (sa|gcp)-key\.json | local\.settings\.json
+    | token\.json | (.+[._-])?(auth|oauth2?|api|access|refresh|session|bearer|id|csrf|jwt|login)[._-]?tokens?
+        \.(txt|csv|tsv|ya?ml|json|toml|ini|conf|cfg|properties|xml)  # `tokens.json` alone can be of a design.
+    | (sa|gcp)-key\.json | local\.settings\.json
     | (.+[._-])?service[_-]?account([_-]?key)?([._-].+)?\.json | (.+[._-])?firebase-adminsdk([._-].+)?\.json
     | (.+[._-])?client_secret([._-].+)?\.json
     | passwords? | passwd | creds? | secrets?

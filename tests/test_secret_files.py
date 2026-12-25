@@ -26,6 +26,7 @@ prod.envrc .flaskenv env env.production oauth_client_secret.json secret passwd c
 cred.txt dev_credentials.txt secrets.csv passwords.txt password.txt postgres_password.txt db-password.txt
 .vault_pass vault-password.txt .vault-password userlist.txt wg0.conf rclone.conf
 passwords.json creds.json api_credentials.json app-secrets.yaml my.passwords.toml credentials.prod.yml secrets.conf
+auth_tokens.json oauth_tokens.yaml api_token.json access-tokens.json shop.refresh_token.txt idTokens.toml sessionToken.json
 cookies.txt shop.example_cookies.txt cookies.json storageState.json admin.storage-state.json a.har .bash_history .psql_history
 """
 SHOWN = """
@@ -38,6 +39,7 @@ secrets-plan.md .env-moved-to-the-vault.txt secrets.md kubeconfig-howto.md crede
 dev_credentials.txt.example secrets.example.txt forgot_password.txt reset-password.txt password_reset.txt no-secrets-here.txt
 cookies.md cookies.ts en.cookies.json state.json stats_history.csv history.json app.conf wg.md env.md env.example environment
 passwords.example.json creds.json.sample secrets.example.conf token_refresh.json passwords.ts password.json
+valid_tokens.json design.tokens.json auth_tokens.example.json auth_tokens.py author_tokens.md
 prod.env.js vite.env.d.ts env.py environment.yml credentials.py auth.py auth-en.json auth.en.json secrets.py secrets.prod.ts key.py keys.md monkey package.json tokens.css
 """
 

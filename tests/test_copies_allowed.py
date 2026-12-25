@@ -1,6 +1,7 @@
 """What may go into the copy of unfinished work, and what is cut out of it."""
 
 import json
+import re
 import time
 
 import pytest
@@ -92,6 +93,20 @@ def test_a_path_that_holds_a_secret_stays_out() -> None:
         ('{"github": "a1b2c3d4e5f6a7b8c9d0"}', True),
         ('{"family": "IBMPlexSansCondensedMedium"}', False),
         ('{"token": "Winter-26"}', True),
+        ('["a1b2c3d4e5f6g7h8i9j0"]', True),
+        ('{"key": "abcdefGHIJKLmnop4 for the shop"}', True),
+        ("all:\n  - a1b2c3d4e5f6g7h8i9j0\n", True),
+        ('{"tok": "abc123.def456.ghi789"}', True),
+        ('{"val": "Ab3Cd4Ef5Gh6"}', True),
+        ('{"all": ["kim", "abcdefGHIJKLmnop4"]}', True),
+        # A name of a value is none, and a value can lead to another one.
+        ('{"color-gray-100-hover-state-2": "#a1b2c3d4"}', False),
+        ('{"a1b2c3d4e5f6g7h8i9j0": "0.5rem"}', False),
+        (
+            '{"red": "{color.gray100.primary2.value}", "x": "color.gray.100.value"}',
+            False,
+        ),
+        ("space:\n  - 12px\n  - condensed-bold-600\n", True),
         ('{"db": "' + "postgres://shop:" + "winter@db.example/shop" + '"}', True),
         ('{"key": "' + "ghp_" + "a1B2c3D4e5F6" * 3 + '"}', True),
     ],
@@ -102,6 +117,37 @@ def test_a_file_of_tokens_goes_in_if_it_is_about_a_design(text: str, out: bool) 
         found = copies_allowed.content(text.encode(), how)
         assert found == ((b"", HINT) if out else (text.encode(), ""))
     assert copies_allowed.way("tokens.css") == "program"
+
+
+def test_the_search_in_a_file_of_tokens_grows_with_it_and_no_faster() -> None:
+    for one in ("\n", " ", "- ", "'", ": ", "a", "-", "1a"):
+        before = time.process_time()
+        copies_allowed.content(("x" + one * 200_000).encode(), "tokens")
+        assert time.process_time() - before < 2, one
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        # In a path the next folder is another name.
+        ("app/auth/token:v1/handler.py", "app/auth/token:*/handler.py"),
+        ("feature/password=Winter-26/x", "feature/password=*/x"),
+        ("app/token:/x/y.py", "app/token:*/y.py"),
+        ("app/auth/token:Ab12cd", "app/auth/token:*"),
+        # Everywhere else the whole word goes, because a password can have one in it.
+        ("password: Winter/26 now", "password: * now"),
+        ("token:abc/def", "token:*"),
+        ("see docs/auth.md, password: Winter/26", "see docs/auth.md, password: *"),
+        ("https://h.example/a?token=ab1/cd2", "https://h.example/a?token=*"),
+        ("https://h.example/token:ab1/cd2", "https://h.example/token:*"),
+        ("a/b?token=ab1/cd2", "a/b?token=*"),
+        ("work/password:abc" + "d" * 2_000 + "/x", "work/password:*/x"),
+    ],
+)
+def test_how_much_of_a_doubtful_word_goes(text: str, left: str) -> None:
+    said = copies_allowed.safe(text)
+    assert re.sub(r"\[[a-z ]+ removed\]", "*", said) == left
+    assert copies_allowed.safe(said) == said
 
 
 def test_a_link_goes_in_as_where_it_leads_to_and_a_submodule_not_at_all() -> None:

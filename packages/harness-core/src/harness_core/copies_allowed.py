@@ -9,6 +9,7 @@ import functools
 import hashlib
 import re
 from collections.abc import Mapping
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -162,14 +163,23 @@ _NAME: Final = 1_000
 def safe(text: str) -> str:
     """What somebody has written, without what looks like a password. For sentences and names the whole rule for secrets
     counts. Of a doubtful one it names only the beginning, so here the whole word goes."""
-    found = (
-        one if one.sure else one._replace(end=_WORD.match(text, one.end).end())  # pyright: ignore[reportOptionalMemberAccess]
-        for one in in_words(text)
-    )
+    found = (one if one.sure else _whole(text, one) for one in in_words(text))
     return credential_text.without(text, credential_text.joined(found))
 
 
-_WORD: Final = re.compile(r"[^\s\"'`“”‘’<>()\[\]{},;|\\]*")
+def _whole(text: str, one: credential_text.Found) -> credential_text.Found:
+    """The whole word that somebody has found the beginning of. In a path the next folder is another name. Everywhere else a
+    password can have such a stroke in it, and in an address too."""
+    after = _ENDS.search(text, one.end)
+    end = after.start() if after else len(text)
+    before = _ENDS.split(text[max(0, one.start - _NAME) : one.start])[-1]
+    if "/" in before and "://" not in before and "?" not in before:
+        stroke = text.find("/", one.start + 1, end)
+        end = stroke if stroke > 0 else end
+    return one._replace(end=end)
+
+
+_ENDS: Final = re.compile(r"[\s\"'`“”‘’<>()\[\]{},;|\\]")
 
 
 def _ending(name: str) -> str:
@@ -188,14 +198,24 @@ def way(path: str) -> str:
 
 _TOKENS: Final = re.compile(r"(.+[._-])?tokens?\.(ya?ml|json|toml|ini|conf)")
 _LONG: Final = re.compile(r"""[:=]\s*["']?([\w+/=-]{16,})""")
+# Also one in a list, and one with dots in it. What stands before a colon is only a name.
+_VALUE: Final = re.compile(
+    r"""["']([\w+/=.-]{12,})["'](?!\s*:)|(?:[:=]|^[ \t]*-)[ \t]*([\w+/=.-]{12,})""",
+    re.M,
+)
 
 
 def _signs_in(text: str) -> bool:
-    """Whether a file of tokens has a long value of letters and numbers. No colour and no size is one."""
-    return any(
-        any(map(str.isdigit, value)) and any(map(str.isalpha, value))
-        for value in _LONG.findall(text)
-    )
+    """Whether a file of tokens has a value that can be a key: a long one of letters and numbers, or one in which they take
+    turns. No colour and no size is one. A name such as `Inter-SemiBold-600` counts as one too, and is only left out."""
+    values = {*_LONG.findall(text), *(m[1] or m[2] for m in _VALUE.finditer(text))}
+    return any(map(_like_a_key, values))
+
+
+def _like_a_key(value: str) -> bool:
+    digits = [one.isdigit() for one in value if one.isalnum()]
+    turns = sum(one != next_ for one, next_ in pairwise(digits))
+    return turns >= 4 or turns > 0 and len(value) >= 16 and "." not in value
 
 
 def too_large(size: int, limit_mb: float) -> str:
