@@ -932,6 +932,8 @@ def test_people_read_when_a_machine_was_last_heard(
     far = Desk(two, "delta", shown.cap)
     far.say("--people", SAYS)
     far.say("It goes on")
+    commit = shown.on.git("rev-parse", "HEAD")
+    board.handed(two.config.state, (two.id, "mcp:delta"), "ORDERS", commit, time.time())
     two.look()
     shown.on.meets(two)
     assert not shown.look().unheard
@@ -939,7 +941,6 @@ def test_people_read_when_a_machine_was_last_heard(
     found = shown.look()
     assert found.unheard and "One of the machines was last heard at" in board_page.draw(_chosen(shown), found)  # fmt: skip
     # Of what is out nothing can move any more.
-    commit = shown.on.git("rev-parse", "HEAD")
     shown.check("next-1", commit, f"orders = {commit[:12]}", says="GREEN")
     found = shown.look()
     assert [one.state for one in found.pieces] == [board.OUT] and not found.unheard
