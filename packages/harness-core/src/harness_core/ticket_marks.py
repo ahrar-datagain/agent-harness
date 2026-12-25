@@ -165,7 +165,9 @@ def named_in(said: Mapping[str, Any], held: Mapping[str, str], now: float) -> st
     if held["kind"] == "t3":
         title = f" {neighbours.called(row)}" if row else ""
         state = row["state"] if row else ""
-        return f"the thread{title}{on}, {neighbours.send(machine, number, state)}"
+        way = neighbours.send(machine, number, state)
+        way = f" ({way})" if way == neighbours.HELD else f", {way}"
+        return f"the thread{title}{on}{way}"
     return f"a session of {held['provider']}{on}"
 
 

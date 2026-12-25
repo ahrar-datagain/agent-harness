@@ -258,14 +258,17 @@ class Two:
     def holder(self) -> dict[str, str]:
         return ticket_marks.holder(self.db()["issue"])
 
-    def heard(self, *open_threads: str) -> None:
+    def heard(self, *open_threads: str, state: str = "running") -> None:
         """What B knows of A: that it was heard just now, and which of its threads are open."""
         said: dict[str, Any] = {
             "machines": [
                 {"id": "env-a", "name": "alpha", "heard": time.time(), "unread": []}
             ],
             "threads": [
-                {"environment": "env-a", "thread": one, "title": "Totals"}
+                {
+                    **{"environment": "env-a", "thread": one, "title": "Totals"},
+                    "state": state,
+                }
                 for one in open_threads
             ],
             "trouble": "",
@@ -560,6 +563,16 @@ def test_a_start_beside_somebody_who_works_on_it_is_refused(
     done = two.close(commit)
     assert done["ok"] is not contract
     assert two.holder()["thread_id"] == "on-b"
+
+
+def test_nobody_is_sent_to_whoever_has_the_ticket_and_waits_for_a_person(two: Two) -> None:  # fmt: skip
+    two.start()
+    two.use("b")
+    two.heard("on-a", state="waiting")
+    with pytest.raises(work.LocalRefusal) as caught:
+        two.start()
+    says = 'The thread "Totals" on alpha (it waits for a person, so send it nothing now) works on EX-1.'
+    assert says in caught.value.said
 
 
 def _in_t3(two: Two, thread: str, **about: object) -> None:
