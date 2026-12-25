@@ -529,11 +529,13 @@ def published(
         warned=warned,
     )
     refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    # Without a line of a server its own main takes the place, or nothing does. So that has to be sure.
+    served = any(name.startswith("refs/remotes/") for name in refs)
     # Git also speaks of others that it has passed on its way to these.
     lines_ = re.compile(r"refs/(remotes/[^/]+|heads)/(main|master)")
     left = [
         ref
-        for ref in damaged_names.ways(repo, warned, refs)
+        for ref in damaged_names.ways(repo, warned, refs, decides=not served)
         if ref in wanted or ref == damaged_names.REST or lines_.fullmatch(ref)
     ]
     if last := {ref: parity.stood(repo, ref) if ref else "" for ref in left}:

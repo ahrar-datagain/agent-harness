@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import damaged_names, landings, own_changes, parity
+from harness_core import damaged_names, land, landings, own_changes, parity
 from harness_core.damaged_names import REST
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
@@ -501,6 +501,43 @@ def test_another_damaged_branch_of_the_server_is_no_published_line(repo: Path) -
     empty(repo / ".git/refs/remotes/fork/main")
     tip = git(repo, "rev-parse", "shy")
     assert own_changes.published(repo, [LINE], ()) == (sorted([line, tip]),) * 2
+
+
+def shut_server(repo: Path) -> None:
+    shut(repo / ".git/refs/remotes/origin")
+
+
+def lose_tables(repo: Path) -> None:
+    empty(repo / ".git/reftable/tables.list")
+
+
+@pytest.mark.parametrize(
+    ("form", "hurt"), [("files", shut_server), ("reftable", lose_tables)]
+)
+def test_what_nobody_can_see_is_not_replaced_by_the_local_branch(
+    tmp_path: Path, form: str, hurt: Callable[[Path], None]
+) -> None:
+    repo = make(tmp_path, form)
+    line, new = git(repo, "rev-parse", LINE), git(repo, "rev-parse", "shy")
+    if form == "files":
+        # So that its file lies in that folder.
+        (repo / ".git/packed-refs").unlink()
+        git(repo, "update-ref", LINE, line)
+    assert own_changes.published(repo, [LINE], ()) == ([line], [line])
+    assert land.pushed([repo], new, {}) is False
+    hurt(repo)
+    with pytest.raises(HarnessError):
+        own_changes.published(repo, [LINE], ())
+    # It counted as pushed, as in a repository without a server.
+    assert land.pushed([repo], new, {}) is None
+    if form == "files":
+        (repo / ".git/refs/remotes/origin").chmod(0o700)
+
+
+def test_without_a_server_its_own_main_counts(repo: Path) -> None:
+    git(repo, "remote", "remove", "origin")
+    tip = git(repo, "rev-parse", "main")
+    assert own_changes.published(repo, [LINE], ()) == ([tip], [])
 
 
 WHOLE: Mapping[str, str] = {

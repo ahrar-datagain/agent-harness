@@ -322,6 +322,8 @@ def test_no_landing_and_no_close_is_measured_by_a_damaged_line(
 def doubt(day: Day) -> Iterator[str]:
     """Nobody may open a folder of names. Git leaves out what is in it, and says nothing."""
     git(day.root, "branch", "sub/hidden", "third")
+    # So the line itself is no question.
+    git(day.root, "branch", "-q", "--set-upstream-to=origin/main", "main")
     folder = day.root / ".git/refs/heads/sub"
     folder.chmod(0)
     yield f"nobody knows which ones are missing: `git -C {day.root} refs verify`"
@@ -392,6 +394,9 @@ def test_a_folder_whose_own_head_is_damaged_holds_up_only_its_own_item(
     (day.root / ".git/worktrees/other/HEAD").write_bytes(b"")
     (code,) = issues(day)
     assert code == "parity_name_unreadable"
+    # A hook sees it without asking for more.
+    quick = parity.leftovers_snapshot(day.config, day.root, advisory=True)
+    assert [i["paths"] for i in quick["issues"] if i["code"] == code] == [[str(other)]]
     assert ready(day)["verdict"] == "READY"
     (day.root / ".git/worktrees/mine/HEAD").write_bytes(b"")
     closed = closes(day)
