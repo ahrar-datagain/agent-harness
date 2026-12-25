@@ -25,6 +25,7 @@ from harness_core import (
     durations,
     files,
     handed,
+    newest,
     parts,
     paths,
     radar,
@@ -250,6 +251,13 @@ def _parser() -> argparse.ArgumentParser:
         help="what the machine has to be able to do, as small-db. Its [room] says so in `can`. Can be repeated",
     )
     there.add_argument(
+        "--instead-of",
+        type=_word,
+        metavar="NAME",
+        help="end the older run that this thread has started with the same name. Without it that is a check of the same command "
+        "in the same folder on an earlier commit, if no --commit is given",
+    )
+    there.add_argument(
         "--bring",
         type=Path,
         metavar="FOLDER",
@@ -308,9 +316,10 @@ def run(argv: Sequence[str]) -> int:
         or args.temp_in_memory
         or args.need
         or args.bring
+        or args.instead_of
     ):
         parser.error(
-            "--commit, --tests, --tool, --need, --bring, --prepare and --temp-in-memory go with --on"
+            "--commit, --tests, --tool, --need, --bring, --instead-of, --prepare and --temp-in-memory go with --on"
         )
     if args.bring and args.parts:
         parser.error(
@@ -362,7 +371,13 @@ def run(argv: Sequence[str]) -> int:
             state, me = paths.resolve().state, radar.current_actor().thread_id
             for told in desk.donts(state, me):
                 _say(f"[don't] {told}")
-            done, more = _travel(args, command, size, stop, tell)
+            about = "" if args.instead_of else content.commit_of(Path.cwd(), "HEAD")
+            with newest.only(paths.resolve(), _name(args, command), about) as mine:
+                if mine.older:
+                    _say("the older run of the same is ended, this one takes its place")
+                done, more = _travel(args, command, size, stop, tell)
+                if done.outcome == "cancelled" and mine.taken():
+                    _say("a newer run of the same has taken the place of this one")
         else:
             here = Path.cwd()
             step = Step("command", command, here, dict(os.environ))
@@ -392,6 +407,18 @@ def run(argv: Sequence[str]) -> int:
     if args.on is not None and not args.tests and done.outcome == "finished":
         _say("only its exit code says how it went. No result was checked")
     return _finish(done)
+
+
+def _name(args: argparse.Namespace, command: list[str]) -> str:
+    """What makes two runs the same. Two that ask about different commits on purpose are not, and a release is ended by nobody."""
+    me = radar.current_actor().thread_id
+    if not me or args.purpose == "release":
+        return ""
+    if args.instead_of:
+        return newest.name_of(me, args.instead_of)
+    if args.commit is not None or args.purpose != "check":
+        return ""
+    return newest.name_of(me, str(content.top(Path.cwd())), command)
 
 
 def _travel(
@@ -544,12 +571,12 @@ def _anywhere(
     while True:
         seen = anywhere.look(machines, size, args.tool, args.need)
         room_ = [name for name, one in seen.items() if not one.why]
+        waits = [name for name, one in seen.items() if one.possible]
         if room_:
             _say(f"goes to {room_[0]}, {seen[room_[0]].free:.0f} cores are free there")
         else:
             why = "; ".join(f"{name}: {_text(one.why)}" for name, one in seen.items())
-            _say(f"no machine has room now. {why}")
-            waits = [name for name, one in seen.items() if one.possible]
+            _say(f"no machine {'has room now' if waits else 'can take it'}. {why}")
             if waits:
                 _say(f"it stands in line at {', '.join(waits)}. The first one that has room gets it")  # fmt: skip
 
