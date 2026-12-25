@@ -160,6 +160,13 @@ landing runs the member's tests with the mappings and runner declared by
 the owning workspace. Use member-relative paths inside the checkout and
 member-prefixed paths from the container.
 
+A landing with `--run-tests` asks the source commit which tests belong to it, by
+the settings that hold here and by its own `.harness.toml`. A deleted file, both
+names of a renamed one and a path that gets other tests there count as changed.
+Each of these tests has to have run. A failed check of the same content stops the
+landing until a newer one passes with the same files and tests. Only if there is
+neither, it lands and says that no test belongs to it.
+
 ## Deleted paths in strict checks
 
 Strict submission checks every declared path, even when `--files` names

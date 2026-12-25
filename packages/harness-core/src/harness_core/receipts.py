@@ -1555,6 +1555,61 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
     return tested
 
 
+def tests_given(rec: Mapping[str, Any], repo: str = "") -> set[str]:
+    """The test files that a run was given, as each step names them from its repository. If it passed, all of them ran."""
+    found: set[str] = set()
+    for step in cast(list[dict[str, Any]], rec.get("steps") or []):
+        did = cast(dict[str, Any], step.get("execution") or {})
+        if (count := did.get("selected_count")) and repo in ("", step.get("repo")):
+            found.update(did.get("selected") or step["command"][-count:])
+    return found
+
+
+def failed_on(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    tree: str,
+    changed: Collection[str],
+    member: str = "",
+) -> dict[str, Any] | None:
+    """The newest failed run on this content that was given one of these files, and that no later one has made good.
+
+    A later one has if it passed, and was given all that the failed one was: its files and its tests. A run in the
+    folder around several repositories names the files of this one below `member`.
+    """
+    with open_db(config, workspace) as conn:
+        if conn is None:
+            return None
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(receipts)")]
+        several = "instr(trees_json, :tree)" if "trees_json" in columns else "0"
+        rows = conn.execute(
+            f"SELECT * FROM receipts WHERE tree_sha=:tree OR {several} ORDER BY rowid DESC",
+            {"tree": tree},
+        ).fetchall()
+
+    def holds(given: set[str], path: str) -> bool:
+        return not given.isdisjoint(("", path, *_above(path)))
+
+    passed: list[tuple[set[str], set[str]]] = []
+    for run in map(_row_to_receipt, rows):
+        named = {str(one) for one in run["targets"]}
+        below = {
+            one.removeprefix(member).lstrip("/")
+            for one in named
+            if member and f"{one}/".startswith(f"{member}/")
+        }
+        given, tests = below or named, tests_given(run, member if below else "")
+        if run["ok"]:
+            passed.append((given, tests))
+        # Nobody can say what a run was given whose files cannot be read.
+        elif (not given or any(holds(given, one) for one in changed)) and not any(
+            tests <= ran and all(holds(had, one) for one in given)
+            for had, ran in passed
+        ):
+            return run
+    return None
+
+
 def receipt_refusal(
     workspace: Path,
     rec: dict[str, Any],

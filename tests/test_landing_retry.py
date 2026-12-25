@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    verify,
 )
 from harness_core.errors import value_free_main
 
@@ -124,6 +126,162 @@ def test_what_has_no_test_lands_and_says_so(
     landed = lands(cfg, root, run_tests=True)
     assert landed["applied"], landed
     assert land._NO_TEST in landed["warnings"]  # pyright: ignore[reportPrivateUsage]
+
+
+RED = "import foo\n\n\ndef test_it():\n    assert foo.X == 1"
+
+
+@pytest.fixture
+def tested(root: Path) -> Path:
+    """The checkout of the branch, in a project with two tests of `foo.py`. One of them only the settings can name."""
+    (root / ".git/info/exclude").write_text(".venv\n")
+    git(root, "reset", "-q", "--hard")
+    for path, text in (
+        ("pytest.ini", "[pytest]\npythonpath = ."),
+        ("foo.py", "X = 1"),
+        ("bar.py", "Y = 1"),
+        ("tests/test_foo.py", RED),
+        ("tests/test_bar.py", "def test_it():\n    pass"),
+        ("tests/test_shared.py", RED),
+    ):
+        commit(root, path, text)
+    git(root, "update-ref", LINE, "HEAD")
+    there = task(root)
+    git(there, "reset", "-q", "--hard", "main")
+    (there / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    return there
+
+
+def every_way(cfg: paths.HarnessPaths, root: Path) -> list[str]:
+    """Why a landing with the tests stops: by the path, the name and the number, beside open work, without a checkout."""
+    there, before = task(root), git(root, "rev-parse", "main")
+    tip = git(there, "rev-parse", "HEAD")
+
+    def why(source: str) -> str:
+        said = lands(cfg, root, source, run_tests=True, cleanup=False)
+        assert (said["verdict"], said["applied"]) == ("BLOCKED", False), said
+        assert land._NO_TEST not in said["warnings"]  # pyright: ignore[reportPrivateUsage]
+        [reason] = said["reasons"]
+        return reason
+
+    reasons = [why(source) for source in (str(there), "topic", tip)]
+    (there / "note").touch()
+    reasons.append(why(str(there)))
+    git(root, "worktree", "remove", "--force", str(there))
+    reasons += [why("topic"), why(tip)]
+    assert git(root, "rev-parse", "main") == before
+    return reasons
+
+
+@pytest.mark.parametrize("how", ["gone", "gone beside a green one", "moved", "its own settings", "only its settings"])  # fmt: skip
+def test_no_red_test_of_what_a_branch_changes_is_landed(
+    cfg: paths.HarnessPaths, root: Path, tested: Path, how: str
+) -> None:
+    """Three of them count as a change although `harness verify` alone would pass over them."""
+    maps = '[verify.mappings]\n"foo.py" = ["tests/test_shared.py"]'
+    if "gone" in how:
+        git(tested, "rm", "-q", "foo.py")
+    if how == "moved":
+        git(tested, "mv", "foo.py", "new.py")
+    git(tested, "commit", "-qm", how, "--allow-empty")
+    if "beside" in how:
+        commit(tested, "bar.py", "Y = 2")
+    if "settings" in how:
+        commit(tested, "tests/test_foo.py", "def test_it():\n    pass")
+        commit(tested, "tests/test_shared.py", RED.replace("== 1", "== 3"))
+        git(root, "merge", "-q", "--ff-only", "topic")
+        git(root, "update-ref", LINE, "HEAD")
+        if how == "its own settings":
+            commit(tested, "foo.py", "X = 2")
+        commit(tested, ".harness.toml", maps)
+    by_path, *others = every_way(cfg, root)
+    assert by_path == "verify-changed checks failed."
+    assert others[1] == by_path
+    assert all("--run-tests requires a worktree path" in one for one in others[2:])
+
+
+@pytest.mark.parametrize("how", ["style", "a test that nothing names"])
+def test_a_check_that_failed_counts_until_the_same_one_passes(
+    cfg: paths.HarnessPaths, root: Path, tested: Path, how: str
+) -> None:
+    fails = tested.parent / "fails"
+    files = ["new.py"]
+    if how == "style":
+        commit(tested, "new.py", "X=1")
+    else:
+        commit(tested, "tests/test_shared.py", f"import pathlib\n\n\ndef test_it():\n    assert not pathlib.Path({str(fails)!r}).exists()")  # fmt: skip
+        git(root, "merge", "-q", "--ff-only", "topic")
+        git(root, "update-ref", LINE, "HEAD")
+        commit(tested, "new.py", "X = 1")
+        files.append("tests/test_shared.py")
+        fails.touch()
+    assert not verify.verify_changed(cfg, tested, ACTOR, files)["ok"]
+    fails.unlink(missing_ok=True)
+    if how == "style":
+        assert all("failed on this tree" in one for one in every_way(cfg, root)[3:])
+        return
+    for source in (str(tested), "topic"):
+        said = lands(cfg, root, source, run_tests=True, cleanup=False)
+        assert not said["applied"] and "failed on this tree" in str(said["reasons"])
+    assert verify.verify_changed(cfg, tested, ACTOR, files, use_cache=False)["ok"]
+    landed = lands(cfg, root, "topic", run_tests=True, cleanup=False)
+    assert landed["applied"], landed["reasons"]
+
+
+def test_what_is_gone_lands_if_its_test_is_green(
+    cfg: paths.HarnessPaths, root: Path, tested: Path
+) -> None:
+    git(tested, "rm", "-q", "bar.py")
+    git(tested, "commit", "-qm", "gone")
+    assert not lands(cfg, root, run_tests=True)["applied"]
+    landed = lands(cfg, root, str(tested), run_tests=True, cleanup=False)
+    assert landed["applied"] and land._NO_TEST not in landed["warnings"]  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_test_that_goes_with_its_line_in_the_settings_is_not_asked_for(
+    cfg: paths.HarnessPaths, root: Path, tested: Path
+) -> None:
+    commit(root, ".harness.toml", '[verify.mappings]\n"bar.py" = ["tests/check_bar.py"]')  # fmt: skip
+    commit(root, "tests/check_bar.py", "def test_it():\n    pass")
+    git(root, "rm", "-q", "tests/test_bar.py")
+    git(root, "commit", "-qm", "one test")
+    git(root, "update-ref", LINE, "HEAD")
+    git(tested, "reset", "-q", "--hard", "main")
+    git(tested, "rm", "-q", ".harness.toml", "tests/check_bar.py")
+    commit(tested, "bar.py", "Y = 2")
+    git(root, "worktree", "remove", "--force", str(tested))
+    landed = lands(cfg, root, run_tests=True, cleanup=False)
+    assert landed["applied"] and land._NO_TEST in landed["warnings"]  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_in_a_folder_of_several_repositories_it_is_the_same(
+    cfg: paths.HarnessPaths, root: Path, tested: Path, inside: bool
+) -> None:
+    """A run from the folder names the files with the name of the repository, and one in the checkout without."""
+    around = root.parent / "around"
+    around.mkdir()
+    (around / "t3.json").write_text("{}")
+    git(root, "worktree", "remove", "--force", str(tested))
+    api = root.rename(around / "api")
+    git(api, "switch", "-q", "topic")
+    commit(api, "new.py", "X=1")
+    at, files = (api, ["new.py"]) if inside else (around, ["api/new.py"])
+    failed = verify.verify_changed(cfg, at, ACTOR, files, run_tests=False, whole_tree=True)  # fmt: skip
+    assert not failed["ok"], failed
+    git(api, "switch", "-q", "main")
+
+    def reason() -> str:
+        said = land.land_branch(cfg, around, ACTOR, "topic", repo_rel="api", run_tests=True, apply=True)  # fmt: skip
+        assert not said["applied"], said
+        return str(said["reasons"])
+
+    assert "failed on this tree" in reason()
+    git(api, "switch", "-q", "topic")
+    git(api, "rm", "-q", "foo.py")
+    git(api, "commit", "-qm", "gone")
+    git(api, "switch", "-q", "main")
+    assert "--run-tests requires a worktree path" in reason()
 
 
 @pytest.mark.parametrize("another", [False], ids=["alone"])

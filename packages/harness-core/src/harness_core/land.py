@@ -2908,6 +2908,11 @@ def land_branch(
             tree_sha=source_tree_sha,
             producers=producers,
         )
+    belongs: set[str] = set()
+    if run_tests and changed_files:
+        belongs.update(
+            verify.tests_in_tree(ws, repo, comes.fork, source_sha, changed_files)
+        )
     if source_wt is not None and changed_files and parity.safe_checkout(source_wt):
         fp = receipts.compute_tree_fingerprint(source_wt, changed_files)
         if review_receipt is None:
@@ -2919,17 +2924,20 @@ def land_branch(
                 producers=producers,
             )
         if run_tests:
-            verify_report = verify.verify_changed(
-                config,
-                source_wt,
-                actor,
-                changed_files,
+            checks = functools.partial(
+                *(verify.verify_changed, config, source_wt, actor),
                 run_tests=True,
                 use_cache=True,
                 whole_tree=True,
             )
+            verify_report = checks(changed_files)
+            # By itself it passes over a file that is gone, and over the settings of the source.
+            if verify_report["ok"] and (
+                left := belongs - receipts.tests_given(verify_report)
+            ):
+                verify_report = checks([*changed_files, *left])
             cached_receipt = verify_report.get("receipt")
-            if verify_report["status"] == "untested" and verify_report["ok"]:
+            if verify_report["status"] == "untested" and not belongs:
                 untested = _NO_TEST
             elif verify_report.get("ok") and not (
                 cached_receipt and receipts.receipt_has_executed_tests(cached_receipt)
@@ -2969,9 +2977,7 @@ def land_branch(
                     targets=changed_files,
                     diagnostic=verification_proof,
                 )
-        if cached_receipt is None and not verify.tests_in_tree(
-            ws, repo, source_sha, changed_files
-        ):
+        if cached_receipt is None and source_tree_sha and not belongs:
             verification_proof = {}
             untested = _NO_TEST
         elif cached_receipt is None:
@@ -2995,6 +3001,37 @@ def land_branch(
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
                 f"with executed tests covering {len(changed_files)} changed file(s) for "
                 f"{source_label} ({source_sha[:12]}). {verification_proof['message']}"
+            )
+    if (
+        run_tests
+        and changed_files
+        and not missing_tests_error
+        and (verify_report is None or verify_report["ok"])
+    ):
+        # A checkout of its own keeps its runs with its repository, and the folder around keeps others.
+        failures = (
+            receipts.failed_on(
+                *(config, place, source_tree_sha, belongs.union(changed_files)),
+                "" if repo == ws else repo.relative_to(ws).as_posix(),
+            )
+            for place in dict.fromkeys((ws, repo))
+            if source_tree_sha
+        )
+        if left := belongs - receipts.tests_given(cached_receipt or {}):
+            missing_tests_error = (
+                f"{shlex.join(sorted(left))} belongs to what {source_label} changes, and has not run. "
+                + (
+                    "Land the path of a clean checkout of it, and it runs."
+                    if verify_report is None
+                    else "Without a line in the settings here, only a file named like a test does."
+                )
+            )
+        elif failed := next(filter(None, failures), None):
+            untested = ""
+            missing_tests_error = proof_plan.explain(
+                *("failed_later", failed),
+                targets=failed["targets"],
+                command="harness verify --no-cache",
             )
     if cached_receipt and not verification_proof:
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}

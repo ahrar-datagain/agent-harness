@@ -39,17 +39,37 @@ if TYPE_CHECKING:
 
 
 def tests_in_tree(
-    ws: Path, repo: Path, commit: str, changed: Sequence[str]
+    ws: Path, repo: Path, fork: str, commit: str, changed: Sequence[str]
 ) -> list[str]:
-    """The tests that belong to these files of a repository, as a commit has them. Empty if there are none."""
+    """The tests that a commit has for what it has changed since `fork`. Empty if there are none.
+
+    They belong to a file by the settings that hold here, or by those that the commit brings itself. A file that is gone
+    or has another name now has changed too, and so has one to which the commit gives other tests than before.
+    """
     listed = calm_git.look(repo, "ls-tree", "-r", "-z", "--name-only", commit)
     names = {os.fsdecode(one) for one in listed.split(b"\0") if one}
-    found = select_tests(
-        *(ws, repo, changed, verify_policy.load(ws)),
-        inventory=names,
-        deleted={one for one in changed if one not in names},
-    )
-    return found.python + found.node
+    member = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+    here = verify_policy.load(ws)
+    # Those that hold here still name a test that the commit takes out.
+    there = {
+        source: tuple(t for t in tests if t.removeprefix(member) in names)
+        for source, tests in here.mappings.items()
+    }
+    own = verify_policy.in_commit(repo, commit)
+    before = verify_policy.in_commit(repo, fork, broken=True).mappings
+    given = {one for one, tests in own.mappings.items() if tests != before.get(one)}
+    found: set[str] = set()
+    for root, policy, sources in (
+        (ws, replace(here, mappings=there), {*changed}),
+        (repo, own, given.union(changed)),
+    ):
+        picked = select_tests(
+            *(root, repo, sorted(sources), policy),
+            inventory=names,
+            deleted=sources - names,
+        )
+        found.update(picked.python, picked.node)
+    return sorted(found)
 
 
 def group_by_repo(
