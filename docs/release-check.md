@@ -454,8 +454,14 @@ waiting messages come with Radar. A changed or unowned entry requires inspection
 only after somebody has approved it, and asks again once a word in it has
 changed. So where an entry differs from what the new version would write, doctor
 names it, says how it differs and which command changes it, for example
-`harness scale add --agent codex`. As long as the entry does its work, that line is
-optional. After the command, approve the entries in Codex under `/hooks`.
+`harness scale add --agent codex`. After the command, approve the entries in Codex under
+`/hooks`.
+
+**An entry that stands in the file does not run yet.** So doctor asks Codex once what is
+approved. Where something is not, it says what Codex doesn't hear without it, for example
+what the owner has said. Such a line begins with `[you] (waits for a person)`. It doesn't
+count against whoever runs doctor, because no agent can change it: with only such lines it ends with 0.
+An entry that is missing, cut off, dead or moved still ends with 3. What a person has switched off in Codex stays off.
 
 Run the matching status command for each opted-in provider, for example
 `harness radar hooks status --agent codex`, `harness scale status --agent codex`

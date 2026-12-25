@@ -6,10 +6,11 @@ import json
 import os
 import shlex
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import redirect_stdout
+from functools import cache, partial
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
 from harness_core import paths, radar, scale, waiting
@@ -339,10 +340,101 @@ def _starts(command: str, family: str) -> bool:
     )
 
 
+ANSWER_S: Final = 10.0
+UNHEARD: Final[Mapping[tuple[str, str], str]] = {
+    ("radar", "SessionStart"): "what it should know when a session begins",
+    ("radar", "PostToolUse"): "that somebody else changes the same file",
+    (
+        "waiting",
+        "AfterStep",
+    ): "what the owner has said and which messages wait for it while it works",
+    ("waiting", "PostToolUse"): "why a message that it has sent waits",
+    ("scale", "SessionStart"): "after a summary what it was told before",
+    ("scale", "UserPromptSubmit"): "which migrations of others concern it",
+    ("scale", "PostToolUse"): "that an edit can become slow with much data",
+}
+"""What does not reach an agent without this entry. The one at the end of a session has nothing to say."""
+
+
+class _Codex(NamedTuple):
+    """What Codex itself says of its hooks. `rows` is None where it did not answer, and `off` where it runs none at all."""
+
+    rows: Sequence[Mapping[str, Any]] | None
+    off: bool = False
+
+    def of(self, command: str) -> Mapping[str, Any]:
+        """The one entry with this command in the settings of the user. Nothing if it does not see it."""
+        found = [x for x in self.rows or () if x.get("command") == command]
+        return found[0] if len(found) == 1 else {}
+
+
+def _ask_codex(home: Path) -> _Codex:
+    """Only Codex knows what a person has approved. It is asked, and nothing is written."""
+    try:
+        said = codex.listing(home, timeout=ANSWER_S)
+        return _Codex(said["hooks"], bool(said.get("disabled")))
+    except (*PROBLEMS, KeyError, TypeError):
+        return _Codex(None)
+
+
+def _unheard(family: str, events: Sequence[str]) -> str:
+    """What Codex misses without these entries, as a sentence."""
+    said = [what for ev in events if (what := UNHEARD.get((family, ev)))]
+    if said:
+        return f" Without {'it' if len(events) == 1 else 'them'} Codex doesn't hear {', or '.join(said)}."
+    return " Without it what a session has claimed stays claimed after its end."
+
+
+def _approved(
+    name: str, family: str, code: str, entries: Mapping[str, str], says: _Codex
+) -> Check:
+    """All entries stand there as they should. Whether they run is another question, and only a person can change that."""
+
+    def line(state: Literal["ok", "you", "unknown"], text: str, step: str) -> Check:
+        return Check("agents", code, state, f"{name} {text}", step, note=state != "ok")
+
+    if says.rows is None:
+        return line(
+            "unknown",
+            f"{len(entries)} entries are there. Codex didn't say whether they are approved.",
+            "See it in Codex under /hooks.",
+        )
+    if says.off:
+        return line(
+            "you",
+            f"doesn't run: all hooks are switched off in Codex.{_unheard(family, [*entries])}",
+            "Whoever wants them switches them on in Codex.",
+        )
+    seen = {ev: says.of(command) for ev, command in entries.items()}
+    new = [ev for ev, row in seen.items() if not _runs(row)]
+    off = [ev for ev in entries if ev not in new and not seen[ev].get("enabled")]
+    if new:
+        return line(
+            "you",
+            f"is not approved in Codex yet: {', '.join(new)}.{_unheard(family, new)}",
+            "A person approves each one in Codex under /hooks.",
+        )
+    if off:
+        return line(
+            "ok",
+            f"is approved in Codex. A person has switched off {', '.join(off)}, and that stays so.{_unheard(family, off)}",
+            "",
+        )
+    return line("ok", f"{len(entries)} entries verified and approved in Codex.", "")
+
+
+def _runs(row: Mapping[str, Any]) -> bool:
+    return row.get("trustStatus") in ("trusted", "managed")
+
+
+def _group(change: settings.Change, wanted: settings.Registration) -> dict[str, Any]:
+    raw = json.loads((change.before or b"").decode("utf-8-sig"))
+    return raw[wanted.container][wanted.event][change.slot]
+
+
 def _differs(change: settings.Change, wanted: settings.Registration) -> str:
     """How an entry of ours that is there differs from what this version would write."""
-    raw = json.loads((change.before or b"").decode("utf-8-sig"))
-    group: dict[str, Any] = raw[wanted.container][wanted.event][change.slot]
+    group = _group(change, wanted)
     old: dict[str, Any] = group["hooks"][0]
     new: dict[str, Any] = wanted.entry["hooks"][0]
     limit = old.get("timeout")
@@ -365,9 +457,10 @@ def _for_a_person(
     command: str,
     problems: Mapping[str, tuple[settings.Change, settings.Registration]],
     count: int,
+    says: _Codex,
 ) -> Check:
-    """What a repair would have changed, for the person who has to approve it. It is optional only where all that this
-    machine ever had does its work."""
+    """What a repair would have changed, for the person who has to approve it, and what Codex misses until then. It can wait
+    only where all that this machine ever had is still there and starts."""
     gone = [ev for ev, (change, _) in problems.items() if not change.existing]
     cut = [ev for ev, (change, _) in problems.items() if change.planned_stage]
     dead = [
@@ -384,19 +477,21 @@ def _for_a_person(
         if change.existing
     ]
     if new:
-        text = f"{name} is not set up: {', '.join(gone)}."
+        text = (
+            f"{name} is not set up: {', '.join(gone)}.{_unheard(family, [*problems])}"
+        )
     else:
         said += [f"{ev} is not there" for ev in gone]
         text = f"{name} is not what this version would write: {', '.join(said)}."
         if cut:
             text += " A change was cut off, and until it is finished no other entry of the harness can be changed there."
         if gone:
-            text += f" Without its entry {', '.join(gone)} never runs."
+            text += f" Without its entry {', '.join(gone)} never runs.{_unheard(family, gone)}"
         if dead:
-            text += f" {', '.join(dead)} no longer starts."
+            text += f" {', '.join(dead)} no longer starts.{_unheard(family, dead)}"
     fine = new or not (gone or cut or dead)
     if fine and not new:
-        text += " What is there works as before."
+        text += _until_then(family, problems, says)
     return Check(
         "agents",
         code,
@@ -408,11 +503,38 @@ def _for_a_person(
     )
 
 
+def _until_then(
+    family: str,
+    problems: Mapping[str, tuple[settings.Change, settings.Registration]],
+    says: _Codex,
+) -> str:
+    """What does not work as long as the entries stay as they are, although each of them starts."""
+    unseen = [ev for ev, (change, _) in problems.items() if not _runs(says.of(change.existing or ""))]  # fmt: skip
+    if says.rows is not None and unseen:
+        return f" {', '.join(unseen)} is not approved in Codex either.{_unheard(family, unseen)}"
+    other: list[str] = []
+    short: list[str] = []
+    for ev, (change, wanted) in problems.items():
+        new: dict[str, Any] = wanted.entry["hooks"][0]
+        limit = _group(change, wanted)["hooks"][0].get("timeout")
+        if change.existing != new["command"]:
+            other.append(ev)
+        elif limit and limit < new["timeout"]:
+            short.append(f"{ev} after {limit} seconds")
+    text = ""
+    if other:
+        text += f" {', '.join(other)} starts another version than the installed one, so Codex hears nothing of what is new since."
+    if short:
+        text += f" Codex ends {', '.join(short)}, and hears nothing of it if that is too short."
+    return text
+
+
 def _runtime_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
     family: Literal["radar", "scale", "compact", "waiting"],
     repair: bool,
+    says: Callable[[], _Codex],
 ) -> tuple[Check, bool]:
     from . import compact
 
@@ -466,6 +588,17 @@ def _runtime_check(
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
+        moved = [ev for ev, change in plans.items() if change.status == "moved"]
+        if moved and binary in ASKS_A_PERSON:
+            # Nobody has switched it off. Its approval belongs to the place, so it is written anew only on somebody's word.
+            return Check(
+                "agents",
+                code,
+                "you",
+                f"{name} stands at another place than the harness has noted: {', '.join(moved)}. An entry before it has come or "
+                f"gone.{_unheard(family, moved)}",
+                f"Run {command} remove --agent {binary}, then {fix}, and approve them in Codex under /hooks.",
+            ), False
         if any(c.disabled or c.status == "moved" for c in plans.values()) or (
             family == "compact" and (root / "disabled").exists()
         ):
@@ -477,7 +610,12 @@ def _runtime_check(
         ]
         if problems and binary in ASKS_A_PERSON:
             differ = {ev: (plans[ev], wanted(ev)) for ev in problems}
-            return _for_a_person(code, name, family, fix, differ, len(events)), False
+            return _for_a_person(
+                code, name, family, fix, differ, len(events), says()
+            ), False
+        if binary in ASKS_A_PERSON:
+            entries = {ev: change.existing or "" for ev, change in plans.items()}
+            return _approved(name, family, code, entries, says()), False
         if problems and repair:
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
@@ -572,6 +710,8 @@ def inspect_runtime_hooks(
                 )
             )
             continue
+        # Asked at most once for each home, and only if something of ours stands there.
+        says = cache(partial(_ask_codex, target.path.parent))
         for family in ("radar", "waiting", "scale", "compact"):
             if family == "compact" and target.provider != "claude":
                 continue
@@ -583,7 +723,7 @@ def inspect_runtime_hooks(
                 for one in shown
             ):
                 continue
-            check, changed = _runtime_check(config, target, family, repair)
+            check, changed = _runtime_check(config, target, family, repair, says)
             checks.append(check)
             if changed:
                 changes.append(

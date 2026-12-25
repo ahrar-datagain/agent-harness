@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_cli import onboarding, review_hooks
+from harness_cli import onboarding, probes, review_hooks
 from harness_core import paths, waiting
 from harness_core.guard import codex, settings
 from harness_core.rules.publish import staging
@@ -208,12 +208,40 @@ def _five(_: str) -> int:
     return 5
 
 
-def _nobody_asks(*_: object, **__: object) -> dict[str, Any]:
-    raise AssertionError("Codex was asked")
+class Codex:
+    """What Codex says of the entries in its file. A person has approved each of them, unless a test says something else."""
+
+    def __init__(self, file: Path) -> None:
+        self.file, self.asked = file, 0
+        self.trust: dict[str, str] = {}
+        self.off: set[str] = set()
+        self.said: dict[str, Any] | Exception = {}
+
+    def __call__(self, home: Path, **_: object) -> dict[str, Any]:
+        self.asked += 1
+        if isinstance(self.said, Exception):
+            raise self.said
+        raw = json.loads(self.file.read_text())["hooks"]
+        commands = [h["command"] for gs in raw.values() for g in gs for h in g["hooks"]]
+        rows = [
+            {
+                "command": command,
+                "enabled": name not in self.off,
+                "trustStatus": self.trust.get(name, "trusted"),
+            }
+            for command in commands
+            for name in [command.split("\n")[0].removeprefix("# agent-harness-")]
+        ]
+        return {"hooks": rows, **self.said}
 
 
 @pytest.fixture
-def approved(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def says(home: Path) -> Codex:
+    return Codex(home / ".codex/hooks.json")
+
+
+@pytest.fixture
+def approved(home: Path, monkeypatch: pytest.MonkeyPatch, says: Codex) -> Path:
     """The entries of Codex as an earlier version has written them, between those of others. A person has approved each."""
     file = home / ".codex/hooks.json"
     file.parent.mkdir()
@@ -237,7 +265,7 @@ def approved(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             harness_cli.main([*family, "add", "--agent", "codex"])
     assert file.read_text().count("agent-harness-") >= 6
     assert "agent-harness-waiting" not in file.read_text()
-    monkeypatch.setattr(codex, "listing", _nobody_asks)
+    monkeypatch.setattr(codex, "listing", says)
     return file
 
 
@@ -269,14 +297,21 @@ def test_no_repair_rewrites_what_a_person_has_approved(
     scale, radar = (rows[f"hooks.{x}.codex.runtime"] for x in ("scale", "radar"))
     for row, family in ((scale, "scale"), (radar, "radar hooks")):
         assert (row["state"], row["note"]) == ("you", True)
-        assert "SessionStart may take 5 seconds instead of 15." in row["message"]
-        assert "works as before" in row["message"] and "PostToolUse" not in row["message"]  # fmt: skip
+        assert row["message"].endswith(
+            "SessionStart may take 5 seconds instead of 15. Codex ends SessionStart after 5 seconds, and hears nothing of it "
+            "if that is too short."
+        )
         assert f"{family} add --agent codex, then approve" in row["next"]
     missing = rows["hooks.waiting.codex.runtime"]
-    assert missing["message"] == "Codex waiting is not set up: AfterStep, PostToolUse."
+    assert missing["message"] == (
+        "Codex waiting is not set up: AfterStep, PostToolUse. Without them Codex doesn't hear what the owner has said and which "
+        "messages wait for it while it works, or why a message that it has sent waits."
+    )
     assert "radar hooks add --agent codex" in missing["next"] and missing["note"]
     # The same without --fix, and the command that is named does change them.
     assert _repair(capsys)[0]["hooks.scale.codex.runtime"] == scale
+    # Nobody has to do anything at once, but it is no matter of taste either.
+    assert onboarding.line(probes.Check(**missing)).startswith("[you] (waits for a person) Codex waiting")  # fmt: skip
     with patch.object(codex, "listing", return_value={"hooks": []}):
         harness_cli.main(["scale", "add", "--agent", "codex"])
     assert approved.read_bytes() != before[0]
@@ -297,6 +332,7 @@ def test_no_repair_rewrites_what_a_person_has_approved(
         ("the version has lost this one module", "UserPromptSubmit, PostToolUse, SessionStart no longer starts.", False),
         ("the version has a folder for its Python", "UserPromptSubmit, PostToolUse, SessionStart no longer starts.", False),
         ("another version, and the old one is there", "SessionStart may take 5 seconds instead of 15 and starts another command", True),
+        ("another version, and nobody has told", "SessionStart starts another version than the installed one, so Codex hears nothing of what is new since.", True),
         ("somebody has taken one out", "SessionStart is not there. Without its entry SessionStart never runs.", False),
         ("half of the file is written", "edited, duplicated or ownership unverified", False),
         ("no release is installed", "launcher_missing", False),
@@ -408,6 +444,7 @@ def test_a_change_that_was_cut_off_is_said_and_the_command_that_is_named_finishe
     argv = row["next"].partition('harness" ')[2].partition(",")[0].split()
     # Codex has not been asked about the new ones, so the command ends with its question.
     assert harness_cli.main(argv) == 3 and not staging(approved).exists()
+    monkeypatch.setattr(codex, "listing", Codex(approved))
     row = _repair(capsys)[0][f"hooks.{family}.codex.runtime"]
     assert row["state"] == "ok", row
 
@@ -481,8 +518,108 @@ def test_each_way_in_which_an_entry_differs_has_its_words(
         patched.setattr(review_hooks, "entry", earlier)
         harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
     row = _repair(capsys)[0]["hooks.radar.codex.runtime"]
-    assert f"would write: {said} What is there works as before." in row["message"]
+    assert f"would write: {said}" in row["message"]
+    assert ("Codex ends SessionStart after 5" in row["message"]) == ("5 seconds" in said)  # fmt: skip
     assert row["note"]
+
+
+@pytest.fixture
+def current(home: Path, approved: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """All entries as this version writes them, in the file of Codex."""
+    with monkeypatch.context() as patched:
+        patched.setattr(codex, "listing", _nothing)
+        for family in (["radar", "hooks"], ["scale"]):
+            harness_cli.main([*family, "add", "--agent", "codex"])
+    return approved
+
+
+STEP = "waiting-v1-AfterStep"
+
+
+@pytest.mark.parametrize(
+    ("day", "state", "said"),
+    [
+        ("all are approved", "ok", "Codex waiting 2 entries verified and approved in Codex."),
+        ("nobody has approved it yet", "you", "Codex waiting is not approved in Codex yet: AfterStep. Without it Codex doesn't hear what the owner has said and which messages wait for it while it works."),
+        ("a word of it has changed since", "you", "Codex waiting is not approved in Codex yet: AfterStep."),
+        ("a person has switched it off", "ok", "A person has switched off AfterStep, and that stays so. Without it Codex doesn't hear what the owner has said"),
+        ("Codex does not see it", "you", "Codex waiting is not approved in Codex yet: AfterStep, PostToolUse."),
+        ("Codex runs no hooks at all", "you", "Codex waiting doesn't run: all hooks are switched off in Codex."),
+        ("Codex does not answer", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex answers something else", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex is not there", "unknown", "Codex didn't say whether they are approved."),
+    ],
+)  # fmt: skip
+def test_what_codex_does_not_run_is_said_with_what_it_misses(
+    current: Path,
+    says: Codex,
+    capsys: pytest.CaptureFixture[str],
+    day: str,
+    state: str,
+    said: str,
+) -> None:
+    """A day that happened: on four machines all entries stood in the file, doctor called them verified, and Codex ran none,
+    because nobody had ever approved one."""
+    if day.startswith("nobody"):
+        says.trust[STEP] = "untrusted"
+    elif day.startswith("a word"):
+        says.trust[STEP] = "modified"
+    elif day.startswith("a person"):
+        says.off.add(STEP)
+    elif "does not see" in day:
+        says.said = {"hooks": []}
+    elif "no hooks" in day:
+        says.said = {"hooks": [], "disabled": True}
+    elif "not answer" in day:
+        says.said = TimeoutError()
+    elif "something else" in day:
+        says.said = {"hooks": None}
+    elif "not there" in day:
+        says.said = FileNotFoundError()
+    before = current.read_bytes()
+    rows, changes = _repair(capsys, "--fix")
+    row = rows["hooks.waiting.codex.runtime"]
+    assert said in row["message"], row
+    # Nobody but a person can change it, so it never counts against whoever runs this.
+    assert row["state"] == state and row["note"] == (state != "ok")
+    assert current.read_bytes() == before and not changes
+    # One question for all of them.
+    assert says.asked == 1
+
+
+def test_an_old_entry_that_nobody_approved_misses_all_of_it(
+    approved: Path, says: Codex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    says.trust["radar-v1-SessionStart"] = "untrusted"
+    row = _repair(capsys)[0]["hooks.radar.codex.runtime"]
+    assert "SessionStart is not approved in Codex either. Without it Codex doesn't hear what it should know when a session begins." in row["message"]  # fmt: skip
+
+
+def test_an_entry_that_has_moved_is_named_and_the_commands_bring_it_back(
+    approved: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A day that happened: somebody took out an entry of their own before ours, and doctor said "disabled or moved". So
+    a lead went to look for a person who had switched it off."""
+    raw = json.loads(approved.read_text())
+    others = {k: [g for g in gs if "agent-harness" not in json.dumps(g)] for k, gs in raw["hooks"].items()}  # fmt: skip
+    del raw["hooks"]["SessionStart"][0], others["SessionStart"][0]
+    approved.write_text(json.dumps(raw))
+    row = _repair(capsys, "--fix")[0]["hooks.radar.codex.runtime"]
+    assert "stands at another place than the harness has noted: SessionStart." in row["message"]  # fmt: skip
+    assert (row["state"], row["note"]) == ("you", False) and "disabled" not in row["message"]  # fmt: skip
+    monkeypatch.setattr(codex, "listing", _nothing)
+    ways = [part.partition('" ')[2].partition(",")[0].split() for part in row["next"].split("$HOME")[1:]]  # fmt: skip
+    assert [way[2] for way in ways] == ["remove", "add"]
+    for way in ways:
+        harness_cli.main(way)
+    monkeypatch.setattr(codex, "listing", Codex(approved))
+    rows = _repair(capsys)[0]
+    assert rows["hooks.radar.codex.runtime"]["state"] == "ok"
+    now = json.loads(approved.read_text())["hooks"]
+    for event, groups in others.items():
+        assert now[event][: len(groups)] == groups
 
 
 def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(
