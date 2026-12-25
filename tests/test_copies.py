@@ -2330,13 +2330,19 @@ def test_what_a_run_that_was_cut_off_has_left_does_not_come_along(
 def test_the_state_has_no_old_word_as_soon_as_it_says_that_the_rule_is_new(
     repo: Repo, t3: T3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Also for what it only names: a repository that no project knows, and one that no call has named yet."""
+    """Also for what it only names: a repository that no project knows, one that no call has named yet, other names in Git,
+    and lines of the server."""
+    repo("update-ref", "refs/NEWSECRET/one", repo.commit("a.py", "1\n"))
+    repo.published("HEAD~1", "origin/NEWSECRET")
+    repo.write(".harness.toml", '[copies]\nlines = ["origin/NEWSECRET"]\n')
     Repo(repo.at.parent / "NEWSECRET-stranger").commit("a.py", "1\n")
     other = Repo(repo.at.parent.parent / "away/NEWSECRET-waits")
     other.commit("a.py", "1\n")
     t3.projects.append(other.at)
     root, state = copied("shop")
     assert state["unknown"] and state["waiting"]
+    row = state["repos"]["~/work/shop"]
+    assert "refs/NEWSECRET" in row["others"] and "origin/NEWSECRET" in row["server"]
     words(monkeypatch)
 
     def cut_off(*_: object) -> None:
