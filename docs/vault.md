@@ -18,8 +18,9 @@ used by its name from then on.
 - What the command prints is read first, and the value is taken out: as it is, and as JSON, HTML, base64, hex or part of
   an address. A command can still write it into a file or turn it round, so look at what you start.
 - **Never put a value into a command line.** Every program of the machine can read it there.
-- After a sign-in that failed, nobody gets the value again until somebody gives another one. So no account is locked by
-  five agents that try the same wrong password.
+- **Say whether it worked**, after a command: `harness vault worked mail-key yes`, or `no`. After a no nobody gets the
+  value again until somebody gives another one. So no account is locked by five agents that try the same wrong password.
+  Say nothing if you can't know, for example when the service did not answer.
 
 ## What a person does
 
@@ -29,8 +30,11 @@ harness vault give shop-admin --kind test-account --for "the shop's test site" -
 harness vault take-out shop-admin               # gone, for every machine
 harness vault back shop-admin                   # the value before this one, within a week
 harness vault uses shop-admin                   # who used it, on which machine and what for
-harness vault uses --machine NAME               # what has to be changed when a machine is stolen
+harness vault uses --machine NAME               # all that a machine has used: to be changed if it is stolen
 ```
+
+**For a new password, name only that:** `harness vault give shop-admin --file password=FILE`. The page, the user, the
+projects and what it is for stay as they were.
 
 An agent can give and take out too. Only a person at a terminal can open something to more projects than before, or turn
 it into another kind.
@@ -84,5 +88,5 @@ If the keeper is lost, so is what it held. There is no second copy yet.
 ## For another store
 
 Three functions of `vault.py` know the store: `_kept`, `_read` and `_gone`. Today that is [`harness
-creds`](coordination.md#continuity-standby-and-credentials). Names, kinds, rules, uses and copies stay as they are when
-another one takes its place.
+creds`](coordination.md#continuity-standby-and-credentials). Names, kinds, rules and uses stay as they are when another
+one takes its place. The copies for a silent keeper stay in the sealed files of `harness creds` in any case.

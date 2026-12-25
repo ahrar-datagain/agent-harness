@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -28,8 +29,10 @@ SAYS: Final[dict[str, str]] = {
     "vault_value_lost": "The list has it, but its value cannot be opened ({why}). It has to be given again.",
     "vault_loosened": "It would be open to more than before. Only a person at a terminal may do that.",
     "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
-    "vault_kind": "There is no such kind.",
+    "vault_kind": "Say of which kind it is, with --kind: `harness vault give --help` has them.",
     "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
+    "vault_missing": "It also has the hidden field {field}. Give that one too, or take the entry out and give it anew.",
+    "vault_not_used": "This thread has not given it to a command, so it cannot say whether it worked.",
     "vault_empty": "One of the values is empty.",
     "vault_too_large": "That is more than 64 KB.",
     "vault_hidden": "Everything in it may be read, so it is a fact: --kind fact.",
@@ -97,11 +100,11 @@ def parser() -> argparse.ArgumentParser:
         return one
 
     add("list", "What is in it, what for, who used it last, and whether it works.", named=False)  # fmt: skip
-    give = add("give", "Keep something under a name. A value that is there already stays for a week.")  # fmt: skip
+    give = add("give", "Keep something under a name. A value that is there already stays for a week, and what you don't name stays as it is.")  # fmt: skip
     kinds = "; ".join(f"{k}: {v.means}" for k, v in vault.KINDS.items() if v.ready)
-    give.add_argument("--kind", required=True, choices=[*vault.KINDS], help=kinds)
-    give.add_argument("--for", dest="what", required=True, help="What it is for, in a few words.")  # fmt: skip
-    give.add_argument("--page", default="", help="Where to sign in with it.")
+    give.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
+    give.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")  # fmt: skip
+    give.add_argument("--page", help="Where to sign in with it.")
     give.add_argument("--project", action="append", default=[], help="Who may use it. This project, if none is named.")  # fmt: skip
     give.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
     give.add_argument("--file", type=_pair, action="append", default=[], metavar="FIELD=PATH", help="Something hidden, from a file.")  # fmt: skip
@@ -111,12 +114,14 @@ def parser() -> argparse.ArgumentParser:
     use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]")  # fmt: skip
     use.add_argument("--file", type=_place(True), action="append", default=[], metavar="VARIABLE[=FIELD]", help="The variable gets the path of a file.")  # fmt: skip
     use.add_argument("--limit", type=float, default=600, help="Seconds.")
+    say = add("worked", "Say whether it worked in the command that you ran with it. After a no nobody gets it until it is given anew.")  # fmt: skip
+    say.add_argument("ok", choices=["yes", "no"])
     add("read", "Show what agents may read of it.")
     add("take-out", "Take it out, on every machine.")
     add("back", "Use the older value again.")
     used = add("uses", "Who used what, the newest first.", named=False)
     used.add_argument("name", nargs="?", default="")
-    used.add_argument("--machine", default="")
+    used.add_argument("--machine", default="", help="All that one machine has used, each name once.")  # fmt: skip
     used.add_argument("--most", type=int, default=50)
     add("answer", "What another machine asks this one. Nobody types this.", named=False)
     return root
@@ -131,7 +136,7 @@ def _state(row: Mapping[str, Any], now: float) -> str:
         return f"DOESN'T WORK, since {since(now - row['broken_at'])}. It has to be given anew"
     if row["worked_at"]:
         return f"worked {_ago(row['worked_at'], now)}"
-    return "not tried yet"
+    return "used, but nobody said whether it worked" if row["used_at"] else "not tried yet"  # fmt: skip
 
 
 def show(rows: Sequence[Mapping[str, Any]], now: float) -> list[str]:
@@ -187,8 +192,15 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "back":
         vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
+    elif args.do == "worked":
+        vault.worked(conf, args.name, args.ok == "yes")
+        print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
     else:
-        rows = vault.uses(conf, args.name, machine=args.machine, most=args.most)
+        others: list[str] = []
+        if args.machine:
+            rows, others = vault.used_on(conf, args.machine)
+        else:
+            rows = vault.uses(conf, args.name, most=args.most)
         if args.json:
             print(json.dumps(rows))
         else:
@@ -196,7 +208,10 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
             for row in rows:
                 by = f"{one_line(row['agent'])} on {one_line(row['machine'])}, {one_line(row['project'])}"  # fmt: skip
                 print(f"{_ago(row['at'], now)}: {row['name']}, {one_line(row['what'], 200)}, by {by}{how[row['worked']]}")  # fmt: skip
-            print("" if rows else "Nothing has been used.", end="" if rows else "\n")
+            if others:
+                print(f"No machine called {args.machine} has used anything. These have: {', '.join(others)}.")  # fmt: skip
+            elif not rows:
+                print("Nothing has been used.")
     return 0
 
 
@@ -211,6 +226,6 @@ def run(argv: Sequence[str]) -> int:
         return _do(args, command)
     except HarnessError as exc:
         print(words(exc), file=sys.stderr)
-    except OSError, UnicodeDecodeError, subprocess.SubprocessError:
+    except OSError, UnicodeDecodeError, sqlite3.Error, subprocess.SubprocessError:
         print("A file could not be read, or the vault could not be opened.", file=sys.stderr)  # fmt: skip
     return 3

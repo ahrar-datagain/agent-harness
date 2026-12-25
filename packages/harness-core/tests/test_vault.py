@@ -3,7 +3,9 @@
 import base64
 import html
 import json
+import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -13,7 +15,7 @@ from typing import Any
 import pytest
 
 from harness_cli import main
-from harness_core import creds, files, host, masked, paths, vault
+from harness_core import actor, creds, files, host, masked, paths, vault
 from harness_core.errors import HarnessError
 
 VALUE = "Invented+Pass/77 é!"
@@ -29,7 +31,10 @@ def conf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
 
 
 def be(monkeypatch: pytest.MonkeyPatch, **who: str) -> None:
-    monkeypatch.setattr(vault, "who", lambda: ME._replace(**who))
+    def me(conf: paths.HarnessPaths) -> vault.Who:
+        return ME._replace(**who)
+
+    monkeypatch.setattr(vault, "who", me)
 
 
 def settings(conf: paths.HarnessPaths, text: str) -> None:
@@ -260,10 +265,115 @@ def test_only_a_person_opens_it_to_more(
     with refused("vault_loosened"):
         give(conf, **key, projects=["shop", "other"])
     with refused("vault_loosened"):
-        give(conf)
+        give(conf, **key | {"kind": "unsorted"})
     be(monkeypatch, agent="shell")
     give(conf, **key, projects=["shop", "other"])
     assert vault.entries(conf)[0]["projects"] == ["other", "shop"]
+
+
+def test_a_new_password_leaves_the_rest_as_it_was(
+    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = "https://shop.example/login"
+    be(monkeypatch, agent="shell")
+    both: dict[str, Any] = {"fields": typed(VALUE) | {"pin": "In-Pin"}, "page": page}
+    give(conf, kind="unsorted", projects=["shop", "other"], **both)
+    be(monkeypatch)
+    new = typed("Second-Invented-2")
+    del new["user"]
+    with pytest.raises(HarnessError) as caught:
+        vault.give(conf, "shop-admin", fields=new)
+    assert (caught.value.code, caught.value.detail["field"]) == ("vault_missing", "pin")
+    vault.give(conf, "shop-admin", fields=new | {"pin": "In-Pin-2"})
+    [row] = vault.entries(conf)
+    assert (row["kind"], row["what"]) == ("unsorted", "the shop's test site")
+    assert row["projects"] == ["other", "shop"]
+    assert row["fields"] == {"password": True, "pin": True, "user": False}
+    with vault.using(conf, "shop-admin", what="look") as entry:
+        assert entry.page == page and entry.fields["user"] == "cloud@example.org"
+        assert entry.fields["password"] == "Second-Invented-2"
+
+
+def test_an_older_password_comes_back_with_its_own_page(
+    conf: paths.HarnessPaths,
+) -> None:
+    give(conf, page="https://old.example/login")
+    give(conf, page="https://new.example/login", fields=typed("Second-Invented-2"))
+    vault.back(conf, "shop-admin")
+    with vault.using(conf, "shop-admin", what="look") as entry:
+        assert entry.page == "https://old.example/login"
+        assert entry.fields["password"] == VALUE
+
+
+def test_a_late_yes_does_not_bring_back_what_is_broken(
+    conf: paths.HarnessPaths,
+) -> None:
+    give(conf)
+    with vault.using(conf, "shop-admin", what="slow") as slow:
+        with vault.using(conf, "shop-admin", what="quick") as quick:
+            quick.worked(False)
+        slow.worked(True)
+    with refused("vault_broken"), vault.using(conf, "shop-admin", what="next"):
+        pass
+
+
+def test_who_asks_is_read_from_the_program_that_runs_it(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    git = ["git", "-c", "user.name=x", "-c", "user.email=x@example.org", "-C"]
+    empty = [*git, str(repo), "commit", "-q", "--allow-empty", "-m", "x"]
+    tree = [*git, str(repo), "worktree", "add", "-q", str(tmp_path / "elsewhere")]
+    for one in (["git", "init", "-q", str(repo)], empty, tree):
+        subprocess.run(one, check=True, timeout=20)
+    for key in actor.AGENT_ENVIRONMENT:
+        monkeypatch.delenv(key, raising=False)
+    seen: dict[str, str] = {}
+    for sign, agent in (
+        ("", "shell"),
+        ("CLAUDECODE", "claude"),
+        ("CODEX_THREAD_ID", "codex"),
+        ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
+        ("T3CODE_THREAD_ID", "t3"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.chdir(tmp_path / "elsewhere")
+            if sign:
+                patch.setenv(sign, "x")
+            me = vault.who(conf)
+        assert (me.agent, me.project) == (agent, "shop"), sign
+        assert me.machine == socket.gethostname()
+        seen[agent] = me.thread
+    assert seen["t3"] == "x"
+    # Claude started by Codex is Codex here, so it gets nothing.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CODEX_THREAD_ID", "x")
+    assert vault.who(conf).agent == "codex"
+
+    def called(state: Path) -> str:
+        return "called-by-others"
+
+    monkeypatch.setattr("harness_core.neighbours.name_here", called)
+    assert vault.who(conf).machine == "called-by-others"
+
+
+def test_what_a_stolen_machine_has_used_is_whole(
+    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("early", "often"):
+        give(conf, name)
+        for _ in range(4):
+            with vault.using(conf, name, what="look"):
+                pass
+    be(monkeypatch, machine="two")
+    with vault.using(conf, "often", what="look"):
+        pass
+    rows, others = vault.used_on(conf, "one")
+    assert [(row["name"], row["uses"]) for row in rows] == [("often", 4), ("early", 4)]
+    assert others == []
+    assert vault.used_on(conf, "gone") == ([], ["one", "two"])
 
 
 def test_many_at_once_lose_nothing(conf: paths.HarnessPaths) -> None:
@@ -303,9 +413,9 @@ def test_the_list_costs_the_same_with_a_thousand(
     one = len(said)
     with sqlite3.connect(conf.state / "vault" / "vault.sqlite3") as db:
         db.execute("""WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 999)
-            INSERT INTO entries SELECT 'more-' || i, kind, what, page, projects, 1 FROM k, entries""")  # fmt: skip
-        db.execute("""INSERT INTO given(name, n, fields, at, agent, thread, machine, chat)
-            SELECT e.name, 1, g.fields, 1, 'a', 't', 'm', 0 FROM entries e, given g WHERE e.name LIKE 'more-%'""")  # fmt: skip
+            INSERT INTO entries SELECT 'more-' || i, kind, what, projects, 1 FROM k, entries""")  # fmt: skip
+        db.execute("""INSERT INTO given(name, n, page, fields, at, agent, thread, machine, chat)
+            SELECT e.name, 1, '', g.fields, 1, 'a', 't', 'm', 0 FROM entries e, given g WHERE e.name LIKE 'more-%'""")  # fmt: skip
         db.execute("""INSERT INTO uses(ref, name, n, at, agent, thread, machine, project, what)
             SELECT name, name, 1, 1, 'a', 't', 'm', 'p', 'w' FROM entries""")  # fmt: skip
     db.close()
@@ -505,6 +615,23 @@ def test_the_command(
     assert capfd.readouterr().out == "user: cloud@example.org\n"
     assert main(["vault", "uses"]) == 0
     assert "by claude on one, shop" in capfd.readouterr().out
+    assert main(["vault", "uses", "--machine", "elsewhere"]) == 0
+    assert "These have: one." in capfd.readouterr().out
+    assert main(["vault"]) == 0
+    assert "nobody said whether it worked" in capfd.readouterr().out
+    assert main(["vault", "worked", "shop-admin", "yes"]) == 0
+    assert main(["vault"]) == 0
+    assert "worked 0" in capfd.readouterr().out
+    assert main(["vault", "worked", "shop-admin", "no"]) == 0
+    assert "Tell the person once" in capfd.readouterr().out
+    assert main(["vault", "run", "shop-admin", "--env", "X", *show]) == 3
+    assert "has to be given anew" in capfd.readouterr().err
+    be(monkeypatch, thread="another")
+    assert main(["vault", "worked", "shop-admin", "yes"]) == 3
+    assert "has not given it to a command" in capfd.readouterr().err
+    be(monkeypatch)
+    assert main(["vault", "give", "shop-admin", "--file", f"password={file}"]) == 0
+    assert "has a new value" in capfd.readouterr().out
     assert main(["vault", "run", "shop-admin", "--env", "X"]) == 3
     assert "Say which command" in capfd.readouterr().err
     assert main(["vault", "take-out", "shop-admin"]) == 0
