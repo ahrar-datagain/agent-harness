@@ -24,6 +24,8 @@ _HINTS = {
     'says whose a folder is, for example "~/archive" = "Old papers". Nothing else belongs into this file. See docs/disk.md.',
     "disk_clean_unknown_use": "Nothing goes, because this machine can't say which folders are in use. That needs Linux.",
     "disk_docker_silent": "Nothing goes, because Docker doesn't answer, and its containers may have some of the folders.",
+    "disk_keep_unreadable": "Nothing goes, because nobody can read this line of ~/.config/janitor/keep. It has to be like "
+    "`path /tmp/x 2027-01-31 who why`.",
     "disk_look_at_work": "Somebody looks at this disk already. `harness disk` shows it when it is done.",
     "disk_not_installed": "The timer calls the installed harness, so set it up with it: ~/.local/bin/harness disk hourly --apply",
     "disk_unit_foreign": "A file with the name of our timer or its service was not written by this command. Look at it first.",
@@ -299,16 +301,15 @@ def _cleaned(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
 def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
     wanted = disk_look.settings(config).clean
     if args.apply:
-        gone = disk_clean.clean(config)
-        row = disk_cleaners.read(config)[disk_clean.NAME]
-        if row["refused"]:
-            print(f"Nothing more was removed: {row['refused']}.", file=sys.stderr)
-            return 1
-        left = (
-            f" {disk.gb(row['could'])} GB could not be removed." if row["could"] else ""
-        )
-        print(f"Removed: {disk.gb(gone)} GB.{left}")
-        return 0
+        done = disk_clean.clean(config)
+        if args.json:
+            print(json.dumps({"schema": 1, **done._asdict()}))
+            return int(bool(done.refused))
+        left = f" {disk.gb(done.left)} GB could not be removed." if done.left else ""
+        print(f"Removed: {disk.gb(done.gone)} GB.{left}")
+        if done.refused:
+            print(f"Then it stopped: {done.refused}.", file=sys.stderr)
+        return int(bool(done.refused))
     may: dict[str, tuple[int, int]] = {}
     stay: list[disk_clean.Folder] = []
     for one in disk_clean.found(config):
@@ -345,7 +346,11 @@ def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         disk_night.apply()
         print("On: every hour one reading, and one look at the whole disk each night.")
     elif args.remove:
-        print("The timer is off and removed." if disk_night.remove() else "No timer.")
+        print(
+            "The timer is off and removed."
+            if disk_night.remove(config)
+            else "No timer."
+        )
     else:
         print(disk_night.shown())
         print(f"State: {disk_night.timer()}. Switch it on with --apply.")

@@ -116,21 +116,26 @@ clean = true
 | The scratch folder of a Claude conversation on this machine | 3 days, also since its last word |
 | One whose conversation isn't on this machine. It may have moved, or something lies there for somebody | 14 days |
 
-The days begin when anything in it was written, moved or read last. **It stays all the same if**
+The days begin when anything in it was written, moved or read last. Linux writes down the first reading after a change and then
+one a day, so what was read counts a day longer. **It stays all the same if**
 
-- a program works in it, has a file of it open or in memory, listens on a socket in it, or was started with its name,
-- a container has it, also one that is stopped. If Docker is there and doesn't answer, nothing goes,
+- a program works in it, has a file of it open or in memory, listens on a socket in it, or was started with its name. That is
+  asked again right before a folder goes, if the last answer is older than a second,
+- a container has it, also one that is stopped. If the `docker` command is there and gets no answer, nothing goes. "Permission
+  denied" is an answer: whoever may not ask Docker has started no container,
 - somebody has the conversation open, or a scratch folder has a Git repository in it,
 - it has a file of another user or a mounted disk in it, or not all of it can be read,
-- `~/.config/janitor/keep` names it: `path /tmp/x 2027-01-31 who why` counts until that day.
+- `~/.config/janitor/keep` names it: `path /tmp/x 2027-01-31 who why` counts until that day. If nobody can read a line of that
+  file, nothing goes, because somebody wanted to keep something.
 
 Everything else in `/tmp` belongs to somebody and is never looked at: browsers, Playwright, single files, whatever a person
 made there. What must stay longer than that belongs into a folder of its own anyway, because `/tmp` can be empty after any
 restart. Of a program that hides what it does, as an agent for keys does, only what it was started with counts. A Mac can't say
 what is in use, so there nothing goes.
 
-It says after each run what it has removed and left, as `temporary-folders` in the list of
-[programs that clean up](#programs-that-clean-up-say-so). So if it can't work for days, somebody hears of it.
+The timer says after each run what it has removed and left, as `temporary-folders` in the list of
+[programs that clean up](#programs-that-clean-up-say-so). So if it can't work for days, somebody hears of it. Without
+`clean = true`, or without the timer, nobody waits for it. Two never work at once.
 
 ## What it costs
 

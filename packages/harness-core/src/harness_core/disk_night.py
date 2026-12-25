@@ -43,8 +43,7 @@ def hourly(
     if not (first or due(looked(said, now()), now())) or disk.paused(config):
         return None
     # First, so that the look sees the disk as it is afterwards.
-    if disk_look.settings(config).clean:
-        disk_clean.clean(config, now)
+    disk_clean.nightly(config, disk_look.settings(config).clean, now)
     try:
         return disk_look.look(config, now=now)
     except HarnessError as exc:
@@ -83,8 +82,11 @@ def apply() -> None:
     HOURLY.apply(units())
 
 
-def remove() -> bool:
-    return HOURLY.remove()
+def remove(config: paths.HarnessPaths) -> bool:
+    """Whoever switches it off doesn't miss what it did at night."""
+    there = HOURLY.remove()
+    disk_clean.nightly(config, wanted=False)
+    return there
 
 
 def shown() -> str:

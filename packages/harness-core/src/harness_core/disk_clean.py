@@ -4,34 +4,51 @@ Only folders that a program names in its own way are looked at. Everything else 
 read right before it goes, and it stays if anybody has touched it lately or may be using it: that is asked of the processes, of
 the containers, of the conversation it belongs to, and of the keep file of this machine."""
 
+import fcntl
 import os
 import re
 import shutil
 import stat
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import suppress
+from collections.abc import Callable, Generator, Iterable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import date
 from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
-from harness_core import disk, disk_cleaners, disk_look, files, paths
+from harness_core import disk, disk_cleaners, disk_look, paths
 from harness_core.errors import HarnessError
 
-__all__ = ["KEEP", "KINDS", "LATELY", "LIMIT_S", "NAME", "Folder", "clean", "found"]
+__all__ = [
+    "KEEP",
+    "KINDS",
+    "LATELY",
+    "LIMIT_S",
+    "NAME",
+    "Done",
+    "Folder",
+    "clean",
+    "found",
+    "nightly",
+]
 
 NAME: Final = "temporary-folders"
 """What this one is called among the programs that clean up."""
 KEEP: Final = "~/.config/janitor/keep"
 """Lines such as `path /tmp/x 2027-01-31 who why` name what stays until that day."""
 LIMIT_S: Final = 10 * 60
-_FRESH_S: Final = 30.0
-"""So long an answer counts to what is in use. Whatever has lain there for a day is hardly opened in this very moment."""
+_FRESH_S: Final = {True: 1.0, False: 30.0}
+"""How long an answer counts to what is in use: if folders go, and if they are only shown. To ask takes half a second, and
+somebody can go on with an old conversation at any moment."""
+_KINDS: Final = ("path", "db", "container", "port", "cmd")
+"""What a line of the keep file can be about. Only the first is about folders."""
 
 _REFUSED: Final = {
     "disk_clean_unknown_use": "this machine can't say what is in use",
     "disk_docker_silent": "Docker doesn't answer, so nobody knows which folders its containers have",
+    "disk_keep_unreadable": f"{KEEP} has a line that nobody can read",
+    "disk_clean_at_work": "somebody else clears it at this moment",
 }
 
 LATELY: Final = "somebody has touched it lately"
@@ -52,6 +69,7 @@ _SESSION: Final = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 class Folder(NamedTuple):
     path: str
     kind: Kind
+    # As far as it was read: not to the end if somebody has touched it lately.
     size: int
     # When anything in it was written, moved or read last.
     last: float
@@ -65,22 +83,30 @@ class _Inside(NamedTuple):
     why: str
     # Folders in which nobody may write, such as those of Go's modules. They have to be opened before they can go.
     shut: tuple[str, ...]
+    # The names of the sockets in it.
+    sockets: frozenset[str]
 
 
-def _inside(path: str, work: bool) -> _Inside:
-    """All that lies in it, without ever following a link. A repository counts where somebody may have `work` in it: tests
-    make repositories all the time."""
+_NOTHING: Final = frozenset[str]()
+
+
+def _inside(path: str, work: bool, until: float) -> _Inside:
+    """All that lies in it, without ever following a link, or up to the first thing that was touched after `until`. A
+    repository counts where somebody may have `work` in it: tests make repositories all the time."""
     me, size, last, why = os.getuid(), 0, 0.0, ""
     shut: list[str] = []
+    sockets: set[str] = set()
     top = os.lstat(path)
     stack = [(path, top)]
     linked: dict[int, int] = {}
     while stack:
+        if last > until:
+            return _Inside(size, last, LATELY, (), _NOTHING)
         at, info = stack.pop()
         if info.st_uid != me:
-            return _Inside(size, last, "a file of another user is in it", ())
+            return _Inside(size, last, "a file of another user is in it", (), _NOTHING)
         if info.st_dev != top.st_dev:
-            return _Inside(size, last, "another disk is mounted in it", ())
+            return _Inside(size, last, "another disk is mounted in it", (), _NOTHING)
         size += info.st_blocks * 512
         # The date of the content can be older than the file: whatever unpacks an archive sets it back.
         last = max(last, info.st_mtime, info.st_ctime)
@@ -93,16 +119,20 @@ def _inside(path: str, work: bool) -> _Inside:
                 stack += [(e.path, e.stat(follow_symlinks=False)) for e in entries]
             continue
         if stat.S_ISREG(info.st_mode):
-            # Whoever only reads it needs it as well: a program that starts from there every day.
-            last = max(last, info.st_atime)
+            # Whoever only reads it needs it as well: a program that starts from there every day. Linux writes down the first
+            # reading after a change, and then one a day at most. So the last one can have been a day later.
+            again = info.st_atime > max(info.st_mtime, info.st_ctime)
+            last = max(last, info.st_atime + (disk.DAY if again else 0))
             if work and os.path.basename(at) == ".git":
                 why = "a Git worktree is in it"
+        elif stat.S_ISSOCK(info.st_mode):
+            sockets.add(os.path.basename(at))
         if info.st_nlink > 1:
             linked[info.st_ino] = linked.get(info.st_ino, 0) + 1
             # What has a name elsewhere gives nothing back.
             if linked[info.st_ino] < info.st_nlink:
                 size -= info.st_blocks * 512
-    return _Inside(size, last, why, tuple(shut))
+    return _Inside(size, last, why, tuple(shut), frozenset(sockets))
 
 
 def _bare(at: str) -> bool:
@@ -116,9 +146,11 @@ class _Used(NamedTuple):
     sessions: frozenset[str]
     # Folders that a container has, or that somebody keeps. With them all that lies in them stays.
     whole: tuple[str, ...]
+    # Sockets that somebody listens on, of which only the last part of the name is known.
+    sockets: frozenset[str]
 
-    def why(self, path: str) -> str:
-        if path in self.folders:
+    def why(self, path: str, sockets: frozenset[str]) -> str:
+        if path in self.folders or sockets & self.sockets:
             return "a program, a container or the keep file has it"
         if any(f"{path}/".startswith(f"{one}/") for one in self.whole):
             return "it lies in a folder that a container or the keep file has"
@@ -128,16 +160,55 @@ class _Used(NamedTuple):
 
 
 def _used(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Used:
-    """Processes of others can't be asked, and a few of one's own neither. Of those only what they were started with counts."""
+    """Of the processes of others, and of a few of one's own that hide what they do, only what they were started with
+    counts. The others can be asked. They come last, because Docker can take seconds."""
+    has, keeps = _containers(), _kept(config, now)
+    # Here everything goes by its real name, and people write down the one that they know.
+    has = [*has, *map(os.path.realpath, has)]
+    keeps = [*keeps, *map(os.path.realpath, keeps)]
+    # A container that has the whole machine, to watch it, uses none of it.
+    whole = [*(one for one in has if one.startswith(f"{temp}/")), *keeps]
+    names, sessions = _named(temp, proc)
+    # A socket has only a number among the files of a process. Its name stands here, whoever has it, and as it was given: a
+    # program can have been in the folder when it gave it.
+    sockets: set[str] = set()
+    with suppress(OSError):
+        for row in _text(proc / "net/unix").splitlines()[1:]:
+            at = [*row.split(None, 7), ""][7]
+            if at.startswith("/"):
+                names.add(at)
+            elif at and not at.startswith("@"):
+                sockets.add(os.path.basename(at))
+    folders: set[str] = set()
+    for name in [*names, *whole]:
+        # Each folder above it as well, up to the temporary one.
+        while name.startswith(f"{temp}/") and name not in folders:
+            folders.add(name)
+            name = os.path.dirname(name)
+    return _Used(
+        frozenset(folders), frozenset(sessions), tuple(whole), frozenset(sockets)
+    )
+
+
+def _named(temp: str, proc: Path) -> tuple[set[str], set[str]]:
+    """The places that any process has or names, and the conversations that one was started with."""
     names, sessions, spaces = set[str](), set[str](), set[str]()
     # In a list of files a name goes on to the end of its line. What a program was started with is anybody's text, so there
     # it is read in two ways.
     listed = re.compile(rf"(?<=\s){re.escape(temp)}/.*$", re.MULTILINE)
     said = [
-        re.compile(rf"{re.escape(temp)}/[^\0{ends}]*") for ends in ("\n", r"\s'\":;,=")
+        re.compile(rf"{re.escape(temp)}/[^\0{ends}]*")
+        for ends in ("\n", r"\s'\"`:;,=()\[\]{}<>&|")
     ]
     from_disk = _source(temp, proc)
     for one in proc.glob("[0-9]*"):
+        for name in ("cmdline", "environ"):
+            with suppress(OSError):
+                text = _text(one / name)
+                for form in said:
+                    names.update(form.findall(text))
+                if name == "cmdline":
+                    sessions.update(_SESSION.findall(text))
         with suppress(OSError):
             if not _mine(one):
                 continue
@@ -150,13 +221,6 @@ def _used(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Use
                     names.add(os.readlink(fd.path))
         with suppress(OSError):
             names.update(listed.findall(_text(one / "maps")))
-        for name in ("cmdline", "environ"):
-            with suppress(OSError):
-                text = _text(one / name)
-                for form in said:
-                    names.update(form.findall(text))
-                if name == "cmdline":
-                    sessions.update(_SESSION.findall(text))
         with suppress(OSError):
             space = os.readlink(one / "ns/mnt")
             if space not in spaces:
@@ -166,18 +230,7 @@ def _used(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Use
                     # In a sandbox the same folder can have another name.
                     if disk_ == from_disk[0] and source.startswith(from_disk[1]):
                         names.add(from_disk[2] + source[len(from_disk[1]) :])
-    # A socket has only a number among the files of a process. Its name stands here, whoever has it.
-    with suppress(OSError):
-        names.update(listed.findall(_text(proc / "net/unix")))
-    whole = [one for one in _containers() if one.startswith(f"{temp}/")]
-    whole += _kept(config, now)
-    folders: set[str] = set()
-    for name in [*names, *whole]:
-        # Each folder above it as well, up to the temporary one.
-        while name.startswith(f"{temp}/") and name not in folders:
-            folders.add(name)
-            name = os.path.dirname(name)
-    return _Used(frozenset(folders), frozenset(sessions), tuple(whole))
+    return names, sessions
 
 
 def _text(file: Path) -> str:
@@ -186,33 +239,43 @@ def _text(file: Path) -> str:
 
 def _source(temp: str, proc: Path) -> tuple[str, str, str]:
     """The disk that the temporary folder is on, which part of it that is, and what that part is called here."""
-    disk_, source, at = max(
-        (
-            row
-            for row in disk_look.mounts(proc / "self")
-            if f"{temp}/".startswith(row[2].rstrip("/") + "/")
-        ),
-        key=lambda row: len(row[2]),
-    )
+    rows = [
+        row
+        for row in disk_look.mounts(proc / "self")
+        if f"{temp}/".startswith(row[2].rstrip("/") + "/")
+    ]
+    if not rows:
+        raise HarnessError("disk_clean_unknown_use")
+    disk_, source, at = max(rows, key=lambda row: len(row[2]))
     return disk_, source.rstrip("/"), at.rstrip("/")
 
 
 def _mine(process: Path) -> bool:
     """What a process of one's own hides, as an agent for keys does, belongs to root in the list. Here it says whose it is."""
-    rows = _text(process / "status").splitlines()
-    me = next(row for row in rows if row.startswith("Uid:")).split()[1]
-    return me == str(os.getuid())
+    said = re.search(r"^Uid:\s+(\d+)", _text(process / "status"), re.MULTILINE)
+    return bool(said and said[1] == str(os.getuid()))
 
 
 def _containers() -> list[str]:
     """The folders of this machine that containers have, also those that are stopped."""
-    try:
-        ids = _docker("ps", "--all", "--quiet", "--no-trunc").split()
-        form = "{{range .Mounts}}{{.Source}}{{println}}{{end}}"
-        said = _docker("inspect", "--format", form, *ids) if ids else ""
-    except FileNotFoundError:
-        return []
-    return [row for row in said.splitlines() if row.startswith("/")]
+    form = "{{range .Mounts}}{{.Source}}{{println}}{{end}}"
+    for again in (True, True, False):
+        try:
+            ids = _docker("ps", "--all", "--quiet", "--no-trunc")
+            said = _docker("inspect", "--format", form, *ids.split()) if ids else ""
+        except FileNotFoundError:
+            return []
+        except _Failed:
+            # One of them can have ended in between.
+            if again:
+                continue
+            raise HarnessError("disk_docker_silent") from None
+        return [row for row in said.splitlines() if row.startswith("/")]
+    raise AssertionError
+
+
+class _Failed(Exception):
+    pass
 
 
 def _docker(*args: str) -> str:
@@ -222,45 +285,59 @@ def _docker(*args: str) -> str:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=60,
         )
     except subprocess.TimeoutExpired:
         raise HarnessError("disk_docker_silent") from None
+    if "permission denied" in ran.stderr.casefold() and ran.returncode:
+        # Whoever may not ask it has not started a container with it either.
+        raise FileNotFoundError
     if ran.returncode:
-        at = os.environ.get("DOCKER_HOST", "/var/run/docker.sock")
-        there = "://" in at or os.path.exists(at)
-        # Whoever may not ask it has not started a container with it either. And where none runs there is none.
-        if "permission denied" in ran.stderr or not there:
-            raise FileNotFoundError
-        raise HarnessError("disk_docker_silent")
+        raise _Failed
     return ran.stdout
 
 
 def _kept(config: paths.HarnessPaths, now: float) -> list[str]:
-    """What the keep file of this machine names. A line whose day can't be read keeps for good."""
+    """What the keep file of this machine names. A day that nobody can read never comes. A line that nobody can read stops
+    all of it: somebody wanted to keep something."""
     file = Path(str(config.home) + KEEP[1:])
     try:
-        rows = file.read_text(encoding="utf-8").splitlines()
+        rows = _text(file).splitlines()
     except FileNotFoundError:
         return []
     found: list[str] = []
-    for row in rows:
-        kind, at, day, *_ = [*row.split(), "", "", ""]
-        if kind == "path" and at.startswith("/"):
+    for number, row in enumerate(rows, 1):
+        kind, _, rest = row.strip().partition(" ")
+        if not kind or kind.startswith("#"):
+            continue
+        rest = rest.strip()
+        if kind not in _KINDS or kind == "path" and not rest.startswith(("/", "~/")):
+            where = {"line": number}
+            raise HarnessError("disk_keep_unreadable", paths=[file], detail=where)
+        if kind != "path":
+            continue
+        # Up to the day, because a name can have a space in it. And its first word, because the day can be missing.
+        said = re.match(r"(.+?)\s+(\d{4}-\d\d-\d\d)(?:\s|$)", rest)
+        if said:
             with suppress(ValueError):
-                if date.fromisoformat(day) < date.fromtimestamp(now):
+                if date.fromisoformat(said[2]) < date.fromtimestamp(now):
                     continue
+        for at in {rest.split()[0], said[1] if said else rest}:
+            at = str(config.home) + at[1:] if at.startswith("~") else at
             found.append(at.rstrip("/"))
     return found
 
 
-def _sessions(home: Path) -> dict[str, float]:
-    """When something was last written in each conversation."""
-    found: dict[str, float] = {}
-    for file in home.glob(".claude/projects/*/*.jsonl"):
-        with suppress(OSError):
-            found[file.stem] = max(found.get(file.stem, 0.0), file.stat().st_mtime)
-    return found
+def _talked(home: Path, name: str) -> float:
+    """When something was written last in this conversation, or zero if it isn't on this machine."""
+    own = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    last = 0.0
+    for place in {home / ".claude", Path(own or home / ".claude")}:
+        for file in place.glob(f"projects/*/{name}.jsonl"):
+            with suppress(OSError):
+                last = max(last, file.stat().st_mtime)
+    return last
 
 
 def _candidates(temp: Path) -> Iterator[tuple[str, Kind]]:
@@ -277,7 +354,9 @@ def _candidates(temp: Path) -> Iterator[tuple[str, Kind]]:
             yield top, "go"
         elif _GO_TEST.fullmatch(name):
             with suppress(OSError):
-                if all(re.fullmatch(r"\d{3}", one) for one in os.listdir(top)):
+                names = os.listdir(top)
+                # An empty one can be anybody's.
+                if names and all(re.fullmatch(r"\d{3}", one) for one in names):
                     yield top, "go"
         elif name == f"claude-{os.getuid()}":
             for project in _folders(top):
@@ -298,28 +377,34 @@ def _folders(at: str | Path) -> list[str]:
     return found
 
 
-def _days(kind: Kind, path: str, sessions: dict[str, float]) -> int:
-    if kind != "agent":
-        return 1
-    # Without a conversation it may be over, or go on on another machine. Then something may lie there for somebody.
-    return 3 if os.path.basename(path) in sessions else 14
-
-
 def _look(
-    path: str, kind: Kind, sessions: dict[str, float], now: float, used: _Used
+    home: Path,
+    path: str,
+    kind: Kind,
+    now: Callable[[], float],
+    ask: Callable[[], _Used],
 ) -> tuple[Folder, tuple[str, ...]]:
+    """`ask` comes last, so that nothing happens between its answer and the end of the folder."""
+    days = 3 if kind == "agent" else 1
     try:
-        inside = _inside(path, kind == "agent")
+        inside = _inside(path, kind == "agent", now() - days * disk.DAY)
     except FileNotFoundError:
         # Somebody is at work in it at this moment.
-        return Folder(path, kind, 0, now, LATELY), ()
+        return Folder(path, kind, 0, now(), LATELY), ()
     except OSError:
-        return Folder(path, kind, 0, now, "not all of it can be read"), ()
-    last = max(inside.last, sessions.get(os.path.basename(path), 0.0))
-    days = _days(kind, path, sessions)
-    why = "" if now - last >= days * disk.DAY else LATELY
-    why = why or inside.why or used.why(path)
-    return Folder(path, kind, inside.size, last, why), inside.shut
+        return Folder(path, kind, 0, now(), "not all of it can be read"), ()
+    size, last, why, shut, sockets = inside
+    if now() - last < days * disk.DAY:
+        return Folder(path, kind, size, last, LATELY), ()
+    used = ask()
+    if kind == "agent":
+        # Without a conversation it may be over, or go on on another machine. Then something may lie there for somebody.
+        talked = _talked(home, os.path.basename(path))
+        days = 3 if talked else 14
+        last = max(last, talked)
+    if now() - last < days * disk.DAY:
+        why = LATELY
+    return Folder(path, kind, size, last, why or used.why(path, sockets)), shut
 
 
 def found(
@@ -337,17 +422,40 @@ def found(
         raise HarnessError("disk_clean_unknown_use")
     temp = Path(os.path.realpath(temp))
     began, asked = now(), 0.0
-    sessions, used = dict[str, float](), _Used(frozenset(), frozenset(), ())
-    for path, kind in _candidates(temp):
-        if now() - began > limit_s:
-            return
-        if not 0 <= now() - asked < _FRESH_S:
-            sessions = _sessions(config.home)
-            used, asked = _used(config, str(temp), proc, now()), now()
-        folder, shut = _look(path, kind, sessions, now(), used)
-        if apply and not folder.why:
-            folder = folder._replace(why=_remove(path, shut))
-        yield folder
+    used: _Used | None = None
+
+    def ask() -> _Used:
+        nonlocal asked, used
+        if used is None or not 0 <= now() - asked < _FRESH_S[apply]:
+            used = _used(config, str(temp), proc, now())
+            asked = now()
+        return used
+
+    with _alone(temp) if apply else nullcontext():
+        # Also if nothing is old enough today: whoever is told that it works should be able to rely on it.
+        ask()
+        for path, kind in _candidates(temp):
+            if now() - began > limit_s:
+                return
+            folder, shut = _look(config.home, path, kind, now, ask)
+            if apply and not folder.why:
+                folder = folder._replace(why=_remove(path, shut))
+            yield folder
+
+
+@contextmanager
+def _alone(temp: Path) -> Generator[None]:
+    """One at a time. The lock is on the folder itself, as systemd does it, because on a full disk no new file can be made."""
+    fd = os.open(temp, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise HarnessError("disk_clean_at_work") from None
+    try:
+        yield
+    finally:
+        os.close(fd)
 
 
 def _remove(path: str, shut: Iterable[str]) -> str:
@@ -361,9 +469,15 @@ def _remove(path: str, shut: Iterable[str]) -> str:
     return ""
 
 
-def clean(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> int:
-    """What the timer does once a night, and how much it was. It says of itself what every cleaner says."""
-    files.ensure_private_dir(disk.folder(config))
+class Done(NamedTuple):
+    gone: int
+    # What could go and did not.
+    left: int
+    # Why it had to stop.
+    refused: str
+
+
+def clean(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> Done:
     gone = left = 0
     refused = ""
     try:
@@ -372,9 +486,27 @@ def clean(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> i
             left += one.size if one.why.startswith("it could not") else 0
     except HarnessError as error:
         refused = _REFUSED.get(error.code, error.code)
+        if line := error.detail.get("line"):
+            refused += f", number {line}"
     except OSError as error:
         refused = error.strerror or type(error).__name__
-    disk_cleaners.report(
-        config, NAME, now(), every=disk.DAY, removed=gone, could=left, refused=refused
-    )
-    return gone
+    return Done(gone, left, refused)
+
+
+def nightly(
+    config: paths.HarnessPaths, wanted: bool, now: Callable[[], float] = time.time
+) -> None:
+    """What the timer does once a night. It says of itself what every cleaner says, and only as long as somebody wants it.
+    Nothing that goes wrong with that stops the look that comes after it."""
+    done = clean(config, now) if wanted else None
+    with suppress(OSError, HarnessError):
+        if done:
+            disk_cleaners.report(
+                *(config, NAME, now()),
+                every=disk.DAY,
+                removed=done.gone,
+                could=done.left,
+                refused=done.refused,
+            )
+        else:
+            disk_cleaners.retire(config, NAME)

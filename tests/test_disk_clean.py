@@ -1,5 +1,7 @@
 """What may go from the temporary folder by itself, and above all what stays. All names and folders are invented."""
 
+import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -13,11 +15,33 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import disk, disk_clean, disk_cleaners, disk_look, disk_night, paths
+from harness_core import (
+    disk,
+    disk_clean,
+    disk_cleaners,
+    disk_look,
+    disk_night,
+    files,
+    paths,
+)
 from harness_core.errors import HarnessError
 
 DAY = 86_400
 ONE, TWO = (f"{n}{n}{n}{n}{n}{n}{n}{n}-0000-4000-8000-000000000000" for n in "12")
+
+
+def process(
+    proc: Path, name: str, mounts: list[tuple[str, str, str]], user: int, *call: str
+) -> None:
+    """What a process says of itself, where a test can't have one."""
+    one = proc / name
+    (one / "fd").mkdir(parents=True)
+    (one / "ns").mkdir()
+    (one / "ns/mnt").symlink_to(f"mnt:[{name}]")
+    (one / "status").write_text(f"Name: x\nUid:\t{user}\t0\t0\t0\n")
+    (one / "cmdline").write_text("\0".join(call))
+    rows = [f"1 1 {disk_} {what} {at} rw - ext4 x rw\n" for disk_, what, at in mounts]
+    (one / "mountinfo").write_text("".join(rows))
 
 
 class Temp:
@@ -28,6 +52,10 @@ class Temp:
         self.days = 1.5
         self.agents = root / f"claude-{os.getuid()}/-people-ann-garden"
         self.runs = root / "pytest-of-ann"
+        # A machine on which nothing runs. To ask the real one takes half a second each time.
+        self.proc = root.parent / "proc"
+        process(self.proc, "self", [("8:1", "/", "/")], os.getuid())
+        (self.proc / "net").mkdir()
 
     def file(self, at: Path, text: str = "x") -> Path:
         at.parent.mkdir(parents=True, exist_ok=True)
@@ -39,7 +67,8 @@ class Temp:
 
     def found(self, **more: Any) -> dict[str, str]:
         """Why each one stays, by its last name."""
-        rows = disk_clean.found(self.config, temp=self.root, now=self.now, **more)
+        more = {"temp": self.root, "proc": self.proc, "now": self.now, **more}
+        rows = disk_clean.found(self.config, **more)
         return {Path(one.path).name: one.why for one in rows}
 
     def why(self, at: Path) -> str:
@@ -98,6 +127,11 @@ def test_only_what_the_programs_name_in_their_own_way_goes(temp: Temp) -> None:
     assert temp.found() == {}
 
 
+def test_an_empty_folder_with_the_name_of_a_test_is_anybodys(temp: Temp) -> None:
+    (temp.root / "TestBackup2026").mkdir()
+    assert temp.found() == {}
+
+
 def test_each_kind_has_its_own_time(temp: Temp) -> None:
     test = temp.file(temp.runs / "pytest-7/file").parent
     known = temp.file(temp.agents / ONE / "scratchpad/file").parent.parent
@@ -114,6 +148,18 @@ def test_each_kind_has_its_own_time(temp: Temp) -> None:
     assert temp.why(known) == disk_clean.LATELY
 
 
+def test_conversations_can_lie_elsewhere(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temp.file(temp.agents / ONE / "scratchpad/file")
+    temp.days = 5
+    assert temp.found() == {ONE: disk_clean.LATELY}
+    elsewhere = temp.root.parent / "claude"
+    temp.file(elsewhere / f"projects/-people-ann/{ONE}.jsonl")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(elsewhere))
+    assert temp.found() == {ONE: ""}
+
+
 def test_what_was_read_or_moved_lately_stays(temp: Temp) -> None:
     now = time.time()
     one = temp.file(temp.runs / "pytest-1/lib/run.py")
@@ -125,6 +171,17 @@ def test_what_was_read_or_moved_lately_stays(temp: Temp) -> None:
     assert temp.found() == {"pytest-1": disk_clean.LATELY, "pytest-2": ""}
     temp.days = 0.5
     assert temp.found()["pytest-2"] == disk_clean.LATELY
+
+
+def test_linux_can_have_seen_a_reading_that_it_did_not_write_down(temp: Temp) -> None:
+    now = time.time()
+    read = temp.file(temp.runs / "pytest-1/file")
+    os.utime(read, (now + 0.1 * DAY, now - DAY))
+    temp.file(temp.runs / "pytest-2/file")
+    # The next reading is only written down a day after this one, so the last can have been a minute before that.
+    assert temp.found() == {"pytest-1": disk_clean.LATELY, "pytest-2": ""}
+    temp.days = 2.2
+    assert temp.found() == {"pytest-1": "", "pytest-2": ""}
 
 
 def test_the_last_run_of_pytest_stays(temp: Temp) -> None:
@@ -187,7 +244,7 @@ def test_what_has_a_name_elsewhere_gives_nothing_back(temp: Temp) -> None:
     two = temp.file(temp.runs / "pytest-1/two", "x" * 100_000)
     os.link(one, temp.root / "elsewhere")
     os.link(two, two.with_name("three"))
-    (row,) = disk_clean.found(temp.config, temp=temp.root, now=temp.now)
+    (row,) = disk_clean.found(temp.config, temp=temp.root, proc=temp.proc, now=temp.now)
     assert 100_000 <= row.size < 130_000
 
 
@@ -198,20 +255,26 @@ USES = {
     "has a file open": "kept = open(at + '/file')",
     "has only its text in memory": "file = open(at + '/file'); m = mmap.mmap(file.fileno(), 0, prot=mmap.PROT_READ, trackfd=False); file.close()",
     "listens there": "s = socket.socket(socket.AF_UNIX); os.chdir(at); s.bind(at + '/s'); os.chdir('/'); s.listen()",
+    "has named a socket from inside": "s = socket.socket(socket.AF_UNIX); os.chdir(at); s.bind(f's{os.getpid()}'); os.chdir('/'); s.listen()",
     "was started with it": "",
+    "goes there now and then": "",
 }
 
 
 @pytest.mark.parametrize("name", ["pytest-1", "a, b=c"])
 @pytest.mark.parametrize("how", USES)
 def test_what_a_program_uses_stays(temp: Temp, how: str, name: str) -> None:
+    temp.proc, temp.days = Path("/proc"), 2.5
     folder = temp.runs / name
     if name != "pytest-1":
         # Go puts the name of the test into the name of the folder.
         folder = temp.root / f"Test{name}1/001"
     temp.file(folder / "file")
     text = f"import mmap, os, socket, sys; at = sys.stdin.readline().strip(); {USES[how]}\nprint(flush=True); sys.stdin.read()"
-    more = [f"--data={folder}/x"] if how == "was started with it" else []
+    more = {
+        "was started with it": [f"--data={folder}/x"],
+        "goes there now and then": [f"(cd {folder})&&true"],
+    }.get(how, [])
     with subprocess.Popen(
         [sys.executable, "-c", text, *more],
         cwd="/",
@@ -230,9 +293,69 @@ def test_what_a_program_uses_stays(temp: Temp, how: str, name: str) -> None:
     assert [*temp.found().values()] == [""]
 
 
+def test_who_comes_while_others_go_keeps_its_folder(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody goes on with an old conversation, or starts a program, while the folders before theirs are removed."""
+    temp.proc = Path("/proc")
+    for name in (ONE, TWO):
+        temp.file(temp.agents / name / "scratchpad/file")
+    temp.file(temp.runs / "pytest-1/file")
+    temp.file(temp.runs / "pytest-2/file")
+    temp.days = 15
+    gone: list[str] = []
+    programs: list[subprocess.Popen[str]] = []
+    remove = shutil.rmtree
+
+    def removes(path: str) -> None:
+        gone.append(Path(path).name)
+        remove(path)
+        if len(gone) > 1:
+            return
+        for name in {ONE, TWO} - {*gone}:
+            said = temp.file(temp.config.home / f".claude/projects/-x/{name}.jsonl")
+            os.utime(said, (temp.now(), temp.now()))
+        for name in {"pytest-1", "pytest-2"} - {*gone}:
+            text = "print(flush=True); input()"
+            program = subprocess.Popen(
+                [sys.executable, "-c", text, str(temp.runs / name)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            programs.append(program)
+            assert program.stdout
+            program.stdout.readline()
+        # A folder that takes long to remove.
+        time.sleep(1.1)
+
+    monkeypatch.setattr(shutil, "rmtree", removes)
+    try:
+        temp.found(apply=True)
+        assert len(gone) == 1
+    finally:
+        for program in programs:
+            program.communicate("\n")
+
+
+def test_two_do_not_clear_at_once(temp: Temp) -> None:
+    folder = temp.file(temp.runs / "pytest-1/file")
+    other = os.open(temp.root, os.O_RDONLY)
+    try:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(HarnessError, match="disk_clean_at_work"):
+            temp.found(apply=True)
+        assert folder.exists() and temp.found() == {"pytest-1": ""}
+    finally:
+        os.close(other)
+    assert temp.found(apply=True) == {"pytest-1": ""}
+    # And the lock is free again.
+    assert temp.found(apply=True) == {}
+
+
 def test_an_open_conversation_keeps_its_folder(temp: Temp) -> None:
     folder = temp.file(temp.agents / ONE / "scratchpad/file")
-    temp.days = 15
+    temp.proc, temp.days = Path("/proc"), 15
     text = "print(flush=True); input()"
     with subprocess.Popen(
         [sys.executable, "-c", text, "--resume", ONE],
@@ -247,46 +370,30 @@ def test_an_open_conversation_keeps_its_folder(temp: Temp) -> None:
     assert folder.exists() and temp.found() == {ONE: ""}
 
 
-class Proc:
-    """What another process says of itself, where a test can't have one."""
-
-    def __init__(self, at: Path) -> None:
-        self.at = at
-        self.process("self", "4026531841", [("8:1", "/", "/")])
-        (at / "net").mkdir()
-        (at / "net/unix").write_text("Num RefCount\n")
-
-    def process(
-        self, name: str, space: str, mounts: list[tuple[str, str, str]]
-    ) -> None:
-        one = self.at / name
-        (one / "fd").mkdir(parents=True)
-        (one / "ns").mkdir()
-        (one / "ns/mnt").symlink_to(f"mnt:[{space}]")
-        (one / "status").write_text(f"Name: x\nUid:\t{os.getuid()}\t0\t0\t0\n")
-        rows = [
-            f"1 1 {disk_} {source} {at} rw - ext4 x rw\n"
-            for disk_, source, at in mounts
-        ]
-        (one / "mountinfo").write_text("".join(rows))
-
-
 @pytest.mark.parametrize("own_disk", [False, True])
 def test_a_folder_with_another_name_in_a_sandbox_stays(
-    temp: Temp, tmp_path: Path, own_disk: bool
+    temp: Temp, own_disk: bool
 ) -> None:
     folder = temp.file(temp.runs / "pytest-1/file").parent
     temp.file(temp.runs / "pytest-2/file")
-    proc = Proc(tmp_path / "proc")
     source = str(folder)
     if own_disk:
         # The temporary folder is a disk in memory. There its own top is the root.
         rows = f"1 1 0:9 / {temp.root} rw - tmpfs x rw\n"
-        with (proc.at / "self/mountinfo").open("a") as file:
+        with (temp.proc / "self/mountinfo").open("a") as file:
             file.write(rows)
         source = source.removeprefix(str(temp.root))
-    proc.process("77", "9", [("0:9" if own_disk else "8:1", source, "/work")])
-    said = temp.found(proc=proc.at)
+    mounts = [("0:9" if own_disk else "8:1", source, "/work")]
+    process(temp.proc, "77", mounts, os.getuid())
+    said = temp.found()
+    assert said["pytest-2"] == "" and "a program" in said["pytest-1"]
+
+
+def test_of_somebody_elses_program_its_name_counts(temp: Temp) -> None:
+    for number in (1, 2):
+        temp.file(temp.runs / f"pytest-{number}/file")
+    process(temp.proc, "77", [], 0, "sudo", "serve", f"{temp.runs}/pytest-1")
+    said = temp.found()
     assert said["pytest-2"] == "" and "a program" in said["pytest-1"]
 
 
@@ -310,29 +417,28 @@ def test_what_a_container_has_stays(temp: Temp) -> None:
     assert {*said.values()} == {"a program, a container or the keep file has it"}
 
 
-@pytest.mark.parametrize(
-    ("answer", "goes"),
-    [
-        ("permission denied while trying to connect to the docker API", True),
-        ("Cannot connect to the Docker daemon. Is the docker daemon running?", False),
-    ],
-)
-def test_docker_without_an_answer_stops_it(
-    temp: Temp, monkeypatch: pytest.MonkeyPatch, answer: str, goes: bool
-) -> None:
+def test_docker_without_an_answer_stops_it(temp: Temp) -> None:
     folder = temp.file(temp.runs / "pytest-1/file")
-    docker(temp, f"echo '{answer}' >&2; exit 1")
-    monkeypatch.setenv("DOCKER_HOST", "unix:///x")
-    if goes:
-        # Whoever may not ask it has started none either.
-        assert temp.found() == {"pytest-1": ""}
-        return
+    docker(temp, "echo 'Cannot connect to the Docker daemon.' >&2; exit 1")
     with pytest.raises(HarnessError, match="disk_docker_silent"):
         temp.found(apply=True)
     assert folder.exists()
-    # Where none runs at all, as on a machine that only has the program, there is no container.
-    monkeypatch.setenv("DOCKER_HOST", str(temp.root / "no socket"))
+    # Whoever may not ask it has started no container either.
+    docker(temp, "echo 'Permission denied while trying to connect' >&2; exit 1")
     assert temp.found() == {"pytest-1": ""}
+
+
+def test_a_container_that_ends_while_it_is_asked_for_stops_nothing(temp: Temp) -> None:
+    for number in (1, 2):
+        temp.file(temp.runs / f"pytest-{number}/file")
+    once = temp.root.parent / "once"
+    docker(
+        temp,
+        f'[ "$1" = ps ] && echo abc && exit 0\n[ -e {once} ] && echo {temp.runs}/pytest-1 && exit 0\n'
+        f"echo gone > {once}; echo 'No such object: abc' >&2; exit 1",
+    )
+    said = temp.found()
+    assert said["pytest-2"] == "" and "a container" in said["pytest-1"]
 
 
 def test_the_keep_file_counts_until_its_day(temp: Temp) -> None:
@@ -344,7 +450,7 @@ def test_the_keep_file_counts_until_its_day(temp: Temp) -> None:
         f"# words\npath {temp.runs}/pytest-1/data {today} ann what lies in it\n"
         f"path  {temp.runs}/pytest-2/ soon ann no day\n"
         f"path {temp.runs}/pytest-3 2020-01-01 ann it is over\n"
-        f"port 5432 {today} ann\n\npath\npath {temp.runs}/pytest-4",
+        f"port 5432 {today} ann\n\npath {temp.runs}/pytest-4",
     )
     said = temp.found()
     assert {name for name, why in said.items() if why} == {
@@ -354,6 +460,36 @@ def test_the_keep_file_counts_until_its_day(temp: Temp) -> None:
     }
     temp.file(temp.config.home / disk_clean.KEEP[2:], f"path {temp.root} {today} ann")
     assert all(why.startswith("it lies in") for why in temp.found().values())
+
+
+def test_the_keep_file_may_be_written_by_people(temp: Temp) -> None:
+    today = date.fromtimestamp(temp.now()).isoformat()
+    keep = temp.config.home / disk_clean.KEEP[2:]
+    keep.parent.mkdir(parents=True)
+    temp.file(temp.runs / "pytest-1/file")
+    spaced = temp.file(temp.root / "TestA name with spaces1/001/file").parent.parent
+    other = temp.root.parent / "another name"
+    other.symlink_to(temp.root)
+    keep.write_bytes(
+        f"# caf\u00e9\npath {spaced} {today} ann\n".encode("latin-1")
+        + f"path {other}/pytest-of-ann {today} ann\n".encode()
+    )
+    assert "" not in temp.found().values() and len(temp.found()) == 2
+    # Whoever wanted to keep something and mistyped it shouldn't lose it.
+    for wrong in (f"pth {temp.runs}/pytest-1", "path", "path tmp/x 2030-01-01"):
+        temp.file(keep, f"# words\n{wrong}\n")
+        with pytest.raises(HarnessError, match="disk_keep_unreadable.* line=2"):
+            temp.found(apply=True)
+    done = disk_clean.clean(temp.config, temp.now)
+    assert done.refused.endswith("nobody can read, number 2") and not done.gone
+
+
+def test_a_container_can_have_it_under_another_name(temp: Temp) -> None:
+    temp.file(temp.runs / "pytest-1/file")
+    other = temp.root.parent / "other"
+    other.symlink_to(temp.root)
+    docker(temp, f'[ "$1" = ps ] && echo abc || echo {other}/pytest-of-ann/pytest-1')
+    assert "a container" in temp.found()["pytest-1"]
 
 
 # --- Every night -----------------------------------------------------------------------------------------------------
@@ -377,7 +513,7 @@ def nightly(temp: Temp, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         now: Callable[[], float] = time.time,
     ) -> Iterator[disk_clean.Folder]:
         done.append("clean")
-        return found(config, apply=apply, temp=temp.root, now=now)
+        return found(config, apply=apply, temp=temp.root, proc=temp.proc, now=now)
 
     monkeypatch.setattr(disk_look, "look", look)
     monkeypatch.setattr(disk_clean, "found", here)
@@ -401,6 +537,23 @@ def test_it_goes_by_itself_only_where_somebody_wants_it(
     assert nightly == ["look", "clean", "look"] and not folder.exists()
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
     assert row["removed"] >= 100_000 and not row["could"] and not row["refused"]
+    # Whoever changes their mind isn't told for ever that it has not come.
+    temp.file(temp.config.disk_toml, "clean = false\n")
+    disk_night.hourly(temp.config, _night)
+    assert disk_cleaners.read(temp.config) == {}
+
+
+def test_to_clear_once_by_hand_promises_nothing(temp: Temp, nightly: list[str]) -> None:
+    temp.file(temp.runs / "pytest-1/file")
+    assert harness_cli.main(["disk", "clean", "--apply"]) == 0
+    assert nightly == ["clean"] and disk_cleaners.read(temp.config) == {}
+
+
+def test_without_the_timer_nobody_misses_it(temp: Temp) -> None:
+    disk_cleaners.report(temp.config, disk_clean.NAME, time.time(), every=DAY)
+    disk_cleaners.report(temp.config, "broom", time.time(), every=DAY)
+    assert harness_cli.main(["disk", "hourly", "--remove"]) == 0
+    assert [*disk_cleaners.read(temp.config)] == ["broom"]
 
 
 def test_on_a_full_disk_it_comes_all_the_same(
@@ -413,8 +566,10 @@ def test_on_a_full_disk_it_comes_all_the_same(
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(disk, "note", full)
+    monkeypatch.setattr(disk_cleaners, "report", full)
+    monkeypatch.setattr(files, "ensure_private_dir", full)
     disk_night.hourly(temp.config, _night)
-    assert not folder.exists()
+    assert not folder.exists() and nightly == ["clean", "look"]
 
 
 def test_what_it_must_not_or_cannot_do_is_heard(
@@ -427,16 +582,14 @@ def test_what_it_must_not_or_cannot_do_is_heard(
         raise OSError(16, "Device or resource busy")
 
     monkeypatch.setattr(shutil, "rmtree", fails)
-    assert disk_clean.clean(temp.config, now) == 0
+    disk_clean.nightly(temp.config, True, now)
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
-    assert row["could"] >= 100_000 and not row["refused"]
+    assert row["could"] >= 100_000 and not row["removed"] and not row["refused"]
 
     docker(temp, "exit 1")
-    monkeypatch.setenv("DOCKER_HOST", "unix:///x")
-    assert disk_clean.clean(temp.config, now) == 0
-    (said,) = disk_cleaners.trouble(temp.config, now() + 4 * DAY)
-    assert "has not reported" in said
-    assert "Docker" in disk_cleaners.read(temp.config)[disk_clean.NAME]["refused"]
+    disk_clean.nightly(temp.config, True, now)
+    row = disk_cleaners.read(temp.config)[disk_clean.NAME]
+    assert "Docker doesn't answer" in row["refused"]
 
 
 def test_the_command_shows_before_it_removes(
@@ -466,3 +619,9 @@ def test_the_command_shows_before_it_removes(
     assert folder.exists()
     assert harness_cli.main(["disk", "clean", "--apply"]) == 0
     assert capsys.readouterr().out == "Removed: 0.2 GB.\n" and not folder.exists()
+    assert harness_cli.main(["disk", "--json", "clean", "--apply"]) == 0
+    said = json.loads(capsys.readouterr().out)
+    assert said == {"schema": 1, "gone": 0, "left": 0, "refused": ""}
+    docker(temp, "exit 1")
+    assert harness_cli.main(["disk", "clean", "--apply"]) == 1
+    assert "Then it stopped: Docker" in capsys.readouterr().err
