@@ -163,6 +163,13 @@ def _set(ask: Ask) -> Row:
     return _own[1]
 
 
+def _commands(ask: Ask) -> str:
+    """CPU spent by the agent's own completed commands, separate from the checks."""
+    from harness_core import listener_cpu
+
+    return listener_cpu.at_event(ask.state, ask.payload, ask.event, _set(ask))
+
+
 def _leftovers(ask: Ask) -> str:
     """What the commands of this step have left running. Another program of this machine stops it."""
     from harness_core import host, leftovers, paths
@@ -240,6 +247,7 @@ def _dear(ask: Ask) -> str:
 
 PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
     "PostToolBatch": (
+        ("commands", _commands),
         ("waiting", _waiting),
         ("sent", _sent),
         ("same file", _same),
@@ -251,6 +259,7 @@ PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] =
         ("clock", _clock),
     ),
     "UserPromptSubmit": (
+        ("commands", _commands),
         ("waiting", _waiting),
         ("scale", _slow),
         ("migrations", _migrations),

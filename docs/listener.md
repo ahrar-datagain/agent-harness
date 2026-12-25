@@ -36,7 +36,7 @@ no entry in any settings, no approval, and the next release has it on every mach
 
 ## What only one machine wants
 
-`host.toml` can switch on two parts. Without these lines there is nothing of them:
+`host.toml` sets the clock, cleanup program and advice for a machine intended for light work.
 
 ```toml
 [listener]
@@ -44,6 +44,12 @@ no entry in any settings, no approval, and the next release has it on every mach
 clock = "Asia/Kolkata"
 # What stops programs that a command has left running after it ended.
 leftovers = ["/usr/bin/python3", "~/tools/clean.py", "left"]
+# Advise a thread after a step that used more than 60 CPU seconds.
+light = true
+
+# Optional, by project root. All other projects get harness run --on auto.
+[listener.run]
+"~/work/project" = "./run-on-worker.sh COMMAND"
 ```
 
 The listener only finds what was left: it looks at the few programs that the manager of this user has adopted, and takes those that
@@ -51,6 +57,17 @@ carry the session of this agent and come from a command. What a hook or a tool s
 unit of its own, nor what may belong to a command that still runs in the background. The program gets
 `{"pids": [[number, start]], "scope": …, "session": …, "agent": …}` and decides itself what has to stay. What it prints is
 said to the agent. An older harness calls the whole file invalid if it finds `[listener]` there, so write it once the machine has this version.
+
+## Which commands used the machine
+
+On Linux, `harness listener` also shows the five Claude threads with the most CPU time in the last hour.
+It matches Claude's local session record to the process start time. The first observation is the baseline.
+Later steps count the increase in CPU time of children that Claude has waited for. Parallel commands add up.
+The kernel can report background work at a later step. Work still running or in a separate unit is outside the count.
+If there is no matching process, there is no sample. These seconds are separate from the cost of the checks.
+
+Only machines with `light = true` give advice. It comes at most once an hour per thread and never blocks a command.
+The most specific matching project path wins. The listener prints the configured text and never runs it.
 
 ## What it costs can't grow unseen
 

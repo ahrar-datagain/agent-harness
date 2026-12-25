@@ -4,7 +4,7 @@ import os
 import stat
 import tomllib
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from harness_core import paths
 from harness_core.errors import HarnessError
@@ -41,6 +41,22 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
         raise _invalid("not_readable_as_toml") from None
     if found.keys() - set(PARTS):
         raise _invalid("unknown_part", known=".".join(PARTS))
+    listener: object = found.get("listener", {})
+    if (
+        not isinstance(listener, dict)
+        or type(cast(dict[str, object], listener).get("light", False)) is not bool
+    ):
+        raise _invalid("listener_light_must_be_boolean")
+    commands: object = cast(dict[str, object], listener).get("run", {})
+    if not isinstance(commands, dict) or any(
+        not root.startswith(("/", "~/"))
+        or not isinstance(text, str)
+        or not text.strip()
+        or "\n" in text
+        or "\r" in text
+        for root, text in cast(dict[str, object], commands).items()
+    ):
+        raise _invalid("listener_run_needs_project_paths_and_one_line_commands")
     return found
 
 

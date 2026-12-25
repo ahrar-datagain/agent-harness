@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import listener, listener_cost, listener_service, paths
+from harness_core import listener, listener_cost, listener_cpu, listener_service, paths
 from harness_core.guard import settings
 
 from . import hooks, review_hooks
@@ -139,6 +139,13 @@ def _show(config: paths.HarnessPaths) -> int:
     for name, (n, ms, late) in sorted(parts.items(), key=lambda one: -one[1][1]):
         too_late = f", {late:,.0f} times said one step later" if late else ""
         print(f"  {name:<10} {ms / n:6.2f} ms each time, {n:,.0f} times{too_late}")
+    if sys.platform == "linux":
+        print("Heaviest threads in the last hour. " + listener_cpu.COVERAGE)
+        biggest = listener_cpu.top(config.state, time.time())
+        if not biggest:
+            print("  No completed commands measured.")
+        for row in biggest:
+            print(f"  {row['seconds']:8.2f} CPU seconds  {row['name']}")
     return 0 if its else 1
 
 
@@ -155,6 +162,16 @@ def run(argv: Sequence[str]) -> int:
     if args.json:
         at = listener.address(config.state)
         its = listener.answers(at) if at else None
-        print(json.dumps({"schema": 1, "listener": its, "hours": listener_cost.cost(config.state)}))  # fmt: skip
+        print(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "listener": its,
+                    "hours": listener_cost.cost(config.state),
+                    "commands": listener_cpu.top(config.state, time.time()),
+                    "coverage": listener_cpu.COVERAGE,
+                }
+            )
+        )
         return 0 if its else 1
     return _show(config)

@@ -147,6 +147,11 @@ def _reader() -> Generator[Any]:
         raise Closed("t3_run_source_missing") from None
 
 
+def titles(ids: Collection[str]) -> dict[str, str]:
+    with _reader() as db:
+        return dict(db.execute(_TITLES, (json.dumps([*ids]),)).fetchall())
+
+
 def _seconds(text: object) -> float:
     with suppress(TypeError, ValueError):
         return datetime.fromisoformat(str(text)).timestamp()

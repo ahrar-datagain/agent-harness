@@ -9,9 +9,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from tests.test_neighbours import Machine, stamp
@@ -22,6 +24,7 @@ from tests.test_neighbours import one as one
 from harness_cli import review_hooks
 from harness_core import (
     files,
+    listener_cpu,
     neighbours,
     neighbours_list,
     radar,
@@ -87,6 +90,54 @@ def step(
         when = at.stat().st_mtime - wait
         os.utime(at, (when, when))
     return waiting.at_event(event, {**BATCH, **more}, machine.config.state)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child CPU counters")
+def test_finished_commands_and_heavy_advice(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = one.config.state
+    root = one.home / ".claude/sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    pid = os.getpid()
+    start = int(Path("/proc/self/stat").read_bytes().rpartition(b")")[2].split()[19])
+    data = dict(pid=pid, procStart=start, sessionId="active")
+    (root / f"{pid}.json").write_text(json.dumps(data))
+    payload = dict(session_id="active", cwd=str(one.root))
+    settings = {"light": True, "run": {str(one.root): "worker COMMAND"}}
+    event = listener_cpu.at_event
+    assert not event(state, payload, "UserPromptSubmit", settings)
+    child = "import time\nwhile time.process_time() < .05: pass"
+    subprocess.run([sys.executable, "-c", child], check=True, timeout=5)
+    assert not event(state, payload, "PostToolBatch", settings)
+    [row] = listener_cpu.top(state, time.time())
+    assert row["name"] == "The work of alpha" and row["seconds"] > 0
+    hz = os.sysconf("SC_CLK_TCK")
+    with patch.object(listener_cpu, "_ticks", return_value=0) as read:
+        assert not event(state, payload, "UserPromptSubmit", settings)
+        read.return_value = 60 * hz
+        assert not event(state, payload, "PostToolBatch", settings)
+        read.return_value += 61 * hz
+
+        def step(_: int) -> str:
+            return event(state, payload, "PostToolBatch", settings)
+
+        with ThreadPoolExecutor(2) as pool:
+            [advice] = filter(None, pool.map(step, range(2)))
+        assert "61.0 CPU" in advice and "worker COMMAND" in advice
+        read.return_value += 70 * hz
+        assert not step(0)
+        now = time.time() + 3600
+        assert not listener_cpu.top(state, now)
+        read.return_value += 80 * hz
+        assert listener_cpu.record(state, ME, (pid, start), True, True, now) == 80
+        for n in range(6):
+            for ticks in (0, (n + 1) * hz):
+                read.return_value = ticks
+                assert not listener_cpu.record(state, str(n), (n, 1), True, False, now)
+        assert [r["seconds"] for r in listener_cpu.top(state, now)] == [80, 6, 5, 4, 3]
+        assert not listener_cpu.record(state, ME, (pid, start + 1), True, True, now)
 
 
 def test_a_warm_worker_sees_commits_and_replacements(
