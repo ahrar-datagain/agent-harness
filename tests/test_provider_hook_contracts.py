@@ -834,6 +834,11 @@ def test_invalid_policy_in_session_context(tmp_path: Path, provider: str) -> Non
     [
         ("git commit -q --allow-empty -m 'Totals are right' && git log -1", True),
         ("git commit -qm 'Nothing is staged' || true", False),
+        (
+            "echo 'By somebody else' && git commit -qm 'Nothing is staged' || true",
+            False,
+        ),
+        ("git commit -q --allow-empty -m \"$(printf 'Put together')\" && true", True),
     ],
 )
 def test_a_quiet_commit_counts_and_that_of_somebody_else_does_not(

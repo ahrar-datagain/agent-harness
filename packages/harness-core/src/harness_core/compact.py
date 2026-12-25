@@ -116,6 +116,20 @@ def commit(command: object, response: object) -> str | None:
     return ids[0][:12] if len(ids) == 1 else None
 
 
+def _begins(argv: list[str]) -> str | None:
+    """The first line of the message of this `git commit`, if it stands there as it is. None if the shell puts it together or
+    it comes from somewhere else."""
+    for n, word in enumerate(argv):
+        if word == "--message" or re.fullmatch(r"-[A-Za-z]*m", word):
+            text = argv[n + 1] if n + 1 < len(argv) else "$"
+        elif word.startswith("--message="):
+            text = word.partition("=")[2]
+        else:
+            continue
+        return None if "$" in text else text.strip().partition("\n")[0].strip()
+    return None
+
+
 def logged(data: dict[str, Any], now: float) -> str | None:
     """The short id of the commit that this call made, by Git's own log of the folder. None when unsure.
 
@@ -136,16 +150,22 @@ def logged(data: dict[str, Any], now: float) -> str | None:
         or response.get("backgroundTaskId")
     ):
         return None
-    # Between quotes a shell drops backslashes, and Git has the subject without them.
-    written = command.replace("\\", "")
+    # Between quotes a shell drops backslashes, and Git has the subject without them. What stands before the commit is not of it.
+    written = command[command.index("commit") :].replace("\\", "")
     try:
         made = [
-            path
+            (path, argv)
             for path, argv, _ in shell.calls(command, Path(folder))
             if argv[0] == "commit" and not SHOWS & set(argv)
         ]
-        # The session may have followed a relative `cd` already, and then its own folder is the right one.
-        for place in dict.fromkeys((made[-1], Path(folder))) if made else ():
+        if not made:
+            return None
+        there, own = made[-1][0], Path(folder)
+        begins = _begins(made[-1][1])
+        # The session may have followed a relative `cd` already, and then its own folder is the right one. A folder that has
+        # nothing to do with it was named, and is the only one.
+        near = there.is_relative_to(own) or own.is_relative_to(there)
+        for place in dict.fromkeys((there, own) if near else (there,)):
             if not place.is_dir():
                 continue
             log = git(
@@ -155,13 +175,20 @@ def logged(data: dict[str, Any], now: float) -> str | None:
                 if not (row := LOGGED.fullmatch(line)):
                     continue
                 sha, at, subject = row.groups()
+                if begins is not None and subject.strip() != begins:
+                    continue
                 subject = re.escape(subject.replace("\\", "").strip())
                 if (
                     now - spent / 1000 - LATE_S <= int(at) <= now + 1
                     and subject
                     # As a whole line or from quote to quote: "test" does not stand in "pytest".
-                    and re.search(
-                        rf"(?:^|[\"'])[ \t]*{subject}[ \t]*(?:$|[\"'])", written, re.M
+                    and (
+                        begins is not None
+                        or re.search(
+                            rf"(?:^|[\"'])[ \t]*{subject}[ \t]*(?:$|[\"'])",
+                            written,
+                            re.M,
+                        )
                     )
                 ):
                     return sha[:12]

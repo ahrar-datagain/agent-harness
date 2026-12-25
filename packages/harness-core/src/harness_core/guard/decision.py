@@ -42,7 +42,8 @@ def git(folder: Path, *args: str) -> bytes:
         GIT_TERMINAL_PROMPT="0",
     )
     with subprocess.Popen(
-        ["git", "-c", "core.fsmonitor=false", *args],
+        # Both can start a program that the settings of a repository name.
+        ["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", *args],
         cwd=folder,
         env=env,
         stdin=subprocess.DEVNULL,
