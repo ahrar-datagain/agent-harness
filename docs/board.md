@@ -35,7 +35,7 @@ First what people have, then what they get next, then the way there.
 | On the page | How that is known |
 | --- | --- |
 | Out | Its last commit in the version is in the commit that is out. For 24 hours, then it is counted |
-| Goes out next | The check of its version is green. With the number of tests that passed, and after when, if no version goes out right now |
+| Goes out next | The check of a version that has it is green, also if a newer one is still being checked. With the number of tests that passed, and after when, if no version goes out right now |
 | Held up by the full check | A test was red in the newest version that has it |
 | In the full check | The newest check that has it: by the list of the version, and by Git for what an earlier version brought along |
 | Read, waits for the full check | GO for exactly this commit, or the lead has said that nobody has to read it |
@@ -46,7 +46,9 @@ First what people have, then what they get next, then the way there.
 | Also at work, without a word yet on how far | The list of names knows it, and its thread was at work in the last three hours. That a thread is open proves nothing |
 
 - **Of each piece at most two things stand there:** what is out, with the words that it had then, and what is on its way. Of
-  that a commit that was handed in says more than a word.
+  that a commit that was handed in says more than a word. The next part never repeats the sentence that stands under "Out": it
+  says what is new in it, or only its name.
+- The newest six that are out stand there at once, and the others are folded up below them.
 - **The time of "out"** is when this very version was installed here. If a newer one is already there, it is when the board saw
   it first, up to ten minutes later. On the first day it is when its check was green.
 - What the lead has dealt with (`harness desk take`) goes once nobody works on it any more.
@@ -97,7 +99,9 @@ title = "What is out, and what comes next"   # optional
   `<!-- /harness board -->`, and all the rest stays as you write it. Files that the page names in this folder go along, and
   no others. Whoever changes the page changes what goes out next: from then on nobody publishes it by hand.
 - **The first names** stand in `pieces` as `[[piece]]` with `unit` (one name or several, also those in the lists of the
-  versions), `name` and `says`. What an agent says itself is newer and counts.
+  versions), `name` and `says`. What an agent says itself is newer and counts. Two entries with the same `name` are two parts of
+  one piece, each with its own sentence. `no_piece = ["name"]` at the top names what stands in the lists of the versions and is
+  nothing for people, such as a commit that only joins two others.
 - **A quiet time** is a line `2026-12-26 00:30`, a tab, when it ends, a tab, and what it is, for people. No version goes out
   then, and the board is silent too. Write `board` after one more tab if only versions wait and the board may go on: then the
   page says "goes out after 02:50". If one line can't be understood, nothing goes out at all.

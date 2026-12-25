@@ -225,7 +225,10 @@ def _send(call: Call, service: walks.Service, site: Row | None, kept: Row, sent:
 def _run(call: Call, kept: Row) -> tuple[str, list[str]]:
     """What came of it, and what the lead has to know."""
     found, bad, rules = screen(call.config, board.look(call.config, call.chosen, kept.get("out", {}), call.now))  # fmt: skip
-    kept |= {"out": found.out, "asks": {"units": found.bare, "at": call.now}}
+    kept |= {
+        "out": found.out,
+        "asks": {"units": [*found.bare, *found.again], "at": call.now},
+    }
     sent = board_page.files(call.chosen, found)
     _clean(rules, sent)
     # The moment stands on every page, and whoever builds something says a new word every few minutes. Neither is a reason

@@ -51,6 +51,8 @@ def _show(state: Path, now: float) -> Said:
         out.append(f"  {board_page.WORDS[one.state][0]}: {one.name}{when}")
     if found.bare:
         out.append(f"Only counted, because nobody has said for people what they are: {', '.join(found.bare)}")  # fmt: skip
+    if found.again:
+        out.append(f"Out already, and nobody has said what is new in the next part: {', '.join(found.again)}")  # fmt: skip
     out += [f"Only counted, because of a private name or a key in the words: {unit} ({rule})" for unit, rule in bad.items()]  # fmt: skip
     out += found.trouble
     if sent := kept.get("sent"):
@@ -65,7 +67,7 @@ def _show(state: Path, now: float) -> Said:
     timer = board_timer.state()
     out.append(by_itself.get(timer, f"Its timer is {timer}: `harness desk board on`."))
     pieces = [one._asdict() for one in found.pieces]
-    answer = {"pieces": pieces, "counted": found.bare, "private": bad, "earlier": found.earlier}  # fmt: skip
+    answer = {"pieces": pieces, "counted": found.bare, "again": found.again, "private": bad, "earlier": found.earlier}  # fmt: skip
     return {"ok": True, **answer, "trouble": found.trouble, "timer": timer, "page": str(at)}, out  # fmt: skip
 
 

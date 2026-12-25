@@ -21,6 +21,8 @@ END: Final = "<!-- /harness board -->"
 OLD_S: Final = 3 * 3600
 """A page that is older than this says so itself, in red. Quiet times don't count."""
 _MOST: Final = 8 << 20
+NEWEST: Final = 6
+"""So many of the pieces that are out stand there at once. The others are folded up below them."""
 
 # What a piece is called at each step, what that means, and the colour of its mark.
 WORDS: Final[dict[str, tuple[str, str, str]]] = {
@@ -73,6 +75,10 @@ _STYLE: Final = """
 .hb-step li b { font-weight: 640; overflow-wrap: anywhere; }
 .hb-step li p { margin: 0; grid-column: 1; max-width: 68ch; overflow-wrap: anywhere; }
 .hb-step li span { color: var(--hb-soft); font-size: 15px; font-variant-numeric: tabular-nums; text-align: right; }
+.hb-step summary { cursor: pointer; width: fit-content; margin-top: 12px; padding: 8px 0; color: var(--hb-blue); font-weight: 580; }
+.hb-step summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.hb-step summary:focus-visible { outline: 3px solid var(--hb-blue); outline-offset: 3px; border-radius: 4px; }
+.hb-step details ul { margin-top: 12px; }
 .hb-more { color: var(--hb-soft); margin: 0 0 8px; max-width: none; }
 .hb-step + .hb-more { padding-top: 18px; border-top: 1px solid var(--hb-line); }
 .hb-work { color: var(--hb-blue); } .hb-wait { color: var(--hb-soft); } .hb-hold { color: var(--hb-amber); } .hb-done { color: var(--hb-green); }
@@ -118,7 +124,11 @@ _SCRIPT: Final = """
     try {
       const got = await fetch(location.pathname, { cache: "no-store", redirect: "error" });
       const next = got.ok && new DOMParser().parseFromString(await got.text(), "text/html").getElementById("harness-board");
-      if (next && Date.parse(next.dataset.made) > Date.parse(box().dataset.made)) box().replaceWith(document.adoptNode(next));
+      if (next && Date.parse(next.dataset.made) > Date.parse(box().dataset.made)) {
+        // Whoever has unfolded something keeps it so.
+        next.querySelectorAll("details").forEach((one, n) => { one.open = !!box().querySelectorAll("details")[n]?.open; });
+        box().replaceWith(document.adoptNode(next));
+      }
     } catch { /* No connection, or signed out: the board says by itself how old it is. */ }
     age();
   }
@@ -193,19 +203,28 @@ def _more(one: Piece, held: float, clock: _Clock) -> str:
     return ", ".join([*said, *([f"since {when}"] if when else [])])
 
 
+def _list(rows: list[str]) -> str:
+    return "\n".join(["<ul>", *rows, "</ul>"]) if rows else ""
+
+
 def _step(state: str, its: list[Piece], held: float, clock: _Clock) -> str:
     name, means, mark = WORDS[state]
     notes = [_more(one, held, clock) for one in its]
     if state == board.GREEN and len({*notes}) == 1:
         # All of them go out together. Then it is said once.
         means, notes = f"{notes[0][:1].upper()}{notes[0][1:]}.", [""] * len(its)
-    rows = "\n".join(
-        f"<li><b>{_text(one.name)}</b><span>{note}</span><p>{_text(one.says)}</p></li>"
+    rows = [
+        f"<li><b>{_text(one.name)}</b><span>{note}</span>{f'<p>{_text(one.says)}</p>' if one.says else ''}</li>"
         for one, note in zip(its, notes, strict=True)
-    )
+    ]  # fmt: skip
+    first = NEWEST if state == board.OUT else len(rows)
+    more = _list(rows[first:])
+    if more:
+        # What comes next is to be seen without a long way down. This works without a script.
+        more = f"\n<details><summary>{len(rows) - first} more in the last 24 hours</summary>\n{more}</details>"  # fmt: skip
     means = f'<p class="hb-means">{means}</p>' if means else ""
     sign = f'<svg class="hb-{mark}" viewBox="0 0 12 12" aria-hidden="true">{_MARKS[mark]}</svg>'  # fmt: skip
-    return f'<div class="hb-step" id="hb-{state}"><div><h3>{sign}{name}</h3>{means}</div>\n<ul>\n{rows}\n</ul></div>'
+    return f'<div class="hb-step" id="hb-{state}"><div><h3>{sign}{name}</h3>{means}</div>\n<div>{_list(rows[:first])}{more}</div></div>'
 
 
 def _left(found: Board) -> str:

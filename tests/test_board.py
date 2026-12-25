@@ -387,6 +387,29 @@ def test_git_knows_what_a_newer_version_has_from_the_one_before(shown: Board) ->
     assert shown.far() == {"The gate": board.READ}
 
 
+def test_what_has_passed_stays_so_while_a_newer_version_is_checked(
+    shown: Board,
+) -> None:
+    names = shown.on.home / "pieces.toml"
+    names.write_text('no_piece = ["Joins two"]\n[[piece]]\nunit = "gate"\nname = "The gate"\nsays = "It opens"\n')  # fmt: skip
+    shown.set(pieces=str(names))
+    git, commits = shown.on.git, list[str]()
+    git("switch", "-q", "-c", "next")
+    for n in range(2):
+        (shown.on.root / "app.py").write_text(f"N = {n}\n")
+        git("commit", "-qam", f"part {n}")
+        commits.append(git("rev-parse", "HEAD"))
+    git("switch", "-q", "main")
+    shown.check("next-1", commits[0], f"gate = {commits[0][:12]}", says="GREEN")
+    newer = f"joins two = {commits[1][:12]}"
+    for says in ("", "RED"):
+        shown.check("next-2", commits[1], newer, says=says)
+        found = shown.look()
+        assert [(one.name, one.state, one.tests) for one in found.pieces] == [("The gate", board.GREEN, 9)]  # fmt: skip
+        # A commit that only joins two others is nothing that anybody has to describe.
+        assert (found.more, found.bare) == (0, [])
+
+
 def test_an_open_thread_alone_is_no_proof_that_somebody_builds(
     writer: Writer, shown: Board
 ) -> None:
@@ -433,10 +456,69 @@ def test_what_is_out_stands_there_whatever_its_thread_does_next(
     rows = [(one.state, one.says) for one in shown.look().pieces]
     # What is out keeps its own words.
     assert rows == [(board.OUT, SAYS), (board.BUILT, "Orders of last year open as well")]  # fmt: skip
-    # A commit that was handed in is on its way, whatever was said about it.
     piece.commits()
     piece.run("say", "The second part", "--ready")
-    assert [one.state for one in shown.look().pieces] == [board.OUT, board.WAITS]
+    rows = [(one.state, one.says) for one in shown.look().pieces]
+    assert rows == [(board.OUT, SAYS), (board.WAITS, "Orders of last year open as well")]  # fmt: skip
+
+
+def test_the_next_part_of_a_piece_never_repeats_what_stands_under_out(
+    writer: Writer, shown: Board, later: Callable[[float], None]
+) -> None:
+    piece = described(writer)
+    tip = piece.commits()
+    piece.run("say", "Done", "--ready")
+    goes_out(shown, tip)
+    shown.run("publish")
+    later(600)
+    # The commit is handed in, so it is on its way. What is new in it, nobody has said.
+    second = piece.commits()
+    piece.run("say", "The second part", "--ready")
+    shown.check("next-2", second, f"orders = {second[:12]}", says="GREEN")
+    found = shown.look()
+    assert [(one.state, one.says) for one in found.pieces] == [(board.OUT, SAYS), (board.GREEN, "")]  # fmt: skip
+    assert (found.more, found.again) == (0, ["ORDERS"])
+    assert "nobody has said what is new in the next part: ORDERS" in shown.run()
+    shown.run("publish")
+    assert shown.page().count(SAYS) == 1 and shown.page().count("<b>Orders</b>") == 2
+    shown.on.look()
+    later(200)
+    assert "or what went out before" in piece.run("say", "Still the second part", "--ready")  # fmt: skip
+    # A day later nothing stands under "Out" any more, and the sentence is of use again.
+    later(86_400)
+    assert [(one.state, one.says) for one in shown.look().pieces] == [(board.GREEN, SAYS)]  # fmt: skip
+
+
+def test_a_new_part_in_the_list_of_names_has_words_of_its_own(shown: Board) -> None:
+    names = shown.on.home / "pieces.toml"
+    row = '[[piece]]\nunit = "{}"\nname = "The guard"\nsays = "{}"\n'
+    names.write_text(row.format("guard", "It looks") + row.format("guard-new", "It asks as well"))  # fmt: skip
+    shown.set(pieces=str(names))
+    commit = shown.on.git("rev-parse", "HEAD")
+    shown.check("next-1", commit, f"guard = {commit[:12]}", says="GREEN")
+    shown.check("next-2", "a" * 40, f"guard-new = {'b' * 12}")
+    rows = [(one.name, one.state, one.says) for one in shown.look().pieces]
+    assert rows == [("The guard", board.OUT, "It looks"), ("The guard", board.CHECK, "It asks as well")]  # fmt: skip
+    # Of two parts on their way, the one that has passed is what people get next.
+    shown.check("next-2", "a" * 40, f"guard-new = {'b' * 12}", says="GREEN")
+    shown.check("next-3", "c" * 40, f"guard = {'d' * 12}")
+    assert [one.state for one in shown.look().pieces] == [board.OUT, board.GREEN]
+
+
+@pytest.mark.parametrize(("many", "folded"), [(6, 0), (7, 1), (18, 12)])
+def test_the_newest_six_stand_there_and_the_rest_is_folded_up(
+    shown: Board, many: int, folded: int
+) -> None:
+    now = time.time()
+    pieces = [board.Piece("", f"Piece {n:02}", SAYS, board.OUT, now - n) for n in range(many)]  # fmt: skip
+    pieces.append(board.Piece("", "Next", SAYS, board.GREEN, now))
+    found = board.Board(now, pieces, [], 0, 0, [], 0, [], [], [], {})
+    page = board_page.draw(_chosen(shown), found)
+    before, _, rest = page.partition("<details>")
+    inside, _, after = rest.partition("</details>")
+    assert before.count("<li><b>Piece") == min(many, 6) and inside.count("<li><b>Piece") == folded  # fmt: skip
+    assert bool(folded) == (f"<summary>{folded} more in the last 24 hours</summary>" in inside)  # fmt: skip
+    assert "<b>Next</b>" in (after if folded else before) and f"<b>{many}</b>Out" in page  # fmt: skip
 
 
 def test_two_names_of_one_piece_are_one_and_the_newest_version_counts(
@@ -469,7 +551,7 @@ def test_the_lead_reads_first_what_they_have_and_what_comes_next(shown: Board) -
         *(board.Piece("", "Alpha", SAYS, board.GREEN, now, tests=19681) for _ in "ab"),
         board.Piece("", "Beta", SAYS, board.BACK, now, 1, 3),
     ]
-    empty = board.Board(now, pieces, [], 0, 0, [], 0, [], [], {})
+    empty = board.Board(now, pieces, [], 0, 0, [], 0, [], [], [], {})
     page = board_page.draw(_chosen(shown), empty)
     assert page.count("19,681 tests passed, goes out soon.") == 1
     assert "1 came back" in page and 'href="#hb-back"' in page and 'id="hb-back"' in page  # fmt: skip
@@ -596,7 +678,7 @@ def test_every_state_has_its_words_and_the_numbers_add_up(shown: Board) -> None:
     now = time.time()
     pieces = [board.Piece(state, f"Piece {state}", SAYS, state, now - 60, 2, 3) for state in board.WAY]  # fmt: skip
     quiet = [board.Quiet(now + 60, now + 120, False)]
-    found = board.Board(now, pieces, ["The <b>vault"], 2, 1, quiet, 0, [], [], {})
+    found = board.Board(now, pieces, ["The <b>vault"], 2, 1, quiet, 0, [], [], [], {})
     page = board_page.draw(_chosen(shown), found)
     for state in board.WAY:
         assert board_page.WORDS[state][0] in page and f"Piece {state}" in page

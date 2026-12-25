@@ -224,7 +224,8 @@ def _fold(name: str) -> str:
 
 
 def described(chosen: Settings) -> list[Known]:
-    """The list that somebody has begun by hand: `[[piece]]` with `unit`, one name or several, `name` and `says`."""
+    """The list that somebody has begun by hand: `[[piece]]` with `unit`, one name or several, `name` and `says`. The names in
+    `no_piece` stand in the lists of the versions and are nothing for people, such as a commit that only joins two others."""
     if not chosen.pieces:
         return []
     try:
@@ -241,7 +242,7 @@ def described(chosen: Settings) -> list[Known]:
                 desk.clean(one["says"], "the sentence", SAID),
             )
             for one in said["piece"]
-        ]
+        ] + [Known((*map(_fold, said.get("no_piece", [])),), "", "")]
     except No as exc:
         raise _wrong(chosen.pieces, exc.said) from None
     except (OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
@@ -464,6 +465,8 @@ class Board(NamedTuple):
     quiet: list[Quiet]
     held: float
     bare: list[str]
+    # Units with one more part on its way of which nobody has said what is new.
+    again: list[str]
     trouble: list[str]
     # When each version was first seen to be out, and what it was called then: the next piece gets words of its own.
     out: dict[str, list[Any]]
@@ -499,6 +502,8 @@ class _Row(NamedTuple):
     # When whoever builds it has said what it is, and when they said anything last.
     described: float = 0
     word: float = 0
+    # It is out, and one more part of it is on its way of which nobody has said what is new.
+    again: bool = False
 
 
 def _parts(state: Path, config: paths.HarnessPaths, world: World, now: float) -> list[tuple[str, float, Row]]:  # fmt: skip
@@ -673,7 +678,9 @@ class _All:
         if gone := gone or (short if short in self.line.has else ""):
             return _Far(OUT, self.first[gone][0], inside=gone)
         mine = {short, *(one.inside for one in its)}
-        if last := next((one for one, has in self.holds if mine & has), None):
+        if has := [one for one, has in self.holds if mine & has]:
+            # What has passed can go out with that version, also while a newer one that has it too is still being checked.
+            last = next((one for one in has if one.state == GREEN), has[0])
             return _Far(last.state, last.at, tests=last.tests)
         from harness_core import readings
 
@@ -748,6 +755,8 @@ class _All:
         groups: dict[str, list[_Row]] = {}
         for row in (*self._from_lines(), *self._from_versions()):
             groups.setdefault(row.key, []).append(row)
+        # A person has said of these that they are nothing for people.
+        groups.pop("", None)
         found: list[_Row] = []
         for its in groups.values():
             out = [row for row in its if row.piece.state == OUT]
@@ -758,10 +767,15 @@ class _All:
             # What was said before it went out was about what is out.
             rest = [row for row in its if row.piece.state != OUT and (row.handed or row.word > since)]  # fmt: skip
             if rest:
-                # What was handed in says more than a word, and what is newer more than what is older.
-                row = max(rest, key=lambda row: (row.handed, row.piece.since))
+                # What was handed in says more than a word, what people get next more than all else, and what is newer more than
+                # what is older.
+                row = max(rest, key=lambda row: (row.handed, row.piece.state == GREEN, row.piece.since))  # fmt: skip
+                there = last and self.now - since <= SHOWN_S and last.piece.says
                 if last and not row.handed and row.described <= since:
                     row = row._replace(piece=row.piece._replace(says=""))
+                elif there and row.piece.says in ("", there):
+                    # The same words stand under what is out. What is new in this part, nobody has said yet.
+                    row = row._replace(piece=row.piece._replace(says=""), again=True)
                 found.append(row)
         return found
 
@@ -785,10 +799,10 @@ def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[An
     rows = every.rows()
     old = [row for row in rows if row.piece.state == OUT and now - row.piece.since > SHOWN_S]  # fmt: skip
     fresh = [row for row in rows if row not in old]
-    pieces = [row.piece for row in fresh if row.piece.says]
+    pieces = [row.piece for row in fresh if row.piece.says or row.again]
     # Those that have moved last come first. The names decide between two of one moment, so that nothing jumps about.
     pieces.sort(key=lambda one: (WAY.index(one.state), -one.since, one.name))
-    bare = sorted({row.piece.unit for row in fresh if not row.piece.says})
+    bare = sorted({row.piece.unit for row in fresh if not row.piece.says and not row.again})  # fmt: skip
     times = quiet(chosen)
     return Board(
         at=now,
@@ -799,6 +813,7 @@ def look(config: paths.HarnessPaths, chosen: Settings, out: Mapping[str, list[An
         quiet=[one for one in silent(times) if one.end > now],
         held=is_quiet(times, now),
         bare=bare,
+        again=sorted({row.piece.unit for row in fresh if row.again}),
         trouble=every.trouble,
         # What is no longer in any list and on no desk is forgotten.
         out={**out}
