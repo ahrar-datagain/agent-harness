@@ -249,6 +249,53 @@ def test_what_comes_later_into_the_same_folder_is_another_project(
     assert not may_use(conf, "alone")
 
 
+def test_nothing_goes_from_a_project_to_its_fork_in_steps(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As people make a fork: the address gets another name, and then the new one is added."""
+    base = repository(tmp_path / "base", "first")
+    old, new = (f"https://git.example.org/{one}/app.git" for one in ("team", "fork"))
+    for name, url in {"app": old, "other": old, "fork": new}.items():
+        clone = ["git", "clone", "-q", str(base), str(tmp_path / name)]
+        subprocess.run(clone, check=True, timeout=20)
+        git(tmp_path / name, "remote", "set-url", "origin", url)
+
+    def opens(name: str) -> bool:
+        monkeypatch.chdir(tmp_path / name)
+        return may_use(conf)
+
+    monkeypatch.chdir(tmp_path / "app")
+    key(conf)
+    git(tmp_path / "app", "remote", "rename", "origin", "upstream")
+    assert not opens("app") and opens("other")
+    git(tmp_path / "app", "remote", "add", "origin", new)
+    assert not opens("app") and not opens("fork") and opens("other")
+
+
+def test_an_agent_does_not_give_it_to_all_who_share_a_library(
+    conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("shop/lib", "shop/front", "bank/lib", "bank/own"):
+        url = f"https://git.example.org/team/{name.rpartition('/')[2]}.git"
+        git(repository(tmp_path / name, name[-3:]), "remote", "add", "origin", url)
+    for name in ("shop", "bank"):
+        (tmp_path / name / "t3.json").write_text("{}")
+    monkeypatch.chdir(tmp_path / "shop/front")
+    key(conf)
+    with refused("vault_loosened"):
+        vault.sort(conf, "map", "map", projects=["lib"])
+    vault.sort(conf, "map", "map", projects=["."])
+    monkeypatch.chdir(tmp_path / "bank/own")
+    assert not may_use(conf)
+    # A person may.
+    monkeypatch.delenv("CLAUDECODE")
+    monkeypatch.chdir(tmp_path / "shop/front")
+    vault.sort(conf, "map", "map", projects=["lib"])
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.chdir(tmp_path / "bank/own")
+    assert may_use(conf)
+
+
 def test_two_machines_with_the_same_folders_are_two(
     conf: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

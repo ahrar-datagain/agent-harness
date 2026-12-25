@@ -198,16 +198,15 @@ def _all_of(project_: str) -> set[str]:
     return {one.source for one in repos} if all(one.source for one in repos) else set()
 
 
-def _same_place(one: str, other: str) -> bool:
+def _same_place(was: str, is_: str) -> bool:
     """The same folder of the same machine, with something of what was there: a repository can come, go or get an address.
-    Before there was any, it is the folder alone. With another address it is somebody else's: a fork begins as the original
-    does."""
-    if not (_parts(one)[0].place == _parts(other)[0].place != ""):
+    Before there was any, it is the folder alone. One that had an address and has another one or none is somebody else's: a
+    fork begins as the original does."""
+    if not (_parts(was)[0].place == _parts(is_)[0].place != ""):
         return False
-    were, are = ([part for part in _parts(of) if part.first] for of in (one, other))
+    were, are = ([part for part in _parts(of) if part.first] for of in (was, is_))
     return not were or any(
-        old.first == new.first
-        and (old.source == new.source or not (_address(old) and _address(new)))
+        old.first == new.first and (old.source == new.source or not _address(old))
         for old in were
         for new in are
     )
@@ -268,9 +267,10 @@ def meant(one: str, projects: Iterable[str]) -> str:
 
 
 def inside(one: str, projects: Collection[str]) -> bool:
-    """Whether this project opens nothing that these do not open already."""
+    """Whether this project opens nothing that these do not open already. One repository of a workspace alone would: others
+    can have it in common with this one."""
     these = _all_of(one)
-    return one in projects or any(these and these <= _sources(of) for of in projects)
+    return one in projects or any(these and these == _all_of(of) for of in projects)
 
 
 # ---- What the settings say -------------------------------------------------------------------------------------------

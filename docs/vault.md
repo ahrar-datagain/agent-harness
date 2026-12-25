@@ -106,7 +106,7 @@ many more there are.
 - **A repository without an origin** is only itself, in its folder on this machine, and so is every clone of it that names
   it as its origin. If it gets an address later, it stays the same project in its folder, and from its next use on every
   clone has what was given there. Another repository in the same folder is another project.
-- **When a repository moves to another address**, it looks like a fork of itself, so its clones there get nothing of what
+- **When a repository moves to another address, or loses the one it had**, it looks like a fork, so it gets nothing of what
   was given before. A person says it once, at a terminal in its folder: `harness vault sort NAME NAME --project .`
 - **Several repositories that belong together** are one project if the folder around them is marked: with a `t3.json` or
   `.harness.toml`, or as a team of the harness. Then what is given in one of them is for each, also where one lies alone on
@@ -117,7 +117,8 @@ many more there are.
 - **When a repository comes or goes**, a marked workspace stays the same in its folder. On two machines whose folders have
   only some repositories in common, it is not.
 - **Without a commit** there is only the folder, on this machine: a folder without Git, or a new repository. For that one
-  it changes by itself: the first use after its first commit opens what was given before to all its clones.
+  it changes by itself: the first use after its first commit opens what was given before to all its clones,
+  whichever repository is in the folder by then.
 - **A person at a terminal can name projects** with `--project`. There the plain name is enough, and it means every one of
   that name, and `.` means the one of this folder. An agent can name only its own.
 
