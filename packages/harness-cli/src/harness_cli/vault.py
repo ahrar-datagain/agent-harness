@@ -392,8 +392,12 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         if over.brought:
             print(f"  Came over just now: {', '.join(over.brought)}.")
         if left := vault_over.there(conf):
-            why = " One more time once a copy of the server is safe." * bool(args.then_delete and over.brought)  # fmt: skip
-            print(f"NOTHING IS TAKEN AWAY here yet: {len(left)} files.{why or ' `harness vault come-over --then-delete` does it.'}")  # fmt: skip
+            why = "`harness vault come-over --then-delete` does it."
+            if over.lost:
+                why = f"Once that is given anew, delete them yourself: {', '.join(map(str, left))}."  # fmt: skip
+            elif args.then_delete:
+                why = "One more time once a copy of the server is safe."
+            print(f"NOTHING IS TAKEN AWAY here yet: {len(left)} files. {why}")
         else:
             print("Nothing of a value lies on this machine.")
         return 3 if over.lost or (args.then_delete and not gone) else 0

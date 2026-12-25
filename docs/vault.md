@@ -231,8 +231,8 @@ there to the server and compares every value. You can repeat it: nothing comes t
 comes once more.
 
 `harness vault come-over --then-delete` looks at all of it again, and takes that store away only if every value was there already.
-If one had to come over first, or can't be opened, it names it and leaves everything. The list of uses from before does not come
-along.
+If one had to come over first, or can't be opened, it names it and leaves everything. Give the second kind anew, and then delete the
+files that it names. The list of uses from before does not come along.
 
 `harness creds` is something else: what is put there directly, on one machine, for 90 days. It has a store and a key of its
 own, so it can neither list nor run nor delete anything of the vault.

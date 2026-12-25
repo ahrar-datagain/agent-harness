@@ -871,6 +871,7 @@ def test_what_was_given_before_there_was_a_server_comes_over_once(
     assert harness(["vault", "come-over"]) == 3
     said = capfd.readouterr().out
     assert "2 entries of this machine and 1 typed here" in said and "gone can't be opened" in said  # fmt: skip
+    assert f"Once that is given anew, delete them yourself: {conf.state}" in said
     assert harness(["vault"]) == 0
     assert "lies in the store of before" in capfd.readouterr().out
     assert harness(["vault", "come-over", "--then-delete"]) == 3 and file.exists()
