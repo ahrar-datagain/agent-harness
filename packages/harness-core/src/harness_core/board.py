@@ -103,7 +103,8 @@ _SLUG: Final = re.compile(r"(?=.{2,60}$)[a-z0-9]+(-[a-z0-9]+)*")
 
 
 def _wrong(file: Path, what: str) -> No:
-    return No("board_settings_wrong", f"{file}: {what}")
+    """The reason comes first: another machine shows only the beginning, and a path can be long."""
+    return No("board_settings_wrong", f"{what[:1].upper()}{what[1:]} It is about {file}.")  # fmt: skip
 
 
 def settings(config: paths.HarnessPaths) -> Settings | None:
@@ -114,7 +115,7 @@ def settings(config: paths.HarnessPaths) -> Settings | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        raise _wrong(file, f"can't be read ({type(exc).__name__}).") from None
+        raise _wrong(file, f"It can't be read ({type(exc).__name__}).") from None
     if odd := sorted(said.keys() - _KEYS):
         raise _wrong(file, f"nobody knows {threads.one_line(', '.join(odd), 80)}.")
     if any(not isinstance(value, str) or not value.strip() for value in said.values()):
@@ -244,7 +245,9 @@ def described(chosen: Settings) -> list[Known]:
     except No as exc:
         raise _wrong(chosen.pieces, exc.said) from None
     except (OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
-        raise _wrong(chosen.pieces, f"can't be read ({type(exc).__name__}).") from None
+        raise _wrong(
+            chosen.pieces, f"It can't be read ({type(exc).__name__})."
+        ) from None
 
 
 # ---- What this machine says ---------------------------------------------------------------------------------------------

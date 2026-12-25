@@ -67,8 +67,8 @@ The commit as it was handed in, then `>` and its commits in the version, the old
 Twelve letters are enough. Lines that begin with `#` don't count, and those that nobody understands are named to the lead.
 
 The verdict is the last line of `verdict.txt` that begins with `GREEN` or `RED`, the name of the folder and the commit. If
-`1234 passed` stands in it too, people read how many tests that were. Without one, a check has ended without a result once nothing in its folder has changed for 40 minutes. A folder whose name ends in
-`-stopped` is no check.
+`1234 passed` stands in it too, people read how many tests that were. Without one, a check has ended without a result once
+nothing in its folder has changed for 40 minutes. A folder whose name ends in `-stopped` is no check.
 
 ## Settings
 
@@ -129,5 +129,5 @@ the send is replaced. That is noticed right after, and the lead reads the number
 
 ## What it doesn't do
 
-It makes no tickets and closes none. It doesn't know how much of a piece is done, and it never says so. It needs systemd to go out by itself. On
-another system, `harness desk board publish --due` in any timer does the same.
+It makes no tickets and closes none. It doesn't know how much of a piece is done, and it never says so. It needs systemd to
+go out by itself. On another system, `harness desk board publish --due` in any timer does the same.

@@ -120,10 +120,13 @@ class Board:
         when = time.time() - ago + self.n / 20
         os.utime(at, (when, when))
 
+    def lines(self) -> list[desk.Line]:
+        world = desk.world(self.on.config.state, self.on.id)
+        return [line for line in world.lines if line.sender[1] == board.SENDER]
+
     def told(self) -> list[str]:
         """What the board has said to the lead."""
-        world = desk.world(self.on.config.state, self.on.id)
-        return [line.text for line in world.lines if line.sender[1] == board.SENDER]
+        return [line.text for line in self.lines()]
 
 
 def _no_wait(service: walks.Service, seconds: float) -> None:
@@ -685,10 +688,12 @@ def test_a_version_of_somebody_else_stays_until_a_person_says_so(
         shown.colophon.store("our-board", "By hand", "private", page)
     out = shown.run("publish", ok=False)
     assert "version 2" in out and "--replaces 2" in out and not shown.colophon.ran
+    [line] = shown.lines()
     # The number of another version is no word about this one.
     shown.run("publish", "--replaces", "1", ok=False)
     shown.run("publish", ok=False)
-    assert len(shown.told()) == 1 and "--replaces 2" in shown.told()[0]
+    # The lead isn't told the same once more at each try.
+    assert shown.lines() == [line] and "--replaces 2" in line.text
     assert "Sent, version 3" in shown.run("publish", "--replaces", "2")
     assert shown.colophon.sites["our-board"]["name"] == "By hand"
     assert shown.told() == ["The page renews itself again."]
@@ -714,16 +719,35 @@ def test_the_board_only_goes_to_a_private_page_that_is_there(
     assert not shown.colophon.sites
 
 
-def test_a_page_that_is_open_from_outside_is_said_at_once(
+def test_a_page_that_is_opened_while_the_board_is_sent_is_said_at_once(
     writer: Writer, shown: Board
+) -> None:
+    described(writer).run("say", "It goes on")
+
+    def at(now: str) -> None:
+        if now == "after the publish is stored":
+            shown.colophon.sites["our-board"]["visibility"] = "public"
+
+    shown.colophon.at = at
+    assert "public since a moment ago" in shown.run("publish", ok=False)
+    assert "Have it closed now" in shown.told()[0]
+
+
+def test_a_page_that_is_open_from_outside_is_said_at_once(
+    writer: Writer, shown: Board, later: Callable[[float], None]
 ) -> None:
     described(writer).run("say", "It goes on")
     shown.colophon.door = {"status": 200, "body": b"open"}
     for _ in range(2):
         assert "Signed out" in shown.run("publish", ok=False)
         assert "Signed out" in shown.told()[0]
+    # The timer tries the door again as well, although nothing has moved on the board.
+    later(2 * board_send.LEAST_S)
+    assert "Signed out" in shown.run("publish", "--due", ok=False)
     shown.colophon.door = {}
-    shown.run("publish", "--due", ok=True)
+    later(4 * board_send.LEAST_S)
+    assert "Sent" in shown.run("publish", "--due")
+    assert shown.told() == ["The page renews itself again."]
 
 
 def test_the_key_of_another_workspace_sends_nothing(
@@ -958,7 +982,7 @@ def test_a_page_without_a_place_or_with_a_lost_file_stays_here(
         ('address = "a b"\nworkspace = "w"\nlead = "x"\n', "last part"),
         ('address = "board"\nworkspace = "w"\n', "needs lead"),
         ('checks = "here"\n', "begins with"),
-        ('time_zone = "Moon/Base"\n', "Europe/Berlin"),
+        ('time_zone = "Moon/Base"\n', "europe/berlin"),
         ('out = "--exec=x"\n', "a branch"),
         ("half", "can't be read"),
     ],
@@ -969,8 +993,9 @@ def test_settings_that_nobody_understands_are_refused_with_the_reason(
     shown.file.write_text(text)
     with pytest.raises(No) as caught:
         board.settings(shown.on.config)
-    assert says in caught.value.said
-    assert says in shown.run(ok=False)
+    # The reason stands before the path, which can be long.
+    assert says in caught.value.said.partition(str(shown.file))[0].lower()
+    assert says in shown.run(ok=False).lower()
 
 
 def test_a_lead_sees_what_is_missing_and_a_machine_without_a_board_says_how(
