@@ -811,6 +811,27 @@ def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
 _LEFT_OUT = re.compile(r"warning: ignoring (broken ref|ref with broken name) (.+)")
 
 
+def left_out(warned: Iterable[str]) -> dict[str, bool]:
+    """The names that Git has left out of its answer, by what it says beside that. True for one that it does not allow.
+
+    A symbolic alias such as origin/HEAD never counts."""
+    said = filter(None, map(_LEFT_OUT.fullmatch, warned))
+    return {
+        one[2]: one[1] != "broken ref"
+        for one in said
+        if not re.fullmatch(REMOTE + ".+/HEAD", one[2])
+    }
+
+
+def stood(repo: Path, ref: str) -> str:
+    """The last commit of a name by Git's log. Empty where that does not say it."""
+    # What has hurt the file of the name can have hurt the log too.
+    with suppress(OSError, ValueError):
+        moves = [new for _, new, *_ in ref_moves(repo, ref) if new.strip("0")]
+        return moves[-1] if moves else ""
+    return ""
+
+
 def _way_back(repo: Path, ref: str, named_wrong: bool) -> str:
     """What is wrong with a name that Git leaves out, and what to do.
 
@@ -825,13 +846,9 @@ def _way_back(repo: Path, ref: str, named_wrong: bool) -> str:
         return f"Git allows no branch called {name}: move {file} away"
     then = ["fetch", name.partition("/")[0]]
     if branch:
-        stood: list[str] = []
-        # What has hurt the one file can have hurt the other.
-        with suppress(OSError, ValueError):
-            stood = [new for _, new, *_ in ref_moves(repo, ref) if new.strip("0")]
-        if not stood:
+        if not (last := stood(repo, ref)):
             return f"{what}: move {file} away. Git's log does not say where it stood"
-        then = ["update-ref", ref, stood[-1]]
+        then = ["update-ref", ref, last]
     return f"{what}: move {file} away, then `{shlex.join([*at, *then])}`"
 
 
@@ -848,10 +865,9 @@ def ref_inventory(
     if inventory is None:
         warned = None if broken is None else list[str]()
         inventory = _refs(repo, warned)
-        for found in filter(None, map(_LEFT_OUT.fullmatch, warned or ())):
-            why, ref = found.groups()
-            if broken is not None and not re.fullmatch(REMOTE + ".+/HEAD", ref):
-                broken[ref] = _way_back(repo, ref, why != "broken ref")
+        if broken is not None:
+            for ref, wrong in left_out(warned or ()).items():
+                broken[ref] = _way_back(repo, ref, wrong)
     refs: dict[str, str] = {}
     upstreams: dict[str, str] = {}
     for row in inventory.splitlines():
@@ -867,17 +883,24 @@ def line_override(settings: Row, repo_name: str) -> str:
 
 
 def resolve_line(
-    refs: dict[str, str], upstreams: dict[str, str], root_ref: str, setting: str
+    refs: dict[str, str],
+    upstreams: dict[str, str],
+    root_ref: str,
+    setting: str,
+    broken: Collection[str] = (),
 ) -> tuple[str | None, str]:
-    """Resolve the cached line from a pinned root and the original policy override."""
+    """Resolve the cached line from a pinned root and the original policy override.
+
+    One of the `broken` names is the line all the same if its turn comes. No other one takes its place."""
     if setting:
-        return REMOTE + setting.removeprefix(REMOTE), "config"
+        line = REMOTE + setting.removeprefix(REMOTE)
+        return line, "unreadable" if line in broken else "config"
     upstream = upstreams.get(root_ref, "")
-    if upstream.startswith(REMOTE) and upstream in refs:
-        return upstream, "upstream"
+    if upstream.startswith(REMOTE) and upstream in (*refs, *broken):
+        return upstream, "upstream" if upstream in refs else "unreadable"
     for line in FALLBACK_LINES:
-        if line in refs:
-            return line, "fallback"
+        if line in refs or line in broken:
+            return line, "fallback" if line in refs else "unreadable"
     return None, "missing"
 
 

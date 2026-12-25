@@ -81,14 +81,16 @@ class Checkout(NamedTuple):
     branch: str
 
 
-def ask(repo: Path, *args: str, data: bytes = b"") -> str:
+def ask(
+    repo: Path, *args: str, data: bytes = b"", warned: list[str] | None = None
+) -> str:
     """One question to Git about what is here. It locks nothing and writes nothing.
 
     Nobody waits for it, so it takes one processor: to share a few thousand files out costs up to as much again."""
     plain = ("--no-optional-locks", "-c", "core.fsmonitor=false")
     plain += ("-c", "core.preloadIndex=false")
     return os.fsdecode(
-        git(repo, *plain, "-c", "core.quotePath=false", *args, data=data)
+        git(repo, *plain, "-c", "core.quotePath=false", *args, data=data, warned=warned)
     )
 
 
@@ -497,7 +499,11 @@ def published(
 ) -> tuple[list[str], list[str]]:
     """Where the published lines stand, and which of these this repository knows itself.
 
-    A machine that is no copy of the server knows none. It takes what another one has told, and else its own main."""
+    A machine that is no copy of the server knows none. It takes what another one has told, and else its own main. One that
+    Git cannot read counts from where it stood last: nothing else takes its place, and what was published stays so."""
+    from harness_core import parity
+
+    warned: list[str] = []
     raw = ask(
         repo,
         "for-each-ref",
@@ -508,11 +514,18 @@ def published(
         "refs/remotes/*/master",
         "refs/heads/main",
         "refs/heads/master",
+        warned=warned,
     )
     refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
+    if last := {ref: parity.stood(repo, ref) for ref in parity.left_out(warned)}:
+        there = here(repo, {*last.values()} - {""})
+        refs |= {ref: oid for ref, oid in last.items() if oid in there}
     mine = [oid for name, oid in refs.items() if name.startswith("refs/remotes/")]
     # Another machine may have fetched later. What it knows to be published is so here too, if the commits are here.
     both = {*mine, *here(repo, told)}
+    lost = last.keys() - refs.keys()
+    if any(name.startswith("refs/remotes/") for name in lost) or lost and not both:
+        raise HarnessError("line_unreadable")
     return sorted(both or set(refs.values())), sorted({*mine})
 
 

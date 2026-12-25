@@ -41,6 +41,7 @@ type Doubt = Literal[
     "handed in",
     "not named",
     "not pushed",
+    "unreadable",
     "unknown",
 ]
 
@@ -53,7 +54,8 @@ class WorkElsewhere(NamedTuple):
     what it was, or something is not published and can be the item's (local where there is
     no remote to publish it to), or nothing shows that the last hand-in was the same. Or
     it is a submodule's own commit that nobody else gets: the line of the repository above
-    does not name it, or no remote branch has it, or nobody here can tell (unknown).
+    does not name it, or no remote branch has it, or nobody here can tell (unreadable
+    where a remote branch is damaged, and else unknown).
     `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
     them, and `commit` where the work is in none. A folder and the files are not named,
     because this is stored.
@@ -272,13 +274,15 @@ class Unshared(NamedTuple):
     # The submodule in the repository that is landed which it is, or in which it is.
     path: str
     commit: str
-    why: Literal["not named", "not pushed", "unknown"]
+    why: Literal["not named", "not pushed", "unreadable", "unknown"]
     # What the repository above names for it. Empty where it has no such submodule there.
     named: str
     # Where to ask its remote. None where it has to be brought here first.
     store: Path | None
     # The line of the submodule itself, where that has the commit.
     own_line: str = ""
+    # What to do about the remote branches that nobody can read.
+    way: str = ""
 
 
 def _unshared(
@@ -343,12 +347,16 @@ def _unshared(
                 return
             part = there
         commit = part.commit
-        pushed = land.pushed(stores, commit)
-        if pushed is None:
+        broken: dict[str, str] = {}
+        pushed = land.pushed(stores, commit, broken)
+        if broken:
+            way = ". ".join(broken.values())
+            yield Unshared(part.key, top, commit, "unreadable", commit, first, way=way)
+        elif pushed is None:
             # Then nobody can say what is in it either.
             yield Unshared(part.key, top, commit, "unknown", commit, None)
             return
-        if not pushed:
+        elif not pushed:
             yield Unshared(part.key, top, commit, "not pushed", commit, first)
         for store in stores:
             try:
@@ -1713,6 +1721,11 @@ def _member_issues(
                     " No remote branch of it that is known here has that commit, so nobody"
                     f" else can check {name} out. Have the lead push it. Where somebody"
                     f" pushed it from another folder, `{asks}` makes that known here."
+                )
+            elif sub.why == "unreadable":
+                how = (
+                    " Nobody here can tell whether a remote branch of it has that commit."
+                    f" {sub.way}."
                 )
             elif sub.why == "unknown":
                 how = (

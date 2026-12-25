@@ -8707,6 +8707,12 @@ def _not_shown_to_be_in(
             " else gets it.",
         ),
         (
+            "unreadable",
+            f"do what the warning about it says, then close again: `{call.command()}`.",
+            "work_elsewhere: nobody here can tell whether others get {at}, because Git"
+            " cannot read a remote branch there.",
+        ),
+        (
             "unknown",
             "bring it here (`git submodule update --init --recursive` in the repository"
             f" above asks its remote), then close again: `{call.command()}`.",

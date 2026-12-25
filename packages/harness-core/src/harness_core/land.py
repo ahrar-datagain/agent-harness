@@ -1627,24 +1627,30 @@ def stores(folders: Sequence[Path], path: str) -> Iterator[Path]:
             continue
 
 
-def pushed(stores: Iterable[Path], commit: str) -> bool | None:
+def pushed(stores: Iterable[Path], commit: str, broken: dict[str, str]) -> bool | None:
     """Whether a remote branch has this commit of a submodule, as far as is known here.
 
     It asks no remote. A push from one checkout is not known in the others, so any store
-    can answer. None where the commit is in none of them.
+    can answer. None where the commit is in none of them, or where a remote branch that
+    nobody can read could have it: `broken` gets those, with what to do.
     """
-    asked = ("for-each-ref", "--count=1", "--format=%(refname)")
+    asked = ("for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit)
     known: bool | None = None
+    left: dict[str, str] = {}
     for store in stores:
+        shut: dict[str, str] = {}
         try:
-            if parity.read(store, *asked, "--contains", commit, "refs/remotes"):
+            if parity.read(store, *asked, "refs/remotes"):
                 return True
-            # Without any remote branch there is nobody to push it for.
-            alone = not parity.read(store, *asked, "refs/remotes")
+            refs, _ = parity.ref_inventory(store, broken=shut)
         except HarnessError:
             continue
+        left |= {ref: way for ref, way in shut.items() if ref.startswith(parity.REMOTE)}
+        # Without any remote branch there is nobody to push it for.
+        alone = not any(ref.startswith(parity.REMOTE) for ref in refs)
         known = alone and known is not False
-    return known
+    broken |= left
+    return None if left else known
 
 
 _BROUGHT: Final = "refs/harness/landing/"
@@ -3071,7 +3077,14 @@ def land_branch(
         )
     folders = [*filter(None, [cleanup_wt or source_wt]), repo]
     for path, oid in comes.links.items():
-        if pushed(stores(folders, path), oid) is False:
+        shut: dict[str, str] = {}
+        has = pushed(stores(folders, path), oid, shut)
+        if shut:
+            warnings.append(
+                f"Nobody here can tell whether commit {oid[:12]} of the submodule {path!r} is"
+                f" on a remote branch. {'. '.join(shut.values())}."
+            )
+        elif has is False:
             warnings.append(
                 f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
                 " known here. Push it before the root, or nobody else can check the root out."

@@ -118,7 +118,8 @@ one. The close says whether the submodule's own line has it, because then only t
 behind. No remote is asked. A push from another folder is known here after a `git fetch` in the submodule.
 Git keeps the store of a submodule that is not checked out any more, and that one is asked too. If no
 store here has the commit, the close says that nobody here can tell, prints the `git submodule update`
-that asks the remote, and certifies nothing.
+that asks the remote, and certifies nothing. The same holds where Git cannot read a remote branch of it,
+for example because its file is damaged: the close names the branch and what brings it back.
 
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item
