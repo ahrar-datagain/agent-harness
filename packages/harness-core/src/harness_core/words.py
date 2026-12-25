@@ -1220,8 +1220,14 @@ def pack(state: Path, thread: str, on: str, now: float) -> None:
     of what was said in it once somebody deletes the old entry. It gives the text on, but no picture. `on` is what this
     machine is called. The last time counts, and until then whatever comes to it is set aside as well (`_keep_up`). What T3
     has no more is kept as it was. It raises if it is not there afterwards."""
+    if not _any(state):
+        # Nobody keeps such a list here yet. This begins one, because something can come before the click. If T3 cannot be
+        # read like that, there is none that could be lost, and that is no reason to stay.
+        with suppress(Unread), _t3() as t3:
+            _take_in(state, t3, thread, now)
+    if not _any(state):
+        return
     with _t3() as t3:
-        # On a machine where nobody keeps such a list yet this begins one, because something can come before the click.
         _take_in(state, t3, thread, now)
         with _opened(state) as db:
             if db is None:
