@@ -30,6 +30,7 @@ effort = "xhigh"
 
 [verify.mappings]
 # Only what is there: a change to a file without a line here runs no test, and nobody has to write one for it.
+"limits.toml" = ["tests/test_limits.py"]
 "conftest.py" = ["tests/test_state_guard.py"]
 "packages/harness-cli/src/harness_cli/__init__.py" = ["tests/test_every_command.py"]
 "packages/harness-cli/src/harness_cli/board.py" = ["tests/test_board.py"]
