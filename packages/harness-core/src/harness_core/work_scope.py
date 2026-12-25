@@ -2018,7 +2018,7 @@ def close_projection(
         try:
             repo_path = held[name].repo
             parity.checked_checkout(repo_path, main=repo_path)
-            initial[repo_path] = parity.read_refs(repo_path)
+            initial[repo_path] = parity.read_refs(repo_path, decides=True)
             records = history.get(name, landings.Records())
             result = _fixed(repo_path, name, scope[name], records, item, said)
             if result:

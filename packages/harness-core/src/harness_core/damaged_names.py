@@ -1,0 +1,232 @@
+"""Names that Git leaves out of its lists: what cannot be trusted, and how each of them comes back.
+
+A name that Git cannot read is not one that is not there. Git leaves both out. Of some it says so beside its answer, in
+words that can change. Of others it says nothing: of a folder that nobody may open, or of a damaged list of all names.
+`git refs verify` says that without any words of its own being read. So whoever only shows names asks for nothing more, and
+whoever decides something asks that as well."""
+
+import os
+import re
+import shlex
+from collections.abc import Container, Iterable
+from pathlib import Path
+from typing import Final
+
+from harness_core import credential_text, parity
+from harness_core.errors import HarnessError
+from harness_core.parity import REMOTE, Way
+
+REST: Final = ""
+"""The key of a doubt that has no name. While there is one, nobody knows that a name that is missing is not there."""
+
+_KINDS: Final = ("error: ", "warning: ", "fatal: ")
+_LEFT_OUT: Final = re.compile(
+    r"warning: ignoring (broken ref|ref with broken name) (.+)", re.DOTALL
+)
+# What `git refs verify` calls by its name, and what it only quotes, as a path or in a line of `packed-refs`.
+_NAMED: Final = re.compile(
+    r"(?:error|warning): ((?:refs|worktrees)/[^:]+): \w+: .*", re.DOTALL
+)
+_QUOTED: Final = re.compile(r"'(?:[^']*/)?(refs/[^']*)'")
+_ASKED: Final = ("refs/heads/", REMOTE, "refs/stash")
+# Git allows none of these in a name (`git check-ref-format`).
+_ODD: Final = re.compile(
+    r"[\x00-\x20~^:?*\[\\\x7f]|\.\.|@\{|//|(?:^|/)\.|\.lock(?:/|$)|[/.]$"
+)
+_OID: Final = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def shown(ref: str) -> str:
+    """A name as people know it. Empty where it can hold a secret, or a sign that nobody sees. Then nobody is shown it."""
+    name = ref.removeprefix("refs/heads/").removeprefix(REMOTE)
+    return "" if not name.isprintable() or credential_text.find(name) else name
+
+
+def _look(repo: Path) -> str:
+    return shlex.join(["git", "-C", str(repo), "refs", "verify"])
+
+
+def _whole(said: Iterable[str]) -> list[str]:
+    """What Git has said, by sentence. A name with a line break in it goes over several lines."""
+    found: list[str] = []
+    for line in said:
+        if found and not line.startswith(_KINDS):
+            found[-1] += "\n" + line
+        else:
+            found.append(line)
+    return found
+
+
+def _verified(repo: Path) -> list[str]:
+    """What is wrong by `git refs verify`. An empty sentence where Git gives up without a word."""
+    said: list[str] = []
+    try:
+        parity.read(repo, "refs", "verify", warned=said, anyway=True)
+    except HarnessError as exc:
+        if exc.detail.get("reason") == "timeout":
+            # It is slow, and nothing need be wrong.
+            raise
+        return [""]
+    return _whole(said)
+
+
+def _always(repo: Path) -> set[str]:
+    """What Git says here whatever it is asked, for example of settings that it may not read."""
+    said: list[str] = []
+    parity.read(repo, "rev-parse", "--git-dir", warned=said)
+    return {*_whole(said)}
+
+
+def ways(
+    repo: Path, warned: Iterable[str], listed: Container[str], *, decides: bool = False
+) -> dict[str, Way]:
+    """What nobody can rely on among the names of a repository, each with the way back.
+
+    `listed` are the names that Git has listed, and `warned` is what it said beside them. A checkout whose own `HEAD` is
+    damaged stands under its folder. What has no name stands under `REST`.
+
+    `decides` is for whoever decides something by what is there or not. It is one question more."""
+    found: dict[str, Way] = {}
+    rest: list[str] = []
+    for line in _whole(warned):
+        about = _LEFT_OUT.fullmatch(line)
+        # A name that was cut or changed on the way can be that of a healthy one.
+        odd = about is not None and about[1] != "broken ref"
+        if about and about[2] not in listed and odd is bool(_ODD.search(about[2])):
+            found[about[2]] = _way_back(repo, about[2], listed)
+        else:
+            rest.append(line)
+
+    def unknown(line: str) -> bool:
+        """Whether a sentence is about something that this list needs, and that nobody has named yet."""
+        named, quoted = _NAMED.fullmatch(line), _QUOTED.search(line)
+        ref = named[1] if named else quoted[1] if quoted else ""
+        if not ref:
+            return True
+        if ref in listed or ref in found:
+            return False
+        if named and ref.startswith("worktrees/"):
+            if ref.endswith("/HEAD"):
+                folder, way = _checkout(repo, ref)
+                found[folder] = way
+            return False
+        if not ref.startswith(_ASKED):
+            # Of another kind. A folder can have those that are asked for in it.
+            return any(one.startswith(ref) for one in _ASKED)
+        if named:
+            found[ref] = _way_back(repo, ref, listed)
+        return not named
+
+    if decides:
+        if new := [line for line in _verified(repo) if unknown(line)]:
+            # Somebody can have moved a branch just then.
+            rest += {*new} & {*_verified(repo)}
+        tables = parity.store(repo) / "reftable/tables.list"
+        if tables.parent.is_dir() and not (tables.is_file() and tables.stat().st_size):
+            # Git calls this one healthy, and has no name any more.
+            rest.append("")
+    if rest and {*rest} - _always(repo):
+        said = (
+            "Git cannot read every branch here, and nobody knows which ones are missing"
+        )
+        found[REST] = Way(f"{said}: `{_look(repo)}` can say more")
+    return found
+
+
+def _checkout(repo: Path, name: str) -> tuple[str, Way]:
+    """A linked checkout whose own `HEAD` is damaged. Its folder is no repository for Git any more."""
+    at = parity.store(repo) / name
+    folder = str(at.parent)
+    try:
+        said = os.fsdecode((at.parent / "gitdir").read_bytes()).removesuffix("\n")
+        folder = os.path.dirname(os.path.normpath(at.parent / said))
+    except OSError, ValueError:
+        pass
+    return folder, checkout_way(folder, at)
+
+
+def checkout_way(folder: str, head: Path) -> Way:
+    said = f"Git cannot read what {folder} stands on: {head} is damaged"
+    try:
+        moves = [new for _, new, *_ in parity.moves_in(head.parent / "logs/HEAD")]
+    except OSError, ValueError:
+        moves = []
+    last = moves[-1] if moves else ""
+    return Way(said + (f". By its log it stood at {last}" if last.strip("0") else ""))
+
+
+def _content(file: Path) -> str:
+    """The commit in the file of a name. Empty where it has none."""
+    text = file.read_bytes()[:200].decode("ascii", errors="replace").strip()
+    return text if _OID.fullmatch(text) and text.strip("0") else ""
+
+
+def _packed(repo: Path, ref: str) -> str:
+    """Where a name stood when Git put many into one file. It counts again as soon as the file of the name is gone."""
+    try:
+        for row in (parity.store(repo) / "packed-refs").read_bytes().splitlines():
+            oid, _, name = os.fsdecode(row).partition(" ")
+            if name == ref and _OID.fullmatch(oid):
+                return oid
+    except OSError:
+        pass
+    return ""
+
+
+def _way_back(repo: Path, ref: str, listed: Container[str]) -> Way:
+    """As long as its file is there, no command of Git repairs or removes a name. So the file goes first, and is kept.
+
+    No way loses a commit, or puts a name back to an older one, without saying so."""
+    name, look = shown(ref), _look(repo)
+    if not name:
+        return Way(
+            "Git cannot read a name that is not shown here, as it can hold a secret or signs that nobody sees:"
+            f" `{look}` says which"
+        )
+    head = ref.startswith("refs/heads/")
+    what = f"Git cannot read {'the branch ' if head else ''}{name}"
+    store, git = parity.store(repo), ["git", "-C", str(repo)]
+    file = store / ref
+    kept = store / f"damaged-{ref.removeprefix('refs/').replace('/', '-')}"
+    aside = shlex.join(["mv", str(file), str(kept)])
+    try:
+        commit = _content(file)
+    except PermissionError:
+        if os.access(file.parent, os.X_OK):
+            said = f"{what}, because nobody may read its file"
+            return Way(said, shlex.join(["chmod", "u+r", str(file)]))
+        return Way(f"{what}: `{look}` says why")
+    except OSError:
+        return Way(f"{what}: `{look}` says why")
+    if _ODD.search(ref):
+        said = f"Git allows no {'branch' if head else 'name'} called {name}"
+        if not commit:
+            return Way(said, aside, "puts it aside")
+        new = re.sub(r"[^\w-]+|_+", "-", name, flags=re.ASCII).strip("-")
+        new = f"refs/heads/{new or 'found'}-{commit[:7]}"
+        make = shlex.join([*git, "update-ref", new, commit])
+        return Way(f"{said}. It has commit {commit[:12]}", f"{make} && {aside}", f"keeps that as {shown(new)}")  # fmt: skip
+    if commit:
+        # It has one now. Somebody was just writing it, or Git has another reason.
+        return Way(f"{what}: `{look}` says why")
+    if ref.startswith(REMOTE):
+        remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
+        mine = [one for one in remotes if ref.startswith(f"{REMOTE}{one}/")]
+        if mine:
+            remote = max(mine, key=len)
+            fetch = ["fetch", remote]
+            if ref == f"{REMOTE}{remote}/HEAD":
+                fetch = ["remote", "set-head", remote, "--auto"]
+            back = shlex.join(["mv", str(kept), str(file)])
+            # Without an answer from there the line would be one that is not here, or an older one.
+            return Way(
+                what,
+                f"{aside} && {{ {shlex.join([*git, *fetch])} || {{ {back}; false; }}; }}",
+            )
+    if last := parity.stood(repo, ref):
+        return Way(what, f"{aside} && {shlex.join([*git, 'update-ref', ref, last])}")
+    said = f"{what}, and Git's log does not say where it stood"
+    if below := _packed(repo, ref):
+        said += f". Without {file} it goes back to {below[:12]}, which can be an older commit"
+    fsck = shlex.join([*git, "fsck"])
+    return Way(f"{said}. Before you move that file away, look with `{fsck}` for commits that no branch has any more")  # fmt: skip

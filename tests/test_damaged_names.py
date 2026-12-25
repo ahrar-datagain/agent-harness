@@ -94,10 +94,10 @@ def test_what_nobody_can_read_has_pushed_nothing(
     hurts(task, LINE).unlink()
     said, (why,) = close()
     kept = parity.store(comp) / "damaged-remotes-origin-main"
-    assert (
-        f"Git cannot read origin/main: `mv {file} {kept} && git -C {comp} fetch"
-        " origin` brings it back" in said
-    )
+    # If the server does not answer, the line is still one that nobody can read.
+    fetch = f"git -C {comp} fetch origin || {{ mv {kept} {file}; false; }}"
+    way = f"`mv {file} {kept} && {{ {fetch}; }}` brings it back"
+    assert f"Git cannot read origin/main: {way}" in said
     assert "No remote branch" not in said and "nobody here can tell" in why
     assert "because Git cannot read a remote branch" in why
     mends(said)

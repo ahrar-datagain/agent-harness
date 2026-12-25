@@ -68,7 +68,7 @@ def _published(
     for key, repo in repos.items():
         parity.checked_checkout(repo)
         broken: dict[str, parity.Way] = {}
-        refs, upstreams = parity.ref_inventory(repo, broken=broken)
+        refs, upstreams = parity.ref_inventory(repo, broken=broken, decides=True)
         override = parity.line_override(policy, key)
         branch = parity.stands_on(repo)
         line, _ = parity.resolve_line(refs, upstreams, branch, override, broken)

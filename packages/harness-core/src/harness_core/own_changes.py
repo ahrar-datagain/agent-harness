@@ -513,7 +513,7 @@ def published(
 
     A machine that is no copy of the server knows none. It takes what another one has told, and else its own main. One that
     Git cannot read counts from where it stood last: nothing else takes its place, and what was published stays so."""
-    from harness_core import parity
+    from harness_core import damaged_names, parity
 
     warned: list[str] = []
     raw = ask(
@@ -529,14 +529,21 @@ def published(
         warned=warned,
     )
     refs = {name: oid for oid, name in (row.split(" ", 1) for row in raw.splitlines())}
-    if last := {ref: parity.stood(repo, ref) for ref in parity.left_out(warned)}:
+    # Git also speaks of others that it has passed on its way to these.
+    lines_ = re.compile(r"refs/(remotes/[^/]+|heads)/(main|master)")
+    left = [
+        ref
+        for ref in damaged_names.ways(repo, warned, refs)
+        if ref in wanted or ref == damaged_names.REST or lines_.fullmatch(ref)
+    ]
+    if last := {ref: parity.stood(repo, ref) if ref else "" for ref in left}:
         there = here(repo, {*last.values()} - {""})
         refs |= {ref: oid for ref, oid in last.items() if oid in there}
     mine = [oid for name, oid in refs.items() if name.startswith("refs/remotes/")]
     # Another machine may have fetched later. What it knows to be published is so here too, if the commits are here.
     both = {*mine, *here(repo, told)}
     lost = last.keys() - refs.keys()
-    if any(name.startswith("refs/remotes/") for name in lost) or lost and not both:
+    if any(not name.startswith("refs/heads/") for name in lost) or lost and not both:
         raise HarnessError("line_unreadable")
     return sorted(both or set(refs.values())), sorted({*mine})
 

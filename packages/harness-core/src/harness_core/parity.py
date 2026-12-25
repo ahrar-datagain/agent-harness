@@ -562,6 +562,7 @@ def read(
     data: bytes = b"",
     missing: bool = False,
     warned: list[str] | None = None,
+    anyway: bool = False,
 ) -> bytes:
     return git(
         repo,
@@ -573,6 +574,7 @@ def read(
         missing=missing,
         env=git_environment(repo),
         warned=warned,
+        anyway=anyway,
     )
 
 
@@ -835,22 +837,6 @@ def _refs(repo: Path, warned: list[str] | None = None) -> bytes:
     )
 
 
-# What Git says of a name that it leaves out of its answer.
-_LEFT_OUT = re.compile(r"warning: ignoring (broken ref|ref with broken name) (.+)")
-
-
-def left_out(warned: Iterable[str]) -> dict[str, bool]:
-    """The names that Git has left out of its answer, by what it says beside that. True for one that it does not allow.
-
-    A symbolic alias such as origin/HEAD never counts."""
-    said = filter(None, map(_LEFT_OUT.fullmatch, warned))
-    return {
-        one[2]: one[1] != "broken ref"
-        for one in said
-        if not re.fullmatch(REMOTE + ".+/HEAD", one[2])
-    }
-
-
 def stood(repo: Path, ref: str) -> str:
     """The last commit of a name by Git's log. Empty where that does not say it."""
     # What has hurt the file of the name can have hurt the log too.
@@ -861,41 +847,14 @@ def stood(repo: Path, ref: str) -> str:
 
 
 class Way(NamedTuple):
-    """What is wrong with a name that Git leaves out, and the command that brings it back. Empty where none does."""
+    """What is wrong with a name that Git leaves out, the command that helps, and what that does. Empty where none does."""
 
     said: str
     then: str = ""
+    does: str = "brings it back"
 
     def __str__(self) -> str:
-        return f"{self.said}: `{self.then}` brings it back" if self.then else self.said
-
-
-def _way_back(repo: Path, ref: str, named_wrong: bool) -> Way:
-    """As long as its file is there, no command of Git repairs or removes one. So the file goes first, and is kept."""
-    branch = ref.startswith("refs/heads/")
-    name = ref.removeprefix("refs/heads/").removeprefix(REMOTE)
-    what = f"Git cannot read {'the branch ' if branch else ''}{name}"
-    file, at = store(repo) / ref, ["git", "-C", str(repo)]
-    if not os.path.lexists(file):
-        look = shlex.join([*at, "refs", "verify"])
-        return Way(f"{what}: `{look}` names what is wrong")
-    if named_wrong:
-        return Way(f"Git allows no branch called {name}: move {file} away")
-    then = ["fetch", name.partition("/")[0]]
-    if not ref.startswith(REMOTE):
-        if not (last := stood(repo, ref)):
-            return Way(
-                f"{what}: move {file} away. Git's log does not say where it stood"
-            )
-        then = ["update-ref", ref, last]
-    kept = store(repo) / f"damaged-{ref.removeprefix('refs/').replace('/', '-')}"
-    first = shlex.join(["mv", str(file), str(kept)])
-    return Way(what, f"{first} && {shlex.join([*at, *then])}")
-
-
-def ways(repo: Path, warned: Iterable[str]) -> dict[str, Way]:
-    """The way back for each name that Git has left out of its answer."""
-    return {ref: _way_back(repo, ref, wrong) for ref, wrong in left_out(warned).items()}
+        return f"{self.said}: `{self.then}` {self.does}" if self.then else self.said
 
 
 class Damaged(HarnessError):
@@ -911,16 +870,16 @@ def ref_inventory(
     inventory: bytes | None = None,
     *,
     broken: dict[str, Way] | None = None,
+    decides: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Read only direct local refs. Symbolic aliases such as origin/HEAD never count.
 
-    `broken` gets each name that Git leaves out because it cannot read it, with what to do. It is not the same as one
-    that is not there."""
+    `broken` gets each name that Git leaves out because it cannot read it, with what to do (`damaged_names.ways`). It is
+    not the same as one that is not there. Whoever `decides` something by that says so."""
+    warned: list[str] | None = None
     if inventory is None:
-        warned = None if broken is None else list[str]()
+        warned = None if broken is None else []
         inventory = _refs(repo, warned)
-        if broken is not None:
-            broken |= ways(repo, warned or ())
     refs: dict[str, str] = {}
     upstreams: dict[str, str] = {}
     for row in inventory.splitlines():
@@ -928,7 +887,20 @@ def ref_inventory(
         if not sym:
             refs[ref] = oid(raw)
             upstreams[ref] = up
+    if broken is not None and warned is not None:
+        broken |= _damaged(repo, warned, refs, decides)
     return refs, upstreams
+
+
+def _damaged(
+    repo: Path, warned: list[str], refs: Mapping[str, str], decides: bool
+) -> dict[str, Way]:
+    from harness_core import damaged_names
+
+    found = damaged_names.ways(repo, warned, refs, decides=decides)
+    return {
+        r: way for r, way in found.items() if not re.fullmatch(REMOTE + ".+/HEAD", r)
+    }
 
 
 def line_override(settings: Row, repo_name: str) -> str:
@@ -945,18 +917,28 @@ def resolve_line(
     """Resolve the cached line from a pinned root and the original policy override.
 
     One of the `broken` names is the line all the same if its turn comes. No other one takes its place. And while nobody
-    can read the root's own branch, nobody knows what it follows."""
+    can read the root's own branch, nobody knows what it follows. If there can be more than anybody sees, the line is the
+    empty name (`damaged_names.REST`) as soon as it depends on a name that is missing."""
+    rest = "" in broken
     if setting:
         line = REMOTE + setting.removeprefix(REMOTE)
+        if rest and line not in (*refs, *broken):
+            return "", "unreadable"
         return line, "unreadable" if line in broken else "config"
     if root_ref in broken:
         return root_ref, "unreadable"
+    if rest and root_ref and root_ref not in refs:
+        return "", "unreadable"
     upstream = upstreams.get(root_ref, "")
     if upstream.startswith(REMOTE) and upstream in (*refs, *broken):
         return upstream, "upstream" if upstream in refs else "unreadable"
+    if rest and upstream.startswith(REMOTE):
+        return "", "unreadable"
     for line in FALLBACK_LINES:
         if line in refs or line in broken:
             return line, "fallback" if line in refs else "unreadable"
+        if rest:
+            return "", "unreadable"
     return None, "missing"
 
 
@@ -968,7 +950,7 @@ def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
         # no main checkout for the fork. The caller can still check HEAD.
         return None, ""
     broken: dict[str, Way] = {}
-    refs, upstreams = ref_inventory(root, broken=broken)
+    refs, upstreams = ref_inventory(root, broken=broken, decides=True)
     checkout = worktrees(root)[0]
     override = line_override(policy(ws), root.name)
     branch = checkout.get("branch", "")
@@ -1015,7 +997,10 @@ class RefState(NamedTuple):
     broken: dict[str, Way]
 
 
-def read_refs(repo: Path, unit: UnitRefs | None = None) -> RefState:
+def read_refs(
+    repo: Path, unit: UnitRefs | None = None, *, decides: bool = False
+) -> RefState:
+    """For one landing or close, and for whoever else `decides` something by them, also what Git does not say itself."""
     # A close may already have read these to choose its source. Start
     # there so _recheck also sees a ref created during that choice.
     if unit and unit.initial and repo in unit.initial:
@@ -1023,7 +1008,8 @@ def read_refs(repo: Path, unit: UnitRefs | None = None) -> RefState:
     warned: list[str] = []
     raw = _refs(repo, warned)
     refs, upstreams = ref_inventory(repo, raw)
-    return RefState(raw, refs, upstreams, worktrees(repo), ways(repo, warned))
+    broken = _damaged(repo, warned, refs, decides or unit is not None)
+    return RefState(raw, refs, upstreams, worktrees(repo), broken)
 
 
 @dataclass(frozen=True)
@@ -1226,14 +1212,17 @@ def _in_the_way(
     """The names that nobody can read, or for one landing or close those that it depends on. The line is always that.
 
     Each as an issue: its code, the command, the name and what is wrong. The last is both in one sentence."""
+    from harness_core.damaged_names import REST, shown
+
     named = unit.dependencies(repo, name, trees, refs) if unit and broken else None
-    own = {line, *(named[0] if named else ())} if unit else broken.keys()
+    names, folders = named or (set[str](), set[str]())
+    own = {REST, line, *names, *folders} if unit else broken.keys()
     look = shlex.join(["git", "-C", str(repo), "refs", "verify"])
     return [
         (
             "line_missing" if ref == line else "name_unreadable",
             way.then or look,
-            [ref.removeprefix("refs/heads/").removeprefix(REMOTE)],
+            [shown(ref) or "?"],
             way.said,
             str(way),
         )

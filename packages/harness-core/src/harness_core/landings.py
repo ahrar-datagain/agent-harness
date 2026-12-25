@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import parity
+from harness_core import damaged_names, parity
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import oid
 
@@ -231,11 +231,14 @@ def went(repo: Path, rows: Sequence[Landing]) -> list[Landing]:
         listed = ("for-each-ref", "--format=%(refname) %(objectname)", *sorted(asked))
         warned: list[str] = []
         said = os.fsdecode(parity.read(repo, *listed, warned=warned)).splitlines()
-        for ref, way in parity.ways(repo, warned).items():
-            if ref in asked:
-                # Nobody can say whether it has the commit.
-                raise parity.Damaged(way)
-        for ref, _, tip in (row.rpartition(" ") for row in said):
+        tips = {ref: tip for ref, _, tip in (row.rpartition(" ") for row in said)}
+        if missing := asked - tips.keys():
+            broken = damaged_names.ways(repo, warned, tips, decides=True)
+            for ref in (*sorted(missing), damaged_names.REST):
+                if ref in broken:
+                    # Nobody can say whether it has the commit.
+                    raise parity.Damaged(broken[ref])
+        for ref, tip in tips.items():
             # A name is also taken for the folder of longer ones.
             if ref in asked:
                 mine = {x.commit for x in open_ if _HEADS + x.root_branch == ref}

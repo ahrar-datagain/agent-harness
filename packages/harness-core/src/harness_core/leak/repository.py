@@ -75,12 +75,18 @@ def git(
     executable: str = "git",
     env: dict[str, str] | None = None,
     warned: list[str] | None = None,
+    anyway: bool = False,
 ) -> bytes:
     """Never include diagnostics, URLs or user-supplied arguments in an error.
 
     Only `warned` gets what Git says beside its answer, line by line and in English. It has names in it.
+    With `anyway` that counts as an answer also where Git calls it an error.
     """
-    env = offline(env) | ({} if warned is None else {"LC_ALL": "C"})
+    env = offline(env)
+    if warned is not None:
+        # Somebody who watches Git would have all of that in here too.
+        env = {k: v for k, v in env.items() if not k.startswith("GIT_TRACE")}
+        env["LC_ALL"] = "C"
     try:
         with subprocess.Popen(
             [executable, *args],
@@ -100,9 +106,10 @@ def git(
                     pass
                 proc.communicate()
                 raise
-            if proc.returncode == 0:
+            if proc.returncode == 0 or anyway and proc.returncode > 0 and beside:
                 if warned is not None:
-                    warned += os.fsdecode(beside).splitlines()
+                    warned += os.fsdecode(beside).removesuffix("\n").split("\n")
+                    warned[:] = filter(None, warned)
                 return out
             if missing and proc.returncode == 1:
                 return b""

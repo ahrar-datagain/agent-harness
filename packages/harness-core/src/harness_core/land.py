@@ -43,6 +43,7 @@ from typing import Any, Concatenate, Final, NamedTuple, cast
 
 from harness_core import (
     consult,
+    damaged_names,
     fs,
     gc,
     git_packs,
@@ -187,8 +188,8 @@ def _no_source(repo: Path, source: str) -> Refused:
 def _damaged(repo: Path, name: str) -> Refused | None:
     """How a name comes back that is there and that Git cannot read. None where it is not that."""
     broken: dict[str, parity.Way] = {}
-    parity.ref_inventory(repo, broken=broken)
-    for ref in ("refs/heads/" + name, parity.REMOTE + name, name):
+    parity.ref_inventory(repo, broken=broken, decides=True)
+    for ref in ("refs/heads/" + name, parity.REMOTE + name, name, damaged_names.REST):
         if ref in broken:
             return Refused("git_cannot_read", f"{broken[ref]}.")
     return None
@@ -1658,10 +1659,14 @@ def pushed(
         try:
             if parity.read(store, *asked, "refs/remotes"):
                 return True
-            refs, _ = parity.ref_inventory(store, broken=shut)
+            refs, _ = parity.ref_inventory(store, broken=shut, decides=True)
         except HarnessError:
             continue
-        left |= {ref: way for ref, way in shut.items() if ref.startswith(parity.REMOTE)}
+        left |= {
+            ref: way
+            for ref, way in shut.items()
+            if ref == damaged_names.REST or ref.startswith(parity.REMOTE)
+        }
         # Without any remote branch there is nobody to push it for.
         alone = not any(ref.startswith(parity.REMOTE) for ref in refs)
         known = alone and known is not False

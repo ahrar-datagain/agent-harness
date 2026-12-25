@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    damaged_names,
     git_version,
     mapped_runner,
     parity,
@@ -142,7 +143,6 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         "refs/remotes",
         warned=warned,
     )
-    broken = parity.left_out(warned)
     refs: dict[str, str] = {}
     defaults: dict[str, str] = {}
     upstream = head = ""
@@ -162,6 +162,7 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
             refs[ref] = sha
             if current == "*":
                 upstream, head = tracking, sha
+    broken = damaged_names.ways(repo, warned, refs, decides=True)
     line, _ = parity.resolve_line(refs, {}, "", "", broken)
     line = line or defaults.get(parity.REMOTE + "origin")
     if upstream in (*refs, *broken) and (
