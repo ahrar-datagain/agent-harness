@@ -196,9 +196,9 @@ def put(root: Path, project: str, commit: str, tree: str, pack: IO[bytes]) -> No
                 new.rename(store)
             except OSError:
                 shutil.rmtree(new)  # Somebody else was first.
-        head = pack.read(12)
-        pack.seek(0)
-        if int.from_bytes(head[8:12]) > 2000:
+        # By its number: Git goes on where the file stands, and Python may have read ahead.
+        os.lseek(pack.fileno(), 0, os.SEEK_SET)
+        if int.from_bytes(os.pread(pack.fileno(), 4, 8)) > 2000:
             _git(store, "index-pack", "--stdin", "--fix-thin", source=pack)
         else:
             _git(store, "unpack-objects", "-q", source=pack)

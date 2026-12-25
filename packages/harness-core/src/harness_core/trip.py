@@ -773,11 +773,11 @@ def _stored(line: Line, own: Path, job: Mapping[str, Any]) -> dict[str, Any]:
         with (own / "pack").open("w+b") as stream:
             while block := line.receive()[1]:
                 stream.write(block)
-            stream.seek(0)
+            stream.flush()
             if not has:
                 workplace.put(root, project, commit, tree, stream)
     except HarnessError as error:
-        return {"reason": error.code}
+        return {"reason": ":".join([error.code, *map(str, error.detail.values())])}
     except OSError as error:
         return {"reason": type(error).__name__}
     return {"reason": ""}
