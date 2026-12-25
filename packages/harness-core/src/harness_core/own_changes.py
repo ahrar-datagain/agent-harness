@@ -32,7 +32,7 @@ type Diffs = dict[Path, tuple[list[Any], dict[str, tuple[Any, dict[str, str]]]]]
 """What Git has said of the open files of each checkout, for whoever asks again: for which commit and which rules, and by
 file for which `sign`."""
 
-READER: Final = "1"
+READER: Final = "2"
 """What a commit says depends on these rules. Raise it with them."""
 COPIES_S: Final = 90 * 86_400
 """How far back a commit on a published line is recognised as a copy."""
@@ -58,9 +58,6 @@ _NAMED: Final = re.compile(
     r"\s+([A-Za-z_$][\w$]*)"
 )
 _HEAD: Final = re.compile(r"(?:import|from|export\s+(?:\*|\{)|package|use|require)\b")
-_MADE: Final = re.compile(
-    r"(?:commit|cherry-pick|revert|am)\b|[^:]*\((?:reword|squash|fixup|edit)\)"
-)
 _ESCAPED: Final = re.compile(r"\\([0-7]{3}|.)")
 _ESCAPES: Final = {
     "a": "\a",
@@ -349,10 +346,12 @@ class Log(NamedTuple):
 
 
 def read_log(log: Iterable[tuple[str, str, int, str]]) -> Log:
+    from harness_core import parity
+
     found = Log({}, {})
     for _, oid, when, why in log:
         found.came[oid] = min(found.came.get(oid, when), when)
-        if _MADE.match(why) and "(merge)" not in why:
+        if parity.makes(why) and not parity.copies(why):
             found.made[oid] = min(found.made.get(oid, when), when)
     return found
 

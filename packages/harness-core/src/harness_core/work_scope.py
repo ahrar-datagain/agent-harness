@@ -703,19 +703,6 @@ def _places(repo: Row, here: str, sources: Sequence[dict[str, str]]) -> list[_Fo
     return list(result)
 
 
-# What Git writes into its log about a move that makes the commit it moves to.
-_MADE = re.compile(
-    r"(commit( \([\w-]+\))?|revert|am"
-    r"|(rebase|pull)\b.* \((pick|reword|edit|squash|fixup|continue|merge)\)): "
-    r"|cherry-pick: (?!fast-forward$)|(merge|pull)\b.*: Merge made by "
-)
-
-
-def makes(why: str) -> bool:
-    """Whether Git's log says of a move that it made the very commit that it moves to."""
-    return bool(_MADE.match(why))
-
-
 # About a rebase, which makes all that lies above the commit it names.
 _REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
 # About a branch that got its log from another one, which it names.
@@ -972,7 +959,7 @@ class _Comparisons:
         A move to a commit that was there does not say who made that. A merge makes only its
         own, and a rebase what it put above the commit that it names and had not found there.
         """
-        made = {after for _, after, _, why in moves if _MADE.match(why)}
+        made = {after for _, after, _, why in moves if parity.makes(why)}
         for before, after, _, why in moves:
             for onto in _REBASED.findall(why):
                 new = _below(self.graph, after).keys()

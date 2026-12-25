@@ -262,6 +262,29 @@ def moves_in(log: Path) -> list[tuple[str, str, int, str]]:
     return moves
 
 
+# What Git writes into its log about a move that makes the commit it moves to. What the move was stands before the first
+# colon with a blank. After it comes the title of a commit, which can say anything, and so can the name of a branch.
+_REBASE = r"(rebase|pull)\b((?!: ).)* "
+_MADE = re.compile(
+    r"(commit( \([\w-]+\))?|revert|am"
+    rf"|{_REBASE}\((pick|reword|edit|squash|fixup|continue|merge)\)): "
+    r"|cherry-pick: (?!fast-forward$)|(merge|pull)\b.*: Merge made by "
+)
+
+
+def makes(why: str) -> bool:
+    """Whether Git's log says of a move that it made the very commit that it moves to."""
+    return bool(_MADE.match(why))
+
+
+_COPIED = re.compile(rf"{_REBASE}\((pick|continue)\): ")
+
+
+def copies(why: str) -> bool:
+    """Whether what the move made is only a copy: a rebase puts a commit elsewhere, and whoever wrote it stays the same."""
+    return bool(_COPIED.match(why))
+
+
 def holds_submodules(checkout: Path) -> bool:
     """Whether Git keeps stores of submodules for this linked checkout.
 

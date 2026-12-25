@@ -1241,6 +1241,56 @@ def test_what_a_closed_thread_made_belongs_to_nobody(one: Machine) -> None:
     assert holds(one) == {"joined": ["other"]}
 
 
+@pytest.mark.parametrize(
+    ("way", "made"),
+    [
+        (["merge", "-q", "--ff-only", "feat(edit)"], False),
+        (["cherry-pick", "--ff", "feat(edit)"], False),
+        (["pull", "-q", "--ff-only", ".", "feat(edit)"], False),
+        (["pull", "-q", "--rebase", ".", "feat(edit)"], False),
+        (["rebase", "-q", "main"], False),
+        (["rebase", "-q", "-i", "main"], True),
+        (["cherry-pick", "feat(edit)"], True),
+    ],
+    ids=["merge", "forward", "pull", "pull on top", "rebase", "reword", "pick"],
+)
+def test_only_what_makes_a_commit_says_whose_it_is(
+    one: Machine, way: list[str], made: bool
+) -> None:
+    """Git's log names the step first. The name of a branch and the title of a commit can look like one."""
+    at = one.home / ".t3/worktrees/project/theirs"
+    one.git("worktree", "add", "-q", "-b", "feat(edit)", str(at))
+    one.edits(at, "found = 0", "found = 7")
+    title = "Fix the (edit): of a (merge) or (pick): path"
+    one.commits(at, title, when=time.time() - 60)
+    a = one.thread("alpha")
+    if way[0] == "rebase":
+        # A rebase takes along what was taken over before.
+        one.git("merge", "-q", "--ff-only", "feat(edit)", at=a)
+        one.git("commit", "-q", "--allow-empty", "-m", "ahead")
+        one.patch.setenv("GIT_SEQUENCE_EDITOR", "sed -i -e 1s/pick/reword/")
+        one.patch.setenv("GIT_EDITOR", "true")
+    elif "--rebase" in way or made:
+        # There is something of its own, which goes on top of it.
+        one.git("commit", "-q", "--allow-empty", "-m", "own", at=a)
+    one.git(*way, at=a)
+    one.git("worktree", "remove", "--force", str(at))
+    one.git("branch", "-qD", "feat(edit)")
+    one.ask(a)
+    assert "found = 7" in (a / "app.py").read_text()
+    assert holds(one) == {"alpha": ["total"] if made else []}
+
+
+@pytest.mark.parametrize("title", ["Fix the (merge) path", "rebase (pick): no"])
+def test_a_title_that_looks_like_a_step_hides_no_change(
+    one: Machine, title: str
+) -> None:
+    a = one.thread("alpha")
+    one.edits(a, "found = 0", "found = 7")
+    one.commits(a, title)
+    assert holds(one) == {"alpha": ["total"]}
+
+
 def test_the_line_of_a_fork_is_published(one: Machine) -> None:
     one.edits(one.root, "found = 0", "found = 7")
     one.commits(one.root, "of others")

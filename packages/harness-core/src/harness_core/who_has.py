@@ -32,7 +32,6 @@ from harness_core import (
     radar,
     receipts,
     work,
-    work_scope,
 )
 from harness_core.errors import HarnessError
 from harness_core.landed_sources import few, named
@@ -320,7 +319,7 @@ def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
             if why.startswith("Branch: copied "):
                 # A copy takes the log along. What that says so far was made on the other branch.
                 here.clear()
-            elif work_scope.makes(why):
+            elif parity.makes(why):
                 here.add(commit)
         for commit in here:
             made.setdefault(commit, git.name(ref))
