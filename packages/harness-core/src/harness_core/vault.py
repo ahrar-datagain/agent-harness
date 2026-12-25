@@ -153,11 +153,8 @@ class Entry:
         _say(self._conf, self.name, self.version, ok)
 
 
-def _say(conf: paths.HarnessPaths, name: str, id_: str, ok: bool) -> None:
-    def do(v: Server, me: Who) -> None:
-        vault_list.worked(v, name, id_, ok)
-
-    _asked(conf, do, free=True)
+def _say(conf: paths.HarnessPaths, name: str, id_: str, ok: bool, at: int = 0) -> bool:  # fmt: skip
+    return _asked(conf, lambda v, _: vault_list.worked(v, name, id_, ok, at), free=True)
 
 
 @contextmanager
@@ -249,6 +246,10 @@ def _renamed(conf: paths.HarnessPaths, name: str, to: str) -> None:
         with _here(conf) as db:
             if to:
                 db.execute("UPDATE OR IGNORE typed SET name = ? WHERE name = ?", (to, name))  # fmt: skip
+                # Whoever has used it can still say under both names whether it worked.
+                both = """INSERT INTO commands SELECT thread, ?, ref, at FROM commands WHERE name = ?
+                          ON CONFLICT DO UPDATE SET ref = excluded.ref, at = excluded.at WHERE excluded.at >= at"""
+                db.execute(both, (to, name))
             db.execute("DELETE FROM typed WHERE name = ?", (name,))
     _session(conf, name, over=True)
 
@@ -324,6 +325,8 @@ class Listing(NamedTuple):
     rows: list[Row]
     others: int
     """How many more there are, for other projects."""
+    odd: list[str]
+    """Those that somebody has put in, changed or deleted in the server's own page, so that nobody can read what they are."""
 
 
 def listing(conf: paths.HarnessPaths) -> Listing:
@@ -344,16 +347,17 @@ def used_on(conf: paths.HarnessPaths, machine: str) -> tuple[list[Row], list[str
     return _asked(conf, lambda v, _: vault_list.uses(v, "", machine, 0))
 
 
-def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> None:
-    """Whether it worked, from somebody who gave it to a command: of the last command of this thread."""
+def worked(conf: paths.HarnessPaths, name: str, ok: bool) -> bool:
+    """Whether it worked, from somebody who gave it to a command: of the last command of this thread. False if somebody has given
+    another value since then, so it changes nothing for that one."""
     row = None
     if _file(conf).exists():
         with _here(conf) as db:
-            last = "SELECT ref FROM commands WHERE (thread, name) = (?, ?)"
+            last = "SELECT ref, at FROM commands WHERE (thread, name) = (?, ?)"
             row = db.execute(last, (who(conf).thread, name)).fetchone()
     if row is None:
         raise no("not_used")
-    _say(conf, name, row["ref"], ok)
+    return _say(conf, name, row["ref"], ok, row["at"])
 
 
 def take_out(conf: paths.HarnessPaths, name: str) -> None:

@@ -2,7 +2,7 @@
 
 `bring` can run as often as somebody likes: each value has a number that goes along, and what is there already is only
 compared. What is not there is brought, also if it came over before: the server can be another one, or have come back from an
-older copy. Only what the server itself has written down as taken out since then stays out (`vault_ask.Server.out`).
+older copy. Only a value that the server itself has written down as taken out stays out (`vault_ask.Server.out`).
 
 `delete` looks at all of it once more. It takes something away only if every value was there already or is on that list. If
 anything had to come over first, it names it and leaves everything as it is.
@@ -16,8 +16,8 @@ import re
 import sqlite3
 import subprocess
 import time
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Collection, Iterable
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -103,6 +103,7 @@ def bring(conf: paths.HarnessPaths) -> Over:
     before = {row["id"]: row for row in _rows(conf, "here", "SELECT * FROM came")}
     n = typed = 0
     with Server(conf, who(conf)) as v:
+        out = {id_ for one in v.out() for id_ in one.get("ids", [])}
         for entry in entries:
             all_ = [row for row in given if row["name"] == entry["name"] and not 0 < row["until"] <= now]  # fmt: skip
             good = [row for row in all_ if row["id"] in values]
@@ -114,14 +115,11 @@ def bring(conf: paths.HarnessPaths) -> Over:
             came = before.get(good[-1]["id"])
             name = came["name"] if came else entry["name"]
             n += 1
-            if _is_there(v, name, [one.values for one in old]) or _is_out(v, came):
-                pass
-            else:
+            left = [one.values for one in old if one.about["id"] not in out]
+            if left and not _is_there(v, name, left):
                 # harness: allow-loop-io each entry is written and compared by itself
                 name = vault_list.changed(v, lambda old=old: _entry(v, old))
                 over.brought.append(entry["name"])
-                if good[-1]["broken_at"]:
-                    vault_list.refused(v, name, old[-1].about["id"])
                 _came(conf, good[-1]["id"], name)
             if name != entry["name"]:
                 over.others[entry["name"]] = name
@@ -131,9 +129,10 @@ def bring(conf: paths.HarnessPaths) -> Over:
                 over.lost.append(f"typed-{id_[-6:]}")
                 continue
             typed += 1
-            if came and (_is_there(v, came["name"], [said["fields"]]) or _is_out(v, came)):  # fmt: skip
+            own = {"id": _own(id_)}
+            if own["id"] in out or came and _is_there(v, came["name"], [said["fields"]]):  # fmt: skip
                 continue
-            name = _typed(v, conf, said, by, at)
+            name = _typed(v, conf, said | own, by, at)
             over.brought.append(name)
             _came(conf, id_, name)
     return over._replace(entries=n, typed=typed)
@@ -155,23 +154,19 @@ def _is_there(v: Server, name: str, all_: list[Row]) -> bool:
     return not left
 
 
-def _is_out(v: Server, came: Row | None) -> bool:
-    """Whether somebody has taken it out there since it came over. The clocks of two machines can differ a little."""
-    return came is not None and any(
-        came["name"] in one["names"] and one["at"] > came["at"] - 300 for one in v.out()
-    )
+def _own(id_: str) -> str:
+    """The number of a value goes along, so that nobody takes it for another one."""
+    return id_[10:] if _ID.fullmatch(id_[10:]) else hashlib.sha256(id_.encode()).hexdigest()[:24]  # fmt: skip
 
 
 def _held(v: Server, entry: Row, row: Row, site: Row, values: Row) -> Held:
     fields, page = cast(dict[str, bool], json.loads(row["fields"])), str(row["page"])
-    own = row["id"][10:]
-    own = own if _ID.fullmatch(own) else hashlib.sha256(row["id"].encode()).hexdigest()[:24]  # fmt: skip
     more = [one for one in json.loads(site.get("more", "[]")) if one != vault_list.origin(page)]  # fmt: skip
     shown = {one for one, hidden in fields.items() if not hidden}
     about: Row = {
         **{"kind": entry["kind"], "what": entry["what"], "projects": json.loads(entry["projects"])},
         **{"fields": fields, "pages": [page, *more] if page else [], "shut": [], "was": []},
-        **{"trusts": bool(site.get("trusts")), "id": own, "at": row["at"], "chat": bool(row["chat"])},
+        **{"trusts": bool(site.get("trusts")), "id": _own(row["id"]), "refused": bool(row["broken_at"]), "at": row["at"], "chat": bool(row["chat"])},
         "by": [row["agent"], row["thread"], row["machine"]],
         "mark": v.mark(values, shown),
     }  # fmt: skip
@@ -223,6 +218,10 @@ def _typed(v: Server, conf: paths.HarnessPaths, said: Row, by: Who, at: str) -> 
     return name
 
 
+_OURS_HERE: Final = ("later", "copies", "copy_for", "seen", "came")
+"""What only the store of before had in the file that stays."""
+
+
 def _what_lies(conf: paths.HarnessPaths) -> list[list[Row]]:
     store = [_rows(conf, "vault", f"SELECT * FROM {one}") for one in ("entries", "given")]  # fmt: skip
     return [*store, _rows(conf, "here", "SELECT row FROM later")]
@@ -233,16 +232,36 @@ def delete(conf: paths.HarnessPaths) -> tuple[Over, bool]:
     can still run the older hook, and write something while the rest is compared. Then it stays for one more time."""
     before = _what_lies(conf)
     done = bring(conf)
-    if done.lost or done.brought or _what_lies(conf) != before:
+    if done.lost or done.brought or not _emptied(conf, before):
         return done, False
     for file in there(conf):
         creds.shred(file, root=_folder(conf))
-    here = _folder(conf) / "here.sqlite3"
-    if here.exists():
-        with closing(files.open_sqlite(here, write=True, timeout=20)) as db:
-            db.execute("PRAGMA secure_delete=ON")
-            for table in ("later", "copies", "copy_for", "seen", "came"):
-                # harness: allow-loop-io five tables, once in the life of a machine
-                db.execute(f"DROP TABLE IF EXISTS {table}")
-            db.commit()
     return done, True
+
+
+def _emptied(conf: paths.HarnessPaths, before: list[list[Row]]) -> bool:
+    """Nobody can write there while it is looked at once more, and then every table goes in the same moment. So whoever comes with
+    the older hook after that hears that nothing was kept, and never writes into a file that is just being deleted."""
+    with ExitStack() as open_:
+        boxes: list[tuple[sqlite3.Connection, Collection[str]]] = []
+        for box, tables in (("vault", ()), ("here", _OURS_HERE)):
+            if (file := _folder(conf) / f"{box}.sqlite3").exists():
+                # harness: allow-loop-io two files, once in the life of a machine
+                db = open_.enter_context(closing(files.open_sqlite(file, write=True, timeout=20, isolation_level=None)))  # fmt: skip
+                boxes.append((db, [one for one in _locked(db) if one in tables or not tables]))  # fmt: skip
+        if _what_lies(conf) != before:
+            return False
+        for db, tables in boxes:
+            # Not as one script, because that would end the transaction first, and the lock with it.
+            for one in (*(f"DROP TABLE {name}" for name in tables), "COMMIT"):
+                # harness: allow-loop-io the same two files, and a few tables in each
+                db.execute(one)
+    return True
+
+
+def _locked(db: sqlite3.Connection) -> list[str]:
+    """Nobody else can write from now on. Says which tables there are."""
+    db.execute("PRAGMA secure_delete=ON")
+    db.execute("BEGIN IMMEDIATE")
+    all_ = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    return [str(row[0]) for row in db.execute(all_)]

@@ -46,6 +46,8 @@ SAYS: Final[dict[str, str]] = {
     "vault_by_hand": "Something under this name was put in, changed or deleted in the server's own page, so nobody knows for whom it is. A"
     " person at a terminal can take it out, and then it can be given anew.",
     "vault_missing": "It also has the hidden field {field}. Give that one too, or take the entry out and give it anew.",
+    "vault_not_noted": "Nothing was noted: the vault doesn't have the value any more that this thread has used. If the one that is there doesn't"
+    " work either, use it once and say it then.",
     "vault_not_used": "This thread has not given it to a command, so it cannot say whether it worked.",
     "vault_empty": "One of the values is empty.",
     "vault_too_large": "That is more than 64 KB.",
@@ -71,7 +73,7 @@ SAYS: Final[dict[str, str]] = {
     " machine with the server writes it anew.",
     "vault_open_line": "The address of the vault is not encrypted, and leads neither to this machine nor to one of Tailscale. It has to begin"
     " with https://. Nothing was sent.",
-    "vault_silent": "The vault does not answer. Nobody gets anything from it until it does, and nothing was kept.",
+    "vault_silent": "The vault does not answer. Nobody gets anything from it until it does. What was to go in just now has to be given again, if the list doesn't show it then.",
     "vault_machine_shut": "The vault does not let this machine in. On the machine with the server `harness vault up` gives it a new sign-in, if"
     " it is meant to have one.",
     "vault_refused": "The vault has refused this: {why}",
@@ -336,10 +338,12 @@ def _sign_in(conf: paths.HarnessPaths, args: argparse.Namespace) -> int:
 def _do(args: argparse.Namespace, command: list[str]) -> int:
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
-        rows, others = vault.listing(conf)
+        rows, others, odd = vault.listing(conf)
         lines = show(rows, now)
         if others:
             lines.append(f"{_count(others)} more for other projects.")
+        for name in odd:
+            lines.append(f"{one_line(name, 60)} can't be read, so nobody gets it: it was put in, changed or deleted in the server's own page. A person at a terminal can take it out.")  # fmt: skip
         if vault_over.there(conf):
             # Also after the change: a thread from before can still run the older hook, and that one knows no server.
             lines.append("Something lies in the store of before on this machine. `harness vault come-over` brings it to the server.")  # fmt: skip
@@ -418,8 +422,10 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "tend":
         vault_server.tend(conf)
     elif args.do == "worked":
-        vault.worked(conf, args.name, args.ok == "yes")
-        print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
+        if not vault.worked(conf, args.name, args.ok == "yes"):
+            print("Noted. Somebody has given another value since then, and for that one nothing changes.")  # fmt: skip
+        else:
+            print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
     elif args.do == "uses":
         machines_: list[str] = []
         if args.machine:

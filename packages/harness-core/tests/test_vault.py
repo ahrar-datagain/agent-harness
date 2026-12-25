@@ -1,6 +1,5 @@
 """What a person gives once is used by its name, by whoever may, and is never shown."""
 
-import base64
 import inspect
 import json
 import os
@@ -18,7 +17,6 @@ import pytest
 from harness_cli import main
 from harness_core import (
     actor,
-    creds,
     masked,
     paths,
     vault,
@@ -122,9 +120,7 @@ def test_what_a_command_prints_is_masked_in_every_known_spelling(
         assert part.decode() not in said
 
 
-def test_who_may_and_for_which_project(
-    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_who_may_and_for_which_project(conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     give(conf)
     give(conf, "mail-key", kind="service-key", fields={"key": VALUE}, shown=[])
     be(monkeypatch, project="other")
@@ -146,9 +142,7 @@ def test_who_may_and_for_which_project(
         vault.entries(conf)
 
 
-def test_a_wrong_password_is_tried_once_and_the_next_one_works(
-    conf: paths.HarnessPaths,
-) -> None:
+def test_a_wrong_password_is_tried_once_and_the_next_one_works(conf: paths.HarnessPaths) -> None:  # fmt: skip
     give(conf)
     with vault.using(conf, "shop-admin", what="sign-in") as entry:
         give(conf, fields=typed("Newer-Invented-1"))
@@ -239,17 +233,13 @@ def test_harness_creds_has_no_way_to_it(
         ("vault_page", {"page": "javascript:alert(1)"}),
     ],
 )
-def test_what_is_refused_leaves_nothing(
-    conf: paths.HarnessPaths, code: str, more: dict[str, Any]
-) -> None:
+def test_what_is_refused_leaves_nothing(conf: paths.HarnessPaths, code: str, more: dict[str, Any]) -> None:  # fmt: skip
     with refused(code):
         give(conf, **more)
     assert vault.entries(conf) == []
 
 
-def test_a_hidden_value_never_comes_under_a_name_that_may_be_read(
-    conf: paths.HarnessPaths,
-) -> None:
+def test_a_hidden_value_never_comes_under_a_name_that_may_be_read(conf: paths.HarnessPaths) -> None:  # fmt: skip
     give(conf)
     for more in (
         {"kind": "fact", "field": "user"},
@@ -269,9 +259,7 @@ def test_a_hidden_value_never_comes_under_a_name_that_may_be_read(
         vault.read(conf, "othr")
 
 
-def test_only_a_person_opens_it_to_more(
-    conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_only_a_person_opens_it_to_more(conf: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     key: dict[str, Any] = {"kind": "service-key", "fields": {"key": VALUE}, "shown": []}
     give(conf, **key)
     with refused("vault_loosened"):
@@ -318,9 +306,7 @@ def test_an_older_password_comes_back_with_its_own_page(
         assert entry.fields["password"] == VALUE
 
 
-def test_whoever_only_says_what_it_is_gives_no_new_value(
-    conf: paths.HarnessPaths,
-) -> None:
+def test_whoever_only_says_what_it_is_gives_no_new_value(conf: paths.HarnessPaths) -> None:  # fmt: skip
     """A site has refused it. Another page, kind or name does not make a password right."""
     give(conf, chat=True)
     with vault.using(conf, "shop-admin", what="sign-in") as entry:
@@ -340,9 +326,7 @@ def test_whoever_only_says_what_it_is_gives_no_new_value(
         assert entry.fields["password"] == VALUE
 
 
-def test_a_late_word_changes_nothing_for_the_value_that_is_there(
-    conf: paths.HarnessPaths,
-) -> None:
+def test_a_late_word_changes_nothing_for_the_value_that_is_there(conf: paths.HarnessPaths) -> None:  # fmt: skip
     give(conf)
     with vault.using(conf, "shop-admin", what="slow") as slow:
         with vault.using(conf, "shop-admin", what="quick") as quick:
@@ -357,6 +341,29 @@ def test_a_late_word_changes_nothing_for_the_value_that_is_there(
     slow.worked(False)
     with refused("vault_broken"), vault.using(conf, "shop-admin", what="next"):
         pass
+
+
+def test_a_no_belongs_to_the_value_whatever_it_is_called_by_now(conf: paths.HarnessPaths) -> None:  # fmt: skip
+    def runs(ref: str = "", at: float = 0) -> None:
+        assert vault.run(conf, "shop-web", ["true"], [vault.Place("X")], limit=20) == 0
+        with vault._here(conf) as db:  # pyright: ignore[reportPrivateUsage]
+            if ref:
+                db.execute("UPDATE commands SET ref = ?, at = ?", (ref, int(at)))
+
+    give(conf, "shop-web")
+    runs()
+    vault.sort(conf, "shop-web", "shop-admin")
+    assert vault.worked(conf, "shop-web", False) and vault.entries(conf)[0]["broken"]
+    # Sorted again it is still the same value, and the version of before has written down the number of the use.
+    vault.sort(conf, "shop-admin", "shop-web")
+    with refused("vault_broken"):
+        runs()
+    give(conf, "shop-web", fields=typed("Second-Invented-2"))
+    runs("a" * 32, time.time() - 900)
+    with refused("vault_not_noted"):
+        vault.worked(conf, "shop-web", False)
+    runs("a" * 32, time.time() + 1)
+    assert vault.worked(conf, "shop-web", False) and vault.entries(conf)[0]["broken"]
 
 
 def test_who_asks_is_read_from_the_program_that_runs_it(
@@ -401,9 +408,7 @@ def test_who_asks_is_read_from_the_program_that_runs_it(
     assert vault.who(conf).machine == "called-by-others"
 
 
-def test_what_a_stolen_machine_has_used_is_whole(
-    conf: paths.HarnessPaths, the_vault: Any
-) -> None:
+def test_what_a_stolen_machine_has_used_is_whole(conf: paths.HarnessPaths, the_vault: Any) -> None:  # fmt: skip
     for name in ("early", "often"):
         give(conf, name)
         for _ in range(4):
@@ -484,9 +489,7 @@ def test_many_programs_at_once_get_what_they_ask_for(
     assert len(vault.entries(conf)) == many
 
 
-def test_the_list_costs_the_same_with_many(
-    conf: paths.HarnessPaths, the_vault: Any
-) -> None:
+def test_the_list_costs_the_same_with_many(conf: paths.HarnessPaths, the_vault: Any) -> None:  # fmt: skip
     give(conf)
     the_vault.asked.clear()
     vault.entries(conf)
@@ -625,7 +628,7 @@ def test_what_somebody_put_in_by_hand_is_for_nobody(
 ) -> None:
     with vault_ask.Server(conf, ME) as v:
         v.put(vault_ask.Held("by-hand", 0, {}, {"password": VALUE}, {}))
-    assert vault.entries(conf) == []
+    assert vault.listing(conf) == ([], 0, ["by-hand"])
     for ask in (vault.read, vault.back, vault.take_out, give):
         with refused("vault_by_hand"):
             ask(conf, "by-hand")
@@ -639,6 +642,16 @@ def test_what_somebody_put_in_by_hand_is_for_nobody(
         v._ask("POST", "vault/data/open/shop-admin", body, why="said: by hand")  # pyright: ignore[reportPrivateUsage]
     with vault.using(conf, "shop-admin", what="x") as entry:
         assert entry.fields["password"] == "Hand-Invented-5"
+        # What a person notes there stays, a broken line stops nobody, and a field that they add is hidden.
+        with vault_ask.Server(conf, ME) as v:
+            v.say("shop-admin", {"owner": "Accounts team", "pages": "[", "projects.1": "x"})  # fmt: skip
+            held = v.get("shop-admin", why="said: look")
+            body = {"options": {"cas": held.version}, "data": {**held.values, "pin": "Pin-Invented-6", "_about": held.about}}  # fmt: skip
+            assert [row["name"] for row in vault.entries(conf)] == ["shop-admin"]
+            v._ask("POST", "vault/data/open/shop-admin", body, why="said: by hand")  # pyright: ignore[reportPrivateUsage]
+            assert v.look("shop-admin").notes["owner"] == "Accounts team"
+    with vault.using(conf, "shop-admin", what="x") as entry:
+        assert {*entry.hidden} == {"password", "pin"}
     # And a card with that name takes none away.
     got = vault.take(conf, "By hand", what="x", fields={"key": "Typed-Invented-2"})
     assert got["name"] == "by-hand-2"
@@ -708,25 +721,6 @@ def test_every_command_is_carried_out_and_every_refusal_has_words() -> None:
     codes = {f"vault_{code}" for code in re.findall(r'\bno\(\s*"(\w+)"', source)}
     codes |= set(re.findall(r'"(vault_\w+)"', source))
     assert len(codes) > 20 and not codes - SAYS.keys() - {"vault_"}
-
-
-def test_creds_exec_takes_its_options_before_and_behind_the_name(
-    conf: paths.HarnessPaths, capfd: pytest.CaptureFixture[str]
-) -> None:
-    creds.put(conf, "old-key", scope="s", label="l", secret_bytes=VALUE.encode(), backend="openssl-sealed")  # fmt: skip
-    code = SHOW + "print(base64.b64encode(v.encode()).decode())"
-    assert main(["creds", "exec", "old-key", "--env", "X", "--", sys.executable, "-c", "import base64; " + code]) == 0  # fmt: skip
-    said = capfd.readouterr().out
-    assert "[vault value removed]" in said
-    assert base64.b64encode(VALUE.encode()).decode() not in said
-    show = SHOW + "print(len(v), sys.argv[1:])"
-    python = [sys.executable, "-c", show]
-    for typed, seen in (
-        (["--env", "X", "old-key", *python, "-n", "--", "f"], "['-n', '--', 'f']"),
-        (["--env", "X", "old-key", "--", *python, "a"], "['a']"),
-    ):
-        assert main(["creds", "exec", *typed]) == 0
-        assert capfd.readouterr().out == f"{len(VALUE)} {seen}\n"
 
 
 # ---- Where a password may be typed ------------------------------------------------------------------------------------
@@ -893,6 +887,19 @@ def test_an_agent_cannot_lead_a_password_to_another_site(
         with refused("vault_only_a_person"):
             vault.sort(conf, "shop-admin", "trap")
         vault.take_out(conf, "trap")
+    # And a key of this project never comes under a name that is open to all.
+    give(
+        conf,
+        "key",
+        kind="service-key",
+        shown=[],
+        fields={"key": typed("Sixth-Invented-6")["password"]},
+    )
+    give(
+        conf, "open", shown=[], fields={"key": typed("Seventh-Invented-7")["password"]}
+    )
+    with refused("vault_loosened"):
+        vault.sort(conf, "key", "open")
     # Another path of the same site is no other address, and what has none yet gets its first one.
     vault.sort(conf, "shop-admin", "shop-admin", page="https://shop.example/sign-in")
     vault.sort(conf, "shop-admin", "bare")

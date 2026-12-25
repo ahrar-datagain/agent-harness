@@ -15,13 +15,14 @@ import secrets
 import ssl
 import time
 from collections.abc import Collection, Mapping
+from contextlib import suppress
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Final, NamedTuple, Self, cast
 from urllib.parse import quote, urlencode, urlsplit
 
 from harness_core import files, paths, vault_rules
 from harness_core.errors import HarnessError
-from harness_core.vault_rules import Row, Who, no
+from harness_core.vault_rules import KINDS, Row, Who, no
 
 ANSWER_S: Final = 8.0
 START_S: Final = 4.0
@@ -34,11 +35,17 @@ BROKEN: Final = "broken."
 _BROKEN_MOST: Final = 10
 OUT: Final = "_out"
 """Here lies what was taken out. No entry can be called that."""
-_OUT_MOST: Final = 1000
+_OUT_MOST: Final = 500
 _NOTE: Final = 512
 """So many bytes the server takes for one line of metadata."""
 _TEXTS: Final = ("kind", "what", "id", "mark")
 """What stands in the metadata as it is. Everything else is JSON."""
+_SHAPES: Final[dict[str, type]] = {
+    **dict.fromkeys(_TEXTS, str),
+    **dict.fromkeys(("projects", "pages", "shut", "was", "by"), list),
+    **{"fields": dict, "trusts": bool, "chat": bool, "refused": bool, "at": int},
+}
+"""What is said of an entry (`vault_list`). Any other line in the metadata is a person's own, and stays as it is."""
 _NEAR: Final = (
     ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),
@@ -69,8 +76,8 @@ class Held(NamedTuple):
     @property
     def broken(self) -> bool:
         """Each word is about one value, and each value has a line of its own for it. So one can come late, for an older value,
-        and changes nothing for the one that is there."""
-        return bool(self.about) and f"{BROKEN}{self.about['id']}" in self.notes
+        and changes nothing for the one that is there. A value that was refused before it came here says it itself."""
+        return bool(self.about) and (self.about["refused"] or f"{BROKEN}{self.about['id']}" in self.notes)  # fmt: skip
 
     @property
     def worked_at(self) -> int:
@@ -203,9 +210,12 @@ class Server:
             return Held(name, 0, {}, {}, {})
         data, more = cast(Row, said["data"]), cast(Row, said["data"]["metadata"])
         values = dict(cast(Row, data.get("data") or {}))
-        about, notes = values.pop(ABOUT, None), cast(Row, more.get("custom_metadata") or {})  # fmt: skip
         # What somebody has put in by hand has no `_about`, so nobody knows for whom it is.
-        about = cast(Row, about) if isinstance(about, dict) else {}
+        about, notes = _sound(values.pop(ABOUT, None)), cast(Row, more.get("custom_metadata") or {})  # fmt: skip
+        if about:
+            values = {one: it if isinstance(it, str) else json.dumps(it) for one, it in values.items()}  # fmt: skip
+            # A field that a person has added in the server's own page is hidden, because nobody has said that it may be read.
+            about = about | {"fields": {one: about["fields"].get(one, True) for one in values}}  # fmt: skip
         return Held(name, int(more["version"]), about, values, notes)
 
     def look(self, name: str) -> Held:
@@ -217,7 +227,16 @@ class Server:
         """Every entry without its values, in one request."""
         said = self._ask("LIST", "vault/detailed-metadata/open/", why=f"{SAID}list")
         info = cast(dict[str, Row], said["data"].get("key_info") or {}) if said else {}
-        return [self._held(name, info[name]) for name in sorted(info) if name != OUT]
+        return [self._each(name, info[name]) for name in sorted(info) if name != OUT]
+
+    def _each(self, name: str, info: Row) -> Held:
+        """One that the server takes no word for must not stop the others. It counts as one that nobody can read."""
+        try:
+            return self._held(name, info)
+        except HarnessError as exc:
+            if exc.code != "vault_refused":
+                raise
+            return Held(name, int(info["current_version"]), {}, {}, {})
 
     def _held(self, name: str, info: Row) -> Held:
         version = int(info["current_version"])
@@ -226,15 +245,15 @@ class Server:
         now = versions.get(str(version), {"destroyed": True})
         if now.get("deletion_time") or now.get("destroyed"):
             return Held(name, version, {}, {}, notes)
-        if notes.get("of") == str(version):
-            return Held(name, version, _about(notes), {}, notes)
+        if notes.get("of") == str(version) and (about := _about(notes)):
+            return Held(name, version, about, {}, notes)
         # Whoever wrote the value was cut off before the metadata, or a person has changed it in the server's own page.
         held = self.get(name, why=f"{SAID}look")
         if held.about:
             shown = [one for one, hidden in held.about["fields"].items() if not hidden]
             if (mark := self.mark(held.values, shown)) != held.about["mark"]:
                 # There a new password keeps the number of the one before, and would count as refused with it.
-                held = held._replace(about=held.about | {"id": secrets.token_hex(12), "mark": mark})  # fmt: skip
+                held = held._replace(about=held.about | {"id": secrets.token_hex(12), "mark": mark, "refused": False})  # fmt: skip
                 self.put(held)
                 return held._replace(version=version + 1, values={})
             self._note(held)
@@ -270,9 +289,10 @@ class Server:
     def _note(self, held: Held) -> None:
         new: dict[str, str | None] = {**_notes(held.about), "of": str(held.version)}
         # What there was of an older one goes. The words about a value stay, they name the one that they mean.
+        before = {one for one in held.notes if one.partition(".")[0] in _SHAPES}
         broken = [one for one in held.notes if one.startswith(BROKEN)]
         newest = sorted(broken, key=lambda one: held.notes[one], reverse=True)
-        new |= dict.fromkeys(held.notes.keys() - new.keys() - {"worked", *newest[:_BROKEN_MOST]})  # fmt: skip
+        new |= dict.fromkeys({*before, *newest[_BROKEN_MOST:]} - new.keys())
         self.say(held.name, new)
 
     def say(self, name: str, notes: Mapping[str, str | None]) -> bool:
@@ -285,15 +305,15 @@ class Server:
         """With every version."""
         self._ask("DELETE", f"vault/metadata/open/{quote(name)}", why=f"{SAID}taken out")  # fmt: skip
 
-    def note_out(self, names: list[str]) -> None:
+    def note_out(self, names: list[str], ids: list[str]) -> None:
         """Written down before something is taken out, because after that nobody can tell it from what was never there."""
         now = self.get(OUT, why=f"{SAID}look")
-        rows = [{"names": names, "at": int(time.time()), "by": [*self._me[:3]]}, *self._outs(now)]  # fmt: skip
+        rows = [{"names": names, "ids": ids, "at": int(time.time()), "by": [*self._me[:3]]}, *self._outs(now)]  # fmt: skip
         body = {"options": {"cas": now.version}, "data": {"out": rows[:_OUT_MOST]}}
         self._ask("POST", f"vault/data/open/{OUT}", body, why=f"{SAID}taken out")
 
     def out(self) -> list[Row]:
-        """What was taken out, the newest first: under which names, when and by whom."""
+        """What was taken out, the newest first: under which names, which values, when and by whom."""
         return self._outs(self.get(OUT, why=f"{SAID}look"))
 
     def _outs(self, held: Held) -> list[Row]:
@@ -323,11 +343,25 @@ def _notes(about: Row) -> dict[str, str | None]:
 
 def _about(notes: Mapping[str, str]) -> Row:
     about: Row = {}
-    for key in notes:
-        if "." in key or key in ("of", "worked"):
-            continue
-        text, n = notes[key], 1
-        while more := notes.get(f"{key}.{n}"):
-            text, n = text + more, n + 1
-        about[key] = text if key in _TEXTS else json.loads(text)
-    return about
+    for key in _SHAPES:
+        text = line = notes.get(key, "")
+        n = 1
+        # A line goes on only if it is full. Else the next one is left from a longer text, by somebody who wrote at the same time.
+        while (more := notes.get(f"{key}.{n}")) and len((line + more[0]).encode()) > _NOTE:  # fmt: skip
+            text, line, n = text + more, more, n + 1
+        with suppress(ValueError):
+            about[key] = text if key in _TEXTS else json.loads(text)
+    return _sound(about)
+
+
+def _sound(said: object) -> Row:
+    """What is said of an entry, or nothing if it isn't whole. A person can have typed something else there in the server's own
+    page, and one entry must not stop all the others."""
+    row = cast(Row, said) if isinstance(said, dict) else {}
+    if not all(isinstance(row.get(one), shape) for one, shape in _SHAPES.items()):
+        return {}
+    texts = [it for one, shape in _SHAPES.items() if shape is list for it in row[one]]
+    good = row["kind"] in KINDS and len(row["by"]) == 3
+    good = good and all(isinstance(it, str) for it in texts)
+    good = good and all(isinstance(it, bool) for it in row["fields"].values())
+    return {one: row[one] for one in _SHAPES} if good else {}

@@ -6,12 +6,15 @@ import json
 import os
 import re
 import shlex
+import sys
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 
-from harness_core import masked, secret_files
+from harness_cli import main
+from harness_core import creds, masked, paths, secret_files
 from harness_core.leak import builtins
 
 HOLDS = """
@@ -293,3 +296,29 @@ def test_a_key_of_many_lines_is_masked_line_by_line() -> None:
     mask = masked.Mask([key])
     said = mask.feed(b"  | " + b"AbC9" * 12 + b"\n") + mask.end()
     assert b"AbC9" not in said
+
+
+def test_creds_exec_takes_its_options_before_and_behind_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    conf, value, show = (
+        paths.resolve(),
+        "Invented+Pass/77 é!",
+        "import os, sys; v = os.environ['X']; ",
+    )
+    creds.put(conf, "old-key", scope="s", label="l", secret_bytes=value.encode(), backend="openssl-sealed")  # fmt: skip
+    code = show + "print(base64.b64encode(v.encode()).decode())"
+    assert main(["creds", "exec", "old-key", "--env", "X", "--", sys.executable, "-c", "import base64; " + code]) == 0  # fmt: skip
+    said = capfd.readouterr().out
+    assert "[vault value removed]" in said
+    assert base64.b64encode(value.encode()).decode() not in said
+    show += "print(len(v), sys.argv[1:])"
+    python = [sys.executable, "-c", show]
+    for typed, seen in (
+        (["--env", "X", "old-key", *python, "-n", "--", "f"], "['-n', '--', 'f']"),
+        (["--env", "X", "old-key", "--", *python, "a"], "['a']"),
+    ):
+        assert main(["creds", "exec", *typed]) == 0
+        assert capfd.readouterr().out == f"{len(value)} {seen}\n"

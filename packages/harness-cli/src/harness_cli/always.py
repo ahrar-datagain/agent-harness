@@ -200,7 +200,7 @@ def _tell(config: paths.HarnessPaths, missing: list[str]) -> None:
         ends = f"{f' and {len(missing) - 1} more' * (len(missing) > 1)}. All of it, and to try again: harness skills install"
         room = desk.LETTERS - len(begins + ends)
         try:
-            why = desk.clean(f"{begins}{missing[0].rstrip(".")[:room]}{ends}", "it")
+            why = desk.clean(f"{begins}{missing[0].rstrip('.')[:room]}{ends}", "it")
         except HarnessError:
             why = f"Something is not on after the installation on {name}. To see it: harness skills install"
     who_hears.matter(config.state, "harness-installation", "THE INSTALLATION", why)

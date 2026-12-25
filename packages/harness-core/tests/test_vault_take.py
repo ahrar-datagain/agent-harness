@@ -90,9 +90,7 @@ def test_a_card_goes_into_the_vault_and_is_used_by_name(
     assert len(vault.entries(conf)) == 1
 
 
-def test_what_an_agent_passes_on_from_a_message_goes_the_same_way(
-    conf: paths.HarnessPaths,
-) -> None:
+def test_what_an_agent_passes_on_from_a_message_goes_the_same_way(conf: paths.HarnessPaths) -> None:  # fmt: skip
     def passed_on() -> str:
         return ask({"status": "saved", "file": file("a1", VALUE)}, value=VALUE)
 
@@ -105,9 +103,7 @@ def test_what_an_agent_passes_on_from_a_message_goes_the_same_way(
     assert "still stands" not in one("Second-Invented-2", label="Key of the map")
 
 
-def test_a_card_with_fields_keeps_what_may_be_read_apart(
-    conf: paths.HarnessPaths,
-) -> None:
+def test_a_card_with_fields_keeps_what_may_be_read_apart(conf: paths.HarnessPaths) -> None:  # fmt: skip
     def signs(password: str, user: str = "cloud@example.org") -> str:
         files = {"E-Mail": file("a", user), "password": file("b", password)}
         shape = [{"name": "E-Mail", "secret": False}, {"name": "password"}]
@@ -685,7 +681,8 @@ def test_a_yes_on_a_card_allows_exactly_what_it_says(shop: paths.HarnessPaths) -
     address, trust = vault_take.asks("shop", COMPANY), vault_take.asks("shop")
     # Turned down, left empty, another word, and a text that the agent has passed on itself.
     assert allows(address, None) == ""
-    for more, answer in (({}, ""), ({}, "no"), ({}, "yes, but"), ({"value": "yes"}, "yes")):  # fmt: skip
+    twice = {"fields": [*address["fields"], {"name": "yes", "label": "Shall I go on?"}]}
+    for more, answer in (({}, ""), ({}, "no"), ({}, "yes, but"), ({"value": "yes"}, "yes"), (twice, "yes")):  # fmt: skip
         assert "did not say yes" in allows(address | more, answer)
     # What the person read was not what would have been kept.
     for other in ("https://LOGIN.company.example", COMPANY + "/x", "https://l\u00f6gin.example", COMPANY + "."):  # fmt: skip

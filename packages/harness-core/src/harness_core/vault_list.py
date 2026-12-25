@@ -6,8 +6,8 @@ written only if nobody else was faster. If somebody was, `changed` begins anew. 
 What an entry is stands in `about`, beside its value and with it in the same version:
 
 ``kind``, ``what`` for, ``projects``; ``fields``, each with whether it is hidden; ``pages`` where the password may be typed, the
-first as a whole address; ``shut``, the addresses that somebody has taken away; ``trusts``; ``id``, which value it is; ``mark``, the
-same for the same hidden value; ``at``, ``by`` and ``chat``, when, by whom and whether in a conversation it was given; and
+first as a whole address; ``shut``, the addresses that somebody has taken away; ``trusts``; ``id``, which value it is; ``refused``,
+if it had been refused before it was written here; ``mark``, the same for the same hidden value; ``at``, ``by`` and ``chat``, when, by whom and whether in a conversation it was given; and
 ``was``, the names that it had before.
 """
 
@@ -17,7 +17,7 @@ import re
 import secrets
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from difflib import get_close_matches
 from typing import Any, Final, NamedTuple, cast
 from urllib.parse import urlsplit
@@ -192,10 +192,25 @@ def refused(v: Server, name: str, id_: str) -> bool:
     return v.say(name, {f"{BROKEN}{id_}": str(int(time.time()))})
 
 
-def _leave(v: Server, held: Held) -> None:
+def _older(v: Server, held: Held) -> Iterator[Held]:
+    """The values that it had before this one, each once, the newest first."""
+    seen = {held.about["id"]}
+    for n in range(held.version - 1, 0, -1):
+        # harness: allow-loop-io mostly there is none, and the server keeps twenty
+        one = v.get(held.name, why=_LOOK, version=n)
+        if not one.version:
+            return
+        if one.about and one.about["id"] not in seen:
+            seen.add(one.about["id"])
+            yield one
+
+
+def _leave(v: Server, held: Held, dropped: Collection[str]) -> None:
     """Take away the name of before, unless somebody has given something new under it in this very moment."""
     if v.look(held.name).version != held.version:
         raise Clash
+    if dropped:
+        v.note_out([], [*dropped])
     v.gone(held.name)
 
 
@@ -227,14 +242,13 @@ def _given(
         **{"kind": said["kind"], "what": one.what, "projects": projects},
         **{"fields": one.fields, "pages": pages, "trusts": bool(of and of.about["trusts"])},
         "shut": [it for it in cast(list[str], of.about["shut"] if of else []) if it not in map(origin, pages)],
-        "id": secrets.token_hex(12) if before is None or other else before.about["id"],
+        "id": (said.get("id") or secrets.token_hex(12)) if before is None or other else before.about["id"],
+        # A value that a site has refused stays refused until somebody gives another one.
+        "refused": bool(before and before.broken),
         **{"mark": v.mark(one.values, one.shown), **now, "chat": bool(said["chat"])},
         "was": [*dict.fromkeys(it for it in was if it != old.name)][-_WAS:],
     }  # fmt: skip
     v.put(old._replace(values=one.values, about=about))
-    if before and before.broken and (other or before.name != old.name):
-        # A value that a site has refused stays refused until somebody gives another one.
-        refused(v, old.name, about["id"])
     return {"name": old.name, "new": not old.about, "closes": closes}
 
 
@@ -264,6 +278,19 @@ def give(v: Server, me: Who, said: Row) -> Row:
             raise no("loosened")
         said = said | {"projects": meant}
     return _given(v, me, said, old)
+
+
+def _opens(me: Who, before: Row, kind: str, projects: Collection[str]) -> bool:
+    """Whether an agent would open to others what was given for its own projects alone. What has no kind yet has only just come
+    from a card, and belongs to whatever name it is sorted under."""
+    if (
+        me.agent == PERSON
+        or before["kind"] == "unsorted"
+        or not KINDS[before["kind"]].bound
+    ):
+        return False  # fmt: skip
+    mine = vault_rules.grown(before["projects"], me.project)
+    return not (KINDS[kind].bound and all(vault_rules.inside(one, mine) for one in projects))  # fmt: skip
 
 
 def _renewed(old: Held, me: Who, said: Row) -> Row:
@@ -438,9 +465,9 @@ def sort(v: Server, me: Who, said: Row) -> Row:
         raise no("by_hand")
     if old.about and to != name and old.about["id"] == row.about["id"]:
         # The same command was cut off before it had taken away the older name.
-        if row.broken:
+        if row.broken and not old.broken:
             refused(v, to, row.about["id"])
-        _leave(v, row)
+        _leave(v, row, ())
         return {"name": to, "new": False, "closes": True}
     fields = cast(dict[str, bool], row.about["fields"])
     hidden = [one for one, is_hidden in fields.items() if is_hidden]
@@ -465,12 +492,14 @@ def sort(v: Server, me: Who, said: Row) -> Row:
         if said["page"] is None:
             new["page"] = _page(old) or _page(row)
         new = _renewed(old, me, new)
+        if _opens(me, row.about, new["kind"], new["projects"]):
+            raise no("loosened")
         _same_site(me, row, old, new["page"])
     else:
         new = _unsaid(row, me, new)
     done = _given(v, me, new, old, row, other=other)
     if to != name:
-        _leave(v, row)
+        _leave(v, row, [one.about["id"] for one in _older(v, row)])
         done["closes"] = True
     return done
 
@@ -553,6 +582,9 @@ def _usable(held: Held) -> None:
         raise no("not_ready", kind=held.about["kind"])
     if held.broken:
         raise no("broken")
+    if any(len(value.strip()) < SHORT for value in _hidden(held.values, [one for one, hidden in held.about["fields"].items() if not hidden])):  # fmt: skip
+        # Typed in the server's own page. Nobody could take it out of what a command prints.
+        raise no("short", least=SHORT)
 
 
 def facts(v: Server, me: Who, name: str) -> dict[str, str]:
@@ -563,12 +595,30 @@ def facts(v: Server, me: Who, name: str) -> dict[str, str]:
     return {one: held.values[one] for one, hidden in held.about["fields"].items() if not hidden}  # fmt: skip
 
 
-def worked(v: Server, name: str, id_: str, ok: bool) -> None:
-    """Of the value that was used. Somebody may have given another one meanwhile. And only a new one repairs it: a yes that
-    comes after a no is from a use that began before."""
+def worked(v: Server, name: str, id_: str, ok: bool, at: int = 0) -> bool:
+    """Of the value that was used, wherever it lies now. Somebody may have given another one meanwhile, or sorted it. And only a
+    new one repairs it: a yes that comes after a no is from a use that began before. ``at`` is when it was used, because a use
+    from before there was a server has a number of its own, and none of the value. Says whether that value is the present one."""
+    all_ = [one for one in v.all() if one.about]
+    # Two only if somebody was cut off while they sorted it.
+    those = [one for one in all_ if one.about["id"] == id_]
+    if not those:
+        named = [one for one in all_ if one.name == name]
+        those = (named or [one for one in all_ if name in one.about["was"]])[:1]
+        if (
+            those
+            and len(id_) != len(those[0].about["id"])
+            and those[0].about["at"] <= at
+        ):
+            id_ = those[0].about["id"]
+        elif not those or all(one.about["id"] != id_ for one in _older(v, those[0])):
+            raise no("not_noted")
     now = {"worked": f"{id_} {int(time.time())}"}
-    if not (v.say(name, now) if ok else refused(v, name, id_)):
-        raise no("unknown")
+    for held in those:
+        # harness: allow-loop-io it is one
+        if not (v.say(held.name, now) if ok else refused(v, held.name, id_)):
+            raise no("unknown")
+    return those[0].about["id"] == id_
 
 
 def take_out(v: Server, me: Who, name: str) -> None:
@@ -579,7 +629,8 @@ def take_out(v: Server, me: Who, name: str) -> None:
             raise no("by_hand")
     else:
         _looked(v, me, held, change=True)
-    v.note_out([name, *held.about.get("was", [])])
+    ids = [held.about["id"], *(one.about["id"] for one in _older(v, held))] if held.about else []  # fmt: skip
+    v.note_out([name, *held.about.get("was", [])], ids)
     v.gone(name)
 
 
@@ -587,23 +638,20 @@ def back(v: Server, me: Who, name: str) -> Row:
     """The value that was the present one before this is it again. Twice is as before. What the entry is, for whom, and what a
     person has allowed or taken back since then stays as it is now."""
     held = _looked(v, me, v.get(_named(name), why=_LOOK), change=True)
-    about, n = held.about, held.version
-    while n := n - 1:
-        # harness: allow-loop-io nearly always the first, and the server keeps twenty
-        older = v.get(name, why=_LOOK, version=n)
-        if not older.version:
-            break
-        if older.about and older.about["id"] != about["id"]:
-            shut = {*about["shut"]}
-            pages = [one for one in older.about["pages"] if origin(one) not in shut] or about["pages"]  # fmt: skip
-            closes = {*map(origin, pages)} != {*map(origin, about["pages"])}
-            new = older.about | {
-                **{one: about[one] for one in ("kind", "what", "projects", "shut", "was")},
-                **{"pages": pages, "trusts": about["trusts"] and not closes},
-            }  # fmt: skip
-            v.put(held._replace(values=older.values, about=new))
-            return {"closes": closes}
-    raise no("no_older")
+    about, older = held.about, next(_older(v, held), None)
+    if older is None:
+        raise no("no_older")
+    if _opens(me, older.about, about["kind"], about["projects"]):
+        raise no("loosened")
+    shut = {*about["shut"]}
+    pages = [one for one in older.about["pages"] if origin(one) not in shut] or about["pages"]  # fmt: skip
+    closes = {*map(origin, pages)} != {*map(origin, about["pages"])}
+    new = older.about | {
+        **{one: about[one] for one in ("kind", "what", "projects", "shut", "was")},
+        **{"pages": pages, "trusts": about["trusts"] and not closes},
+    }  # fmt: skip
+    v.put(held._replace(values=older.values, about=new))
+    return {"closes": closes}
 
 
 # ---- Looked at -------------------------------------------------------------------------------------------------------
@@ -615,9 +663,11 @@ def _uses(v: Server) -> list[Row]:
     return cast(list[Row], v.log("uses").get("uses") or [])
 
 
-def entries(v: Server, me: Who) -> tuple[list[Row], int]:
-    """What this project may have, and how many more there are. A person at a terminal sees all of it."""
-    all_, used = [one for one in v.all() if one.about], dict[str, list[Row]]()
+def entries(v: Server, me: Who) -> tuple[list[Row], int, list[str]]:
+    """What this project may have, how many more there are, and the names of those that nobody can read. A person at a terminal
+    sees all of it."""
+    there, used = v.all(), dict[str, list[Row]]()
+    all_ = [one for one in there if one.about]
     for one in _uses(v):
         if one["for"].startswith(SAID):
             continue
@@ -638,7 +688,7 @@ def entries(v: Server, me: Who) -> tuple[list[Row], int]:
                 **{"used_for": last.get("for", ""), "uses": len(uses)},
             }
         )  # fmt: skip
-    return rows, len(all_) - len(rows)
+    return rows, len(all_) - len(rows), [one.name for one in there if not one.about]
 
 
 def uses(v: Server, name: str, machine: str, most: int) -> tuple[list[Row], list[str]]:

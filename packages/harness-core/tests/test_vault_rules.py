@@ -99,7 +99,7 @@ def test_a_project_is_the_same_in_every_folder_clone_and_worktree(
     # Another one of the same name is another one.
     monkeypatch.chdir(repository(tmp_path / "b/app", "of b"))
     assert not may_use(conf)
-    assert vault.listing(conf) == ([], 1)
+    assert vault.listing(conf) == ([], 1, [])
 
 
 def test_a_name_alone_opens_nothing(

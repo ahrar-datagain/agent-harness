@@ -175,11 +175,12 @@ def _yes(said: Row, label: str) -> bool | None:
         return None
     said["fields"] = [one for one in fields if _label(one) != label]
     names = [str(one.get("name")) for one in mine]
+    all_ = [str(one.get("name")) for one in fields if isinstance(cast(object, one), dict)]  # fmt: skip
     typed_ = [_text(said, name) for name in names]
     for name in names:
         said["files"].pop(name, None)
-    # Whoever passes on a text has asked nobody.
-    if said["chat"] or len(typed_) != 1 or typed_[0] is None:
+    # Whoever passes on a text has asked nobody. And of two fields with one name nobody knows which one was answered.
+    if said["chat"] or len(typed_) != 1 or typed_[0] is None or all_.count(names[0]) > 1:  # fmt: skip
         return False
     return typed_[0].strip().casefold() == "yes"
 
