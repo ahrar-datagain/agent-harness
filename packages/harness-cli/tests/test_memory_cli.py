@@ -766,6 +766,15 @@ def test_whoever_takes_a_note_back_hears_what_else_that_changes(
     assert json.loads(out)["current_again"] == [str(old)]
     code, out, _ = run(capsys, "retire", "pool-limit", "--back")
     assert f"no longer current: {old}" in out
+    # It did not hold already: the other one takes over from it as well, or it is retired itself. So nothing is said of it.
+    code, out, _ = run(capsys, "retire", "pool-size", "--back")
+    assert code == 0 and "taken back" in out and "no longer current" not in out
+    assert run(capsys, "retire", "pool-size")[0] == 0
+    assert run(capsys, "retire", "pool-limit")[0] == 0
+    assert run(capsys, "retire", "build-cache")[0] == 0
+    code, out, _ = run(capsys, "retire", "pool-limit", "--back")
+    assert code == 0 and "taken back" in out and "no longer current" not in out
+    assert run(capsys, "retire", "build-cache", "--back")[0] == 0
     # Somebody goes on writing in the old note: it is current again, and both sides say so.
     old.write_text(old.read_text() + "wombat\n")
     code, out, _ = run(capsys, "find", "wombat")

@@ -938,14 +938,14 @@ def test_no_older_state_keeps_what_may_not_be_said_any_more(
     visit(notes)
     config = notes.one.config
     top, old = stores.copy_folder(config).parent, stores.copy_store(config)
-    # One of them says something else by now, and so it holds.
-    third = notes.place.config.memory_dir / "machine/notes/third.md"
-    third.write_text(third.read_text() + "And more.\n")
     notes.place.config.leak_denylist.write_text(f"{NAME}\npartner\n")
-    # The place knows at once that the other machine still has it.
+    # The place knows at once that the other machine still has it, although no note has changed.
     capsys.readouterr()
     memory(notes.place, "status")
     assert "  one has an earlier state" in capsys.readouterr().out
+    # One of them says something else by now, and so it holds.
+    third = notes.place.config.memory_dir / "machine/notes/third.md"
+    third.write_text(third.read_text() + "And more.\n")
     visit(notes)
     held = [x for x in top.rglob("*") if x.is_file() and b"partner" in x.read_bytes()]
     assert not held
