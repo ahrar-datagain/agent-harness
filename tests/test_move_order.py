@@ -704,7 +704,7 @@ def _met(world: World, talk: Callable[[], None]) -> None:
 
     def talked(*_: object) -> tuple[dict[str, Any], bool]:
         talk()
-        return {"id": "c", "rest": 0.0}, False
+        return {"id": "c", "rest": 0.0, "problem": ""}, False
 
     world.patch.setattr(neighbours_meet, "_others", others)
     world.patch.setattr(neighbours_meet.Teller, "_talk", talked)
