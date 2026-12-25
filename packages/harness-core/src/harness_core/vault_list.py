@@ -290,7 +290,7 @@ def _given(
     of before can lie (`_spread`)."""
     name, one, now = str(said["name"]), _whole(said), int(time.time())
     n = _next(db, name)
-    projects = sorted({*said["projects"]} or {vault_rules.known(me.project)})
+    projects = sorted({*said["projects"]} or {me.project})
     spread: Row = {"names": {}, "copies": []}
     old = _find(db, name)
     if old and (old["kind"], _projects(old)) != (said["kind"], projects):
@@ -330,8 +330,7 @@ def _give(conf: paths.HarnessPaths, me: Who, said: Row) -> Row:
                 raise no("name_taken")
             said = _renewed(conf, old, me, said)
         else:
-            here = [vault_rules.known(me.project)]
-            meant = [vault_rules.meant(one, here) for one in said["projects"]]
+            meant = [vault_rules.meant(one, [me.project]) for one in said["projects"]]
             said = said | {"projects": meant}
         return _given(conf, db, me, said)
 
@@ -358,7 +357,7 @@ def _unsaid(old: sqlite3.Row, me: Who, said: Row) -> Row:
         said[one] = said[one] or value
     said["page"] = old["page"] if said["page"] is None else said["page"]
     # A person writes only the name of a project. That means the one that is there, and not every other of this name.
-    here = [*projects, vault_rules.known(me.project)]
+    here = [*projects, me.project]
     said["projects"] = [
         vault_rules.meant(one, here) for one in said["projects"]
     ] or projects

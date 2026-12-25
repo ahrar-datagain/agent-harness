@@ -42,10 +42,18 @@ _REF: Final = (
 )
 _WORD: Final = re.compile(r"\S{1,400}")
 _GENERIC: Final = "generic secret"
+_QUOTES: Final = ("'", '"', "`")
+_PAIRS: Final = {"(": ")", "[": "]", "{": "}", "<": ">"}
 _LABEL: Final = re.compile(r"""[\w. -]{0,60}["'`]?\s*(?:=>|:=|[:=])\s*""")
-_SECRET: Final = re.compile(r"pass|pw|secret|key|token|cred|auth|pin", re.IGNORECASE)
+_OTHER: Final = re.compile(r"(user|login|e-?mail|name|host|url|port|db|account)\w*\s*[:=]", re.IGNORECASE)  # fmt: skip
+_ENDS: Final = re.compile(r"""[)\]}>'"`,;.:!?*_|]*(\s|\Z)""")
 _SCHEME: Final = re.compile(r"\A(?:bearer|basic)\s+", re.IGNORECASE)
 _KEY: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{16,}[,;.]?")
+_MAYBE: Final = (
+    "The last message of the person may hold {} password or key that no rule is sure of. If it does, give it to T3's"
+    ' `request_secret` as its `value`, with `delivery: "file"`: from there it goes into the vault. Never write it into a'
+    " command."
+)
 _STANDS: Final = "Tell the person once that it still stands in that message, and can be changed when it suits them."
 _running: Final[list[subprocess.Popen[bytes]]] = []
 """They go on without us. Python would complain about one that nobody holds any more."""
@@ -215,31 +223,44 @@ def _rank(one: credential_text.Found) -> tuple[int, int]:
     return 3 * generic or 2 * possible or 1 * plain, one.start - one.end
 
 
-def _value(text: str, one: credential_text.Found) -> str:
-    """The value alone, as whoever uses it needs it. Nothing if this is another field."""
-    value = text[one.start : one.end]
+def _value(text: str, one: credential_text.Found) -> str | None:
+    """The value alone, as whoever uses it needs it: empty if this is another field, and None if nobody can say where it
+    ends. A half of a password is worse than none."""
     if one.kind == "dsn secret":
         # An address with a password in it is of use only as a whole.
         whole = _WORD.match(text, one.start)
-        return whole[0].rstrip("\"'`,;.)>") if whole else value
-    if one.kind == _GENERIC or one.kind.startswith("possible "):
-        if (label := _LABEL.match(value)) and label.end() < len(value):
-            if one.kind != _GENERIC and not _SECRET.search(label[0]):
-                return ""
-            value = value[label.end() :]
-        value = _SCHEME.sub("", value)
-        if value[0] in "\"'`":
-            value = value[1:].removesuffix(value[0])
-    pair = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(value[:1])
-    return value[1:] if pair and text[one.end : one.end + 1] == pair else value
+        return whole[0].rstrip("\"'`,;.)>") if whole else None
+    value, before = text[one.start : one.end], text[: one.start][-1:]
+    if one.kind == _GENERIC:
+        label = _LABEL.match(value)
+        rest = value[label.end() :] if label else value
+        bare = _SCHEME.sub("", rest) or rest
+        before = (value[: len(value) - len(bare)] or before)[-1]
+        value = bare
+        if value[0] in _QUOTES:
+            before = value[0]
+            value = value[1:].removesuffix(before)
+            return value
+    elif one.kind == "possible password":
+        if _OTHER.match(value):
+            return ""
+        value = value.removeprefix("=")
+    after = text[one.end : one.end + 200]
+    if before in _QUOTES and after.startswith(before):
+        return value
+    if (pair := _PAIRS.get(value[:1])) and after.startswith(pair):
+        value, after = value[1:], after[1:]
+    elif before in _PAIRS and not after.startswith(_PAIRS[before]):
+        return None
+    # What follows without a gap can be a part of it that the rules do not know, unless it ends a sentence or a bracket.
+    return value if _ENDS.match(after) else None
 
 
-def _sure(text: str) -> tuple[dict[str, str], list[str]]:
-    """What in a message is surely a secret, each once with its kind, and the words that only may be one."""
+def _sure(text: str) -> tuple[dict[str, str], bool]:
+    """What in a message is surely a secret, each once with its kind, and whether there may be another one."""
     sure: dict[str, str] = {}
-    guesses: list[str] = []
+    maybe, end = False, 0
     places: list[list[credential_text.Found]] = []
-    end = 0
     for one in credential_text.find(text):
         if one.start >= end:
             places.append([])
@@ -252,13 +273,16 @@ def _sure(text: str) -> tuple[dict[str, str], list[str]]:
         if any(one.kind.endswith("code") for one in place) or _PASSES.search(said):
             continue
         if good := [one for one in place if one.sure]:
-            best = min(good, key=_rank)
-            if value := _value(text, best):
-                kind = "secret" if best.kind == _GENERIC else best.kind
+            all_ = ((_value(text, one), one.kind) for one in sorted(good, key=_rank))
+            value, kind = next((one for one in all_ if one[0] is not None), (None, ""))
+            if value:
+                kind = "secret" if kind == _GENERIC else kind
                 sure.setdefault(value, kind.removeprefix("possible "))
+            maybe = maybe or value is None
         elif word := _WORD.match(text, first):
-            guesses.append(word[0])
-    return sure, guesses
+            # A guess is nearly always an ordinary word, as in "the token is expired". A key does not look like one.
+            maybe = maybe or bool(_KEY.fullmatch(word[0]))
+    return sure, maybe
 
 
 def typed(
@@ -270,15 +294,9 @@ def typed(
     try:
         if not vault_rules.takes(conf, "chat"):
             return ""
-        sure, guesses = _sure(text)
+        sure, maybe = _sure(text)
         if not sure:
-            # A guess is nearly always an ordinary word, as in "the token is expired". A key does not look like one.
-            if not any(_KEY.fullmatch(one) for one in guesses):
-                return ""
-            return (
-                "The last message of the person may hold a password or a key. If it does, give it to T3's `request_secret` as"
-                ' its `value`, with `delivery: "file"`: from there it goes into the vault. Never write it into a command.'
-            )
+            return _MAYBE.format("a") if maybe else ""
         values = [*sure.items()][:MOST]
         said = {"do": "typed", "thread": thread, "at": str(at), "values": values}
         data = json.dumps(said).encode()
@@ -293,7 +311,7 @@ def typed(
     return (
         "The last message of the person holds a password or a key. It goes into the vault now, and you hear its name at your"
         " next step. Don't repeat it, and don't write it anywhere."
-    )
+    ) + (" " + _MAYBE.format("another")) * maybe
 
 
 def _from_message(said: Row) -> str:

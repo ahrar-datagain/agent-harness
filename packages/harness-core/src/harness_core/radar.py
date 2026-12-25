@@ -446,6 +446,13 @@ def is_workspace(folder: Path, state: Path) -> bool:
     )
 
 
+def works_as_one(folder: Path, state: Path) -> bool:
+    """Whether somebody who stands in the folder itself works in all repositories in it, marked or not."""
+    return not _is_container_excluded(folder) and not merely_holds(
+        folder, _teams(state)
+    )
+
+
 def merely_holds(folder: Path, teams: frozenset[str] | None = None) -> bool:
     """Whether a folder only holds projects beside each other, and so is no workspace.
 

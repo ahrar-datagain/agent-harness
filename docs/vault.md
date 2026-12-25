@@ -97,11 +97,15 @@ its own project may have, and how many more there are.
 - **Several repositories in one folder:** whoever stands in the folder itself works in all of them. What is given there is
   for each of them, also where one lies alone on another machine. What is given in one of them is for that one, and for
   whoever stands in the folder. They are one project, so that each may have what was given in the other, only if the
-  folder is marked as a workspace: with a `t3.json` or `.harness.toml`, or as a team of the harness. The home folder and
-  the one in which all projects lie are never a project of that sort.
-- **Without a first commit** there is only the folder, on this machine: a folder without Git, a new repository, or a clone
-  that was cut short (`--depth`). For a new repository that changes by itself: the first use after its first commit opens
-  what was given before to all its clones.
+  folder is marked as a workspace: with a `t3.json` or `.harness.toml`, or as a team of the harness.
+- **A folder that only collects projects** is none itself: the home folder, `Desktop`, `Documents` and `Downloads` in it,
+  and one that holds a workspace. Another one, such as `~/code`, counts as one project for whoever stands in it. So give
+  something in the repository that it is for, or name that one with `--project`.
+- **When a repository comes, goes or gets another name**, the project stays the same in its folder. On two machines whose
+  folders have only some repositories in common, it is not.
+- **Without a commit** there is only the folder, on this machine: a folder without Git, or a new repository. For that one
+  it changes by itself: the first use after its first commit opens what was given before to all its clones.
+- **A clone that was cut short** (`--depth`) shares only with those that were cut at the same place.
 - **A person can name projects** with `--project`. There the plain name is enough, and it means every one of that name.
 
 ## One vault for several machines

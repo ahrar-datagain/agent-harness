@@ -366,6 +366,13 @@ OF_GIT = "ghp" + "_a1B2c3D4e5F6" + "g7H8i9J0k1L2m3N4o5P6q7R8"
         (f"password: ({VALUE})", [VALUE]),
         (f"Password:\n{VALUE}\n", [VALUE]),
         (f"| password | {VALUE} |", [VALUE]),
+        # Signs that also stand between a name and its value, or around one, belong to these.
+        ("Password:\nKi:te-77x\n", ["Ki:te-77x"]),
+        ("| password | Pass:2026-x |", ["Pass:2026-x"]),
+        ("password - key=Kite77x9", ["key=Kite77x9"]),
+        ("password=Ab12cd34Ef==", ["Ab12cd34Ef=="]),
+        ("password: Kite<77>x9", ["Kite<77>x9"]),
+        ('{"password":"Kite-77x","user":"cloud"}', ["Kite-77x"]),
         (f"MAIL_API_KEY={KEY}", [KEY]),
         (f'client secret: "{KEY}"', [KEY]),
         (f"Authorization: Bearer {KEY}", [KEY]),
@@ -382,6 +389,15 @@ def test_only_the_value_itself_is_kept_and_not_what_stands_around_it(
 ) -> None:
     sure, _ = vault_take._sure(text)  # pyright: ignore[reportPrivateUsage]
     assert [*sure] == values
+
+
+@pytest.mark.parametrize("text", ["password: Kite'77\"x9", "Password:\n(Kite77x)9\n"])
+def test_a_half_of_a_password_is_not_kept_and_the_agent_hears_of_it(
+    conf: paths.HarnessPaths, text: str
+) -> None:
+    said = vault_take.typed(conf, "alpha", AT, text)
+    assert "may hold a password or key that no rule is sure of" in said
+    assert "Kite" not in said and not vault_take._running  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize(

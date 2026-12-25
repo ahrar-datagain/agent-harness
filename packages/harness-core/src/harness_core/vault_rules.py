@@ -88,9 +88,9 @@ def project(conf: paths.HarnessPaths) -> str:
     """The project of this folder, the same in all its subfolders, worktrees and clones on every machine.
 
     A clone can have another folder, and two repositories can have one name. So a repository is known by the name of where
-    it comes from and the first commit of its history: ``app#1f3c``. What has no such commit is known only as this folder
-    of this machine, ``app#~9b2e``, and that also stands behind the first commit for what was given before there was one.
-    A folder with several repositories has them behind its own name: ``shop#~77aa|back#1f3c|front#80d1``."""
+    it comes from and the first commit of its history, and behind that stands which folder of which machine it is:
+    ``app#1f3c~9b2e``. Without a commit there is only the folder. One with several repositories has them behind its own
+    name: ``shop#~77aa|back#1f3c|front#80d1``."""
     from harness_core import radar
 
     here_ = Path.cwd()
@@ -106,7 +106,8 @@ def project(conf: paths.HarnessPaths) -> str:
         for one in above:
             # Whoever stands in the folder of several works in all of them. One of them alone says nothing of the others.
             home = radar.canonical_workspace(one)
-            repos = [] if radar.merely_holds(home) else radar.discover_repos(home)
+            together = radar.works_as_one(home, conf.state)
+            repos = radar.discover_repos(home) if together else []
             if repos or _marked(conf, home):
                 return _folder(conf, home, repos)
     return _folder(conf, here_, [])
@@ -129,11 +130,9 @@ def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:
 def _repository(conf: paths.HarnessPaths, ws: Path) -> str:
     url = _git(ws, "config", "--get", "remote.origin.url")
     name = re.split(r"[/:]", url.rstrip("/").removesuffix(".git"))[-1]
-    first = ""
-    # Of a shallow clone the first commit is another one.
-    if _git(ws, "rev-parse", "--is-shallow-repository") == "false":
-        roots = _git(ws, "rev-list", "--first-parent", "--max-parents=0", "HEAD")
-        first = roots.split("\n")[-1][:12]
+    # Of a clone that was cut short this is the oldest commit that it has: the same only where it was cut at the same place.
+    roots = _git(ws, "rev-list", "--first-parent", "--max-parents=0", "HEAD")
+    first = roots.split("\n")[-1][:12]
     return f"{_plain(name) or _plain(ws.name)}#{first}~{_place(conf, ws)}"
 
 
@@ -180,8 +179,12 @@ def _ids(project_: str) -> frozenset[str]:
     return frozenset([*of, f"{called(head)}#{first}"] if first else of)
 
 
+def _place_of(project_: str) -> str:
+    return project_.split("|")[0].partition("~")[2]
+
+
 def known(project_: str) -> str:
-    """As it is written down: the folder only where nothing else is known of it."""
+    """The same for every clone: without the folder, where something else is known of it."""
     head, *of = project_.split("|")
     return "|".join([head.partition("~")[0].rstrip("#") if of or _ids(head) else head, *of])  # fmt: skip
 
@@ -190,22 +193,30 @@ def fits(given: str, asker: str) -> bool:
     """Whether something for the project ``given`` is for whoever asks from ``asker``.
 
     The same folder with several repositories can be marked on one machine and not on another, and one of them can lie
-    alone there. So all repositories of one have to be in the other. That two have one in common is not enough. A name
-    alone is what a person wrote, and means each project and each repository of this name."""
+    alone there. So all repositories of one have to be in the other. That two have one in common is enough only in the
+    folder where it was given: there a repository has come or gone, or got another name. A name alone is what a person
+    wrote, and means each project and each repository of this name."""
     if "#" not in given and "|" not in given:
         return given in (called(asker), *map(called, _ids(asker)))
     these, those = _ids(given), _ids(asker)
-    if these:
-        return bool(those) and (these <= those or those <= these)
-    folder, there = (one.split("|")[0].partition("~")[2] for one in (given, asker))
-    return bool(folder) and folder == there
+    if these and those and (these <= those or those <= these):
+        return True
+    commits = [{one.partition("#")[2] for one in of} for of in (these, those)]
+    here = _place_of(given) == _place_of(asker) != ""
+    return here and (not these or not commits[0].isdisjoint(commits[1]))
 
 
 def grown(projects: Collection[str], asker: str) -> list[str]:
-    """The same projects, where one was only a folder and has a first commit by now. From then on every clone has it."""
-    known_ = known(asker) if _ids(asker) else ""
+    """The same projects, where one was only a folder or had another name, and this folder says what it is now. From then
+    on every clone has it."""
+    ids, here = _ids(asker), _place_of(asker)
     return [
-        known_ if known_ and "#" in one and not _ids(one) and fits(one, asker) else one
+        asker
+        if ids - _ids(one)
+        and here == _place_of(one) != ""
+        and "|" not in one
+        and fits(one, asker)
+        else one
         for one in projects
     ]
 
