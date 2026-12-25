@@ -1218,6 +1218,35 @@ def test_no_program_of_the_clone_has_a_hand_in_what_comes_back(
     assert lies(done.folder)["a.py"][1] == b"-- OTHER\n"
 
 
+@pytest.mark.parametrize("bare", [True, False])
+def test_no_hook_that_counts_only_in_the_new_folder_sees_a_piece_without_a_commit(
+    tmp_path: Path, t3: T3, bare: bool
+) -> None:
+    repo = Repo(tmp_path / "home/work/fresh")
+    t3.projects.append(repo.at)
+    repo.write("a.py", "1\n")
+    _, its = copied()
+    (name,) = the(its, "~/work/fresh")
+    clone = Repo(tmp_path / "home/work/empty")
+    if not bare:
+        clone.commit("b.py", "1\n")
+    ran, more = tmp_path / "ran", tmp_path / "more"
+    more.write_text(
+        f'[hook "more"]\nevent = reference-transaction\nevent = post-checkout\n'
+        f'event = post-index-change\ncommand = "echo more >> {ran}"\n'
+    )
+    clone("config", "includeIf.gitdir:**/worktrees/**.path", str(more))
+    done = back(name, clone, project="fresh", branch="again")
+    assert not ran.exists() and not done.left and not done.commit
+    assert lies(done.folder) == lies(repo.at)
+    assert state(clone, done.folder) == ["? a.py"]
+    assert clone("symbolic-ref", "HEAD", at=done.folder) == "refs/heads/again"
+    assert not clone("for-each-ref", "refs/heads/again")
+    # It is the hook of whoever goes on there.
+    clone("commit", "-q", "--allow-empty", "-m", "x", at=done.folder)
+    assert ran.exists()
+
+
 def test_line_ends_are_those_of_the_commit(repo: Repo) -> None:
     """What somebody has set for his own checkouts makes no difference here. What the project wants does, and it is said."""
     rules = "*.bat text eol=crlf\n*.sql working-tree-encoding=UTF-16LE\n"
@@ -1260,11 +1289,14 @@ def test_a_disk_that_does_not_know_what_can_be_run(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, disk: Any
 ) -> None:
     """A disk of Windows has no such mark. To name every file for it would hide what matters."""
+    # Git writes one of them with other line ends, and that says nothing about the mark.
+    repo.commit(".gitattributes", "*.bat text eol=crlf\n")
+    repo.published()
     folder = repo.branch("work")
-    for name in ("run.sh", "open.sh", "a.py"):
+    for name in ("run.sh", "run.bat", "open.sh", "a.py"):
         repo.write(name, "1\n", folder)
         (folder / name).chmod(0o755)
-    repo("add", "run.sh", at=folder)
+    repo("add", "run.sh", "run.bat", at=folder)
     repo("commit", "-q", "-m", "x", at=folder)
     copied()
     clone = cloned(repo)
@@ -1273,7 +1305,7 @@ def test_a_disk_that_does_not_know_what_can_be_run(
 
     def lost(made: Any, copy: Any, plan: Any) -> None:
         real(made, copy, plan)
-        for name in ("run.sh", "open.sh"):
+        for name in ("run.sh", "run.bat", "open.sh"):
             (made.folder / name).chmod(0o644)
         if disk:
             monkeypatch.setattr(Path, "chmod", disk)
@@ -1281,12 +1313,14 @@ def test_a_disk_that_does_not_know_what_can_be_run(
     monkeypatch.setattr(copies_back._Made, "_open", lost)  # pyright: ignore[reportPrivateUsage]
     done = back("work", clone)
     if not disk:
-        assert left(done) == [("open.sh", OTHER, ""), ("run.sh", OTHER, "")]
+        names = ("open.sh", "run.bat", "run.sh")
+        assert left(done) == [(name, OTHER, "") for name in names]
         assert not done.remarks and (done.folder / ".git").stat().st_mode & 0o111 == 0
         return
     assert not done.left
-    (said,) = done.remarks
-    assert said.startswith("This disk does not know which files can be run. 2 files")
+    ends, bits = done.remarks
+    assert ends.startswith("1 file has other line ends or another encoding")
+    assert bits.startswith("This disk does not know which files can be run. 3 files")
 
 
 def test_what_lies_there_in_the_end_is_compared_with_the_copy(

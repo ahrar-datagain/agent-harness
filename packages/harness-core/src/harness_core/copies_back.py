@@ -754,14 +754,18 @@ class _Made:
         self.look()
         self.folder.mkdir()
         self.mine = True
-        add = ("worktree", "add", "--quiet")
-        if not self.commit:
-            self.git(*add, "--orphan", "-b", self.branch, str(self.folder))
-            self._git.calm(self.folder, files=True)
-            return
-        self.git(*add, "--detach", "--no-checkout", str(self.folder), self.commit)
-        # Other settings can count in there than in the clone.
+        # A piece without a commit begins on an empty one, which no name leads to in the end.
+        begin = self.commit or self.git(
+            *(*_OWN, "commit-tree", self.git("mktree", data=""), "-m", "Nothing yet")
+        )
+        add = ("worktree", "add", "--quiet", "--detach", "--no-checkout")
+        self.git(*add, str(self.folder), begin)
+        # Other settings can count in there than in the clone, and they are known only now.
         self._git.calm(self.folder, files=True)
+        if not self.commit:
+            ref = f"refs/heads/{self.branch}"
+            self.git("symbolic-ref", "HEAD", ref, at=self.folder)
+            return
         how = ("read-tree", "--reset", "-u", "--no-sparse-checkout", "HEAD")
         self.git(*how, at=self.folder)
 
@@ -862,11 +866,11 @@ class _Made:
             found, bit = self._lies(path, one.mode, plan.long)
             if found != its:
                 # Only of a file of a commit has Git written what the project wants.
-                if found and one.mode != LINK and path not in laid:
-                    others[path] = its
-                else:
+                if not found or one.mode == LINK or path in laid:
                     odd.add(path)
-            elif not bit and self._keeps_bits():
+                    continue
+                others[path] = its
+            if not bit and self._keeps_bits():
                 odd.add(path)
             else:
                 bits += not bit
@@ -874,7 +878,7 @@ class _Made:
         odd |= others.keys() - ends
         why = "it does not lie in the folder as it should"
         left = [Left(path, OTHER, why) for path in sorted(odd)]
-        return left, _by_rule(len(ends), bits)
+        return left, _by_rule(len(ends - odd), bits)
 
     def _is_file(self, path: str) -> bool:
         at = self.folder / path
