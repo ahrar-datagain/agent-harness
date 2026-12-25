@@ -113,9 +113,8 @@ to say it named the wrong item on some ordinary day.
   write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
   store, and a branch, a tag or a folder that Git itself cannot read, with the command that
   [brings it back](parity.md). Of such a branch the list still says what was made there, because its log is another
-  file. Where Git says nothing of the damage, as with a folder of branches that nobody may open, this list says nothing
-  either: `git refs verify` finds that. Only what is older than the commit by more than a day is left out. So much the clocks of two machines can
-  differ.
+  file. The list also asks `git refs verify`, for damage of which Git itself says nothing. Only what is older than the
+  commit by more than a day is left out. So much the clocks of two machines can differ.
 - If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
   repository. Then the list says so, and which command names what is lost.
 - **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is

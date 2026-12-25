@@ -763,6 +763,29 @@ def test_whoever_asks_by_a_name_that_git_cannot_read_is_told_that(
         assert f"Git knows no commit {word!r} here" in said
 
 
+def test_what_git_leaves_out_without_a_word_is_said_too(
+    day: Day, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The list looked complete, and whoever went by it took the commit for one that is on no branch."""
+    there = day.folder("sub/b1")
+    commit = day.commit(there, "item", "wanted")
+    day.git(day.root, "worktree", "remove", "--force", str(there))
+    names = day.root / ".git/refs/heads/sub"
+    capsys.readouterr()
+    assert run(day, "--commit", commit) == 0
+    assert "On 'sub/b1'" in capsys.readouterr().out
+    names.chmod(0)
+    # Also whoever asks by that very name is told.
+    for word in (commit, "sub/b1", "main..sub/b1"):
+        assert run(day, "--commit", word) == 1
+        said = capsys.readouterr().out
+        assert "Nobody can look into this" in said
+        assert said.count("Git cannot read every branch here") == 1
+        assert f"`git -C {day.root} refs verify` can say more" in said
+        assert (f"Git knows no commit {word!r}" in said) is (word != commit)
+    names.chmod(0o700)
+
+
 def test_a_tag_that_git_cannot_read_is_named_where_no_branch_has_the_commit(
     day: Day, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1290,7 +1313,7 @@ def test_a_thousand_commits_beside_many_items_take_as_many_reads_as_one(
         counts.append((runs.call_count, len(statements)))
     assert counts[0] == counts[1]
     # There can be tens of thousands of other names. Only who needs them waits for them.
-    assert counts[0][0] == (9 if "no branch" in asked else 6)
+    assert counts[0][0] == (10 if "no branch" in asked else 7)
     print("Git processes and SQL statements for 1 and for 1,000 commits", counts)
 
 

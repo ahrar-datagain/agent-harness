@@ -192,8 +192,9 @@ class _Git:
 
     def __init__(self, repo: Path, setting: str, others: Collection[str]) -> None:
         self.repo, self.cut = repo, parity.history_cut(repo)
+        # People decide by this list. So it also looks for what Git leaves out without a word.
         self.broken: dict[str, parity.Way] = {}
-        refs, upstreams = parity.ref_inventory(repo, broken=self.broken)
+        refs, upstreams = parity.ref_inventory(repo, broken=self.broken, decides=True)
         self.branches = {
             ref: tip
             for ref, tip in refs.items()
@@ -447,6 +448,11 @@ def _shut(what: str, at: Path, error: Exception) -> str:
     )
 
 
+def _unanswered(name: str, repo: Path, exc: Exception) -> str:
+    why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+    return f"{name} ({why}): {parity.unreadable(repo)}"
+
+
 def _store(
     name: str, items: Mapping[str, _Item], landed: Sequence[landings.Landing]
 ) -> _Store:
@@ -533,11 +539,19 @@ def listing(
         except (HarnessError, OSError, ValueError) as exc:
             # It can be the one that has them.
             known |= {*words}
-            why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-            shut.append(f"{name} ({why}): {parity.unreadable(repo)}")
+            shut.append(_unanswered(name, repo, exc))
+    unknown = [word for word in words if word not in known]
+    for name, repo in repos.items() if unknown else ():
+        # It can be the name of a branch that Git leaves out without a word.
+        broken = dict[str, parity.Way]()
+        try:
+            parity.ref_inventory(repo, broken=broken, decides=True)
+        except HarnessError as exc:
+            shut.append(_unanswered(name, repo, exc))
+        unread |= _left_out(repo, broken)
     return {
         **{"repos": found, "asks": asks, "unread": [*unread], "shut": shut},
-        "unknown": [word for word in words if word not in known],
+        "unknown": unknown,
     }
 
 
