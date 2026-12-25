@@ -1526,6 +1526,25 @@ def _unpushed(world: World) -> None:
     git(repo, "commit", "-qm", "with it")
 
 
+def _hidden(world: World) -> None:
+    """Git leaves out the branch of the submodule that has it."""
+    repo = Path(world.row("a", "t1")["worktreePath"]) / "web"
+    _submodule(world, repo)
+    sub = repo / "sub"
+    lost = git(sub, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "only here")
+    git(sub, "update-ref", "refs/heads/sub/shy", lost)
+    names = Path(git(sub, "rev-parse", "--absolute-git-dir")) / "refs/heads/sub"
+    (names / "shy").write_text("")
+
+
+def _shut(world: World) -> None:
+    """Of a folder of branches that nobody may open Git says nothing."""
+    _hidden(world)
+    repo = Path(world.row("a", "t1")["worktreePath"]) / "web"
+    names = Path(git(repo / "sub", "rev-parse", "--absolute-git-dir"))
+    (names / "refs/heads/sub").chmod(0)
+
+
 def _submodule(world: World, repo: Path) -> None:
     source = world.base / "source"
     source.mkdir()
@@ -1574,6 +1593,8 @@ def _large(world: World) -> None:
         (_inner, "web has another repository inside that can't go along: inner/"),
         (_unborn, "web has another repository inside that can't go along: inner/"),
         (_unpushed, "web: the submodule sub has commits that lie only here"),
+        (_hidden, "web: the submodule sub can have .* cannot read the branch sub/shy"),
+        (_shut, "web: the submodule sub can have .* cannot read every branch here"),
         (_taken_out, "web has another repository inside"),
         (_large, "web uses Git LFS"),
     ],

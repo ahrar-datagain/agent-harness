@@ -173,6 +173,10 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
             f"{repo.name} has another repository inside that can't go along: {inner[0]}"
         )
     for sub in submodules(repo):
+        if hidden := _damaged(sub, lambda _: True, decides=True):
+            raise No(
+                f"{repo.name}: the submodule {sub.relative_to(repo)} can have commits that lie only here. {hidden[0]}."
+            )
         # harness: allow-loop-io one entry per submodule that is checked out
         work, pushed = (
             run_git(sub, "rev-parse", *what).split()
@@ -322,10 +326,12 @@ def is_named_after(ref: str, own: Iterable[str]) -> bool:
     return any(_spelled(one) in _spelled(ref) for one in own if one)
 
 
-def _damaged(repo: Path, wanted: Callable[[str], bool]) -> list[str]:
+def _damaged(
+    repo: Path, wanted: Callable[[str], bool], *, decides: bool = False
+) -> list[str]:
     """How each of these names comes back that is here and that Git cannot read."""
     broken: dict[str, parity.Way] = {}
-    parity.ref_inventory(repo, broken=broken)
+    parity.ref_inventory(repo, broken=broken, decides=decides)
     return [f"{repo.name}: {way}" for ref, way in broken.items() if wanted(ref)]
 
 
