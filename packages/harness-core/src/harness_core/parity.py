@@ -265,26 +265,28 @@ def moves_in(log: Path) -> list[tuple[str, str, int, str]]:
 
 
 # What Git writes into its log about a move that makes the commit it moves to. What the move was stands before the first
-# colon with a blank. After it comes the title of a commit, which can say anything, and so can the name of a branch.
-_REBASE = r"(rebase|pull)\b((?!: ).)* "
+# colon with a blank, and after it the title of a commit, which can say anything. `cherry-pick: fast-forward` is one move
+# that makes none and also one that takes over a commit with just this title. It counts as the first.
 _MADE = re.compile(
-    r"(commit( \([\w-]+\))?|revert|am"
-    rf"|{_REBASE}\((pick|reword|edit|squash|fixup|continue|merge)\)): "
-    r"|cherry-pick: (?!fast-forward$)|(merge|pull)\b.*: Merge made by "
+    r"(commit( \([\w-]+\))?|revert|am): |cherry-pick: (?!fast-forward$)"
+    r"|(merge|pull)\b.*: (Merge made by [^:]*\.|In-index merge)$"
+)
+# The step of a rebase. A `pull` names before it what it was given, and a folder or a branch can be called like a step.
+_STEP = re.compile(
+    r"(?:rebase\b(?:(?!: ).)*|pull\b(?!.*: Fast-forward$).*?)"
+    r" \((pick|reword|edit|squash|fixup|continue|merge)\): "
 )
 
 
 def makes(why: str) -> bool:
     """Whether Git's log says of a move that it made the very commit that it moves to."""
-    return bool(_MADE.match(why))
-
-
-_COPIED = re.compile(rf"{_REBASE}\((pick|continue)\): ")
+    return bool(_MADE.match(why) or _STEP.match(why))
 
 
 def copies(why: str) -> bool:
     """Whether what the move made is only a copy: a rebase puts a commit elsewhere, and whoever wrote it stays the same."""
-    return bool(_COPIED.match(why))
+    step = _STEP.match(why)
+    return step is not None and step[1] in ("pick", "continue")
 
 
 def holds_submodules(checkout: Path) -> bool:

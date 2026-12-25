@@ -2216,3 +2216,87 @@ def test_prepared_integration_keeps_authors_order_and_messages(
     )
     assert (git(repo, "rev-parse", "HEAD") != source) is diverged
     assert not folder.exists()
+
+
+@pytest.mark.parametrize(
+    ("branch", "folder", "title"),
+    [
+        ("topic", "far", "own work"),
+        # A step of a rebase is written like this.
+        ("(edit)", "far", "Fix the (edit): of a (merge) or (pick): path"),
+        ("feat(pick)", "a (pick) b", "commit: x"),
+        ("topic", "far: Merge made by him", "x: Merge made by the 'ort' strategy."),
+        (
+            "(continue)",
+            "far: Merge made by him.",
+            "Merge made by hand (start): checkout",
+        ),
+    ],
+)
+def test_gits_log_says_which_move_has_made_a_commit(
+    tmp_path: Path, branch: str, folder: str, title: str
+) -> None:
+    """Whatever a branch, a folder and a commit are called. Made is what was in no repository before."""
+    repo, far = init(tmp_path / "repo"), tmp_path / folder
+    git(repo, "switch", "-qc", branch)
+    commit(repo, "b", title)
+    git(tmp_path, "clone", "-q", str(repo), str(far))
+    git(repo, "switch", "-q", "main")
+    after = 1_790_000_000
+    own = commit(repo, "c", title)
+
+    def moves(start: str, *command: str) -> list[tuple[str, bool, bool]]:
+        """What the log says after it, whether that is so, and whether what it made is a copy."""
+        nonlocal after
+        git(repo, "reset", "-q", "--hard", start)
+        log = parity.ref_log(repo, "HEAD")
+        known = len(parity.moves_in(log))
+        every = ("cat-file", "--batch-all-objects", "--batch-check")
+        there = {row.split()[0] for row in git(repo, *every).splitlines()}
+        # Git makes the same commit once more within a second.
+        after += 1
+        git(repo, *command, at=f"@{after} +0000")
+        while (parity.store(repo) / "rebase-merge").exists():
+            git(repo, "rebase", "--continue")
+        found = [(o, n, w) for o, n, _, w in parity.moves_in(log)[known:]]
+        for old, new, why in found:
+            assert parity.makes(why) is (new not in there) or old == new, why
+        return [(w, parity.makes(w), parity.copies(w)) for o, n, w in found if o != n]
+
+    at = (str(far), branch)
+    for forward in (
+        ("merge", "--ff-only", branch),
+        ("cherry-pick", "--ff", branch),
+        ("pull", "--ff-only", *at),
+        ("pull", "--rebase", *at),
+        ("pull", "--no-rebase", *at),
+    ):
+        ((why, made, _),) = moves(LINE, *forward)
+        assert not made, why
+    for new in (
+        ("merge", "--no-edit", branch),
+        ("merge", "--no-edit", "-s", "resolve", branch),
+        ("pull", "--no-rebase", "--no-edit", *at),
+        ("cherry-pick", branch),
+        ("revert", "--no-edit", "HEAD"),
+        ("commit", "--allow-empty", "-m", title),
+        ("commit", "--amend", "--allow-empty", "-m", title),
+    ):
+        ((why, made, copy_),) = moves(own, *new)
+        # A merge is nobody's change, so nobody asks whether it is a copy.
+        assert made and (not copy_ or new[0] == "pull"), why
+    for step in ("pick", "edit"):
+        editor = f"sed -i -e 1s/pick/{step}/"
+        with patch.dict(os.environ, GIT_SEQUENCE_EDITOR=editor):
+            for again in (
+                ("rebase", "-i", branch),
+                ("pull", "--rebase=interactive", *at),
+            ):
+                found = [copy_ for _, made, copy_ in moves(own, *again) if made]
+                assert found == [step == "pick"], (again, step)
+    for again in (
+        ("rebase", "--apply", branch),
+        ("pull", "--rebase", *at),
+        ("pull", "--rebase=merges", *at),
+    ):
+        assert [copy_ for _, made, copy_ in moves(own, *again) if made] == [True], again
