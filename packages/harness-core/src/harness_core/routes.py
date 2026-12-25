@@ -132,6 +132,10 @@ _FE_API_CALL_RE: Final = re.compile(
 _FE_API_PREFIX_RE: Final = re.compile(
     r"""(['"`])(/api/v[0-9]+/[A-Za-z0-9_./:${}?=&%-]+)\1"""
 )
+# A file often says its address once and puts the rest behind it: `${BASE}/runs/${id}`.
+_FE_BASE_RE: Final = re.compile(
+    r"""^(?:export )?const (\w+)(?:: string)? =\s+["'`](/api/[^"'`$]*)["'`]""", re.M
+)
 _FETCH_METHOD_OPT_RE: Final = re.compile(
     r"""\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]""",
     re.I,
@@ -1933,6 +1937,8 @@ def _normalize_fe_call_path(raw: str) -> str | None:
         return None
     # Replace JS template literal expressions `${...}` with `{param}`
     text = re.sub(r"\$\{[^}]+\}", "{param}", text)
+    # What is put in right behind a word or another value is a question, as in `/orders${query}`.
+    text = re.sub(r"(?<=[A-Za-z0-9_}])\{param\}$", "", text)
     # Skip obvious static files / wildcards / single-char paths
     low = text.lower()
     if low.endswith(
@@ -2201,10 +2207,14 @@ def check_route_callers(
                 and "axios." not in text
             ):
                 continue
+            bases = dict(_FE_BASE_RE.findall(text))
             for lineno, line in enumerate(text.splitlines(), start=1):
                 ls = line.lstrip()
                 if ls.startswith(("//", "*", "/*")):
                     continue
+                line = re.sub(
+                    r"\$\{([^{}`]*)\}", lambda m: bases.get(m[1], "${x}"), line
+                )
                 found_calls: list[tuple[str, str]] = []  # (method_or_empty, raw_path)
                 opt_method_m = _FETCH_METHOD_OPT_RE.search(line)
                 opt_method = opt_method_m.group(1).upper() if opt_method_m else ""
