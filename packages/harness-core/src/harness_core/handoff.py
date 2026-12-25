@@ -20,7 +20,6 @@ from harness_core import (
     paths,
     radar,
     receipts,
-    tasks,
     work,
     workspace_policy,
 )
@@ -260,19 +259,6 @@ def _remote(repo: Row, ts: int) -> Row:
         "verified": False,
         "last_fetch_age_s": age if age is not None and age >= 0 else None,
     }
-
-
-def _tasks(cfg: paths.HarnessPaths, ws: Path) -> list[Row]:
-    with tasks.open_db(cfg, ws) as db:
-        if db is None:
-            return []
-        return [
-            dict(row)
-            for row in db.execute(
-                f"""SELECT 'task:'||id AS id, owner_thread AS thread_id,status,title
-               FROM ({tasks.open_tasks("id, owner_thread, status, title")}) ORDER BY id"""
-            )
-        ]
 
 
 def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[Row]:
@@ -594,8 +580,7 @@ def collect_state(
         {"repos": [], "issues": [], "complete": False, "ready": False},
     )
     items = read("work", lambda: _work(config, ws, ts, full), [])
-    open_tasks = read("tasks", lambda: _tasks(config, ws), [])
-    open_tasks.extend(read("team", lambda: _team_tasks(config, ws, actor), []))
+    open_tasks = read("team", lambda: _team_tasks(config, ws, actor), [])
     remote = read(
         "fetch_metadata",
         lambda: [

@@ -5,7 +5,6 @@ engineering decisions are driven by measured outcomes:
 - PostToolUse AST whisper hit & self-heal rates.
 - verify-changed first-pass rate and median latency.
 - land-check pass rate, top blockers, and cold review packet usage.
-- Lightweight task throughput, cycle time, and review/reopen rounds.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import statistics
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -370,12 +368,6 @@ def summarize(
             "cross_provider_reviews": 0,
             "assertions_failed": 0,
         },
-        "tasks": {
-            "created": 0,
-            "done": 0,
-            "reopened": 0,
-            "median_cycle_min": None,
-        },
         "gc": {"runs": 0, "total_cleaned": 0},
         "bloat": bloat_info,
     }
@@ -668,27 +660,7 @@ def summarize(
                 if bool(m.get("cross_provider", False)):
                     wt_rev_cross += 1
 
-        # 6. Task throughput & rework rounds
-        t_counts = {
-            str(r["kind"]): int(r["n"])
-            for r in conn.execute(
-                f"SELECT kind, COUNT(*) AS n FROM events "
-                f"WHERE {base_where} AND kind IN ('task_created', 'task_done', 'task_reopened') "
-                f"GROUP BY kind",
-                base_params,
-            )
-        }
-        cycle_mins = [
-            float(r["duration_ms"]) / 60_000.0
-            for r in conn.execute(
-                f"SELECT duration_ms FROM events "
-                f"WHERE {base_where} AND kind = 'task_done' AND duration_ms > 0",
-                base_params,
-            )
-        ]
-        median_cycle = round(statistics.median(cycle_mins), 1) if cycle_mins else None
-
-        # 7. GC runs
+        # 6. GC runs
         gc_row = conn.execute(
             f"SELECT COUNT(*) AS runs, COALESCE(SUM(count), 0) AS cleaned "
             f"FROM events WHERE {base_where} AND kind = 'gc_run'",
@@ -790,12 +762,6 @@ def summarize(
             "reviews_passed": wt_rev_ok,
             "cross_provider_reviews": wt_rev_cross,
             "assertions_failed": wt_assert_fail,
-        },
-        "tasks": {
-            "created": t_counts.get("task_created", 0),
-            "done": t_counts.get("task_done", 0),
-            "reopened": t_counts.get("task_reopened", 0),
-            "median_cycle_min": median_cycle,
         },
         "gc": {
             "runs": int(gc_row["runs"]),
@@ -979,18 +945,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         lines.append(
             f"  walkthroughs:   runs={wt.get('captures_passed', 0)}/{wt.get('captures', 0)} passed"
             f"{fail_s}{rev_s}"
-        )
-
-    t = cast(dict[str, Any], summary["tasks"])
-    if t["created"] or t["done"] or t["reopened"]:
-        cyc = (
-            f", median cycle {t['median_cycle_min']}m"
-            if t["median_cycle_min"] is not None
-            else ""
-        )
-        lines.append(
-            f"  tasks:          created={t['created']}, done={t['done']}, "
-            f"reopened={t['reopened']}{cyc}"
         )
 
     g = cast(dict[str, Any], summary["gc"])

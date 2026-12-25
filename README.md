@@ -211,7 +211,6 @@ and never keep an agent from working.
 | `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
 | `harness work handoff` | A short packet so that a new session goes on where this one stops |
 | `harness work status` · `sync` | What is open · sends what waited for a connection |
-| `harness task` | A small list of tasks with "this one waits for that one", without any ticket system |
 | `harness team` | For a lead: who owes what, corrections that have to reach everybody, and handing over the lead |
 
 ### Checking code

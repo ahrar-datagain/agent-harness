@@ -56,10 +56,8 @@ _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 _COMPAT_COMMANDS = {
     "verify-changed": ("harness_cli.radar", "run_verify_changed"),
     "land-check": ("harness_cli.radar", "run_land_check"),
-    "task": ("harness_cli.workflow", "run_task"),
     "team": ("harness_cli.team", "run"),
     "tk": ("harness_tickets.cli", "run"),
-    "board": ("harness_core.publication", "board_main"),
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.release_check", "run"),
     "ux": ("harness_cli.ux", "run"),

@@ -23,7 +23,6 @@ from harness_core import (
     radar,
     receipts,
     selection,
-    tasks,
     telemetry,
     work,
 )
@@ -40,7 +39,6 @@ ONE: dict[str, Callable[[paths.HarnessPaths, Path], Opened]] = {
     "radar": lambda c, at: radar.open_db(c, at, write=True),
     "receipts": lambda c, at: receipts.open_db(c, at, write=True),
     "selection": lambda _c, _: selection.store(write=True, create=True),
-    "tasks": lambda c, at: tasks.open_db(c, at, write=True),
     "telemetry": lambda c, _: telemetry.open_db(c, write=True, timeout=5),
     "work": lambda c, at: work.open_db(c, at, write=True),
 }

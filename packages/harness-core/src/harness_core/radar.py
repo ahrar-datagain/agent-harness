@@ -58,10 +58,6 @@ TEAM_DEFERRED: Final = (
     "Run harness brief for the full count or harness team catch-up for your assignments. "
     + _BUDGET_SETTING
 )
-TASKS_DEFERRED: Final = (
-    "Tasks: open count not computed within the read budget. Run harness task list. "
-    + _BUDGET_SETTING
-)
 NOTICE_DEFERRED: Final = (
     "Some team updates were not computed within the read budget. "
     "Run harness team catch-up for your assignments. " + _BUDGET_SETTING
@@ -1569,9 +1565,7 @@ def _task_summaries(
     config: paths.HarnessPaths, workspace: Path, limit: int | None
 ) -> dict[str, Any]:
     """Keep independent readers and their warnings when one exceeds its allowance."""
-    from harness_core import tasks
-
-    data: dict[str, Any] = {"team": None, "tasks": None}
+    data: dict[str, Any] = {"team": None}
     try:
         with read_budget.scope(limit) if limit is not None else nullcontext():
             data["team"] = _read_team_context(config, workspace)
@@ -1580,26 +1574,15 @@ def _task_summaries(
     except Exception:
         # Never pass ledger contents or exception text to hooks.
         data["team_error"] = "open_count_unavailable"
-    try:
-        with read_budget.scope(limit) if limit is not None else nullcontext():
-            data["tasks"] = tasks.read_summary(config, workspace)
-    except read_budget.Deferred:
-        data["tasks_deferred"] = True
     return data
 
 
-def measure_session(
-    config: paths.HarnessPaths, workspace: Path
-) -> tuple[read_budget.Budget, read_budget.Budget]:
-    """Re-run each independently metered reader without storing a sample."""
-    from harness_core import tasks
-
+def measure_session(config: paths.HarnessPaths, workspace: Path) -> read_budget.Budget:
+    """Re-run the metered reader without storing a sample."""
     limit = session_limit(config, workspace)
     with read_budget.scope(limit, counting=True) as team:
         _read_team_context(config, workspace)
-    with read_budget.scope(limit, counting=True) as legacy:
-        tasks.read_summary(config, workspace)
-    return team, legacy
+    return team
 
 
 def _all_repo_statuses(
@@ -2120,7 +2103,6 @@ def build_brief(
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     team = cast(dict[str, Any] | None, data["team"])
-    task_summary = cast(dict[str, Any] | None, data.get("tasks"))
     work_summary = cast(dict[str, Any] | None, data.get("work"))
     contract_pointer = cast(dict[str, Any] | None, data.get("contract_pointer"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
@@ -2261,8 +2243,6 @@ def build_brief(
         and unclaimed < 20
         and not (team and (advisory or team["decisions"]))
         and not data.get("team_deferred")
-        and not data.get("tasks_deferred")
-        and not task_summary
         and not work_summary
         and not contract_pointer
     ):
@@ -2346,19 +2326,6 @@ def build_brief(
             lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
     elif data.get("team_deferred"):
         lines.append(TEAM_DEFERRED)
-    if task_summary:
-        next_ready = cast(list[dict[str, Any]], task_summary.get("next_ready", []))
-        nxt = (
-            f" (next: {next_ready[0]['id']} [P{next_ready[0]['priority']}] — run 'harness task ready')"
-            if next_ready
-            else ""
-        )
-        lines.append(
-            f"Tasks: {task_summary['open']} open, {task_summary['ready']} ready{nxt}, "
-            f"{task_summary['in_progress']} in progress."
-        )
-    elif data.get("tasks_deferred"):
-        lines.append(TASKS_DEFERRED)
     if contract_pointer:
         lines.append(
             f"Active contract {contract_pointer['work_id']} v{contract_pointer['generation']}: "
@@ -2397,15 +2364,10 @@ def build_brief(
             f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old)."
         )
     # A missing count must not evict even a warning that follows its slot.
-    omitted: list[str] = []
     most = 10 + len(full)
-    for name, deferred in (("task", TASKS_DEFERRED), ("team", TEAM_DEFERRED)):
-        if len(lines) > most and deferred in lines:
-            lines.remove(deferred)
-            omitted.append(name)
-    if omitted:
-        counts = "team and task counts" if len(omitted) == 2 else f"{omitted[0]} count"
-        lines[0] = f"{lines[0].removesuffix('.')} ({counts} not computed)."
+    if len(lines) > most and TEAM_DEFERRED in lines:
+        lines.remove(TEAM_DEFERRED)
+        lines[0] = f"{lines[0].removesuffix('.')} (team count not computed)."
     return "\n".join(lines[:most]), data
 
 

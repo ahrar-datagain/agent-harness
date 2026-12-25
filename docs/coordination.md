@@ -480,11 +480,10 @@ seconds until [they are refreshed](release-check.md#refresh-installed-hooks).
 
 Automatic summaries have a per-workspace setting, `session_step_budget`.
 The default allowance is 1,200,000 units. Each sampled SQLite step and
-each fetched byte costs one unit. The team count and the separate
-`harness task` summary each get the configured allowance. The optional
+each fetched byte costs one unit. The team count gets the configured allowance. The optional
 team hook shares one allowance across its matching policies, using the
 smallest applicable setting. At the limit, look for “Team board: open
-count not computed” or the corresponding task or notice message. Other
+count not computed” or the corresponding notice message. Other
 workspace warnings remain visible. A stopped notice leaves the inbox
 and hint position alone. Use `harness brief` for the full count or
 `harness team catch-up` for your work. Explicit reads use no such limit.
@@ -502,10 +501,6 @@ because the ledger layout is unsupported. Do not treat it as zero.
 means an input task or required task event is missing. Have the lead
 inspect the affected graph. Only readers with access to the full board
 receive the task identifiers in these errors.
-
-For the separate `harness task` list, every status except `done` counts
-as open. Ready work is the subset awaiting a start with all dependencies
-done. A blocked or in-progress task counts as open without being ready.
 
 For a separate export, redirect `harness team board --html`
 to a new private file outside any repository with a restrictive umask.

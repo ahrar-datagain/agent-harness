@@ -672,9 +672,7 @@ def ui_policy_check(workspace: Path) -> Check:
 def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
     code = "workspace.session_budget"
     try:
-        team, legacy = radar.measure_session(
-            config, parity.checked_workspace(workspace)
-        )
+        team = radar.measure_session(config, parity.checked_workspace(workspace))
     except OSError, sqlite3.Error, HarnessError, ValueError, KeyError:
         return Check(
             "workspace",
@@ -684,7 +682,7 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
             "Run harness brief to check this workspace.",
             note=True,
         )
-    warning = max(team.used, legacy.used) * 5 >= team.limit * 4
+    warning = team.used * 5 >= team.limit * 4
 
     def usage(meter: read_budget.Budget) -> str:
         return (
@@ -696,7 +694,7 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
         "workspace",
         code,
         "you" if warning else "ok",
-        f"Team board uses {usage(team)}. Task list uses {usage(legacy)}.",
+        f"Team board uses {usage(team)}.",
         "Review the workload and harness radar config --session-step-budget."
         if warning
         else "",
