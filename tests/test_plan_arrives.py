@@ -427,10 +427,10 @@ def test_after_an_update_each_machine_is_met_soon(
 
 FIELDS = """
 asked asks at attempt base began branch busy covered date desk disk file finished folder found heard heirs
-holds id joined keys kind lacks last lead left lines linked links loose marks meanwhile memory model more
+holds id joined keys kind lacks last lead led left lines linked links loose marks meanwhile memory model more
 moved name of offer old over own parent people plans project projects providers published pulls reader
 readings reads ready repo repos round server since state stops target text thread threads ticket tip title to
-trouble unchecked unit unread until url waits who whose why
+trouble unchecked unit unread until url waits who whose why words
 """
 
 
