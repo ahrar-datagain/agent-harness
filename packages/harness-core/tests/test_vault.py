@@ -56,6 +56,12 @@ def give(conf: paths.HarnessPaths, name: str = "shop-admin", **more: Any) -> Non
     vault.give(conf, name, **said | more)
 
 
+def lies(conf: paths.HarnessPaths) -> list[str]:
+    """What the store of this machine holds, without the key for the marks."""
+    names = [one["name"] for one in creds.list_all(conf)["credentials"]]
+    return [name for name in names if name != "vault:marks:0"]
+
+
 def refused(code: str) -> Any:
     return pytest.raises(HarnessError, match=f"^{code}$|code={code}\\b|{code}")
 
@@ -187,13 +193,13 @@ def test_the_older_value_stays_for_a_week(
     with refused("vault_no_older"):
         vault.back(conf, "shop-admin")
     give(conf, fields=typed("Third-Invented-3"))
-    assert len(creds.list_all(conf)["credentials"]) == 3
+    assert len(lies(conf)) == 3
     later = time.time() + vault.OLDER_S + 5
     monkeypatch.setattr("harness_core.vault.time.time", lambda: later)
     with refused("vault_no_older"):
         vault.back(conf, "shop-admin")
     give(conf, "another")
-    assert len(creds.list_all(conf)["credentials"]) == 2
+    assert len(lies(conf)) == 2
 
 
 def test_taken_out_means_gone(conf: paths.HarnessPaths) -> None:
@@ -201,7 +207,7 @@ def test_taken_out_means_gone(conf: paths.HarnessPaths) -> None:
     give(conf)
     vault.take_out(conf, "shop-admin")
     assert vault.entries(conf) == []
-    assert creds.list_all(conf)["credentials"] == []
+    assert lies(conf) == []
     assert vault.uses(conf)[0]["what"] == "taken out"
     with refused("vault_unknown"), vault.using(conf, "shop-admin", what="look"):
         pass
@@ -223,8 +229,10 @@ def test_it_has_no_end_and_an_older_harness_can_read_that(
     conf: paths.HarnessPaths,
 ) -> None:
     give(conf)
-    [row] = creds.list_all(conf)["credentials"]
-    assert row["ttl_days"] > 90 * 365 and type(row["ttl_days"]) is int
+    rows = creds.list_all(conf)["credentials"]
+    assert [row["name"] for row in rows] == ["vault:marks:0", "vault:shop-admin:1"]
+    for row in rows:
+        assert row["ttl_days"] > 90 * 365 and type(row["ttl_days"]) is int
 
 
 @pytest.mark.parametrize(
@@ -254,7 +262,7 @@ def test_what_is_refused_leaves_nothing(
     with refused(code):
         give(conf, **more)
     assert vault.entries(conf) == []
-    assert creds.list_all(conf)["credentials"] == []
+    assert lies(conf) == []
 
 
 def test_only_a_person_opens_it_to_more(
@@ -414,8 +422,8 @@ def test_the_list_costs_the_same_with_a_thousand(
     with sqlite3.connect(conf.state / "vault" / "vault.sqlite3") as db:
         db.execute("""WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 999)
             INSERT INTO entries SELECT 'more-' || i, kind, what, projects, 1 FROM k, entries""")  # fmt: skip
-        db.execute("""INSERT INTO given(name, n, page, fields, at, agent, thread, machine, chat)
-            SELECT e.name, 1, '', g.fields, 1, 'a', 't', 'm', 0 FROM entries e, given g WHERE e.name LIKE 'more-%'""")  # fmt: skip
+        db.execute("""INSERT INTO given(name, n, page, fields, at, agent, thread, machine, chat, mark)
+            SELECT e.name, 1, '', g.fields, 1, 'a', 't', 'm', 0, '' FROM entries e, given g WHERE e.name LIKE 'more-%'""")  # fmt: skip
         db.execute("""INSERT INTO uses(ref, name, n, at, agent, thread, machine, project, what)
             SELECT name, name, 1, 1, 'a', 't', 'm', 'p', 'w' FROM entries""")  # fmt: skip
     db.close()
@@ -482,7 +490,7 @@ def test_another_machine_keeps_it(
         vault.take_out(conf, "nothing")
     vault.take_out(conf, "shop-admin")
     assert vault.entries(conf) == []
-    assert creds.list_all(conf)["credentials"] == []
+    assert lies(conf) == []
 
 
 def test_a_test_account_goes_on_while_the_keeper_is_silent_and_a_key_does_not(
@@ -519,7 +527,7 @@ def test_a_test_account_goes_on_while_the_keeper_is_silent_and_a_key_does_not(
         patch.setattr("harness_core.vault.time.time", lambda: now + 86_401)
         with refused("vault_keeper_silent"), vault.using(conf, "shop-admin", what="x"):
             pass
-    assert [one["name"] for one in creds.list_all(conf)["credentials"]] == ["vault-copy:read:customer"]  # fmt: skip
+    assert lies(conf) == ["vault-copy:read:customer"]
     (there / "off").unlink()
     said = vault.uses(conf, "shop-admin")
     assert [(one["what"], one["worked"]) for one in said] == [("while", 1), ("before", None)]  # fmt: skip
@@ -556,10 +564,10 @@ def test_what_was_shut_out_meanwhile_leaves_no_copy(
         patch.setenv("XDG_STATE_HOME", state)
         patch.setenv("XDG_CONFIG_HOME", config)
         vault.take_out(paths.resolve(), "shop-admin")
-    assert len(creds.list_all(conf)["credentials"]) == 1
+    assert len(lies(conf)) == 1
     with refused("vault_unknown"), vault.using(conf, "shop-admin", what="x"):
         pass
-    assert creds.list_all(conf)["credentials"] == []
+    assert lies(conf) == []
     give(conf)
     with vault.using(conf, "shop-admin", what="x") as entry:
         assert entry.version == 2

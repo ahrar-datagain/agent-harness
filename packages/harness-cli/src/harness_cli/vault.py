@@ -45,8 +45,8 @@ SAYS: Final[dict[str, str]] = {
     "vault_no_such_field": "It has no field of that name.",
     "vault_which_field": "It has several fields. Say which one: --env NAME=FIELD.",
     "vault_command": "Say which command gets it: harness vault run NAME --env VARIABLE -- COMMAND",
-    "vault_settings": "The part [vault] in host.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines], and"
-    " `users`, a list of claude, codex, antigravity, shell or any.",
+    "vault_settings": "The part [vault] in host.toml is not right: {key}. It takes `keeper`, the name of a machine in [machines]; `users`"
+    " and `never`, lists of claude, codex, antigravity, and for users also shell or any; and `take`, a list of card and chat.",
     "vault_keeper_silent": "{machine}, which keeps the vault, did not answer.",
     "vault_keeper_old": "The harness on {machine}, which keeps the vault, is older and doesn't know the question.",
     "vault_not_understood": "The machine that keeps the vault could not do it.",
@@ -114,6 +114,14 @@ def parser() -> argparse.ArgumentParser:
     use.add_argument("--env", type=_place(False), action="append", default=[], metavar="VARIABLE[=FIELD]")  # fmt: skip
     use.add_argument("--file", type=_place(True), action="append", default=[], metavar="VARIABLE[=FIELD]", help="The variable gets the path of a file.")  # fmt: skip
     use.add_argument("--limit", type=float, default=600, help="Seconds.")
+    sort = add("sort", "Put it under the name it belongs to, and say what it is. Under a name that is there it is the new value.")  # fmt: skip
+    sort.add_argument("to", metavar="new-name")
+    sort.add_argument("--kind", default="", choices=["", *vault.KINDS], metavar="KIND", help=kinds)  # fmt: skip
+    sort.add_argument("--for", dest="what", default="", help="What it is for, in a few words.")  # fmt: skip
+    sort.add_argument("--page", help="Where to sign in with it.")
+    sort.add_argument("--project", action="append", default=[], help="Who may use it.")
+    sort.add_argument("--field", default="", help="What its one hidden value is, such as password.")  # fmt: skip
+    sort.add_argument("--text", type=_pair, action="append", default=[], metavar="FIELD=TEXT", help="Something agents may read, such as user=NAME.")  # fmt: skip
     say = add("worked", "Say whether it worked in the command that you ran with it. After a no nobody gets it until it is given anew.")  # fmt: skip
     say.add_argument("ok", choices=["yes", "no"])
     add("read", "Show what agents may read of it.")
@@ -192,6 +200,10 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
     elif args.do == "back":
         vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
+    elif args.do == "sort":
+        more = {"page": args.page, "projects": args.project, "field": args.field}
+        vault.sort(conf, args.name, args.to, kind=args.kind, what=args.what, texts=dict(args.text), **more)  # fmt: skip
+        print(f"{args.name} is {args.to} now.")
     elif args.do == "worked":
         vault.worked(conf, args.name, args.ok == "yes")
         print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip

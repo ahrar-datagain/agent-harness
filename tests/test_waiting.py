@@ -218,7 +218,7 @@ def test_what_nobody_could_read_is_shown_again(
 ) -> None:
     """The hook is ended for taking too long, wherever it is just then."""
     queue.put("Don't lose this", ago=200 * MIN)
-    waiting._later(one.config.state, ME, "What became of yours")  # pyright: ignore[reportPrivateUsage]
+    assert waiting.tell(one.config.state, ME, "What became of yours")
     with monkeypatch.context() as patch:
         patch.setattr(neighbours, "wants", raising(migration_view.Late()))
         assert step(one) == ""
@@ -255,7 +255,7 @@ def test_whatever_is_no_matter_of_t3_is_not_hidden(
 def test_what_became_of_a_message_does_not_wait_for_t3(
     one: Machine, queue: Queue
 ) -> None:
-    waiting._later(one.config.state, ME, "What became of yours")  # pyright: ignore[reportPrivateUsage]
+    assert waiting.tell(one.config.state, ME, "What became of yours")
     one.db.rename(one.db.with_suffix(".away"))
     assert step(one, "PreInvocation", wait=0.01) == "What became of yours"
 
@@ -748,7 +748,7 @@ def test_the_hooks_come_and_go_with_the_radar(
     command = ["radar", "hooks", "add", "--agent", "claude"]
     assert not harness_cli.main(command)
     assert groups()["PostToolBatch"] == [""]
-    sent = "^.*(t3_thread_send|t3_thread_send_attachments|tool_call)$"
+    sent = "^.*(t3_thread_send|t3_thread_send_attachments|request_secret|tool_call)$"
     assert groups()["PostToolUse"] == [sent]
     # An older harness had only the radar. Its repair brings these.
     before = json.loads(settings.read_text())
@@ -881,7 +881,7 @@ def test_codex_reads_it_after_every_tool_once_that_is_trusted(
     assert harness_cli.main(add) == 3, "nobody has trusted it yet"
     after = groups()
     assert after[:2] == before and len(after) == 4
-    assert [g.get("matcher") for g in after] == [None, "^apply_patch$", None, "^.*(t3_thread_send|t3_thread_send_attachments|tool_call)$"]  # fmt: skip
+    assert [g.get("matcher") for g in after] == [None, "^apply_patch$", None, "^.*(t3_thread_send|t3_thread_send_attachments|request_secret|tool_call)$"]  # fmt: skip
     for event, all_ in json.loads((home / "hooks.json").read_text())["hooks"].items():
         rows += [
             {

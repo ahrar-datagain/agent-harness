@@ -93,7 +93,8 @@ def entry(
             spec["matcher"] = "^(write_file|edit_file)$"
         if feature == "waiting":
             # Each provider puts something of its own before the name of T3's tool.
-            spec["matcher"] = f"^.*({'|'.join((*waiting.SENDS, waiting.CALLS))})$"
+            tools = (*waiting.SENDS, waiting.CARD, waiting.CALLS)
+            spec["matcher"] = f"^.*({'|'.join(tools)})$"
     return settings.Registration(
         native(event),
         # Codex has two of these for one event, so each is known by the whole of its name.

@@ -41,6 +41,27 @@ it into another kind.
 
 **To take something out does not close it.** The password still opens the site until it is changed there.
 
+## What goes in by itself
+
+In a thread of T3, with the harness's hooks:
+
+- **What a person types into a card** (T3's `request_secret`) goes into the vault, whichever agent has opened the card.
+  The agent hears the name at once. A field that the card shows openly may be read, and the card's address becomes the
+  page. If the vault has the same value already, it stays one entry. If it is clearly a new value for an account that is
+  there, it becomes that one's.
+- **A password or key in a message** goes in as well, if there is no doubt that it is one. The agent hears the name at
+  its next step, and tells the person once that the value still stands in that message.
+- **Not kept:** a code that passes, such as one for a sign-in in two steps, and whatever a card says that nobody keeps.
+
+Such an entry has the kind `unsorted` until an agent says what it is:
+
+```bash
+harness vault sort chat-password shop-admin --kind test-account --for "the shop's test site" --field password --text user=NAME
+```
+
+No card is ever turned back. T3 deletes its own file of a card after a while, and until then the agent that opened the
+card can use it.
+
 ## Kinds
 
 What each kind allows stands in one place, `KINDS` in `vault.py`.
@@ -62,6 +83,8 @@ keeps it, and the others ask it over ssh. In `host.toml` of each of the others, 
 [vault]
 keeper = "NAME"
 users = ["claude", "antigravity", "shell"]   # who may use it. Without this line: claude and shell
+never = ["codex"]                            # who gets no value at all: the file of its own cards goes, too
+take = ["card", "chat"]                      # what goes in by itself. Without this line: both. [] for nothing
 ```
 
 **The keeper's own `users` decide.** `codex` is not in the list unless you put it there.

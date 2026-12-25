@@ -31,6 +31,8 @@ STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = (STEP, "PostToolUse")
 SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
+CARD: Final = "request_secret"
+"""What a person types into this one goes into the vault (`vault_take`)."""
 CALLS: Final = "tool_call"
 """T3's own tool for those of its tools that an agent has not loaded. It has their name and what they are given."""
 EVERY_S: Final = 20
@@ -562,19 +564,22 @@ def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
 # ---- Whoever has sent one -----------------------------------------------------------------------------------------------
 
 
-def _answer(said: object, deep: int = 0) -> Row:
+_SENT: Final = frozenset({"delivery", "threadId"})
+
+
+def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
     """What T3 has answered, however the provider hands it on."""
     if isinstance(said, dict):
         row = cast(Row, said)
-        if "delivery" in row and "threadId" in row:
+        if has <= row.keys():
             return row
         said = [*row.values()]
     if isinstance(said, str) and said.lstrip()[:1] in ("{", "["):
         with suppress(ValueError, RecursionError):
-            return _answer(json.loads(said), deep + 1) if deep < 5 else {}
+            return _answer(json.loads(said), deep + 1, has) if deep < 5 else {}
     if isinstance(said, list) and deep < 5:
         for one in cast(list[object], said):
-            if found := _answer(one, deep + 1):
+            if found := _answer(one, deep + 1, has):
                 return found
     return {}
 
@@ -773,10 +778,15 @@ def hook() -> None:
     text = ""
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
+    elif (asked := _asked(payload))[0].endswith(CARD):
+        got = [payload.get("tool_response"), payload.get("result")]
+        text = _card(asked[1], _answer(got, has=frozenset({"status"})), payload)
+        if acp and text:
+            tell(state, me, text)
     elif me and neighbours.switched_on():
         text = _in_time(lambda: _sent(payload, state, me, time.time()))
         if acp and text and not _helper(payload):
-            _in_time(lambda: _later(state, me, text))
+            _in_time(lambda: "" if tell(state, me, text) else "")
     from harness_core import inbox
 
     if acp:
@@ -786,10 +796,20 @@ def hook() -> None:
         inbox.emit("waiting", payload, inbox.context(name, False, text))
 
 
-def _later(state: Path, me: str, text: str) -> str:
-    """Antigravity reads it at the next call of the model, which comes right after this one."""
-    with _kept(state, me) as kept:
-        if kept is not None:
-            kept["notes"] = [*kept.get("notes", []), text][-3:]
-            _next(state, me, time.time(), False)
-    return ""
+def _card(args: Row, got: Row, payload: Mapping[str, Any]) -> str:
+    from harness_core import vault_take
+
+    return vault_take.card(args, got, str(payload.get("cwd") or ""))
+
+
+def tell(state: Path, me: str, text: str) -> bool:
+    """Say something to this thread at its next step: from a program of ours beside it that has just finished, or because
+    Antigravity takes no text after a tool and reads it at the next call of the model, which comes right after."""
+    for _ in range(30):
+        with _kept(state, me) as kept:
+            if kept is not None:
+                kept["notes"] = [*kept.get("notes", []), text][-3:]
+                _next(state, me, time.time(), False)
+                return True
+        time.sleep(0.1)
+    return False
