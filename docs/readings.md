@@ -34,7 +34,8 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 3. **GO:** nothing more to do. The line of your unit says it.
 4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
 
-The reader gets what is new since your branch began. If that is too much, name the commit: `--from COMMIT`.
+The reader gets everything that your branch has made itself, from its first commit on. What others have made in between comes
+along, because nobody can tell for sure that somebody has read it.
 
 ## The verdict
 
@@ -72,5 +73,6 @@ the lead says who reads, and `harness desk` can't tell a thread that only claims
 
 Two machines that hand in the same commit in the same minute can both get a reader. Then FIX counts more than GO.
 
-It is kept for 90 days in `~/.local/state/agent-harness/readings/`. For other parts of the harness,
+It is kept for 90 days in `~/.local/state/agent-harness/readings/`. Other machines know the last reading of each unit, and all
+of the last two days. Of an older commit they say that nobody has read it, and never that somebody has. For other parts of the harness,
 `readings.read_of(state, commits, now)` answers which commits were read, and `readings.stop_of(...)` whether a unit is stopped.

@@ -106,6 +106,7 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
     if not stops:
         still = [unit for unit in units if its.stopped(mine, unit)]
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
+        out += _answered(state, its, mine, units, now)
         if still:
             out.append(f"But {', '.join(still)} was also stopped by somebody at a shell. Only they lift that.")  # fmt: skip
         return {"ok": True, "units": units, "stopped": bool(still)}, out
@@ -123,6 +124,21 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
             wakes = desk.message(its.world, to, f"The reading of {one.unit} was stopped. End its reader.")  # fmt: skip
             out.append(f"{said}, who rests. This wakes them: {wakes}")
     return {"ok": True, "units": units, "running": [one.id for one in runs]}, out
+
+
+def _answered(state: Path, its: readings.Known, lead: Address, units: Collection[str], now: float) -> list[str]:  # fmt: skip
+    """Whoever lets a piece go on has answered that it got no further. Its writer hears that like every answer."""
+    said, out = "Go on, with new rounds", list[str]()
+    for ask in its.world.of(lead)[1] if lead[1] else ():
+        about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
+        if about and (ask.unit in units or not units):
+            # harness: allow-loop-io the pieces of one lead that got no further, a handful at most
+            desk.answer(state, its.world, lead, ask.id, said, now)
+            to = its.world.now(ask.sender)
+            if desk.state_of(its.world, to) not in desk.WORKS:
+                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. Say `harness desk say "..." --ready` once more.')  # fmt: skip
+                out.append(f"{ask.unit} rests. This wakes them: {wakes}")
+    return out
 
 
 def _stop(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -203,7 +219,7 @@ def _around(repo: Path, piece: Piece, step: Step) -> Piece:
 
     `harness consult` writes its brief for work that is not committed yet: of a commit it would show the beginning of each
     file and not the difference. So only what it finds around the files goes along, and the reader asks Git for the rest."""
-    last = step.before or step.earlier
+    last = readings.since_when(piece, step)
     start = last.tip if last and last.tip in piece.older else piece.base
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, piece.tip)  # fmt: skip
     names = [os.fsdecode(one) for one in raw.split(b"\0") if one]
@@ -268,12 +284,11 @@ def ready(
     lead = its.world.now(mine_[-1].lead)
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
     base, older = _began(repo, line["branch"], line["tip"])
-    if line["from"]:
-        base = parity.read(repo, "rev-parse", "--verify", "--end-of-options", f"{line['from']}^{{commit}}").decode().strip()  # fmt: skip
     if not base:
         return {"why": "published"}, ["This commit is published already, so no reader begins."]  # fmt: skip
     piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
     by = _author(mine[1], now)
+    its = readings.known(state, its.world, now, {line["tip"], *older})
     step = readings.next_step(its, mine, lead, unit, piece, by, now)
     if one := step.reading:
         own = its.world.now(one.writer) == mine and one.writer[0] == mine[0]

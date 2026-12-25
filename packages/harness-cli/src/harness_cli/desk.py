@@ -131,7 +131,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
     about = {"text": text, "unchecked": unchecked, "file": file, "branch": branch, "tip": tip}  # fmt: skip
     for tell in READY if opts.ready else ():
-        more, lines = tell(state, mine, unit, {**about, "from": opts.since}, now)
+        more, lines = tell(state, mine, unit, about, now)
         answer |= more
         if any("call" in one for one in more.values()) and not asks:
             out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
@@ -261,7 +261,6 @@ def run(argv: Sequence[str]) -> int:
     say.add_argument("--unit", default="", help="if not the name of this thread")
     say.add_argument("--unchecked", default="", metavar="WHAT")
     say.add_argument("--file", default="", metavar="PATH", help="where more stands")
-    say.add_argument("--from", dest="since", default="", metavar="COMMIT", help="with --ready: read what is new since this one, if the harness takes too much")  # fmt: skip
     say.add_argument("--word", default="", metavar="QUESTION")
     say.add_argument("--until-then", default="", metavar="WHAT_I_DO")
     say.add_argument("--stuck", default="", metavar="WHY")

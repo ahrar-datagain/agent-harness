@@ -343,6 +343,8 @@ def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_de
     reading = named.ready("Again", "--unit", "SUMS")
     assert "call" not in reading and "your lead decides first" in reading["why"]
     lead.run("go-on", "SUMS")
+    assert "IS STUCK" not in lead.run(), "that is the answer"
+    assert "Go on, with new rounds" in named.reads()
     assert named.ready("Again", "--unit", "SUMS")["round"] == 1
 
 
@@ -356,8 +358,9 @@ def test_a_branch_on_another_base_is_compared_with_what_was_read(
     named.on.git("reset", "-q", "--hard", "HEAD~1", at=named.folder)
     second = named.commits()
     text = named.ready()["call"]["arguments"]["message"]
-    assert f"git range-diff {second}~" not in text
-    assert "range-diff" in text and first in text and second in text
+    base = named.on.git("rev-parse", "HEAD~1", at=named.folder)
+    assert f"git diff {base} {second}. The branch was put on another base" in text
+    assert f"git range-diff {base}..{first} {base}..{second}" in text
 
 
 def test_a_stop_holds_for_one_unit_or_for_all_and_only_its_author_lifts_it(
@@ -436,6 +439,14 @@ def test_a_reader_that_forgot_the_block_is_asked_for_it(named: Writer) -> None:
     reading = named.ready()
     named.ends(named.starts(reading), "I found nothing.")
     named.hears()
+    # A newer commit is then read in full, because nobody has said anything about the last one.
+    base = named.on.git("rev-parse", "HEAD~1", at=named.folder)
+    tip = named.commits()
+    text = named.ready()["call"]["arguments"]["message"]
+    assert "Now there is" in text and f"git diff {base} {tip}" in text
+    assert "You gave" not in text
+    named.on.git("reset", "-q", "--hard", "HEAD~1", at=named.folder)
+    tip = named.on.git("rev-parse", "HEAD", at=named.folder)
     reading = named.ready()
     assert reading["call"]["tool"] == "t3_thread_send"
     assert "had no verdict in the form" in reading["call"]["arguments"]["message"]
@@ -550,6 +561,19 @@ def test_what_is_open_or_may_not_go_out_is_said_and_nothing_begins(
     said = named.run("say", "Done", "--ready", "--unit", "KEYS")
     assert "may not leave this machine: app.py:1" in said and "delegate_task" not in said  # fmt: skip
     assert "It lies on the desk" in said, "what was said counts all the same"
+
+
+def test_many_findings_fit_into_one_step_and_a_report_is_not_renewed(
+    lead: Desk, named: Writer
+) -> None:
+    tip = named.commits()
+    many = [f"HIGH app.py:{n} · {'long ' * 60} · each day" for n in range(20)]
+    named.is_read(tip, "FIX", *many)
+    named.run("say", "Now I write the page")
+    said = named.hears(room=2500)
+    assert "12 HIGH" in said and "and 7 more in its answer" in said
+    assert lead.reads(begins=True).count("ORDERS") == 1
+    assert "Now I write the page" not in lead.reads(begins=True), "it was read"
 
 
 def test_the_policy_of_the_repository_says_who_may_read_what(

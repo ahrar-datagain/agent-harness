@@ -562,7 +562,7 @@ def say(
 def renew(state: Path, thread: str, unit: str, tip: str, now: float) -> None:
     """Something is new about this line, so whoever has read it reads it once more. A line about another commit is not meant."""
     with writing(state) as db:
-        ask = "UPDATE desk_lines SET at = ? WHERE thread = ? AND unit = ? AND tip = ?"
+        ask = "UPDATE desk_lines SET at = ? WHERE thread = ? AND unit = ? AND tip = ? AND ready"
         db.execute(ask, (now, thread, unit, tip))
 
 
