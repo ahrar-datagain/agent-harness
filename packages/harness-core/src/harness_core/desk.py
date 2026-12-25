@@ -778,15 +778,15 @@ def unit_of(title: str) -> str:
 # ---- What agents say ----------------------------------------------------------------------------------------------------
 
 
-def clean(text: str, what: str, most: int = LETTERS) -> str:
-    """One line that may go to all machines."""
+def clean(text: str, what: str, most: int = LETTERS, more: str = "") -> str:
+    """One line that may go to all machines. `more` says where the rest belongs, which each command knows for itself."""
     from harness_core import credential_text
 
     said = threads.one_line(text, most + 1)
     if not said:
         raise No("desk_empty", f"Say {what} in a few words.")
     if len(said) > most:
-        raise No("desk_too_long", f"Keep {what} to {most} letters. What needs more goes into a file: --file PATH.")  # fmt: skip
+        raise No("desk_too_long", f"Keep {what} to {most} letters. {more}".strip())
     # Only what clearly is one. "A wrong password is refused" is an ordinary sentence here.
     if any(found.sure for found in credential_text.find(said)):
         raise No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out.")  # fmt: skip
@@ -921,10 +921,15 @@ def note(state: Path, names: Collection[str], now: float) -> None:
     _set(state, [(name, now, 0.0, "", now) for name in names])
 
 
-def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip
+def open_ask(world_: World, lead: Address, id_: str) -> Ask:
     found = next((ask for ask in world_.of(lead)[1] if ask.id == id_), None)
     if not found:
         raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}. `harness desk` shows what is.")  # fmt: skip
+    return found
+
+
+def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip
+    found = open_ask(world_, lead, id_)
     _set(state, [(id_, found.at, found.at, text, now)])
     return found
 

@@ -84,14 +84,20 @@ def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Addre
     return title, lead
 
 
+_FILE = "What needs more goes into a file: --file PATH."
+
+
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     given = desk.address(opts.at or mine[0], opts.to) if opts.to else None
     title, lead = _lead(state, mine, given)
     asks: dict[str, tuple[str, str]] = {}
-    then = desk.clean(opts.until_then, "what you do until then") if opts.until_then else ""  # fmt: skip
+    then = desk.clean(opts.until_then, "what you do until then", more=_FILE) if opts.until_then else ""  # fmt: skip
     for kind in desk.KINDS:
         if said := getattr(opts, kind):
-            asks[kind] = desk.clean(said, "it"), "" if kind == desk.DONT else then
+            asks[kind] = (
+                desk.clean(said, "it", more=_FILE),
+                "" if kind == desk.DONT else then,
+            )
     if desk.WORD in asks and not then:
         raise desk.No(
             "desk_until_then",
@@ -103,7 +109,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if not opts.text and not asks and not people:
         raise desk.No("desk_empty", 'Say what holds now: harness desk say "..."')
     unit = desk.clean(opts.unit or desk.unit_of(title) or mine[1], "the unit", 60)
-    text = desk.clean(opts.text, "the line") if opts.text else ""
+    text = desk.clean(opts.text, "the line", more=_FILE) if opts.text else ""
     unchecked = desk.clean(opts.unchecked, "what was not checked", 160) if opts.unchecked else ""  # fmt: skip
     file = desk.clean(opts.file, "the file", 200) if opts.file else ""
     branch, tip = _branch() if text else ("", "")
@@ -294,11 +300,16 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
 
 def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     world = _world(state, mine)
-    text = desk.clean(opts.text, "the answer")
-    ask = desk.answer(state, world, mine, opts.id, text, now)
-    desk.spread(state, now)
+    ask = desk.open_ask(world, mine, opts.id)
     to = world.now(ask.sender)
-    if held := desk.held(world, to):
+    held = desk.held(world, to)
+    rest = f"The rest goes to them in a message: {desk.message(world, to, '...')}"
+    if held:
+        rest = "The rest goes to them once they go on: they wait for a person."
+    text = desk.clean(opts.text, "the answer", more=rest)
+    desk.answer(state, world, mine, opts.id, text, now)
+    desk.spread(state, now)
+    if held:
         out = f"{ask.unit} {held}"
     elif desk.state_of(world, to) in desk.WORKS:
         out = f"{ask.unit} reads it at their next step."
