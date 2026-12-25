@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import paths, room, run_service
+from harness_core import newest, paths, room, run_service
 from harness_core.errors import HarnessError
 from harness_core.room import Ceiling, Reading
 from harness_core.run_service import (
@@ -195,6 +195,44 @@ def test_a_machine_that_has_said_nothing_runs_nothing(
     assert (limits.size.cores, limits.size.memory) == (2, 4 * GIB)
     assert limits.pause == config.home / "check-room/pause"
     assert "ceiling" in room.look(config)
+
+
+def test_a_needed_capability_is_checked_again_at_the_gate(
+    config: paths.HarnessPaths,
+) -> None:
+    settings(config, given(can='["copies", "small-db"]'))
+    place = room.Room(
+        config, services=Stand(), read=quiet, needs=["copies", "small-db"]
+    )
+    settings(config, given(can='["copies"]'))
+    with pytest.raises(HarnessError, match="machine_lacks"):
+        ask(place)
+    settings(config, given(can='["small-db", 1]'))
+    with pytest.raises(HarnessError, match="room_settings_invalid"):
+        room.ceiling(config)
+
+
+def test_replacing_a_check_only_stops_matching_runs_of_an_older_commit(
+    config: paths.HarnessPaths,
+) -> None:
+    name = newest.name_of("one", "/tree", ["run", "a"])
+    for other in (
+        newest.name_of("two", "/tree", ["run", "a"]),
+        newest.name_of("one", "/else", ["run", "a"]),
+        newest.name_of("one", "/tree", ["run a"]),
+    ):
+        assert other != name
+    first, second, other_run, fresh = Stop(), Stop(), Stop(), Stop()
+    with (
+        newest.only(config, name, "old", first) as a,
+        newest.only(config, name, "old", second) as b,
+        newest.only(config, other, "old", other_run),
+    ):
+        assert not a.taken() and not b.taken()
+        with newest.only(config, name, "new", fresh):
+            pass  # Even when the new check finishes before the older ones notice.
+        assert first.wait(2) and second.wait(2) and a.taken() and b.taken()
+        assert not other_run.is_set() and not fresh.is_set()
 
 
 def test_a_file_that_was_cut_off_is_never_a_wider_limit(

@@ -13,7 +13,7 @@ from typing import Any, Final, cast
 
 from harness_core import files, tools
 from harness_core.errors import HarnessError
-from harness_core.run_service import OUTCOME, Outcome, exactly
+from harness_core.run_service import OUTCOME, USAGE, Outcome, exactly
 
 ENDS = ("passed", "skipped", "failed")
 PREPARED: Final = {"argv": [""], "exit_code": (0, None), "ran_s": 0.0}
@@ -189,7 +189,10 @@ def _fits(row: dict[str, Any]) -> bool:
             return False
     if row["outcome"] == "refused":
         return type(row["reason"]) is str
-    end = Outcome.read({key: row[key] for key in OUTCOME})
+    # Older reports predate the service counters.
+    end = Outcome.read(
+        {key: row.get(key) if key in USAGE else row[key] for key in OUTCOME}
+    )
     if row["proof"] not in ("tests", "exit_code"):
         return False
     # Results are counted only on a clean copy of a commit, on a machine that has a name.

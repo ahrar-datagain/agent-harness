@@ -96,6 +96,23 @@ class Steps:
         os.mkdir(group := f"{self.group}/work/step-{self.count}")
         return group
 
+    def usage(self) -> dict[str, int]:
+        """CPU time of the command and all its children. Size memory for the whole service, including setup."""
+        used: dict[str, int] = {}
+        try:
+            with open(f"{self.group}/work/step-{self.count}/cpu.stat") as stream:
+                used["cpu_us"] = int(
+                    dict(line.split() for line in stream)["usage_usec"]
+                )
+        except OSError, ValueError, KeyError:
+            pass  # Missing counters are reported as null, never zero.
+        try:
+            with open(f"{self.group}/memory.peak") as stream:
+                used["peak_bytes"] = int(stream.read())
+        except OSError, ValueError:
+            pass  # Older kernels have no memory.peak.
+        return used
+
     def empty(self) -> bool:
         return b"populated 0" in os.pread(self.events, 4096, 0).splitlines()
 
@@ -175,6 +192,7 @@ def main() -> int:
     os.write(kept, b" " * RECORD_SIZE)
     os.fsync(kept)
     ran = 0.0
+    usage: dict[str, int] = {}
 
     def record(
         outcome: str,
@@ -190,6 +208,7 @@ def main() -> int:
             "ran_s": round(ran, 3),
             "looked": looked,
             "over": over,
+            **usage,
         }
         os.pwrite(kept, json.dumps(row).encode().ljust(RECORD_SIZE), 0)
 
@@ -229,6 +248,7 @@ def main() -> int:
             record("not_started", reason=how)
         return 1
     ran = time.monotonic() - began
+    usage = steps.usage()
     more = how == "finished" and bool(job["after"])
     record(how, code, over=not more)
     if not more:

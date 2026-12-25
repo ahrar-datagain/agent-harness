@@ -67,7 +67,7 @@ SETTINGS: Final = (
     "pause_file",
     "end",
 )
-# The only one that can be left out. A machine that says `false` takes no part in a set that is shared out to several.
+# Optional. A machine that says `false` takes no part in a set that is shared out to several.
 SHARED: Final = "shared_sets"
 # And this one: words for what this machine has that not every one has, such as a small database. A run asks for them.
 CAN: Final = "can"
@@ -219,11 +219,6 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
     )
 
 
-def lacks(config: paths.HarnessPaths, needs: Collection[str]) -> list[str]:
-    """What of this the machine doesn't say that it can."""
-    return sorted({*needs} - ceiling(config).can) if needs else []
-
-
 def _idle(cores: int, kept: float) -> float:
     """The processors that a run and an idle reserve need. All of a machine are never idle, so some have to be over."""
     return cores + kept + NOISE if kept else cores
@@ -261,12 +256,14 @@ def paused(config: paths.HarnessPaths) -> bool:
         return error.code != "room_not_set"
 
 
-def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
+def look(
+    config: paths.HarnessPaths, size: Size = LEAST, needs: Sequence[str] = ()
+) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
     full = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state)}  # fmt: skip
     try:
-        return Room(config).view(size) | full
+        return Room(config, needs=needs).view(size) | full
     except HarnessError as error:
         if error.code != "room_not_set":
             raise
@@ -454,6 +451,7 @@ class Room:
         *,
         services: Services | None = None,
         read: Callable[[Path, Sequence[Run]], Reading] | None = None,
+        needs: Sequence[str] = (),
     ) -> None:
         if sys.platform != "linux":
             raise HarnessError("room_no_manager", detail={"reason": "not_linux"})
@@ -464,6 +462,7 @@ class Room:
             files.ensure_private_dir(self.folder / name, base=config.state)
         self.runs = self.folder / "runs"
         self.config, self.given = config, (services, read)
+        self.needs = frozenset(needs)
         self.unsettled: HarnessError | None = None
         self.settle()
 
@@ -481,6 +480,8 @@ class Room:
 
     def _possible(self, size: Size, folder: Path) -> None:
         """Refuse what this machine could never give, so that nobody waits for it."""
+        if missing := self.needs - self.limits.can:
+            raise HarnessError("machine_lacks", detail={"word": min(missing)})
         if not folder.is_dir():
             raise HarnessError("room_no_such_folder", paths=[folder])
         most = self.limits.size

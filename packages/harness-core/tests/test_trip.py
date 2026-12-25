@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from harness_core import content, paths, room, trip
+from harness_cli import room as cli
+from harness_core import anywhere, content, machines, paths, results, room, trip
 from harness_core.errors import HarnessError
 from harness_core.room import Reading, Room
 from harness_core.run_service import (
@@ -138,15 +139,18 @@ class World:
         self.git("add", "-A")
         self.git("commit", "-qm", "x")
 
-    def go(self, script: str, how: str = "whole", **more: Any) -> trip.Arrival:
+    def machine(self, how: str) -> trip.Machine:
         relay = (sys.executable, "-I", str(self.base / "relay.py"))
-        machine = trip.Machine(
+        return trip.Machine(
             (*relay, str(self.cut), how, str(self.count)),
             sys.executable,
             self.uv,
             str(self.there),
             shell=self.shell,
         )
+
+    def go(self, script: str, how: str = "whole", **more: Any) -> trip.Arrival:
+        machine = self.machine(how)
         options: dict[str, Any] = {
             "may": lambda: machine,
             "size": Size(1, GIB // 4, 0),
@@ -281,6 +285,27 @@ def test_a_whole_trip(
     assert short.startswith("/dev/shm/harness-" if in_memory else "/var/tmp/harness-")
 
 
+def test_only_a_capable_machine_runs_and_returns_even_a_failed_checks_files(
+    world: World,
+) -> None:
+    out = world.base / "got"
+    command = 'cd "$HARNESS_OUT" && mkdir sub && cp /dev/null sub/empty && echo hello >log && ln -s / missing && exit 5'
+    refused = world.go(command, can=["copies"], back=out)
+    assert ended(refused) == ("not_started", "machine_lacks")
+    assert not out.exists() and "content" not in world.heard
+    paths.resolve().host_toml.write_text(
+        ROOM.replace("end =", 'can = ["copies"]\nend =')
+    )
+    ran = world.go(command, can=["copies"], back=out)
+    assert ran.outcome.exit_code == 5 and ran.brought and not ran.back
+    assert ran.outcome.cpu_us and ran.outcome.cpu_us > 0
+    if Path("/sys/fs/cgroup/user.slice/memory.peak").exists():
+        assert ran.outcome.peak_bytes and ran.outcome.peak_bytes > 0
+    assert (out / "log").read_text() == "hello\n"
+    assert (out / "sub/empty").is_file() and not (out / "missing").is_symlink()
+    assert world.nothing_left()
+
+
 # --- one case for each moment at which a side can go. The moments are in docs/room.md ---------------------------------
 
 
@@ -330,10 +355,10 @@ def untried(*numbers: int) -> list[Said]:
 def result(how: str = "finished", reason: str = "", **more: Any) -> Said:
     outcome = FINE if how == "finished" else OTHER | {"outcome": how}
     text = ONE_TEST if how not in EARLY else ""
-    keys = ("tests", "beside", "tools", "prepare")
+    keys = ("tests", "beside", "tools", "prepare", "back")
     other = {key: more.pop(key) for key in keys if key in more}
     end, none = outcome | {"reason": reason} | more, list[Any]()
-    said = {"outcome": end, "changed": none, "tests": text, "tools": none, "prepare": none}  # fmt: skip
+    said = {"outcome": end, "changed": none, "tests": text, "tools": none, "prepare": none, "back": ""}  # fmt: skip
     said |= other
     return b"r", json.dumps(said).encode()
 
@@ -509,6 +534,71 @@ class Talk:
             size=Size(1, 1, 0), purpose="check", limit=1, wait=1,
             tests=True, count=count, stop=self.stop, **more,
         )  # fmt: skip
+
+
+def test_files_require_a_whole_archive_and_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "got"
+    broken = (b"f", b"not an archive")
+    for messages in ([CONTENT, result()], [CONTENT, broken, result()]):
+        done = Talk(monkeypatch, messages).go(0, back=out)
+        assert done.back and done.outcome.outcome == "incomplete"
+        assert not out.exists()
+    lost = Talk(monkeypatch, [CONTENT, broken, CLOSED]).go(0, back=out)
+    assert ended(lost) == ("lost", "connection_closed")
+    assert not lost.brought and not out.exists()
+
+
+@pytest.mark.parametrize("purpose", ["check", "release"])
+def test_auto_when_the_winner_disappears(
+    world: World, monkeypatch: pytest.MonkeyPatch, purpose: str
+) -> None:
+    """Lose the reply after the command and its files. Only a check may run again."""
+    monkeypatch.chdir(world.repo)
+    targets = {"first": world.machine("half"), "next": world.machine("whole")}
+
+    def all_here(*_: object) -> dict[str, trip.Machine]:
+        return dict(targets)
+
+    def one(_: object, name: str, *args: object, **kw: object) -> trip.Machine:
+        return targets[name]
+
+    def free(names: dict[str, trip.Machine], *_: object) -> dict[str, anywhere.Seen]:
+        return {name: anywhere.Seen("") for name in names}
+
+    monkeypatch.setattr(machines, "unasked", all_here)
+    monkeypatch.setattr(machines, "for_checkout", one)
+    monkeypatch.setattr(anywhere, "look", free)
+    report, out = world.base / "report", world.base / "files"
+    log = world.base / "ran"
+    code = cli.run(
+        [
+            "--on",
+            "auto",
+            "--for",
+            purpose,
+            "--limit",
+            "10s",
+            "--report",
+            str(report),
+            "--bring",
+            str(out),
+            "--",
+            "sh",
+            "-c",
+            f'echo run >> {log}; cp {log} "$HARNESS_OUT/log"',
+        ]
+    )
+    row = results.read_report(report)
+    if purpose == "release":
+        assert (code, row["outcome"], row["brought"]) == (70, "lost", False)
+        assert log.read_text() == "run\n" and not out.exists()
+    else:
+        assert (code, row["machine"], row["brought"]) == (0, "next", True)
+        assert row["went_away"] == {"first": "connection_closed"}
+        assert (out / "log").read_text() == "run\nrun\n"
+    wait_for(world.nothing_left)
 
 
 @pytest.mark.parametrize("name", TALKS)

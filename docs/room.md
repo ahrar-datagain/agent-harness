@@ -306,7 +306,7 @@ harness run --on auto --need small-db --bring out --limit 10m -- sh -c 'run-it >
 ```
 
 **`--need small-db` sends the run only to a machine that says it can do that.** The word is yours. A machine says it in its
-own `[room]`, in the one line that may be missing there beside `shared_sets`:
+own `[room]`. Put this optional line before the final `end = true` line.
 
 ```toml
 can = ["small-db", "copies"]
@@ -315,16 +315,23 @@ can = ["small-db", "copies"]
 A run that needs a word which no machine has is refused at once, with the reason for each machine. Write `can` only when this
 version of the harness is installed: an older one refuses a `[room]` with a line that it doesn't know.
 
-**`--bring FOLDER` brings back what the command writes into the folder `$HARNESS_OUT`**, also if the command failed. All of it
-comes or nothing, up to 512 MB, and `brought` in the report says which. Links stay there. If the run is `lost`, nothing comes.
-It is for one command, so not with `--parts`.
+**`--bring FOLDER` brings back what the command writes into `$HARNESS_OUT`**, even if the command failed.
+Use a new or empty folder. Files appear together after the complete archive and the result arrive.
+Symbolic links stay behind. A lost run leaves no files. The report says `brought: true` only after delivery.
+If delivery fails after a command exited successfully, the run is `incomplete` and exits with 70.
+Use this for a single command without `--parts`.
 
 **A newer check ends the older one of the same thread**, if it has the same command in the same folder and the commit has moved
 on since. Whoever asks the same again no longer reads the first answer. The older one says so and exits with 130.
 
 - Two on the same commit both run. So does everything with `--commit`, `--for hand-in` and `--for release`.
-- `--instead-of NAME` says it yourself: this run ends the one that the same thread has started with the same name, whatever the
-  command and the commit are.
+- Use `--instead-of NAME` to keep separate series of checks. Only checks with that same name, thread, checkout and command
+  replace each other. Preparation steps, requested tools, capabilities and test selection must also match.
+
+For a single command the report includes `cpu_us`, the CPU microseconds used by the command and its children,
+and `peak_bytes`, peak memory charged to the service through the end of the command, including setup.
+Divide `cpu_us` by `ran_s * 1000000` for average cores when `ran_s` is positive. A missing measurement is `null`.
+For a test set, read the counters for each part in `tests.parts`.
 
 The folder there has another name each time. A command that needs it in a variable
 says so itself: `-- sh -c 'PACKS="$PWD/packs" exec uv run --no-sync pytest -q'`.

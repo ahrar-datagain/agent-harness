@@ -59,6 +59,7 @@ _ENDED = {
     "measuring": "what is idle was not measured in that time",
     "tests": "not every test has exactly one result",
     "content_changed": "the command changed files of the commit",
+    "files_missing": "the requested result files did not arrive",
     "not_looked_at": "nobody could look at what it left",
     "before_the_command": "it had not begun",
     "not_all_found": "not all tests could be found",
@@ -254,8 +255,7 @@ def _parser() -> argparse.ArgumentParser:
         "--instead-of",
         type=_word,
         metavar="NAME",
-        help="end the older run that this thread has started with the same name. Without it that is a check of the same command "
-        "in the same folder on an earlier commit, if no --commit is given",
+        help="only replace earlier checks with this name, in addition to matching the command, thread and checkout",
     )
     there.add_argument(
         "--bring",
@@ -325,6 +325,8 @@ def run(argv: Sequence[str]) -> int:
         parser.error(
             "--bring brings back what one command has left, so not with --parts"
         )
+    if args.instead_of and (args.commit is not None or args.purpose != "check"):
+        parser.error("--instead-of is for checks of the current commit")
     if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
         parser.error("name each program with one version")
     if args.parts and not args.tests:
@@ -371,11 +373,25 @@ def run(argv: Sequence[str]) -> int:
             state, me = paths.resolve().state, radar.current_actor().thread_id
             for told in desk.donts(state, me):
                 _say(f"[don't] {told}")
-            about = "" if args.instead_of else content.commit_of(Path.cwd(), "HEAD")
-            with newest.only(paths.resolve(), _name(args, command), about) as mine:
+            repo = content.top(Path.cwd())
+            commit = content.commit_of(repo, args.commit or "HEAD")
+            name = ""
+            if me and args.purpose == "check" and args.commit is None:
+                name = newest.name_of(
+                    me,
+                    str(repo),
+                    command,
+                    args.prepare,
+                    args.tool,
+                    args.need,
+                    args.tests,
+                    args.parts,
+                    args.instead_of,
+                )
+            with newest.only(paths.resolve(), name, commit, stop) as mine:
                 if mine.older:
                     _say("the older run of the same is ended, this one takes its place")
-                done, more = _travel(args, command, size, stop, tell)
+                done, more = _travel(args, command, size, stop, tell, repo, commit)
                 if done.outcome == "cancelled" and mine.taken():
                     _say("a newer run of the same has taken the place of this one")
         else:
@@ -409,27 +425,17 @@ def run(argv: Sequence[str]) -> int:
     return _finish(done)
 
 
-def _name(args: argparse.Namespace, command: list[str]) -> str:
-    """What makes two runs the same. Two that ask about different commits on purpose are not, and a release is ended by nobody."""
-    me = radar.current_actor().thread_id
-    if not me or args.purpose == "release":
-        return ""
-    if args.instead_of:
-        return newest.name_of(me, args.instead_of)
-    if args.commit is not None or args.purpose != "check":
-        return ""
-    return newest.name_of(me, str(content.top(Path.cwd())), command)
-
-
 def _travel(
     args: argparse.Namespace,
     command: list[str],
     size: Size,
     stop: Stop,
     tell: Callable[[str], None],
+    repo: Path,
+    commit: str,
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
-    config, repo = paths.resolve(), content.top(Path.cwd())
+    config = paths.resolve()
     unasked, shared = args.on == machines_.AUTO, args.on == machines_.ALL
     everyone = machines_.unasked(config, repo) if shared or unasked else {}
     machine = everyone.get(machines_.HERE)
@@ -438,7 +444,6 @@ def _travel(
     if args.on == machines_.HERE or shared:
         # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
         trip.forget(config.state / "trips")
-    commit = content.commit_of(repo, args.commit or "HEAD")
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):
         _say("what is not committed does not travel")
@@ -529,12 +534,11 @@ def _travel(
     if came.outcome.reason == "tests_failed":
         _say("a test has failed, though the command returned 0. So this returns 1")
     if came.back:
-        why = f"more than {trip.BACK_MOST >> 20} MB" if came.back == "too_large" else came.back  # fmt: skip
-        _say(f"what it has left in $HARNESS_OUT did not come back ({why})")
+        _say(f"what it has left in $HARNESS_OUT did not come back ({came.back})")
     if not came.outcome.removed:
         _say("no word that its folder there was removed. The next run there clears it.")
     return came.outcome, {
-        "machine": args.on,
+        "machine": args.on or machines_.AUTO,
         "commit": commit,
         "tree": tree,
         "command": command,
@@ -543,11 +547,7 @@ def _travel(
         "tools": came.tools,
         "prepare": came.prepare,
         "temp_in_memory": args.temp_in_memory,
-        **(
-            {"brought": not came.back and not came.outcome.never_began}
-            if args.bring
-            else {}
-        ),  # fmt: skip
+        **({"brought": came.brought} if args.bring else {}),
         **({"machines": ends} if shared else {}),
         **({"went_away": left} if left else {}),
     }

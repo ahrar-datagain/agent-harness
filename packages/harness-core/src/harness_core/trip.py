@@ -15,6 +15,7 @@ too long, or finds the line closed, takes the other for gone, and the run ends w
 
 import base64
 import fcntl
+import gzip
 import hashlib
 import importlib.metadata
 import io
@@ -43,7 +44,7 @@ from typing import Any, Final
 from harness_core import content, disk_said, fs, parts, paths, results, tools, workplace
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
-from harness_core.room import Room, lacks
+from harness_core.room import Room
 from harness_core.room import look as look_here
 from harness_core.run_service import (
     GIB,
@@ -86,9 +87,7 @@ _ANSWER: Final = {
 _CHANGED: Final = "machine_settings_changed"
 TAKEN: Final = "taken_elsewhere"  # Another machine had room first, and has the run.
 NOT_SHARED: Final = "room_not_for_shared_sets"
-LACKS: Final = "machine_lacks"  # A word in `can` of its [room] that this run needs.
 OUT: Final = "HARNESS_OUT"  # The folder whose files come back.
-BACK_MOST: Final = 512 << 20
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 # On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
 # another file system, though nobody has asked for either.
@@ -195,6 +194,7 @@ class Arrival:
     prepare: Sequence[Mapping[str, Any]] = ()
     back: str = ""
     """Why the files that the command has left did not come back. Empty if they did, or nobody asked for them."""
+    brought: bool = False
 
 
 class Gone(Exception):
@@ -603,14 +603,19 @@ def travel(
                     raise ValueError
                 if not results.ready(ready, outcome):
                     raise ValueError
-            if back and not answer["back"]:
-                files.unpack()
             removed = False
             with suppress(Gone):
                 line.send(b"k")
             with suppress(Gone):
                 # Also when we have closed our side, to cancel it.
                 removed = line.receive(_REPLY_S)[0] == b"d"
+            if (
+                back
+                and not answer["back"]
+                and not outcome.never_began
+                and outcome.outcome not in ("lost", "cancelled")
+            ):
+                files.unpack()
     except Gone as gone:
         so_far = shown.judge() if shown.rows else None
         why = kept or f"connection_{gone}"
@@ -620,10 +625,13 @@ def travel(
         return Arrival(done, tests=so_far)
     finally:
         files.close()
+    wrong = answer["back"] or files.wrong
     arrival = partial(
-        Arrival, tools=had, prepare=ready, back=answer["back"] or files.wrong
+        Arrival, tools=had, prepare=ready, back=wrong, brought=files.brought
     )
     outcome = replace(outcome, removed=removed)
+    if wrong and outcome.outcome == "finished" and not outcome.exit_code:
+        outcome = replace(outcome, outcome="incomplete", reason="files_missing")
     changed += tuple(sorted(shown.changed - {*changed}))
     if outcome.reason == "comparison_failed" and changed:
         outcome = replace(outcome, reason="content_differs")
@@ -663,24 +671,37 @@ class Back:
 
     def __init__(self, goes: Path | None) -> None:
         self.goes, self.wrong = goes, ""
-        self.pack = tempfile.TemporaryFile() if goes else None
+        self.pack: io.BufferedRandom | None = None
+        self.brought = False
 
     def take(self, block: bytes) -> None:
-        if self.pack and not self.wrong:
+        if self.goes and not self.wrong:
             try:
+                if self.pack is None:
+                    self.goes.parent.mkdir(parents=True, exist_ok=True)
+                    self.pack = tempfile.TemporaryFile(dir=self.goes.parent)
                 self.pack.write(block)
             except OSError as error:
                 self.wrong = type(error).__name__
 
     def unpack(self) -> None:
-        if not self.pack or not self.goes or self.wrong or not self.pack.tell():
+        if not self.goes or self.wrong:
             return
-        self.pack.seek(0)
+        if not self.pack:
+            self.wrong = "missing_archive"
+            return
         try:
-            self.goes.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(fileobj=self.pack, mode="r:gz") as tar:
-                tar.extractall(self.goes, filter="data")
-        except (OSError, tarfile.TarError) as error:
+            self.pack.seek(0)
+            with tempfile.TemporaryDirectory(dir=self.goes.parent) as stage:
+                with gzip.GzipFile(fileobj=self.pack, mode="rb") as raw:
+                    with tarfile.TarFile(fileobj=raw, stream=True) as tar:
+                        tar.extractall(stage, filter="data")
+                    # Also check the gzip trailer. The tar may end before it.
+                    while raw.read(1 << 16):
+                        pass
+                os.rename(stage, self.goes)
+                self.brought = True
+        except (OSError, EOFError, tarfile.TarError) as error:
             self.wrong = type(error).__name__
 
     def close(self) -> None:
@@ -704,14 +725,17 @@ class _Blocks(io.RawIOBase):
 
 def _send_back(line: Line, out: Path) -> str:
     """The files in there, or why they don't go. No link leads out of it, and nothing else is sent than files and folders."""
-    names = [one for one in sorted(out.rglob("*")) if not one.is_symlink() and (one.is_file() or one.is_dir())]  # fmt: skip
-    if sum(one.stat().st_size for one in names if one.is_file()) > BACK_MOST:
-        return "too_large"
+
+    def ordinary(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        return info if info.isfile() or info.isdir() or info.islnk() else None
+
     try:
+        if not out.is_dir(follow_symlinks=False):
+            return "output_folder_missing"
         with io.BufferedWriter(_Blocks(line), 1 << 16) as stream:
             with tarfile.open(fileobj=stream, mode="w|gz", compresslevel=1) as tar:
-                for one in names:
-                    tar.add(one, str(one.relative_to(out)), recursive=False)
+                for one in out.iterdir():
+                    tar.add(one, one.name, filter=ordinary)
     except (OSError, tarfile.TarError) as error:
         return type(error).__name__
     return ""
@@ -794,9 +818,7 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
             tools.first(
                 [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
             )
-            if missing := lacks(paths.resolve(), job["can"]):
-                raise HarnessError(LACKS, detail={"word": missing[0]})
-            return look_here(paths.resolve(), Size(*job["look"]))
+            return look_here(paths.resolve(), Size(*job["look"]), job["can"])
         except HarnessError as error:
             # A Mac gives nothing to runs, and its disk can be full all the same.
             full = disk_said.told(paths.resolve(), keep=False)
@@ -914,8 +936,6 @@ def _run(
     """
     uv = Path.home() / Path(job["uv"]).expanduser()
     # Nobody waits for a place on a machine that lacks one of them.
-    if missing := lacks(paths.resolve(), job["can"]):
-        raise HarnessError(LACKS, detail={"word": missing[0]})
     had = [tools.find(paths.resolve(), name) for name in job["tools"]]
     env = {
         "PATH": tools.first(had, f"{uv.parent}:/usr/local/bin:/usr/bin:/bin"),
@@ -953,7 +973,7 @@ def _run(
     ) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
-            done = Room(paths.resolve()).run(
+            done = Room(paths.resolve(), needs=job["can"]).run(
                 Ask(work, own, size, purpose, wait, label),
                 stop=stop,
                 tell=lambda reason: line.send(b"s", reason.encode()),

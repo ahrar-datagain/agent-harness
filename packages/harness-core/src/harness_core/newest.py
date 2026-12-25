@@ -1,77 +1,69 @@
-"""A newer check of the same thread ends its older one: whoever asks the same again no longer reads the first answer.
+"""Cancel earlier checks of the same command, worktree and agent when the commit changes.
 
-Each run says in a file of its name which process it is. The next one with this name reads that, takes its place there and asks
-the older one to stop. Nothing is ended that is not the very process that wrote it down."""
+Checks of one commit hold the same file open. Replacing it unlinks the old file, so every earlier
+check can notice even if the new check has already finished. Each caller stops only its own work.
+"""
 
+import fcntl
 import hashlib
 import json
 import os
-import signal
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager, suppress
-from pathlib import Path
-from typing import Final
+import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 
 from harness_core import files, paths
-from harness_core.errors import HarnessError
-
-_PROC: Final = Path("/proc")
+from harness_core.run_service import Stop
 
 
-def name_of(thread: str, *parts: str | Sequence[str]) -> str:
-    """The same for the same thread that asks the same. Nobody can read the command out of it."""
-    said = json.dumps([thread, *(one if isinstance(one, str) else [*one] for one in parts)])  # fmt: skip
-    return hashlib.sha256(said.encode()).hexdigest()[:32]
-
-
-def _began(pid: int) -> str:
-    """When a process began, by the clock of the machine. With its number that names it for good. Empty if it is gone."""
-    with suppress(OSError):
-        row = (_PROC / str(pid) / "stat").read_text().rpartition(")")[2].split()
-        return "" if row[0] in "ZX" else row[19]
-    return ""
-
-
-def _read(at: Path) -> tuple[int, str, str]:
-    with suppress(OSError, ValueError, TypeError):
-        pid, began, about = json.loads(at.read_text())
-        if type(pid) is int and isinstance(began, str) and isinstance(about, str):
-            return pid, began, about
-    return 0, "", ""
+def name_of(thread: str, *parts: object) -> str:
+    """Keep the arguments themselves out of the state folder."""
+    return hashlib.sha256(json.dumps([thread, *parts]).encode()).hexdigest()
 
 
 class Mine:
-    """The place of this run. `older` says whether another one had to go for it."""
-
-    def __init__(self, at: Path | None, older: bool = False) -> None:
-        self.at, self.older = at, older
+    def __init__(self, fd: int = -1, older: bool = False) -> None:
+        self.fd, self.older = fd, older
 
     def taken(self) -> bool:
-        """Whether a newer run has it now."""
-        return self.at is not None and _read(self.at)[0] not in (0, os.getpid())
+        return self.fd >= 0 and not os.fstat(self.fd).st_nlink
 
 
 @contextmanager
-def only(config: paths.HarnessPaths, name: str, about: str = "") -> Generator[Mine]:
-    """Take the place of an older run with this name. Without a name, or if nothing can be written, it is a run like any other.
+def only(
+    config: paths.HarnessPaths, name: str, commit: str, stop: Stop
+) -> Generator[Mine]:
+    """Only registration and cleanup take the lock. A slow check never holds up its replacement."""
+    if not name:
+        yield Mine()
+        return
+    folder = files.ensure_private_dir(
+        config.state / "room" / "newest", base=config.state
+    )
+    at, lock = folder / name, folder / "lock"
+    with files.exclusive_lock(lock):
+        held = files.lock_is_held(at, or_shared=True)
+        older = held and at.read_bytes() != commit.encode()
+        if older or not held:
+            files.atomic_write(at, commit.encode(), durable=False)
+        fd = os.open(at, os.O_RDONLY | os.O_NOFOLLOW)
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    mine, done = Mine(fd, older), threading.Event()
 
-    With `about` it goes only if it was about something else. Who asks the same of the same commit wants both answers."""
-    mine = Mine(None)
-    with suppress(HarnessError, OSError):
-        if name and (began := _began(os.getpid())):
-            folder = files.ensure_private_dir(config.state / "room" / "newest", base=config.state)  # fmt: skip
-            at = folder / name
-            with files.exclusive_lock(folder / "lock"):
-                pid, was, before = _read(at)
-                files.atomic_write(at, json.dumps([os.getpid(), began, about]).encode(), durable=False)  # fmt: skip
-                older = pid not in (0, os.getpid()) and bool(was) and _began(pid) == was
-                older = older and (not about or about != before)
-                if older:
-                    os.kill(pid, signal.SIGTERM)
-            mine = Mine(at, older)
+    def watch() -> None:
+        while not done.wait(0.25):
+            if mine.taken():
+                stop.set()
+                return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
     try:
         yield mine
     finally:
-        with suppress(HarnessError, OSError):
-            if mine.at and not mine.taken():
-                mine.at.unlink(missing_ok=True)
+        done.set()
+        watcher.join()
+        os.close(fd)
+        with files.exclusive_lock(lock):
+            if not files.lock_is_held(at, or_shared=True):
+                at.unlink(missing_ok=True)
