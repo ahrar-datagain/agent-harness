@@ -1558,7 +1558,7 @@ def _bring_words(config: paths.HarnessPaths, record: Record) -> None:
     record["words"] = "nobody has tried yet"
     try:
         now = time.time()
-        if said := words.leaving(*(config.state, record["thread"], here(config), now)):
+        if said := words.leaving(config.state, record["thread"], now):
             environment = record["there_environment"]
             same = environment == record["environment"]
             name = record["machine"] if same else _machine_of(config, environment)

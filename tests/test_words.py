@@ -1195,7 +1195,7 @@ def test_the_same_address_again_does_not_count_anything_twice(lead: World) -> No
     lies = state / "words/arrived"
     lies.mkdir(parents=True)
     lead.use("b")
-    list_ = words.leaving(lead.config.state, record["there"], "b", time.time())
+    list_ = words.leaving(lead.config.state, record["there"], time.time())
     lead.use("a")
     about = {"move": "m2", "there": "t1", "words": list_, "at": time.time()}
     (lies / "m2.json").write_text(json.dumps(about))
@@ -1285,7 +1285,7 @@ def test_what_needed_nothing_over_there_is_not_open_again_after_the_way_back(
     lead.use("b")
     [name] = [noted(lead, there)["names"][word] for word in noted(lead, there)["bare"]]
     words.note(lead.config.state, there, [name], nothing=True)
-    list_ = words.leaving(lead.config.state, there, "b", time.time())
+    list_ = words.leaving(lead.config.state, there, time.time())
     lead.use("a")
     lies = lead.config.state / "words/arrived"
     lies.mkdir()
@@ -1316,7 +1316,8 @@ def test_a_line_that_breaks_leaves_the_list_open_here_until_it_has_arrived(
     monkeypatch.setattr(move, "ask", deaf)
     record = lead.go()
     assert (record["stage"], record["words"]) == ("done", "no line")
-    assert "The colour" in "\n".join(words.render(noted(lead)))
+    said = "\n".join(words.render(noted(lead), full=True))
+    assert "The colour" in said and "Make it blue\nand not green" in said
     monkeypatch.setattr(move, "ask", ask)
     [record] = move.bring_to_an_end(lead.config)
     assert record["words"] == "" and move.records(lead.config)[0]["words"] == ""
@@ -1356,7 +1357,9 @@ def test_until_somebody_clicks_the_words_are_set_aside_again_and_again(
     about = {"threadId": "t1", "environmentId": "env-b", "projectId": record["project_id"]}  # fmt: skip
     assert lead.t3("a", "threadHandoff.start", about)["_tag"] == "Success"
     lead.clear("a", "t1")
-    texts = words.leaving(lead.config.state, "t1", "a", time.time())["texts"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(words, "_t3", lambda: pytest.fail("T3 was asked after that"))
+        texts = words.leaving(lead.config.state, "t1", time.time())["texts"]
     assert len(texts) == 4 and "no longer has" not in str(texts)
     [record] = move.bring_to_an_end(lead.config)
     assert (record["stage"], record["words"]) == ("done", "")
