@@ -46,6 +46,7 @@ from harness_core import (
     neighbours,
     paths,
     radar,
+    t3_runs,
     work,
 )
 from harness_core.actor import Actor
@@ -4185,15 +4186,15 @@ def test_the_wait_for_t3_ends_whatever_else_it_sends(world: World) -> None:
 
 def test_a_store_that_t3_keeps_for_a_moment_is_asked_again(world: World) -> None:
     world.thread(world.project("shop", "api"))
-    real, busy = move.seen, [1, 1, 1]
+    real, busy = t3_runs.table_reader, [1, 1, 1]
 
-    def seen(thread: str) -> dict[str, Any]:
+    def reader(*args: Any, **how: Any) -> Any:
         if busy and world.row("a", "t1").get("handoff"):
             busy.pop()
             raise HarnessError("t3_run_source_busy")
-        return real(thread)
+        return real(*args, **how)
 
-    world.patch.setattr(move, "seen", seen)
+    world.patch.setattr(t3_runs, "table_reader", reader)
     works(Path(world.go()["arrived"]["folder"]))
     assert not busy
 
