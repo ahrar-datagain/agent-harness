@@ -707,8 +707,15 @@ def _printed(folder: Path) -> str:
             text = log.read().decode(errors="replace")
     except OSError:
         return ""
+    from harness_core import credential_text
+
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
-    return line(next((one for one in reversed(text.splitlines()) if one.strip()), ""))
+    lines = [one for one in text.splitlines() if one.strip()]
+    last, text = "".join(lines[-1:]), "\n".join(lines)
+    # What it is may stand in the line before, as after a question for a password. So the last line is not judged alone.
+    if any(one.end > len(text) - len(last) for one in credential_text.find(text)):
+        return HIDDEN
+    return line(last)
 
 
 def _promised(path: str) -> str:

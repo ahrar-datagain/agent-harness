@@ -360,6 +360,15 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
     return ""
 
 
+def _beside(what: str, ask: Callable[[], str]) -> str:
+    """What one of those that come along says. One that fails takes nothing from the others, and is named."""
+    try:
+        return ask()
+    except Exception as exc:
+        print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
+        return ""
+
+
 def hook() -> None:
     """These events can supply context only. Omit untrusted values from it."""
     event = sys.argv[2]
@@ -394,9 +403,10 @@ def hook() -> None:
 
         payload, state = cast(dict[str, Any], data), Path(sys.argv[3]).parent
         shared_wake.at_event(state)
-        said = migration_view.at_event(event, payload, state)
+        said = _beside("Migrations", lambda: migration_view.at_event(event, payload, state))  # fmt: skip
         # After an edit Antigravity can take no text.
-        others = neighbours.at_event(payload, state, not acp or event != "PostToolUse")
+        tells = not acp or event != "PostToolUse"
+        others = _beside("Other threads", lambda: neighbours.at_event(payload, state, tells))  # fmt: skip
         # Claude has a hook of its own for this after every step. Codex has this one after an edit.
         waits = ""
         if os.environ.get("T3CODE_THREAD_ID") and (
@@ -406,7 +416,7 @@ def hook() -> None:
         ):
             from harness_core import waiting
 
-            waits = waiting.at_event(event, payload, state)
+            waits = _beside("Waiting messages", lambda: waiting.at_event(event, payload, state))  # fmt: skip
         message = "\n\n".join(filter(None, (message, said, others, waits)))
     if message or acp:
         from harness_core import inbox
