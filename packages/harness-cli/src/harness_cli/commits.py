@@ -41,13 +41,21 @@ def _went(row: dict[str, Any]) -> str:
     for where, lost in (("here", said.get("damaged")), ("there", said.get("there"))):
         if lost:
             text += f". Git can't read {len(lost)} {where}, such as {lost[0]}"
+    if odd := said.get("odd"):
+        text += (
+            f". {len(odd)} can't go because of a sign in the name that nobody sees, such as {odd[0]}. "
+            "With another name it goes"
+        )
     return f"{text}. {doubt}" if (doubt := said.get("doubt")) else text
 
 
 def _bad(row: dict[str, Any]) -> bool:
     said = row.get("said", {})
     return any(
-        (row.get("why"), "away" in row, *map(said.get, ("damaged", "there", "doubt")))
+        (
+            *(row.get("why"), "away" in row),
+            *map(said.get, ("damaged", "there", "odd", "doubt")),
+        )
     )
 
 
@@ -161,6 +169,10 @@ def run(argv: Sequence[str]) -> int:
         return _place(config, args.json)
     if not place:
         print(_NOT_SET)
+        return 1
+    if not neighbours.name_here(config.state):
+        # It can be the place itself, so nothing is said of where its commits go.
+        print(f"The commits of all machines go to {place.name}. Now {shared.NO_NAME}.")
         return 1
     if args.do == "send":
         rows = shared_send.now(config, place)

@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Final, cast
 
 from harness_core import (
-    damaged_names,
     files,
     machines,
     own_changes,
     paths,
+    screen,
     shared,
     shared_git,
 )
@@ -90,7 +90,8 @@ def _visit(
     if not machines.may_have(config, place.name, main):
         raise No(f"{place.name} may not have it by the settings here")
     # One name that Git can't read holds up no other one. It is said, so that nobody takes it for deleted.
-    goes, damaged, doubt = shared.listed(main, *shared.GOES, decides=True)
+    found, damaged, doubt = shared.listed(main, *shared.GOES, decides=True)
+    goes = {ref: oid for ref, oid in found.items() if shared.goes(ref)}
     clones = {digest(str(one)): folder for one, folder in repos.items()}
     asked: Row = {
         "repo": shared.about(main),
@@ -129,7 +130,8 @@ def _visit(
             raise No(f"{other} holds the same repository, and that one goes")
         if no := shared.refused(place.name, said):
             raise no
-        return _plain(said) | {"damaged": _shown(damaged), "doubt": doubt}
+        odd = _shown(found.keys() - goes.keys())
+        return _plain(said) | {"damaged": _shown(damaged), "odd": odd, "doubt": doubt}
     finally:
         late.cancel()
         finish_group(line)
@@ -149,18 +151,25 @@ def _plain(said: Row) -> Row:
 
 
 def _shown(names: Iterable[object]) -> list[str]:
-    """Names for a line that people read. One that can hold a secret is only counted."""
-    return sorted(
-        damaged_names.shown(shared.plain(one)) or "one that is not shown"
-        for one in names
-    )
+    """Names for a line that people read."""
+    return sorted(screen.name(str(one).removeprefix("refs/heads/")) for one in names)
 
 
 # --- what was sent, and how it went ------------------------------------------------------------------------------------
 
 
-def _due(row: Row, mark: str, now: float) -> bool:
-    """Whether a repository goes now. One that the place refused goes again after a while, whatever is new in it."""
+def _may(config: paths.HarnessPaths) -> str:
+    """The same as long as nobody changes which machine may have what. `may_have` would ask Git for each repository."""
+    rows = machines.load(config)
+    return digest({name: row.get(machines.NOT_HERE) for name, row in rows.items()})
+
+
+def _due(row: Row, mark: str, may: str, now: float) -> bool:
+    """Whether a repository goes now. One that the place refused goes again after a while, whatever is new in it.
+
+    If other machines may have it now, the place has to know that, also without anything new."""
+    if row.get("may") != may:
+        return not _rests(row, now)
     if row.get("why") and not row.get("tries"):
         return not 0 <= now - row["at"] < REFUSED_S
     return not _rests(row, now) and (bool(row.get("tries")) or row.get("sign") != mark)
@@ -183,11 +192,11 @@ def go(
     """Send what is new, and write down how it went. Returns that by repository. With `all_` everything goes now, also what
     is to wait."""
     now, kept = time.time(), shared.kept(config, "sent.json")
-    marks = {store: sign(store) for store in repos}
+    marks, may = {store: sign(store) for store in repos}, _may(config)
     due = [
         store
         for store, mark in marks.items()
-        if all_ or _due(kept.get(str(store), {}), mark, now)
+        if all_ or _due(kept.get(str(store), {}), mark, may, now)
     ]
     if not due or not all_ and _rests(kept.get(LINE, {}), now):
         return {}
@@ -195,7 +204,7 @@ def go(
     def one(store: Path) -> Row:
         main = repos[store]
         row: Row = {"at": time.time(), "sign": marks[store], "name": main.name}
-        row["folder"] = str(main)
+        row |= {"folder": str(main), "may": may}
         tries = kept.get(str(store), {}).get("tries", 0) + 1
         try:
             return row | {"said": visit(config, place, store, repos)}

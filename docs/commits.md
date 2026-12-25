@@ -75,10 +75,11 @@ to the place is checked like any other.
 not_here = ["~/Documents/shop"]
 ```
 
-Then nothing of it goes there, also not by way of the place: with each visit a machine says who may have the project by its own
-settings. Without the word, or with an empty list, every machine in `[machines]` may have everything. A folder that is not
-there keeps nothing away, and `harness machines` names it. `checkouts` is something else: which projects may run something on
-that machine with `harness run --on`.
+Then nothing of it goes there, also not by way of the place: with each visit a machine says who may have the project by its
+own settings. A change of that goes to the place by itself, also without a new commit. What the place has already stays
+there. So if the place itself is not to have the project any more, remove its names there. Without the word, or with an empty
+list, every machine in `[machines]` may have everything. A folder that is not there keeps nothing away, and `harness
+machines` names it. `checkouts` is something else: which projects may run something on that machine with `harness run --on`.
 
 ## When it goes
 
@@ -110,8 +111,10 @@ what was before.
 | Two machines come at the same time | The second one waits up to a minute, and then tries again after 30 seconds. Their names never meet |
 | The place is restarted in the middle | What was before has its name already. The next visit brings the rest |
 | Its disk has less than 5 GB free | It takes nothing and says so |
+| A machine was started anew and sends several projects at once | One secret is left for all of them, and each comes again with it. Whoever loses it within 20 seconds gets the next one with the next try, after 30 seconds |
 | The place can't sign in to a machine | It takes nothing from that one and says why. It tries again as if it had been away |
-| The file of a branch is damaged | All other branches go. This one is named, and it is not taken for deleted |
+| The file of a branch is damaged, or a file beside the branches has a name that Git does not allow (`main 2`) | All other branches go. This one is named, and it is not taken for deleted |
+| The name of a branch has a sign in it that nobody sees, or that is no text | All other branches go. This one is named with that sign spelled out, and goes once somebody has given it another name |
 | A name at the place is damaged | Git takes nothing into that repository until it is repaired. That is said with the name, and all other repositories go on |
 | A repository is damaged in another way, on either side | That one stays behind with the reason, and all others go on |
 | The repository is no project of T3 there | It is named, and asked for again after an hour, or at once with `harness commits send` |

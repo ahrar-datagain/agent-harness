@@ -109,16 +109,22 @@ def _only_one_clone(
 
 def _names(who: str, said: object, *, damaged: bool = False) -> dict[Name, str]:
     """What the other machine has, by the name here. Whatever is no such name refuses all of it: then the two don't
-    understand each other, and a list with a hole would look as if something was deleted."""
+    understand each other, and a list with a hole would look as if something was deleted.
+
+    With `damaged` it is left out. A file beside the branches can be called as no branch is, and then nothing here has that
+    name either."""
     found: dict[Name, str] = {}
     if isinstance(said, dict):
         for local, oid in cast(dict[str, object], said).items():
             kind = shared.local(local)
             name = kind and shared.named(str(Name(who, *kind)))
             number = isinstance(oid, str) and (damaged or OID.fullmatch(oid))
-            if not name or not isinstance(oid, str) or not number:
+            if not kind or not isinstance(oid, str) or not number:
                 break
-            found[name] = oid
+            if name:
+                found[name] = oid
+            elif not damaged:
+                break
         else:
             return found
     raise No("the list of names can't be read")
@@ -174,7 +180,8 @@ def _take(
     doubt: object,
 ) -> Row:
     last, line = has(main, who), shared.published(main)
-    # A name that is damaged here is left as it is. A person has to see it, and all others go on.
+    # A name that is damaged here is left as it is. A person has to see it. If something is to be fetched, Git refuses all of
+    # it until then.
     wants = {name: oid for name, oid in wants.items() if str(name) not in last.damaged}
     moved = [name for name, oid in wants.items() if last.now.get(name, oid) != oid]
     gone = [name for name in last.now if name not in wants and name not in damaged]

@@ -219,6 +219,13 @@ class World:
     def secret(self, who: Machine) -> dict[str, Any]:
         return shared.kept(who.config, "secret.json")
 
+    def later(self) -> None:
+        """As if the last secrets had been left some time ago."""
+        kept = shared.kept(self.a.config, "secrets.json")
+        for left in kept.values():
+            left["at"] -= shared.JUST_S
+        shared.keep(self.a.config, "secrets.json", kept)
+
     def introduce(self) -> None:
         """As after a first visit of each, so that the next one is the only one."""
         for one in (self.b, self.c):
@@ -270,6 +277,7 @@ def test_a_commit_is_there_and_nobody_is_disturbed(world: World) -> None:
             "done": 2,
             "names": 2,
             "damaged": [],
+            "odd": [],
             "there": [],
             "doubt": "",
         }
@@ -508,6 +516,52 @@ def test_a_damaged_name_is_said_and_holds_up_no_other_one(
     assert "Git can't read 1 there" in capsys.readouterr().out
 
 
+def test_a_file_that_is_no_branch_holds_up_no_other_one(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file manager or a backup leaves a second copy beside a branch, under a name that Git does not allow."""
+    a, b = world.a, world.b
+    world.send()
+    (b.repo / ".git/refs/heads/main 2").write_text(b.git("rev-parse", "HEAD") + "\n")
+    new = b.commit("two")
+    assert world.send()["said"]["damaged"] == ["main 2"]
+    assert a.names() == {"refs/shared/b/heads/main": new}
+    assert commits.run([]) == 1
+    assert "Git can't read 1 here, such as main 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("a\u200db", "a\\u200db"),
+        ("a\u00a0b", "a\\xa0b"),
+        ("a\u2028b", "a\\u2028b"),
+        ("a\udcffb", "a\\xffb"),
+    ],
+)
+def test_a_branch_with_a_sign_that_nobody_sees_holds_up_no_other_one(
+    world: World, capsys: pytest.CaptureFixture[str], name: str, shown: str
+) -> None:
+    """Git allows it, and nothing at the place could show it. So a person is told, and gives it another name."""
+    a, b = world.a, world.b
+    b.git("switch", "-qc", name)
+    oid = b.commit("one")
+    b.git("branch", "two")
+    said = world.send()["said"]
+    assert said["odd"] == [shown] and not said["damaged"]
+    assert ours(a.names()) == {"refs/shared/b/heads/two": oid}
+    assert commits.run([]) == 1
+    out = capsys.readouterr().out
+    assert (
+        f"1 can't go because of a sign in the name that nobody sees, such as {shown}."
+        in out
+    )
+    b.git("branch", "-m", "three")
+    assert not world.send()["said"]["odd"]
+    assert ours(a.names())["refs/shared/b/heads/three"] == oid
+    assert commits.run([]) == 0
+
+
 @pytest.mark.parametrize("name", ["heads/fix/one", "harness/open/shop-1a2b"])
 def test_nothing_is_taken_for_deleted_while_git_cannot_read_all_names(
     world: World, capsys: pytest.CaptureFixture[str], name: str
@@ -689,8 +743,10 @@ def test_a_copy_of_a_machine_is_not_that_machine(world: World) -> None:
     assert ours(a.names()) == {"refs/shared/b/heads/one": again}
     # If the name leads to the new machine, that one takes the place of the old one by itself.
     world.leads({"b": "d"})
+    world.later()
     assert "said" in world.send(copy)
     assert "why" in world.send()
+    world.later()
     assert "said" in world.send(copy)
 
 
@@ -701,9 +757,41 @@ def test_after_a_new_start_and_with_an_old_secret_it_gets_a_new_one(
     world.send()
     first = world.secret(b)
     (b.home / "boot").write_text("the second start")
+    world.later()
     assert "said" in world.send() and world.secret(b) != first
     shared.keep(b.config, "secret.json", first | {"boot": "the second start"})
+    world.later()
     assert "said" in world.send() and world.secret(b) != first
+
+
+def test_two_visits_do_not_take_the_secret_of_each_other(world: World) -> None:
+    """After a new start both have none. The second one arrives when the first one has just got its own."""
+    a, b = world.a, world.b
+    world.patch.setenv("HOME", str(a.home))
+
+    def comes(secret: str) -> str:
+        return shared.caller(a.config, {"who": {"name": "b", "secret": secret}})
+
+    with pytest.raises(shared.Again):
+        comes("")
+    first = world.secret(b)["secret"]
+    for wrong in ("", "0" * 64):
+        with pytest.raises(shared.Again):
+            comes(wrong)
+    assert world.secret(b)["secret"] == first and world.asked("secret") == 1
+    assert comes(first) == "b"
+    # Whoever still has none at the next try has lost it, and gets another one.
+    world.later()
+    with pytest.raises(shared.Again):
+        comes("")
+    assert world.secret(b)["secret"] != first
+    # The clock of the place was put back since.
+    kept = shared.kept(a.config, "secrets.json")
+    kept["b"]["at"] = time.time() + 9000
+    shared.keep(a.config, "secrets.json", kept)
+    with pytest.raises(shared.Again):
+        comes("")
+    assert world.asked("secret") == 3
 
 
 def test_the_place_cannot_sign_in_to_a_machine(
@@ -733,8 +821,8 @@ def test_two_visits_of_a_new_machine_at_one_moment(world: World) -> None:
     world.send()
     rows = shared.kept(b.config, "sent.json")
     assert all("said" in rows[str(at / ".git")] for at in (b.repo, *more))
-    # Both have come without a secret. Mostly one was left for both of them, and never more than one for each.
-    assert 1 <= world.asked("secret") <= 2
+    # They have come without a secret, and one was left for all of them.
+    assert world.asked("secret") == 1
 
 
 def test_one_that_does_not_know_its_name_says_so(world: World) -> None:
@@ -834,6 +922,58 @@ def test_a_fork_that_is_added_later_is_found(world: World) -> None:
     said: dict[str, Any] = shared.about(b.repo) | {"name": "fork", "remotes": []}
     world.patch.setenv("HOME", str(a.home))
     assert shared.find(a.config, said) == fork
+
+
+def test_a_folder_that_was_begun_anew_is_known_again(world: World) -> None:
+    """At first it is another repository. Then somebody clones a fork into the same folder."""
+    a, b = world.a, world.b
+    fork = a.repo.with_name("fork")
+    a.git("init", "-q", "-b", "main", str(fork))
+    a.commit("something else", at=fork)
+    a.project(fork)
+    world.patch.setenv("HOME", str(a.home))
+    said: dict[str, Any] = shared.about(b.repo) | {"name": "fork", "remotes": []}
+    with pytest.raises(shared.No, match="neither its name nor its address"):
+        shared.find(a.config, said)
+    shutil.rmtree(fork)
+    a.git("clone", "-q", str(a.repo), str(fork))
+    assert shared.find(a.config, said) == fork
+
+
+def test_who_may_have_a_project_is_told_without_a_new_commit(world: World) -> None:
+    a, b = world.a, world.b
+    b.git("switch", "-qc", "one")
+    b.commit("one")
+    world.send()
+    name, store = shared.named("refs/shared/b/heads/one"), str(b.repo / ".git")
+    place = shared.place(b.config)
+    assert name and place
+
+    def goes() -> dict[str, Any]:
+        repos = shared.repositories(b.config)
+        return shared_send.go(b.config, place, repos, all_=False)
+
+    def keep_away(*names: str) -> None:
+        rows = {"a": "commits = true\n", "c": ""}
+        b.config.host_toml.write_text(
+            "".join(
+                TABLE.format(table="machines", name=one) + more
+                + ('not_here = ["~/Documents/shop"]\n' if one in names else "")
+                for one, more in rows.items()
+            )
+        )  # fmt: skip
+
+    assert shared.may_go(a.config, a.repo, name, "c") and not goes()
+    keep_away("c")
+    assert "said" in goes()[store]
+    assert not shared.may_go(a.config, a.repo, name, "c") and not goes()
+    # Also where it does not go at all, somebody who allows it again does not wait for an hour.
+    keep_away("a")
+    assert goes()[store]["why"] == "a may not have it by the settings here"
+    assert not goes()
+    keep_away()
+    assert "said" in goes()[store]
+    assert shared.may_go(a.config, a.repo, name, "c")
 
 
 def test_a_project_can_be_kept_away_from_a_machine(world: World) -> None:
@@ -1174,6 +1314,21 @@ def test_the_place_knows_that_it_is_the_place(
     assert place and place.here and machines.COMMITS == "commits"
     assert commits.run([]) == 0
     assert "come here" in capsys.readouterr().out
+
+
+def test_a_place_that_nobody_has_met_yet_is_not_shown_as_a_sender(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = world.a
+    a.settings("a", "b", "c")
+    with neighbours.writing(a.config.state) as db:
+        db.execute("DELETE FROM kept WHERE name = 'called'")
+    world.patch.setenv("HOME", str(a.home))
+    assert commits.run([]) == 1
+    out = capsys.readouterr().out
+    assert "The commits of all machines go to a." in out
+    assert "doesn't know yet what the others call it" in out
+    assert "this machine go to" not in out
 
 
 def neighbours_keep(db: Any, name: str) -> None:

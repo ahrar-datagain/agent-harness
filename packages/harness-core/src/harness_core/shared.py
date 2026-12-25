@@ -69,6 +69,10 @@ _MARK: Final = b"harness-commits "
 _MINE: Final = "secret.json"
 _THEIRS: Final = "secrets.json"
 _HEX: Final = re.compile(r"[0-9a-f]{64}")
+JUST_S: Final = 20.0
+"""How long a secret counts as just left. By then each visit that came without it has come again. Shorter than the time after
+which a repository goes again by itself, so whoever has really lost it gets another one there."""
+NO_NAME: Final = "this machine doesn't know yet what the others call it. It does once another one has met it, see `harness radar`"
 
 
 class No(ValueError):
@@ -166,7 +170,8 @@ def listed(repo: Path, *below: str, decides: bool = False) -> Listed:
     warned: list[str] = []
     form = "--format=%(objectname) %(refname)"
     raw = parity.read(repo, "for-each-ref", form, *below, warned=warned)
-    rows = (row.partition(" ") for row in os.fsdecode(raw).splitlines())
+    # Only where Git ends a line. A name can have other signs in it that count as the end of one.
+    rows = (row.partition(" ") for row in os.fsdecode(raw).split("\n") if row)
     found = damaged_names.standing({ref: oid for oid, _, ref in rows}, warned)
     ways = damaged_names.ways(repo, warned, found, decides=decides, asked=below)
     rest = ways.pop(damaged_names.REST, None)
@@ -182,6 +187,13 @@ def local(ref: str) -> tuple[str, str] | None:
         if ref.startswith(begins):
             return kind, ref.removeprefix(begins)
     return None
+
+
+def goes(ref: str) -> bool:
+    """Whether a name on this machine can be one at the place. Git allows more: signs that nobody sees, and bytes that are no
+    text."""
+    kind = local(ref)
+    return bool(kind and named(str(Name("x", *kind))))
 
 
 # --- the way out ------------------------------------------------------------------------------------------------------
@@ -363,9 +375,7 @@ def me(config: paths.HarnessPaths) -> Row:
     The secret counts only until the machine is started anew. So one that was copied along with a disk, or came back with a
     backup, is none, and the place leaves a new one."""
     if not (name := neighbours.name_here(config.state)):
-        raise Away(
-            "this machine doesn't know yet what the others call it. It does once another one has met it, see `harness radar`"
-        )
+        raise Away(NO_NAME)
     held = kept(config, _MINE)
     good = bool(_boot()) and held.get("boot") == _boot()
     return {"name": name, "secret": held.get("secret", "") if good else ""}
@@ -399,16 +409,16 @@ def caller(config: paths.HarnessPaths, asked: Row) -> str:
         raise No(f"no machine in [machines] there is called {plain(name)!r}")
     if _helps(config, name, known[name]):
         raise No(f"{name} is a helper there, and those send and get nothing")
-    began = time.time()
     last = kept(config, _THEIRS).get(name, {}).get("hash", "")
     if isinstance(secret, str) and hmac.compare_digest(_hash(secret), str(last)):
         return name
     lock = file(config, f"secret-{name}.lock")
     files.ensure_private_dir(lock.parent, base=config.state)
     with files.exclusive_lock(lock, timeout_s=2 * ANSWER_S):
-        # Of two visits at the same moment the second one finds what was just left for the first one.
+        # Another visit can have come a moment ago, also without one. What was left for it then is for this one too: a second
+        # one would take the first one away from it, and so on.
         left = kept(config, _THEIRS).get(name, {}).get("at", 0)
-        if not began <= left <= time.time():
+        if not 0 <= time.time() - left < JUST_S:
             _leave(config, name, machines.reach(known[name]))
     raise Again(f"it has just left a new secret on {name}")
 
@@ -524,6 +534,14 @@ def _on(config: paths.HarnessPaths, ws: Path) -> bool:
     return True
 
 
+def _made(store: Path) -> str:
+    """The folder of a repository, and when its settings were written. Somebody can have put another one in its place."""
+    with suppress(OSError):
+        at = os.stat(store / "config")
+        return f"{store}\n{at.st_ino} {at.st_mtime_ns}"
+    return str(store)
+
+
 def find(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Path:
     """The main checkout of a repository that another machine has described with `about`. `No` says why there is none.
 
@@ -540,17 +558,18 @@ def find(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Path:
     theirs = {one for one in cast(list[object], remotes) if isinstance(one, str)}
     here = repositories(config)
     was: Row = kept(config, "first.json")
-    ids: Row = {str(store): was.get(str(store), "") for store in here}
+    ids: Row = {str(store): was.get(_made(store), "") for store in here}
     if first not in ids.values():
-        # Somebody may have begun one of them anew since.
+        # Its first commit may be another one since.
         ids = dict.fromkeys(ids, "")
     for store, main in here.items():
         if not ids[str(store)]:
             with suppress(HarnessError, OSError):
                 # harness: allow-loop-io once for each repository that is new, or for all if none fits
                 ids[str(store)] = own_changes.identity(main)
-    if ids != was:
-        keep(config, "first.json", ids)
+    now = {_made(store): ids[str(store)] for store in here}
+    if now != was:
+        keep(config, "first.json", now)
     same = [main for store, main in here.items() if ids[str(store)] == first]
     if not same:
         raise No(f"{plain(name)} is no project of T3 there")
