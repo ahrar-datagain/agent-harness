@@ -37,8 +37,7 @@ def _open(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
     names, texts = found["names"], found["texts"]
 
     def word(one: words.Word) -> dict[str, str]:
-        text = texts.get(one)
-        return {"word": names[one], "at": one[1], "text": text.whole if text else ""}
+        return {"word": names[one], "at": one[1], "text": texts(one).whole}
 
     answer = {
         **{"ok": True, "project": found["project"]},

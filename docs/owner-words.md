@@ -44,9 +44,9 @@ Nobody enrols. A lead is a thread to which both the owner and other agents write
 
 ## What counts as a word of the owner
 
-Only what they have typed themselves. T3 also calls other things the user's: messages of agents, answers on a card, and
-**everything that came in with a thread from another machine**. T3 says of each message from where it came, and by that they
-are told apart. A command such as `/compact` is no word.
+Only what they have typed themselves. T3 also calls other things the user's: messages of agents, answers on a card, what a
+schedule sends, and **everything that came in with a thread from another machine**. T3 says of each message from where it
+came, and by that they are told apart. A command such as `/compact` is no word.
 
 ## The days it has to hold
 
@@ -54,7 +54,7 @@ are told apart. A command such as `/compact` is no word.
 | --- | --- |
 | Only a picture, or a quotation of an agent | Named as `[picture]` or `[quotation]`. The words around it stay whole |
 | The owner takes something back | It is a new word about the same matter. The note says that it was taken back |
-| Another thread becomes the lead | What a finished thread has left open comes to the leads of the project. Whoever writes the next note of it has it |
+| A lead is finished (settled, archived or deleted) | What it has left open comes to whoever leads in the main folder of the project, once, at the start of its next turn. Whoever writes the next note of it has it. If somebody goes on in the old one, its words are its own again. A conversation that was put away has left nothing |
 | The thread moves (`harness move`) | Its list goes along, with every note and with the words in full. The old machine only says where it is. Until it has arrived, it counts as open there |
 | Somebody moves it in T3 without `harness move` | The list stays on the old machine, and all others say so |
 | Two notes at the same moment | Both count, one after the other |

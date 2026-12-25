@@ -44,8 +44,8 @@ CREATE INDEX {MESSAGES}_latest_user_idx ON {MESSAGES}(thread_id, updated_at DESC
 CREATE INDEX {MESSAGES}_thread_created_idx ON {MESSAGES}(thread_id, created_at, message_id);
 CREATE TABLE {ITEMS}(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT);
 CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
-CREATE TABLE {RUNS}(run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, requested_at TEXT, payload_json TEXT);
-CREATE INDEX {RUNS}_thread_status_idx ON {RUNS}(thread_id, status);
+CREATE TABLE {RUNS}(run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, payload_json TEXT);
+CREATE UNIQUE INDEX {RUNS}_thread_ordinal_idx ON {RUNS}(thread_id, ordinal);
 """
 NOON = datetime(2026, 12, 25, 12, tzinfo=UTC).timestamp()
 MIN = 60.0
@@ -97,13 +97,14 @@ class Desk:
         by: str = "user",
         source: str = "web",
         came: float = 0.0,
+        kind: str = "m",
         **more: Any,
     ) -> str:
         """Somebody writes to a thread. Returns the short name that the word has."""
         self.now, self.n = self.now + MIN, self.n + 1
         at = stamp(self.now)
         about = {"text": text, "createdBy": by, "creationSource": source, **more}
-        row = (f"m{self.n}", to, at, stamp(self.now + came), json.dumps(about))
+        row = (f"{kind}{self.n}", to, at, stamp(self.now + came), json.dumps(about))
         self.sql(f"INSERT INTO {MESSAGES} VALUES(?, ?, 'user', ?, ?, ?)", *row)
         self.now += came
         return words.handles([(to, at)])[to, at]
@@ -116,9 +117,24 @@ class Desk:
         row = (f"i{self.n}", of, kind, stamp(self.now))
         self.sql(f"INSERT INTO {ITEMS} VALUES(?, ?, ?, 'completed', ?)", *row)
 
-    def step(self, me: str = "lead", wait: float = 1.0, room: int = 9000) -> str:
+    def run_(
+        self, status: str, asked: float, began: float = 0, name: str = "r1", **more: Any
+    ) -> None:
+        """A turn of the lead."""
+        about = more | ({"startedAt": stamp(began)} if began else {})
+        ordinal = f"(SELECT coalesce(max(ordinal), 0) + 1 FROM {RUNS})"
+        row = (name, status, stamp(asked), json.dumps(about))
+        self.sql(f"INSERT OR REPLACE INTO {RUNS} VALUES(?, 'lead', {ordinal}, ?, ?, ?)", *row)  # fmt: skip
+
+    def step(
+        self,
+        me: str = "lead",
+        wait: float = 1.0,
+        room: int = 9000,
+        begins: bool = False,
+    ) -> str:
         self.now += wait
-        return words.beside(self.state, me, self.now, False, room)
+        return words.beside(self.state, me, self.now, begins, room)
 
     def note(self, *given: str, me: str = "lead", **more: Any) -> dict[str, Any]:
         self.now += 1
@@ -233,6 +249,11 @@ def test_a_word_counts_from_when_it_came_and_has_the_time_at_which_it_was_typed(
         ("user", "server", {}),
         ("user", "mcp", {}),
         ("user", "provider", {}),
+        # T3 stores some answers on a card, and what a schedule sends, like something typed.
+        ("user", "web", {"kind": "async-answer:"}),
+        ("user", "mobile", {"kind": "approval-feedback:"}),
+        ("user", "web", {"kind": "scheduled-task-message:"}),
+        ("user", "web", {"scheduledTaskId": "every-morning"}),
     ],
 )
 def test_only_what_the_owner_has_typed_counts(
@@ -288,6 +309,24 @@ def test_the_first_word_in_a_new_thread_counts_because_it_is_the_task(
     assert one in desk.step("new")
 
 
+def test_a_message_that_nobody_can_read_is_no_word(desk: Desk) -> None:
+    desk.says("x")
+    desk.sql(f"UPDATE {MESSAGES} SET payload_json = '{{' WHERE message_id = 'm{desk.n}'")  # fmt: skip
+    assert desk.step() == ""
+
+
+def test_whoever_writes_notes_leads_also_if_t3_names_no_agent(desk: Desk) -> None:
+    desk.thread("quiet")
+    desk.note(desk.says("Blue", "quiet"), me="quiet", matter="Blue")
+    desk.summary("quiet")
+    assert "Matter 1, heard, not begun: Blue" in desk.step("quiet")
+    # An agent that only reports back by itself counts too.
+    desk.thread("other")
+    desk.says("Red", "other")
+    desk.says("Done", "other", "agent", "server", delegatedCompletion={"taskId": "x"})
+    assert "Red" in desk.step("other")
+
+
 # ---- What an agent has lost ---------------------------------------------------------------------------------------------
 
 
@@ -302,8 +341,7 @@ def test_after_a_break_the_open_ones_come_back_word_for_word_once(
     desk.note(one, matter="The list", to="working", said="a writer is at it")
     desk.note(two, matter="Blue", to="done", said="live since noon")
     if kind == "a fresh session":
-        row = ("r1", "lead", "running", stamp(desk.now + 1), '{"freshContext": true}')
-        desk.sql(f"INSERT INTO {RUNS} VALUES(?, ?, ?, ?, ?)", *row)
+        desk.run_("running", desk.now + 1, desk.now + 1, freshContext=True)
     else:
         desk.summary(kind=kind)
     said = desk.step()
@@ -316,6 +354,98 @@ def test_after_a_break_the_open_ones_come_back_word_for_word_once(
     # Once, and the ten minutes begin anew.
     assert desk.step() == "" and desk.step(wait=8 * MIN) == ""
     assert "Forget the export" in desk.step(wait=3 * MIN)
+
+
+def test_a_fresh_session_counts_from_when_it_began_and_also_once_it_is_over(
+    desk: Desk,
+) -> None:
+    """It can wait in the queue while the turn before it is summed up, and a short one ends before anybody looks."""
+    desk.note(desk.says("Blue"), matter="Blue")
+    desk.run_("queued", desk.now + 10, freshContext=True)
+    desk.now += 20
+    desk.summary()
+    assert "Blue" in desk.step() and desk.step(wait=30) == ""
+    desk.run_("running", desk.now - 40, desk.now, freshContext=True)
+    assert "Blue" in desk.step() and desk.step(wait=30) == ""
+    desk.run_("completed", desk.now + 1, desk.now + 2, "r2", freshContext=True)
+    desk.run_("running", desk.now + 5, desk.now + 5, "r3")
+    assert "Blue" in desk.step(wait=9) and desk.step(wait=30) == ""
+
+
+@pytest.mark.parametrize("room", [0, 50, 150, 400])
+def test_what_has_no_room_comes_at_a_later_step_and_is_not_forgotten(
+    desk: Desk, room: int
+) -> None:
+    """Messages from the queue come first and can take nearly all of it."""
+    one = desk.says("Why is the list so slow?")
+    if room < 300:
+        assert desk.step(room=room) == ""
+    assert one in desk.step()
+    desk.summary()
+    assert desk.step(room=room) == ""
+    assert "Why is the list so slow?" in desk.step()
+
+
+def test_a_new_lead_reads_at_its_next_turn_what_a_finished_one_has_left_open(
+    desk: Desk,
+) -> None:
+    desk.thread("old")
+    first, bare = desk.says("Repair the checkout", "old"), desk.says("Look at bill 7", "old")  # fmt: skip
+    desk.agent(to="old")
+    desk.step("old")
+    desk.note(first, me="old", matter="Checkout", to="working")
+    assert desk.step(begins=True) == "", "that one still works"
+    desk.thread("old", settledOverride="settled")
+    assert desk.step() == "", "not in the middle of something else"
+    said = desk.step(begins=True)
+    assert said.startswith("Another thread of this project is finished and has left this open.")  # fmt: skip
+    assert "Repair the checkout" in said and "Look at bill 7" in said
+    assert desk.step(begins=True) == "" and desk.step(wait=8 * MIN, begins=True) == ""
+    # Somebody has to say something of what has no note yet.
+    assert bare in desk.step(wait=3 * MIN)
+    # Whoever works in a folder of its own is no lead of the project.
+    desk.thread("writer", worktreePath="/tree")
+    desk.agent(to="writer")
+    desk.step("writer")
+    assert desk.step("writer", begins=True) == ""
+    # If somebody goes on in the old one, its words are its own again.
+    desk.thread("old")
+    assert desk.step(wait=30 * MIN, begins=True) == ""
+    assert bare in desk.step("old", wait=30 * MIN)
+    desk.thread("old", settledOverride="settled")
+    assert bare in desk.step(wait=30 * MIN)
+    desk.note(bare, matter="1")
+    assert desk.step(wait=30 * MIN) == ""
+    desk.summary()
+    assert "Look at bill 7" in desk.step(), "it has the matter from then on"
+
+
+def test_only_what_a_finished_lead_has_left_here_comes_to_another_one(
+    desk: Desk,
+) -> None:
+    """A conversation that the owner has put away left nothing, and a lead that has moved takes its own along."""
+    for name in ("chat", "away", "first"):
+        desk.thread(name)
+        desk.says(f"What {name} was told", name)
+        if name != "chat":
+            desk.agent(to=name)
+        desk.step(name)
+        words_ = words.earlier(desk.state, name, 1)
+        if name != "chat":
+            desk.note(words_[0][0], me=name, matter=f"The matter of {name}")
+        desk.says(f"More for {name}", name)
+        desk.step(name)
+    desk.thread("chat", archivedAt="2026-12-25T10:00:00.000Z")
+    desk.thread("away", handoff={"state": "departed"})
+    desk.thread("first", settledOverride="settled")
+    desk.summary()
+    said = desk.step()
+    assert "The matter of first" in said and "More for first" in said
+    assert "chat" not in said and "away" not in said
+    # On its new machine it has another address. Here its list is only counted.
+    words.went(desk.state, "away", "env-b", "there", desk.now)
+    desk.summary()
+    assert "away" not in desk.step()
 
 
 def test_a_break_without_anything_open_says_nothing(desk: Desk) -> None:
@@ -332,6 +462,7 @@ def test_a_picture_is_named_with_its_file_because_no_summary_keeps_it(
     file = desk.attachments / "lead-7f3a.png"
     file.write_bytes(b"")
     picture = {"type": "image", "id": "lead-7f3a", "name": "CleanShot.png"}
+    (desk.attachments / "lead-7f3a1.png").write_bytes(b"")
     gone = {"type": "file", "id": "lead-dead", "name": "list.csv"}
     one = desk.says(ATTACHMENT_ONLY, attachments=[picture])
     link = f"Look ![CleanShot.png]({LINK}context://v1/image/image_1) and [list.csv]({LINK}context://v1/file/file_1)"
@@ -367,6 +498,23 @@ def test_what_only_looks_like_a_password_stays_as_it_was_said(desk: Desk) -> Non
     desk.note(desk.says(wish), matter="The page")
     desk.summary()
     assert wish in desk.step() and wish in desk.open(full=True)
+
+
+def test_without_a_thread_nobody_writes_and_nobody_sees_what_has_no_project(
+    desk: Desk,
+) -> None:
+    one = desk.says("Blue")
+    desk.note(one, matter="Blue")
+    for ask in (lambda: desk.note(me="", matter="1", to="done"), lambda: words.whole(desk.state, "", one)):  # fmt: skip
+        with pytest.raises(words.Refused) as no:
+            ask()
+        assert "Only a thread of T3" in no.value.said
+    desk.sql(f"DELETE FROM {THREADS}")
+    with closing(sqlite3.connect(words.store(desk.state))) as db:
+        db.execute("UPDATE matters SET project = ''")
+        db.commit()
+    found = words.listing(desk.state, "", desk.home, desk.now)
+    assert words.render(found) == ["Nothing that the owner has said is noted as open here."]  # fmt: skip
 
 
 def test_nobody_closes_a_matter_of_another_project_by_a_wrong_number(
@@ -593,11 +741,71 @@ def test_it_asks_as_often_for_one_word_as_for_a_thousand(
     said = desk.step()
     assert f'"wish {many - 1}"' not in said and f": wish {many - 1}\n" in said
     assert ("earlier: `harness desk open --full`" in said) is (many > 1)
-    assert len(said) <= 9000 and len(asked) == 6, asked
+    assert len(said) <= 9000 and len(asked) == 5, asked
     asked.clear()
     assert desk.open().count("wish") == many
     assert len(asked) <= 6, asked
     assert time.monotonic() - begun < 3
+
+
+@pytest.mark.parametrize("lock", ["EXCLUSIVE", "IMMEDIATE"])
+def test_a_step_waits_for_nobody_who_writes_in_the_list(desk: Desk, lock: str) -> None:
+    desk.says("Blue")
+    desk.step()
+    one = desk.says("Red")
+    with closing(sqlite3.connect(words.store(desk.state), isolation_level=None)) as held:  # fmt: skip
+        held.execute(f"BEGIN {lock}")
+        begun = time.monotonic()
+        said = waiting.at_event("PostToolBatch", {}, desk.state)
+        assert time.monotonic() - begun < 0.45 and one not in said
+    desk.now += 30
+    assert one in waiting.at_event("PostToolBatch", {}, desk.state)
+
+
+def test_years_of_words_cost_a_step_nothing(desk: Desk) -> None:
+    desk.note(desk.says("Blue"), matter="Blue")
+    old = [stamp(NOON - n * 60) for n in range(20_000)]
+    with closing(sqlite3.connect(words.store(desk.state))) as db:
+        db.executemany("INSERT INTO threads VALUES(?, '', '', 0, ?)", [("chat", 0), ("boss", 1)])  # fmt: skip
+        db.executemany("INSERT INTO words VALUES(?, ?, ?, 0)", [(who, at, at) for who in ("chat", "boss", "lead") for at in old])  # fmt: skip
+        db.executemany("INSERT INTO about VALUES(1, ?, ?)", [(who, at) for who in ("boss", "lead") for at in old])  # fmt: skip
+        db.commit()
+    one = desk.says("Red")
+    begun = time.monotonic()
+    assert desk.step().startswith("1 word of the owner") and one
+    assert time.monotonic() - begun < 0.4
+    begun = time.monotonic()
+    assert "Red" in desk.open()
+    assert time.monotonic() - begun < 3
+
+
+def test_a_long_conversation_without_agents_is_looked_through_once(desk: Desk) -> None:
+    desk.thread("chat")
+    # Longer ago than anybody asks about, and more than anybody reads.
+    row = (json.dumps({"text": "x" * 2000, "createdBy": "user"}),)
+    desk.sql(
+        f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO {MESSAGES}"
+        " SELECT 'old' || i, 'chat', 'user', '2026-11-01T00:00:00.' || i, '2026-11-01T00:00:00.' || i, ? FROM n",
+        *row,
+    )
+    begun = time.monotonic()
+    assert desk.step("chat") == ""
+    assert time.monotonic() - begun < 0.4
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(words, "_WROTE", "no question at all")
+        assert desk.step("chat") == ""
+
+
+def test_a_pasted_log_takes_no_more_of_a_step_than_a_sentence(desk: Desk) -> None:
+    log = "\n".join(f"12:00:{n % 60:02d} GET /bills/{n} took {n} ms" for n in range(8000))  # fmt: skip
+    one = desk.says(f"Look at this: {log}")
+    begun = time.monotonic()
+    assert f'{one} (12:02 "Look at this: 12:00:00 GET' in desk.step()
+    desk.summary()
+    said = desk.step()
+    assert time.monotonic() - begun < 0.4
+    assert f"[{len(log) + 14} letters in all: `harness desk open --word {one}`]" in said
+    assert words.whole(desk.state, "lead", one) == f"Look at this: {log}"
 
 
 # ---- At a shell, and between two steps ----------------------------------------------------------------------------------
@@ -829,12 +1037,13 @@ def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
             db.executescript(f"""
                 ALTER TABLE {MESSAGES} ADD COLUMN updated_at TEXT;
                 ALTER TABLE {RUNS} ADD COLUMN requested_at TEXT;
+                ALTER TABLE {RUNS} ADD COLUMN ordinal INTEGER;
                 ALTER TABLE {ITEMS} ADD COLUMN status TEXT;
                 ALTER TABLE {ITEMS} ADD COLUMN updated_at TEXT;
                 CREATE INDEX {MESSAGES}_latest_user_idx ON {MESSAGES}(thread_id, updated_at DESC, message_id DESC) WHERE role = 'user';
                 CREATE INDEX {MESSAGES}_thread_created_idx ON {MESSAGES}(thread_id, created_at, message_id);
                 CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
-                CREATE INDEX {RUNS}_thread_status_idx ON {RUNS}(thread_id, status);
+                CREATE INDEX {RUNS}_thread_ordinal_idx ON {RUNS}(thread_id, ordinal);
                 CREATE TRIGGER came AFTER INSERT ON {MESSAGES} WHEN NEW.updated_at IS NULL BEGIN
                   UPDATE {MESSAGES} SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), payload_json = CASE
                     WHEN thread_id LIKE 'thread:import:%'
@@ -964,6 +1173,95 @@ def test_a_thread_that_t3_has_here_again_without_a_list_has_the_old_one(
     lead.set("a", "t1", handoff=None)
     assert [one.title for one in noted(lead)["matters"]] == ["The colour", "The speed"]
     assert not noted(lead)["elsewhere"]
+
+
+def test_a_word_that_moved_can_still_be_named_and_belong_to_another_matter(
+    lead: World,
+) -> None:
+    """Of a long one only the beginning comes back, with the command for the rest."""
+    long = "All of it. " * 400
+    lead.say("t1", long, "user", stamp(time.time()), createdBy="user", creationSource="web")  # fmt: skip
+    name = words.earlier(lead.config.state, "t1", 1)[0][0]
+    words.note(lead.config.state, "t1", [name], matter="All")
+    there = lead.go()["there"]
+    lead.use("b")
+    state = lead.config.state
+    said = words.beside(state, there, time.time(), True, 9000)
+    assert f"`harness desk open --word {name}`" in said
+    assert words.whole(state, there, name) == long.strip()
+    found = words.note(state, there, [name], matter="Another one")
+    assert found["matter"].words[0][0] == there
+
+
+def test_what_is_typed_there_before_the_list_has_come_is_not_lost(
+    lead: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line breaks, and the list comes much later. Somebody looked at the whole machine before the thread's next step."""
+    ask = move.ask
+
+    def deaf(name: str, machine: Any, job: Any, *args: Any, **more: Any) -> Any:
+        if job["do"] == "words":
+            raise move.Unreached("no line")
+        return ask(name, machine, job, *args, **more)
+
+    monkeypatch.setattr(move, "ask", deaf)
+    there = lead.go()["there"]
+    lead.use("b")
+    then = stamp(time.time() - 1800)
+    lead.say(there, "Also in red", "user", then, createdBy="user", creationSource="web")
+    both = json.dumps({"text": "Also in red", "createdBy": "user", "creationSource": "web"})  # fmt: skip
+    lead.ask("b", f"UPDATE {MESSAGES} SET updated_at = ?, payload_json = ? WHERE created_at = ?", then, both, then)  # fmt: skip
+    lead.use("a")
+    monkeypatch.setattr(move, "ask", ask)
+    move.bring_to_an_end(lead.config)
+    lead.use("b")
+    state = lead.config.state
+    words.brief(state, there, lead.base, time.time())
+    assert "Also in red" in words.beside(state, there, time.time(), True, 9000)
+    found = noted(lead, there)
+    assert [one.title for one in found["matters"]] == ["The colour", "The speed"]
+
+
+def test_t3_says_a_moment_later_that_a_thread_has_come_and_nothing_comes_twice(
+    lead: World,
+) -> None:
+    there = lead.go()["there"]
+    lead.use("b")
+    state, now = lead.config.state, time.time()
+    assert "The colour" in words.beside(state, there, now, True, 9000)
+    put_ = f"INSERT INTO {ITEMS}(thread_id, type, status, updated_at) VALUES(?, ?, 'completed', ?)"
+    lead.ask("b", put_, there, "handoff", stamp(now + 2))
+    assert words.beside(state, there, now + 25, False, 9000) == ""
+    # A summary is one all the same, and so is another provider later on.
+    lead.ask("b", put_, there, "compaction", stamp(now + 60))
+    assert "The colour" in words.beside(state, there, now + 90, False, 9000)
+    lead.ask("b", put_, there, "handoff", stamp(now + 3600))
+    assert "The colour" in words.beside(state, there, now + 3700, False, 9000)
+
+
+def test_what_needed_nothing_over_there_is_not_open_again_after_the_way_back(
+    lead: World,
+) -> None:
+    there = lead.go()["there"]
+    lead.use("b")
+    [name] = [noted(lead, there)["names"][word] for word in noted(lead, there)["bare"]]
+    words.note(lead.config.state, there, [name], nothing=True)
+    list_ = words.leaving(lead.config.state, there, "b", time.time())
+    lead.use("a")
+    lies = lead.config.state / "words/arrived"
+    lies.mkdir()
+    about = {"move": "m2", "there": "t1", "words": list_, "at": time.time()}
+    (lies / "m2.json").write_text(json.dumps(about))
+    assert not noted(lead)["bare"]
+
+
+def test_a_move_of_long_ago_is_no_longer_told_to_every_machine(lead: World) -> None:
+    lead.go()
+    state, now = lead.config.state, time.time()
+    assert "t1" in words.everywhere(state, now)
+    assert words.everywhere(state, now + 31 * 86_400) == {}
+    found = words.listing(state, "", lead.base / "a/Documents/shop", now + 31 * 86_400)
+    assert not found["elsewhere"]
 
 
 def test_a_line_that_breaks_leaves_the_list_open_here_until_it_has_arrived(

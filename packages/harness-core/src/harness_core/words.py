@@ -47,8 +47,14 @@ AGAIN_S: Final = 600
 DAY_S: Final = 86_400
 TITLE: Final = 120
 SAID: Final = 400
+MONTH_S: Final = 30 * DAY_S
 _LONG: Final = 1500
 """Of a longer word the beginning is brought back after a summary, with the command that shows the rest."""
+_READ: Final = 4000
+"""So much of a word is looked through between two steps. Somebody can paste a whole log, and the search for passwords in
+that takes as long as all that is said there may take together."""
+_STEP_S: Final = 0.1
+"""So long a step waits for a list that somebody is writing in. No signal ends such a wait. The next look tries again."""
 
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
@@ -58,15 +64,20 @@ _PROJECTS: Final = "projection_projects"
 _TEXT: Final = "TEXT"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _MESSAGES: dict.fromkeys(
-        ("thread_id", "role", "created_at", "updated_at", "payload_json"), _TEXT
+        (
+            *("message_id", "thread_id", "role"),
+            *("created_at", "updated_at", "payload_json"),
+        ),
+        _TEXT,
     ),
     _ITEMS: dict.fromkeys(("thread_id", "type", "status", "updated_at"), _TEXT),
     _THREADS: dict.fromkeys(
         ("thread_id", "project_id", "title", "payload_json"), _TEXT
     ),
-    _RUNS: dict.fromkeys(
-        ("thread_id", "status", "requested_at", "payload_json"), _TEXT
-    ),
+    _RUNS: {
+        **dict.fromkeys(("thread_id", "status", "requested_at"), _TEXT),
+        **{"payload_json": _TEXT, "ordinal": "INTEGER"},
+    },
     _PROJECTS: dict.fromkeys(("project_id", "title", "workspace_root"), _TEXT),
 }
 _INDEXES: Final = {
@@ -74,9 +85,9 @@ _INDEXES: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
     _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
-    _RUNS + "_thread_status_idx": ("thread_id", "status"),
+    _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
 }
-_FUNCTIONS: Final = ("coalesce", "json_extract", "json_valid", "max")
+_FUNCTIONS: Final = ("coalesce", "glob", "json_extract", "json_valid", "max")
 
 
 def _json(row: str, *names: str) -> str:
@@ -85,13 +96,18 @@ def _json(row: str, *names: str) -> str:
 
 
 # Agents and T3 itself also write in the owner's role, and T3 says who made a message. That alone is not enough: whatever
-# comes in with a thread from another machine stands there as the owner's, from the source `server`. So does an answer to a
-# question that T3 has shown as a card, and whoever asked has that already.
-_TYPED: Final = f"""coalesce({_json("m", "createdBy")}, 'user') = 'user'
-       AND coalesce({_json("m", "creationSource")}, 'web') NOT IN ('server', 'mcp', 'provider')"""
+# comes in with a thread from another machine stands there as the owner's, from the source `server`. An answer on a card
+# that T3 has shown, and a prompt that comes by a schedule, are the owner's as well, some of them even from the source
+# `web`. Whoever asked has the answer already, and nobody has typed the prompt just now.
+_TYPED: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "createdBy")}, 'user') = 'user'
+       AND coalesce({_json("m", "creationSource")}, 'web') NOT IN ('server', 'mcp', 'provider')
+       AND NOT (m.message_id GLOB 'async-answer:*' OR m.message_id GLOB 'approval-feedback:*'
+                OR m.message_id GLOB 'scheduled-task-message:*' OR {_json("m", "scheduledTaskId")} IS NOT NULL)"""
+_BY_AGENT: Final = f"""coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")},
+       {_json("m", "delegatedCompletion")}) IS NOT NULL"""
 # By when a message came in, because its own time is that of the owner's device.
 _NEW: Final = f"""
-    SELECT m.updated_at, m.created_at, {_TYPED}, {_json("m", "text")}
+    SELECT m.updated_at, m.created_at, {_TYPED}, {_json("m", "text")}, {_BY_AGENT}
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.updated_at >= ? AND m.role = 'user' ORDER BY m.updated_at
 """
@@ -99,10 +115,11 @@ _EARLIER: Final = f"""
     SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND {_TYPED} ORDER BY m.updated_at DESC LIMIT ?
 """
+# Only once for each thread, and only the last ones: a long conversation can have thousands.
 _WROTE: Final = f"""
-    SELECT 1 FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ? AND m.role = 'user'
-       AND coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}) IS NOT NULL LIMIT 1
+    SELECT max(m.agent) FROM (
+      SELECT {_BY_AGENT} AS agent FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+       WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.updated_at DESC LIMIT 200) m
 """
 _SAID: Final = f"""
     SELECT m.thread_id, m.created_at, {_json("m", "text", "attachments")}
@@ -111,13 +128,16 @@ _SAID: Final = f"""
 """
 # After each of these an agent has only what somebody has written down for it.
 _BREAK: Final = f"""
-    SELECT max(i.updated_at) FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = ? AND i.type IN ('compaction', 'handoff') AND i.status = 'completed'
+    SELECT i.type, max(i.updated_at) FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
+     WHERE i.thread_id = ? AND i.type IN ('compaction', 'handoff') AND i.status = 'completed' GROUP BY i.type
 """
+# One that waited in the queue begins later than it was asked for, and a short one can be over before anybody looks.
 _FRESH: Final = f"""
-    SELECT max(r.requested_at) FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
-     WHERE r.thread_id = ? AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-       AND {_json("r", "freshContext")} = 1
+    SELECT max(r.began) FROM (
+      SELECT CASE WHEN {_json("r", "freshContext")} = 1 THEN coalesce({_json("r", "startedAt")},
+             CASE WHEN r.status IN ('running', 'waiting') THEN r.requested_at END) END AS began
+        FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+       WHERE r.thread_id = ? AND r.status <> 'queued' ORDER BY r.ordinal DESC LIMIT 20) r
 """
 _WHERE: Final = f"""
     SELECT t.thread_id, t.project_id, p.title, p.workspace_root, t.title,
@@ -137,6 +157,8 @@ CREATE TABLE IF NOT EXISTS about(
 CREATE TABLE IF NOT EXISTS notes(
  id INTEGER PRIMARY KEY, matter INTEGER NOT NULL, at REAL NOT NULL, state TEXT NOT NULL, said TEXT NOT NULL, who TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS notes_matter ON notes(matter, id);
+CREATE INDEX IF NOT EXISTS about_word ON about(thread, at);
+CREATE TABLE IF NOT EXISTS heirs(thread TEXT NOT NULL, old TEXT NOT NULL, PRIMARY KEY(thread, old)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS brought(
  thread TEXT NOT NULL, at TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS arrived(move TEXT PRIMARY KEY, thread TEXT NOT NULL, at TEXT NOT NULL) WITHOUT ROWID;
@@ -147,7 +169,8 @@ CREATE TABLE IF NOT EXISTS went(
 `told` when somebody was last asked for a note. `words.at` is the time of the owner's device, and `came` that of T3.
 `closed` is 1 for one that needs no note. `brought` has the text of words that came here with a thread that has moved,
 where T3 may have left them out. `arrived` has the moves that brought a list here, so that none is taken in twice, and
-`went` the threads whose list is on another machine now, or with another thread here if `machine` is empty. What stood here stays, and is no longer counted here."""
+`went` the threads whose list is on another machine now, or with another thread here if `machine` is empty. What stood here
+stays, and is no longer counted here. `heirs.thread` has read what the finished thread `old` has left open."""
 
 type Word = tuple[str, str]
 """A thread, and the time at which it was typed there."""
@@ -293,13 +316,20 @@ def _matters(
     ]
 
 
-def _without(db: sqlite3.Connection) -> list[Word]:
-    """The words that nobody has said anything of, the oldest first."""
+def _without(db: sqlite3.Connection, of: Collection[str] | None = None) -> list[Word]:
+    """The words that nobody has said anything of, the oldest first. Of these threads, or else of all leads that are still
+    here: in a conversation without another agent nobody keeps this."""
+    those = "SELECT value FROM json_each(?)"
+    if of is None:
+        those = (
+            "SELECT thread FROM threads WHERE leads = 1 EXCEPT SELECT thread FROM went"
+        )
     return [
         (thread, at)
         for thread, at in db.execute(
-            "SELECT w.thread, w.at FROM words w WHERE NOT w.closed AND NOT EXISTS"
-            " (SELECT 1 FROM about a WHERE a.thread = w.thread AND a.at = w.at) ORDER BY w.at"
+            f"SELECT w.thread, w.at FROM words w WHERE w.thread IN ({those}) AND NOT w.closed AND NOT EXISTS"
+            " (SELECT 1 FROM about a WHERE a.thread = w.thread AND a.at = w.at) ORDER BY w.at",
+            () if of is None else (json.dumps([*of]),),
         ).fetchall()
     ]
 
@@ -321,14 +351,21 @@ def handles(words: Iterable[Word]) -> dict[Word, str]:
 
 
 class _Text(NamedTuple):
-    whole: str
+    plain: str
+    files: str
+    """Each picture and file by its path, one in a line."""
     begins: str
+    size: int
+    """How many letters there are in all."""
+
+    @property
+    def whole(self) -> str:
+        return "\n".join(filter(None, (self.plain, self.files))) or "(empty)"
 
 
 _LINK: Final = re.compile(r"!?\[([^\]\n]*)\]\((t3-(?:context|citation)://[^)\s]*)\)")
-_GONE: Final = _Text(
-    "(T3 no longer has this message)", "(T3 no longer has this message)"
-)
+_NO_TEXT: Final = "(T3 no longer has this message)"
+_GONE: Final = _Text(_NO_TEXT, "", _NO_TEXT, len(_NO_TEXT))
 
 
 def _files() -> dict[str, str]:
@@ -344,13 +381,15 @@ def _shown(
     attached: Sequence[Mapping[str, Any]],
     files_: Callable[[], Mapping[str, str]] = dict,
     on: str = "",
+    most: int = 0,
 ) -> _Text:
     """A word as somebody reads it who was not there. A summary keeps no picture, so each one is named with its file. For
     another machine also with the name of this one, because T3 takes no picture along."""
     from harness_core.history_t3 import ATTACHMENT_ONLY
 
     text = "" if text.strip() == ATTACHMENT_ONLY else text
-    text = credential_text_without(text)
+    size = len(text)
+    text = credential_text_without(text[:most] if most else text)
     lies: Mapping[str, str] = files_() if attached else {}
 
     def link(found: re.Match[str]) -> str:
@@ -362,11 +401,13 @@ def _shown(
     named: list[str] = []
     for one in attached:
         id_, kind = str(one.get("id") or ""), one.get("type")
-        at = next((lies[name] for name in lies if id_ and name.startswith(id_)), "")
+        mine = (one for name, one in lies.items() if name.partition(".")[0] == id_)
+        at = next(mine, "") if id_ else ""
         what = "Picture" if kind == "image" else "File"
         named.append(f"[{what}{on and f' on {on}'}: {at or 'T3 no longer has it'}]")
-    begins = threads.one_line(plain, 90) or ("[picture]" if named else "(empty)")
-    return _Text("\n".join(filter(None, (plain, *named))) or "(empty)", begins)
+    alone = "[picture]" if any("[Picture" in one for one in named) else "[file]"
+    begins = threads.one_line(plain, 90) or (alone if named else "(empty)")
+    return _Text(plain, "\n".join(named), begins, size)
 
 
 def credential_text_without(text: str) -> str:
@@ -375,34 +416,52 @@ def credential_text_without(text: str) -> str:
     from harness_core import credential_text
 
     out, last = list[str](), 0
-    for one in sorted(credential_text.find(text)):
+    for one in credential_text.find(text):
         if one.sure and one.end > last:
             out += [text[last : max(last, one.start)], credential_text.note(one.kind)]
             last = one.end
     return "".join([*out, text[last:]])
 
 
+class _Texts:
+    """What was typed. Each word is made readable when somebody asks for it, because of hundreds only a few are shown."""
+
+    def __init__(
+        self,
+        raw: Mapping[Word, tuple[str, Sequence[Mapping[str, Any]]]],
+        on: str = "",
+        most: int = 0,
+    ) -> None:
+        lies = cache(_files)
+
+        def made(word: Word) -> _Text:
+            return _shown(*raw[word], lies, on, most) if word in raw else _GONE
+
+        self.of = cache(made)
+
+
 def _texts(
-    db: sqlite3.Connection, t3: Any, words: Collection[Word], on: str = ""
-) -> dict[Word, _Text]:
-    """What was typed. A word that came with a thread from another machine is kept here, because T3 has lost its pictures
-    on the way."""
+    db: sqlite3.Connection,
+    t3: Any,
+    words: Collection[Word],
+    on: str = "",
+    most: int = 0,
+) -> Callable[[Word], _Text]:
+    """A word that came with a thread from another machine is kept here, because T3 has lost its pictures on the way.
+    With `most` only so many letters of each are read."""
     asked = json.dumps(sorted({*words}))
-    brought = {
-        (thread, at): _shown(said, json.loads(more))
-        for thread, at, said, more in db.execute(
-            "SELECT b.thread, b.at, json_extract(b.said, '$.text'), json_extract(b.said, '$.attachments')"
-            " FROM json_each(?) k JOIN brought b ON b.thread = json_extract(k.value, '$[0]')"
-            " AND b.at = json_extract(k.value, '$[1]')",
-            (asked,),
-        ).fetchall()
-    }
-    found: dict[Word, _Text] = {}
-    lies = cache(_files)
+    raw: dict[Word, tuple[str, Sequence[Mapping[str, Any]]]] = {}
     for thread, at, about in t3.execute(_SAID, (asked,)).fetchall():
         said, more = json.loads(about or "[null, null]")
-        found[thread, at] = _shown(str(said or ""), more or [], lies, on)
-    return found | brought
+        raw[thread, at] = str(said or ""), more or []
+    for thread, at, said, more in db.execute(
+        "SELECT b.thread, b.at, json_extract(b.said, '$.text'), json_extract(b.said, '$.attachments')"
+        " FROM json_each(?) k JOIN brought b ON b.thread = json_extract(k.value, '$[0]')"
+        " AND b.at = json_extract(k.value, '$[1]')",
+        (asked,),
+    ).fetchall():
+        raw[thread, at] = said, json.loads(more)
+    return _Texts(raw, on, most).of
 
 
 def zone() -> tzinfo | None:
@@ -443,86 +502,165 @@ class _Known(NamedTuple):
     shown: str
     told: float
     leads: bool
+    came: str
+    """When this thread came here from another machine with a list. That is a break as well."""
 
 
-def _take_in(state: Path, t3: Any, me: str, now: float) -> _Known:
+def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Known:
     """Write down which words have come since the last time. Only which, and nothing is written if there are none."""
-    unpack(state, t3)
-    ask = "SELECT read, shown, told, leads FROM threads WHERE thread = ?"
-    with _opened(state) as db:
-        row = db.execute(ask, (me,)).fetchone() if db else None
-    if not row:
+    unpack(state, t3, wait)
+    row, away, arrived = None, None, ""
+    with _opened(state, wait) as db:
+        if db:
+            ask = "SELECT read, shown, told, leads FROM threads WHERE thread = ?"
+            row = db.execute(ask, (me,)).fetchone()
+            ask = "SELECT 1 FROM went WHERE thread = ?"
+            away = db.execute(ask, (me,)).fetchone()
+            ask = "SELECT max(at) FROM arrived WHERE thread = ?"
+            arrived = str(db.execute(ask, (me,)).fetchone()[0] or "")
+    if away and (there := _where(t3, [me]).get(me)) and not there.left:
+        # T3 has it here again under the same address, without a list from there. So it has the one that it left here.
+        with _writing(state, wait) as db:
+            db.execute("DELETE FROM went WHERE thread = ?", (me,))
+    first = row is None
+    if row is None:
         # Nobody is asked about hundreds of old words. But the first one of a new thread came a moment ago, and that is
         # the task itself.
-        row = (_stamp(now - AGAIN_S), _broke(t3, me), 0.0, -1)
+        begun = t3.execute(_WROTE, (me,)).fetchone()[0] or 0
+        row = (_stamp(now - AGAIN_S), _broke(t3, me, ""), 0.0, int(begun))
     read, shown, told, led = row
-    _back(state, t3, me)
     rows = t3.execute(_NEW, (me, read)).fetchall()
     came = [
         (me, str(at), str(came_at))
-        for came_at, at, typed, text in rows
+        for came_at, at, typed, text, _ in rows
         if typed and not _COMMAND.match(str(text or ""))
     ]
-    leads = int(led > 0 or t3.execute(_WROTE, (me,)).fetchone() is not None)
+    leads = int(bool(led or any(row[4] for row in rows)))
     upto = max([read, *(str(row[0]) for row in rows)])
-    if came or upto != read or leads != led:
-        with _writing(state) as db:
+    if first or came or upto != read or leads != led:
+        with _writing(state, wait) as db:
             db.executemany("INSERT OR IGNORE INTO words VALUES(?, ?, ?, 0)", came)
             db.execute(
                 "INSERT INTO threads VALUES(?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE"
                 " SET read = max(read, excluded.read), leads = max(leads, excluded.leads)",
                 (me, upto, shown, told, leads),
             )
-    return _Known(shown, told, bool(leads))
+            if first:
+                # Of a conversation without another agent nothing is needed for long.
+                old = (_stamp(now - MONTH_S),)
+                db.execute("DELETE FROM words WHERE came < ? AND thread IN (SELECT thread FROM threads WHERE leads = 0)", old)  # fmt: skip
+                db.execute("DELETE FROM threads WHERE leads = 0 AND read < ?", old)
+    return _Known(shown, told, bool(leads), arrived)
 
 
 def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     """What a thread is told between two steps: after a break what is still open, word for word, and else which words
-    have no note yet. Nothing for a thread that only the owner writes to."""
+    have no note yet. At the beginning of a turn also what a finished thread has left open, once. Nothing for a thread that
+    only the owner writes to. Whatever does not fit does not count as said, and comes at a later step."""
     with _t3() as t3:
-        known = _take_in(state, t3, me, now)
+        known = _take_in(state, t3, me, now, _STEP_S)
         if not known.leads:
             return ""
-        broke = max(_broke(t3, me), _came(state, me))
-        with _opened(state) as db:
+        broke, of = _broke(t3, me, known.came), set[str]()
+        with _opened(state, _STEP_S) as db:
             if db is None:
                 return ""
-            if broke > known.shown:
-                said = _again(db, t3, me, now, room, _seconds(broke))
-            else:
-                mine = [word for word in _without(db) if word[0] == me]
-                last = "SELECT max(came) FROM words WHERE thread = ? AND NOT closed"
-                came = _seconds(db.execute(last, (me,)).fetchone()[0] or "")
-                if not mine or came <= known.told and now - known.told < AGAIN_S:
+            ask, said = "SELECT old FROM heirs WHERE thread = ?", ""
+            old = {row[0] for row in db.execute(ask, (me,))}
+            if broke > known.shown or begins:
+                held = _held(db, t3, now, me)
+                of, why = (
+                    _behind(held, me),
+                    (
+                        "Another thread of this project is finished and has left this open. It is yours now, until somebody"
+                        " else notes something of it:"
+                    ),
+                )
+                if broke > known.shown:
+                    of.add(me)
+                    why = (
+                        "What the owner has said and what is not done yet, word for word, because you began anew at"
+                        f" {_clock(_seconds(broke), now, zone())} and a summary does not say what became of it:"
+                    )
+                else:
+                    of -= old
+                again = _again(db, t3, held, of, why, now, room)
+                if again is None:
                     return ""
-                said = _asks(mine, _texts(db, t3, mine[:3]), now)
+                said = again
+            if not said:
+                said = _reminds(db, t3, known, {me, *old}, me, now, room)
+                if not said and broke <= known.shown:
+                    return ""
         # Last of all. If the time is over before, nobody has read it, and it comes again.
-        with _writing(state) as db:
+        with _writing(state, _STEP_S) as db:
             db.execute(
-                "UPDATE threads SET shown = ?, told = ? WHERE thread = ?",
-                (broke, now, me),
+                "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
+                (broke, now if said else known.told, me),
             )
+            db.executemany("INSERT OR IGNORE INTO heirs VALUES(?, ?)", [(me, one) for one in of - {me}])  # fmt: skip
     return said
 
 
-def _broke(t3: Any, me: str) -> str:
-    """When this thread last began without what it had known before. Empty if it never has."""
-    lost = t3.execute(_BREAK, (me,)).fetchone()
-    fresh = t3.execute(_FRESH, (me,)).fetchone()
-    return max(str(lost[0] or ""), str(fresh[0] or ""))
+def _broke(t3: Any, me: str, came: str) -> str:
+    """When this thread last began without what it had known before. Empty if it never has. T3 also writes down that a
+    thread has come from another machine, a moment after it came, and that is the same break."""
+    lost = dict(t3.execute(_BREAK, (me,)).fetchall())
+    moved = str(lost.get("handoff") or "")
+    if came and _seconds(moved) - _seconds(came) < AGAIN_S:
+        moved = ""
+    fresh = t3.execute(_FRESH, (me,)).fetchone()[0]
+    return max(str(lost.get("compaction") or ""), moved, str(fresh or ""), came)
 
 
-def _came(state: Path, me: str) -> str:
-    """When this thread came here from another machine with a list. That is a break as well."""
-    with _opened(state) as db:
-        ask = "SELECT max(at) FROM arrived WHERE thread = ?"
-        return str(db.execute(ask, (me,)).fetchone()[0] or "") if db else ""
+def _behind(held: _Held, me: str) -> set[str]:
+    """The finished threads that have left something open in this project, for a thread that works in its main folder. What
+    has gone to another machine is no longer theirs to give."""
+    place = held.where.get(me)
+    if not place or not place.main or not place.project:
+        return set()
+
+    def left(thread: str, kept: str = "") -> bool:
+        there = held.where.get(thread)
+        if there is None:
+            return kept == place.project
+        return there.gone and not there.left and there.project == place.project
+
+    found = {one.thread for one in held.matters if left(one.thread, one.project)}
+    return found | {word[0] for word in held.bare if left(word[0])}
 
 
-def _asks(mine: Sequence[Word], texts: Mapping[Word, _Text], now: float) -> str:
+def _reminds(
+    db: sqlite3.Connection,
+    t3: Any,
+    known: _Known,
+    of: Collection[str],
+    me: str,
+    now: float,
+    room: int,
+) -> str:
+    """Which words have no note yet: at once if there is a new one, and else every ten minutes."""
+    bare = _without(db, of)
+    if others := {word[0] for word in bare} - {me}:
+        # Somebody can go on in a finished one, and then its words are its own again.
+        where = _where(t3, others)
+        back = {one for one in others if one in where and not where[one].gone}
+        bare = [word for word in bare if word[0] not in back]
+    if not bare:
+        return ""
+    ask = "SELECT max(came) FROM words WHERE thread = ? AND at IN (SELECT value FROM json_each(?))"
+    own = json.dumps([at for thread, at in bare if thread == me])
+    new = db.execute(ask, (me, own)).fetchone()[0]
+    if _seconds(new or "") <= known.told and now - known.told < AGAIN_S:
+        return ""
+    said = _asks(bare, _texts(db, t3, bare[:3], most=_READ), now)
+    return said if len(said) <= room else ""
+
+
+def _asks(mine: Sequence[Word], texts: Callable[[Word], _Text], now: float) -> str:
     names, at = handles(mine), zone()
     some = ", ".join(
-        f'{names[one]} ({_clock(_seconds(one[1]), now, at)} "{texts.get(one, _GONE).begins}")'
+        f'{names[one]} ({_clock(_seconds(one[1]), now, at)} "{texts(one).begins}")'
         for one in mine[:3]
     )
     more = f", and {len(mine) - 3} more" if len(mine) > 3 else ""
@@ -534,35 +672,29 @@ def _asks(mine: Sequence[Word], texts: Mapping[Word, _Text], now: float) -> str:
 
 
 def _again(
-    db: sqlite3.Connection, t3: Any, me: str, now: float, room: int, broke: float
-) -> str:
-    """What is open, word for word, for a thread that has lost its own memory of it."""
-    place = _where(t3, [me]).get(me)
-    all_ = [one for one in _matters(db) if one.state != DONE]
-    others = {one.thread for one in all_} | {word[0] for word in _without(db)}
-    where = _where(t3, others)
-
-    def mine(thread: str, project: str = "") -> bool:
-        """Its own, and in the main folder also what a thread has left behind that nobody reads any more."""
-        if thread == me:
-            return True
-        there = where.get(thread)
-        its = there.project if there else project
-        left = there is None or there.gone
-        return bool(place and place.main and left and its and its == place.project)
-
-    open_ = [one for one in all_ if mine(one.thread, one.project)]
-    bare = [word for word in _without(db) if mine(word[0])]
+    db: sqlite3.Connection,
+    t3: Any,
+    held: _Held,
+    of: Collection[str],
+    why: str,
+    now: float,
+    room: int,
+) -> str | None:
+    """What is open in these threads, word for word. Empty if nothing is, and None if there is no room to say it."""
+    open_ = [one for one in held.matters if one.state != DONE and one.thread in of]
+    bare = [word for word in held.bare if word[0] in of]
     if not open_ and not bare:
         return ""
     words = [word for one in open_ for word in one.words] + bare
-    texts, names, at = _texts(db, t3, words), handles(words), zone()
+    texts, names, at = _texts(db, t3, words, most=_READ), handles(words), zone()
 
     def line(word: Word) -> str:
-        text = texts.get(word, _GONE).whole
-        if len(text) > _LONG:
-            text = f"{text[:_LONG]}… [{len(text)} letters in all: `harness desk open --word {names[word]}`]"
-        return f"  {names[word]}, {_clock(_seconds(word[1]), now, at)}: {text}"
+        text = texts(word)
+        said = text.whole
+        if text.size > _LONG:
+            rest = f"[{text.size} letters in all: `harness desk open --word {names[word]}`]"
+            said = "\n".join(filter(None, (f"{text.plain[:_LONG]}… {rest}", text.files)))  # fmt: skip
+        return f"  {names[word]}, {_clock(_seconds(word[1]), now, at)}: {said}"
 
     # First those of which nobody has said anything.
     parts = [("Without a note yet:", bare)] if bare else []
@@ -570,36 +702,38 @@ def _again(
         head = f"Matter {one.id}, {STATES[one.state].lower()}: {one.title}"
         head += f" ({_clock(one.at, now, at)}: {one.said})" if one.said else ""
         parts.append((head, one.words))
-    begins = (
-        f"What the owner has said and what is not done yet, word for word, because you began anew at {_clock(broke, now, at)}"
-        " and a summary does not say what became of it:"
-    )
     ends = f"A new note: {_HOW}. {_MORE}"
-    left = room - len(begins) - len(ends) - 100
+    left = room - len(why) - len(ends) - 100
     out: list[str] = []
     for head, some in parts:
-        if (part := _fitting(head, [line(word) for word in some], left)) is None:
+        if (part := _fitting(head, some, line, left)) is None:
             break
         out.append(part)
         left -= len(part) + 2
+    if not out:
+        return None
     if len(out) < len(parts):
         more = len(parts) - len(out)
         out.append(f"{more} more, all of it: `harness desk open --full`")
-    return "\n\n".join([begins, *out, ends])
+    return "\n\n".join([why, *out, ends])
 
 
-def _fitting(head: str, lines: Sequence[str], room: int) -> str | None:
+def _fitting(
+    head: str, words: Sequence[Word], line: Callable[[Word], str], room: int
+) -> str | None:
     """As many of the last lines as there is room for, and how many come before them. None if not even one fits."""
-    size, last = len(head) + 60, 0
-    for one in reversed(lines):
+    size, lines = len(head) + 60, list[str]()
+    for word in reversed(words):
+        one = line(word)
         if size + len(one) + 1 > room:
             break
-        size, last = size + len(one) + 1, last + 1
-    if not last and (lines or size > room):
+        size += len(one) + 1
+        lines.append(one)
+    if not lines and (words or size > room):
         return None
-    earlier = len(lines) - last
+    earlier = len(words) - len(lines)
     before = [f"  ({earlier} earlier: `harness desk open --full`)"] if earlier else []
-    return "\n".join([head, *before, *lines[len(lines) - last :]])
+    return "\n".join([head, *before, *reversed(lines)])
 
 
 # ---- What somebody says of it -------------------------------------------------------------------------------------------
@@ -631,6 +765,7 @@ def note(
 ) -> Row:
     """Say what became of some words. `matter` is a number, or the title of a new one."""
     now = time.time() if now is None else now
+    _in_a_thread(me)
     if nothing and (matter or to or said):
         raise Refused(
             "`--nothing` closes the words by themselves. Leave the rest away."
@@ -642,9 +777,14 @@ def note(
     if to and to not in STATES:
         raise Refused(f"There is no state {to!r}. There are: {', '.join(STATES)}.")
     with _t3() as t3:
-        if me:
-            _take_in(state, t3, me, now)
+        _take_in(state, t3, me, now)
         return _noted(state, t3, me, given, matter, to, said, nothing, now)
+
+
+def _in_a_thread(me: str) -> None:
+    if not me:
+        # Without one nobody knows whose project it is about.
+        raise Refused("Only a thread of T3 can do this, and this is none.")
 
 
 def _noted(
@@ -661,6 +801,8 @@ def _noted(
     with _writing(state) as db:
         here = _where(t3, [me]).get(me)
         words = _named(db, t3, me, here, given)
+        # Whoever writes notes keeps them, also if T3 names no agent that has ever written there.
+        db.execute("UPDATE threads SET leads = 1 WHERE thread = ?", (me,))
         if nothing:
             db.executemany("UPDATE words SET closed = 1 WHERE thread = ? AND at = ?", words)  # fmt: skip
             return {"matter": None, "left": _left(db, me)}
@@ -671,10 +813,10 @@ def _noted(
             id_, before = found[0].id, found[0].state
             there = _where(t3, [found[0].thread]).get(found[0].thread)
             of = there.project if there else found[0].project
-            if here and of != here.project:
+            if found[0].thread != me and not (here and of and of == here.project):
                 # Two leads on one machine count in one row, and a wrong number would close what the other one has open.
                 raise Refused(f"Matter {matter} belongs to another project. `harness desk open` has those of this one.")  # fmt: skip
-            if me and (there is None or there.gone):
+            if there is None or there.gone:
                 # Nobody reads anything in that thread any more. Whoever goes on with it has it from now on.
                 db.execute("UPDATE matters SET thread = ? WHERE id = ?", (me, id_))
         else:
@@ -683,7 +825,7 @@ def _noted(
             if not words:
                 raise Refused("Say which words of the owner a new matter is about.")
             before, project = HEARD, here.project if here else ""
-            id_ = int(db.execute("INSERT INTO matters(title, thread, project) VALUES(?, ?, ?)", (title, me or words[0][0], project)).lastrowid or 0)  # fmt: skip
+            id_ = int(db.execute("INSERT INTO matters(title, thread, project) VALUES(?, ?, ?)", (title, me, project)).lastrowid or 0)  # fmt: skip
         db.executemany("INSERT OR IGNORE INTO about VALUES(?, ?, ?)", [(id_, *word) for word in words])  # fmt: skip
         # A word that comes to a matter that was done is a new word about it, and says nothing of whether that still holds.
         db.execute("INSERT INTO notes(matter, at, state, said, who) VALUES(?, ?, ?, ?, ?)", (id_, now, to or before, _own(said, SAID), me))  # fmt: skip
@@ -694,8 +836,7 @@ type Row = dict[str, Any]
 
 
 def _left(db: sqlite3.Connection, me: str) -> list[str]:
-    mine = [word for word in _without(db) if word[0] == me]
-    return [*handles(mine).values()]
+    return [*handles(_without(db, [me])).values()]
 
 
 def _named(
@@ -704,23 +845,28 @@ def _named(
     """The words with these short names: in this thread, or in another one of the same project."""
     if not given:
         return []
-    rows = db.execute("SELECT thread, at FROM words").fetchall()
-    where = _where(t3, {row[0] for row in rows})
-    near = [
+    # A word also belongs where its matter is. After a move that can be another thread than the one it was typed in.
+    ask = (
+        "SELECT thread, at, thread, '' FROM words UNION"
+        " SELECT a.thread, a.at, m.thread, m.project FROM about a JOIN matters m ON m.id = a.matter"
+    )
+    rows = db.execute(ask).fetchall()
+    where = _where(t3, {row[2] for row in rows})
+    near = {
         (thread, at)
-        for thread, at in rows
-        if thread == me
+        for thread, at, of, kept in rows
+        if of == me
         or here
-        and (there := where.get(thread))
-        and there.project == here.project
-    ]
+        and here.project
+        and here.project == (where[of].project if of in where else kept)
+    }
     found: list[Word] = []
     for name in dict.fromkeys(one for part in given for one in part.split(",") if one):
         if not re.fullmatch(r"[0-9a-f]{4,64}", name):
             raise Refused(
                 f"{name!r} is no short name of a word. They look like `3fa2`."
             )
-        fits = [word for word in near if _sum(word).startswith(name)]
+        fits = sorted(word for word in near if _sum(word).startswith(name))
         # The same word can be in a thread and in a copy of it.
         fits = [word for word in fits if word[0] == me] or fits
         if not fits:
@@ -750,10 +896,7 @@ def _held(db: sqlite3.Connection | None, t3: Any, now: float, me: str = "") -> _
         for one in (_matters(db) if db else [])
         if one.thread not in gone and (one.state != DONE or now - one.at < DAY_S)
     ]
-    # In a conversation without another agent nobody keeps this.
-    ask = "SELECT thread FROM threads WHERE leads = 1"
-    led = ({row[0] for row in db.execute(ask)} if db else set[str]()) - gone
-    bare = [word for word in (_without(db) if db else []) if word[0] in led]
+    bare = _without(db) if db else []
     ids = {one.thread for one in matters} | {word[0] for word in bare} | {me}
     return _Held(matters, bare, _where(t3, ids - {""}))
 
@@ -764,7 +907,8 @@ def _of_project(held: _Held, me: str, folder: Path) -> tuple[_Held, str]:
     project = where[me].project if me in where else _project(where, folder)
 
     def here(thread: str, kept: str = "") -> bool:
-        return project == (where[thread].project if thread in where else kept)
+        its = where[thread].project if thread in where else kept
+        return bool(project) and its == project or bool(me) and thread == me
 
     own = [one for one in held.matters if here(one.thread, one.project)]
     title = next((p.title for p in where.values() if p.project == project), "")
@@ -781,8 +925,8 @@ def listing(state: Path, me: str, folder: Path, now: float | None = None) -> Row
         with _opened(state) as db:
             held, title = _of_project(_held(db, t3, now, me), me, folder)
             words = [word for one in held.matters for word in one.words] + held.bare
-            texts = _texts(db, t3, words) if db else {}
-            away = _went(db, t3, me, folder)
+            texts = _texts(db, t3, words) if db else _Texts({}).of
+            away = _went(db, t3, me, folder, now)
     return {
         **{"project": title, "matters": held.matters, "bare": held.bare, "now": now},
         **{"texts": texts, "names": handles(words), "unread": unread},
@@ -830,8 +974,9 @@ def everywhere(state: Path, now: float) -> Row:
         with _opened(state) as db:
             held = _held(db, t3, now)
             # Nothing is open any more in some of these, and the machine they came from has to hear that too.
-            ask = "SELECT thread FROM arrived UNION SELECT thread FROM went"
-            also = [row[0] for row in db.execute(ask)] if db else []
+            ask = "SELECT thread FROM arrived WHERE at > ? UNION SELECT thread FROM went WHERE at > ?"
+            since = (_stamp(now - MONTH_S), now - MONTH_S)
+            also = [row[0] for row in db.execute(ask, since)] if db else []
         kept = {one.thread: one.project for one in held.matters}
         where = held.where | _where(t3, {*also} - held.where.keys())
     titles = {place.project: place.title for place in where.values()}
@@ -899,7 +1044,7 @@ def brief(state: Path, me: str, folder: Path, now: float) -> list[str]:
             unread = unpack(state, t3)
             with _opened(state) as db:
                 held, title = _of_project(_held(db, t3, now, me), me, folder)
-                away = _went(db, t3, me, folder)
+                away = _went(db, t3, me, folder, now)
     except Unread:
         # The brief says already that something of this machine may be missing, and the radar what it is.
         return []
@@ -948,7 +1093,7 @@ def render(found: Row, full: bool = False) -> list[str]:
     texts, names, now, at = found["texts"], found["names"], found["now"], zone()
 
     def said(word: Word) -> str:
-        text: _Text = texts.get(word, _GONE)
+        text: _Text = texts(word)
         when = _clock(_seconds(word[1]), now, at)
         if full:
             return f"       {names[word]}, {when}: {text.whole}"
@@ -988,18 +1133,19 @@ def earlier(state: Path, me: str, many: int) -> list[tuple[str, str, str]]:
             all_ = [(t, a) for t, a in db.execute("SELECT thread, at FROM words WHERE thread = ?", (me,))]  # fmt: skip
     names, at, now = handles(all_), zone(), time.time()
     return [
-        (names[one], _clock(_seconds(one[1]), now, at), texts.get(one, _GONE).begins)
+        (names[one], _clock(_seconds(one[1]), now, at), texts(one).begins)
         for one in reversed(rows)
     ]
 
 
 def whole(state: Path, me: str, name: str) -> str:
     """One word, all of it."""
+    _in_a_thread(me)
     with _t3() as t3, _opened(state) as db:
         if db is None:
             raise Refused(f"There is no word {name!r}.")
         word, *_ = _named(db, t3, me, _where(t3, [me]).get(me), [name])
-        return _texts(db, t3, [word]).get(word, _GONE).whole
+        return _texts(db, t3, [word])(word).whole
 
 
 # ---- To another machine -------------------------------------------------------------------------------------------------
@@ -1036,7 +1182,7 @@ def leaving(state: Path, thread: str, on: str, now: float) -> Row:
             for one in matters
         ],
         "bare": [at for _, at in bare],
-        "texts": [[*word, texts.get(word, _GONE).whole] for word in sorted(words)],
+        "texts": [[*word, texts(word).whole] for word in sorted(words)],
     }
 
 
@@ -1047,16 +1193,19 @@ def went(state: Path, thread: str, machine: str, there: str, now: float) -> None
         db.execute("INSERT OR REPLACE INTO went VALUES(?, ?, ?, ?)", row)
 
 
-def _went(db: sqlite3.Connection | None, t3: Any, me: str, folder: Path) -> list[Row]:
-    """How much was open in the threads of this project that have left, when they did."""
-    ask = "SELECT thread, machine, there FROM went WHERE machine <> ''"
-    if not db or not (rows := db.execute(ask).fetchall()):
+def _went(
+    db: sqlite3.Connection | None, t3: Any, me: str, folder: Path, now: float
+) -> list[Row]:
+    """How much was open in the threads of this project that have left, when they did. After a month nobody goes by that:
+    the machine where they are has said long since what is open there."""
+    ask = "SELECT thread, machine, there FROM went WHERE machine <> '' AND at > ?"
+    if not db or not (rows := db.execute(ask, (now - MONTH_S,)).fetchall()):
         return []
     to = {thread: (machine, there) for thread, machine, there in rows}
     ask = "SELECT thread FROM threads WHERE leads = 1"
     led = to.keys() & {row[0] for row in db.execute(ask)}
     old = [one for one in _matters(db) if one.thread in to and one.state != DONE]
-    bare = [word for word in _without(db) if word[0] in led]
+    bare = _without(db, led)
     where = _where(t3, ({*to} | {me}) - {""})
     held, _ = _of_project(_Held(old, bare, where), me, folder)
     return [
@@ -1069,20 +1218,7 @@ def _went(db: sqlite3.Connection | None, t3: Any, me: str, folder: Path) -> list
     ]
 
 
-def _back(state: Path, t3: Any, me: str) -> None:
-    """A thread that T3 has here again under the same address, without a list from there, has the one it left here."""
-    ask = "SELECT 1 FROM went WHERE thread = ?"
-    with _opened(state) as db:
-        if not db or not db.execute(ask, (me,)).fetchone():
-            return
-    there = _where(t3, [me]).get(me)
-    if there is None or there.left:
-        return
-    with _writing(state) as db:
-        db.execute("DELETE FROM went WHERE thread = ?", (me,))
-
-
-def unpack(state: Path, t3: Any) -> list[str]:
+def unpack(state: Path, t3: Any, wait: float = 5) -> list[str]:
     """Take in the lists that have come with threads from other machines. `move_there.words` lays each one down as a
     file, because the harness here may have been too old for it then. The file goes when its list is on the disk. One that
     cannot be read stays, holds up no other list, and is returned."""
@@ -1091,12 +1227,12 @@ def unpack(state: Path, t3: Any) -> list[str]:
         for name in sorted(os.listdir(lie)):
             if name.endswith(".json") and not name.startswith("."):
                 # harness: allow-loop-io one file for each thread that has just come, and it is gone after that
-                if not _unpack(state, t3, lie / name):
+                if not _unpack(state, t3, lie / name, wait):
                     unread.append(str(lie / name))
     return unread
 
 
-def _unpack(state: Path, t3: Any, file: Path) -> bool:
+def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
     from harness_core import neighbours_list
 
     try:
@@ -1135,16 +1271,17 @@ def _unpack(state: Path, t3: Any, file: Path) -> bool:
     except (OSError, *neighbours_list.ODD):
         return False
     there = _where(t3, [new]).get(new)
-    with _writing(state) as db:
+    with _writing(state, wait) as db:
         ask = "SELECT 1 FROM arrived WHERE move = ?"
         if not db.execute(ask, (file.stem,)).fetchone():
             _lay(db, new, there.project if there else "", texts, bare, matters)
             # The thread that had left this machine is back under another address, and what is open stands here.
             db.execute("UPDATE went SET machine = '', there = ? WHERE there = ?", (new, old))  # fmt: skip
             db.execute("INSERT INTO arrived VALUES(?, ?, ?)", (file.stem, new, now))
+            # Read from the very beginning. T3 marks all that came along as its own, so whatever somebody has typed is new.
             db.execute(
-                "INSERT INTO threads VALUES(?, ?, '', 0, 1) ON CONFLICT(thread) DO UPDATE SET leads = 1",
-                (new, now),
+                "INSERT INTO threads VALUES(?, '', '', 0, 1) ON CONFLICT(thread) DO UPDATE SET leads = 1",
+                (new,),
             )
     file.unlink(missing_ok=True)
     return True
@@ -1169,8 +1306,9 @@ def _lay(
         for table, key in (("about", "matter"), ("notes", "matter"), ("matters", "id")):
             # harness: allow-loop-io three tables, however many matters there are
             db.execute(f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))", (json.dumps([*old]),))  # fmt: skip
+        db.execute("UPDATE words SET closed = 1 WHERE thread = ?", (thread,))
     db.executemany("INSERT OR REPLACE INTO brought VALUES(?, ?, ?)", texts)
-    db.executemany("INSERT OR IGNORE INTO words VALUES(?, ?, ?, 0)", bare)
+    db.executemany("INSERT INTO words VALUES(?, ?, ?, 0) ON CONFLICT(thread, at) DO UPDATE SET closed = 0", bare)  # fmt: skip
     first = int(db.execute("SELECT coalesce(max(id), 0) FROM matters").fetchone()[0]) + 1  # fmt: skip
     of = [*enumerate(matters, first)]
     db.executemany("INSERT INTO matters VALUES(?, ?, ?, ?)", [(id_, title, thread, project) for id_, (title, _, _) in of])  # fmt: skip
