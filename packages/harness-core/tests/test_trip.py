@@ -762,6 +762,21 @@ def test_reusing_a_place_never_reuses_a_writers_changes(world: World) -> None:
     assert timed.outcome.outcome == "timed_out" and world.nothing_left()
 
 
+def test_auto_has_the_same_private_git_checkout_as_a_fresh_trip(world: World) -> None:
+    head = world.base / "head"
+    assert world.go(f"git rev-parse HEAD > {head}").outcome.exit_code == 0
+    reuse = ("demo", content.commit_of(world.repo, "HEAD"))
+    for warm in (False, True):
+        done = world.go(
+            f'test "$(git rev-parse HEAD)" = "$(cat {head})" && '
+            'test "$(git ls-files)" = file && git diff --exit-code HEAD && '
+            "git tag private && git rm --cached file",
+            reuse=reuse,
+        )
+        assert done.outcome.exit_code == 0 and not done.changed
+        assert done.place and done.place["warm"] is warm
+
+
 @pytest.mark.parametrize("name", TALKS)
 def test_the_end_follows_from_what_came_and_when(
     monkeypatch: pytest.MonkeyPatch, name: str

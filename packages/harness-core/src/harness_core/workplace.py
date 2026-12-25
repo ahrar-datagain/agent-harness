@@ -665,40 +665,47 @@ def take(
         with _lock(store.with_suffix(".lock"), fcntl.LOCK_SH):
             files = content.listing(store, tree)
             _written(store, tree, own, index)
-        _swept(own, files)
-        files_ms = round((time.monotonic() - since) * 1000)
-        since = time.monotonic()
-        env = {"TZ": "UTC", "CI": "true"}
-        paths = list[str]()
-        if {b"uv.lock", b"requirements.txt", b"requirements-test.txt"} & files.keys():
-            more = _python(
-                root, own, files, python, said, own.with_name(f"{own.name}.env")
+            _swept(own, files)
+            # Only the objects are shared. Never let a command write the index used to restore this place.
+            content.repository(own, tree, store)
+            shutil.copyfile(index, own / ".git/index")
+            files_ms = round((time.monotonic() - since) * 1000)
+            since = time.monotonic()
+            env = {"TZ": "UTC", "CI": "true"}
+            paths = list[str]()
+            if {
+                b"uv.lock",
+                b"requirements.txt",
+                b"requirements-test.txt",
+            } & files.keys():
+                more = _python(
+                    root, own, files, python, said, own.with_name(f"{own.name}.env")
+                )
+                paths.append(more.pop("PATH"))
+                env |= more
+            if {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys():
+                more = _node(root, own, files, said, own.with_name(f"{own.name}.bin"))
+                if path := more.pop("PATH", ""):
+                    paths.append(path)
+                env |= more
+            _away(root, temp)
+            temp.mkdir(mode=0o700)
+            env |= {
+                "TMPDIR": str(temp),
+                "PATH": os.pathsep.join([*paths, os.environ.get("PATH", os.defpath)]),
+            }
+            _note(own, said | {"busy": True})
+            place = Place(
+                own,
+                env,
+                lock,
+                warm,
+                tree,
+                MappingProxyType(files),
+                files_ms,
+                round((time.monotonic() - since) * 1000),
             )
-            paths.append(more.pop("PATH"))
-            env |= more
-        if {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys():
-            more = _node(root, own, files, said, own.with_name(f"{own.name}.bin"))
-            if path := more.pop("PATH", ""):
-                paths.append(path)
-            env |= more
-        _away(root, temp)
-        temp.mkdir(mode=0o700)
-        env |= {
-            "TMPDIR": str(temp),
-            "PATH": os.pathsep.join([*paths, os.environ.get("PATH", os.defpath)]),
-        }
-        _note(own, said | {"busy": True})
-        place = Place(
-            own,
-            env,
-            lock,
-            warm,
-            tree,
-            MappingProxyType(files),
-            files_ms,
-            round((time.monotonic() - since) * 1000),
-        )
-        yield place
+            yield place
         # If the command moved its root, its replacement is never ours to walk.
         with suppress(FileNotFoundError):
             good = not place.wrong and os.path.samestat(original, own.lstat())

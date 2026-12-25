@@ -120,11 +120,20 @@ def pack(repo: Path, tree: str) -> subprocess.Popen[bytes]:
 def unpack(source: IO[bytes], folder: Path, tree: str) -> None:
     """Make a new folder a repository with this content as its only commit."""
     folder.mkdir(mode=0o700)
+    repository(folder, tree, source)
+    git(folder, "read-tree", "-u", "--reset", "HEAD")
+
+
+def repository(folder: Path, tree: str, source: IO[bytes] | Path) -> None:
+    """Give a run its own single commit, reading objects from the pack or the machine's store."""
     git(folder, "init", "-q", "--template=", "--initial-branch=main")
-    git(folder, "index-pack", "--stdin", source=source)
+    if isinstance(source, Path):
+        alternate = folder / ".git/objects/info/alternates"
+        alternate.write_bytes(os.fsencode(source / "objects") + b"\n")
+    else:
+        git(folder, "index-pack", "--stdin", source=source)
     commit = git(folder, "commit-tree", "-m", "Content under test", tree)
     git(folder, "update-ref", "HEAD", commit.decode().strip())
-    git(folder, "read-tree", "-u", "--reset", "HEAD")
 
 
 def listing(repo: Path, tree: str) -> dict[bytes, tuple[bytes, bytes]]:
