@@ -69,7 +69,9 @@ _WHY_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     }
 }
 _WHY_INDEXES: Final = {_ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}
-_FUNCTIONS: Final = ("coalesce", "json_array", "json_extract", "json_valid")
+_FUNCTIONS: Final = (
+    *("coalesce", "json_array", "json_extract", "json_group_array", "json_valid"),
+)
 
 
 def _json(row: str, *names: str) -> str:
@@ -77,17 +79,19 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
-# Every message to a thread that stands still begins a turn that fails as well. The first one since it last worked counts.
-_FIRST: Final = f"""
-    SELECT json_array(f.run_id, f.completed_at) FROM {_RUNS} f INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE f.thread_id = r.thread_id AND f.status = 'failed' AND f.ordinal > coalesce((
-           SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-            WHERE x.thread_id = r.thread_id AND x.status <> 'failed' AND x.ordinal < r.ordinal AND {threads.began("x")}
-            ORDER BY x.ordinal DESC LIMIT 1), -1)
-     ORDER BY f.ordinal LIMIT 1
+# Every message to a thread that stands still begins a turn that fails as well. These are the ones since it last ended one well,
+# the newest first.
+_ROW: Final = f"""
+    SELECT json_group_array(json_array(f.run_id, f.completed_at)) FROM (
+      SELECT x.run_id, x.completed_at FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+       WHERE x.thread_id = r.thread_id AND x.status = 'failed' AND x.ordinal <= r.ordinal AND x.ordinal > coalesce((
+             SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
+              WHERE y.thread_id = r.thread_id AND y.status <> 'failed' AND y.ordinal < r.ordinal AND {threads.began("y")}
+              ORDER BY y.ordinal DESC LIMIT 1), -1)
+       ORDER BY x.ordinal DESC LIMIT 20) f
 """
 _LAST: Final = f"""
-    SELECT r.thread_id, r.run_id, ({_FIRST}), {_json("r", "providerInstanceId")}
+    SELECT r.thread_id, ({_ROW}), {_json("r", "providerInstanceId")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value
      WHERE r.status = 'failed' AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -147,20 +151,28 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
     if not open_:
         return []
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        ended = db.execute(_LAST, (json.dumps([*open_]),)).fetchall()
+        ended = [
+            (thread, json.loads(row), by)
+            for thread, row, by in db.execute(_LAST, (json.dumps([*open_]),))
+        ]
     why: dict[str, str | None] = {}
     with (
         suppress(OSError, sqlite3.Error, HarnessError),
         t3_runs.table_reader(_WHY_COLUMNS, _WHY_INDEXES, functions=_FUNCTIONS) as db,
     ):
-        why = dict(db.execute(_WHY, (json.dumps([row[1] for row in ended]),)).fetchall())  # fmt: skip
+        why = dict(db.execute(_WHY, (json.dumps([run for _, row, _ in ended for run, _ in row]),)).fetchall())  # fmt: skip
     rows: list[Row] = []
-    for thread, run, begun, by in ended:
-        kind, text, resets = _reason(why.get(run), by)
-        first, at = json.loads(begun)
+    for thread, row, by in ended:
+        kind, text, resets = _reason(why.get(row[0][0]), by)
+        # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
+        first, at = row[0]
+        for run, when in row:
+            other = _reason(why.get(run), by)
+            if (other[1], other[2] // 3600) != (text, resets // 3600):
+                break
+            first, at = run, when
         rows.append(
             {
-                # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
                 "id": desk.key(f"{thread}\n{first}", f"{text}\n{resets // 3600}")[:6],
                 "thread": thread,
                 "unit": desk.unit_of(open_[thread].title),
