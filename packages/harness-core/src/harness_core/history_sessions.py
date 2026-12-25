@@ -262,6 +262,32 @@ def _content(raw: object) -> str:
     return "\n".join(filter(None, parts))
 
 
+def _open(path: Path) -> IO[bytes]:
+    opened = zstd.open if path.suffix == ".zst" else open
+    return cast(IO[bytes], opened(path, "rb"))
+
+
+def _head(stream: IO[bytes]) -> dict[str, Any]:
+    head = table_of(json.loads(stream.readline()))
+    if head.get("type") != "session_meta":
+        raise ValueError
+    return table_of(head.get("payload"))
+
+
+def _rest(
+    more: Iterable[Piece], taken: Iterable[Piece], what: Callable[[Piece], object]
+) -> list[Piece]:
+    """The pieces of ``more`` that ``taken`` lacks. Each one taken accounts for one that has the same ``what``."""
+    have = Counter(map(what, taken))
+    rest: list[Piece] = []
+    for piece in more:
+        if have[what(piece)] > 0:
+            have[what(piece)] -= 1
+        else:
+            rest.append(piece)
+    return rest
+
+
 # --- Codex ---------------------------------------------------------------------------------------------------------
 
 # Most of a file is command output. Look at the start of a line before reading it whole.
@@ -274,18 +300,6 @@ _CODEX_WORDS: Final = (
     b'"request_user_input"',
     b'"turn_context"',
 )
-
-
-def _open(path: Path) -> IO[bytes]:
-    opened = zstd.open if path.suffix == ".zst" else open
-    return cast(IO[bytes], opened(path, "rb"))
-
-
-def _head(stream: IO[bytes]) -> dict[str, Any]:
-    head = table_of(json.loads(stream.readline()))
-    if head.get("type") != "session_meta":
-        raise ValueError
-    return table_of(head.get("payload"))
 
 
 def _codex(path: Path, session: Session) -> None:
@@ -409,20 +423,6 @@ class _Codex:
             rest = _rest(more, self.pieces, lambda piece: (piece.who, piece.text))
             self.pieces += [p for p in rest if p.text]
         self.session.pieces += self.pieces
-
-
-def _rest(
-    more: Iterable[Piece], taken: Iterable[Piece], what: Callable[[Piece], object]
-) -> list[Piece]:
-    """The pieces of ``more`` that ``taken`` lacks. Each one taken accounts for one that has the same ``what``."""
-    have = Counter(map(what, taken))
-    rest: list[Piece] = []
-    for piece in more:
-        if have[what(piece)] > 0:
-            have[what(piece)] -= 1
-        else:
-            rest.append(piece)
-    return rest
 
 
 # --- Claude --------------------------------------------------------------------------------------------------------
