@@ -770,6 +770,20 @@ def test_a_step_waits_for_nobody_who_writes_in_the_list(
     assert one in waiting.at_event("PostToolBatch", {}, desk.state)
 
 
+def test_a_step_without_anything_new_writes_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lead works for an hour on what the owner has typed last."""
+    one = desk.says("Blue")
+    assert one in desk.step()
+
+    def writing(*_: object) -> None:
+        raise AssertionError("nothing has changed")
+
+    monkeypatch.setattr(words, "_writing", writing)
+    assert desk.step(wait=30) == desk.step(wait=30) == ""
+
+
 def test_years_of_words_cost_a_step_nothing(desk: Desk) -> None:
     desk.note(desk.says("Blue"), matter="Blue")
     old = [stamp(NOON - n * 60) for n in range(20_000)]

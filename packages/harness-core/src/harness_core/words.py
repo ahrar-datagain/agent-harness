@@ -535,6 +535,13 @@ def _take_in(state: Path, t3: Any, me: str, now: float, wait: float = 5) -> _Kno
         for came_at, at, typed, text, _ in rows
         if typed and not _COMMAND.match(str(text or ""))
     ]
+    if came:
+        # The last message comes again at each look, because two can come at the same moment.
+        ask = "SELECT thread, at FROM words WHERE thread = ? AND at IN (SELECT value FROM json_each(?))"
+        with _opened(state, wait) as db:
+            asked = (me, json.dumps([word[1] for word in came]))
+            known = {*db.execute(ask, asked)} if db else set[Any]()
+        came = [word for word in came if word[:2] not in known]
     leads = int(bool(led or any(row[4] for row in rows)))
     upto = max([read, *(str(row[0]) for row in rows)])
     if first or came or upto != read or leads != led:
