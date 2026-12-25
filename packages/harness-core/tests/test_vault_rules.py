@@ -790,6 +790,16 @@ def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
         + line("list", "vault/detailed-metadata/open/", "2026-12-25T12:00:04Z", look)
         + line("update", "vault/data/log/uses", "2026-12-25T12:00:05Z", {})
         + line("update", "auth/approle/login", "2026-12-25T12:00:06Z", {})
+        # Whoever isn't signed in makes lines of any form, and none of them stops the list.
+        + json.dumps(
+            {
+                "time": "2026-12-25T12:00:06.5Z",
+                "type": "response",
+                "request": {"operation": "read"},
+            }
+        )
+        + "\n"  # fmt: skip
+        + '[]\n7\nnull\n{"type":"response","time":7}\n{"type":"response","request":null}\n'
         + '{"time":"2026-12-25T12:00:07Z","type":"response","auth"'
     )
     since = vault_server.time_of("2026-12-25T12:00:00Z")
@@ -824,6 +834,13 @@ def test_a_new_vault_never_takes_the_place_of_a_key_that_opens_copies() -> None:
     assert said("", True, b=("k", 1), c=("k", 1)) == "together"
     assert said("", True, b=("", 1)) == said("", True, c=("k", 0)) == "nothing_there"
     assert said("k", True, b=("", 1), c=("k", 0)) == "is_there"
+    # The copies were moved once, from b to a, and the ones on b are older.
+    key = vault_server.Lies("k", None, [], (2, "x"))
+    old, new = (vault_server.Lies("", None, ["1.snap"], (n, "x")) for n in (1, 2))
+    vault_server.may_go_on("", True, "a", "c", {"a": new, "b": old, "c": key})
+    for where in ({"a": new, "b": old, "c": key}, {"a": None, "b": old, "c": key}):
+        with pytest.raises(HarnessError, match="newer_copies"):
+            vault_server.may_go_on("", True, "b", "c", where)
 
 
 # ---- What was given before there was a server ------------------------------------------------------------------------

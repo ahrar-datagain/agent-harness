@@ -266,10 +266,13 @@ harness vault up --copies NAME --key NAME --back     # the machine is gone: the 
 - **`up` looks at all machines before it changes anything.** If there is no vault here, but another machine has the key or copies of
   one, it does nothing and says where they lie. Else the new key would take the place of the old one, and no copy could be opened
   any more. It never writes over another vault's key.
-- **There is never a second one.** Beside the copies stands since when there is the vault that they belong to. If it was brought back
-  elsewhere and the old machine comes up again, the old vault sees that within minutes, sends no copy and stops itself. To bring the
-  vault home again, run `harness vault tend` on the machine that has it, and then `harness vault up --back` on the old one. That puts
-  the older one aside, and deletes it as soon as the copy is open. If no copy opens, the older one is back in its place.
+- **Only the present vault answers.** On the machine with the copies and on the one with the key stands since when there is the present
+  vault, and where. The server isn't started by the machine but by `harness vault tend`, seconds after a start, and only if one of the
+  two says that it is this one. If a later one is named, it stays closed. If neither answers, it stays closed too, and tries again every
+  five minutes. One that runs goes on. With one machine there is nobody to ask, so it starts at once.
+- **To bring the vault home** after it was elsewhere: `harness vault tend` on the machine that has it, stop `harness-vault.timer` and
+  `harness-vault-server` there with `systemctl`, and then `harness vault up --back` at home. What lies there, because it is older or
+  doesn't open any more, goes aside for that, is deleted as soon as the copy is open, and is back in its place if none opens.
 - **You hear of it without looking:** if the vault wasn't looked after for an hour, or if no copy has arrived for a day, whoever leads
   the harness has it on their desk until it works again. As long as the disk of your home is full, that can't be written either.
 - **What the server can't tell apart:** two agents on the same machine. Which project may have what is checked by the harness there.
