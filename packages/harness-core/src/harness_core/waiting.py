@@ -799,13 +799,15 @@ def hook() -> None:
 def _card(args: Row, got: Row, payload: Mapping[str, Any]) -> str:
     from harness_core import vault_take
 
-    return vault_take.card(args, got, str(payload.get("cwd") or ""))
+    # Antigravity names the folders of its window, and the hook runs in none of them.
+    folders = cast(list[object], payload.get("workspacePaths") or [""])
+    return vault_take.card(args, got, str(payload.get("cwd") or folders[0]))
 
 
 def tell(state: Path, me: str, text: str) -> bool:
     """Say something to this thread at its next step: from a program of ours beside it that has just finished, or because
     Antigravity takes no text after a tool and reads it at the next call of the model, which comes right after."""
-    for _ in range(30):
+    for _ in range(30 if me else 0):
         with _kept(state, me) as kept:
             if kept is not None:
                 kept["notes"] = [*kept.get("notes", []), text][-3:]

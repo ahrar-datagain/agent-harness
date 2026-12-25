@@ -280,7 +280,7 @@ and never keep an agent from working.
 | `harness leak protect` | Checks every commit and push of a repository for keys, tokens and private names, and stops it. A person can approve a single exception |
 | `harness leak scan` | The same check on request, for files or a range of commits |
 | [`harness vault`](docs/vault.md) | Keeps what a person has given once: passwords, keys and facts. Every agent that may uses them by name, on every machine, and none of the hidden ones is shown |
-| `harness creds` | The store of one machine behind the vault. What was put there directly and nobody uses for 90 days is deleted |
+| `harness creds` | Keeps a password or key for an agent and gives it to one command, without ever printing it. One that nobody uses for 90 days is deleted |
 
 ### Keeping it tidy and healthy
 

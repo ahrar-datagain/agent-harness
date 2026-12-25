@@ -2,9 +2,11 @@
 
 Whoever calls these two is a hook between two steps of an agent, so they start a program of their own and hand it the
 values through a pipe. That one asks the vault, which can be on another machine, and lives on when the hook has ended.
+Only there is loaded what the vault needs, because all hooks of a step share half a second.
 Nothing here ever turns a card back or stops a step, and a value stands in no argument, no file and no line that is said.
 """
 
+import itertools
 import json
 import os
 import re
@@ -14,8 +16,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import credential_text, masked, paths, vault
+from harness_core import credential_text, paths, vault_rules
 from harness_core.errors import HarnessError
+from harness_core.vault_rules import FIELD, as_typed
 
 type Row = dict[str, Any]
 
@@ -23,7 +26,8 @@ WAIT_S: Final = 3.0
 """How long a hook waits for the name. The provider ends it after five."""
 MOST: Final = 5
 """Of one message. Whoever pastes more than that pastes a file."""
-_ROOM: Final = 48_000
+_ROOM: Final = 15_000
+"""So much a pipe takes at once on every system, so nobody waits until the other end has started."""
 _START: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.vault_take import main; main()"
 _PASSES: Final = re.compile(
     r"\b(one[- ]time|single[- ]use|only once|(used|needed|for one use) once|not (be )?(kept|stored|saved)"
@@ -32,6 +36,10 @@ _PASSES: Final = re.compile(
     re.IGNORECASE,
 )
 """A code that is over in a minute, or a card that has told the person that nobody keeps it. Then nobody does."""
+_REF: Final = (
+    "The vault does not have what was typed into this card: with `secretRef` only one tool of T3 gets it. Ask with"
+    ' `delivery: "file"` for whatever is needed more than once, and it goes into the vault by itself.'
+)
 _WORD: Final = re.compile(r"\S{1,400}")
 _KEY: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[\w+/=.~-]{16,}[,;.]?")
 _STANDS: Final = "Tell the person once that it still stands in that message, and can be changed when it suits them."
@@ -61,8 +69,8 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
     """After a card of T3: what the agent that opened it hears. Empty if there is nothing to keep, or nobody wants it."""
     files: object = got.get("files") or {"value": got.get("file")}
     found = cast(Row, files) if isinstance(files, dict) else {}
-    if not any(found.values()):
-        # Turned down, too late, or for one tool of T3 that takes the value itself.
+    if not any(found.values()) and not got.get("secretRef"):
+        # Turned down, or too late.
         return ""
     fields: object = args.get("fields")
     said: Row = {
@@ -74,12 +82,18 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
         "chat": bool(args.get("value")),
     }
     try:
-        if "card" not in vault.settings(paths.resolve()).take:
+        if not vault_rules.takes(paths.resolve(), "card"):
             return ""
+        if not any(found.values()):
+            return "" if _PASSES.search(f"{said['label']} {said['reason']}") else _REF
         child = _begin(folder, answers=True)
-        out, _ = child.communicate(json.dumps(said).encode(), WAIT_S)
-    except subprocess.TimeoutExpired:
-        return "What was typed into this card is on its way into the vault. `harness vault` shows its name in a moment."
+        try:
+            out, _ = child.communicate(json.dumps(said).encode(), WAIT_S)
+        except subprocess.TimeoutExpired:
+            # Nobody listens there any more, so the name comes to the thread at a later step (`main`).
+            assert child.stdout
+            child.stdout.close()
+            return "What was typed into this card is on its way into the vault. You hear its name at a later step, and `harness vault` shows it."
     except OSError, HarnessError:
         return ""
     return out.decode(errors="replace").strip()
@@ -87,7 +101,7 @@ def card(args: Mapping[str, Any], got: Mapping[str, Any], folder: str) -> str:
 
 def _values(said: Row) -> tuple[dict[str, str], list[str], list[Path]]:
     """What stands in T3's files, by field, which of it may be read, and the files. Nothing from any other folder."""
-    folder = (paths.t3_home() / "userdata" / "secrets").resolve()
+    folder = _t3_files()
     asked = [cast(Row, one) for one in said["fields"] if isinstance(one, dict)]
     open_ = {str(one.get("name")) for one in asked if one.get("secret") is False}
     values: dict[str, str] = {}
@@ -97,9 +111,16 @@ def _values(said: Row) -> tuple[dict[str, str], list[str], list[Path]]:
         file = Path(str(path)).resolve()
         if not file.is_relative_to(folder) or not file.is_file():
             continue
-        value = file.read_text().strip("\r\n")
-        plain = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-_")[:32]
-        field = plain if vault.FIELD.fullmatch(plain) else f"field-{len(values) + 1}"
+        value = as_typed(file.read_text())
+        plain = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-_")[:28]
+        field = plain if FIELD.fullmatch(plain) else f"field-{len(at) + 1}"
+        # Two names of a card can come out as one here, and each has a value of its own.
+        tries = (f"{field}-{n}" for n in itertools.count(2))
+        field = next(
+            one
+            for one in (field, *itertools.islice(tries, len(values) + 1))
+            if one not in values
+        )
         at.append(file)
         if value.strip():
             values[field] = value
@@ -107,14 +128,22 @@ def _values(said: Row) -> tuple[dict[str, str], list[str], list[Path]]:
     return values, shown, at
 
 
+def _t3_files() -> Path:
+    return (paths.t3_home() / "userdata" / "secrets").resolve()
+
+
 def _short(text: str, hide: list[str]) -> str:
     """In a list for everybody: without the value, on one line, and not longer than it may be."""
+    from harness_core import masked
+
     words = " ".join(masked.clean(text, hide).split())
     words = "".join(sign for sign in words if sign.isprintable())
     return words if len(words) <= 200 else words[:197].rsplit(" ", 1)[0] + "..."
 
 
 def _from_card(said: Row) -> str:
+    from harness_core import creds, vault
+
     conf = paths.resolve()
     me, rules = vault.who(conf), vault.settings(conf)
     told = f"{said['label']} {said['reason']}"
@@ -129,28 +158,30 @@ def _from_card(said: Row) -> str:
     hide = [value for one, value in values.items() if one not in shown]
     what = _short(said["reason"] or said["label"], hide) or "from a card"
     label = _short(said["label"], hide)
+
+    def gone() -> None:
+        """Whoever is not to have it holds only T3's copy of it, and it is safe with us now."""
+        for file in files:
+            creds.shred(file, root=_t3_files())
+
+    here = gone if me.agent in rules.never else lambda: None
     more: Row = {"shown": shown, "page": said["url"], "chat": said["chat"]}
-    done = vault.take(conf, label, what=what, fields=values, **more)
-    text = _told(done, me.agent, vault.may(conf, me.agent))
+    done = vault.take(conf, label, what=what, fields=values, safe=here, **more)
+    text = _told(done, me.agent)
     if said["chat"] and done["state"] in ("new", "renewed", "later"):
         text += f" {_STANDS}"
-    if me.agent in rules.never:
-        if done["state"] == "later":
-            return text
-        # It is in the vault now, and whoever is not to have it holds only T3's copy of it.
-        for file in files:
-            # harness: allow-private-unlink T3's file of this one card, for an agent that is to get no value.
-            file.unlink(missing_ok=True)
+    if done["never"]:
+        gone()
         text += f" The file of this card is gone, because {me.agent} is to get no value here."
     return text
 
 
-def _told(done: Row, agent: str, may: bool) -> str:
-    name, state = done["name"], done["state"]
+def _told(done: Row, agent: str) -> str:
+    name, state, may = done["name"], done["state"], done["may"]
     if state == "later":
         return (
             "What was typed there is sealed on this machine and goes into the vault as soon as the machine that keeps it"
-            " answers. `harness vault` shows its name then. Nobody has to be asked for it again."
+            " takes it. `harness vault` shows its name then. Nobody has to be asked for it again."
         )
     use = (
         f"Use it from there: `harness vault run {name} --env VARIABLE -- COMMAND`."
@@ -173,22 +204,39 @@ def _told(done: Row, agent: str, may: bool) -> str:
 # ---- A message -------------------------------------------------------------------------------------------------------
 
 
-def typed(conf: paths.HarnessPaths, thread: str, at: object, text: str) -> str:
+def _sure(text: str) -> tuple[dict[str, str], list[str]]:
+    """What in a message is surely a secret, each once with its kind, and the words that only may be one."""
+    sure: dict[str, str] = {}
+    guesses: list[str] = []
+    end = 0
+    for one in credential_text.find(text):
+        before = re.split(r"[\n,;.]", text[max(0, one.start - 60) : one.start])[-1]
+        kind = one.kind.removeprefix("possible ")
+        if kind == "code" or _PASSES.search(before):
+            end = max(end, one.end)
+        elif not one.sure:
+            word = _WORD.match(text, one.start)
+            guesses += [word[0]] if word else []
+        elif one.start >= end:
+            # Several rules can find the same place, or a part of it.
+            end = one.end
+            sure.setdefault(text[one.start : one.end], kind)
+    return sure, guesses
+
+
+def typed(
+    conf: paths.HarnessPaths, thread: str, at: object, text: str, folder: str = ""
+) -> str:
     """For whoever reads each new message of a person once. Back at once and without an error, whatever happens: one line
-    for the agent, or nothing. The name comes at its next step, and `vault.typed_names` has it."""
+    for the agent, or nothing. The name comes at its next step, and `vault.typed_names` has it. ``folder`` is where the
+    thread works, if this does not run there."""
     try:
-        if "chat" not in vault.settings(conf).take:
+        if not vault_rules.takes(conf, "chat"):
             return ""
-        found = credential_text.find(text)
-        sure: dict[str, str] = {}
-        for one in found:
-            if one.sure:
-                kind = one.kind.removeprefix("possible ")
-                sure.setdefault(text[one.start : one.end], kind)
+        sure, guesses = _sure(text)
         if not sure:
             # A guess is nearly always an ordinary word, as in "the token is expired". A key does not look like one.
-            words = [_WORD.match(text, one.start) for one in found]
-            if not any(word and _KEY.fullmatch(word[0]) for word in words):
+            if not any(_KEY.fullmatch(one) for one in guesses):
                 return ""
             return (
                 "The last message of the person may hold a password or a key. If it does, give it to T3's `request_secret` as"
@@ -199,7 +247,7 @@ def typed(conf: paths.HarnessPaths, thread: str, at: object, text: str) -> str:
         data = json.dumps(said).encode()
         if len(data) > _ROOM:
             return ""
-        child = _begin("", answers=False)
+        child = _begin(folder, answers=False)
         assert child.stdin
         with child.stdin as pipe:
             pipe.write(data)
@@ -211,50 +259,67 @@ def typed(conf: paths.HarnessPaths, thread: str, at: object, text: str) -> str:
     )
 
 
-def _from_message(said: Row) -> None:
-    from harness_core import waiting
+def _from_message(said: Row) -> str:
+    from harness_core import vault
 
     conf = paths.resolve()
-    may = vault.may(conf, vault.who(conf).agent)
     lines: list[str] = []
     for value, kind in cast(list[list[str]], said["values"]):
-        what = f"{kind} that a person typed into a message"
-        fields = {"value": value}
-        # harness: allow-loop-io at most five, and nearly always one
-        done = vault.take(conf, f"chat {kind}", what=what, fields=fields, at=said["at"])
+        fields = {"value": as_typed(value)}
+        more: Row = {"at": said["at"], "thread": said["thread"]}
+        more |= {"what": f"{kind} that a person typed into a message"}
+        try:
+            # harness: allow-loop-io at most five, and nearly always one
+            done = vault.take(conf, f"chat {kind}", fields=fields, **more)
+        except HarnessError as exc:
+            lines.append(_failed(exc.code))
+            continue
         name, state = done["name"], done["state"]
         if state in ("known", "broken"):
             bad = ", and it did not work the last time" * (state == "broken")
             lines.append(f'The {kind} in the message is "{name}" in the vault{bad}.')
         elif state == "later":
-            lines.append(_told(done, "", may))
+            lines.append(_told(done, ""))
         else:
             lines.append(f'The {kind} in the message is in the vault as "{name}".')
-            if may:
+            if done["may"]:
                 sort = f'harness vault sort {name} NAME --kind KIND --for "WHAT"'
                 lines.append(
                     f"Say what it is: `{sort}`, with `--field password --text user=NAME` for a sign-in. If it is no secret:"
                     f" `harness vault take-out {name}`."
                 )
             lines.append(_STANDS)
-    waiting.tell(conf.state, said["thread"], " ".join(lines))
+    return " ".join(lines)
+
+
+def _failed(why: str) -> str:
+    return f"What the person typed was not put into the vault ({why}). `harness vault give` does it by hand."
 
 
 def main() -> None:
-    """The program that `_begin` starts. What a card brings is said on its output, if somebody still listens."""
-    text = ""
+    """The program that `_begin` starts. What a card brings is said on its output, or to its thread if nobody listens there
+    any more. Whatever goes wrong is said too, without a word of what was typed."""
+    text = thread = ""
+    card = False
     try:
         said = cast(Row, json.load(sys.stdin.buffer))
-        if said["do"] == "card":
-            text = _from_card(said)
-        else:
-            _from_message(said)
+        card = said["do"] == "card"
+        thread = str(said.get("thread") or os.environ.get("T3CODE_THREAD_ID", ""))
+        text = _from_card(said) if card else _from_message(said)
     except HarnessError as exc:
-        text = f"This was not put into the vault ({exc.code}). `harness vault give` does it by hand."
-    try:
-        os.write(1, text.encode())
-    except BrokenPipeError:
-        pass
+        text = _failed(exc.code)
+    except Exception as exc:
+        text = _failed(type(exc).__name__)
+    if card:
+        try:
+            os.write(1, text.encode())
+            return
+        except BrokenPipeError:
+            pass
+    if text and thread:
+        from harness_core import waiting
+
+        waiting.tell(paths.resolve().state, thread, text)
 
 
 if __name__ == "__main__":

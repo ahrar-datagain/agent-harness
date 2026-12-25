@@ -66,9 +66,14 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/candidate_store.py" = ["tests/test_candidate.py"]
 "packages/harness-cli/src/harness_cli/vault.py" = ["packages/harness-core/tests/test_vault.py"]
 "packages/harness-cli/src/harness_cli/creds.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_creds.py"]
+"packages/harness-core/src/harness_core/vault.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_take.py", "packages/harness-core/tests/test_vault_keeper.py"]
+"packages/harness-core/src/harness_core/vault_list.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_rules.py", "packages/harness-core/tests/test_vault_keeper.py"]
+"packages/harness-core/src/harness_core/vault_rules.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_rules.py"]
+"packages/harness-core/src/harness_core/vault_store.py" = ["packages/harness-core/tests/test_vault.py"]
+"packages/harness-core/src/harness_core/creds.py" = ["packages/harness-core/tests/test_creds.py", "packages/harness-core/tests/test_vault_files.py"]
 "packages/harness-core/src/harness_core/vault_take.py" = ["packages/harness-core/tests/test_vault_take.py"]
 "packages/harness-core/src/harness_core/vault_keeper.py" = ["packages/harness-core/tests/test_vault_keeper.py"]
-"packages/harness-core/src/harness_core/masked.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_creds.py"]
+"packages/harness-core/src/harness_core/masked.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_files.py", "packages/harness-core/tests/test_creds.py"]
 "packages/harness-core/src/harness_core/land.py" = [
   "tests/test_harness_v2.py",
   "tests/test_harness_v3.py",

@@ -106,7 +106,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/git_packs.py` — Git's setting against lost commits, and names whose commit is missing
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)
-- `packages/harness-core/src/harness_core/vault.py` — What a person has given once: names, kinds, rules and uses, in front of the store (`vault_take.py`: what a person types into a card or a message goes in by itself; `vault_keeper.py`: one command that lets one machine keep it for all; `creds.py`: the sealed store of one machine; `masked.py`: a command gets a value, and what it prints is cleaned)
+- `packages/harness-core/src/harness_core/vault.py` — What a person has given once, as everybody asks for it, here or on the machine that keeps it (`vault_list.py`: the list and every question it answers; `vault_rules.py`: kinds, settings, and which project asks; `vault_store.py`: where the values lie sealed; `vault_take.py`: what a person types into a card or a message goes in by itself; `vault_keeper.py`: one command that lets one machine keep it for all; `masked.py`: what a command prints is cleaned; `creds.py`: a store of its own for one machine, and the files for one command)
 - `packages/harness-core/src/harness_core/scale.py` — Advisory-only `scale-architect` hooks
 - `packages/harness-cli/src/harness_cli/` — CLI entrypoints (`__init__.py`, `radar.py`, `t3_sync.py`, `onboarding.py`, `team.py`)
 - `integrations/t3-delivery/` — T3 delivery client (`route.mjs`, `driver.mjs`, `install.py`)

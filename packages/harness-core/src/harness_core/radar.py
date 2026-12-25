@@ -438,6 +438,14 @@ def _says_so(folder: Path, teams: frozenset[str]) -> bool:
     )
 
 
+def is_workspace(folder: Path, state: Path) -> bool:
+    """It is marked as one. That its repositories look as if they belong together is a guess, and not enough to share
+    something that only one of them may have."""
+    return not _is_container_excluded(folder) and (
+        _says_so(folder, _teams(state)) or os.path.isfile(folder / ".harness.toml")
+    )
+
+
 def merely_holds(folder: Path, teams: frozenset[str] | None = None) -> bool:
     """Whether a folder only holds projects beside each other, and so is no workspace.
 

@@ -14,14 +14,16 @@ from harness_core import paths, vault, vault_keeper
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import one_line
+from harness_core.vault_rules import as_typed
 
 from .creds import split
 
 SAYS: Final[dict[str, str]] = {
     "vault_not_for_you": "The vault is not open to {agent} here. Who may use it stands in `users` in vault.toml. Ask your lead"
     " to do this step.",
-    "vault_unknown": "The vault has nothing under this name. `harness vault` shows what it has. If it isn't there under another name, ask"
-    " the person once, and give it to the vault.",
+    "vault_unknown": "The vault has nothing under this name.{near} `harness vault` shows what it has. If it isn't there under another"
+    " name, ask the person once, and give it to the vault.",
+    "vault_name_taken": "Another project has something under this name. Take another name.",
     "vault_other_project": "This belongs to other projects, not to {project}. The person who gave it can add the project.",
     "vault_broken": "It didn't work the last time it was used, so nobody gets it, and no account is locked. Tell the person once that it"
     " has to be given anew.",
@@ -31,6 +33,8 @@ SAYS: Final[dict[str, str]] = {
     "vault_name": "A name has up to 60 small letters, digits, dots and hyphens, such as shop-admin.",
     "vault_kind": "Say of which kind it is, with --kind: `harness vault give --help` has them.",
     "vault_field": "A field has small letters, digits, - and _, such as password, and each one that is named has to be given.",
+    "vault_field_taken": "It has a field {field} already, or you give a text of that name. The hidden value needs a name of its own.",
+    "vault_short": "A hidden value has at least {least} signs. A shorter one could not be taken out of what a command prints.",
     "vault_missing": "It also has the hidden field {field}. Give that one too, or take the entry out and give it anew.",
     "vault_not_used": "This thread has not given it to a command, so it cannot say whether it worked.",
     "vault_empty": "One of the values is empty.",
@@ -55,6 +59,8 @@ SAYS: Final[dict[str, str]] = {
     "vault_keeper_other": "It asks {machine} already. To move a vault from one keeper to another is not built yet.",
     "vault_keeper_differs": "From there, {machine} leads to another machine.",
     "vault_let_in": "Only a person at a terminal may let {agent} use the vault. Nothing was changed.",
+    "sealed_no_openssl": "This needs the program `openssl`, and it is not there.",
+    "sealed_key_unsafe": "The key of the vault on this machine, keys/vault.key beside vault.toml, is not a file that only you can read.",
     "vault_moved": "The vault is not there any more. That machine asks {machine} itself.",
     "vault_not_understood": "The machine that keeps the vault could not do it.",
     "creds_env_var": "A variable has letters, digits and _, and begins with no digit.",
@@ -69,6 +75,7 @@ def words(exc: HarnessError) -> str:
     if text is None:
         return exc.code
     detail: dict[str, Any] = {"why": "", "machine": "The other machine", **exc.detail}
+    detail["near"] = f" Do you mean {detail['near']}?" if "near" in detail else ""
     try:
         return text.format(**detail)
     except KeyError:
@@ -136,7 +143,10 @@ def parser() -> argparse.ArgumentParser:
     say = add("worked", "Say whether it worked in the command that you ran with it. After a no nobody gets it until it is given anew.")  # fmt: skip
     say.add_argument("ok", choices=["yes", "no"])
     add("read", "Show what agents may read of it.")
-    add("take-out", "Take it out, on every machine.")
+    add(
+        "take-out",
+        "Take it out of the vault, and the copies of it on the machines that have used it lately.",
+    )
     add("back", "Use the older value again.")
     used = add("uses", "Who used what, the newest first.", named=False)
     used.add_argument("name", nargs="?", default="")
@@ -218,16 +228,24 @@ def _values(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
         hidden[args.stdin] = sys.stdin.read()
     if shown.keys() & hidden.keys():
         raise HarnessError("vault_field")
-    # Whoever types or pastes something ends it with a line end that is no part of it. A key file needs its own.
-    hidden = {k: v if "\n" in v.strip() else v.strip("\r\n") for k, v in hidden.items()}
+    hidden = {name: as_typed(value) for name, value in hidden.items()}
     return shown | hidden, [*shown]
 
 
 def _do(args: argparse.Namespace, command: list[str]) -> int:
     conf, now = paths.resolve(), time.time()
     if args.do in (None, "list"):
-        rows = vault.entries(conf)
+        rows, others, at = vault.listing(conf)
         lines = show(rows, now)
+        if others:
+            lines.append(f"{_count(others)} more for other projects.")
+        if at:
+            keeper = vault.settings(conf).keeper
+            lines.insert(
+                0,
+                f"{keeper}, which keeps the vault, does not answer. This was its list {_ago(at, now)}. Sign-ins for tests and facts"
+                " that this machine has used in the last 24 hours go on working.",
+            )
         lines += [
             f"Typed by a person here, and not in the vault yet: {words(HarnessError(code))} It is sealed on this machine and"
             " tried again after an hour."
@@ -250,8 +268,14 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         found = vault.read(conf, args.name)
         print(json.dumps(found) if args.json else "\n".join(f"{k}: {v}" for k, v in found.items()))  # fmt: skip
     elif args.do == "take-out":
-        vault.take_out(conf, args.name)
-        print(f"{args.name} is out of the vault, for every machine. Where it opens something, it still does until it is changed there.")  # fmt: skip
+        silent = vault.take_out(conf, args.name)
+        print(f"{args.name} is out of the vault. Where it opens something, it still does until it is changed there.")  # fmt: skip
+        if silent:
+            print(
+                f"These have used it lately and did not answer: {', '.join(silent)}. A copy can still be used there for up to a day while"
+                " the vault does not answer."
+            )
+            return 3
     elif args.do == "back":
         vault.back(conf, args.name)
         print(f"{args.name} has its older value again.")
@@ -273,9 +297,9 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         vault.worked(conf, args.name, args.ok == "yes")
         print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
     else:
-        others: list[str] = []
+        machines_: list[str] = []
         if args.machine:
-            rows, others = vault.used_on(conf, args.machine)
+            rows, machines_ = vault.used_on(conf, args.machine)
         else:
             rows = vault.uses(conf, args.name, most=args.most)
         if args.json:
@@ -285,8 +309,8 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
             for row in rows:
                 by = f"{one_line(row['agent'])} on {one_line(row['machine'])}, {one_line(row['project'])}"  # fmt: skip
                 print(f"{_ago(row['at'], now)}: {row['name']}, {one_line(row['what'], 200)}, by {by}{how[row['worked']]}")  # fmt: skip
-            if others:
-                print(f"No machine called {args.machine} has used anything. These have: {', '.join(others)}.")  # fmt: skip
+            if machines_:
+                print(f"No machine called {args.machine} has used anything. These have: {', '.join(machines_)}.")  # fmt: skip
             elif not rows:
                 print("Nothing has been used.")
     return 0

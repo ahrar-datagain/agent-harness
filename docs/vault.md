@@ -15,20 +15,24 @@ harness vault read shop-admin                                     # the fields t
 **Look here before you ask a person for anything.** What a person gives, also in a message, goes in here at once, and is
 used by its name from then on.
 
-- What the command prints is read first, and the value is taken out: as it is, and as JSON, HTML, base64, hex or part of
-  an address. A command can still write it into a file or turn it round, so look at what you start.
+- What the command prints is read first, and the value is taken out: as it is, in the ways that JSON, HTML, addresses,
+  shells and Python write it, in base64 and hex, and also where a long one is broken into lines. A command can still write
+  it into a file, turn it round or print a part of it, so look at what you start.
+- **A file is gone when its command ends**, also when the harness itself is stopped or killed. After a power cut the next
+  use of the vault removes it.
 - **Never put a value into a command line.** Every program of the machine can read it there.
 - **Say whether it worked**, after a command: `harness vault worked mail-key yes`, or `no`. After a no nobody gets the
   value again until somebody gives another one. So no account is locked by five agents that try the same wrong password.
   Say nothing if you can't know, for example when the service did not answer.
+- **A name that is not there** is answered with the one that it has now, or with one that looks like it.
 
 ## What a person does
 
 ```bash
 harness vault give shop-admin --kind test-account --for "the shop's test site" --page https://shop.example/login \
     --text user=NAME --file password=FILE       # or --stdin password
-harness vault take-out shop-admin               # gone, for every machine
-harness vault back shop-admin                   # the value before this one, within a week
+harness vault take-out shop-admin               # out of the vault, and its copies on the other machines
+harness vault back shop-admin                   # the value before this one, within a week. Once more goes forward again
 harness vault uses shop-admin                   # who used it, on which machine and what for
 harness vault uses --machine NAME               # all that a machine has used: to be changed if it is stolen
 ```
@@ -36,16 +40,22 @@ harness vault uses --machine NAME               # all that a machine has used: t
 **For a new password, name only that:** `harness vault give shop-admin --file password=FILE`. The page, the user, the
 projects and what it is for stay as they were.
 
-An agent can give and take out too. Only a person at a terminal can open something to more projects than before, or turn
-it into another kind.
+An agent can give and take out too, but nothing that belongs only to other projects. Only a person at a terminal can do
+that, open something to more projects than before, or turn it into another kind.
 
-**To take something out does not close it.** The password still opens the site until it is changed there.
+**To take something out does not close it.** The password still opens the site until it is changed there. The command
+also removes the copies on every machine that has used it lately. If one of those does not answer, it names it: there the
+copy can still be used for up to a day, while the vault does not answer.
+
+**A hidden value has at least 4 signs.** A shorter one is a part of ordinary words and could not be taken out of what a
+command prints.
 
 ## What goes in by itself
 
 In a thread of T3, with the harness's hooks:
 
-- **What a person types into a card** (T3's `request_secret`) goes into the vault, whichever agent has opened the card.
+- **What a person types into a card** (T3's `request_secret` with `delivery: "file"`) goes into the vault, whichever agent
+  has opened the card. Without `delivery: "file"` only one tool of T3 gets it, and the agent is told so.
   The agent hears the name at once. A field that the card shows openly may be read, and the card's address becomes the
   page. If the vault has the same value already, it stays one entry. If it is clearly a new value for an account that is
   there, it becomes that one's.
@@ -62,11 +72,14 @@ harness vault sort chat-password shop-admin --kind test-account --for "the shop'
 ```
 
 No card is ever turned back. T3 deletes its own file of a card after a while, and until then the agent that opened the
-card can use it.
+card can use it. For an agent in `never` the file goes as soon as the value is sealed.
+
+What is typed is sealed on this machine first, and then goes to the keeper. If that one is silent or cannot take it,
+it is tried again, and `harness vault` says so until it has worked.
 
 ## Kinds
 
-What each kind allows stands in one place, `KINDS` in `vault.py`.
+What each kind allows stands in one place, `KINDS` in `vault_rules.py`.
 
 | Kind | What it is | For which projects | While the keeper is silent |
 | --- | --- | --- | --- |
@@ -75,6 +88,12 @@ What each kind allows stands in one place, `KINDS` in `vault.py`.
 | `service-key` | A key or a sign-in for a service | Those it was given for | Not usable |
 | `unsorted` | From a card without a name, until somebody sorts it | Those it was given for | Not usable |
 | `live-sign-in`, `release-key` | A sign-in that customers' sites take, a key that only a release may use | | **Refused so far** |
+
+**A project** is a repository: the same in all its folders, worktrees and clones on every machine, whatever the folder is
+called. Two repositories with one name are two, because the first commit counts too. Several repositories are one project
+only in a folder that is marked as a workspace, with a `t3.json` or `.harness.toml` or as a team of the harness. A person
+can also name projects with `--project`, and there the plain name is enough. `harness vault` shows an agent what its own
+project may have, and how many more there are.
 
 ## One vault for several machines
 
@@ -109,18 +128,19 @@ never = ["codex"]                            # who gets no value at all: the fil
 take = ["card", "chat"]                      # what goes in by itself. Without this line: both. [] for nothing
 ```
 
-**The keeper's own `users` decide.** `codex` is not in the list unless you put it there. With `--users`, `--never` and
-`--take` the command writes these lines on every machine. Only a person at a terminal can let somebody in that way.
+**The keeper's own `users` decide.** `codex` is not in the list unless you put it there. `never` counts wherever it
+stands, on the keeper or on the machine of the agent. With `--users`, `--never` and `--take` the command writes these
+lines on every machine. Only a person at a terminal can let somebody in that way.
 
 If the keeper does not answer, a machine goes on with a sealed copy of what the same agent got from it in the last 24
 hours, for the kinds that allow it. What was used meanwhile, and what did not work, is written down there and handed over
-at the next contact, before anything else. So for up to 24 hours, and only while the keeper is silent, a machine can still
-use something that was taken out.
+at the next contact, before anything else. `harness vault` shows the list as this machine has last seen it, and says of
+when it is.
 
 ## What it protects from, and what not
 
-It keeps values out of conversations, logs, commits and copies. Everything in the store is sealed, with a key that lies in
-a file of the same user.
+It keeps values out of conversations, logs, commits and copies. All values are sealed, with a key that lies in a file of the
+same user. Names, users, pages and what something is for are not.
 
 **It does not stop an agent that wants a value.** All agents of a machine run as the same user, so one that looks for the
 key finds it, and the name of the agent that asks is what it says itself. That is why the vault refuses the two kinds at
@@ -128,8 +148,15 @@ the end of the table. The list of uses shows what was asked for in the usual way
 
 If the keeper is lost, so is what it held. There is no second copy yet.
 
-## For another store
+## Where it lies, and another store
 
-Three functions of `vault.py` know the store: `_kept`, `_read` and `_gone`. Today that is [`harness
-creds`](coordination.md#continuity-standby-and-credentials). Names, kinds, rules and uses stay as they are when another
-one takes its place. The copies for a silent keeper stay in the sealed files of `harness creds` in any case.
+Everything is in the harness's folder for state, under `vault`: the list and the uses in `vault.sqlite3`, the sealed values
+in `values.sqlite3`, and on a machine that asks another one its copies and what it still has to tell in `here.sqlite3` and
+`copies.sqlite3`. The key is `keys/vault.key` beside the settings. Looking waits for nobody, and many can write at once.
+
+`harness creds` is something else: what is put there directly, on one machine, for 90 days. It has a store and a key of its
+own, so it can neither list nor run nor delete anything of the vault.
+
+Four functions of `vault_list.py` know the store: `_kept`, `_read`, `_gone` and `_left_over`. Today that is `vault_store.py`.
+Names, kinds, rules and uses stay as they are when another one takes its place. The copies for a silent keeper stay in the
+sealed files in any case.

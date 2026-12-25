@@ -1857,8 +1857,7 @@ def test_the_key_goes_to_the_program_and_is_kept_and_shown_nowhere(here: Here) -
         for one in Path(creds.__file__).parents[2].rglob("*.py")
         if re.search(r"creds\.reveal|import reveal", one.read_text())
     }
-    # The vault gives what it keeps to one command, and takes it out of what that prints.
-    assert users == {"vault.py", "walks.py"}
+    assert users == {"walks.py"}
 
 
 def test_the_key_is_asked_for_last_of_all(

@@ -1,6 +1,7 @@
 """One command lets one machine keep the vault for all, and nothing that another one has kept until then is lost."""
 
 import json
+import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -9,7 +10,15 @@ from typing import Any
 import pytest
 
 from harness_cli import main
-from harness_core import actor, creds, paths, vault, vault_keeper
+from harness_core import (
+    actor,
+    neighbours,
+    paths,
+    vault,
+    vault_keeper,
+    vault_list,
+    vault_store,
+)
 from harness_core.errors import HarnessError
 
 FIRST, SECOND, THIRD = "First-Invented-1", "Second-Invented-2", "Third-Invented-3"
@@ -20,6 +29,11 @@ while [ "$1" != "--" ]; do shift; done
 at={root}/$2
 echo "$2" >> {root}/trips
 [ -e $at/off ] && exit 255
+for last; do :; done
+HOME=$at exec /bin/sh -c "$last"
+"""
+_HARNESS = """#!/bin/sh
+at=$HOME
 [ -e $at/old ] && exit 2
 cd $at/shop && export XDG_CONFIG_HOME=$at/config XDG_STATE_HOME=$at/state PYTHONPATH={src}
 if [ -e $at/cut ]; then {ask} | tee $at/said | grep -q names && rm $at/cut && exit 255; cat $at/said; exit 0; fi
@@ -41,16 +55,22 @@ def machines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machines:
 
     ask = f"{sys.executable} -B -c 'from harness_core import vault; vault.answer()'"
     src = ":".join(p for p in sys.path if p)
-    (tmp_path / "bin").mkdir()
-    ssh = tmp_path / "bin/ssh"
-    ssh.write_text(_SSH.format(root=tmp_path, src=src, ask=ask))
-    ssh.chmod(0o700)
+    programs = {"bin/ssh": _SSH.format(root=tmp_path)}
+    for name in ("keeper", "one", "here"):
+        programs[f"{name}/.local/bin/harness"] = _HARNESS.format(src=src, ask=ask)
+    for name, text in programs.items():
+        program = tmp_path / name
+        program.parent.mkdir(parents=True)
+        program.write_text(text)
+        program.chmod(0o700)
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:/usr/bin:/bin")
     for name, knows in (("keeper", ""), ("one", "keeper"), ("here", "keeper one")):
         (tmp_path / name / "shop").mkdir(parents=True)
         conf = at(name)
         conf.ensure_config_dir(conf.host_toml.parent)
         conf.host_toml.write_text("".join(map(row, knows.split())))
+    # Each is called as its folder is.
+    monkeypatch.setattr(neighbours, "name_here", lambda state: state.parents[1].name)  # pyright: ignore
     monkeypatch.chdir(tmp_path / "here/shop")
     return at
 
@@ -71,9 +91,8 @@ def tried(conf: paths.HarnessPaths, name: str, ok: bool) -> str:
         return entry.fields["password"]
 
 
-def lies(conf: paths.HarnessPaths) -> list[str]:
-    all_ = [one["name"] for one in creds.list_all(conf)["credentials"]]
-    return sorted(one for one in all_ if one != "vault:marks:0")
+def lies(conf: paths.HarnessPaths, box: str) -> int:
+    return len(vault_store.ids(conf, box))
 
 
 def refused(code: str) -> Any:
@@ -122,8 +141,8 @@ def test_one_command_sets_every_machine_and_brings_what_each_has_kept(
     whats = {(row["name"], row["what"]) for row in vault.uses(here)}
     assert {("mail", "sign-in"), ("map", "look"), ("gone", "taken out")} <= whats
     # Nothing is left behind but the copies that this machine may have, and each has its own settings.
-    assert lies(one) == [] and vault.left(here) == 0
-    assert all(name.startswith("vault-copy:") for name in lies(here))
+    assert lies(one, "values") == lies(here, "values") == vault.left(here) == 0
+    assert lies(one, "copies") == 0 and lies(here, "copies") > 0
     assert vault.settings(one).keeper == vault.settings(here).keeper == "keeper"
     assert vault.settings(keeper).keeper == ""
     assert {vault.settings(at).never for at in (keeper, one, here)} == {("codex",)}
@@ -137,7 +156,7 @@ def test_a_hand_over_that_is_cut_off_goes_on_with_the_same_command(
     machines: Machines, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     here = machines("here")
-    monkeypatch.setattr(vault, "PAGE", 2)
+    monkeypatch.setattr(vault_list, "PAGE", 2)
     names = [f"shop-{n}" for n in range(5)]
     for n, name in enumerate(names):
         give(here, name, f"Invented-Value-{n}", user=name)
@@ -152,7 +171,58 @@ def test_a_hand_over_that_is_cut_off_goes_on_with_the_same_command(
     rows = vault.entries(here)
     assert [row["name"] for row in rows] == names
     assert [(row["n"], row["uses"]) for row in rows] == [(1, 1)] * 5
-    assert vault.left(here) == 0 and lies(here) == []
+    assert vault.left(here) == lies(here, "values") == lies(here, "copies") == 0
+
+
+def test_taken_out_is_out_on_every_machine_that_has_it(
+    machines: Machines, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    keeper, one, here = machines("keeper"), machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+    for name in ("mail", "map"):
+        give(here, name, FIRST)
+        for conf in (one, here):
+            tried(conf, name, True)
+    assert lies(one, "copies") == lies(here, "copies") == 2
+    assert main(["vault", "take-out", "mail"]) == 0
+    said = capfd.readouterr().out
+    assert "mail is out of the vault." in said and "did not answer" not in said
+    assert lies(one, "copies") == lies(here, "copies") == 1
+    # One that is off is named, and has it no longer than a day.
+    (tmp_path / "one/off").touch()
+    assert main(["vault", "take-out", "map"]) == 3
+    said = capfd.readouterr().out
+    assert "map is out of the vault." in said and "did not answer: one." in said
+    assert (lies(one, "copies"), lies(here, "copies"), lies(keeper, "values")) == (1, 0, 0)  # fmt: skip
+
+
+def test_a_word_from_a_message_has_the_name_that_it_got_elsewhere(
+    machines: Machines, tmp_path: Path
+) -> None:
+    one, here = machines("one"), machines("here")
+    vault_keeper.everywhere(here, "keeper", {})
+
+    def typed(value: str) -> None:
+        vault.take(one, "chat password", what="x", fields={"value": value}, at="now", thread="t")  # fmt: skip
+
+    def names() -> dict[tuple[str, str], list[str]]:
+        return vault.typed_names(one, [("t", "now")])
+
+    typed(FIRST)
+    assert names() == {("t", "now"): ["chat-password"]}
+    vault.sort(here, "chat-password", "shop", kind="service-key", what="the shop")
+    assert names() == {("t", "now"): ["shop"]}
+    vault.take_out(here, "shop")
+    assert names() == {}
+    # If that machine is off just then, whoever takes the old name is led to the new one.
+    typed(SECOND)
+    (tmp_path / "one/off").touch()
+    vault.sort(here, "chat-password", "shop", kind="service-key", what="the shop")
+    with (
+        refused("vault_unknown near=shop"),
+        vault.using(one, "chat-password", what="x"),
+    ):
+        pass
 
 
 def test_what_cannot_go_stays_and_is_said(
@@ -161,7 +231,10 @@ def test_what_cannot_go_stays_and_is_said(
     here = machines("here")
     give(here, "lost", FIRST)
     give(here, "mail", SECOND)
-    creds.delete(here, "vault:lost:1")
+    with sqlite3.connect(here.state / "vault/vault.sqlite3") as db:
+        [lost] = db.execute("SELECT id FROM given WHERE name = 'lost'").fetchone()
+    db.close()
+    vault_store.gone(here, "values", [lost])
     assert main(["vault", "keeper", "keeper", "--here"]) == 3
     said = capfd.readouterr().out
     assert "1 entry went there" in said and "lost stays: The list has it" in said
