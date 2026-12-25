@@ -255,6 +255,8 @@ harness vault up --copies NAME --key NAME --back     # the machine is gone: the 
 - **It opens itself after a start**, with a key that only its user can read. Whoever has all rights on that machine can read it too.
 - **It writes down each question itself**: what, when, from which machine, and what the harness there says of the agent, the thread
   and the project. The newest 2,000 uses can be asked for with `harness vault uses`, five minutes later at most.
+- **A full disk doesn't stop it**, where it has a user of its own: it lies in a gigabyte that is reserved for it. Its own log is cut at
+  50 MB. As your own service it needs free space like every other program, because it answers nothing that it can't write down.
 - **A copy goes to one machine after each change, and once a day.** The last 14 days stay. The key lies on another machine, because
   whoever has both can read everything. `harness doctor` says how old the last copy is.
 - **What the server can't tell apart:** two agents on the same machine. Which project may have what is checked by the harness there.

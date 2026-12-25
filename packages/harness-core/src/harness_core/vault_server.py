@@ -124,6 +124,7 @@ _UNIT: Final = """[Unit]
 Description=Harness: the vault (OpenBao)
 After=network-online.target tailscaled.service
 Wants=network-online.target
+RequiresMountsFor={at}
 StartLimitIntervalSec=0
 
 [Service]
@@ -154,6 +155,13 @@ own() { [ "$ROOT" = 0 ] || chown "$@"; }
 if [ "$ROOT" = 1 ]; then
   id harness-vault >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir "$AT" --shell /usr/sbin/nologin harness-vault
   ctl="systemctl"
+  # A gigabyte of its own, really written: it gives nothing that it can't write down, so a disk that others fill mustn't stop it.
+  if ! mountpoint -q "$AT"; then
+    [ -e "$AT.img" ] || { dd if=/dev/zero of="$AT.img.new" bs=1M count=1024 conv=fsync status=none; mkfs.ext4 -q -F -m 0 -E nodiscard "$AT.img.new"; mv "$AT.img.new" "$AT.img"; }
+    mkdir -p "$AT"; space="$(systemd-escape -p --suffix=mount "$AT")"
+    printf '[Unit]\\nDescription=Harness: the space of the vault\\n[Mount]\\nWhat=%s\\nWhere=%s\\nType=ext4\\nOptions=loop,nodev,nosuid\\n[Install]\\nWantedBy=multi-user.target\\n' "$AT.img" "$AT" >"/etc/systemd/system/$space"
+    systemctl daemon-reload; systemctl enable -q --now "$space"
+  fi
 else ctl="systemctl --user"; loginctl enable-linger 2>/dev/null || echo "It starts only once you sign in, because this machine doesn't allow more."; fi
 mkdir -p "$AT" "$(dirname "$UNIT")"; chmod 755 "$AT"
 [ -e "$AT/ready" ] || { $ctl stop harness-vault-server 2>/dev/null || :; rm -rf "$AT/raft"; }
