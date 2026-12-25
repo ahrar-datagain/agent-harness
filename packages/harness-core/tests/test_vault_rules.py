@@ -783,6 +783,8 @@ def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
         line("read", entry, "2026-12-25T12:00:01.123456789Z", use)
         + line("read", entry, "2026-12-25T12:00:02Z", look)
         + line("read", entry, "2026-12-25T12:00:03Z", use, error="permission denied")
+        + line("read", entry, "2026-12-25T12:00:03.5Z", use, response={"error": "x"})
+        + line("read", "vault/data/open/_out", "2026-12-25T12:00:03.6Z", look)
         + line("list", "vault/detailed-metadata/open/", "2026-12-25T12:00:04Z", look)
         + line("update", "vault/data/log/uses", "2026-12-25T12:00:05Z", {})
         + line("update", "auth/approle/login", "2026-12-25T12:00:06Z", {})
@@ -790,12 +792,36 @@ def test_the_server_of_the_vault_says_who_has_read_a_value_and_what_has_changed(
     )
     since = vault_server.time_of("2026-12-25T12:00:00Z")
     found, changed, until = vault_server._read(log, since)  # pyright: ignore[reportPrivateUsage]
-    assert [round(one.pop("at") - since, 3) for one in found] == [0.5, 1.123]
-    assert found == [{"name": "shop-admin", "machine": "big", **use}] * 2
+    # A field can be called "error", and that somebody only looks at it is what they say themselves.
+    assert [round(one.pop("at") - since, 3) for one in found] == [0.5, 1.123, 2, 3.5]
+    assert found == [{"name": "shop-admin", "machine": "big", **one} for one in (use, use, look, use)]  # fmt: skip
     assert not changed and until == since + 6
     with log.open("a") as more:
         more.write("\n" + line("patch", entry, "2026-12-25T12:00:08Z", look))
     assert vault_server._read(log, until) == ([], True, since + 8)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_new_vault_never_takes_the_place_of_a_key_that_opens_copies() -> None:
+    def said(ours: str, back: bool = False, copies: str = "b", key: str = "c", **lying: Any) -> str:  # fmt: skip
+        there = {one: vault_server.Lies("", None, []) for one in "abc"}
+        for name, (hash_, copied) in lying.items():
+            there[name] = vault_server.Lies(hash_, None, ["1.snap"] * copied)
+        try:
+            vault_server.may_go_on(ours, back, copies, key, there)
+        except HarnessError as exc:
+            return exc.code.removeprefix("vault_server_")
+        return "goes on"
+
+    # New, the same again, and back. The key may be missing there, and may have lain on another machine until now.
+    assert said("") == said("k") == said("k", c=("k", 0), b=("", 1)) == "goes on"
+    assert said("", True, b=("", 1), c=("k", 0)) == said("k", a=("k", 0)) == "goes on"
+    # The vault is gone, or this is another machine, and somebody runs it as always, with the names or without.
+    assert said("", c=("k", 0)) == said("", b=("", 1)) == said("", copies="", key="", a=("k", 0)) == "elsewhere"  # fmt: skip
+    assert said("k", c=("other", 0)) == "other_key"
+    assert said("k", c=("k", 1)) == said("k", b=("other", 1)) == "together"
+    assert said("", True, b=("k", 1), c=("k", 1)) == "together"
+    assert said("", True, b=("", 1)) == said("", True, c=("k", 0)) == "nothing_there"
+    assert said("k", True, b=("", 1), c=("k", 0)) == "is_there"
 
 
 # ---- What was given before there was a server ------------------------------------------------------------------------

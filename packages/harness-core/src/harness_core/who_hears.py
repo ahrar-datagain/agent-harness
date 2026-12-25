@@ -485,3 +485,28 @@ def woken(state: Path, whom: Address) -> float:
     with migration_view.opened(desk.store(state)) as db:
         ask = "SELECT max(at) FROM desk_told WHERE thread = ? AND what GLOB 'woke:*'"
         return (db.execute(ask, (whom[1],)).fetchone()[0] or 0.0) if db else 0.0
+
+
+# ---- What the harness has to say itself ------------------------------------------------------------------------------
+
+
+def matter(state: Path, part: str, unit: str, why: str) -> None:
+    """One matter of a ``part`` of the harness, on the desk of whoever leads the harness, as something that can't wait. The same text
+    stays one, and an empty one says that it is over. Without T3, or if nobody leads it, nobody hears it here."""
+    if not (here := threads.machine()):
+        return
+    now, mine = time.time(), (here, part)
+    world = desk.world(state, here)
+    old = [one for one in world.asks if one.sender == mine and not one.over]
+    if [one.text for one in old] == [why] * bool(why):
+        return
+    # Nobody has given this part its work, and it belongs to this project.
+    world.projects[mine] = "agent-harness"
+    whom = of(world, mine).whom if why else None
+    if why and not whom:
+        return
+    with desk.writing(state) as db:
+        db.executemany("UPDATE desk_asks SET over = ? WHERE id = ?", [(now, one.id) for one in old])  # fmt: skip
+    if whom:
+        desk.say(state, mine, whom, unit, now, asks={desk.STUCK: (why, "")})
+    desk.spread(state, now)

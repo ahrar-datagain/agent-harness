@@ -245,7 +245,7 @@ It is [OpenBao](https://openbao.org) on one machine. If it doesn't answer, nobod
 harness vault up --copies NAME --key NAME    # on the machine that is to keep it. Again changes only what isn't as it should be
 harness vault shut-out NAME                  # at once, also for whoever is signed in there now. `up --let-in NAME` lets it in again
 harness vault owner NAME --file PASSWORD     # a person's own way into the page in the browser
-harness vault up --copies NAME --key NAME --back     # the machine is gone: the same on a new one, with the newest copy
+harness vault up --copies NAME --key NAME --back     # the machine is gone: the same on a new one, with the newest copy that opens
 ```
 
 `up` fetches the pinned version, refuses it if one bit is another than its makers have signed, and starts it as a service. Where
@@ -254,14 +254,20 @@ harness vault up --copies NAME --key NAME --back     # the machine is gone: the 
 - **Who reaches it:** this machine itself, and the others through [Tailscale](https://tailscale.com), which encrypts by itself. No
   other address is opened. With one machine nothing but that machine reaches it.
 - **Each machine in `[machines]` has a sign-in of its own**, in `keys/vault-server.json` beside `vault.toml`. One with `no_vault =
-  true` gets none. A machine that didn't answer gets it when you do the same again.
+  true` gets none. A machine that didn't answer gets it when you do the same again, and one that is gone from there loses it.
 - **It opens itself after a start**, with a key that only its user can read. Whoever has all rights on that machine can read it too.
 - **It writes down each question itself**: what, when, from which machine, and what the harness there says of the agent, the thread
-  and the project. The newest 2,000 uses can be asked for with `harness vault uses`, five minutes later at most.
+  and the project. The newest 2,000 readings can be asked for with `harness vault uses`, five minutes later at most. What an agent
+  only looked at is what it says itself, so `uses --machine` shows that too.
 - **A full disk doesn't stop it**, where it has a user of its own: it lies in a gigabyte that is reserved for it. Its own log is cut at
   50 MB. As your own service it needs free space like every other program, because it answers nothing that it can't write down.
 - **A copy goes to one machine after each change, and once a day.** The last 14 days stay. The key lies on another machine, because
   whoever has both can read everything. `harness doctor` says how old the last copy is.
+- **`up` looks at all machines before it changes anything.** If there is no vault here, but another machine has the key or copies of
+  one, it does nothing and says where they lie. Else the new key would take the place of the old one, and no copy could be opened
+  any more. It never writes over another vault's key.
+- **You hear of it without looking:** if the vault wasn't looked after for an hour, or if no copy has arrived for a day, whoever leads
+  the harness has it on their desk until it works again. As long as the disk of your home is full, that can't be written either.
 - **What the server can't tell apart:** two agents on the same machine. Which project may have what is checked by the harness there.
 - **What it looks like inside:** `vault/data/open/NAME` has one key for each field, and `_about` says what the entry is, for whom,
   and where its password may be typed. The same words stand in its metadata, where the list reads them without opening a value.

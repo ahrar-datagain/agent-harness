@@ -32,7 +32,7 @@ ABOUT: Final = "_about"
 BROKEN: Final = "broken."
 """So begins a line of the metadata for a value that a site has refused, with the time behind it."""
 _BROKEN_MOST: Final = 10
-_OUT: Final = "_out"
+OUT: Final = "_out"
 """Here lies what was taken out. No entry can be called that."""
 _OUT_MOST: Final = 1000
 _NOTE: Final = 512
@@ -44,6 +44,11 @@ _NEAR: Final = (
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),
 )
 """The addresses of Tailscale, which encrypts everything between two machines by itself."""
+
+
+def near(peer: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether nobody else can listen on the way there, so that it needs no encryption of ours."""
+    return peer.is_loopback or any(peer in net for net in _NEAR)
 
 
 class Clash(Exception):
@@ -123,7 +128,7 @@ class Server:
             line.connect()
             peer = ipaddress.ip_address(line.sock.getpeername()[0].partition("%")[0])
             peer = getattr(peer, "ipv4_mapped", None) or peer
-            if not (peer.is_loopback or any(peer in net for net in _NEAR)):
+            if not near(peer):
                 line.close()
                 raise no("open_line")
         else:
@@ -212,7 +217,7 @@ class Server:
         """Every entry without its values, in one request."""
         said = self._ask("LIST", "vault/detailed-metadata/open/", why=f"{SAID}list")
         info = cast(dict[str, Row], said["data"].get("key_info") or {}) if said else {}
-        return [self._held(name, info[name]) for name in sorted(info) if name != _OUT]
+        return [self._held(name, info[name]) for name in sorted(info) if name != OUT]
 
     def _held(self, name: str, info: Row) -> Held:
         version = int(info["current_version"])
@@ -282,14 +287,14 @@ class Server:
 
     def note_out(self, names: list[str]) -> None:
         """Written down before something is taken out, because after that nobody can tell it from what was never there."""
-        now = self.get(_OUT, why=f"{SAID}look")
+        now = self.get(OUT, why=f"{SAID}look")
         rows = [{"names": names, "at": int(time.time()), "by": [*self._me[:3]]}, *self._outs(now)]  # fmt: skip
         body = {"options": {"cas": now.version}, "data": {"out": rows[:_OUT_MOST]}}
-        self._ask("POST", f"vault/data/open/{_OUT}", body, why=f"{SAID}taken out")
+        self._ask("POST", f"vault/data/open/{OUT}", body, why=f"{SAID}taken out")
 
     def out(self) -> list[Row]:
         """What was taken out, the newest first: under which names, when and by whom."""
-        return self._outs(self.get(_OUT, why=f"{SAID}look"))
+        return self._outs(self.get(OUT, why=f"{SAID}look"))
 
     def _outs(self, held: Held) -> list[Row]:
         return cast(list[Row], cast(Row, held.values).get("out") or [])

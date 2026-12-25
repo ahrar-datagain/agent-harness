@@ -16,6 +16,7 @@ from harness_core import (
     vault_list,
     vault_over,
     vault_rules,
+    vault_server,
     vault_take,
 )
 from harness_core.errors import HarnessError
@@ -85,7 +86,15 @@ SAYS: Final[dict[str, str]] = {
     " One machine may not have both.",
     "vault_server_holder_out": "{machine} is shut out, so neither the copies nor the key go there: name another one with --copies or --key.",
     "vault_server_is_there": "There is a vault on this machine already. A copy only comes back where there is none.",
-    "vault_server_back_from_where": "Say where the copies and the key lie: --copies NAME --key NAME.",
+    "vault_server_back_from_where": "Name both, where the copies go and where the key lies, on two machines: --copies NAME --key NAME.",
+    "vault_server_nothing_there": "There is no key on {key} or no copy on {copies}, so nothing can come back from there. Nothing was changed.",
+    "vault_server_elsewhere": "There is no vault here, but the key of one lies on: {key}, and copies of one on: {copies}. Nothing was changed, because a new vault would take the place of that key, and no copy could be opened any more. To bring that one here: `harness vault up --back --copies NAME --key NAME`. For a new one, first put that key and those copies away yourself.",
+    "vault_server_other_key": "On {machine} lies the key of another vault, and it is never written over: ~/.config/agent-harness/keys/vault-key.json. Name another machine with --key, or put it away yourself. Nothing was changed.",
+    "vault_server_together": "{machine} would have copies and a key together, and whoever gets in there could open all of it. Name another machine, or put away what lies there: ~/.local/share/harness-vault-copies, ~/.config/agent-harness/keys/vault-key.json. Nothing was changed.",
+    "vault_server_key_unreadable": "The key on {machine} can't be read. Nothing was changed.",
+    "vault_server_no_copy_opens": "No copy on {copies} can be opened with the key on {key}. Nothing was changed there. Is it the key of another vault?",
+    "vault_server_not_empty": "/var/lib/harness-vault has something in it, but isn't the space of its own that the vault gets. Nothing was changed. Look what it is, and put it away.",
+    "vault_server_holds": "{machine} holds the copies or the key. First give them to another one: `harness vault up --copies NAME --key NAME`. Then shut it out.",
     "vault_server_no_private_network": "Other machines ask the vault through Tailscale, which encrypts by itself, and it doesn't answer here.",
     "vault_server_not_here": "So far the vault needs Linux with systemd on x86_64 or aarch64.",
     "vault_server_no_download": "OpenBao could not be fetched from github.com. Nothing was changed.",
@@ -387,6 +396,22 @@ def _do(args: argparse.Namespace, command: list[str]) -> int:
         else:
             print("Nothing of a value lies on this machine.")
         return 3 if over.lost or (args.then_delete and not gone) else 0
+    elif args.do == "up":
+        bad = False
+        for line in vault_server.up(
+            conf, args.copies, args.key, args.let_in, back=args.back
+        ):
+            print(line, flush=True)
+            bad |= "DID NOT" in line
+        return 3 if bad else 0
+    elif args.do == "shut-out":
+        vault_server.shut_out(conf, args.name)
+        print(f"{args.name} gets nothing from the vault any more. What it has read before has to be changed: `harness vault uses --machine {args.name}`.")  # fmt: skip
+    elif args.do == "owner":
+        vault_server.owner(conf, args.name, as_typed(Path(args.file).read_text()))
+        print(f"{args.name} can sign in to the page of the vault, with the method `userpass`.")  # fmt: skip
+    elif args.do == "tend":
+        vault_server.tend(conf)
     elif args.do == "worked":
         vault.worked(conf, args.name, args.ok == "yes")
         print("Noted." if args.ok == "yes" else f"Noted. Nobody gets {args.name} until it is given anew. Tell the person once.")  # fmt: skip
