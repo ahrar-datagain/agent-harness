@@ -557,6 +557,44 @@ def published(
     return sorted(both or set(refs.values())), sorted({*mine})
 
 
+def _below(open_: Mapping[str, Commit], keys: Collection[str], tip: str) -> str | None:  # fmt: skip
+    """The commit below the oldest of these on the way down from here. Empty if that one is the very first, and None if none
+    of them is there."""
+    base, at = None, tip
+    while commit := open_.get(at):
+        parent = commit.parents[0] if commit.parents else ""
+        if len(commit.parents) < 2 and commit.key in keys:
+            base = parent
+        at = parent
+    return base
+
+
+def since_made(repo: Path, branch: str, tip: str) -> tuple[str, int]:
+    """After which commit a branch has changed something itself, by its own log, and how many commits lie below that and are
+    not published either.
+
+    This is what somebody means by "the change on this branch". `began` answers what has to be read, and rather takes too
+    much: also what was made here before there was this branch. Without a branch only the log of the folder is left."""
+    from harness_core import parity
+
+    lines_, _ = published(repo, (), ())
+    open_ = commits(repo, [tip], lines_)
+    log = read_log(parity.ref_moves(repo, f"refs/heads/{branch}" if branch else "HEAD"))
+    gone = left(repo, log.made.keys() - open_.keys())
+    keys = {(open_.get(oid) or gone[oid]).key for oid in log.made if oid in open_ or oid in gone}  # fmt: skip
+    # Nothing was committed on it yet. Then all that is open is what is not committed.
+    base = _below(open_, keys, tip)
+    base = tip if base is None else base
+    if not lines_:
+        return base, 0
+    todo, seen = [base], set[str]()
+    while todo:
+        if (oid := todo.pop()) in open_ and oid not in seen:
+            seen.add(oid)
+            todo += open_[oid].parents
+    return base, len(seen)
+
+
 def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
     """After which commit everything has to be read, and all commits of the branch that are not published yet. If there are
     some but no commit before them, nothing here is published.
@@ -575,16 +613,11 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
     made = {oid for log in logs for oid in log.made}
     gone = left(repo, made - open_.keys())
     keys = {(open_.get(oid) or gone[oid]).key for oid in made if oid in open_ or oid in gone}  # fmt: skip
-    base, at = "", tip
-    while commit := open_.get(at):
-        parent = commit.parents[0] if commit.parents else ""
-        if len(commit.parents) < 2 and commit.key in keys:
-            base = parent
-        at = parent
+    base = _below(open_, keys, tip)
     if not base or base not in open_:
         # It builds on what is published, or nobody knows what is its own. Then it is all that is not published.
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
-        base = raw.split()[0] if raw.split() else at
+        base = raw.split()[0] if raw.split() else ""
     return base, {*open_}
 
 

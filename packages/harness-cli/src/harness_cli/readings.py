@@ -211,8 +211,8 @@ def _around(repo: Path, piece: Piece, step: Step) -> Piece:
     """The same piece with what the reader should look at besides. Before that it is made sure that nothing secret goes out,
     and that this repository allows this reader.
 
-    `harness consult` writes its brief for work that is not committed yet: of a commit it would show the beginning of each
-    file and not the difference. So only what it finds around the files goes along, and the reader asks Git for the rest."""
+    The brief of `harness consult` shows the change, because its reader may not have it. This one has the commit and asks Git
+    for it. So only what lies around the files goes along."""
     last = readings.since_when(piece, step)
     start = last.tip if last and last.tip in piece.older else piece.base
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, piece.tip)  # fmt: skip

@@ -40,6 +40,11 @@ class Comparison:
     bases: list[str] = field(default_factory=list[str])
     errors: list[str] = field(default_factory=list[str])
     notes: list[str] = field(default_factory=list[str])
+    # What stands in these files now and may not go out by the rules of their own repository, whoever has put it there and
+    # when. What somebody has accepted there is not in it.
+    leaks_now: list[Row] = field(default_factory=list[Row])
+    # The repositories in which nobody could look for that.
+    unscanned: list[str] = field(default_factory=list[str])
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
         # Never serialize identity keys. An earlier occurrence can cover only one
@@ -62,6 +67,8 @@ class Comparison:
             "format_findings": self.findings("format"),
             "lint_findings": self.findings("lint"),
             "leak_hits": self.findings("leak"),
+            "leaks_now": self.leaks_now,
+            "unscanned": self.unscanned,
             "comparison_errors": self.errors,
             "comparison_notes": self.notes,
         }
@@ -524,6 +531,7 @@ def compare(
     cfg = sensors.load_config(ws)
     for repo, files in sorted(grouped.items()):
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+        scanned = False
         try:
             base = _base(repo)
             result.bases.append(base)
@@ -533,7 +541,11 @@ def compare(
             prior = _prior(repo, base, selected)
             if (repo / ".git").exists():
                 review = review_for(Repository.at(repo))
-                _leaks(result, repo, prefix, files, prior, review)
+                own = Comparison()
+                _leaks(own, repo, prefix, files, prior, review)
+                result.new += own.new
+                result.older += own.older
+                result.leaks_now += [*own.new, *own.older]
                 if ruleset and ruleset.hash != review.rules.hash:
                     extra = Comparison()
                     _leaks(
@@ -573,6 +585,7 @@ def compare(
                             "denylist": hit.is_denylist,
                         }
                     )
+            scanned = True
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
                 marked = {
@@ -637,6 +650,8 @@ def compare(
             why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable)) else ""
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
+            if not scanned:
+                result.unscanned.append(prefix or repo.name)
             result.errors.append(
                 f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
             )

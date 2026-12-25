@@ -1521,6 +1521,8 @@ def build_consult_packet(
             clean_context = ""
 
     review_packet_text = ""
+    if since and not targets:
+        raise work.LocalRefusal("consult_from_without_files", "`--from` says from which commit on the files are compared, so name them.")  # fmt: skip
     if targets:
         lc = radar.land_check(
             config,
@@ -1532,19 +1534,16 @@ def build_consult_packet(
             review_packet=True,
             include_reviewer_suggestion=False,
         )
-        lc_leaks = cast(list[dict[str, Any]], lc.get("leak_hits", []))
-        leak_hits.extend(lc_leaks)
-        if not lc_leaks:
-            try:
-                review_packet_text = radar.build_review_packet(
-                    ws,
-                    {**lc, "consult_target": pick},
-                    context=review_ctx,
-                    since=since,
-                    rules=ruleset if ruleset is not None else leak.Ruleset.local(),
-                )
-            except change_shown.Held as exc:
-                leak_hits.extend(exc.hits)
+        try:
+            review_packet_text = radar.build_review_packet(
+                ws,
+                {**lc, "consult_target": pick},
+                context=review_ctx,
+                since=since,
+                rules=ruleset if ruleset is not None else leak.Ruleset.local(),
+            )
+        except change_shown.Held as exc:
+            leak_hits.extend(exc.hits)
 
     is_second_opinion = mode == "second-opinion"
     # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local

@@ -2763,9 +2763,15 @@ def build_review_packet(
 ) -> str:
     """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access.
 
-    It shows what was changed after the commit `since`, or else since the branch began."""
+    It shows what was changed after the commit `since`, or else since the branch began. A reader is sent to these files and
+    reads more of them than is shown. So nothing goes out at all (`change_shown.Held`) as long as anything in them may not,
+    wherever it stands and whoever has put it there, or if nobody could look for that."""
     from harness_core import change_shown
 
+    leaks = [*report.get("leak_hits", ()), *report.get("leaks_now", ())]
+    leaks += [{"path": name, "line": 0, "col": 0, "pattern": "scan.not_done"} for name in report.get("unscanned", ())]  # fmt: skip
+    if leaks:
+        raise change_shown.Held([one for n, one in enumerate(leaks) if one not in leaks[:n]])  # fmt: skip
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
     repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -2786,15 +2792,21 @@ def build_review_packet(
 
     risky = {*cast(list[str], report.get("high_risk_paths", []))}
     room, about, changes = max_diff_chars, list[str](), list[str]()
-    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: str(kv[0])):
+    first = {
+        repo: [p for p in rpaths if _in_workspace(ws, repo, p) in risky]
+        for repo, rpaths in by_repo.items()
+    }
+    # The room is for what is critical first, in whichever repository that is.
+    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: (not first[kv[0]], str(kv[0]))):  # fmt: skip
         # harness: allow-loop-io the repositories of one change, mostly one, each with the same few questions
         change = change_shown.shown(
             repo,
             rpaths,
             room,
             since=since,
-            first=[p for p in rpaths if _in_workspace(ws, repo, p) in risky],
+            first=first[repo],
             rules=rules,
+            at=repo.relative_to(ws).as_posix() if repo != ws else "",
         )
         if len(by_repo) > 1:
             about.append(f"In `{repo.name}`:")

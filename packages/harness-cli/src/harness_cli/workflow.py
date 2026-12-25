@@ -3495,6 +3495,9 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     workspace_policy.validate(ws)
     workspace_policy.settled(ws)
     if opts.record_verdict:
+        if opts.since:
+            print("`--from` is for a new brief. A verdict is of the files as they are.")
+            return 2
         if not opts.reviewer_provider:
             print("Provide --reviewer-provider when using --record-verdict.")
             return 2

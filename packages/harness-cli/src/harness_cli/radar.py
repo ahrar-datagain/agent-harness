@@ -17,6 +17,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    screen,
     sensors,
     verify,
     workspace_policy,
@@ -722,21 +723,17 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 "No target paths provided and no active Radar claims for this thread.",
             )
             return 2
-        if (
-            report["leak_hits"]
-            or report["comparison_errors"]
-            or any(r["category"] == "leak" for r in report["older_findings"])
-        ):
-            print(
-                "Refusing to emit review packet while leak hits are present. Fix leaks first."
-            )
+        if report["comparison_errors"]:
+            print("Refusing to emit review packet, because these files could not be compared:")  # fmt: skip
+            print("".join(f"  {screen.line(one)}\n" for one in report["comparison_errors"]), end="")  # fmt: skip
             return 3
         try:
             print(radar.build_review_packet(ws, report, rules=scan.ruleset(ws)))
-        except change_shown.Held:
-            print(
-                "Refusing to emit review packet while leak hits are present. Fix leaks first."
-            )
+        except change_shown.Held as exc:
+            print("Refusing to emit review packet while leak hits are present. Fix leaks first:")  # fmt: skip
+            for hit in exc.hits[:10]:
+                where = f"{screen.name(str(hit['path']))}:{hit['line']}" if hit["line"] else screen.name(str(hit["path"]))  # fmt: skip
+                print(f"  {where} ({hit['pattern']})")
             return 3
         return 0 if report["ok"] else 3
     if opts.json:
