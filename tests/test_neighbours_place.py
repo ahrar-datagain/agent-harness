@@ -24,7 +24,11 @@ from harness_core import (
     threads,
 )
 
-pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+pytestmark = [
+    pytest.mark.usefixtures("isolated_agent_environment"),
+    # A machine is offered only with 10 GB free, and a volume in memory can have less.
+    pytest.mark.on_disk,
+]
 
 
 @pytest.fixture(autouse=True)

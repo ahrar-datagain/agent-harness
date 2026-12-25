@@ -289,6 +289,8 @@ def pytest_configure(config: pytest.Config) -> None:
 DISK = Path("/var/tmp")
 _DISK_FOLDER = "harness-on-disk-"
 _on_disk = pytest.StashKey[Path]()
+# Found before a test changes `PATH`.
+_CHMOD, _RM = (shutil.which(name) or name for name in ("chmod", "rm"))
 
 
 @pytest.fixture
@@ -303,17 +305,38 @@ def tmp_path(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
         return tmp_path
     stash = request.config.stash
     if _on_disk not in stash:
-        for left in DISK.glob(f"{_DISK_FOLDER}*"):
-            with suppress(FileNotFoundError):  # Another run clears here too.
-                # Anybody may put something there, also a link that leads to a folder of ours.
-                info = left.lstat()
-                ours = info.st_uid == os.geteuid() and S_ISDIR(info.st_mode)
-                if ours and time.time() - info.st_mtime > DAY_S:
-                    _remove(left)  # A run that was killed could not do it.
-        stash[_on_disk] = Path(tempfile.mkdtemp(prefix=_DISK_FOLDER, dir=DISK))
+        mine = stash[_on_disk] = Path(tempfile.mkdtemp(prefix=_DISK_FOLDER, dir=DISK))
         # Only at the end, as pytest does with its own, when no test has anything replaced any more.
-        request.config.add_cleanup(lambda: _remove(stash[_on_disk]))
+        request.config.add_cleanup(lambda: _remove(mine))
+        for left in DISK.glob(f"{_DISK_FOLDER}*"):
+            _clear(left, mine)
     return Path(tempfile.mkdtemp(prefix="test-", dir=stash[_on_disk]))
+
+
+@pytest.fixture(autouse=True)
+def no_proof_in_memory(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Who asks a volume in memory whether it uses numbers again hears no, and some code then goes on without the proof.
+
+    So a test without the marker would pass there and show less. It fails instead. A process that it starts is not seen.
+    """
+    if request.node.get_closest_marker("on_disk"):
+        return
+    if not _in_memory(tmp_path_factory.getbasetemp()):
+        return
+    from harness_core.skills import ownership
+
+    asked = ownership.stable_identity
+
+    def checked(scratch: Path, mode: str = "copy") -> bool | None:
+        if _in_memory(scratch):
+            pytest.fail("this test needs the marker on_disk", pytrace=False)
+        return asked(scratch, mode)
+
+    monkeypatch.setattr(ownership, "stable_identity", checked)
 
 
 def _in_memory(folder: Path) -> bool:
@@ -327,11 +350,30 @@ def _in_memory(folder: Path) -> bool:
     return any(row.split()[2] == number and " - tmpfs " in row for row in rows)
 
 
+def _clear(left: Path, mine: Path) -> None:
+    """Remove what a run that was killed a day ago has left.
+
+    Another run may do the same, and anybody may put something there, also a link. So it is moved into our own folder
+    first, where nobody exchanges it any more.
+    """
+
+    def old() -> bool:
+        info = left.lstat()
+        ours = info.st_uid == os.geteuid() and S_ISDIR(info.st_mode)
+        return ours and time.time() - info.st_mtime > DAY_S
+
+    with suppress(OSError):
+        if old():
+            left = left.rename(mine / f"left-{left.name}")
+            if old():
+                _remove(left)
+
+
 def _remove(folder: Path) -> None:
     """By programs of the system: the guard above would look at each file, and follow each link that leads in a circle."""
     # Some tests take the right to write from a folder. Without it, nobody can empty it.
-    subprocess.run(["chmod", "-R", "u+rwX", folder], check=False)
-    subprocess.run(["rm", "-rf", folder], check=False)
+    for program, *how in ((_CHMOD, "-R", "u+rwX"), (_RM, "-rf")):
+        subprocess.run([program, *how, folder], check=False, capture_output=True)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -438,11 +480,13 @@ def isolate_agent_identity(
 
 @pytest.fixture(autouse=True)
 def no_ticket_program_outside_the_test_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    """No test runs a ticket program that lies outside the folder pytest made for this run.
+    """No test runs a ticket program that lies outside the folder pytest made for this run, and its one on the disk.
 
-    A stand-in a test made is under that folder and is the run's own. The system's temporary folder is
+    A stand-in a test made is under one of them and is the run's own. The system's temporary folder is
     everybody's, so it is not. Two things keep everything else out:
 
     - Whatever `HARNESS_COLOPHON_BIN` held when the run was started is not passed on to a test, or to
@@ -456,11 +500,15 @@ def no_ticket_program_outside_the_test_run(
     from harness_core import colophon_tickets
 
     resolve = colophon_tickets.resolve_binary
-    own = tmp_path_factory.getbasetemp().resolve()
+    own = tmp_path_factory.getbasetemp()
 
     def of_this_run(named: str) -> bool:
+        # The one on the disk is made for the first test that needs it.
+        folders = (own, request.config.stash.get(_on_disk, own))
         try:
-            return Path(named).resolve().is_relative_to(own)
+            return any(
+                Path(named).resolve().is_relative_to(f.resolve()) for f in folders
+            )
         except OSError:
             return False
 

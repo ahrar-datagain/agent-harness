@@ -39,6 +39,12 @@ def filesystem_type(path: Path) -> str:
     return kind
 
 
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Whoever says on which filesystem something was shown wants to have shown it on one that real files lie on."""
+    if "fs_type" in getattr(item, "fixturenames", ()):
+        item.add_marker("on_disk")
+
+
 @pytest.fixture
 def fs_type(tmp_path: Path, request: pytest.FixtureRequest) -> str:
     """Record the filesystem of tmp_path in the test output: CI's runner may differ from a dev machine."""

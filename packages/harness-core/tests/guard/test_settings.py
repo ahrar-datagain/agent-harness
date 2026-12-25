@@ -13,6 +13,9 @@ from harness_core.guard.settings import EMPTY, Edited, plan
 from harness_core.rules.publish import stage_name, staging
 from harness_core.skills import swap
 
+# Files are exchanged here, and that is worth more on the disk that they use.
+pytestmark = pytest.mark.on_disk
+
 
 @pytest.fixture
 def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
