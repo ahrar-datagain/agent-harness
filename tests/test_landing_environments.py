@@ -263,7 +263,7 @@ def test_advisory_reader_warns_once_and_session_start_never_checks_refs(
     )
     cfg = paths.resolve()
     with (
-        patch.object(radar, "build_brief", return_value=("brief", {})),
+        patch.object(radar, "build_brief", return_value=("brief", {"disk": ""})),
         patch.object(watchdog, "record_observation", return_value=""),
         patch.object(parity, "ref_inventory", wraps=parity.ref_inventory) as refs,
     ):

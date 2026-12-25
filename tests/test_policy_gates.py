@@ -112,7 +112,7 @@ def test_radar_only_warns_at_session_start(
     cfg = paths.resolve()
     for event in ("SessionStart", "PostToolUse"):
         with (
-            patch.object(radar, "build_brief", return_value=("", {})),
+            patch.object(radar, "build_brief", return_value=("", {"disk": ""})),
             patch.object(
                 watchdog, "record_observation", return_value=""
             ) as observation,
