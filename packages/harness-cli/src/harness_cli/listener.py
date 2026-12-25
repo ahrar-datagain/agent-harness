@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Final
@@ -15,13 +15,21 @@ from typing import Any, Final
 from harness_core import listener, listener_cost, listener_service, paths
 from harness_core.guard import settings
 
-from . import compact, hooks, review_hooks
+from . import hooks, review_hooks
 from .guard import PROBLEMS
 from .probes import Check
 
-EVENTS: Final[Mapping[str, str]] = {listener.STEP: ""}
-"""What Claude asks the listener, and for which tools. What each of them takes the place of goes into `GONE`."""
-GONE: Final[tuple[tuple[str, str], ...]] = (("compact", "PostToolUse"), ("waiting", "PostToolBatch"))  # fmt: skip
+GONE: Final[tuple[tuple[str, str], ...]] = (
+    ("compact", "PostToolUse"),
+    ("compact", "PostCompact"),
+    ("waiting", "PostToolBatch"),
+    ("radar", "PostToolUse"),
+    ("radar", "SessionEnd"),
+    ("scale", "PostToolUse"),
+    ("scale", "UserPromptSubmit"),
+    ("handed", "Stop"),
+    ("handed", "StopFailure"),
+)
 """Hooks from before that started a program for the same thing. They go once the listener answers."""
 
 
@@ -36,14 +44,14 @@ def entry(event: str, at: listener.Address) -> settings.Registration:
         "allowedEnvVars": [*listener.PASSES],
     }
     spec: dict[str, Any] = {"hooks": [handler]}
-    if tools := EVENTS[event]:
+    if tools := listener.LIMITS[event].tools:
         spec["matcher"] = tools
     return settings.Registration(event, (listener.MARK,), spec)
 
 
 def _old(feature: str, event: str) -> settings.Registration:
     """Enough of an entry from before to find it. Whether it is ours says the record of whoever has written it."""
-    marker = f"{compact.MARKER if feature == 'compact' else review_hooks.marker_name('waiting')}-{event}"
+    marker = f"agent-harness-{feature}-v1-{event}"
     return settings.Registration(event, (marker,), {"hooks": []})
 
 
@@ -59,7 +67,7 @@ def enter(config: paths.HarnessPaths, path: Path) -> str:
             config.ensure_state_dir(change.state)
             change.save()
 
-    for event in EVENTS:
+    for event in listener.LIMITS:
         change = settings.plan(path, root / event, registration=entry(event, at))
         if change.disabled or change.status == "moved":
             return "hooks are switched off or were moved there"
@@ -96,7 +104,7 @@ def check(config: paths.HarnessPaths, home: hooks.Destination, repair: bool) -> 
             return say("fix", "The listener does not answer, so agents go on without what it tells them.", fix)  # fmt: skip
         at = listener.address(config.state)
         root = config.state / "listener"
-        new = [ev for ev in EVENTS if at and settings.plan(home.path, root / ev, registration=entry(ev, at)).status != "current"]  # fmt: skip
+        new = [ev for ev in listener.LIMITS if at and settings.plan(home.path, root / ev, registration=entry(ev, at)).status != "current"]  # fmt: skip
         old = [f"{one} {ev}" for one, ev in GONE if settings.plan(home.path, config.state / one / ev, remove=True, registration=_old(one, ev)).existing]  # fmt: skip
     except PROBLEMS as exc:
         return say("you", f"{home.name} listener: {review_hooks.why(exc)}.", "Review these settings.")  # fmt: skip

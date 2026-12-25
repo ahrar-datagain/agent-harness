@@ -21,7 +21,7 @@ from harness_core.errors import HarnessError
 from harness_core.guard import shell
 from harness_core.guard.decision import git
 
-EVENTS = ("PreCompact", "PostCompact", "SessionStart")
+EVENTS = ("PreCompact", "SessionStart")
 """What is done after a step is asked of the listener (`after_step`)."""
 TOOLS = (
     "Bash",
@@ -649,7 +649,7 @@ def opened(data: dict[str, Any], now: float) -> str:
 def hook() -> None:
     """argv: marker, event, state root, soft, step, installed projects root. Exit 0 always."""
     event = sys.argv[2]
-    if event not in (*EVENTS, "PostToolUse"):
+    if event not in (*EVENTS, "PostToolUse", "PostCompact"):
         return
     data: object = None
     try:

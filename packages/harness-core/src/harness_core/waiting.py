@@ -24,7 +24,7 @@ from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
 EVENTS: Final = ("PostToolUse",)
-"""Claude: after a message was sent. What waits for a thread is brought by the listener, after each step."""
+"""Claude: after a card, which must not depend on whether the listener is there. What waits for a thread is brought by the listener, after each step."""
 ACP_EVENTS: Final = ("PostToolUse",)
 """Antigravity takes no text after a tool. It is kept for the next call of the model, which `scale` brings along."""
 STEP: Final = "AfterStep"
@@ -700,6 +700,14 @@ def _elsewhere(state: Path, machine: str, thread: str) -> bool:
             said = own(db, machine).get(THREADS, (0, {}))[1]
             return thread in said.get("waits", {}).get("reads", ())
     return False
+
+
+def after_sent(payload: Mapping[str, Any], state: Path) -> str:
+    """The same for the listener. What went through T3's own `tool_call` has a hook of its own, together with the cards."""
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    if not me or not str(payload.get("tool_name")).endswith(SENDS) or not neighbours.switched_on():  # fmt: skip
+        return ""
+    return _in_time(lambda: _sent(payload, state, me, time.time()))
 
 
 # ---- For all machines ---------------------------------------------------------------------------------------------------

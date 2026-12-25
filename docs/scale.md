@@ -7,6 +7,8 @@ hooks and grants no infrastructure permissions.
 
 ## What runs
 
+In Claude the first four of these start no program: [the listener](listener.md) answers them after the prompt and after the step.
+
 | Stage | Trigger | Behavior |
 | --- | --- | --- |
 | Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |

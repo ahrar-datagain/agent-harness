@@ -16,7 +16,7 @@ import signal
 import socket
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,11 +34,13 @@ FRESH_AFTER: Final = 2_000
 LONG_MS: Final = 600_000
 """How far back a step can have begun if this agent has not been heard before."""
 
+_EDITS: Final = frozenset(("Edit", "MultiEdit", "Write"))
 _BEHIND: Final = re.compile(r"\bbackground(?:ed)?\b.{0,40}\bID\b", re.S)
 """How Claude says that a command goes on in the background."""
 
 
 class Ask(NamedTuple):
+    event: str
     payload: Row
     state: Path
     # How long the step can have taken.
@@ -66,21 +68,65 @@ def calls(ask: Ask) -> Iterator[Row]:
         yield {**around, **call, "hook_event_name": "PostToolUse", "tool_response": said, "duration_ms": ask.spent}  # fmt: skip
 
 
+def edits(ask: Ask) -> list[Row]:
+    """The calls of a step that have changed a file by its name. One that was refused has changed nothing."""
+    return [call for call in calls(ask) if call.get("tool_name") in _EDITS and not str(call.get("tool_response")).startswith("<tool_use_error>")]  # fmt: skip
+
+
+def _joined(texts: Iterable[str]) -> str:
+    return "\n\n".join(filter(None, texts))
+
+
 def _waiting(ask: Ask) -> str:
     """What the owner and others have said meanwhile, and all else that a thread reads between two steps."""
     from harness_core import waiting
 
-    return waiting.at_event("PostToolBatch", ask.payload, ask.state)
+    return waiting.at_event(ask.event, ask.payload, ask.state)
+
+
+def _sent(ask: Ask) -> str:
+    """Why a message waits that this step has sent."""
+    from harness_core import waiting
+
+    return _joined(waiting.after_sent(call, ask.state) for call in calls(ask))
+
+
+def _same(ask: Ask) -> str:
+    """That somebody else changes the same file, and what an edit has made worse."""
+    from harness_core import radar
+
+    return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))  # fmt: skip
+
+
+def _slow(ask: Ask) -> str:
+    """What can become slow with much data: in what was just written, or in what the person asks for."""
+    from harness_core import scale
+
+    if ask.event == "UserPromptSubmit":
+        return scale.context(ask.event, ask.payload, ask.state / "scale")
+    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))  # fmt: skip
+
+
+def _migrations(ask: Ask) -> str:
+    """Which migrations of others concern this turn. And it says that there may be a new commit."""
+    from harness_core import migration_view, shared_wake
+
+    shared_wake.at_event(ask.state)
+    return migration_view.at_event(ask.event, ask.payload, ask.state)
 
 
 def _others(ask: Ask) -> str:
-    """What is new about threads that change the same things. A shell command can have changed something, and no other hook
-    sees that. After an edit `scale` brings the same."""
+    """What is new about threads that change the same things. What has changed something is noted for them: an edit with the
+    folder of its file, and a shell command with its own folder, because it can have changed anything."""
     from harness_core import neighbours
 
-    ran = any(call.get("tool_name") == "Bash" for call in calls(ask))
+    if ask.event != "PostToolBatch":
+        return neighbours.at_event(ask.payload, ask.state)
+    changed = {str(call["tool_input"].get("file_path")).rpartition("/")[0]: call for call in edits(ask) if isinstance(call.get("tool_input"), dict)}  # fmt: skip
+    changed |= {"": call for call in calls(ask) if call.get("tool_name") == "Bash"}
     around = {k: v for k, v in ask.payload.items() if k != "tool_calls"}
-    return neighbours.at_event({**around, "tool_name": "Bash" if ran else "Read"}, ask.state)  # fmt: skip
+    asks = [*changed.values()] or [{**around, "tool_name": "Read"}]
+    return _joined(neighbours.at_event(call, ask.state) for call in asks)
 
 
 def _point(ask: Ask) -> str | Row:
@@ -95,7 +141,7 @@ def _tickets(ask: Ask) -> str:
     from harness_core import compact
 
     now = datetime.now(UTC).timestamp()
-    return "\n\n".join(filter(None, (compact.opened(call, now) for call in calls(ask))))
+    return _joined(compact.opened(call, now) for call in calls(ask))
 
 
 _own: tuple[tuple[int, int], Row] = ((0, 0), {})
@@ -141,6 +187,33 @@ def _clock(ask: Ask) -> str:
     return f"now {now:%H:%M:%S %Z %Y-%m-%d} ({day}{utc:%H:%M:%S}Z)"
 
 
+def _ended(ask: Ask) -> str:
+    """Whoever has begun this thread hears that its turn is over, and its last words. It never says anything here."""
+    from harness_core import handed_turns, neighbours, waiting
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
+    if me and not inside and neighbours.switched_on():
+        handed_turns.at_end(ask.event, ask.payload, ask.state, me, time.time())
+    return ""
+
+
+def _released(ask: Ask) -> str:
+    """What a session has claimed is free again after its end."""
+    from harness_core import radar
+
+    return radar.context(ask.event, ask.payload, ask.state / "radar")
+
+
+def _summed_up(ask: Ask) -> str:
+    """After a summary the advice to make one begins anew."""
+    from harness_core import compact
+
+    if not (ask.state / "compact/disabled").exists():
+        compact.handle(ask.event, ask.payload, ask.state / "compact", compact.SOFT, compact.STRIDE, [])  # fmt: skip
+    return ""
+
+
 def _dear(ask: Ask) -> str:
     """Once an hour: whether our own checks have become expensive. One line on one desk, at most once a day."""
     from harness_core import listener_cost, who_hears
@@ -168,12 +241,26 @@ def _dear(ask: Ask) -> str:
 PARTS: Final[Mapping[str, tuple[tuple[str, Callable[[Ask], str | Row]], ...]]] = {
     "PostToolBatch": (
         ("waiting", _waiting),
+        ("sent", _sent),
+        ("same file", _same),
         ("others", _others),
+        ("scale", _slow),
         ("compact", _point),
         ("tickets", _tickets),
         ("leftovers", _leftovers),
         ("clock", _clock),
     ),
+    "UserPromptSubmit": (
+        ("waiting", _waiting),
+        ("scale", _slow),
+        ("migrations", _migrations),
+        ("others", _others),
+        ("clock", _clock),
+    ),
+    "Stop": (("turn ended", _ended),),
+    "StopFailure": (("turn ended", _ended),),
+    "SessionEnd": (("released", _released),),
+    "PostCompact": (("compact", _summed_up),),
     "Hour": (("dear", _dear),),
 }
 """What is said at each event, the most important first. A new part goes in here and nowhere else."""
@@ -230,7 +317,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     payload = cast(Row, said_) if isinstance(said_, dict) else {}
     since = head.get("since")
     spent = LONG_MS if since is None else min(int(since * 1000), LONG_MS)
-    ask = Ask(payload, paths.resolve().state, spent)
+    ask = Ask(head["event"], payload, paths.resolve().state, spent)
     told: list[tuple[str, str]] = []
     for name, part in PARTS.get(head["event"], ()):
         began, said = _spent(), cast("str | Row", "")

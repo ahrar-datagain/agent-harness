@@ -76,7 +76,7 @@ cut off, doctor names the command that finishes it.
 
 | Provider | Hook | What it says |
 | --- | --- | --- |
-| Claude | `Stop`, and `StopFailure` for an error | Last words, what still runs in the background, limit or sign-in. Tried with the real program |
+| Claude | `Stop`, and `StopFailure` for an error, both asked of [the listener](listener.md) | Last words, what still runs in the background, limit or sign-in. Tried with the real program |
 | Codex | `Stop` | Last words |
 | Antigravity | `Stop` | The reason, the error, and whether all is quiet |
 

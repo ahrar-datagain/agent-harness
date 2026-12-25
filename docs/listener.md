@@ -11,10 +11,14 @@ nothing. A step of an agent costs about 1.5 ms of processor and 1.5 ms of waitin
 
 | Provider | Event | What is said |
 | --- | --- | --- |
-| Claude | `PostToolBatch`: once after a step, with all calls in it, also those that failed | what the owner and others have said (`waiting`), what is new about threads that change the same (`others`), a good moment to sum up (`compact`), where a new ticket belongs (`tickets`) |
+| Claude | `PostToolBatch`: once after a step, with all calls in it, also those that failed | what the owner and others have said (`waiting`), what is new about threads that change the same (`others`), why a message that was sent waits (`sent`), that somebody else changes the same file and what an edit has made worse (`same file`), what can become slow with much data (`scale`), a good moment to sum up (`compact`), where a new ticket belongs (`tickets`) |
+| Claude | `UserPromptSubmit` | the same of others, and which migrations concern this turn (`migrations`) |
+| Claude | `Stop`, `StopFailure` | nothing: whoever began the thread hears that its turn is over |
+| Claude | `SessionEnd`, `PostCompact` | nothing: what the session had claimed is free again, and the advice to sum up begins anew |
 
 **Before a command nothing is asked.** If nobody answered there, the person would see a warning at each command. `SessionStart`
-takes no address, and the text of `PreCompact` has to be plain, so both still start a program. The others follow.
+takes no address, and the text of `PreCompact` has to be plain, so both still start a program. So does the hook after a card
+(`waiting`): it takes a password away from an agent that is to get none, and that must not depend on whether somebody listens.
 
 ## A new check
 
@@ -25,8 +29,9 @@ no entry in any settings, no approval, and the next release has it on every mach
 - It must not remember anything in the program from one call to the next. What it knows lies in a file or a store.
 - After 0.15 s the agent goes on. What a part says later is not lost: it comes with the next step of the same agent.
 - After 10 s its worker is ended. The others go on, each in a worker of its own.
-- An event other than a step needs a line in `LIMITS` and one in `EVENTS` (`harness_cli/listener.py`). What it takes the place of goes
-  into `GONE`, and disappears with the same installation. **Never return a text at the end of a turn:** the turn would go on.
+- Another event needs a line in `LIMITS`, with how long an agent may wait and for which tools it is asked. What it takes the place
+  of goes into `GONE` (`harness_cli/listener.py`), and disappears with the same installation. Only a step, a new message and
+  `PreToolUse` are answered. At the end of a turn a text would make the turn go on, so the front drops it.
 
 ## What only one machine wants
 

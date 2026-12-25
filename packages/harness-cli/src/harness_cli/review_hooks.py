@@ -115,7 +115,8 @@ def entry(
             spec["matcher"] = "^(write_file|edit_file)$"
         if feature == "waiting":
             # Each provider puts something of its own before the name of T3's tool.
-            tools = (*waiting.SENDS, waiting.CARD, waiting.CALLS)
+            sends = waiting.SENDS if acp or is_codex else ()
+            tools = (*sends, waiting.CARD, waiting.CALLS)
             spec["matcher"] = f"^.*({'|'.join(tools)})$"
     return settings.Registration(
         native(event),
@@ -169,6 +170,9 @@ def bind(
 
 
 def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
+    if not acp and not is_codex and feature in ("scale", "radar", "handed"):
+        # Claude asks the listener for all else (`harness_cli.listener`).
+        return () if feature == "handed" else ("SessionStart",)
     if feature == "waiting":
         if is_codex:
             return waiting.CODEX_EVENTS
@@ -867,6 +871,9 @@ def inspect_runtime_hooks(
         says = partial(ask, target.path.parent)
         for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
+                continue
+            if family == "handed" and target.provider == "claude":
+                # That is asked of the listener.
                 continue
             there = {one for one in ("radar", family) if f"agent-harness-{one}-" in text or f"from harness_core.{one} import hook" in text}  # fmt: skip
             # These two belong where the radar is. Without it, entries of theirs can be left.

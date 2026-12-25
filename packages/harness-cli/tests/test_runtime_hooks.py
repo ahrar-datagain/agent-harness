@@ -287,8 +287,9 @@ def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
     assert [*always._hooks(config)] == []  # pyright: ignore[reportPrivateUsage]
     after = json.loads(approved.read_text())["hooks"]
     assert {event: after[event][: len(groups)] for event, groups in before.items()} == before  # fmt: skip
-    for text in (approved.read_text(), claude.read_text()):
-        for one in ("radar", "waiting", "scale", "handed"):
+    # The end of a turn of Claude is asked of the listener.
+    for text, also in ((approved.read_text(), ("handed",)), (claude.read_text(), ())):
+        for one in ("radar", "waiting", "scale", *also):
             assert f"agent-harness-{one}-" in text
     assert "agent-harness-compact-" in claude.read_text()
     there = approved.read_bytes(), claude.read_bytes()

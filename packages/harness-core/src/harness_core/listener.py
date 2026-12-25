@@ -53,10 +53,21 @@ class Limit(NamedTuple):
     waits: float = 0.5
     # A worker that takes longer is ended, and another one takes its place.
     hard: float = 10.0
+    # For which tools it is asked. Empty means for all, and before a command nobody may ever have to wait.
+    tools: str = ""
 
 
-LIMITS: Final[Mapping[str, Limit]] = {STEP: Limit()}
-"""For each event that is asked here. Only where an agent really needs the answer may it wait for longer."""
+LIMITS: Final[Mapping[str, Limit]] = {
+    STEP: Limit(),
+    "UserPromptSubmit": Limit(soon=0.4, waits=1),
+    # Whoever waits for this thread reads its last words right after.
+    "Stop": Limit(soon=3, waits=4),
+    "StopFailure": Limit(soon=3, waits=4),
+    # Nobody waits for these. They are done after the answer.
+    "SessionEnd": Limit(soon=0),
+    "PostCompact": Limit(soon=0),
+}
+"""Each event that Claude asks here about. Only where an agent really needs the answer may it wait for longer."""
 STUCK_S: Final = 20
 """If the front itself stands still for so long, it ends, and the service begins it anew."""
 WORKERS: Final = 3
@@ -70,6 +81,8 @@ LATE_KEPT_S: Final = 3600
 BODY: Final = 64 << 20
 LOOKS_S: Final = 2.0
 SAVES_S: Final = 60
+SPEAKS: Final = frozenset((STEP, "UserPromptSubmit", "PreToolUse"))
+"""Everywhere else nothing is answered, whatever a part returns: at the end of a turn a text makes the turn go on."""
 PORTS: Final = range(20_000, 32_000)
 """Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
@@ -194,7 +207,8 @@ class Front:
                         self.there -= 1
                         worker.writes.close()
                         return
-                    self.costs.part(row["part"], row["ms"], asked.answered)
+                    late = asked.answered and asked.event in SPEAKS
+                    self.costs.part(row["part"], row["ms"], late)
                     if asked.answered and row["said"]:
                         self.late[asked.who].append((time.time(), row["said"]))
                     elif not asked.answered:
@@ -232,6 +246,8 @@ class Front:
         return self.reply(asked)
 
     def reply(self, asked: Asked) -> bytes:
+        if asked.event not in SPEAKS:
+            return b""
         texts, rest = asked.texts, asked.more
         if asked.event == STEP:
             # Only here somebody reads it for certain. At the end of a turn a text would make the turn go on.
