@@ -519,9 +519,10 @@ def _travel(
             machines_.note(config, repo, came.outcome)
     elif shared:
         until = time.monotonic() + args.wait
+        sent = threading.Event()
         while True:
             spread_ = spread.travel(
-                everyone, go, may=may, stop=stop, tell=_each(args.wait)
+                everyone, go, may=may, stop=stop, tell=_each(args.wait, sent)
             )
             came = spread_.arrival
             for name, end in spread_.ends.items():
@@ -536,6 +537,7 @@ def _travel(
             if (
                 not fallback
                 or stop.is_set()
+                or sent.is_set()  # A failed preparation also says the command never started.
                 or any(end.outcome != "not_started" for end in spread_.ends.values())
             ):
                 break
@@ -594,8 +596,11 @@ def _travel(
     }
 
 
-def _here(machine: trip.Machine) -> dict[str, trip.Machine]:
-    _say("no other machine can take this run. Trying here on a machine for light work")
+def _here(machine: trip.Machine, why: str = "") -> dict[str, trip.Machine]:
+    detail = f" ({why})" if why else ""
+    _say(
+        f"no other machine can take this run{detail}. Trying here on a machine for light work"
+    )
     return {machines_.HERE: machine}
 
 
@@ -619,13 +624,13 @@ def _anywhere(
         seen = anywhere.look(machines, size, args.tool, args.need)
         room_ = [name for name, one in seen.items() if not one.why]
         waits = [name for name, one in seen.items() if one.possible]
-        if fallback and not waits and not stop.is_set():
-            machines, fallback = _here(fallback), None
-            continue
         if room_:
             _say(f"goes to {room_[0]}, {seen[room_[0]].free:.0f} cores are free there")
         else:
             why = "; ".join(f"{name}: {_text(one.why)}" for name, one in seen.items())
+            if fallback and not waits and not stop.is_set():
+                machines, fallback = _here(fallback, why), None
+                continue
             _say(f"no machine {'has room now' if waits else 'can take it'}. {why}")
             if waits:
                 _say(f"it stands in line at {', '.join(waits)}. The first one that has room gets it")  # fmt: skip
@@ -648,7 +653,7 @@ def _anywhere(
             and came.outcome.outcome == "not_started"
             and not stop.is_set()
         ):
-            machines, fallback = _here(fallback), None
+            machines, fallback = _here(fallback, _text(came.outcome.reason)), None
             continue
         again = anywhere.went_away(came) and name and not stop.is_set()
         if came.outcome.outcome == "lost" and args.purpose == "release":
@@ -700,11 +705,14 @@ def _early() -> Callable[[parts.Gathered], None]:
     return heard
 
 
-def _each(wait: float) -> Callable[[str, str], None]:
-    """Say once for each machine what it waits for."""
+def _each(wait: float, sent: threading.Event) -> Callable[[str, str], None]:
+    """Say once for each machine what it waits for and remember if any got the content."""
     said, turn = dict[str, str](), threading.Lock()
 
     def tell(name: str, reason: str) -> None:
+        if reason == "content":
+            sent.set()
+            return
         with turn:
             if reason not in _WHY or said.get(name) == reason:
                 return

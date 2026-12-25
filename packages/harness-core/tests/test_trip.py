@@ -571,6 +571,7 @@ def test_files_require_a_whole_archive_and_an_answer(
         ("auto", "lost", ["away"]),
         ("all", "lost", ["away"]),
         ("auto", "incapable", ["here"]),
+        ("auto", "offline", ["here"]),
         ("auto", "ordinary", ["here"]),
         ("all", "ordinary", ["away", "here"]),
     ],
@@ -596,7 +597,8 @@ def test_light_host_only_takes_a_run_no_other_machine_can_take(
         return dict(targets)
 
     def look(names: dict[str, trip.Machine], *_: object) -> dict[str, anywhere.Seen]:
-        away = "machine_lacks" if remote == "incapable" else "in_line"
+        reasons = {"incapable": "machine_lacks", "offline": "connection_closed"}
+        away = reasons.get(remote, "in_line")
         return {name: anywhere.Seen("" if name == "here" else away) for name in names}
 
     def run(machine: trip.Machine, *args: object, **kw: Any) -> trip.Arrival:
@@ -625,9 +627,38 @@ def test_light_host_only_takes_a_run_no_other_machine_can_take(
     flags = ["--on", mode, "--for", "release", "--limit", "1s", "--wait", "0s"]
     cli.run([*flags, *options, "--", "true"])
     assert (calls if light else sorted(calls)) == expected
-    assert capsys.readouterr().err.count("no other machine can take") == int(
-        light and "here" in expected
-    )
+    log = capsys.readouterr().err
+    assert log.count("no other machine can take") == int(light and "here" in expected)
+    if remote == "incapable":
+        assert "away: its [room]" in log
+    if remote == "offline":
+        assert "away: the connection broke" in log
+    if remote == "refused" and mode == "auto":
+        assert "its [room]" in log
+
+
+def test_light_host_does_not_repeat_failed_preparation(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(world.repo)
+    paths.resolve().host_toml.write_text(ROOM + "\n[listener]\nlight = true\n")
+    targets = {"here": world.machine("local"), "away": world.machine("whole")}
+
+    def listed(*_: object) -> dict[str, trip.Machine]:
+        return dict(targets)
+
+    def one(_: object, name: str, *args: object, **kw: object) -> trip.Machine:
+        return targets[name]
+
+    monkeypatch.setattr(machines, "unasked", listed)
+    monkeypatch.setattr(machines, "for_checkout", one)
+    report = world.base / "report"
+    flags = ["--on", "all", "--tests", "--parts", "2", "--prepare", "false"]
+    options = ["--limit", "10s", "--wait", "5s", "--report", str(report)]
+    assert cli.run([*flags, *options, "--", "true"]) == 70
+    row = results.read_report(report)
+    assert row["machines"]["away"]["reason"] == "prepare_failed"
+    assert "here" not in row["machines"]
 
 
 @pytest.mark.parametrize("purpose", ["check", "release"])
