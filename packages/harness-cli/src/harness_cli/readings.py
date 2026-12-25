@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import (
+    catalog,
     consult,
     desk,
     files,
@@ -183,7 +184,20 @@ def _silent(state: Path, lead: Address, here: str, now: float) -> str:
     return f"Nobody here has heard from your lead's machine {long}, so nobody knows whether it was stopped. No reader begins."  # fmt: skip
 
 
-def _around(repo: Path, piece: Piece, step: Step, by: tuple[str, str]) -> Piece:
+def _refused(repo: Path, policy: consult.ReviewPolicy, target: Row, names: Sequence[str]) -> str:  # fmt: skip
+    """Why this repository does not let the reader of the plan read these files. Empty if it does. It goes by the line of a
+    model, so it needs no T3 that knows the reader: that one may be on another machine. The version is the lead's choice."""
+    by, model = target["providerInstanceId"], target["model"]
+    may = [one for one in policy.allowed_models if one.providerInstanceId == by]
+    may = [one for one in may if one.model == model or one.line.lower() in ("default", catalog.model_line(model))]  # fmt: skip
+    if not may:
+        return f"the plan names {_who(target)}, and the review policy of this repository doesn't have it. `[[review.allowed_models]]` in its .harness.toml says whom it has."
+    if not any(map(consult.paths_allowed(repo, policy, names), may)):
+        return f"the review policy of this repository keeps some of these files from {_who(target)}."
+    return ""
+
+
+def _around(repo: Path, piece: Piece, step: Step) -> Piece:
     """The same piece with what the reader should look at besides. Before that it is made sure that nothing secret goes out,
     and that this repository allows this reader.
 
@@ -194,26 +208,15 @@ def _around(repo: Path, piece: Piece, step: Step, by: tuple[str, str]) -> Piece:
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, piece.tip)  # fmt: skip
     names = [os.fsdecode(one) for one in raw.split(b"\0") if one]
     there = [name for name in names if (repo / name).exists()]
-    scan, who = WorkspaceScan(), step.target["providerInstanceId"]
+    scan = WorkspaceScan()
     with workspace_policy.command_scope():
-        try:
-            pick = consult.pick_reviewer_target(
-                repo,
-                author_provider=by[0],
-                author_model=by[1],
-                prefer_provider=who,
-                target_paths=names,
-            )
-        except consult.ReviewerUnavailable as exc:
-            raise desk.No(exc.code, f"No reader begins: {exc.hint}") from None
-        allowed = pick["target"]
-        if any(allowed[key] != step.target[key] for key in ("providerInstanceId", "model")):  # fmt: skip
-            raise desk.No("reading_not_allowed", f"No reader begins: the plan names {_who(step.target)}, and this repository's review policy gives {_who(allowed)} for these files.")  # fmt: skip
+        policy = consult.load_policy(repo)
+        if why := _refused(repo, policy, step.target, names):
+            raise desk.No("reading_not_allowed", f"No reader begins: {why}")
         rules = scan.ruleset(repo)
         if hits := scan.range_hits(Repository.at(repo), f"{start}..{piece.tip}", ruleset=rules):  # fmt: skip
             places = ", ".join(dict.fromkeys(f"{hit.path}:{hit.line}" for hit in hits[:5]))  # fmt: skip
             raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {start[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
-        policy = consult.load_policy(repo)
         found = consult.gather_review_context(repo, there, ruleset=rules, max_doc_chars=0)  # fmt: skip
     risky = consult.match_high_risk_paths(names, policy)
     around = (
@@ -285,7 +288,7 @@ def ready(
     called = neighbours.name_here(state) if there else ""
     if there and not called:
         return {"why": "way"}, ["The reader is on another machine, and none of them has said how it reaches this one. So no reader begins. `harness machines` shows who knows whom."]  # fmt: skip
-    piece = _around(repo, piece, step, by)
+    piece = _around(repo, piece, step)
     given_up = its.renewed(lead, unit, plans=False)
     id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, given_up, now)  # fmt: skip
     if not free:

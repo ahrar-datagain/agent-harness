@@ -443,6 +443,45 @@ def _resolve_line(
     ), result
 
 
+def paths_allowed(
+    workspace: Path, policy: ReviewPolicy, target_paths: Sequence[str]
+) -> Callable[[ModelSpec], bool]:
+    """Whether the policy lets a model read these paths."""
+    # Match both the caller's coordinate system and the owning container's.
+    # A directory target also covers files explicitly excluded below it.
+    covered: set[str] = set()
+    selected: set[str] = set()
+    if any(m.exclude_paths for m in policy.allowed_models):
+        canonical = radar.canonical_workspace(workspace)
+        prefix = PurePosixPath()
+        if policy.root is not None and canonical.is_relative_to(policy.root):
+            prefix = PurePosixPath(
+                canonical.relative_to(policy.root).as_posix().casefold()
+            )
+        for raw in target_paths:
+            path = PurePosixPath(raw.replace("\\", "/").casefold())
+            if path.is_absolute() or ".." in path.parts or not path.parts:
+                raise HarnessError("consult_invalid_target_path")
+            for candidate in {path, prefix / path}:
+                selected.add(str(candidate))
+                covered.update(str(parent) for parent in candidate.parents)
+
+    def path_allowed(model: ModelSpec) -> bool:
+        for excluded in model.exclude_paths:
+            if (
+                excluded in selected
+                or excluded in covered
+                or any(
+                    str(parent) in selected
+                    for parent in PurePosixPath(excluded).parents
+                )
+            ):
+                return False
+        return True
+
+    return path_allowed
+
+
 def pick_reviewer_target(
     workspace: Path,
     *,
@@ -478,37 +517,7 @@ def pick_reviewer_target(
     )
     prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
 
-    # Match both the caller's coordinate system and the owning container's.
-    # A directory target also covers files explicitly excluded below it.
-    covered: set[str] = set()
-    selected: set[str] = set()
-    if any(m.exclude_paths for m in policy.allowed_models):
-        canonical = radar.canonical_workspace(workspace)
-        prefix = PurePosixPath()
-        if policy.root is not None and canonical.is_relative_to(policy.root):
-            prefix = PurePosixPath(
-                canonical.relative_to(policy.root).as_posix().casefold()
-            )
-        for raw in target_paths:
-            path = PurePosixPath(raw.replace("\\", "/").casefold())
-            if path.is_absolute() or ".." in path.parts or not path.parts:
-                raise HarnessError("consult_invalid_target_path")
-            for candidate in {path, prefix / path}:
-                selected.add(str(candidate))
-                covered.update(str(parent) for parent in candidate.parents)
-
-    def path_allowed(model: ModelSpec) -> bool:
-        for excluded in model.exclude_paths:
-            if (
-                excluded in selected
-                or excluded in covered
-                or any(
-                    str(parent) in selected
-                    for parent in PurePosixPath(excluded).parents
-                )
-            ):
-                return False
-        return True
+    path_allowed = paths_allowed(workspace, policy, target_paths)
 
     # One snapshot per decision. Exact pins do not depend on a T3 installation.
     snapshot = None

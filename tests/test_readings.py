@@ -552,6 +552,24 @@ def test_what_is_open_or_may_not_go_out_is_said_and_nothing_begins(
     assert "It lies on the desk" in said, "what was said counts all the same"
 
 
+def test_the_policy_of_the_repository_says_who_may_read_what(
+    lead: Desk, named: Writer
+) -> None:
+    named.commits()
+    lead.run("plan", "--reader", json.dumps({**NEON, "model": "gemini-4-carbon"}))
+    said = named.run("say", "Done", "--ready")
+    assert "review policy of this repository doesn't have it" in said
+    # Without a T3 that knows this provider. A version is the lead's choice, a line is not.
+    line = POLICY.replace('model = "gemini-4-neon"', 'line = "gemini-neon"')
+    (named.on.root / ".harness.toml").write_text(line)
+    lead.run("plan", "--reader", json.dumps({**NEON, "model": "gemini-5-neon"}))
+    assert "call" in named.ready()
+    named.commits()
+    (named.on.root / ".harness.toml").write_text(line + 'exclude_paths = ["app.py"]\n')
+    said = named.run("say", "Done", "--ready", "--unit", "OTHER")
+    assert "keeps some of these files from antigravity/gemini-5-neon" in said
+
+
 def test_the_hook_of_most_threads_asks_nothing_more(
     named: Writer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
