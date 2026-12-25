@@ -26,6 +26,7 @@ from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import IO, TYPE_CHECKING, Any, Final
 
 from harness_core import content
@@ -71,6 +72,8 @@ class Place:
     env: dict[str, str]
     hold: int
     warm: bool
+    tree: str
+    files: Files
     files_ms: int = 0
     packages_ms: int = 0
     wrong: str = field(default="", init=False)
@@ -418,7 +421,7 @@ def _python(
     root: Path, top: Path, files: Files, version: str, said: dict[str, Any], own: Path
 ) -> dict[str, str]:
     """The packages of Python, as `.venv` at the top of the project."""
-    env = {**os.environ, "UV_PYTHON_DOWNLOADS": "automatic", "UV_LINK_MODE": "copy"}
+    env = {**os.environ, "UV_LINK_MODE": "copy"}
     uv = _uv()
     key = _key(files, _PYTHON, version, uv)
     if (
@@ -467,7 +470,11 @@ def _python(
         said["installed"] = _seen([own], python=True)
         said["python"] = key
     (top / ".venv").symlink_to(own)
-    return {"VIRTUAL_ENV": str(own), "PATH": f"{own}/bin"}
+    return {
+        "VIRTUAL_ENV": str(own),
+        "UV_PROJECT_ENVIRONMENT": str(own),
+        "PATH": f"{own}/bin",
+    }
 
 
 def _modules(top: Path, files: Files) -> list[Path]:
@@ -510,39 +517,40 @@ def _seen(folders: Iterable[Path], *, python: bool = False) -> str:
     return told.hexdigest()
 
 
-def _node(top: Path, files: Files, said: dict[str, Any], own: Path) -> dict[str, str]:
+def _node(
+    root: Path, top: Path, files: Files, said: dict[str, Any], own: Path
+) -> dict[str, str]:
     """The packages of Node. pnpm in the version that the project names, or npm."""
-    env = {
-        **os.environ,
-        "HUSKY": "0",
-        "CI": "true",
+    # A trip gives its commands a new HOME each time. Keep package downloads outside it.
+    cache = root / "downloads"
+    more = {
+        "COREPACK_HOME": os.environ.get("COREPACK_HOME", str(cache / "corepack")),
+        "npm_config_cache": os.environ.get("npm_config_cache", str(cache / "npm")),
+        "npm_config_store_dir": os.environ.get(
+            "npm_config_store_dir", str(cache / "pnpm")
+        ),
         "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
     }
+    env = {**os.environ, **more, "HUSKY": "0", "CI": "true"}
     node = shutil.which("node")
     if node is None:
         raise HarnessError("workplace_packages_failed", detail={"tool": "node"})
-    path, argv = "", ["npm", "ci", "--no-audit", "--no-fund"]
+    argv = ["npm", "ci", "--no-audit", "--no-fund"]
     if b"pnpm-lock.yaml" in files:
-        named = json.loads((top / "package.json").read_text())["packageManager"]
-        version = named.split("@", 1)[1].split("+", 1)[0]
-        tool = Path.home() / f".cache/node/corepack/v1/pnpm/{version}/bin/pnpm.cjs"
-        if not tool.exists():
-            # It fetches the version and compares it with the checksum that package.json names.
-            _call(["corepack", "pnpm", "--version"], top, env)
-        own.mkdir(exist_ok=True)
-        (own / "pnpm").write_text(f'#!/bin/sh\nexec node "{tool}" "$@"\n')
+        # Corepack honours packageManager, including its checksum and each version's entry point.
+        _away(root, own)
+        own.mkdir()
+        (own / "pnpm").write_text('#!/bin/sh\nexec corepack pnpm "$@"\n')
         (own / "pnpm").chmod(0o755)
-        path, argv = (
-            str(own),
-            [
-                "node",
-                str(tool),
-                "install",
-                "--frozen-lockfile",
-                "--prefer-offline",
-                "--package-import-method=copy",
-            ],
-        )
+        more["PATH"] = str(own)
+        argv = [
+            "corepack",
+            "pnpm",
+            "install",
+            "--frozen-lockfile",
+            "--prefer-offline",
+            "--package-import-method=copy",
+        ]
     key = _key(files, _NODE, os.path.realpath(node), str(os.stat(node).st_mtime_ns))
     if said.get("node") != key or _seen(_modules(top, files)) != said.get("modules"):
         said["node"] = ""
@@ -551,7 +559,7 @@ def _node(top: Path, files: Files, said: dict[str, Any], own: Path) -> dict[str,
         _call(argv, top, env)
         said["modules"] = _seen(_modules(top, files))
         said["node"] = key
-    return {"PATH": path} if path else {}
+    return more
 
 
 # --- a place --------------------------------------------------------------------------------------------------------
@@ -658,10 +666,10 @@ def take(
             paths.append(more.pop("PATH"))
             env |= more
         if {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys():
-            if path := _node(own, files, said, own.with_name(f"{own.name}.bin")).get(
-                "PATH"
-            ):
+            more = _node(root, own, files, said, own.with_name(f"{own.name}.bin"))
+            if path := more.pop("PATH", ""):
                 paths.append(path)
+            env |= more
         _away(root, temp)
         temp.mkdir(mode=0o700)
         env |= {
@@ -670,7 +678,14 @@ def take(
         }
         _note(own, said | {"busy": True})
         place = Place(
-            own, env, lock, warm, files_ms, round((time.monotonic() - since) * 1000)
+            own,
+            env,
+            lock,
+            warm,
+            tree,
+            MappingProxyType(files),
+            files_ms,
+            round((time.monotonic() - since) * 1000),
         )
         yield place
         good = not place.wrong
