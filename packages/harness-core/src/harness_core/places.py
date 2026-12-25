@@ -31,7 +31,6 @@ type Row = dict[str, Any]
 LAUNCH: Final = "t3_thread_launch"
 DELEGATE: Final = "delegate_task"
 MATCHER: Final = f"^mcp__t3-code__({LAUNCH}|{DELEGATE})$"
-TRIP_S: Final = 11.0
 PER_AGENT: Final = 0.35
 """The processors that a running agent uses for its own commands: 22 agents used seven on 25 December 2026."""
 NEAR: Final = 0.1
@@ -136,6 +135,16 @@ def decide(
 
 
 def _answer(call: Row, row: Row) -> Row | None:
+    if row.get("tip"):
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": (
+                    "This helper stays here because T3 would start it elsewhere from another commit. "
+                    "For independent work, use t3_thread_launch with a worktree. Its commit travels along."
+                ),
+            }
+        }
     if not row["change"]:
         return None
     said = {
@@ -160,12 +169,14 @@ def _previous(placed: Collection[Row], request: Row) -> Row | None:
 
 def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> Row:
     with neighbours.writing(config.state, 1) as db:
-        was: list[Row] = migration_view.kept(db, "placed").get("placed", [])
+        kept = migration_view.kept(db, "placed", "advised")
+        was: list[Row] = kept.get("placed", [])
         # A concurrent retry may have decided while we were away. Only one decision counts.
         if previous := _previous(was, row):
             return previous
         # A late answer was discarded. A retry must stay here too.
-        if time.monotonic() >= deadline:
+        late = time.monotonic() >= deadline
+        if late:
             row.update(to="", change={}, line="", why="the call already went ahead")
         # Only a call that can come once more needs its change again, and that comes soon.
         young: list[Row] = []
@@ -174,6 +185,13 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
                 again = one["asked"] and now - one["at"] < AGAIN_S
                 young.append(one if again else {**one, "change": {}})
         neighbours_list.keep(db, now, placed=[*young, row][-KEPT:])
+        if row.get("different") and not late:
+            told = {
+                k: v for k, v in kept.get("advised", {}).items() if now - v < AGAIN_S
+            }
+            if row["thread"] not in told:
+                neighbours_list.keep(db, now, advised={**told, row["thread"]: now})
+                return row | {"tip": True}
         return row
 
 
@@ -268,6 +286,7 @@ def _place(
     repos = places_trip.repositories(config, Path(folder))
     if parent and (repos.keys() != ids or len(ids) != len(mine["repos"])):
         raise Stays("the repositories of the parent are unclear")
+    choices: dict[str, Row] = {}
 
     def worth(id_: str) -> float:
         tight = _used(all_.offers[id_], instance, name, now) >= TIGHT
@@ -276,7 +295,13 @@ def _place(
     def not_there(id_: str) -> str:
         """Why it can't be this machine. Empty if it can."""
         said = all_.offers[id_]
-        if why := neighbours_place.why_not(all_, id_, here, ids, now):
+        if id_ not in ways:
+            return "it is not reached from here"
+        allowed = {
+            k for k, repo in repos.items() if machines.may_have(config, ways[id_], repo)
+        }
+        wanted = allowed if parent else ids
+        if why := neighbours_place.why_not(all_, id_, here, wanted, now):
             return why
         if not said["takes"]:
             return "it takes no agents of others"
@@ -284,15 +309,14 @@ def _place(
             return f"{instance} is not signed in"
         if _used(said, instance, name, now) >= FULL:
             return f"its account of {instance} is used up"
-        if id_ not in ways:
-            return "it is not reached from here"
-        project = neighbours_place.project_of(said, ids)
-        its = project["repos"] if project else ()
-        if parent and sorted(its) != sorted(ids):
+        project = neighbours_place.project_of(said, wanted)
+        assert project
+        its = project["repos"]
+        if parent and sorted(its) != sorted(allowed):
             return "it has a different set of repositories"
-        goes = [repo for one, repo in repos.items() if one in its]
-        if not all(machines.may_have(config, ways[id_], repo) for repo in goes):
+        if ids.intersection(its) - allowed:
             return "by the settings here it gets nothing of this project"
+        choices[id_] = project
         return ""
 
     nots = {
@@ -324,8 +348,9 @@ def _place(
             for id_, why in nots.items()
         ]
         raise Stays(f"no other machine has more room for it ({'; '.join(said)})")
-    project = neighbours_place.project_of(all_.offers[best], ids)
-    assert project, "a machine without it is not among them"
+    project = choices[best]
+    omitted = {repo: () for k, repo in repos.items() if k not in project["repos"]}
+    repos = {k: repo for k, repo in repos.items() if repo not in omitted}
     field = "task" if parent else "message"
     text = str(call.get(field) or "")
     checkout = Path(parent["folder"]) if parent else None
@@ -334,23 +359,31 @@ def _place(
         Path(folder),
         repos.values(),
         Path.home(),
-        rules.shut,
+        {**rules.shut, **omitted},
         checkout=checkout,
     )
     asked: Row = {"project": project["id"], "key": places_trip.key(now)}
     ref = str(strategy.get("baseRef") or "")
     if parent and checkout:
         asked |= places_trip.for_helper(Path(folder), repos, checkout, parent["branch"])
+        asked.update(caller=here, root=str(Path(folder).resolve()))
     else:
         origin = strategy.get("startFromOrigin")
         asked["branch"] = str(strategy.get("branch") or "")
         asked["start"] = {
-            id_: _commit(repo, ref, origin is not False)
-            for id_, repo in repos.items()
-            if id_ in project["repos"]
+            id_: _commit(repo, ref, origin is not False) for id_, repo in repos.items()
         }
     way = machines.reach(machines.load(config)[ways[best]])
-    came = places_trip.go(config, ways[best], way, asked, repos, parcel, TRIP_S)
+    try:
+        came = places_trip.go(
+            config, ways[best], way, asked, repos, parcel, places_trip.TRIP_S
+        )
+    except places_trip.Different as no:
+        return {
+            "to": "",
+            "why": str(no),
+            "different": bool(parent and here in load and worth(best) < worth(here)),
+        }
     destination = {"environmentId": best, "projectId": project["id"]}
     change: Row
     if parent:

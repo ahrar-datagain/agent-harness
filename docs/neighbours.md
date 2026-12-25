@@ -222,7 +222,13 @@ or failure. Use the original `taskId` here for `task_status` or `task_cancel`. A
 
 T3 starts a remote helper from the other project's default branch. Before sending the files, the harness checks that this
 would give it the same commit as a local helper in each repository. A different or unknown start keeps it here. The branch
-can still move between this check and T3's fetch. A new thread can name an exact starting commit.
+can still move between this check and T3's fetch. If the peer fetches from the caller's exact SSH address and repository,
+the caller checks its branch directly. Other remotes share the time left in the 11-second trip after the peer answers.
+
+A helper on an unpublished branch can therefore stay here even when another machine has room. Once an hour at most,
+the caller hears why. For independent work, `t3_thread_launch` with a worktree can send an exact starting commit.
+In a project with several repositories, the helper can leave out a repository excluded by `not_here` if the task
+doesn't name it. Every remaining repository must be present with the same starting commit.
 
 | It goes to | It stays where it is called |
 | --- | --- |

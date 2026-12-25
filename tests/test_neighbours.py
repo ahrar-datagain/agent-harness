@@ -879,6 +879,9 @@ def test_a_helper_keeps_its_parent_and_needs_the_same_start(
     two.git("update-ref", "refs/remotes/origin/main", "HEAD")
     two.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     brief.write_text("changed")
+    tip = decide(clientRequestId="stays")
+    assert "t3_thread_launch" in tip["additionalContext"] and "updatedInput" not in tip
+    assert not decide(clientRequestId="stays")
     assert not decide()
     assert there.read_text() == "the brief"
     assert decide(clientRequestId="first") == result
@@ -886,6 +889,20 @@ def test_a_helper_keeps_its_parent_and_needs_the_same_start(
     two.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/lead")
     two.git("update-ref", "refs/remotes/origin/lead", "HEAD")
     assert decide(task="Review app.py")
+    # The default branch lives on the caller. Only the exact host and repository can use its answer.
+    two.git("config", "core.sshCommand", "false")
+    two.config.host_toml.write_text(
+        '[machines.one]\nssh="one"\nfolder="~/x"\npython="python3"\nuv="uv"\ncheckouts=[]\n'
+    )
+    with neighbours.writing(two.config.state) as db:
+        db.execute("INSERT OR REPLACE INTO lines VALUES('one',0,0,'','',?)", (one.id,))
+    for url in (f"ssh://other{one.root}", f"ssh://one{one.root}-other"):
+        two.git("remote", "set-url", "origin", url)
+        assert not decide()
+    two.git("remote", "set-url", "origin", f"ssh://one{one.root}")
+    assert decide()["updatedInput"]["target"]["environmentId"] == two.id
+    two.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    assert not decide()
     two.git("remote", "remove", "origin")
     assert decide(target={})["updatedInput"]["target"] == {
         "environmentId": two.id,

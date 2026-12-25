@@ -20,6 +20,7 @@ from typing import Any, Final, cast
 
 from harness_core import (
     files,
+    machines,
     migration_view,
     neighbours,
     own_changes,
@@ -54,9 +55,14 @@ COMMAND: Final = "places-there"
 START: Final = "refs/harness/start/"
 DAY_S: Final = 86_400
 ANSWER_S: Final = 4.0
+TRIP_S: Final = 11.0
 KEPT_S: Final = 30 * DAY_S
 _CAME: Final = "came.json"
 _KEY: Final = re.compile(r"\d{1,12}-[0-9a-f]{8}")
+
+
+class Different(No):
+    """T3 would start the helper on a different commit."""
 
 
 def key(now: float) -> str:
@@ -83,6 +89,7 @@ def go(
         **{"v": VERSION, **asked, "folders": parcel.folders},
         "files": [[one.name, one.mark, one in parcel.own] for one in goods],
     }
+    end = time.monotonic() + limit
     with _line(way, "take", limit) as line, ThreadPoolExecutor() as some:
         # Whoever doesn't even answer is given up much sooner than one that is at work.
         silent = threading.Timer(ANSWER_S, finish_group, (line,))
@@ -92,8 +99,19 @@ def go(
             shared.say(sink, said)
             answer = _heard(name, line)
             silent.cancel()
+            if answer.get("checking"):
+                shared.say(sink, {"left": end - time.monotonic()})
+                answer = _heard(name, line)
             if asked.get("v") == HELPER and not answer.get("same"):
                 raise No(f"{name}: it could not confirm the helper's starting commit")
+            for id_, ref in answer.get("verify", {}).items():
+                if not ref.startswith("refs/heads/") or id_ not in asked["start"]:
+                    raise No("it asked for an unknown branch")
+                tip = git(stores[id_], "show-ref", "--verify", "--hash", "--", ref)
+                if tip.decode().strip() != asked["start"][id_]:
+                    raise Different(
+                        f"the helper would start from a different commit in {stores[id_].name}"
+                    )
             # Before anything is there: with a password in one of them nothing goes.
             raw = _packed([goods[int(n)] for n in answer["wants"]])
             bring = partial(_bring, config, name, way, asked, stores, limit)
@@ -163,6 +181,8 @@ def _heard(name: str, line: subprocess.Popen[bytes]) -> Row:
     except No as exc:
         raise No(f"{name}: {shared.broke(line, exc)}") from None
     if no := shared.refused(name, said):
+        if said.get("kind") == "different":
+            raise Different(str(no))
         raise no
     return said
 
@@ -276,9 +296,8 @@ def _default(repo: Path, remote: str) -> str:
     return "" if name == "HEAD" else name
 
 
-def _remote_start(repo: Path, sibling: bool) -> str:
-    """RemoteDelegation always asks T3 to fetch the default branch. Check its live tip without moving any ref.
-    With no remote, a project uses HEAD. Sibling repositories follow origin's default even without a remote."""
+def _remote_start(repo: Path, sibling: bool, caller: tuple[str, ...] = ()) -> str:
+    """The live tip T3 would fetch, or the exact branch for the caller to verify if it is the remote."""
     remotes = own_changes.ask(repo, "remote").splitlines()
     primary = "origin" if sibling or "origin" in remotes else next(iter(remotes), "")
     branch = _default(repo, primary) if primary else ""
@@ -307,6 +326,12 @@ def _remote_start(repo: Path, sibling: bool) -> str:
     if remote not in remotes:
         return _sibling(repo, branch)
     ref = f"refs/heads/{branch}"
+    if (
+        caller
+        and own_changes.ask(repo, "remote", "get-url", remote).removesuffix("\n")
+        in caller
+    ):
+        return ref
     tip = own_changes.ask(repo, "ls-remote", "--refs", "--", remote, ref)
     return next(
         (
@@ -316,6 +341,36 @@ def _remote_start(repo: Path, sibling: bool) -> str:
         ),
         "",
     )
+
+
+def _check(
+    config: paths.HarnessPaths, asked: Row, repos: Mapping[str, Path]
+) -> dict[str, str]:
+    """When the peer would fetch from the caller's very repository, have the caller verify the branch on the open line."""
+    ssh = ""
+    if caller := asked.get("caller"):
+        with neighbours.opened(config.state) as db:
+            if db:
+                query = "SELECT name FROM lines WHERE id = ? AND problem = ''"
+                if row := db.execute(query, (caller,)).fetchone():
+                    ssh = machines.load(config).get(row[0], {}).get("ssh", "")
+    verify: dict[str, str] = {}
+    for id_, repo in repos.items():
+        relative = Path(asked["layout"][id_])
+        urls: tuple[str, ...] = ()
+        if ssh:
+            path = Path(asked["root"]) / relative
+            urls = (f"ssh://{ssh}{path}", f"{ssh}:{path}")
+        tip = _remote_start(repo, bool(relative.parts), urls)
+        if tip.startswith("refs/heads/"):
+            verify[id_] = tip
+        elif not tip:
+            raise No("the default branch is missing")
+        elif tip != asked["start"][id_]:
+            raise Different(
+                f"the helper would start from a different commit in {repo.name}"
+            )
+    return verify
 
 
 def _asked(
@@ -343,16 +398,12 @@ def _asked(
         layout = {id_: str(repo.relative_to(root)) for id_, repo in repos.items()}
         if not start or start.keys() != repos.keys() or layout != asked["layout"]:
             raise No("the project has a different set of repositories")
-        with within(ANSWER_S):
-            for id_, repo in repos.items():
-                if _remote_start(repo, repo != root) != start[id_]:
-                    raise No(
-                        f"the helper would start from a different commit in {repo.name}"
-                    )
     return repos, start, START + name
 
 
 def _brought(config: paths.HarnessPaths, asked: Row) -> Row:
+    if asked.get("v") != VERSION:
+        raise No("only a new thread takes a commit")
     repos, start, name = _asked(config, asked)
     id_ = str(asked["id"])
     shared.say(1, {"ready": True})
@@ -361,8 +412,14 @@ def _brought(config: paths.HarnessPaths, asked: Row) -> Row:
 
 
 def _take(config: paths.HarnessPaths, asked: Row) -> Row:
-    repos, start, name = _asked(config, asked)
-    helper = asked["v"] == HELPER
+    helper = asked.get("v") == HELPER
+    left = ANSWER_S
+    if helper and asked.get("caller"):
+        shared.say(1, {"checking": True})
+        left = min(TRIP_S, float(shared.hear(0)["left"]))
+    with within(left):
+        repos, start, name = _asked(config, asked)
+        verify = _check(config, asked, repos) if helper else {}
     if helper:
         # T3 makes this checkout from its own default. A temporary ref here would have no effect.
         start = {}
@@ -382,7 +439,16 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     lacks = [
         id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])
     ]
-    shared.say(1, {"lacks": lacks, "wants": wants, "home": str(home), "same": helper})
+    shared.say(
+        1,
+        {
+            "lacks": lacks,
+            "wants": wants,
+            "home": str(home),
+            "same": helper,
+            "verify": verify,
+        },
+    )
     size = shared.hear(0).get("size")
     for id_, oid in start.items():
         _begin(repos[id_], name, oid)
