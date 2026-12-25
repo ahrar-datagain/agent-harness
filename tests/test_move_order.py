@@ -196,8 +196,10 @@ def test_only_the_sentence_about_the_old_entry_looks_at_it_once_all_is_done(
     _ready(world)
     asked = _heard(world)
     assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
-    more = [(stage, back, sql) for stage, back, sql in asked if sql != WHERE]
-    assert len(more) == 2 and {one[:2] for one in more} == {("done", True)}
+    more = [(stage, back) for stage, back, sql in asked if sql != WHERE]
+    # Before that there is only the look right after the click.
+    assert more.count(("done", True)) == 2
+    assert set(more) <= {("gone", True), ("done", True)}
 
 
 def _nothing(*_: object) -> dict[str, str]:
@@ -224,7 +226,8 @@ def test_a_move_is_completed_although_the_old_entry_was_deleted_at_once(
     # There is nothing left of which to say that it can go.
     capsys.readouterr()
     assert command.run([]) == 0
-    assert "old entry" not in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert OLD not in said and "nobody could look" in said
 
 
 def test_a_thread_that_was_deleted_before_it_could_go_has_not_gone(
@@ -245,6 +248,8 @@ def test_a_thread_that_was_deleted_before_it_could_go_has_not_gone(
 
 
 YES = "The old entry in T3 can be deleted: all"
+OLD = "old entry in T3"
+"""Each sentence that says whether it can go has this in it, and no other one."""
 
 
 def _says(world: World, capsys: pytest.CaptureFixture[str]) -> str:
@@ -252,7 +257,7 @@ def _says(world: World, capsys: pytest.CaptureFixture[str]) -> str:
     capsys.readouterr()
     assert command.run([]) == 0
     lines = capsys.readouterr().out.splitlines()
-    (said,) = [one.strip() for one in lines if "old entry" in one]
+    (said,) = [one.strip() for one in lines if OLD in one]
     return said
 
 
