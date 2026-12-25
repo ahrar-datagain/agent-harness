@@ -66,8 +66,9 @@ read once:
 
 ### The hook at the end of a turn
 
-Each provider can call a hook when a turn ends, also if T3 is silent. Then you read it after a minute and a half, with the last
-words, and the line says why it has ended: "its account has no room left", "its account is signed out".
+Each provider can call a hook when a turn ends. Then you read it after a minute and a half, with the last words. If the turn
+ended with an error, [the desk](desk.md) says so after five minutes, because many go on by themselves. Only if T3 has still
+noted nothing after ten, you read it here, with the reason: "its account has no room left", "its account is signed out".
 
 **It is off until a person switches it on,** on each machine and for each provider, because it runs after every turn of every
 agent:
@@ -79,7 +80,8 @@ harness handed hooks remove --agent claude
 ```
 
 The radar doesn't bring it along. `harness doctor` says that it is not switched on yet, and `harness doctor --fix` leaves it so.
-Once it is on, a repair keeps it up like all others. In Codex a person approves the entry as well, under `/hooks`.
+Once it is on, a repair keeps it up like all others. In Codex a person approves the entry as well, under `/hooks`. If switching
+it on or off was cut off, doctor names the command that finishes it, and a repair brings nothing back.
 
 | Provider | Hook | What it says |
 | --- | --- | --- |

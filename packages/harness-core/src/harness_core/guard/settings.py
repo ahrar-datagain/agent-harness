@@ -138,6 +138,8 @@ class Change:
     refilling: bool = False
     removing: bool = False
     removal_applied: bool = False
+    # Somebody has begun to take it out, and that was cut off.
+    leaving: bool = False
 
     @property
     def record(self) -> Path:
@@ -316,6 +318,7 @@ def plan(
         raise Edited
     # Keep the existing ownership checks for receipts written before phases.
     phase = record.get("phase", "in_place")
+    change.leaving = phase == "removing"
     if phase in ("planned", "updating", "removing"):
         stage = record.pop("stage", None)
         draft = record.pop("draft", None)

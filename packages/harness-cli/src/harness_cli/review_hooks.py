@@ -538,7 +538,9 @@ def _runtime_check(
     family: Literal["radar", "scale", "compact", "waiting", "handed"],
     repair: bool,
     says: Callable[[], _Codex],
+    there: bool,
 ) -> tuple[Check, bool]:
+    """`there` says whether an entry of this family stands in the file at all."""
     from . import compact
 
     binary, path, label = target
@@ -566,9 +568,7 @@ def _runtime_check(
     try:
         runtime = installed_runtime(config.home, family)
     except (OSError, ValueError) as error:
-        if family == "handed" and marker_name(family) not in path.read_text(
-            encoding="utf-8-sig"
-        ):
+        if family == "handed" and not there:
             return off()
         reason = str(error) if isinstance(error, ValueError) else "launcher_missing"
         return Check(
@@ -610,6 +610,18 @@ def _runtime_check(
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
+        leaving = any(c.leaving for c in plans.values())
+        gone = [ev for ev, c in plans.items() if not c.existing]
+        if family == "handed" and (leaving or gone and binary not in ASKS_A_PERSON):
+            # Somebody was switching it, and a repair would bring back what they were taking out.
+            text = f"{name}: {'taking it out' if leaving else 'a change'} was cut off."
+            if gone:
+                text += f" Not there: {', '.join(gone)}."
+            if any(c.planned_stage for c in plans.values()):
+                text += " Until it is finished no other entry of the harness can be changed there."
+            step = f"Run {command} {'remove' if leaving else 'add'} --agent {binary}"
+            step += "" if leaving else ", or remove instead of add to take it out"
+            return Check("agents", code, "you", text, step + ". No repair does that."), False  # fmt: skip
         if any(c.disabled or c.status == "moved" for c in plans.values()) or (
             family == "compact" and (root / "disabled").exists()
         ):
@@ -721,15 +733,11 @@ def inspect_runtime_hooks(
         for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
                 continue
-            # These belong where the radar is. Without it, entries of theirs can be left.
-            shown = ("radar", family) if family in ("waiting", "handed") else (family,)
-            if not any(
-                f"agent-harness-{one}-" in text
-                or f"from harness_core.{one} import hook" in text
-                for one in shown
-            ):
+            there = {one for one in ("radar", family) if f"agent-harness-{one}-" in text or f"from harness_core.{one} import hook" in text}  # fmt: skip
+            # These two belong where the radar is. Without it, entries of theirs can be left.
+            if not there or (family not in ("waiting", "handed") and family not in there):  # fmt: skip
                 continue
-            check, changed = _runtime_check(config, target, family, repair, says)
+            check, changed = _runtime_check(config, target, family, repair, says, family in there)  # fmt: skip
             checks.append(check)
             if changed:
                 changes.append(

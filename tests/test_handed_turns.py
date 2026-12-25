@@ -31,6 +31,7 @@ from harness_core import (
     handed_turns,
     neighbours,
     neighbours_list,
+    stopped,
     threads,
     who_hears,
 )
@@ -176,6 +177,8 @@ def test_an_account_without_room_is_said_also_if_t3_is_silent(
     # T3 has not noticed anything and takes the thread for one that works.
     writer.ends("You have hit your limit", state="running", **limit)
     later(GRACE)
+    assert lead.reads() == "", "T3 may only be a little later, and brings it to the desk"  # fmt: skip
+    later(9 * MIN)
     said = lead.reads()
     assert "ORDERS has STOPPED, because its account has no room left" in said
 
@@ -196,10 +199,62 @@ def test_what_was_only_seen_of_it_is_no_word_and_whoever_is_stuck_lies_on_the_de
     assert bool(handed_turns.silent(found, mine, now)[0]) is tells
 
 
+@pytest.mark.parametrize("lead_is", ["running", "completed"])
+@pytest.mark.parametrize("where", ["here", "on another machine"])
+def test_a_stop_that_the_hook_knows_before_t3_is_told_once(
+    lead: Lead,
+    another: Callable[[str], Machine],
+    manager: Manager,
+    t3: Program,
+    later: Callable[[float], None],
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+    lead_is: str,
+) -> None:
+    """The provider calls the hook first, and T3 notes the failure a moment later. Nobody looks then: such a turn calls no
+    other hook. Only whoever sleeps for the desk looks again, after five minutes."""
+    monkeypatch.setattr(neighbours, "begin", lambda: None)
+    on = lead.on if where == "here" else another("two")
+
+    def looks() -> None:
+        on.look()
+        if on is not lead.on:
+            lead.on.meets(on)
+        lead.on.here()
+
+    launched(on, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
+    now = stamp(time.time() - 5)
+    on.sql("UPDATE orchestration_v2_projection_messages SET updated_at = ?", now)
+    on.runs("gamma", "running")
+    lead.on.runs("alpha", lead_is)
+    lead.on.look()
+    looks()
+    state, read = lead.on.config.state, list[str]()
+    handed.at_look(state)
+    later(MIN)
+    on.here()
+    limit = {"error": "rate_limit", "last_assistant_message": "Limit"}
+    handed_turns.at_end("StopFailure", limit, on.config.state, "mcp:gamma", time.time())
+    looks()
+    on.runs("gamma", "failed")
+    for minute in range(1, 21):
+        later(MIN)
+        if minute % 5 == 0:
+            looks()
+        lead.on.here()
+        if lead_is == "running":
+            read += [tell(state, "mcp:alpha", time.time(), True, 9000) for tell in (desk.between, handed.between)]  # fmt: skip
+        else:
+            stopped.tells(state, time.time())
+            handed.at_look(state)
+    told = [one for one in (read or t3.calls()) if "STOCK" in one]
+    assert len(told) == 1 and "STOCK IS STUCK" in told[0], told
+
+
 def test_a_thread_that_has_failed_is_read_once_on_the_desk_and_not_here_as_well(
     lead: Lead, writer: Writer, later: Callable[[float], None]
 ) -> None:
-    """The hook knows it at once, and T3 a moment later. The desk waits five minutes, because many go on by themselves."""
+    """The desk waits five minutes, because many go on by themselves."""
     later(MIN)
     writer.ends("You have hit your limit", "StopFailure", "failed", error="rate_limit")
     state, read = lead.on.config.state, list[str]()
@@ -918,7 +973,7 @@ def test_what_had_ended_before_is_old_news(
         (
             "Stop",
             {"terminationReason": "ERROR", "error": "no answer"},
-            'an error, 1 min ago, without a word to you. Its last words: "no answer"',
+            'an error, 10 min ago, without a word to you. Its last words: "no answer"',
         ),  # fmt: skip
         ("Stop", {"terminationReason": "USER_CANCELED"}, "was interrupted"),
         (
@@ -966,7 +1021,7 @@ def test_each_provider_says_it_in_its_own_way(
     state = lead.on.config.state
     handed_turns.at_end(event, payload, state, "mcp:beta", time.time())
     writer.rests()
-    later(GRACE)
+    later(handed_turns.LONG_S + 5)
     said = lead.reads()
     assert words in said if words else said == ""
     assert "ghp_" not in said

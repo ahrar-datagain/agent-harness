@@ -880,21 +880,100 @@ def test_codex_says_what_is_lost_until_a_person_has_approved_it(
     )
 
 
-def test_a_switch_that_was_cut_off_is_said_and_finished(
+class Cut:
+    """The machine goes off at one of the moves of the file into its place, before it or after it."""
+
+    def __init__(self, patch: pytest.MonkeyPatch, file: Path) -> None:
+        self.patch, self.file = patch, file
+
+    def at(self, position: int, after: bool, *argv: str) -> None:
+        move, moves = swap.move_at, 0
+
+        def stop(src: int, name: str, dst: int, target: str, **kwargs: Any) -> None:
+            nonlocal moves
+            if self.file.name in (name, target):
+                moves += 1
+                if moves == position:
+                    if after:
+                        move(src, name, dst, target, **kwargs)
+                    raise RuntimeError("cut off")
+            move(src, name, dst, target, **kwargs)
+
+        with self.patch.context() as patched:
+            patched.setattr(swap, "move_at", stop)
+            assert harness_cli.main([*argv]) != 0
+        assert moves == position
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize(
+    ("name", "position"),
+    [("claude", 1), ("claude", 2), ("codex", 1), ("antigravity", 1)],
+)
+def test_what_somebody_was_taking_out_does_not_come_back_with_a_repair(
     everywhere: dict[str, Path],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    position: int,
+    after: bool,
 ) -> None:
-    """Somebody has asked for it, and the machine went off in the middle. That is no switch that nobody has touched."""
+    file = everywhere[name]
+    harness_cli.main(["handed", "hooks", "add", "--agent", name])
+    argv = ["handed", "hooks", "remove", "--agent", name]
+    Cut(monkeypatch, file).at(position, after, *argv)
+    was = file.read_bytes()
+    _repair(capsys, "--fix")
+    rows, changes = _repair(capsys, "--fix")
+    assert file.read_bytes() == was and not changes
+    row = _handed(rows)[name]
+    assert (row["state"], row["note"]) == ("you", False)
+    assert "taking it out was cut off" in row["message"]
+    assert "no other entry of the harness can be changed there" in row["message"]
+    assert row["next"].partition('harness" ')[2].startswith(" ".join(argv) + ".")
+    # The command that is named finishes it.
+    harness_cli.main(argv)
+    assert _entries(file) == sorted(BEFORE[name].split())
+    assert "not switched on yet" in _handed(_repair(capsys, "--fix")[0])[name]["message"]  # fmt: skip
 
-    def cut(*_: object, **__: object) -> None:
-        raise RuntimeError("cut off")
 
-    with monkeypatch.context() as patched:
-        patched.setattr(swap, "move_at", cut)
-        assert harness_cli.main(["handed", "hooks", "add", "--agent", "claude"]) != 0
-    assert "handed" not in everywhere["claude"].read_text()
-    row = _handed(_repair(capsys)[0])["claude"]
-    assert row["state"] == "fix" and not row["note"], row
+def test_a_machine_that_goes_off_between_two_entries_leaves_the_choice_to_a_person(
+    everywhere: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One of the two is out, and nothing says whether the other one was to follow or the first one was to come."""
+    file = everywhere["claude"]
+    harness_cli.main(["handed", "hooks", "add", "--agent", "claude"])
+    raw = json.loads(file.read_text())
+    config = paths.resolve()
+    root = config.state / "handed"
+    spec = review_hooks.bind(review_hooks.entry("handed", "StopFailure", root, False), review_hooks.installed_runtime(config.home, "handed"))  # fmt: skip
+    settings.plan(file, root / "StopFailure", remove=True, registration=spec).save()
+    assert len(_entries(file)) == len(BEFORE["claude"].split()) + 1
+    was = file.read_bytes()
+    row = _handed(_repair(capsys, "--fix")[0])["claude"]
+    assert file.read_bytes() == was
+    assert (row["state"], row["note"]) == ("you", False)
+    assert "a change was cut off. Not there: StopFailure." in row["message"]
+    assert "add --agent claude, or remove instead of add to take it out" in row["next"]
+    harness_cli.main(["handed", "hooks", "add", "--agent", "claude"])
+    assert json.loads(file.read_text()) == raw
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_a_switch_that_was_cut_off_is_said_and_the_command_finishes_it(
+    everywhere: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    after: bool,
+) -> None:
+    file = everywhere["claude"]
+    argv = ["handed", "hooks", "add", "--agent", "claude"]
+    Cut(monkeypatch, file).at(1, after, *argv)
+    was = file.read_bytes()
+    row = _handed(_repair(capsys, "--fix")[0])["claude"]
+    assert file.read_bytes() == was
+    assert row["state"] == "you" and not row["note"], row
+    assert "a change was cut off" in row["message"]
+    assert harness_cli.main(argv) == 0
+    assert {"handed-Stop", "handed-StopFailure"} < {*_entries(file)}
     assert _handed(_repair(capsys, "--fix")[0])["claude"]["state"] == "ok"
-    assert {"handed-Stop", "handed-StopFailure"} < {*_entries(everywhere["claude"])}

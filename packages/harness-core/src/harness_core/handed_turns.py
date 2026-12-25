@@ -40,7 +40,8 @@ GRACE_S: Final = 90
 LATER_S: Final = 30
 """So much later than the hook T3 can write down the same end. What is later still is another turn."""
 LONG_S: Final = 600
-"""So long, if only T3 says that it rests. It may still have something in the background."""
+"""So long, if only T3 says that it rests. It may still have something in the background. And so long after an error: the hook
+knows that before T3 does, and T3 brings it to the desk of the lead after five minutes. This one is for when T3 is silent."""
 _STUCK: Final = (desk.STOPPED, "limit")
 """What lies on a desk of a thread that has stopped with an error."""
 _PASSED: Final = {
@@ -270,7 +271,7 @@ def silent(found: World, mine: Address, now: float) -> tuple[list[Turn], float]:
     stuck = {found.now(ask.sender) for ask in found.board.asks if ask.kind in _STUCK}
     new = [turn for turn in candidates(found, mine, now) if found.now(turn.who) not in stuck]  # fmt: skip
     new = [turn for turn in new if not any(who_hears.same(found.board, who, mine) for who in told(found, turn))]  # fmt: skip
-    left = {turn: turn.ended + (GRACE_S if turn.how else LONG_S) - now for turn in new}
+    left = {turn: turn.ended + (GRACE_S if turn.how in (ENDED, BROKEN_OFF) else LONG_S) - now for turn in new}  # fmt: skip
     soon = min((wait for wait in left.values() if wait > 0), default=0)
     if new := [turn for turn in new if left[turn] <= 0]:
         brought = _brought(mine[1], min(turn.ended for turn in new) - 60)
