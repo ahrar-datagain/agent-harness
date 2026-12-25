@@ -37,6 +37,7 @@ from harness_core.copies_pieces import (
     UNTRACKED,
     Commit,
 )
+from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
 
@@ -99,7 +100,7 @@ def unquoted(said: str) -> str:
     """The path that `quoted` wrote down."""
     if not said.startswith('"'):
         return said
-    parts = re.split(r"\\([0-7]{3}|.)", said[1:-1])
+    parts = re.split(r"\\([0-3][0-7]{2}|.)", said[1:-1])
     raw = (
         bytes([int(one, 8)]) if n % 2 and len(one) == 3 else _bytes(one)
         for n, one in enumerate(parts)
@@ -108,9 +109,18 @@ def unquoted(said: str) -> str:
 
 
 def table(about: Mapping[str, str], files: Iterable[File]) -> bytes:
-    """The table of one piece. The path stands last, because everything else has no spaces that matter."""
-    head = "".join(f"{key}\t{value}\n" for key, value in about.items())
-    return _bytes(f"{head}\n" + "".join(f"{_row(one)}\n" for one in files))
+    """The table of one piece. The path stands last, because everything else has no spaces that matter. It says itself how many
+    files it has, so that one that lost its end does not count as whole."""
+    these = [f"{_row(one)}\n" for one in files]
+    head = {_FILES: str(len(these))} | dict(about)
+    head[_FILES] = head.pop(_FILES)
+    said = "".join(f"{key}\t{value}\n" for key, value in head.items())
+    return _bytes(f"{said}\n{''.join(these)}")
+
+
+_FILES: Final = "files"
+_UNSAID: Final = "?"
+"""The first tables did not say it."""
 
 
 _CELLS: Final = 6
@@ -125,7 +135,7 @@ def _row(one: File) -> str:
 
 def rows(raw: bytes) -> list[File]:
     """The files of a table, or of several that stand one below the other."""
-    return [one for row in _lines(raw) if (one := _file(row))]
+    return [one for its in tables(raw) for one in its.files]
 
 
 class Table(NamedTuple):
@@ -136,28 +146,45 @@ class Table(NamedTuple):
 
 
 def tables(raw: bytes) -> list[Table]:
-    """The tables of a file. Those of the old states of one week stand one below the other."""
+    """The tables of a file. Those of the old states of one week stand one below the other. Of one that was cut off comes what
+    is left."""
     found: list[Table] = []
     for row in _lines(raw):
         key, _, value = row.partition("\t")
         if key == "form":
             found.append(Table({}, []))
-        if row and found:
-            if one := _file(row):
-                found[-1].files.append(one)
-            else:
-                found[-1].about[key] = value
+        if not found:
+            continue
+        about, its = found[-1]
+        if not row:
+            about.setdefault(_FILES, _UNSAID)
+        elif one := _file(row):
+            its.append(one)
+        else:
+            about[key] = value
+    for about, its in found:
+        # Without an empty line below it what stands above the files has lost its end.
+        many_ = about.setdefault(_FILES, "")
+        about[_FILES] = str(len(its)) if many_ == _UNSAID else many_
     return found
+
+
+def whole(these: Sequence[Table]) -> bool:
+    """Whether tables have all files that they had."""
+    return bool(these) and all(
+        about.get(_FILES) == str(len(found)) for about, found in these
+    )
 
 
 def with_rows(raw: bytes, new: Callable[[File], File]) -> bytes:
     """The same table with something else said of its files, and what stands above them without secrets."""
     done = (_row(new(one)) if (one := _file(row)) else safe(row) for row in _lines(raw))
-    return _bytes("\n".join(done))
+    return _bytes("".join(f"{row}\n" for row in done))
 
 
 def _lines(raw: bytes) -> list[str]:
-    return raw.decode(errors="surrogateescape").split("\n")
+    """The last one counts only with its end. Half a path would be another one."""
+    return raw.decode(errors="surrogateescape").split("\n")[:-1]
 
 
 def _file(row: str) -> File | None:
@@ -543,7 +570,7 @@ def summary(state: Row) -> str:
     text += "\nUnfinished is what the server does not have."
     text += _how_old(state)
     gone = [one for repo in state["repos"].values() for one in repo["gone"].values()]
-    if part := sum(bool(one["lacks"]) for one in gone):
+    if part := sum(bool(_short_of(one)) for one in gone):
         text += f"\nOf {many(len(gone), 'piece')} that {'is' if len(gone) == 1 else 'are'} no longer on this machine, "
         text += f"{many(part, 'lacks', 'lack')} something. They stand further below."
     if kept := sum(
@@ -573,7 +600,7 @@ def listing(state: Row) -> str:
         busy.items(), key=lambda one: min(map(_newest, one[1]["pieces"].values()))
     ):
         pieces = sorted(repo["pieces"].values(), key=_newest)
-        part = sum(bool(pressing(piece["lacks"])) for piece in pieces)
+        part = sum(bool(pressing(_short_of(piece))) for piece in pieces)
         text += f"\n{name}: {many(len(pieces), 'piece')}"
         text += f", {many(part, 'needs', 'need')} a look" if part else ""
         # Somebody who looks for one finds its text there.
@@ -585,6 +612,12 @@ def listing(state: Row) -> str:
         text += _pieces(pieces, now)
     text += _old(repos) + _gone(repos) + _about(state)
     return text
+
+
+def _short_of(one: Row) -> Lacks:
+    """What a piece lacks, and before that what is the matter with its table."""
+    said = one.get("table")
+    return {said: 1} | one["lacks"] if said else one["lacks"]
 
 
 def _lacks(these: Mapping[str, int]) -> str:
@@ -601,11 +634,11 @@ def _pieces(pieces: Sequence[Row], now: float) -> str:
     text = ""
     rest: list[Row] = []
     for one in pieces:
-        if not (one["folder"] or one["open"] or pressing(one["lacks"])):
+        if not (one["folder"] or one["open"] or pressing(_short_of(one))):
             rest.append(one)
             continue
         text += f"  {moment(one['when'])}  {_what(one)} -> {one['text'].rpartition('/')[2]}.txt\n"
-        if said := _lacks(one["lacks"]):
+        if said := _lacks(_short_of(one)):
             text += _wrapped(said, 24, 22)
 
     def when(piece: Row) -> str:
@@ -632,7 +665,9 @@ def _old(repos: Mapping[str, Row]) -> str:
             if one.get("earlier"):
                 said += f", {one['earlier']} of them {_EARLIER}"
             said += f" -> {one['text']}.txt"
-            text += "  " + "  ".join(filter(None, (said, _lacks(one["lacks"])))) + "\n"
+            text += (
+                "  " + "  ".join(filter(None, (said, _lacks(_short_of(one))))) + "\n"
+            )
     return text and f"\n\nOLD STATES THAT A PROJECT KEEPS\n\n{text}"
 
 
@@ -645,7 +680,7 @@ def _gone(repos: Mapping[str, Row]) -> str:
                 why = "Its commits are at the server now"
                 why += ", its open files may not be" if one["open"] else ""
             text += f"  {day(one['since'])}  {name}, {_what(one)}. {why} -> {one['text']}.txt\n"
-            if said := _lacks(one["lacks"]):
+            if said := _lacks(_short_of(one)):
                 text += _wrapped(said, 17, 15)
     return text and "\n\nNO LONGER ON THIS MACHINE, BUT STILL IN THE COPY\n\n" + text
 
@@ -659,7 +694,17 @@ class Missing(NamedTuple):
     reason: str
 
 
-def gather(repo: Row, read: Callable[[str], bytes]) -> dict[Missing, list[str]]:
+def lost(commits: Sequence[str]) -> str:
+    """What the list says of old states that the table of their week had."""
+    return (
+        f"its table has lost {many(len(commits), 'older state')}: {_some(commits, 3)}"
+    )
+
+
+CUT_OFF: Final = "its table has lost its end, so it no longer names all files"
+
+
+def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list[str]]:
     """Everything that is not in the copy of a repository or not as it is, and what lacks it. It comes from the tables, which
     say what the copy really has, and goes into the row of the repository in numbers."""
     parts = [(title(one), "", one) for one in repo["pieces"].values()]
@@ -675,13 +720,20 @@ def gather(repo: Row, read: Callable[[str], bytes]) -> dict[Missing, list[str]]:
     may: set[str] = set()
     for who, part, one in parts:
         its = {Missing("", said, said) for said in one["lacks"] if "*" not in said}
+        at, raw = f"{one['text']}.files", b""
         try:
-            files = rows(read(f"{one['text']}.files"))
-        except OSError:
-            said = f"somebody took {one['text']}.files away"
-            files = []
+            raw = read(at)
+            said = f"somebody took {at} away" if raw is None else CUT_OFF
+        except HarnessError, OSError:
+            # This runs for all repositories at once, and one table must not keep the list of the others back.
+            said = f"{at} could not be read"
+        these = tables(raw or b"")
+        # Asked anew each time: somebody can bring it back.
+        one.pop("table", None)
+        if not whole(these):
             its.add(Missing("", said, said))
-        for file in files:
+            one["table"] = said
+        for file in (file for _, found_ in these for file in found_):
             if reason := _reason(file):
                 why = f"{_CUT} ({file.why})" if file.state == CUT else file.why
                 its.add(Missing(file.path, why, reason))

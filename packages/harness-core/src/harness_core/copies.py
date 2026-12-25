@@ -89,7 +89,7 @@ ALL: Final = "all"
 _STATE: Final = "state.json"
 _LOCK: Final = ".lock"
 _OURS: Final = re.compile(
-    r"files|pieces|lines|old|lists|\.now|\.new|\.lock(\.turn)?"
+    r"files|pieces|lines|old|lists|\.now|\.new|\.old|\.lock(\.turn)?"
     r"|(\.)?(state\.json|LIST\.txt|MISSING\.txt)(?(2)\.\w+\.tmp)"
 )
 """What we ourselves put into the folder of a copy."""
@@ -123,9 +123,21 @@ def _root(config: paths.HarnessPaths, to: Path | None) -> Path:
     if inside and _STATE not in inside:
         if not begun or not all(map(_OURS.fullmatch, inside)):
             raise HarnessError("copies_folder_not_empty", paths=[root])
-    if any(at.is_symlink() for name, at in inside.items() if _OURS.fullmatch(name)):
-        raise HarnessError("copies_folder_has_link", paths=[root])
+    for name, at in inside.items():
+        if _OURS.fullmatch(name) and (link := _link_in(at)):
+            raise HarnessError("copies_folder_has_link", paths=[link])
     return files.ensure_private_dir(root, base=None if to else config.state)
+
+
+def _link_in(at: Path) -> Path | None:
+    """The first link in one of our own folders. We make none, and whoever followed one would read or write somewhere else."""
+    if at.is_symlink():
+        return at
+    for on, folders, names in os.walk(at):
+        for name in (*folders, *names):
+            if os.path.islink(link := os.path.join(on, name)):
+                return Path(link)
+    return None
 
 
 def in_repository(real: Path) -> bool:
@@ -183,6 +195,12 @@ class _Store:
     def _at(self, name: str) -> Path:
         return self.root / "files" / name[:2] / name
 
+    def _read(self, name: str) -> bytes:
+        data = files.read_bytes(self._at(name))
+        if data is None:
+            raise FileNotFoundError(name)
+        return data
+
     def _write(self, name: str, data: bytes) -> None:
         at = self._at(name)
         files.ensure_private_dir(at.parent, base=self.root)
@@ -194,7 +212,7 @@ class _Store:
         """A text or a table. One that is the same as before is not written."""
         at = self.root / name
         files.ensure_private_dir(at.parent, base=self.root)
-        if not at.is_file() or at.read_bytes() != data:
+        if files.read_bytes(at) != data:
             files.atomic_write(at, data, durable=False)
             self.wrote += len(data)
 
@@ -227,7 +245,7 @@ class _Store:
         name, text = self._named(oid, said), b""
         there = name in self.have and (name != oid + CUTS or bool(rest))
         if said is not None and there and not keep:
-            text = self._at(name).read_bytes()
+            text = self._read(name)
         elif said is None or name and not there:
             data = read(oid, int(limit * 1_000_000))
             if data is None:
@@ -264,7 +282,7 @@ class _Store:
     def text(self, one: File) -> bytes:
         """A version as it is in the copy."""
         end = CUTS if one.state == copies_text.CUT else ".txt"
-        return self._at(one.oid + end).read_bytes()
+        return self._read(one.oid + end)
 
     def take(self, was: Path, one: File) -> File:
         """A row of a table that an earlier rule has made, in a copy that lies in the folder `was`. The version comes along if
@@ -294,8 +312,7 @@ class _Store:
         """What the rule of today says of a version, and the number of what is left if something is cut out of it."""
         for end in (".txt", CUTS):
             at = was / "files" / oid[:2] / f"{oid}{end}"
-            with suppress(FileNotFoundError):
-                data = at.read_bytes()
+            if (data := files.read_bytes(at)) is not None:
                 break
         else:
             return _AWAY, ""
@@ -350,6 +367,7 @@ def _clean(one: Any) -> Any:
 # --- a new rule ---------------------------------------------------------------------------------------------------------
 
 _NEW: Final = ".new"
+_OLD: Final = ".old"
 _FOLDERS: Final = ("files", "pieces", "lines", "old", "lists")
 _DAY: Final = re.compile(r"\d{4}-\d\d-\d\d\.txt")
 
@@ -360,39 +378,54 @@ def _renewed(root: Path, before: Row) -> Row:
     It is made in a folder of its own, out of what the state names, and everything goes through the gate. What no state names
     stays behind: a run that was cut off has left it. The new copy counts as soon as its state is on the disk, which is the
     last of it. So wherever this ends there is one whole copy, and nobody has to know all places where an old word can be."""
+    try:
+        state = _made_anew(root, before)
+    except Exception:
+        # Such as a full disk. The one before is whole, and what was begun would only take room.
+        with suppress(OSError):
+            _away(root / _NEW)
+        raise
+    _put_in_place(root)
+    return state
+
+
+def _made_anew(root: Path, before: Row) -> Row:
     for part in _FOLDERS:
         files.ensure_private_dir(root / _NEW / part, base=root)
     store = _Store(root / _NEW, {})
     repos: dict[str, Row] = {}
     for name, was in before["repos"].items():
-        name = shown(Path(name).expanduser())
-        repos[name] = _taken_over(store, root, _place(name), was)
+        name = _again(name)
+        repos[name] = _taken_over(store, root, name, was)
     days = (
         f"lists/{at.name}" for at in root.glob("lists/*") if _DAY.fullmatch(at.name)
     )
     for name in (copies_text.LIST, copies_text.MISSING, *days):
-        if said := _bytes_at(root / name):
+        if said := files.read_bytes(root / name):
             text = copies_allowed.safe(said.decode(errors="surrogateescape"))
             store.put(name, _bytes(text))
     state: Row = _clean({**before, "repos": {}, "seen": {}})
     state |= {"rule": RULE, "repos": repos, "seen": store.seen}
     _on_disk(root)
     _keep(root / _NEW, state)
-    _put_in_place(root)
     return state
 
 
 def _put_in_place(root: Path) -> None:
-    """Let a copy that was made anew take the place of the one before. If it is not whole, it goes away."""
-    new = root / _NEW
+    """Let a copy that was made anew take the place of the one before. If it is not whole, it goes away. To delete the one before
+    takes longest, so that comes last: until then nobody finds a part of the copy missing."""
+    new, old = root / _NEW, root / _OLD
     if (new / _STATE).is_file():
+        files.ensure_private_dir(old, base=root)
         # The state is the last. Until then the next run goes on here.
         for name in (*_FOLDERS, copies_text.LIST, copies_text.MISSING, _STATE):
             if (new / name).exists():
-                _away(root / name)
+                if (root / name).is_dir():
+                    (root / name).replace(old / name)
                 (new / name).replace(root / name)
         _on_disk(root)
     _away(new)
+    _away(old)
 
 
 def _away(folder_: Path) -> None:
@@ -400,19 +433,22 @@ def _away(folder_: Path) -> None:
         shutil.rmtree(folder_)
 
 
-def _taken_over(store: _Store, root: Path, place: str, was: Row) -> Row:
+def _taken_over(store: _Store, root: Path, name: str, was: Row) -> Row:
     """What the last run wrote down of a repository, with the rule of today, and its tables and texts. Our own files are called
     after branches and folders, so they may get another name too."""
     clean: Row = _clean(was)
+    place = _place(name)
     for part in ("pieces", "gone", "lines", "below", "old"):
         rows: dict[str, Row] = {}
         for key, its in was.get(part, {}).items():
             one: Row = _clean(its)
+            if "project" in one:
+                one["project"] = name
             # What a folder is called has a number behind it if something was taken out.
             for its_name in ("folder", *["name"] * (its.get("kind") == FOLDER)):
                 if path := its.get(its_name):
-                    path = Path(copies_text.unquoted(path)).expanduser()
-                    one[its_name] = copies_text.quoted(shown(path))
+                    path = _again(copies_text.unquoted(path))
+                    one[its_name] = copies_text.quoted(path)
             kind, _, last = its["text"].partition("/")
             last = last.rpartition("/")[2]
             if one.get("name") != its.get("name"):
@@ -420,36 +456,34 @@ def _taken_over(store: _Store, root: Path, place: str, was: Row) -> Row:
             one["text"] = text = f"{kind}/{place}/{last}"
             rows[text if key == its["text"] else key] = one
             lacks = {said: n for said, n in one["lacks"].items() if "*" not in said}
-            if raw := _bytes_at(root / f"{its['text']}.files"):
+            said = NO_TABLE
+            if raw := files.read_bytes(root / f"{its['text']}.files"):
                 table = copies_text.with_rows(raw, partial(store.take, root))
                 store.put(f"{text}.files", table)
+                these = copies_text.tables(table)
                 lacks |= copies_text.lacks(copies_text.reasons(copies_text.rows(table)))
-            else:
-                lacks[NO_TABLE] = 1
+                said = "" if copies_text.whole(these) else copies_text.CUT_OFF
             one["lacks"] = lacks
-            if raw := _bytes_at(root / f"{its['text']}.txt"):
-                store.put(f"{text}.txt", _text_again(raw, part, one))
+            if raw := files.read_bytes(root / f"{its['text']}.txt"):
+                # The lists look at the table itself each time. The text stays as it is written now.
+                lacks = {said: 1} | lacks if said else lacks
+                store.put(f"{text}.txt", _text_again(raw, part, lacks))
         clean[part] = rows
     return clean
 
 
-def _text_again(raw: bytes, part: str, one: Row) -> bytes:
+def _text_again(raw: bytes, part: str, lacks: copies_text.Lacks) -> bytes:
     """A text without the lines of files, and without what the rule of today finds in the rest. A piece of today gets a new
     one in the same run. The earlier ones still have their tables and files."""
     before, found, _ = raw.decode(errors="surrogateescape").partition(PATCH)
     text = copies_allowed.safe(before)
     if part in ("pieces", "gone"):
         below = f"\n{copies_text.BELOW}\n" in text
-        said = copies_text.verdict(one["lacks"], below)
+        said = copies_text.verdict(lacks, below)
         text = said + text[text.find("\n") :]
     if found:
         text += f"{PATCH}\nThe rule for secrets has changed since. The table says what of its files is in the copy.\n"
     return _bytes(text)
-
-
-def _bytes_at(at: Path) -> bytes:
-    """Empty if it is not there."""
-    return at.read_bytes() if at.is_file() else b""
 
 
 NO_TABLE: Final = "its table is no longer in the copy, so nobody can say what it has"
@@ -722,7 +756,9 @@ class _Repo:
             for piece, found in self.weeks.get(week, ())
         ]
         now = {one.about["commit"] for one in states}
-        before = copies_text.tables(_bytes_at(self.store.root / f"{text}.files"))
+        raw = files.read_bytes(self.store.root / f"{text}.files") or b""
+        # Of a table that has lost its end the last one can be without a commit. Then it says nothing at all.
+        before = [one for one in copies_text.tables(raw) if one.about.get("commit")]
         before = [one for one in before if one.about["commit"] not in now]
         states += before
         if not states:
@@ -735,9 +771,20 @@ class _Repo:
         self.store.put(
             f"{text}.files", b"\n".join(copies_text.table(*one) for one in states)
         )
-        lacks = self._lacks(one for _, found in states for one in found)
-        its = {"text": text, "states": len(states), "earlier": len(earlier)}
-        return its | {"lacks": lacks}
+        # The list knows them too, so nobody takes a table that has lost some for a whole one.
+        has = [one.about["commit"][:12] for one in states]
+        was = self.before.get("old", {}).get(week, {}).get("commits", [])
+        lost = [one for one in was if one not in {*has}]
+        plain = [copies_text.lost(lost)] if lost else []
+        if before and not copies_text.whole(before):
+            plain.append(copies_text.CUT_OFF)
+        return {
+            "text": text,
+            "states": len(states),
+            "earlier": len(earlier),
+            "commits": has + lost,
+            "lacks": self._lacks((one for _, found in states for one in found), *plain),
+        }
 
     def _about_old(self, piece: Piece) -> dict[str, str]:
         tip = self.work.commits[piece.tip]
@@ -879,21 +926,40 @@ def _gone_since(path: Path) -> float:
 
 def shown(at: Path) -> str:
     """A folder for somebody who reads it: the home folder is `~`."""
-    with suppress(ValueError):
-        at = Path("~") / at.relative_to(Path.home())
+    at = _from_home(at)
     clean = copies_allowed.safe(str(at))
     # Two that differ only in what was taken out are still two.
-    return clean if clean == str(at) else f"{clean} {_sign(os.fsencode(at))[:8]}"
+    return clean if clean == str(at) else f"{clean} {_short(at)}"
+
+
+def _from_home(at: Path) -> Path:
+    with suppress(ValueError):
+        return Path("~") / at.relative_to(Path.home())
+    return at
+
+
+def _short(at: Path) -> str:
+    """The short number of a folder. It comes from its real name, so it is the same with each rule."""
+    return _sign(os.fsencode(_from_home(at)))[:8]
+
+
+def _again(name: str) -> str:
+    """What the list calls a folder with the rule of today, going by what it was called before."""
+    at = _where(name)
+    if at.is_dir() or not credential_text.NOTE.search(name):
+        return shown(at)
+    # It is not there any more. Its number still is the one of its real name.
+    return f"{copies_allowed.safe(name[:-9])}{name[-9:]}"
 
 
 def _where(name: str) -> Path:
     """The folder that the list calls so. What was taken out of its name is written down nowhere, so it is looked for: only one
-    folder would be called the same."""
+    folder has the same number, whichever rule has taken it out."""
     at = Path(name).expanduser()
 
     def seek(on: Path, rest: Sequence[str]) -> Path | None:
         if not rest:
-            return on if shown(on) == name else None
+            return on if _short(on) == name[-8:] else None
         if not credential_text.NOTE.search(rest[0]):
             return seek(on / rest[0], rest[1:])
         try:
@@ -1174,12 +1240,13 @@ def write(
                 chosen += [
                     one for one in its if one in new or one in ask_now.keys() & done
                 ]
-            except _ERRORS as exc:
+            except Exception as exc:
+                # Whatever it is: the others have work too, and the list says it.
                 repos[name] = _EMPTY | was | {"trouble": [_said(exc, bool(was))]}
         if not only:
             _left(repos, places)
         missing = {
-            name: copies_text.gather(one, lambda at: (root / at).read_bytes())
+            name: copies_text.gather(one, lambda at: files.read_bytes(root / at))
             for name, one in repos.items()
         }
         words: Row = {

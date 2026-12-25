@@ -142,11 +142,15 @@ paths = ["contracts/**/*.json"]   # more files that the project wants in
 step. Until then the list names it as not confirmed.
 
 The copy lies in the state folder of the harness, in `copies-1/`. `--to FOLDER` takes another one, which has to be new or empty.
-A link on the way to it counts as the folder that it leads to, and one inside the copy is refused. With less than 20 GB free on its
-disk nothing more is copied, and the list says so.
+A link on the way to it counts as the folder that it leads to. One inside the copy is refused, however deep it lies, and the
+message names it. With less than 20 GB free on its disk nothing more is copied, and the list says so.
 
 A run that was cut off, also the very first one, goes on with the next call. A second one at the same moment hears that another
-is at work.
+is at work. What goes wrong while one repository is read keeps no other one out: the list says what it was. Only when the
+whole copy is made anew after a new rule, a part of it that cannot be read ends the run. Then the copy before stays as it is.
+
+A table says how many files it has. One that has lost its end, for example because the power went out, keeps what is left of it, and
+both lists name it. Of old states they also say which ones are lost.
 
 ## What it costs
 
