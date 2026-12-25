@@ -400,6 +400,12 @@ def _desk(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     return desk.between(state, me, now, begins, room)
 
 
+def _builds_on(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import desk
+
+    return desk.builds_on(state, me, now, begins, room)
+
+
 def _readings(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     from harness_core import readings
 
@@ -424,6 +430,7 @@ BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     _readings,
     _desk,
     _handed,
+    _builds_on,
 )
 """What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
 state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as

@@ -23,6 +23,10 @@ harness desk                                                      # what your le
   `--unit NAME` names another one. The branch and its commit come from the folder you are in.
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
   something the lead relies on is wrong or must not happen yet. Say it with a line in one call, or alone.
+- **A don't about a piece that is dropped or wrong** names it with `--unit`, and its thread with `--to`:
+  `harness desk say --dont "ORDERS is dropped, don't build on it" --unit ORDERS --to THREAD`. Each thread whose branch has
+  commits of that piece reads it once between two steps, also if it has rebased them. Say it while the thread of that piece
+  is still open: afterwards nobody knows any more whose commits they are.
 - **With `--word` say what you do until then,** and do it. Wait only if it can't be undone.
 - The answer to the command says whether there is anything to send. What can't wait goes out as a message as well, and so does
   what is ready, or a lead whose turn ends right then never reads it. A report goes out only if the lead rests. The call is

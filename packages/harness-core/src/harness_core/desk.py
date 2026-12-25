@@ -1410,6 +1410,33 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     return "\n".join(out)
 
 
+def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
+    """A "don't" about a piece, once for each thread whose branch has commits that the open thread of this piece made first."""
+    found, has = world(state, threads.machine()), set[str]()
+    with migration_view.opened(store(state)) as db:
+        told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
+    known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
+    asks = [x for x in found.asks if x.kind == DONT and found.open(x) and f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and x.unit in known.values() and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
+    if not asks:
+        return ""
+    from harness_core import neighbours_list, own_changes
+
+    first = dict[str, tuple[float, Address]]()
+    with neighbours.opened(state) as db:
+        parts = neighbours_list.parts(db) if db else []
+    folders = [part.said["threads"][thread]["folder"] for part in parts if part.machine == found.here and thread in part.said.get("threads", {})]  # fmt: skip
+    for repo, _ in (one for folder in folders for one in own_changes.around(Path(folder))):  # fmt: skip
+        has |= {one.key for one in own_changes.commits(repo, ["HEAD"], own_changes.published(repo, own_changes.lines_of(repo), ())[0]).values()}  # fmt: skip
+    for part, who, keys in ((part, who, row["keys"]) for part in parts for who, row in part.said.get("people", {}).items()):  # fmt: skip
+        for key in has & keys.keys():
+            one = keys[key][0] + part.shift, threads.follow(found.moves, neighbours.address(who))  # fmt: skip
+            first[key] = min(first.get(key, one), one)
+    units = {known.get(who) for _, who in first.values()}
+    said, names = _fits([(f"dont:{x.id}", f"Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: \"{x.text}\" Ask your lead how to go on (`harness desk`, {x.id}).") for x in asks if x.unit in units], room)  # fmt: skip
+    tell(state, thread, [*names, *(f"looked:{x.id}" for x in asks if x.unit not in units)], now)  # fmt: skip
+    return "\n".join(said)
+
+
 # ---- Whether it helps ---------------------------------------------------------------------------------------------------
 
 
