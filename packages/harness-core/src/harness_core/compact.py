@@ -120,12 +120,11 @@ def _begins(argv: list[str]) -> str | None:
     """The first line of the message of this `git commit`, if it stands there as it is. None if the shell puts it together or
     it comes from somewhere else."""
     for n, word in enumerate(argv):
-        if word == "--message" or re.fullmatch(r"-[A-Za-z]*m", word):
-            text = argv[n + 1] if n + 1 < len(argv) else "$"
-        elif word.startswith("--message="):
-            text = word.partition("=")[2]
-        else:
+        if not (
+            said := re.fullmatch(r"(?s)-[A-Za-z]*?m(.*)|--message(?:=(.*))?", word)
+        ):
             continue
+        text = said[1] or said[2] or (argv[n + 1] if n + 1 < len(argv) else "$")
         return None if "$" in text else text.strip().partition("\n")[0].strip()
     return None
 
@@ -160,7 +159,7 @@ def logged(data: dict[str, Any], now: float) -> str | None:
         ]
         if not made:
             return None
-        there, own = made[-1][0], Path(folder)
+        there, own = (Path(os.path.normpath(one)) for one in (made[-1][0], folder))
         begins = _begins(made[-1][1])
         # The session may have followed a relative `cd` already, and then its own folder is the right one. A folder that has
         # nothing to do with it was named, and is the only one.
