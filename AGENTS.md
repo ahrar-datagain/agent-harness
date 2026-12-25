@@ -27,6 +27,7 @@ invariants mechanically in `sensors.py` and `verify-changed`.
 `harness --help` has one line for every command, and `harness COMMAND --help` says how to call it. What they don't say is when:
 
 - **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
+- **Before you open a ticket, or when a reader's report is there:** `harness work add FILE` puts each finding [into the ticket where it belongs](docs/work-tickets.md#what-was-found-harness-work-add).
 - **Before you ask a person** for a password, a key or a fact: `harness vault list`. [They may have given it already](docs/vault.md).
 - **Before you decide something again:** `harness memory find QUESTION` with [a few related words](docs/memory.md). What was said, word for word: `harness history find`.
 - **A new migration:** `harness migration next` gives [the number](docs/migrations.md). Never count yourself.

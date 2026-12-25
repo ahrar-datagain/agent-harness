@@ -1,7 +1,7 @@
 """Compaction checkpoints and boundary advice for Claude Code.
 
 Never ends a turn, never blocks a compaction and never sends anything anywhere. Output holds only fixed text,
-counts, a commit id and a time: no payload text, paths or ids."""
+counts, a commit id, a time and the number of a ticket: no payload text and no paths."""
 
 import hashlib
 import json
@@ -29,6 +29,7 @@ TOOLS = (
     "MultiEdit",
     "Write",
     "NotebookEdit",
+    "mcp__.*olophon.*__create_issues",
 )
 EDITS = frozenset(("Edit", "MultiEdit", "Write", "NotebookEdit"))
 TAIL = 256 * 1024
@@ -50,6 +51,10 @@ KEEP = (
     "file paths touched, decisions and their reasons, failing checks and errors, and commands to re-run. "
     "Drop tool output that was already acted on and superseded drafts."
 )
+OPENS = re.compile(r"(?:^|[\s;&|(/])colophon\s+issue\s+create\b")
+# What it prints: the number alone in its line, or an object that begins with it. And what Colophon's own tool answers.
+NEW = re.compile(r'^(?:\{\s*"key":\s*")?([A-Z][A-Z0-9]{1,15}-[1-9]\d*)(?:"|\s*$)', re.M)
+MADE = re.compile(r'\\*"key\\*":\s*\\*"([A-Z][A-Z0-9]{1,15}-[1-9]\d*)\\*"')
 DONE = {"task": "finished a task", "commit": "made a commit"}
 
 
@@ -553,6 +558,16 @@ def roots_from(installed: str) -> list[Path]:
     return found
 
 
+def opened(data: dict[str, Any]) -> str:
+    """What to do about a ticket that this step has just opened: now somebody still knows what it is about."""
+    answer, asked = data.get("tool_response"), str(_dict(data.get("tool_input")).get("command"))  # fmt: skip
+    own = str(data.get("tool_name")).endswith("__create_issues")
+    found = MADE.findall(json.dumps(answer)) if own else NEW.findall(str(_dict(answer).get("stdout"))) if OPENS.search(asked) else []  # fmt: skip
+    keys = [*dict.fromkeys(found)][:5]
+    said = f"Open now: {', '.join(keys)}. If it belongs to a ticket that is there already: `harness work add --from {' '.join(keys)}` shows which, makes it a line there and closes it."  # fmt: skip
+    return said if keys else ""
+
+
 def hook() -> None:
     """argv: marker, event, state root, soft, step, installed projects root. Exit 0 always."""
     event = sys.argv[2]
@@ -583,7 +598,8 @@ def hook() -> None:
         # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
         from harness_core import neighbours
 
-        if said := neighbours.at_event(_dict(data), Path(sys.argv[3]).parent):
+        others = neighbours.at_event(_dict(data), Path(sys.argv[3]).parent)
+        if said := "\n\n".join(filter(None, (opened(_dict(data)), others))):
             known = _dict(_dict(reply).get("hookSpecificOutput")).get(
                 "additionalContext"
             )

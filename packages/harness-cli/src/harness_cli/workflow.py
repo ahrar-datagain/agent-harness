@@ -47,6 +47,7 @@ from harness_core.errors import HarnessError, render
 from harness_core.stopping import listening
 
 from . import leak as leak_cli
+from . import pieces as pieces_cli
 from . import place as place_cli
 from . import private_list
 from . import radar as radar_cli
@@ -2062,6 +2063,7 @@ def _run_work(
             description=place_cli.ABOUT,
         )
     )
+    pieces_cli.arguments(sub, sub_common)
     st_p = sub.add_parser(
         "status",
         aliases=("list",),
@@ -2488,6 +2490,8 @@ def _run_work(
     if opts.action == "place":
         return place_cli.run(opts, ws, as_json)
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
+    if opts.action == "add":
+        return pieces_cli.run(opts, ws, project_key, scan.ruleset(ws), as_json)
     actor = radar.current_actor()
     action = opts.action or "status"
     parsed.update(action=action, json=as_json, workspace=ws)

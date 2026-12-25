@@ -202,6 +202,7 @@ and never keep an agent from working.
 | Command | What it offers |
 | --- | --- |
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
+| `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
 | `harness work start` | One work item, bound to its ticket, its thread and its branch. Works without a connection too, and catches up later |
 | `harness work spec` | What has to be true at the end, as numbered promises. Changing them later leaves a trace |
 | `harness work prove` · `waive` | Evidence for one promise · a written exception that ends by itself |

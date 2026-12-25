@@ -8,6 +8,7 @@ returns the first answer, and the same key with a changed request is refused.
 from __future__ import annotations
 
 import json
+import re
 import stat
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import compact
 from harness_core import colophon_tickets, paths, radar, work
 from harness_core.errors import HarnessError
 
@@ -685,3 +687,185 @@ def test_two_starts_of_the_same_work_at_once_make_one_ticket(
 
 
 # ------------------------------ what a start is given reaches its create, or is refused by name
+
+
+# ------------------------------ what was found goes into the list of the ticket where it belongs
+
+COLOPHON = '''#!{python}
+"""Keeps tickets in a file, two to a page, and refuses what the real one refuses."""
+import json, sys
+from pathlib import Path
+at = Path(__file__).with_name("tickets.json")
+all_ = json.loads(at.read_text())
+args = sys.argv[1:]
+opt = lambda name, other="": args[args.index(name) + 1] if name in args else other
+def no(why): print("error:", why, file=sys.stderr); sys.exit(1)
+def out(said): at.write_text(json.dumps(all_)); print(json.dumps(said)); sys.exit()
+def page(rows, name, **more):
+    start = int(opt("--cursor", "0"))
+    return {{name: rows[start:start + 2], "next": str(start + 2) if start + 2 < len(rows) else None, **more}}
+def view(row):
+    return {{**row, "work": {{"todo_count": len(row["items"])}},
+            "transitions": [dict(name=n, outcome=o) for n, o in (("Live", "completed"), ("Won't do", "cancelled"))]}}
+row = next((r for r in all_ if r["key"] == args[2]), None)
+opened = [r for r in all_ if r["status_category"] != "done"]
+match args[:2]:
+    case ["project", "export"]:
+        out({{"issue_types": [dict(id="subject", name="Subject", level=1), dict(id="piece", name="Piece", level=0)]}})
+    case ["issue", "list"]: out([view(r) for r in opened])
+    case ["issue", "view"]: out(view(row))
+    case ["issue", "move"]:
+        if str(row["version"]) != opt("--if-version"): no("The issue changed.")
+        row.update(status_category="done", version=row["version"] + 1, said=[args[3], opt("--comment")])
+        out(row)
+    case ["delivery", "todos"]:
+        out(page([dict(i, key=r["key"]) for r in opened for i in r["items"] if i["state"] == "open"], "todos"))
+    case ["work", "list"]:
+        said = page(row["items"], "items", issue_version=row["version"])
+        if row.pop("busy", None):
+            row["items"].append(dict(id="another", kind="todo", title="From somebody else", state="open"))
+            row["version"] += 1
+        out(said)
+    case ["work", "update"]:
+        if str(row["version"]) != opt("--if-version"): no("The issue changed.")
+        row["items"] += [dict(state="open") | new for new in json.load(sys.stdin)]
+        row["version"] += 1
+        out({{"issue_version": row["version"]}})
+no("unknown " + " ".join(args))
+'''
+
+
+class Shop:
+    """The tickets of a project, and the command as somebody runs it."""
+
+    def __init__(self, base: Path, patch: pytest.MonkeyPatch, cap: pytest.CaptureFixture[str]) -> None:  # fmt: skip
+        self.patch, self.cap, self.at = patch, cap, base / "tickets.json"
+        program = base / "colophon"
+        program.write_text(COLOPHON.format(python=sys.executable))
+        program.chmod(0o700)
+        patch.setenv("HARNESS_COLOPHON_BIN", str(program))
+        patch.chdir(base)
+        self.at.write_text("[]")
+        self.ticket("Paying a bill", kind="subject")
+
+    @property
+    def tickets(self) -> dict[str, dict[str, Any]]:
+        return {row["key"]: row for row in json.loads(self.at.read_text())}
+
+    def ticket(self, title: str, *lines: str, kind: str = "piece", **more: Any) -> str:
+        rows = [*self.tickets.values()]
+        key = f"EX-{len(rows) + 1}"
+        items = [dict(id=f"{n}-{key}", kind="todo", title=one, state="open") for n, one in enumerate(lines)]  # fmt: skip
+        new = dict(key=key, type=kind, summary=title, parent="EX-1" if kind == "piece" else None, status_category="todo", version=1, items=items)  # fmt: skip
+        self.at.write_text(json.dumps([*rows, new | more]))
+        return key
+
+    def lines(self, key: str) -> list[str]:
+        return [item["title"] for item in self.tickets[key]["items"]]
+
+    def add(self, *args: str, ok: bool = True) -> str:
+        self.patch.setattr(sys, "argv", ["harness", "work", "add", *args])
+        self.cap.readouterr()
+        code = harness_cli.main(["work", "add", *args])
+        out = self.cap.readouterr().out
+        assert code == (0 if ok else 1), out
+        return out
+
+
+@pytest.fixture
+def shop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Shop:  # fmt: skip
+    return Shop(tmp_path, monkeypatch, capsys)
+
+
+def test_a_finding_goes_into_the_ticket_that_somebody_chose(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
+    """The day behind it: 868 of 1,062 commands opened one ticket for one finding, and nobody found its place again."""
+    totals = shop.ticket("Totals of a bill", "The rounding of a total is off by a cent")
+    login = shop.ticket("Signing in", "The code by mail comes twice", busy=True)
+    for n in range(9):
+        shop.ticket(f"Something with a total, number {n}")
+    file = tmp_path / "found.md"
+    file.write_text("# Read by somebody\n\nIt holds.\n\n- The total of a bill has a rounding of its own on paper.\n  See `totals.py`.\n\n  Also for credits.\n- The code by mail is too short.\n")  # fmt: skip
+    before = shop.tickets
+    first, second = shop.add(str(file), "--project", "EX").split("\n2. ")
+    assert totals in first.splitlines()[1] and login in second.splitlines()[1]
+    assert first.count("  EX-") == 8 and "EX-1 " not in first
+    assert "It holds." in second and shop.tickets == before, "it is named, and nothing is filed by itself"  # fmt: skip
+
+    assert "In no ticket yet: 2. The code" in shop.add(str(file), "--to", f"1={totals}")
+    again = shop.add(str(file), "--to", f"1={totals}", f"2={login}")
+    assert "there already (open)" in again
+    assert shop.lines(totals)[1:] == ["The total of a bill has a rounding of its own on paper."]  # fmt: skip
+    assert "Also for credits." in shop.tickets[totals]["items"][1]["note"]
+    assert shop.lines(login)[1:] == ["From somebody else", "The code by mail is too short."]  # fmt: skip
+
+
+def test_a_ticket_too_many_becomes_a_line(shop: Shop) -> None:
+    piece = shop.ticket("Totals of a bill", "Credits")
+    small = shop.ticket("A bill is off by a cent")
+    assert piece in shop.add("--from", small)
+    for no_line in (small, piece, "EX-1"):
+        assert "can't become a line" in shop.add("--from", no_line, "--to", small, ok=False)  # fmt: skip
+    shop.add("--from", small, "--to", piece)
+    shop.add("--from", small, "--to", piece)
+    assert shop.lines(piece) == ["Credits", f"A bill is off by a cent. · {small}"]
+    assert shop.tickets[small]["said"] == ["Won't do", f"It is a line of {piece} now."]
+
+
+def test_without_colophon_the_command_prints_itself(shop: Shop) -> None:
+    shop.patch.setenv("HARNESS_COLOPHON_BIN", "/nonexistent/x")
+    said = shop.add("--text", "A cent is lost", "--to", "EX-2", ok=False)
+    assert "harness work add --text 'A cent is lost' --to EX-2" in said
+
+
+def test_a_finding_is_a_heading_with_its_weight(shop: Shop, tmp_path: Path) -> None:
+    """So write the readers of a real project, with their evidence as a list below it."""
+    piece = shop.ticket("Totals of a bill")
+    file = tmp_path / "VERDICT.md"
+    file.write_text("""# Verdict
+- **Verdict:** FIX (1 HIGH, 1 LOW)
+## Findings (HIGH / LOW)
+### R-1 · HIGH · A total is off by a cent
+- **Where:** `totals.py`
+
+```
+# run it
+```
+1. Open the bill.
+### Asked and right
+- The upload is whole.
+## Small ones
+- **LOW** `paper.py`: the margin is too small
+  on the second page
+""")
+    said = shop.add(str(file), "--to", piece, "--json")
+    assert json.loads(said)["to"] == {"1": piece, "2": piece}
+    first, second = shop.tickets[piece]["items"]
+    assert first["title"].startswith("R-1 · HIGH") and "Open the bill." in first["note"]
+    assert second["title"].endswith("on the second page")
+    assert "Left out: The upload is whole." in shop.add(str(file), "--to", piece)
+
+
+def test_nothing_goes_out_if_one_finding_holds_a_secret(shop: Shop, tmp_path: Path) -> None:  # fmt: skip
+    piece = shop.ticket("Totals of a bill")
+    file = tmp_path / "found.md"
+    file.write_text("- A cent is lost\n- It prints ghp_" + "a1B2" * 9 + "\n")
+    assert "finding-2" in shop.add(str(file), "--to", piece, ok=False)
+    assert not shop.lines(piece)
+
+
+@pytest.mark.parametrize(
+    ("tool", "how", "answer", "new"),
+    [
+        ("Bash", "colophon issue create --json", {"stdout": '{\n  "key": "EX-91",\n  "parent": "EX-2",\n  "description": "Like EX-3"\n}\n'}, "EX-91"),
+        ("Bash", "for i in 1 2; do /x/colophon issue create; done", {"stdout": "EX-91\nEX-92\nEX-3 waits for EX-2\n"}, "EX-91 EX-92"),
+        ("Bash", "colophon issue view EX-91", {"stdout": "EX-91\n"}, ""),
+        ("mcp__colophon__create_issues", "", [{"type": "text", "text": '{"issues":[{"key":"EX-91","parent":"EX-2"},{"key":"EX-92"}]}'}], "EX-91 EX-92"),
+    ],
+)  # fmt: skip
+def test_the_first_ticket_too_many_is_spoken_of_at_once(tmp_path: Path, tool: str, how: str, answer: Any, new: str) -> None:  # fmt: skip
+    """It is the whole command as it is installed, because another hook never sees what a shell has done."""
+    entry = compact.entry("PostToolUse", tmp_path / "compact", compact.DEFAULTS, tmp_path).entry  # fmt: skip
+    assert re.match(entry["matcher"], tool)
+    data = dict(hook_event_name="PostToolUse", tool_name=tool, session_id="a", cwd=str(tmp_path), tool_input={"command": how}, tool_response=answer)  # fmt: skip
+    ran = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], input=json.dumps(data), capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert f"`harness work add --from {new}`" in ran.stdout if new else not ran.stdout

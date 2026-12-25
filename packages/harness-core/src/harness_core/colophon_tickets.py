@@ -678,6 +678,17 @@ def _run_colophon(
         raise HarnessError("colophon_exec_failed") from None
 
 
+def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
+    """One call that Colophon answers with JSON. A refusal raises `TicketCallError` with its reason."""
+    proc = _run_colophon(args, stdin_text=stdin, timeout=timeout)
+    if proc.returncode != 0:
+        raise _refused("colophon_call_failed", proc)
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise HarnessError("colophon_answer_unreadable") from None
+
+
 def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     """Read-only probe of Colophon CLI sign-in and ticket scopes."""
     exe = resolve_binary(binary)
