@@ -45,8 +45,8 @@ QUIET_S: Final = 600
 UNREAD_S: Final = 600
 """After so long whoever wrote a line hears that nobody has read it, if its lead rests."""
 KEPT_S: Final = 14 * 86_400
-OVER_S: Final = 3 * 86_400
-"""So long the others hear of what is over. Then every machine that is ever there has heard it."""
+OVER_S: Final = KEPT_S
+"""So long the others hear of what is over: as long as `harness stats` counts back."""
 PAST_S: Final = 90 * 86_400
 """So long a question can be open. Its answer is kept longer, or it would be open again."""
 SOON_S: Final = 45 * 60

@@ -2,6 +2,8 @@
 
 import json
 import re
+import shlex
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -217,6 +219,42 @@ def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
     assert far.reads() == 'Your lead has answered "Round?": Up'
 
 
+@pytest.mark.parametrize("wrong", [3600, -3600], ids=["ahead", "behind"])
+def test_the_clock_of_the_other_machine_changes_nothing(
+    lead: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],
+    wrong: float,
+) -> None:
+    two = another("two")
+    launched(two, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
+    far = Desk(two, "gamma", capsys)
+    # Whatever answers there in an exchange has the wrong clock too.
+    does = f"import time; real = time.time; time.time = lambda: real() + {wrong}; import harness_cli, sys; sys.exit(harness_cli.main())"
+    (two.home / ".local/bin/harness").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(does)} "$@"\n'
+    )
+    later(wrong)
+    [id_] = set(ids(far.say("Counts fit", "--stuck", "No disk")))
+    two.look()
+    later(-wrong)
+    lead.on.look()
+    lead.on.meets(two)
+    later(2 * MIN)
+    said = lead.reads()
+    assert "IS STUCK, 2 min ago: No disk" in said and "2 min ago · Counts fit" in said
+    lead.run("answer", id_, "There is room now")
+    assert lead.run().startswith("On your desk: 0 open, 1 lines")
+    lead.on.look()
+    later(wrong)
+    two.look()
+    later(-wrong)
+    lead.on.meets(two)
+    later(wrong)
+    assert "There is room now" in far.reads()
+
+
 def test_a_lead_that_has_moved_finds_its_desk_there(
     lead: Desk,
     writer: Desk,
@@ -340,8 +378,9 @@ def test_an_answered_question_never_comes_back(
     lead.run("answer", asks("No disk"), "There is room now")
     later((desk.PAST_S // 86_400 - 1) * 86_400)
     lead.run("answer", asks("No network"), "It is back")
+    assert lead.run().startswith("Nothing lies on your desk")
     # The answer is kept longer than the question, whichever of the two is written again.
-    for days in (2, 91, 100):
+    for days in (2, 91, 120):
         later(days * 86_400)
         lead.run("answer", asks(f"Day {days}"), "Go on")
         assert lead.run().startswith("Nothing lies on your desk"), days
