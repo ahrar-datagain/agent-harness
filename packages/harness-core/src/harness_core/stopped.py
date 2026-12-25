@@ -31,6 +31,7 @@ from harness_core import (
     files,
     migration_view,
     neighbours,
+    stays,
     t3_runs,
     threads,
     who_hears,
@@ -535,6 +536,8 @@ def sleeps(folder: str) -> None:
                 if (left := alarm(state).stat().st_mtime - time.time()) <= 0:
                     break
                 time.sleep(min(left, STEP_S))
+            if not stays.settles():
+                return
         # The place is free before the look begins, because that sets the next alarm and starts whoever sleeps until then.
         desk.spread(state, time.time())
         # Somebody may have set it while this one was still there, and started nobody for that reason.

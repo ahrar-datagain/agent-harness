@@ -697,7 +697,8 @@ class _Look:
         try:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
         except OSError, sqlite3.Error, HarnessError:
-            broken.add("could not read what lies on the desks of the leads")
+            # Who has stopped goes along with it, so that is missing as well.
+            broken |= {"could not read what lies on the desks of the leads", desk.NO_STOPS}  # fmt: skip
         out: Row = {}
         try:
             out["jobs"] = handed.everywhere(state, now)

@@ -619,8 +619,10 @@ def _answer(
     # Where nobody works just now, a lead may rest that somebody waits for. Whoever has come waits no longer.
     from harness_core import handed, stopped
 
-    stopped.tells(state, time.time())
-    handed.at_look(state)
+    # Both can start a look. In the middle of an update that is left to the one that comes after it.
+    if not touched():
+        stopped.tells(state, time.time())
+        handed.at_look(state)
     return True
 
 
