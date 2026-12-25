@@ -457,9 +457,15 @@ def _travel(
             )
 
     heard = _early()
+    reuse = None
+    if unasked and args.purpose == "check" and not args.parts and not args.prepare:
+        # Worktrees of the same repository share packages. A namesake on another host does not.
+        project = newest.name_of(os.uname().nodename, str(content.common(repo)))
+        reuse = (project, commit)
 
     def go(machine: trip.Machine, **more: Any) -> trip.Arrival:
-        return trip.travel(
+        call = partial(
+            trip.travel,
             *(machine, repo, tree, command),
             size=size,
             purpose=args.purpose,
@@ -477,6 +483,21 @@ def _travel(
             heard=heard,
             **more,
         )
+        since = time.monotonic()
+        ran = call(reuse=reuse)
+        if (
+            reuse
+            and ran.outcome.never_began
+            and ran.outcome.reason == "workplace_unavailable"
+            and not stop.is_set()
+        ):
+            _say(
+                "the workplace was unavailable before the command. Trying a fresh copy on the same machine"
+            )
+            return call(
+                take=lambda: True, wait=max(0.0, args.wait - (time.monotonic() - since))
+            )
+        return ran
 
     def may(name: str) -> trip.Machine:
         return machines_.for_checkout(config, name, repo, unasked=unasked or shared)
@@ -548,6 +569,7 @@ def _travel(
         "prepare": came.prepare,
         "temp_in_memory": args.temp_in_memory,
         **({"brought": came.brought} if args.bring else {}),
+        **({"workplace": came.place} if came.place else {}),
         **({"machines": ends} if shared else {}),
         **({"went_away": left} if left else {}),
     }

@@ -8,11 +8,13 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 
 from harness_core import files, paths
+from harness_core.errors import HarnessError, os_error
 from harness_core.run_service import Stop
 
 
@@ -43,11 +45,17 @@ def only(
     at, lock = folder / name, folder / "lock"
     with files.exclusive_lock(lock):
         held = files.lock_is_held(at, or_shared=True)
-        older = held and at.read_bytes() != commit.encode()
+        older = held and files.read_bytes(at) != commit.encode()
         if older or not held:
             files.atomic_write(at, commit.encode(), durable=False)
-        fd = os.open(at, os.O_RDONLY | os.O_NOFOLLOW)
-        fcntl.flock(fd, fcntl.LOCK_SH)
+        fd = -1
+        try:
+            fd = os.open(at, os.O_RDONLY | os.O_NOFOLLOW)
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        except OSError as error:
+            if fd >= 0:
+                os.close(fd)
+            raise os_error("state_lock", error, paths=[at]) from None
     mine, done = Mine(fd, older), threading.Event()
 
     def watch() -> None:
@@ -64,6 +72,16 @@ def only(
         done.set()
         watcher.join()
         os.close(fd)
-        with files.exclusive_lock(lock):
-            if not files.lock_is_held(at, or_shared=True):
-                at.unlink(missing_ok=True)
+        try:
+            with files.exclusive_lock(lock):
+                if not files.lock_is_held(at, or_shared=True):
+                    at.unlink(missing_ok=True)
+        except (HarnessError, OSError) as error:
+            # This name is replaced at the next start. The command still has its result.
+            why = (
+                error.code if isinstance(error, HarnessError) else type(error).__name__
+            )
+            print(
+                f"harness run: could not remove the check record ({why})",
+                file=sys.stderr,
+            )

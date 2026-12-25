@@ -188,10 +188,10 @@ harness run --on big --cores 4 --memory 4 --limit 20m --tests -- uv run --no-syn
 The command runs at the top of the checkout, on exactly the commit you name with
 `--commit` (default `HEAD`). It need not be pushed. What is not committed does
 not travel. What the command prints comes back, all of it on standard output.
-Files that it writes there do not.
+To receive files as well, use [`--bring`](#what-a-machine-has-to-be-able-to-do-and-what-comes-back).
 
-1. The part of this harness that the other machine needs goes there: under 20
-   files, by name, as they are committed or released. If you have changed one of
+1. The files of this harness that the other machine needs go there
+   by name, as they are committed or released. If you have changed one of
    them, the trip is refused.
 2. The command takes its place in **that** machine's room, by that machine's
    `[room]`. Until it has one, nothing else goes there.
@@ -209,9 +209,10 @@ Files that it writes there do not.
      not run. New files are named and allowed, because a build may make some. A
      folder in which nothing is from the commit is named once, as `built/`.
    - The command gets a new, empty home and a short, fixed environment.
-5. The folder there is removed, and with it one for temporary files in
+5. The run's home and the folder for temporary files are removed. The latter is in
    `/var/tmp`, where paths stay short enough for sockets. It lies on a disk also
-   where `/tmp` is in memory. Only downloaded packages stay, up to 3 GB.
+   where `/tmp` is in memory. Downloaded packages can stay, up to 3 GB.
+   [Automatic checks](#wherever-there-is-room) can also keep the source and installed packages.
 
 **`--temp-in-memory`** puts that folder into `/dev/shm` instead. Tests that write
 many small databases wait for the disk more than half of their time, and there
@@ -333,7 +334,7 @@ and `peak_bytes`, peak memory charged to the service through the end of the comm
 Divide `cpu_us` by `ran_s * 1000000` for average cores when `ran_s` is positive. A missing measurement is `null`.
 For a test set, read the counters for each part in `tests.parts`.
 
-The folder there has another name each time. A command that needs it in a variable
+The folder there may have another name each time. A command that needs it in a variable
 says so itself: `-- sh -c 'PACKS="$PWD/packs" exec uv run --no-sync pytest -q'`.
 
 ### A test set in parts
@@ -404,6 +405,19 @@ harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
   uncommitted.
 - `--wait` holds for all of it together, also for a second start.
 - `--on any` is the old name of the same thing.
+
+**A single automatic check can use a workspace again.** Only the machine that got the run receives
+the files missing from its store. It holds the workspace for this run alone, restores the requested
+tree and checks the files against the commit before starting the command. It removes leftovers
+between runs and checks the installed packages before reusing them. A timeout, interrupted cleanup
+or change to a tracked file makes the next run start fresh.
+
+The store and workspaces live under `~/harness-places` on the chosen machine. In `--report`,
+`workplace.warm` says whether the folder was reused, `sent_bytes` counts the Git pack,
+and `files_ms` and `packages_ms` give the time to prepare each. If the store or workspace fails
+before the command starts, the caller tries a fresh copy on that machine. A failing command
+does not trigger this retry. Named machines, hand-ins, releases, `--parts` and `--prepare`
+always use a fresh copy.
 
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and

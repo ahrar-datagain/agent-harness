@@ -19,12 +19,13 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from typing import TypedDict
 
 RECORD_SIZE = 4096
 SETTLE_S = 10.0
 # The input from the caller. A step gets another one in its place, and looks at this one before it begins.
-LINE = os.dup(0)
+LINE = os.dup(0) if __name__ == "__main__" else -1
 
 
 class Step(TypedDict):
@@ -91,10 +92,16 @@ class Steps:
         if not self.settled():
             raise OSError
 
-    def fresh(self) -> str:
+    def fresh(self) -> Callable[[], None]:
+        """Make a group now and let just the child enter it before exec."""
         self.count += 1
         os.mkdir(group := f"{self.group}/work/step-{self.count}")
-        return group
+
+        def enter() -> None:
+            with open(f"{group}/cgroup.procs", "w") as stream:
+                stream.write("0")
+
+        return enter
 
     def usage(self) -> dict[str, int]:
         """CPU time of the command and all its children. Size memory for the whole service, including setup."""
@@ -151,14 +158,13 @@ def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool
         return "timed_out" if time.monotonic() >= until else ""
 
     def enter() -> None:
-        with open(f"{group}/cgroup.procs", "w") as stream:
-            stream.write("0")
+        move()
         # The only look at the caller, in the process that is about to become the step. An earlier one proves less.
         if too_late():
             raise InterruptedError
 
     try:
-        group = steps.fresh()
+        move = steps.fresh()
         child = subprocess.Popen(
             step["argv"],
             cwd=step["cwd"],

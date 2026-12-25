@@ -18,7 +18,16 @@ from typing import Any
 import pytest
 
 from harness_cli import room as cli
-from harness_core import anywhere, content, machines, paths, results, room, trip
+from harness_core import (
+    anywhere,
+    content,
+    machines,
+    paths,
+    results,
+    room,
+    trip,
+    workplace,
+)
 from harness_core.errors import HarnessError
 from harness_core.room import Reading, Room
 from harness_core.run_service import (
@@ -358,7 +367,7 @@ def result(how: str = "finished", reason: str = "", **more: Any) -> Said:
     keys = ("tests", "beside", "tools", "prepare", "back")
     other = {key: more.pop(key) for key in keys if key in more}
     end, none = outcome | {"reason": reason} | more, list[Any]()
-    said = {"outcome": end, "changed": none, "tests": text, "tools": none, "prepare": none, "back": ""}  # fmt: skip
+    said = {"outcome": end, "changed": none, "tests": text, "tools": none, "prepare": none, "back": "", "place": None}  # fmt: skip
     said |= other
     return b"r", json.dumps(said).encode()
 
@@ -594,11 +603,61 @@ def test_auto_when_the_winner_disappears(
     if purpose == "release":
         assert (code, row["outcome"], row["brought"]) == (70, "lost", False)
         assert log.read_text() == "run\n" and not out.exists()
+        assert "workplace" not in row
     else:
         assert (code, row["machine"], row["brought"]) == (0, "next", True)
         assert row["went_away"] == {"first": "connection_closed"}
+        assert row["workplace"]["sent_bytes"] == 0
         assert (out / "log").read_text() == "run\nrun\n"
     wait_for(world.nothing_left)
+
+
+@pytest.mark.parametrize("where", ["sender", "receiver"])
+def test_auto_without_a_store_uses_one_fresh_copy(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.chdir(world.repo)
+    paths.resolve().host_toml.write_text(ROOM + "\n[machines]\n")
+
+    def unavailable(*_: object) -> int:
+        if where == "sender":
+            raise HarnessError("workplace_not_brought")
+        return 0  # The receiver can no longer find that tree.
+
+    monkeypatch.setattr(workplace, "bring", unavailable)
+    report, log = world.base / "report", world.base / "ran"
+    code = cli.run(
+        [
+            "--on",
+            "auto",
+            "--limit",
+            "10s",
+            "--report",
+            str(report),
+            "--",
+            "sh",
+            "-c",
+            f"cat file >> {log}; exit 6",
+        ]
+    )
+    assert code == 6 and log.read_text() == "content\n"
+    assert "workplace" not in results.read_report(report)
+    wait_for(world.nothing_left)
+
+
+def test_reusing_a_place_never_reuses_a_writers_changes(world: World) -> None:
+    reuse = ("demo", content.commit_of(world.repo, "HEAD"))
+    first = world.go("touch leftover; setsid sleep 30 &", reuse=reuse)
+    assert first.place and first.place["sent_bytes"] > 0 and not first.place["warm"]
+    assert first.outcome.cpu_us and first.outcome.cpu_us > 0
+    check = 'test ! -e leftover && test "$(cat file)" = content || exit 2'
+    second = world.go(check + "; echo changed >file", reuse=reuse)
+    assert second.outcome.exit_code == 0 and second.changed == (("differs", "file"),)
+    assert second.place and second.place["warm"] and second.place["sent_bytes"] == 0
+    third = world.go(check, reuse=reuse)
+    assert third.outcome.exit_code == 0 and third.place and not third.place["warm"]
+    timed = world.go("sleep 5", reuse=reuse, limit=0.2)
+    assert timed.outcome.outcome == "timed_out" and world.nothing_left()
 
 
 @pytest.mark.parametrize("name", TALKS)
@@ -689,6 +748,6 @@ def test_only_the_named_files_go_and_the_other_end_needs_no_other(
     argv = [sys.executable, "-I", "-c", look]
     said = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
     loaded = {name.replace(".", "/") for name in said.split() if "harness_core" in name}
-    # These two are started, and not loaded.
-    started = {"_room_worker", "_verify_plugins/harness_results"}
+    # The plugin is loaded only by pytest.
+    started = {"_verify_plugins/harness_results"}
     assert loaded - {"harness_core"} | {f"harness_core/{x}" for x in started} == names - {"harness_core/__init__"}  # fmt: skip
