@@ -312,6 +312,25 @@ def test_what_is_refused_says_what_to_do(
     assert "nothing of yours is open" in writer.run()
 
 
+def test_ordinary_words_about_passwords_are_no_secret(lead: Desk, writer: Desk) -> None:
+    for said in ("Secrets are masked", "A wrong password is refused", "key: value stays"):  # fmt: skip
+        writer.say(said)
+        assert said in lead.run()
+
+
+def test_an_old_line_goes_and_an_old_question_stays(
+    lead: Desk, writer: Desk, later: Callable[[float], None]
+) -> None:
+    writer.say("Half done", "--stuck", "No disk")
+    later(desk.KEPT_S + 60)
+    assert "No disk" in (said := lead.run()) and "Half done" not in said
+    writer.say("On it again", "--unit", "OTHER")
+    lead.on.here()
+    with desk.writing(lead.on.config.state) as db:
+        units = [row[0] for row in db.execute("SELECT unit FROM desk_lines")]
+    assert units == ["OTHER"]
+
+
 def test_a_thread_that_a_person_began_names_its_lead_once(
     lead: Desk, capsys: pytest.CaptureFixture[str]
 ) -> None:

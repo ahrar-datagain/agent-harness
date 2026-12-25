@@ -271,14 +271,15 @@ def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         yield db
 
 
-def _own(state: Path) -> Row:
-    """What the threads of this machine have said, and what its leads have done."""
+def _own(state: Path, now: float) -> Row:
+    """What the threads of this machine have said, and what its leads have done. An old line says nothing any more."""
     found: Row = {"lines": [], "asks": [], "marks": {}}
     with migration_view.opened(store(state)) as db:
         if db is None:
             return found
         db.row_factory = sqlite3.Row
-        found["lines"] = [dict(row) for row in db.execute("SELECT * FROM desk_lines")]
+        ask = "SELECT * FROM desk_lines WHERE at > ?"
+        found["lines"] = [dict(row) for row in db.execute(ask, (now - KEPT_S,))]
         found["asks"] = [dict(row) for row in db.execute("SELECT * FROM desk_asks")]
         found["marks"] = {
             row["what"]: [row["seen"], row["over"], row["said"], row["first"]]
@@ -289,11 +290,10 @@ def _own(state: Path) -> Row:
 
 def everywhere(state: Path, now: float) -> Row:
     """For the other machines: what is open, and for some days what is over."""
-    said = _own(state)
-    lines = [row for row in said["lines"] if row["at"] > now - KEPT_S]
+    said = _own(state, now)
     asks = [row for row in said["asks"] if not row["over"] or row["over"] > now - OVER_S]  # fmt: skip
     return {
-        "lines": sorted(lines, key=lambda row: -row["at"])[:MOST],
+        "lines": sorted(said["lines"], key=lambda row: -row["at"])[:MOST],
         "asks": sorted(asks, key=lambda row: -row["at"])[:MOST],
         "marks": dict(
             sorted(said["marks"].items(), key=lambda one: -one[1][3])[: 2 * MOST]
@@ -349,7 +349,7 @@ def world(state: Path, here: str) -> World:
             _others(found, db)
     except _broken() as exc:
         found.trouble = f"What agents on other machines have said can't be read here right now ({type(exc).__name__})."
-    _add(found, here, _own(state), 0)
+    _add(found, here, _own(state, time.time()), 0)
     return found
 
 
@@ -419,7 +419,8 @@ def clean(text: str, what: str, most: int = LETTERS) -> str:
         raise No("desk_empty", f"Say {what} in a few words.")
     if len(said) > most:
         raise No("desk_too_long", f"Keep {what} to {most} letters. What needs more goes into a file: --file PATH.")  # fmt: skip
-    if credential_text.find(said):
+    # Only what clearly is one. "A wrong password is refused" is an ordinary sentence here.
+    if any(found.sure for found in credential_text.find(said)):
         raise No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out.")  # fmt: skip
     return said
 
@@ -474,6 +475,8 @@ def say(
             [(now, thread, unit, to, kind) for kind in kinds],
         )
         db.execute("DELETE FROM desk_past WHERE at < ?", (now - 3 * KEPT_S,))
+        db.execute("DELETE FROM desk_lines WHERE at < ?", (now - KEPT_S,))
+        db.execute("DELETE FROM desk_asks WHERE over > 0 AND over < ?", (now - PAST_S,))
     return ids
 
 
