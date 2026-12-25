@@ -20,7 +20,7 @@ from harness_core.trip import Arrival, Machine
 
 ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 # Whoever has answered by then is chosen from, if one of them has room. The slowest one is most often far away.
-_SOON_S: Final = 3.0
+_SOON_S: Final = 2.0
 # So long the emptiest one is asked alone. Somebody may have been faster, and then the others are asked as well.
 _ALONE_S: Final = 5.0
 _LEAVE_S: Final = 5.0  # For the others to hang up, once one has it.
