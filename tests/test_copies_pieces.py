@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from harness_core import copies_pieces, own_changes
+from harness_core import copies_compare, copies_pieces, own_changes
+from harness_core.copies_compare import Comparison
 from harness_core.copies_pieces import (
     BRANCH,
     CHANGED,
@@ -129,6 +130,10 @@ def brings_back(repo: Repo, work: Work) -> None:
             rows = tables[pair]
             assert rows is not None
             below = with_(below, rows)
+        # Of a stash the files of its commits stand apart from what was put aside.
+        under = [row for where, row in one.aside if where == copies_pieces.UNDER]
+        assert bool(under) <= (one.kind == STASH)
+        below = with_(below, under)
         rows = tables[one.pair]
         assert rows is not None
         assert with_(below, rows) == files_at(repo, one.tip), one.name
@@ -170,6 +175,15 @@ def test_a_branch_counts_until_it_is_at_the_server(repo: Repo) -> None:
         ("/srv/shop.git", False),
         ("../shop", False),
         ("file:///srv/shop.git", False),
+        # Our own machines, however somebody writes them, and this one.
+        ("me@BOX:team/shop.git", False),
+        ("https://Box/team/shop.git", False),
+        ("http://127.0.0.1:8080/team/shop.git", False),
+        ("ssh://git@127.0.1.1/team/shop.git", False),
+        ("http://LocalHost/team/shop.git", False),
+        ("http://[::1]:8080/team/shop.git", False),
+        ("http://0.0.0.0/team/shop.git", False),
+        ("https://127.0.0.1.git.example/team/shop.git", True),
     ],
 )
 def test_only_a_server_makes_a_commit_finished(
@@ -198,9 +212,13 @@ def test_a_project_and_the_call_can_name_more_that_is_at_the_server(repo: Repo) 
     for name in ("origin/next", "refs/remotes/origin/next"):
         work = copies_pieces.read(repo.at, [name])
         assert not work.pieces and {*work.server} == {"origin/main", "origin/next"}
-    known = copies_pieces.Known(told={tip: 7.0, "0" * 39 + "1": 7.0})
+    # What somebody says counts as long as there is no later news of the server.
+    late = float(repo.clock + 1)
+    known = copies_pieces.Known(told={tip: late, "0" * 39 + "1": late})
     work = copies_pieces.read(repo.at, known=known)
-    assert not work.pieces and work.server[f"commit {tip[:12]}"] == (tip, 7, "told")
+    assert not work.pieces and work.server[f"commit {tip[:12]}"] == (tip, late, "told")
+    known = copies_pieces.Known(told={tip: 7.0})
+    assert [*pieces(copies_pieces.read(repo.at, known=known))] == ["next"]
 
 
 def test_what_many_branches_share_is_there_once(repo: Repo) -> None:
@@ -274,6 +292,20 @@ def test_every_stash_with_what_was_staged_and_what_is_new(repo: Repo) -> None:
         (UNTRACKED, "new.py", "new"),
     ]
     assert not second.aside
+    brings_back(repo, work)
+
+
+def test_a_stash_made_on_commits_that_the_server_lacks(repo: Repo) -> None:
+    on = repo.commit("below.py", "1\n")
+    repo.write("app.py", "one\nlater\nthree\n")
+    repo("stash", "push", "-q")
+    work = copies_pieces.read(repo.at)
+    (stash,) = [one for one in work.pieces if one.kind == STASH]
+    # What was put aside is not mixed with what the commits had.
+    assert [(where, row.path) for where, row in stash.aside] == [("under", "below.py")]
+    tables = dict(copies_pieces.changes(repo.at, [stash.pair]))
+    assert [row.path for row in tables[stash.pair] or []] == ["app.py"]
+    assert stash.under[1] == stash.pair[0] == repo("rev-parse", f"{on}^{{tree}}")
     brings_back(repo, work)
 
 
@@ -400,6 +432,10 @@ def test_what_git_has_lost_hides_nothing_else(repo: Repo) -> None:
     lose("b0")
     lose("b1~1")
     lose("b2^{tree}")
+    # Git ends at this one, and says nothing of all that come after it.
+    for n in range(4, 9):
+        repo.commit(f"d/{n}.py", "1\n", repo.branch(f"b{n}"))
+    lose("b6:d")
     work = copies_pieces.read(repo.at)
     assert (
         work.lost
@@ -410,7 +446,8 @@ def test_what_git_has_lost_hides_nothing_else(repo: Repo) -> None:
             repo.at, [one.pair for one in work.pieces if any(one.pair)]
         )
     )
-    assert [rows is None for rows in tables.values()].count(True) == 1
+    assert {*tables} == {one.pair for one in work.pieces if any(one.pair)}
+    assert [rows is None for rows in tables.values()].count(True) == 2
     whole = tables[pieces(work)["b3"].pair]
     assert whole is not None and [row.path for row in whole] == ["3.py"]
 
@@ -504,24 +541,44 @@ def test_any_history_comes_back_and_reads_as_git_shows_it(
 
     pairs = {one.pair for one in work.pieces if any(one.pair)}
     tables = dict(copies_pieces.changes(repo.at, pairs))
-    for (a, b), said in copies_pieces.patches(repo.at, pairs):
-        rows = tables[a, b]
-        assert (
-            said is not None
-            and rows is not None
-            and [*said] == [row.path for row in rows]
-        )
-        for row in rows:
-            args = "diff-tree", "-r", "-p", "--no-renames", a, b, "--", row.path
-            env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1"}
-            raw = subprocess.run(
-                ["git", *args], cwd=repo.at, env=env, capture_output=True
-            ).stdout
-            # Only the head of a section begins like this. Each line of a file has a sign before it.
-            sections = (b"\n" + raw).split(b"\ndiff --git ")[1:]
-            hunks = (part.partition(b"\n@@ ") for part in sections)
-            whole = b"".join(b"@@ " + part[2] + b"\n" for part in hunks if part[1])
-            assert said[row.path].encode() == whole.replace(b"\n\n", b"\n")
+    shown = 0
+    with Comparison(tmp_path) as both:
+        for (a, b), rows in tables.items():
+            for row in rows or ():
+                texts = [
+                    subprocess.check_output(["git", "cat-file", "-p", oid], cwd=repo.at)
+                    if oid
+                    else b""
+                    for oid in (row.before, row.oid)
+                ]
+                if any(b"\0" in one for one in texts):
+                    # The gate lets none of these through.
+                    continue
+                at = both.add(*texts)
+                args = "diff-tree", "-r", "-p", "--no-renames", a, b, "--", row.path
+                env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1"}
+                raw = subprocess.check_output(["git", *args], cwd=repo.at, env=env)
+                # Only the head of a section begins like this. Each line of a file has a sign before it.
+                sections = (b"\n" + raw).split(b"\ndiff --git ")[1:]
+                hunks = [part.partition(b"\n@@ ")[1:] for part in sections]
+                if row.was[:2] == row.mode[:2] or not (row.was and row.mode):
+                    whole = b"".join(b"@@ " + part[1] for part in hunks if part[0])
+                    assert both.lines().get(at, "").encode().strip() == whole.strip()
+                    shown += bool(whole)
+    assert shown and not (tmp_path / ".now").exists()
+
+
+def test_a_comparison_that_did_not_end_is_no_text_without_a_difference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    how: tuple[str, ...] = ("git", "nonsense")
+    with Comparison(tmp_path) as both:
+        for more in (how, ("sleep", "9")):
+            monkeypatch.setattr(copies_compare, "_HOW", more)
+            monkeypatch.setattr(copies_compare, "GIT_S", 0.2 if more != how else 9)
+            both.add(b"1\n", b"2\n")
+            with pytest.raises(LeakError, match="leak_git_failed"):
+                both.lines()
 
 
 def test_the_number_of_questions_does_not_grow(
@@ -543,7 +600,6 @@ def test_the_number_of_questions_does_not_grow(
             work = copies_pieces.read(repo.at, old=["refs/keep"])
             pairs = {one.pair for one in work.pieces if any(one.pair)}
             assert None not in dict(copies_pieces.changes(repo.at, pairs)).values()
-            assert None not in dict(copies_pieces.patches(repo.at, pairs)).values()
         return len(asked)
 
     def add(first: int, last: int) -> None:
@@ -563,4 +619,5 @@ def test_the_number_of_questions_does_not_grow(
     add(0, 1)
     few = questions()
     add(1, 1000)
-    assert questions() == few < 12
+    # 2,000 more of them are 10 more that compare them, because so many answers at once would fill the memory.
+    assert questions() == few + 2 * 1000 // copies_pieces.AT_ONCE - 1 < 22

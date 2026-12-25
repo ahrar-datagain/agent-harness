@@ -17,26 +17,26 @@ _HOLDS: Final = re.compile(
     | id_(rsa|dsa|(ecdsa|ed25519)(_sk)?)
     | [._]netrc | \.?htpasswd | \.(pgpass|my\.cnf|npmrc|pypirc|dockercfg|git-credentials|vault-token|s3cfg|boto|secrets)
     | \.terraformrc | terraform\.rc | wp-config\.php | (key|keystore)\.properties
-    | \.?credentials(\.json)? | credentials\.tfrc\.json | application_default_credentials\.json
+    | \.?credentials(\.json)? | credentials\.tfrc\.json
     | auth\.json | oauth_creds\.json | \.claude\.json | antigravity-oauth-token
     | token\.json | (sa|gcp)-key\.json | local\.settings\.json
     | (.+[._-])?service[_-]?account([_-]?key)?([._-].+)?\.json | (.+[._-])?firebase-adminsdk([._-].+)?\.json
     | (.+[._-])?client_secret([._-].+)?\.json
     | passwords? | passwd | creds? | secrets?
-    | (.+[._-])?(passwords|passwd|creds?|credentials?|secrets?)\.(txt|csv|tsv)
+    | (.+[._-])?(passwords|passwd|creds?|credentials?|secrets?)(\.[^.]+)?\.(txt|csv|tsv|ya?ml|json|toml|ini|conf|cfg|properties|xml)
     | ((db|database|postgres|postgresql|pg|mysql|mariadb|redis|root|admin|user|vault)[._-])?password\.(txt|csv|tsv)
     | \.?vault[_-]pass(word)?(\.txt)? | userlist\.txt  # That one is of pgbouncer.
     | wg\d+\.conf | rclone\.conf
     # What a browser or a shell keeps: who is signed in, and what somebody typed.
     | (.+[._-])?cookies\.txt | cookies\.json | (.+[._-])?storage[_-]?state\.json | .+\.har | \.\w+_history
-    | (.+\.)?kubeconfig(\.ya?ml)? | secrets?(\.[^.]+)?\.(ya?ml|json|toml|ini)
+    | (.+\.)?kubeconfig(\.ya?ml)?
     """,
     re.I | re.X | re.S,
 )
 _OLDER: Final = frozenset(("bak", "backup", "old", "orig", "save"))
 _TEMPLATE: Final = re.compile(
-    r".+[._-](example|sample|template|tmpl|dist)(\.(ya?ml|json|toml|ini))?|\.env\.defaults",
-    re.I | re.S,
+    r"[._-](example|sample|template|tmpl|dist)(?=(\.(ya?ml|json|toml|ini|conf|cfg|txt))?\Z)",
+    re.I,
 )
 # Names that say nothing by themselves, in a folder that does. The leak scan knows the others.
 _PLACE: Final = re.compile(r"(.*/)?(\.gnupg/.+|\.docker/config\.json)", re.I | re.S)
@@ -56,9 +56,14 @@ def _first(name: str) -> str:
 def by_name(name: str) -> bool:
     """A template holds nothing yet. An older copy holds what the file held, and one of a template may be filled in."""
     name = name.strip()
-    if _TEMPLATE.fullmatch(name):
+    if without_template(name) != name or name.lower() == ".env.defaults":
         return False
     return bool(_HOLDS.fullmatch(_first(name)))
+
+
+def without_template(name: str) -> str:
+    """What a template is one of: `secrets.example.yaml` is one of `secrets.yaml`. Any other name stays as it is."""
+    return _TEMPLATE.sub("", name) or name
 
 
 def by_path(path: str) -> bool:

@@ -4,10 +4,10 @@
 the server does not have. It is there for the day on which a disk or a whole server is lost.
 
 ```sh
-harness copies write              # all projects that T3 knows here. Ends with 1 if something is not in the copy
+harness copies write              # all projects that T3 knows here. Ends with 1 if somebody has to look at something
 harness copies write PROJECT      # only this one, by a folder of it or the end of its name
 harness copies write --ask PROJECT  # ask its server first what it has by now. `--ask all` asks for each
-harness copies status             # how old the copy is, and how much is missing
+harness copies status             # how old the copy is, and what somebody has to look at
 ```
 
 **This is the first step.** The copy lies on the same machine, somebody has to start it, and no command brings a piece back
@@ -15,18 +15,26 @@ yet. Fetching it from another machine every night, bringing back and tidying up 
 
 ## What you read
 
-`LIST.txt` begins with one line: `Everything is in it.` or `3 things are not in it, see below.` Then come:
+The second line of `LIST.txt` says whether somebody has to do something: `Everything is in it.` or `3 things need a look`. What is
+not in the copy is in two groups, and they are never counted together:
 
-1. A line for each repository that lacks something, with the reasons counted: `214 pictures, 3 files over the limit`.
-2. The work, the newest first, with a line for each piece and below it what that piece lacks. Branches that lack nothing of
-   their own and have no folder stand together, by day or week. What many branches share is said once.
-3. What is no longer on the machine but still in the copy, and what the list can't see.
+| Group | What is in it |
+| --- | --- |
+| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a password that was cut out, a secret in a name, a text file that is in no commit yet and is therefore held back, a server that has moved on without a fetch here |
+| **Never goes in by rule** | pictures, PDFs, office files, archives, recordings, fonts, databases, other binary files, files named like a secret, and of a submodule all but its commit |
 
-What is no longer on the machine doesn't count in that first line, because nothing can complete it any more. If some of it lacks
-something, a sentence of its own says so at the top. Files that may hold a password are in the copy and count beside it, too.
+Of the first group the list names every reason. The second is one line with a number. Then come:
+
+1. The work, the newest first, with a line for each piece, the name of its text, and below it what that piece lacks. Branches that
+   nobody has to look at and that have no folder stand together, by day or week. What many branches share is said once.
+2. Old states that a project keeps, and what is no longer on the machine but still in the copy. Neither counts as the work of
+   today. If some of it needs a look, a sentence of its own says so at the top.
+3. What the list can't see, and what counted as the server.
+
+Files that may hold a password are in the copy and count beside all that.
 
 `MISSING.txt` beside it has the name of every single file that is not in the copy or not as it is, with the reason and the
-pieces that lack it.
+pieces that lack it. In each repository those that somebody has to look at stand first.
 
 Each piece of work has a text in `pieces/`: what it is about, the thread that works on it, its commits, its files, and the
 lines that changed. It says at the top whether it is complete.
@@ -43,7 +51,8 @@ lines that changed. It says at the top whether it is complete.
 
 A commit is finished only if it is in a lasting line of the server: its `main` or `master`, the lines in
 [`[migrations]`](migrations.md#settings), and those that the project names below. A local `main` never counts. Neither does a
-remote that is a folder or one of our own machines. If no server is known, everything is copied.
+remote that is a folder, this machine, or one of our own (`[machines.*]` and `[helpers.*]` in `host.toml`). If no server is known,
+everything is copied.
 
 What counts is what this machine knows of the server, and that is as old as its last `git fetch`. Work that has landed since then
 is copied as unfinished. So the list says at its end for each repository what counted and since when, and at its top for how many
@@ -51,16 +60,26 @@ the last news is older than two days. A fetch that brings nothing new leaves no 
 stands there. Two things make it newer:
 
 - `--ask PROJECT` asks the servers of that project where their lasting lines stand (`git ls-remote`). It fetches nothing and
-  never waits for a password. A commit that is not here can't count, so then the last fetch does. All servers together have 40
-  seconds. One that does not answer is named, and what was known still counts. **Without `--ask` nobody is asked.** Ask only
-  servers that this machine may ask.
-- `--at-server COMMIT` says of a commit that it is at the server, for a machine that knows none.
+  never waits for a password. All servers together have 40 seconds. One that does not answer is named, and what was known still
+  counts. **Without `--ask` nobody is asked.** Ask only servers that this machine may ask.
+- `--at-server COMMIT` says of a commit that it is at the server, for a machine that knows none. It takes the place of those that
+  were named before in the same repository, and `--at-server none` takes them back.
 
 Later runs remember both. An answer counts until a later answer or a later fetch, also if it was that the server has no such line.
-A commit that somebody names takes the place of those named before in the same repository.
+What somebody said counts until there is later news of the server itself.
 
-Every branch is copied, also one that has landed here or is inside another one. So is every stash, every folder without a
-branch, and work in the middle of a merge or rebase. A file that was staged and changed again is there in both versions.
+**If the server has moved a line on to a commit that is not here, that line is unknown.** The server may have dropped what it had
+before, and unknown never counts as finished. So what the line had at the last fetch is copied too, once for all branches. That
+can be a whole project. The list says so among what needs a look, and a `git fetch` there makes it small again.
+
+Every branch is copied, also one that has landed here or is inside another one. So is every stash, and work in the middle of a
+merge or rebase. A file that was staged and changed again is there in both versions.
+
+Of a branch the copy has its last state and not those in between. So a folder without a branch and an old state are pieces of their
+own as soon as they stand on another commit than the last one of a piece, also if a branch went on from there.
+
+**A submodule that is checked out** is a repository of its own in the copy, with its branches, stashes and open files. In the piece
+around it stands only the commit that it is on. A repository inside another one that is no submodule is named and not copied.
 
 What Git ignores isn't looked at. Repositories that no project in T3 knows are named if they lie beside one that is known, and
 not copied.
@@ -76,21 +95,29 @@ not copied.
 What stays out is named. The full lists of endings are in `copies_allowed.py`. An `sql` file goes in only if every statement in it
 defines something and brings no rows along.
 
+Every version of a file goes through the same questions, whether it is open, staged, committed or what stood there before: first its
+name, then its size, and only then what is in it. The lines that changed are worked out from what came through there. So a deleted
+`.env` shows nothing of what it held, and a file over the limit is not even read. A text shows at most 16 MB of such lines, or
+`piece_mb` if that is less, and says so where it stops. The files themselves are in the copy whole.
+
 - **Files whose name says that they hold a secret** stay out, whatever is in them and also from a commit: every `.env*`, keys,
-  sign-ins, `.ssh/`, `passwords.txt`, cookies and recordings of a browser, the history of a shell. The list is in `secret_files.py`.
+  sign-ins, `.ssh/`, `passwords.txt` or `api_credentials.json`, cookies and recordings of a browser, the history of a shell. So do
+  templates of them, because somebody may have filled one in. The list is in `secret_files.py`. A `tokens.json` stays out only if a
+  value in it can be a key, because many hold the colours of a design.
+- **A name, title or message that holds a password or key** is written without it everywhere, also in the names of the copy's own
+  files. A file with one in its path stays out and is named.
 - **A password or key inside a file is cut out**, and a note stands in its place. The rest of the file is there, and the piece
   says that it is not complete. What counts is what is certain in code too: tokens, whole private keys, and the password in an
   address or a command.
 - **A short password beside its name is not cut out**, as in `password = "Winter-26"`, or without quotes in a file of settings.
   Nearly all of them are inventions of a test. The list counts such files as `may hold a password`, and `MISSING.txt` names each.
-- Lines that changed are shown only if both the old and the new file have nothing to cut out.
 - Of a link only goes in where it leads to. Nobody follows it.
 
-When a rule here changes, the next run first looks at everything in the copy again: names, kinds and contents, also of work that
-is gone from the machine. What may no longer be there goes away, and the lists say so.
+When a rule here changes, the next run first looks at everything in the copy again: names, words, kinds and contents, also of work
+that is gone from the machine and what the last run wrote down. What may no longer be there goes away, and the lists say so.
 
 **The copy can hold clients' names and other private text from the code.** Only the owner's account can read its folder, and it
-must never lie in a repository: the command refuses that.
+must never lie in a repository, also in one without a checkout: the command refuses that.
 
 ## Settings
 
@@ -109,9 +136,14 @@ paths = ["contracts/**/*.json"]   # more files that the project wants in
 step. Until then the list names it as not confirmed.
 
 The copy lies in the state folder of the harness, in `copies-1/`. `--to FOLDER` takes another one, which has to be new or empty.
-With less than 20 GB free on its disk nothing more is copied, and the list says so.
+A link on the way to it counts as the folder that it leads to, and one inside the copy is refused. With less than 20 GB free on its
+disk nothing more is copied, and the list says so.
+
+A run that was cut off, also the very first one, goes on with the next call. A second one at the same moment hears that another
+is at work.
 
 ## What it costs
 
-Reading changes nothing in a repository. For each one Git is asked a fixed number of times, however many branches and files there
-are, and once more for each checkout. Only new versions of files are read: about 10 MB in a second.
+Reading changes nothing in a repository. For each one Git is asked a fixed number of times, however many files there are, twice more
+for each checkout, and once more for every 200 branches and for every 16 MB of changed text. Only new versions of files are read:
+about 10 MB in a second.

@@ -14,9 +14,11 @@ _HINTS = {
     "copies_folder_in_repository": "This folder lies in a Git repository. The copy holds work of all projects, so it lies beside them. "
     "Name another folder with --to.",
     "copies_folder_not_empty": "This folder holds other things. Name a new or an empty one with --to.",
+    "copies_folder_has_link": "A part of this copy is only a link to another place. Nothing was changed. Take the link away, or name "
+    "a new folder with --to.",
     "copies_form_changed": "This copy has the form of another version of the harness. Nothing was changed. Use that version, or "
     "name a new folder with --to.",
-    "copies_commit_unknown": "None of these projects has this commit.",
+    "copies_commit_unknown": "None of these projects has this commit. `--at-server none` stands alone.",
     "copies_project_unknown": "No project here has this name. Give a folder of it, or the end of its name as the list shows it.",
     "state_lock_busy": "Another run is at work.",
 }
@@ -30,7 +32,7 @@ def run(argv: Sequence[str]) -> int:
     write = what.add_parser(
         "write",
         allow_abbrev=False,
-        help="bring the copy up to date. It ends with 1 if something is not in it",
+        help="bring the copy up to date. It ends with 1 if somebody has to look at something",
     )
     write.add_argument(
         "project",
@@ -42,7 +44,8 @@ def run(argv: Sequence[str]) -> int:
         action="append",
         default=[],
         metavar="COMMIT",
-        help="a commit that is at the server, for a machine that does not know the server. Repeat for more",
+        help="a commit that is at the server, for a machine that does not know the server. It counts until the server itself says "
+        "something later. Repeat for more. `none` takes back what was said",
     )
     write.add_argument(
         "--ask",

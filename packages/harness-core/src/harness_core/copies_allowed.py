@@ -4,6 +4,7 @@ What somebody has committed is meant for the server and for all who work on the 
 lie reports, exports and files of clients that nobody meant for anyone else. Of what is in no commit, or only put aside, goes in
 what is on a list: programs, settings and plain documents. What stays out is named."""
 
+import functools
 import hashlib
 import re
 from collections.abc import Mapping
@@ -46,6 +47,8 @@ PART: Final = "160000"
 KIND: Final = "a kind that is never copied"
 LOOSE: Final = "a kind that goes in only from a commit"
 NAMED: Final = "its name says that it holds secrets"
+SAID: Final = "its name has a password or key in it"
+HINT: Final = "its name and its contents say that it may hold secrets"
 LARGE: Final = "that go in"
 FULL: Final = "leave room for"
 """How a reason ends why a file stays out."""
@@ -103,10 +106,13 @@ def validate(raw: Mapping[str, Any]) -> Settings:
 
 def why_not(path: str, mode: str, meant: bool) -> str:
     """Why a file must not go in, going by its path alone. Empty if it may. `meant` says that it is in a commit."""
+    if _tells(path):
+        return SAID
     parts = path.lower().split("/")
     name = parts[-1]
     # Here a template stays out too. Nobody misses it, and one that somebody has filled in is no template any more.
-    if secret_files.by_path(path) or any(
+    around, _, last = path.rpartition("/")
+    if secret_files.by_path(f"{around}/{secret_files.without_template(last)}") or any(
         one.startswith(".env") or one in _KEPT_OUT for one in parts
     ):
         return NAMED
@@ -121,14 +127,69 @@ def why_not(path: str, mode: str, meant: bool) -> str:
     return f"{ending or 'without an ending'}, {KIND if ending in NEVER else LOOSE}"
 
 
+@functools.lru_cache(1 << 16)
+def _tells(path: str) -> bool:
+    """Whether the path itself holds a secret. The same ones come again with every branch."""
+    return bool(in_words(path))
+
+
+def in_words(text: str) -> list[credential_text.Found]:
+    """Every secret in what somebody has written: a name, a path, a title or a message. Names are often made of several words
+    with `_` between them, so what follows one is looked at as if it stood alone."""
+    found = credential_text.find(text)
+    for one in _JOINED.finditer(text):
+        begin = one.end()
+        found += [
+            its._replace(start=begin, end=begin + its.end)
+            for its in credential_text.in_code(text[begin : begin + _NAME])
+            if not its.start
+        ]
+    return sorted(found)
+
+
+# No key is shorter, or has only small letters for so long.
+_JOINED: Final = re.compile(r"(?<=[^\W_])_(?=[\w-]{16})(?=[a-z_-]{0,40}[A-Z0-9])")
+_NAME: Final = 1_000
+"""Longer than any name of a file, and than nearly all keys."""
+
+
+def safe(text: str) -> str:
+    """What somebody has written, without what looks like a password. For sentences and names the whole rule for secrets
+    counts. Of a doubtful one it names only the beginning, so here the whole word goes."""
+    found = (
+        one if one.sure else one._replace(end=_WORD.match(text, one.end).end())  # pyright: ignore[reportOptionalMemberAccess]
+        for one in in_words(text)
+    )
+    return credential_text.without(text, credential_text.joined(found))
+
+
+_WORD: Final = re.compile(r"[^\s\"'`“”‘’<>()\[\]{},;|\\]*")
+
+
 def _ending(name: str) -> str:
     return name.rpartition(".")[2] if "." in name.lstrip(".") else ""
 
 
 def way(path: str) -> str:
-    """How the content of a file is read. The same words can be a program in one file and settings in another."""
-    ending = _ending(path.lower().rpartition("/")[2])
+    """How the content of a file is read. The same words can be a program in one file and settings in another. A `tokens.json`
+    holds what somebody signs in with, or the colours and sizes of a design."""
+    name = path.lower().rpartition("/")[2]
+    if _TOKENS.fullmatch(name):
+        return "tokens"
+    ending = _ending(name)
     return ending if ending == "sql" else "program" if ending in PROGRAMS else "text"
+
+
+_TOKENS: Final = re.compile(r"(.+[._-])?tokens?\.(ya?ml|json|toml|ini|conf)")
+_LONG: Final = re.compile(r"""[:=]\s*["']?([\w+/=-]{16,})""")
+
+
+def _signs_in(text: str) -> bool:
+    """Whether a file of tokens has a long value of letters and numbers. No colour and no size is one."""
+    return any(
+        any(map(str.isdigit, value)) and any(map(str.isalpha, value))
+        for value in _LONG.findall(text)
+    )
 
 
 def too_large(size: int, limit_mb: float) -> str:
@@ -151,6 +212,8 @@ def content(data: bytes, how: str) -> tuple[bytes, str]:
     found = credential_text.in_code(text)
     rest = credential_text.without(text, found)
     may = [MAY] if credential_text.perhaps(rest, how == "program") else []
+    if how == "tokens" and (found or may or _signs_in(text)):
+        return b"", HINT
     if not found:
         return data, "".join(may)
     kinds = ", ".join([*sorted({one.kind for one in found}), *may])
@@ -161,8 +224,12 @@ def content(data: bytes, how: str) -> tuple[bytes, str]:
 
 # What is no statement: comments, texts, and the bodies of functions between two dollar signs.
 _ASIDE: Final = re.compile(
-    r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|(?P<body>\$(?P<tag>\w*)\$.*?\$(?P=tag)\$)",
-    re.S,
+    r"--[^\n]*|/\*.*?\*/|(?<!\w)e'(?:[^'\\]|\\.|'')*'|(?P<text>'(?:[^']|'')*')|\"(?:[^\"]|\"\")*\"|(?P<body>\$(?P<tag>\w*)\$.*?\$(?P=tag)\$)",
+    re.S | re.I,
+)
+# Its body can stand between single signs too, or right behind it.
+_PROGRAM: Final = re.compile(
+    r"\bcreate\b(?:(?!\btrigger\b)[^;])*?\b(?:function|procedure)\b", re.I
 )
 _DEFINES: Final = re.compile(
     r"\s*(?:alter|analyze|begin|comment|commit|create|drop|end|grant|reindex|reset|revoke|set|start|vacuum)\b",
@@ -183,11 +250,13 @@ def only_defines(text: str) -> bool:
 
     def plain(found: re.Match[str]) -> str:
         nonlocal body
-        body = body or found["body"] is not None
+        # Whether a stroke before the sign ends a text or not is another thing in each database.
+        doubt = "\\'" in (found["text"] or "")
+        body = body or doubt or found["body"] is not None
         return " "
 
     rest = _ASIDE.sub(plain, text)
-    return not body and all(
+    return not (body or _PROGRAM.search(rest)) and all(
         _DEFINES.match(one) and not _ROWS.search(one)
         for one in rest.split(";")
         if one.strip()

@@ -7,7 +7,7 @@ import pytest
 from tests.test_credential_text import BODY, KEY
 
 from harness_core import copies_allowed, credential_text
-from harness_core.copies_allowed import CUT, LINK, MAY, NO_TEXT, PART
+from harness_core.copies_allowed import CUT, HINT, LINK, MAY, NO_TEXT, PART
 from harness_core.errors import HarnessError
 
 IN = """
@@ -23,6 +23,8 @@ OUT = "a.xlsx a.pdf a.png a.zip a.gz a.dump a.sqlite3 a.db a.docx a.woff2 a.mp4 
 SECRET = """
 .env .env.example dir/.env.local .env.d/a.py .envrc .ENV id_rsa a.pem secrets.yml .ssh/a.py home/.ssh/known.sh
 .aws/config.toml .gnupg/a.py x/.lead-instruments/run.py credentials.json
+passwords.json creds.json conf/credentials.yaml api_credentials.json db-passwords.toml app.secrets.conf secrets.prod.json
+prod.env.example secrets.yaml.example secrets.example.yaml credentials.json.sample prod.env.template .env.defaults
 """
 
 
@@ -54,6 +56,39 @@ def test_what_is_named_like_a_secret_stays_out(
     path: str, mode: str, meant: bool
 ) -> None:
     assert "its name says" in copies_allowed.why_not(path, mode, meant)
+
+
+def test_a_path_that_holds_a_secret_stays_out() -> None:
+    token = "ghp_" + "a1B2c3D4e5F6" * 3
+    for path in (f"{token}.py", f"a/{token}/b.py"):
+        for mode in ("100644", LINK, PART):
+            assert copies_allowed.why_not(path, mode, True) == copies_allowed.SAID
+    for path in ("docs/password.md", "token_refresh.py", "a" * 64 + ".py"):
+        assert not copies_allowed.why_not(path, "100644", True)
+
+
+@pytest.mark.parametrize(
+    ("text", "out"),
+    [
+        ('{"color": {"red": "#ff0000"}, "space-2": "0.5rem"}', False),
+        ('{"shadow": {"value": "0 1px 2px rgba(0, 0, 0, 0.05)"}}', False),
+        (
+            '{"font": "Inter, sans-serif", "ease": "cubic-bezier(0.4, 0, 0.2, 1)"}',
+            False,
+        ),
+        ('{"github": "a1b2c3d4e5f6a7b8c9d0"}', True),
+        ('{"family": "IBMPlexSansCondensedMedium"}', False),
+        ('{"token": "Winter-26"}', True),
+        ('{"db": "' + "postgres://shop:" + "winter@db.example/shop" + '"}', True),
+        ('{"key": "' + "ghp_" + "a1B2c3D4e5F6" * 3 + '"}', True),
+    ],
+)
+def test_a_file_of_tokens_goes_in_if_it_is_about_a_design(text: str, out: bool) -> None:
+    for path in ("tokens.json", "design/base.tokens.json", "token.yaml", "tokens.toml"):
+        how = copies_allowed.way(path)
+        found = copies_allowed.content(text.encode(), how)
+        assert found == ((b"", HINT) if out else (text.encode(), ""))
+    assert copies_allowed.way("tokens.css") == "program"
 
 
 def test_a_link_goes_in_as_where_it_leads_to_and_a_submodule_not_at_all() -> None:
@@ -146,6 +181,25 @@ def test_the_search_for_a_password_grows_with_the_text_and_no_faster() -> None:
             False,
         ),
         ("UPDATE a SET b = 'x';", False),
+        # A stroke before the sign ends the text in one database and not in another. Between them can lie anything.
+        ("COMMENT ON TABLE a IS E'it\\'s';", True),
+        ("COMMENT ON TABLE a IS E'\\'';\nCOPY b FROM stdin;\nkim\t1\n\\.\n--'", False),
+        (
+            "COMMENT ON TABLE a IS 'it\\'s';\nCOPY b FROM stdin;\nkim\t1\n\\.\n--'",
+            False,
+        ),
+        ("COMMENT ON TABLE a IS 'C:\\';", False),
+        # The body of a function can stand between single signs too, or behind BEGIN ATOMIC.
+        (
+            "CREATE FUNCTION f() RETURNS int AS 'INSERT INTO a VALUES (1)' LANGUAGE sql;",
+            False,
+        ),
+        (
+            "create or replace procedure p() language sql as 'insert into a values (1)';",
+            False,
+        ),
+        ("CREATE TRIGGER t AFTER INSERT ON a EXECUTE FUNCTION f();", True),
+        ("CREATE INDEX i ON a (b); COMMENT ON FUNCTION f IS 'x';", True),
         ("SELECT 1;", False),
         ("", True),
     ],
