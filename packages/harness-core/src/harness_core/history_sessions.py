@@ -290,6 +290,14 @@ def _rest(
 
 # --- Codex ---------------------------------------------------------------------------------------------------------
 
+# The kinds of item in a Codex session file, read or left out. One in neither list is counted as unread. What an agent told its
+# helper is in the helper's session, and what a review found is in the message that follows.
+_CODEX_READ: Final = frozenset({"AgentMessage", "Plan", "UserMessage"})
+_CODEX_OUT: Final = frozenset(
+    """CollabAgentToolCall CommandExecution ContextCompaction DynamicToolCall EnteredReviewMode
+    ExitedReviewMode Extension FileChange FunctionCallOutput ImageView McpToolCall Reasoning
+    SubAgentActivity WebSearch""".split()
+)
 # Most of a file is command output. Look at the start of a line before reading it whole.
 _ITEM: Final = re.compile(rb'"item":\{"type":"(\w+)"')
 _CODEX_WORDS: Final = (
@@ -339,9 +347,9 @@ class _Codex:
             return
         if found := _ITEM.search(raw, 0, 600):
             kind = found[1].decode()
-            if kind in rules.CODEX_OUT:
+            if kind in _CODEX_OUT:
                 return
-            if kind not in rules.CODEX_READ:
+            if kind not in _CODEX_READ:
                 self.session.unread += 1
                 return
         elif not any(word in raw for word in _CODEX_WORDS) and not (
@@ -391,7 +399,7 @@ class _Codex:
             self.add(origin, at, "Agent", _content(item.get("content")))
         elif kind == "Plan":
             self.add(origin, at, "Plan", words_of(item.get("text")))
-        elif kind not in rules.CODEX_OUT:
+        elif kind not in _CODEX_OUT:
             self.session.unread += 1
 
     def message(self, at: str, body: dict[str, Any]) -> None:

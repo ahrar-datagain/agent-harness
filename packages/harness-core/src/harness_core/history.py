@@ -346,7 +346,8 @@ class _Run:
         for child, parent in history_t3.children().items():
             _note(state.helpers, child, [parent])
         jobs = [
-            _Job(tid, _revision(rev)) for tid, rev in history_t3.revisions().items()
+            _Job(tid, _revision("t3", rev))
+            for tid, rev in history_t3.revisions().items()
         ]
         # Somebody deleted the threads of these sessions in T3, and nobody wants them back. T3 knows them without their files.
         deleted: set[str] = set()
@@ -360,7 +361,8 @@ class _Run:
             live = [tid for tid, gone in links.items() if not gone]
             if links and not live:
                 continue
-            rev = _revision([history_sessions.mark(source), sorted(links.items())])
+            of = [history_sessions.mark(source), sorted(links.items())]
+            rev = _revision(sid.partition(":")[0], of)
             jobs.append(_Job(sid, rev, source, live))
         self.here |= {job.key for job in jobs}
         self.files = self.days.walk()
@@ -520,8 +522,9 @@ class _Run:
                 state.read.pop(key, None)
 
 
-def _revision(of: object) -> str:
-    return key_of(json.dumps([history_rules.VERSION, of]))
+def _revision(name: str, of: object) -> str:
+    """``name`` is the program that the source comes from."""
+    return key_of(json.dumps([history_rules.VERSIONS[name], of]))
 
 
 def _drop(state: State, key: str) -> None:

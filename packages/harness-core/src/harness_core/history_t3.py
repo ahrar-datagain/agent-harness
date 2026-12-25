@@ -40,6 +40,8 @@ from harness_core.history_text import (
 
 __all__ = [
     "ATTACHMENT_ONLY",
+    "ITEMS_OUT",
+    "ITEMS_READ",
     "batches",
     "children",
     "known_sessions",
@@ -57,6 +59,23 @@ _SUBAGENT_ANSWER: Final = "answered in a subagent thread; T3 does not record by 
 _THREADS_AT_ONCE: Final = 100
 _MESSAGES_AT_ONCE: Final = 2000
 _REVISIONS_AT_ONCE: Final = 500
+
+# T3's items hold more than was said. These are read for the words they carry. Questions, approvals and the results of
+# subagents are read from tables of their own, where the answers are.
+ITEMS_READ: Final = (
+    "handoff_request",
+    "link_request",
+    "proposed_plan",
+    "secret_request",
+)
+# These are left out: command output and contents, changed files, which Git has, reasoning, and T3's own notes about the
+# run. The words of `assistant_message` and `user_message` are in the message table. A type in neither list is counted as unread, never ignored.
+ITEMS_OUT: Final = tuple(
+    """approval_request assistant_message checkpoint command_execution compaction dynamic_tool error
+    feedback_request file_change file_search handoff notification reasoning run_interrupt_request
+    run_interrupt_result subagent system_notice thread_created todo_list user_input_request user_message
+    web_search""".split()
+)
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
@@ -168,13 +187,13 @@ _CARRIED: Final = f"""
              ELSE {_json("i", "label", "reason", "continuationPrompt", "secretStatus", "linkStatus", "handoffStatus")}
            END
       FROM json_each(?1) k CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = k.value AND i.type IN ({_quoted(history_rules.ITEMS_READ)})
+     WHERE i.thread_id = k.value AND i.type IN ({_quoted(ITEMS_READ)})
 """
 _KINDS: Final = f"""
     SELECT i.thread_id, count(*)
       FROM json_each(?1) k CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
      WHERE i.thread_id = k.value
-       AND i.type NOT IN ({_quoted((*history_rules.ITEMS_READ, *history_rules.ITEMS_OUT))})
+       AND i.type NOT IN ({_quoted((*ITEMS_READ, *ITEMS_OUT))})
      GROUP BY i.thread_id
 """
 # Which sessions of Codex and Claude T3 knows, by their own ids, and whether the thread is deleted.

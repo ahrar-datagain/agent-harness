@@ -642,7 +642,7 @@ def test_a_later_version_of_the_rules_is_work_by_itself(
     host.say("t1", "Go.")
     host.item("t1", "song", text="la la")
     host.run()
-    monkeypatch.setattr(history_rules, "VERSION", "another")
+    monkeypatch.setitem(history_rules.VERSIONS, "t3", "another")
     assert host.run().read == 1 and host.run().read == 0
 
 

@@ -189,6 +189,8 @@ source is gone could come back in the clear. Bring back a good copy. If there is
 source had named that is gone is not known any more.
 
 When a new version of the harness knows more kinds of secrets, the next run goes through all files once.
+When it takes other words from a source or compares them in another way, the next run reads the sources again:
+only those of T3, Codex or Claude if just the part for that one changed, otherwise all.
 
 ## What goes in
 
