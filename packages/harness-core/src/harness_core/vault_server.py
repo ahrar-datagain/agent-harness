@@ -260,7 +260,10 @@ def _on(conf: paths.HarnessPaths, name: str, script: str) -> str:
     """Run this on a machine, or here if it is this one. A value goes in with it and stands in no command."""
     call = ["sh", "-s"]
     if name and name != neighbours.name_here(conf.state):
-        there = machines.reach(machines.load(conf)[name])
+        known = machines.load(conf)
+        if name not in known:
+            raise no("server_machine_silent", machine=name)
+        there = machines.reach(known[name])
         call = [*there.reach, there.shell or "sh -s"]
     try:
         ran = subprocess.run(call, input=f"cd\n{script}\n", capture_output=True, text=True, timeout=60)  # fmt: skip
@@ -455,18 +458,14 @@ def up(conf: paths.HarnessPaths, copies: str, key: str, let_in: str = "", *, bac
     private = _private() if known else ""
     if back:
         there = lying[copies]
-        # From now on no older vault answers after a start, also if this is cut off.
-        _names(conf, (copies, key), since, vault_rules.here(conf))
-        try:
-            token = yield from _brought(conf, kept, private, key, copies, there.copies if there else [], aside)  # fmt: skip
-        except HarnessError:
-            _names(conf, (copies, key), begun, on)
-            raise
+        token = yield from _brought(conf, kept, private, key, copies, there.copies if there else [], aside)  # fmt: skip
     else:
         if said := _set_up(conf, kept, private, ""):
             yield said
         token = _opened(kept, here)
     kept.do("sh", "-c", 'echo "$1" >"$0/ready.new"; mv "$0/ready.new" "$0/ready"', str(kept.at), str(since))  # fmt: skip
+    # Only now, or the present vault would close for one that never opened. And before the first sign-in goes out, so that nobody
+    # asks this one while another still answers after a start.
     _names(conf, (copies, key), since, vault_rules.here(conf))
     # Nobody would know of a second place with all values.
     kept.do("rm", "-rf", *(f"{kept.at}/before{one}" for one in ("/key", "/admin", "")))
@@ -665,7 +664,7 @@ def _set_up(conf: paths.HarnessPaths, kept: Kept, private: str, given: str) -> s
         words = {"ROOT": str(int(root)), "AT": at, "UNIT": str(unit / "harness-vault-server.service"), "GROUP": str(os.getgid()), "WHO": getpass.getuser()}  # fmt: skip
         words |= {"VERSION": VERSION, "PROGRAM": str(_program(kept, folder)), "CONFIG": config, "TEXT": text}  # fmt: skip
         env = [f"{name}={value}" for name, value in words.items()]
-        ran = subprocess.run([*(["sudo", "-n"] if root else []), "env", *env, "bash", "-c", _SET_UP], input=given or "\n", capture_output=True, text=True, timeout=120)  # fmt: skip
+        ran = subprocess.run([*(["sudo", "-n"] if root else []), "env", *env, "bash", "-c", _SET_UP], input=given or "\n", capture_output=True, text=True, timeout=600)  # fmt: skip
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if ran.returncode:
@@ -788,7 +787,7 @@ def tend(conf: paths.HarnessPaths, *, copy: bool = False, before: str = "") -> N
                 kept.do(*kept.ctl, "reload", UNIT)
             said = cast(Row, files.read_state(mine, default={}))
             runs = not subprocess.run([*kept.ctl, "is-active", "-q", UNIT]).returncode
-            on, sure = _present(conf, said, kept.since, tries=1 if runs else 12)
+            on, sure = _present(conf, said, kept, tries=1 if runs else 12)
             if on:
                 kept.do(*kept.ctl, "stop", UNIT)
                 raise no("server_older", machine=on)
@@ -811,18 +810,20 @@ def _alone(conf: paths.HarnessPaths) -> AbstractContextManager[None]:
     return files.exclusive_lock(folder / "tend.lock", timeout_s=300)
 
 
-def _present(conf: paths.HarnessPaths, said: Row, since: int, tries: int) -> tuple[str, bool]:  # fmt: skip
+def _present(conf: paths.HarnessPaths, said: Row, kept: Kept, tries: int) -> tuple[str, bool]:  # fmt: skip
     """Where a later vault is, if there is one, and whether another machine says that this is the present one."""
     where = [one for one in (said["copies"], said["key"]) if one]
     for n in range(tries):
-        time.sleep(5 * bool(n))  # The network can come later than this.
+        # After a start the network can come later than this, and so can the space of the vault, without which nobody knows its age.
+        time.sleep(5 * bool(n))
+        since = kept.since
         there = [one.whose for one in map(partial(_look, conf), where) if one]
         begun, on = max(there, default=(0, ""))
-        if begun > since:
+        if begun > since > 0:
             return on, False
         if begun == since > 0 or not where:
             return "", True
-        if there:
+        if there and since:
             break
     return "", False
 
