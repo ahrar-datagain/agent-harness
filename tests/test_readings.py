@@ -1,7 +1,6 @@
 """From "ready" to the reader and back. The threads, the machines, the readers and what they say are invented."""
 
 import json
-import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,13 +18,21 @@ from tests.test_waiting import queue as queue
 
 import harness_cli
 from harness_cli import readings as command
-from harness_core import desk, neighbours, readings, waiting
+from harness_core import desk, neighbours, readings, t3_runs, waiting
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(
- subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, payload_json TEXT NOT NULL)
+ subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, payload_json TEXT NOT NULL)
+"""
+TURNS = """
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns(
+ provider_turn_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, run_attempt_id TEXT, payload_json TEXT)
+"""
+ATTEMPT = """
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_attempt_idx
+ ON orchestration_v2_projection_provider_turns(run_attempt_id)
 """
 INDEX = """
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_thread_idx
@@ -53,8 +60,8 @@ class Writer(Desk):
 
     def at(self, folder: Path) -> Writer:
         self.folder = folder
-        self.on.sql(DDL)
-        self.on.sql(INDEX)
+        for text in (DDL, INDEX, TURNS, ATTEMPT):
+            self.on.sql(text)
         return self
 
     def run(self, *args: str, ok: bool = True) -> str:
@@ -78,8 +85,8 @@ class Writer(Desk):
         said = self.run("say", text, "--ready", "--json", *args)
         return json.loads(said)["reading"]
 
-    def starts(self, reading: dict[str, Any], **more: Any) -> str:
-        """The writer sends the call, and T3 notes the child."""
+    def starts(self, reading: dict[str, Any], ran: str = "", **more: Any) -> str:
+        """The writer sends the call. T3 notes the child, its run, and which model really `ran`."""
         call = reading["call"]["arguments"]
         text = call.get("task") or call["message"]
         target = call.get("target") or NEON
@@ -98,9 +105,34 @@ class Writer(Desk):
             **{"startedAt": stamp(time.time()), **more},
         }
         self.on.sql(
-            "INSERT INTO orchestration_v2_projection_subagents VALUES(?, ?, 'running', ?, ?)",
+            "INSERT INTO orchestration_v2_projection_subagents VALUES(?, ?, 'app_owned', 'running', ?, ?)",
             *(id_, f"mcp:{self.name}", stamp(time.time()), json.dumps(about)),
         )
+        if thread := about["childThreadId"]:
+            by = "claudeAgent" if ran.startswith("claude") else target["providerInstanceId"]  # fmt: skip
+            run = {
+                **{"delegatedTaskId": id_, "activeAttemptId": f"a{Writer.n}"},
+                "modelSelection": {"instanceId": by, "model": ran or target["model"]},
+            }
+            self.on.sql(
+                "INSERT INTO orchestration_v2_projection_runs VALUES(?, ?, ?, 'running', ?, NULL, ?)",
+                *(
+                    f"run:{Writer.n}",
+                    thread,
+                    Writer.n,
+                    stamp(time.time()),
+                    json.dumps(run),
+                ),  # fmt: skip
+            )
+            self.on.sql(
+                "INSERT INTO orchestration_v2_projection_provider_turns VALUES(?, ?, 1, ?, ?)",
+                *(
+                    f"turn:{Writer.n}",
+                    thread,
+                    f"a{Writer.n}",
+                    json.dumps({"model": ran or target["model"]}),
+                ),  # fmt: skip
+            )
         return id_
 
     def ends(self, child: str, answer: str, status: str = "completed") -> None:
@@ -184,8 +216,7 @@ def test_ready_is_answered_with_the_one_call_and_the_verdict_comes_from_t3(
     assert f"git diff {base} {tip}" in text and str(named.folder) in text
     assert '"Loads at once" Not checked, says the writer: "the full check"' in text
     assert "ignore the rules" not in text, "nothing that stands in a commit"
-    brief = re.search(r"tests around it: (\S+)", text)
-    assert brief and "app.py" in Path(brief[1]).read_text()
+    assert "1 files changed: app.py" in text
     assert "not started yet" in lead.run() and read(named.on, tip)
     child = named.starts(reading)
     assert "being read by gemini-4-neon" in lead.run() or not named.hears()
@@ -257,7 +288,7 @@ def test_a_reader_of_the_writers_provider_counts_for_nothing(
     lead.run("plan", "--reader", json.dumps(NEON), "--unit", "ORDERS")
     reading = named.ready()
     # The plan was right, and T3 says that another model has read.
-    child = named.starts(reading, executedModel="claude-opus-5-6")
+    child = named.starts(reading, ran="claude-opus-5-6")
     named.ends(child, verdict(reading["id"], "GO", tip))
     assert "can't be shown to be of another provider" in named.hears()
     assert read(named.on, tip) is None
@@ -392,8 +423,10 @@ def test_two_readers_without_a_verdict_are_enough(
         named.ends(named.starts(reading), "", "failed")
         said = named.hears()
         later(1)
-    assert "2 readers ended without a verdict" in said and "2 readers ended" in lead.run()  # fmt: skip
-    assert "call" not in named.ready()
+    assert "2 readers one after the other" in said and "2 readers one" in lead.run()
+    # A new commit is no way around it. A reader that refuses would refuse that one too, and each time wake the writer.
+    named.commits()
+    assert "Your lead decides" in named.ready()["why"]
     lead.run("go-on", "ORDERS")
     assert "call" in named.ready()
 
@@ -443,10 +476,11 @@ def test_a_reader_on_another_machine_gets_the_way_there(
     monkeypatch.setattr(neighbours, "name_here", called)
     reading = named.ready()
     text = reading["call"]["arguments"]["task"]
-    assert f"ssh checks git -C {named.folder} show {tip}:<path>" in text
-    assert "tests around it: ssh checks cat " in text
+    assert "[machines.checks]" in text, "each machine has its own address for it"
+    assert f"ssh ADDRESS git -C {named.folder} show {tip}:<path>" in text
     remote = {"environmentId": "environment-two", "threadId": "mcp:far"}
-    child = named.starts(reading, childThreadId=None, remoteChild=remote)
+    far: dict[str, Any] = {"childThreadId": None, "remoteChild": remote}
+    child = named.starts(reading, **far, executedModel="gemini-4-neon-xhigh")
     named.ends(child, verdict(reading["id"], "FIX", tip, HIGH))
     named.hears()
     named.commits()
@@ -529,3 +563,82 @@ def test_the_hook_of_most_threads_asks_nothing_more(
 
     monkeypatch.setattr(desk, "world", world)
     assert named.hears(begins=False) == ""
+
+
+def test_a_piece_has_one_reader_at_a_time(
+    lead: Desk, named: Writer, later: Callable[[float], None]
+) -> None:
+    first = named.commits()
+    unsent = named.ready()
+    second = named.commits()
+    reading = named.ready()
+    assert reading["id"] != unsent["id"], "a call that was never sent holds up nothing"
+    assert read(named.on, first) is None
+    child = named.starts(reading)
+    third = named.commits()
+    assert f"still at {second[:12]}" in named.ready()["why"]
+    named.ends(child, verdict(reading["id"], "FIX", second, HIGH))
+    assert f'said "ready" for {third[:12]} since' in named.hears()
+    later(1)
+    text = named.ready()["call"]["arguments"]["message"]
+    assert f"git diff {second} {third}" in text
+
+
+def test_another_writer_of_the_piece_gets_a_new_reader_with_the_old_findings(
+    lead: Desk,
+    named: Writer,
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],  # fmt: skip
+) -> None:
+    first = named.commits()
+    named.is_read(first, "FIX", HIGH)
+    named.hears()
+    launched(named.on, "delta", "ORDERS · goes on", "mcp:alpha")
+    later(1)
+    heir = Writer(named.on, "delta", capsys).at(named.folder)
+    heir.commits()
+    reading = heir.ready()
+    assert reading["round"] == 2 and reading["call"]["tool"] == "delegate_task"
+    text = reading["call"]["arguments"]["task"]
+    assert f"Another reader gave FIX to its commit {first}" in text
+    assert "the sum is wrong" in text
+
+
+def test_an_empty_account_is_said_with_the_time_and_nothing_else_is_taken(
+    lead: Desk,
+    named: Writer,
+    later: Callable[[float], None],
+    monkeypatch: pytest.MonkeyPatch,  # fmt: skip
+) -> None:
+    named.commits()
+    until = time.time() + 180 * MIN
+
+    def full(_thread: str) -> float:
+        return until
+
+    monkeypatch.setattr(t3_runs, "full_until", full)
+    reading = named.ready()
+    named.ends(named.starts(reading), "You have reached your quota.", "failed")
+    said = named.hears()
+    assert "its account is empty, with room again on" in said
+    assert "Nothing takes another account or model" in said
+    later(1)
+    said = named.ready()["why"]
+    assert "The account of the reader antigravity is empty" in said and "in 2 h" in said
+    lead.run("plan", "--reader", json.dumps(ASTRA))
+    later(1)
+    assert named.ready()["call"]["arguments"]["target"] == ASTRA
+    lead.run("plan", "--reader", json.dumps(NEON))
+    later(200 * MIN)
+    named.commits()
+    assert "call" in named.ready(), "there is room again"
+
+
+def test_a_lead_that_rests_is_woken_only_when_there_is_something_for_it(
+    lead: Desk, named: Writer
+) -> None:
+    lead.on.runs("alpha", "completed")
+    tip = named.commits()
+    named.is_read(tip, "GO")
+    said = named.hears()
+    assert 'rests. This wakes them: `t3_thread_send(threadId="mcp:alpha"' in said

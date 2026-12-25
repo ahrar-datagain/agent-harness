@@ -4,7 +4,7 @@
 import argparse
 import json
 import os
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
@@ -16,13 +16,13 @@ from harness_core import (
     neighbours,
     own_changes,
     parity,
-    paths,
-    radar,
     readings,
     t3_runs,
+    threads,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import Repository
 from harness_core.leak.review import WorkspaceScan
 from harness_core.neighbours import Row
 from harness_core.readings import Piece, Reading, Step
@@ -30,6 +30,7 @@ from harness_core.threads import Address
 
 type Said = tuple[Row, list[str]]
 
+NAMES: Final = 30
 ANYBODY: Final = ("stop", "go-on")
 """These also work in a shell without a thread, so that a person can say them. They then count for all."""
 
@@ -117,14 +118,16 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]  # fmt: skip
     runs = [one for one in its.readings if one.state == readings.OPEN and one.began]
     runs = [one for one in runs if its.stopped(its.world.now(one.lead), one.unit)]
+    if runs and whose:
+        out.append("A reader that runs is ended in T3, by the thread that is called `reading` and its ID, or by its writer:")  # fmt: skip
     for one in runs:
         to = its.world.now(one.writer)
-        said = f"{one.unit}: its reader {one.model} has run for {neighbours.since(now - one.when)}. Only its writer can end it"  # fmt: skip
+        said = f"{one.unit}: its reader, reading {one.id}, has run for {neighbours.since(now - one.when)}. Among agents only its writer can end it"  # fmt: skip
         if desk.state_of(its.world, to) in desk.WORKS:
-            out.append(f"{said}, and reads that at the next step.")
+            out.append(f"{said}, who reads that at the next step.")
         else:
             wakes = desk.message(its.world, to, f"The reading of {one.unit} was stopped. End its reader.")  # fmt: skip
-            out.append(f"{said}, and rests. This wakes them: {wakes}")
+            out.append(f"{said}, who rests. This wakes them: {wakes}")
     return {"ok": True, "units": units, "running": [one.id for one in runs]}, out
 
 
@@ -187,36 +190,57 @@ def _silent(state: Path, lead: Address, here: str, now: float) -> str:
     return f"Nobody here has heard from your lead's machine {long}, so nobody knows whether it was stopped. No reader begins."  # fmt: skip
 
 
-def _brief(repo: Path, piece: Piece, step: Step, by: tuple[str, str]) -> str:
-    """What `harness consult` writes about these files. It is also the check that nothing secret goes out, and that this
-    repository allows this reader."""
-    start = step.before.tip if step.before and step.before.tip in piece.older else piece.base  # fmt: skip
+def _around(repo: Path, piece: Piece, step: Step, by: tuple[str, str]) -> Piece:
+    """The same piece with what the reader should look at besides. Before that it is made sure that nothing secret goes out,
+    and that this repository allows this reader.
+
+    `harness consult` writes its brief for work that is not committed yet: of a commit it would show the beginning of each
+    file and not the difference. So only what it finds around the files goes along, and the reader asks Git for the rest."""
+    last = step.before or step.earlier
+    start = last.tip if last and last.tip in piece.older else piece.base
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, piece.tip)  # fmt: skip
-    names = [name for one in raw.split(b"\0") if one and (repo / (name := os.fsdecode(one))).exists()]  # fmt: skip
-    who = step.target["providerInstanceId"]
-    try:
-        with workspace_policy.command_scope():
-            packet = consult.build_consult_packet(
-                *(paths.resolve(), repo, radar.current_actor()),
-                raw_paths=names or ["."],
+    names = [os.fsdecode(one) for one in raw.split(b"\0") if one]
+    there = [name for name in names if (repo / name).exists()]
+    scan, who = WorkspaceScan(), step.target["providerInstanceId"]
+    with workspace_policy.command_scope():
+        try:
+            pick = consult.pick_reviewer_target(
+                repo,
                 author_provider=by[0],
                 author_model=by[1],
                 prefer_provider=who,
-                ruleset=WorkspaceScan().ruleset(repo),
+                target_paths=names,
             )
-    except consult.ReviewerUnavailable as exc:
-        raise desk.No(exc.code, f"No reader begins: {exc.hint}") from None
-    if hits := packet["leak_hits"]:
-        places = ", ".join(f"{hit['path']}:{hit['line']}" for hit in hits[:5])
-        raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan` says what.")  # fmt: skip
-    allowed = packet["selection"]["target"]
-    if any(allowed[key] != step.target[key] for key in ("providerInstanceId", "model")):
-        raise desk.No("reading_not_allowed", f"No reader begins: the plan names {_who(step.target)}, and this repository's review policy gives {_who(allowed)} for these files.")  # fmt: skip
-    return str(packet["brief"])
+        except consult.ReviewerUnavailable as exc:
+            raise desk.No(exc.code, f"No reader begins: {exc.hint}") from None
+        allowed = pick["target"]
+        if any(allowed[key] != step.target[key] for key in ("providerInstanceId", "model")):  # fmt: skip
+            raise desk.No("reading_not_allowed", f"No reader begins: the plan names {_who(step.target)}, and this repository's review policy gives {_who(allowed)} for these files.")  # fmt: skip
+        rules = scan.ruleset(repo)
+        if hits := scan.range_hits(Repository.at(repo), f"{start}..{piece.tip}", ruleset=rules):  # fmt: skip
+            places = ", ".join(dict.fromkeys(f"{hit.path}:{hit.line}" for hit in hits[:5]))  # fmt: skip
+            raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {start[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
+        policy = consult.load_policy(repo)
+        found = consult.gather_review_context(repo, there, ruleset=rules, max_doc_chars=0)  # fmt: skip
+    risky = consult.match_high_risk_paths(names, policy)
+    around = (
+        (f"{len(names)} files changed", names),
+        ("Of these the most critical", risky),
+        ("Read first how the repository is built", [found["primary_architecture_doc"]]),
+        ("Files that name what was changed", found["callers"]),
+        ("Tests that belong to it", found["mapped_tests"]),
+    )
+    return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around))
+
+
+def _few(names: Sequence[str]) -> tuple[str, ...]:
+    """As many names as help. A name can hold anything, so each is one line without quotes."""
+    clean = [threads.one_line(name, 200) for name in names[:NAMES] if name]
+    return (*clean, *([f"and {len(names) - NAMES} more"] if len(names) > NAMES else []))
 
 
 def _saved(state: Path, id_: str) -> Path:
-    return readings.briefs(state) / f"{id_}.json"
+    return readings.calls(state) / f"{id_}.json"
 
 
 def _shown(call: Row) -> str:
@@ -252,7 +276,7 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
         return {"why": "published"}, ["This commit is published already, so no reader begins."]  # fmt: skip
     piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
     by = _author(mine[1], now)
-    step = readings.next_step(its, mine, lead, unit, piece, by)
+    step = readings.next_step(its, mine, lead, unit, piece, by, now)
     if one := step.reading:
         own = its.world.now(one.writer) == mine and one.writer[0] == mine[0]
         if one.state == readings.OPEN and not one.began and own:
@@ -266,29 +290,24 @@ def ready(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: f
     called = neighbours.name_here(state) if there else ""
     if there and not called:
         return {"why": "way"}, ["The reader is on another machine, and none of them has said how it reaches this one. So no reader begins. `harness machines` shows who knows whom."]  # fmt: skip
-    brief = _brief(repo, piece, step, by)
-    since = its.renewed(lead, unit)
-    before = its.piece(mine, lead, unit, piece.repo, piece.older)
-    round_ = readings.rounds([one for one in before if one.when > since]) + 1
-    id_, free = readings.reserve(state, mine, lead, unit, piece, step, round_, by, its.renewed(lead, unit, plans=False), now)  # fmt: skip
+    piece = _around(repo, piece, step, by)
+    given_up = its.renewed(lead, unit, plans=False)
+    id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, given_up, now)  # fmt: skip
     if not free:
         return {"id": id_, "why": "taken"}, ["Somebody else has just asked for a reader of this commit. One is enough."]  # fmt: skip
     try:
-        folder = readings.briefs(state)
-        files.ensure_private_dir(folder, base=state)
-        at = folder / f"{id_}.md"
-        files.atomic_write(at, brief.encode(), durable=False)
-        text = readings.task(id_, unit, piece, step, None if step.before else at, called)  # fmt: skip
-        call = readings.call(id_, unit, round_, step, text, mine[0])
+        files.ensure_private_dir(readings.calls(state), base=state)
+        text = readings.task(id_, unit, piece, step, called)
+        call = readings.call(id_, unit, step, text, mine[0])
         files.atomic_write(_saved(state, id_), json.dumps(call).encode(), durable=False)
     except BaseException:
         readings.leave(state, id_)
         raise
-    out = [f"Now it needs its reader, round {round_} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
+    out = [f"Now it needs its reader, round {step.round} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
     out.append("The verdict comes to you. Your lead sees it on the desk.")
     if edits := sum(state_ != "??" for state_, _ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
-    return {"id": id_, "round": round_, "call": call}, out
+    return {"id": id_, "round": step.round, "call": call}, out
 
 
 def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float, start: str) -> Said:  # fmt: skip
