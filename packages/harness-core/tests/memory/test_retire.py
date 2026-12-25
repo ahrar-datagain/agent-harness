@@ -1,12 +1,13 @@
 """Saying of one note that it no longer holds. Every note is invented."""
 
+import json
 import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -54,7 +55,8 @@ def test_a_note_is_retired_and_taken_back_and_its_file_is_never_touched(
         assert not retire.put(store, "plan.md", was)  # it was retired already
         assert past(config, store) == ["plan.md"]
         (mark,) = marks(store)
-        assert mark.stat().st_size == 0 and mark.stat().st_mode & 0o777 == 0o600
+        assert mark.stat().st_mode & 0o777 == 0o600
+        assert retire.record(json.loads(mark.read_text())) == retire.Record()
         assert retire.take(store, "plan.md", was)
         assert not retire.take(store, "plan.md", was)
         assert past(config, store) == [] and not marks(store)
@@ -120,6 +122,22 @@ def test_one_caller_takes_it_back_where_every_deletion_succeeds(
     assert past(config, store) == [] and not marks(store)
 
 
+def test_one_that_somebody_else_takes_back_at_that_moment_is_no_fault(
+    store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    was = sha(store, "plan.md")
+    assert retire.put(store, "plan.md", was)
+    inside = cast(Any, retire)
+    read, mine = inside._read, marks(store)[0]
+
+    def late(where: int, name: str) -> Any:
+        mine.unlink()
+        return read(where, name)
+
+    monkeypatch.setattr(retire, "_read", late)
+    assert not retire.take(store, "plan.md", was) and not marks(store)
+
+
 def test_what_a_killed_command_leaves_is_no_mark_and_goes_with_the_next_one(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
@@ -157,7 +175,21 @@ def test_somebody_else_may_delete_what_is_left_first(
     assert retire.take(store, "plan.md", was) and not marks(store)
 
 
-def test_only_its_own_empty_file_is_ever_removed(store: stores.Store) -> None:
+def test_what_stands_in_a_mark_is_only_shown_as_far_as_it_fits_a_line() -> None:
+    said = {"by": "claude", "environment": "e-1", "thread": "mcp:1", "machine": "one"}
+    found = retire.record({**said, "why": "It is\x1b[31m over", "later": 1})
+    assert found and found.why == "It is [31m over" and found.thread == "mcp:1"
+    assert found.said == " by claude on one, because: It is [31m over"
+    # What could end the command that is made of an address is no address.
+    odd = retire.record({**said, "why": "", "thread": '1", x="'})
+    assert odd and not odd.thread and not odd.environment
+    many: list[object] = [7, [], {}, {**said, "why": 7}, {**said, "why": "x" * 401}]
+    for wrong in many:
+        assert retire.record(wrong) is None
+    assert retire.Record().said == ""
+
+
+def test_only_its_own_file_is_ever_removed(store: stores.Store) -> None:
     was = sha(store, "plan.md")
     retire.put(store, "plan.md", was)
     (mark,) = marks(store)

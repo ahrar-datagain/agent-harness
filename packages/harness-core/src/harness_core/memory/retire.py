@@ -1,24 +1,26 @@
 """Say of one note that it no longer holds, and take that back.
 
-No note is moved, changed or deleted. What is kept is one empty file for each version of a note that somebody retired, in
+No note is moved, changed or deleted. What is kept is one small file for each version of a note that somebody retired, in
 `folders.MARKS` below the notes. Its name is the digest of the note's path and of everything in it. So it is about exactly
-what somebody retired: a note that is saved again says something else and is current again. To take it back the harness
-removes its own empty file, and nothing else.
+what somebody retired: a note that is saved again says something else and is current again. In it stands who did that, on which
+machine and why, so that a wrong one can be found. Those of an older harness are empty. To take it back the harness removes
+its own file, and nothing else.
 
 Whoever loses such a file sees a note too many, never one too few.
 """
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import secrets
 import stat
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple, cast
 
-from harness_core import paths
+from harness_core import files, neighbours, paths
 from harness_core.errors import HarnessError
 from harness_core.memory import folders, notes, sharing, stores
 
@@ -26,21 +28,86 @@ _TAKEN: Final = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}")
 """A mark that somebody took back, by the name it has until it is deleted. It is no mark any more."""
 
 
+MOST: Final = 200
+"""So many characters may a reason have."""
+_FILE_MOST: Final = 4096
+
+
+class Record(NamedTuple):
+    """Who has retired a note, and why. When is the time of the file. All of it is empty where nobody wrote it down."""
+
+    by: str = ""
+    """The program, as `stores.caller` calls it."""
+    environment: str = ""
+    thread: str = ""
+    """The address of a thread of T3."""
+    machine: str = ""
+    why: str = ""
+
+    @property
+    def said(self) -> str:
+        """All but the address, for the end of a sentence."""
+        by = "a person at a terminal" if self.by == "shell" else self.by
+        out = f" by {by}" if by else ""
+        out += f" on {self.machine}" if self.machine else ""
+        return out + (f", because: {self.why}" if self.why else "")
+
+
+def record(said: object) -> Record | None:
+    """What a file or another machine says of it, made fit for a line. None if that is something else."""
+    if not isinstance(said, dict):
+        return None
+    row = cast(dict[str, object], said)
+    texts = [row.get(key) for key in Record._fields]
+    if not all(isinstance(one, str) and len(one) <= 2 * MOST for one in texts):
+        return None
+    found = Record(*(notes.plain(str(one)) for one in texts))
+    if not all(map(neighbours.ADDRESS.fullmatch, (found.environment, found.thread))):
+        found = found._replace(environment="", thread="")
+    return found
+
+
+def reason(text: str) -> str:
+    """Refuse a reason that could not be shown in a line. It is read by every agent that finds the note."""
+    if not text or text != text.strip() or not text.isprintable() or len(text) > MOST:
+        raise HarnessError("memory_reason_invalid", detail={"max": MOST})
+    if notes.credential_lines(text):
+        raise HarnessError("memory_reason_has_credential")
+    return text
+
+
 def mark(rel: str, sha: str) -> str:
     """The name of the file that says: this note, with this content, is retired."""
     return hashlib.sha256(os.fsencode(rel) + b"\0" + sha.encode()).hexdigest()
 
 
-def put(store: stores.Store, rel: str, sha: str) -> bool:
-    """Retire this version. ``False`` if it was retired already, by whomever."""
-    with folders.opened(store) as top, folders.marks(top) as where:
+def text(said: Record) -> bytes:
+    return json.dumps(said._asdict(), ensure_ascii=False).encode()
+
+
+def put(store: stores.Store, rel: str, sha: str, said: Record | None = None) -> bool:
+    """Retire this version. ``False`` if it was retired already, by whomever. Of several at once one wins, and what stands in
+    the file is all from that one."""
+    with folders.opened(store) as top, folders.marks(top):
+        path = store.folder / folders.AREA / folders.MARKS / mark(rel, sha)
+        return files.atomic_write(path, text(said or Record()), replace=False)
+
+
+def read(top: int, name: str) -> Record:
+    """What stands in a mark. Nothing, if somebody else has written there: the note is retired all the same."""
+    with folders.below(top, f"{folders.AREA}/{folders.MARKS}") as where:
+        return (where is not None and _read(where, name)) or Record()
+
+
+def _read(where: int, name: str) -> Record | None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    with contextlib.suppress(OSError, ValueError):
+        fd = os.open(name, flags, dir_fd=where)
         try:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-            os.close(os.open(mark(rel, sha), flags, 0o600, dir_fd=where))
-        except FileExistsError:
-            return False
-        os.fsync(where)
-    return True
+            return record(json.loads(os.read(fd, _FILE_MOST)))
+        finally:
+            os.close(fd)
+    return None
 
 
 def take(store: stores.Store, rel: str, sha: str) -> bool:
@@ -56,7 +123,7 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
         if where is None:
             return False
         try:
-            if not _empty(where, name):
+            if not _ours(where, name):
                 raise HarnessError("memory_mark_not_ours")
             mine = f"{name}.{secrets.token_hex(8)}"
             os.rename(name, mine, src_dir_fd=where, dst_dir_fd=where)
@@ -64,17 +131,23 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
             return False
         for taken in filter(_TAKEN.fullmatch, os.listdir(where)):
             with contextlib.suppress(FileNotFoundError):
-                if _empty(where, taken):
-                    # harness: allow-private-unlink The harness's own mark. It is empty, and the note it is about stays.
+                if _ours(where, taken):
+                    # harness: allow-private-unlink The harness's own mark. The note it is about stays.
                     os.unlink(taken, dir_fd=where)
         os.fsync(where)
     return True
 
 
-def _empty(where: int, name: str) -> bool:
-    """Whether it is as the harness made it."""
+def _ours(where: int, name: str) -> bool:
+    """Whether it is as the harness made it. An older one made it empty."""
     info = os.stat(name, dir_fd=where, follow_symlinks=False)
-    return stat.S_ISREG(info.st_mode) and not info.st_size
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    if not info.st_size or _read(where, name) is not None:
+        return True
+    # If somebody has taken it away since, that is what counts.
+    os.stat(name, dir_fd=where, follow_symlinks=False)
+    return False
 
 
 def inside(

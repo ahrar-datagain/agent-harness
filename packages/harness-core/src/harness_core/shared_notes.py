@@ -11,7 +11,8 @@ It is never changed piece by piece. All that comes is collected first, a new fol
 one from then on. So whoever asks gets one whole state, whatever breaks off and whenever.
 
 Whether a note was recorded, and what became of the one that it replaces, is read from the finished copy, where everybody else
-here will read it too. So the first answer, a second one after a break, and `find` all say the same.
+here will read it too. So the first answer, a second one after a break, and `find` all say the same. It is the same for a note
+that somebody retires from here, or takes that back.
 
 The process that sends the commits asks every few minutes while an agent works. Nobody waits for it, but for whoever records a
 note.
@@ -64,11 +65,18 @@ _STATE: Final = "state-"
 _DRAFT: Final = ("name", "description", "type", "body")
 _OLD: Final = ("replaces", "seen")
 """The note that it takes over from, and the number of the text that its writer has seen of that one."""
+_RETIRES: Final = ("name", "seen", "back", "by", "environment", "thread", "why")
+"""The note, the number of its text as it was seen, whether that is taken back, and what `retire.Record` says. On which machine
+it was is not asked: the place knows who has come."""
 _SHA: Final = re.compile(r"[0-9a-f]{64}")
 _CODE: Final = re.compile(r"[a-z]+(_[a-z]+)+")
 
 
 # --- at the place -----------------------------------------------------------------------------------------------------
+
+
+class Nothing(No):
+    """The place did not answer before anything was asked of it. So it is certain that nothing has changed there."""
 
 
 class _Note(NamedTuple):
@@ -92,7 +100,7 @@ def give(config: paths.HarnessPaths) -> int:
             raise No("its harness has another version of this")
         # Whoever is not in `[machines]` here gets nothing, and nobody gets it by an exception.
         who = shared.caller(config, asked)
-        said, data = _answer(config, *_question(asked))
+        said, data = _answer(config, who, *_question(asked))
     except No as no:
         said = shared.refusal(no)
     except (HarnessError, OSError, ValueError) as exc:
@@ -112,16 +120,24 @@ def give(config: paths.HarnessPaths) -> int:
     return 0
 
 
-def _question(asked: Row) -> tuple[set[str], dict[str, str]]:
-    """The numbers of the texts that the other machine has, and the note that it wants to have recorded, if any."""
-    have, add = _texts(asked.get("have")), cast(object, asked.get("add"))
-    if have is None or add is not None and not isinstance(add, dict):
+def _question(asked: Row) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """The numbers of the texts that the other machine has, and the note that it wants to have recorded or retired, if any."""
+    have = _texts(asked.get("have"))
+    if have is None:
         raise No("the question can't be read")
-    draft = cast(dict[str, object], add or {})
-    said = _texts([*draft.values()])
-    if said is None or draft and draft.keys() != {*_DRAFT, *_OLD}:
+    add = _form(asked.get("add"), (*_DRAFT, *_OLD))
+    return {*have}, add, _form(asked.get("retire"), _RETIRES)
+
+
+def _form(said: object, keys: Collection[str]) -> dict[str, str]:
+    """What was filled in, if it was exactly this form. Nothing if nobody has sent one."""
+    if said is None:
+        return {}
+    rows = cast(dict[str, object], said) if isinstance(said, dict) else {}
+    texts = _texts([*rows.values()])
+    if texts is None or rows.keys() != {*keys}:
         raise No("the question can't be read")
-    return {*have}, dict(zip(draft, said, strict=True))
+    return dict(zip(rows, texts, strict=True))
 
 
 def _texts(said: object) -> list[str] | None:
@@ -133,11 +149,22 @@ def _texts(said: object) -> list[str] | None:
 
 
 def _answer(
-    config: paths.HarnessPaths, have: Collection[str], add: Mapping[str, str]
+    config: paths.HarnessPaths,
+    who: str,
+    have: Collection[str],
+    add: Mapping[str, str],
+    retires: Mapping[str, str],
 ) -> tuple[Row, bytes]:
     said: Row = {"added": _add(config, add)} if add else {}
+    if retires:
+        said["retired"] = _retire(config, who, retires)
     store, screen = stores.machine_store(config), sharing.Screen(config)
-    fit, stay = _fit(ask.look(config, store, screen=screen), screen)
+    looked = ask.look(config, store, screen=screen)
+    fit, stay = _fit(looked, screen)
+    # Beside the notes and not in them: a machine with an older harness takes no more than it knows there.
+    rels = {one.rel for one in fit if one.retired is not None}
+    marks = {x.rel: x.record._asdict() for x in looked.notes if x.rel in rels}
+    said["marks"] = marks
     sends, data = list[str](), bytearray()
     lacks = [one for one in fit if one.sha not in have]
     if lacks:
@@ -199,13 +226,45 @@ def _add(config: paths.HarnessPaths, said: Mapping[str, str]) -> Row:
         replaces, seen = (said[key] for key in _OLD)
         write.add(config, store, draft, replaces=replaces, seen=seen)
     except HarnessError as exc:
-        if exc.code == "memory_private_list_required":
-            raise No("it has no private list to screen it with") from None
-        if not exc.code.startswith("memory_"):
-            raise  # Its detail can be about the list.
-        shown = {key: exc.detail[key] for key in ("in", "line") if key in exc.detail}
-        return {"code": exc.code, "detail": shown}
+        return _refused(exc)
     return done
+
+
+def _refused(exc: HarnessError) -> Row:
+    """What another machine hears of it."""
+    if exc.code == "memory_private_list_required":
+        raise No("it has no private list to screen it with") from None
+    if not exc.code.startswith("memory_"):
+        raise exc  # Its detail can be about the list.
+    shown = {key: exc.detail[key] for key in ("in", "line") if key in exc.detail}
+    return {"code": exc.code, "detail": shown}
+
+
+def _retire(config: paths.HarnessPaths, who: str, said: Mapping[str, str]) -> Row:
+    """Retire what another machine has seen, or take that back. If the note says something else by now, nothing happens."""
+    store = stores.machine_store(config)
+    try:
+        stores.usable(store)
+        rel, file = retire.inside(config, store, said["name"])
+        if file.sha != said["seen"]:
+            raise HarnessError("memory_note_changed")
+        if said["back"]:
+            return {"changed": retire.take(store, rel, file.sha)}
+        why = reason(config, said["why"])
+        record = retire.record({**said, "machine": who, "why": why})
+        return {"changed": retire.put(store, rel, file.sha, record)}
+    except HarnessError as exc:
+        return _refused(exc)
+
+
+def reason(config: paths.HarnessPaths, why: str) -> str:
+    """Every machine shows it with the note. So the private list counts for it as well."""
+    rules = sharing.rules(config)
+    if rules is None:
+        raise HarnessError("memory_private_list_required")
+    if sharing.named(rules, retire.reason(why)):
+        raise HarnessError("memory_reason_not_shareable")
+    return why
 
 
 def reached(
@@ -265,18 +324,54 @@ def send(
     return write.outcome(config, store, name, bool(replaces)), added["again"]
 
 
+def fresh(config: paths.HarnessPaths, place: Place) -> None:
+    """An ordinary visit before something is asked of the place. If it does not answer, `Nothing` is raised."""
+    try:
+        visit(config, place, wait=WAIT_S)
+    except No as no:
+        raise Nothing(str(no)) from None
+
+
+def retire_there(
+    config: paths.HarnessPaths,
+    place: Place,
+    rel: str,
+    sha: str,
+    said: retire.Record,
+    *,
+    back: bool,
+) -> bool:
+    """Have the place retire this text of this note, or take that back. ``False`` if it was so already. What holds then stands
+    in the copy. After a `No` nobody knows whether it was done, and the same can be asked again."""
+    form = said._asdict() | {"name": rel, "seen": sha, "back": "yes" if back else ""}
+    asks = {key: form[key] for key in _RETIRES}
+    done: Row | None = visit(config, place, wait=WAIT_S, retires=asks)["retired"]
+    if done is None:
+        raise HarnessError("memory_place_too_old", detail={"machine": place.name})
+    if code := done.get("code"):
+        raise HarnessError(code, detail=done["detail"])
+    return done["changed"]
+
+
 def visit(
-    config: paths.HarnessPaths, place: Place, *, wait: float, add: Row | None = None
+    config: paths.HarnessPaths,
+    place: Place,
+    *,
+    wait: float,
+    add: Row | None = None,
+    retires: Row | None = None,
 ) -> Row:
-    """Ask the place which notes hold, and make the copy say the same. With `add` it records that one first."""
+    """Ask the place which notes hold, and make the copy say the same. With `add` it records that one first, and with
+    `retires` it does that first."""
     top = config.ensure_state_dir(stores.copy_folder(config).parent)
+    asks = {"add": add, "retire": retires}
     with files.exclusive_lock(top / "visit.lock", timeout_s=wait):
         try:
             try:
-                return _visit(config, top, place, add)
+                return _visit(config, top, place, asks)
             except Again:
                 # The place has only now left on this machine by what it is known.
-                return _visit(config, top, place, add)
+                return _visit(config, top, place, asks)
         except (No, HarnessError, OSError) as exc:
             why = shared.plain(exc) if isinstance(exc, No) else _kind(exc)
             row = {"tried": time.time(), "why": why}
@@ -284,22 +379,24 @@ def visit(
             raise
 
 
-def _visit(config: paths.HarnessPaths, top: Path, place: Place, add: Row | None) -> Row:
+def _visit(
+    config: paths.HarnessPaths, top: Path, place: Place, asks: Mapping[str, Row | None]
+) -> Row:
     here = _here(stores.copy_store(config))
     coming = config.ensure_state_dir(top / _NEXT)
     texts = {sha: path for path, sha, _ in here.values()} | _came(coming)
-    added: Row = {}
+    done: Row = {"added": {}, "retired": None}
     while True:
         with line_to(place, "notes") as line:
-            question = {"v": VERSION, "have": sorted(texts), "add": add}
-            said = _checked(heard(line, config, place, question), bool(add))
+            question = {"v": VERSION, "have": sorted(texts), **asks}
+            said = _checked(heard(line, config, place, question), asks)
             new = _bring(line, said["sends"], coming)
             if said["more"] and new.keys() <= texts.keys():
                 raise No("it says that there is more, and sends nothing new")
             texts |= new
-            added |= said.get("added", {})
+            done |= {key: said[key] for key in done.keys() & said.keys()}
             if said["more"]:
-                add = None
+                asks = {}
                 continue
             if any(one.sha not in texts for one in said["notes"].values()):
                 raise No("it has not sent all that it says it has")
@@ -309,11 +406,12 @@ def _visit(config: paths.HarnessPaths, top: Path, place: Place, add: Row | None)
             with suppress(No, BrokenPipeError):
                 shared.say(line.stdin.fileno(), {"kept": True})
                 shared.hear(line.stdout.fileno())
-            return said | {"added": added}
+            return said | done
 
 
-def _checked(said: Row, added: bool) -> Row:
-    """The answer, if all of it has the form that `_answer` and `_add` write."""
+def _checked(said: Row, asks: Mapping[str, Row | None]) -> Row:
+    """The answer, if all of it has the form that `_answer` writes. One with an older harness says nothing of what it does not
+    know: neither who has retired a note, nor whether it did so now."""
     try:
         found = {one.rel: one for one in (_Note(*row) for row in said["notes"])}
         for one in found.values():
@@ -326,15 +424,23 @@ def _checked(said: Row, added: bool) -> Row:
             if not good or any(type(x) is not int or x < 0 for x in numbers):
                 raise ValueError
         sends = [found[rel] for rel in said["sends"]]
-        row = {"notes": found, "sends": sends, "at": float(said["at"])}
+        row: Row = {"notes": found, "sends": sends, "at": float(said["at"])}
         row |= {"stay": int(said["stay"]), "more": bool(said["more"])}
-        return row | ({"added": _outcome(said["added"])} if added else {})
+        marks = {rel: retire.record(x) for rel, x in said.get("marks", {}).items()}
+        if None in marks.values() or not marks.keys() <= found.keys():
+            raise ValueError
+        row["marks"] = marks
+        if asks.get("add"):
+            row["added"] = _outcome(said["added"])
+        if asks.get("retire") and "retired" in said:
+            row["retired"] = _outcome(said["retired"])
+        return row
     except KeyError, TypeError, ValueError, AttributeError:
         raise No("its answer can't be read") from None
 
 
 def _outcome(said: Row) -> Row:
-    """Whether the note that was sent is there now, or why not."""
+    """Whether the note that was sent is there now, whether one was retired, or why not."""
     if code := said.get("code"):
         where: Row = said["detail"]
         shown = {"in": shared.plain(where["in"])} if "in" in where else {}
@@ -342,6 +448,8 @@ def _outcome(said: Row) -> Row:
         if not _CODE.fullmatch(code):
             raise ValueError
         return {"code": code, "detail": shown}
+    if "changed" in said:
+        return {"changed": bool(said["changed"])}
     if not _plain(said["name"]):
         raise ValueError
     return {"name": said["name"], "again": bool(said["again"])}
@@ -424,10 +532,14 @@ def _switch(
     row: Row = {"from": place.name, "at": now, "tried": now, "why": ""}
     row |= {"screened": said["at"], "stay": said["stay"]}
     row |= {"notes": [[*one] for one in there.values()], "in": last.get("in", "")}
+    marks: dict[str, retire.Record] = said["marks"]
+    row["marks"] = {rel: one._asdict() for rel, one in marks.items()}
     was = top / row["in"] if row["in"] else None
-    if not was or last["notes"] != row["notes"] or not _is_so(was, there, here):
+    same = all(last.get(key) == row[key] for key in ("notes", "marks"))
+    if not was or not same or not _is_so(was, there, here):
         new = config.ensure_state_dir(top / f"{_STATE}{token_hex(8)}")
-        _make(new, was, {rel for rel, *_ in last.get("notes", ())}, there, here, texts)
+        ours = {rel for rel, *_ in last.get("notes", ())}
+        _make(new, was, ours, there, marks, here, texts)
         row["in"] = new.name
         if was and was.is_dir():
             # From now on it counts how long nobody new has come to it.
@@ -462,6 +574,7 @@ def _make(
     was: Path | None,
     ours: Collection[str],
     there: Mapping[str, _Note],
+    marks: Mapping[str, retire.Record],
     here: Mapping[str, tuple[Path, str, int]],
     texts: Mapping[str, Path],
 ) -> None:
@@ -482,8 +595,11 @@ def _make(
         files.open_dir_below(new, base=new) as opened,
         folders.marks(cast(int, opened)) as where,
     ):
+        said = {retire.mark(rel, there[rel].sha): one for rel, one in marks.items()}
         for mark, at in _marks(there).items():
-            os.close(os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=where))
+            fd = os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=where)
+            files.write_all(fd, retire.text(said.get(mark, retire.Record())))
+            os.close(fd)
             os.utime(mark, ns=(at, at), dir_fd=where)
         os.fsync(where)
         os.fsync(cast(int, opened))

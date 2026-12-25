@@ -708,11 +708,13 @@ def test_one_note_is_retired_by_its_name_and_taken_back(
     lines = out.splitlines()
     assert code == 0 and lines[0] == f"1. project  2020-09-13  {path}"
     today = {notes.utc_date(int(at)) for at in (time.time(), time.time() - 60)}
-    assert lines[1].removeprefix("   retired on ") in today
+    who = " by claude"
+    assert lines[1].removeprefix("   retired on ").removesuffix(who) in today
     assert "read them as history" in lines[-1]
     assert "ask without --archived" in run(capsys, "find", "--archived", "outside")[1]
     code, out, _ = run(capsys, "status")
     assert "no longer current: 0 replaced, 1 retired, 0 over by" in out
+    assert f"{who}: {path}\n" in out
     assert "its line(s) 2 lead to notes that are no longer current" in out
     code, out, err = run(capsys, "retire", "release-steps", "--back")
     assert (code, out, err) == (0, f"taken back: {path}. It is current\n", "")
@@ -726,6 +728,8 @@ def test_one_note_is_retired_by_its_name_and_taken_back(
     code, _, err = run(capsys, "retire", "no-such-note")
     assert code == 1 and "memory_note_not_found" in err
     assert harness_cli.main(["memory", "retire"]) == 2
+    both = ["memory", "retire", "release-steps", "--back", "--reason", "x"]
+    assert harness_cli.main(both) == 2
     world.readers("claude", "shell")
     world.be("codex")
     for argv in (("retire", "release-steps"), ("retire", "release-steps", "--back")):
@@ -939,9 +943,9 @@ def test_no_other_note_names_one_that_is_withheld(
         ("find", "northwind", "--scope", "machine"),
         ("find", "northwind", "--scope", "machine", "--json"),
         ("status", "--json"),
-        ("retire", old),
+        ("retire", old, "--reason", "It is over"),
         ("retire", old, "--back"),
-        ("retire", old, "--json"),
+        ("retire", old, "--json", "--reason", "It is over"),
         ("find", "northwind", "--archived"),
     ):
         code, out, err = run(capsys, *argv)

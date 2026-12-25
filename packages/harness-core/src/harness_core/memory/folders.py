@@ -21,7 +21,7 @@ from harness_core.memory.stores import Store
 AREA: Final = ".harness"
 """The harness's own corner of a folder of notes. Nothing in it is a note."""
 MARKS: Final = "retired"
-"""In that corner: one empty file for each version of a note that somebody retired by name (`retire`)."""
+"""In that corner: one small file for each version of a note that somebody retired by name (`retire`)."""
 _MARK: Final = re.compile(r"[0-9a-f]{64}")
 
 type Signature = tuple[int, int, int, int]

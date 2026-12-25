@@ -55,6 +55,13 @@ def hits(
     )
 
 
+def named(ruleset: leak.Ruleset, text: str) -> bool:
+    """Whether a sentence names something from the private list."""
+    from harness_core import leak
+
+    return bool(leak.scan_text(ruleset, text, path="note").hits)
+
+
 class Screen:
     """Which machine-wide notes may be given now. The private list is read once, and only if there is a note to screen."""
 
@@ -72,6 +79,10 @@ class Screen:
             return False
         return not hits(self._rules, rel, data, note)
 
+    def says(self, text: str) -> bool:
+        """Whether a sentence about a note may be given."""
+        return self._rules is not None and not named(self._rules, text)
+
 
 class Vouched:
     """Which notes of a copy may be given: those that the machine which keeps them has screened, as they were then. It has
@@ -84,6 +95,10 @@ class Vouched:
 
     def passes(self, rel: str, data: bytes, note: notes.Note) -> bool:
         return (rel, hashlib.sha256(data).hexdigest()) in self._vouched
+
+    def says(self, text: str) -> bool:
+        """It has come from there, and only with what may be given."""
+        return True
 
 
 def screen(config: paths.HarnessPaths, store: stores.Store) -> Screen | Vouched:

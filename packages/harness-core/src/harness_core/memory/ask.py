@@ -55,6 +55,8 @@ class Seen:
     run: str = ""
     """The run that moved it into the old archive. Such a note no longer holds."""
     retired_at: int | None = None
+    record: retire.Record = retire.Record()
+    """Who has retired it, and why."""
     replaces: Seen | None = None
     replaced_by: list[Seen] = field(default_factory=list["Seen"])
     """The notes that took over from it. More than one stand side by side."""
@@ -179,6 +181,12 @@ def look(
             found.steady = found.listing == folders.listing(top)
             if found.steady:
                 break
+        marks = {rel: retire.mark(rel, file.sha) for rel, file in files.items() if file}
+        records = {
+            rel: retire.read(top, name)
+            for rel, name in marks.items()
+            if name in found.listing.marks
+        }
     for rel, file in files.items():
         if file is None:
             found.unread += 1
@@ -193,6 +201,9 @@ def look(
         note = read.note
         if not file.whole:
             note = notes.Note(note.name, note.description, note.type, note.heading, "")
+        record = records.get(rel, retire.Record())
+        if store.scope == "machine" and record.why and not screen.says(record.why):
+            record = record._replace(why="")
         found.notes.append(
             Seen(
                 store,
@@ -206,6 +217,7 @@ def look(
                 read.labelled,
                 read.supersedes,
                 run,
+                record=record,
             )
         )
     _settle(found)

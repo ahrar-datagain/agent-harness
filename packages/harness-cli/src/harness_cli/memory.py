@@ -42,6 +42,9 @@ if TYPE_CHECKING:
     from harness_core import shared
 
 LIMIT_MAX: Final = 50
+_LAST: Final = 3
+"""So many of the notes that were retired last does `status` name."""
+_ARRIVES: Final = "The other machines get it within 5 minutes where an agent works, else when the next one starts there."
 MANY: Final = 3_000
 """Notes in one workspace from which on `status` says that every question takes seconds."""
 _TO_OPEN: Final = (
@@ -88,11 +91,11 @@ _HINTS: Final = {
     ),
     "memory_note_withheld": (
         "That machine has recorded the note, but holds it back from all others: its private list or its harness is another "
-        "one by now. Retire it there."
+        "one by now. So nobody gets it, and nothing has to be taken back."
     ),
     "memory_note_elsewhere": (
-        "This is a copy of a note that another machine keeps for all. Retire it there. From here a new note can take over "
-        "from it: harness memory add --scope machine --replaces NOTE"
+        "This is a copy of a note that another machine has kept for all, and none is set here for that any more. So nothing "
+        "was retired. docs/memory.md says how one is set."
     ),
     "memory_note_not_shareable": (
         "The note does not pass the leak scan with the private list at the place given, so it cannot be machine-wide. Record it in the project, or take the finding out."
@@ -115,7 +118,21 @@ _HINTS: Final = {
         "A note's name is letters, digits, dots, hyphens and underscores, starts with a letter or digit, and is "
         "the file's name without .md."
     ),
-    "memory_mark_not_ours": "The file that marks this note as retired is not the harness's empty one. Nothing was changed.",
+    "memory_mark_not_ours": "The file that marks this note as retired is not the harness's own. Nothing was changed.",
+    "memory_reason_missing": (
+        "A machine-wide note goes to every agent on every machine, so say in a few words why it no longer holds: "
+        "--reason TEXT. Nothing was retired."
+    ),
+    "memory_reason_invalid": f"A reason is one line of at most {retire.MOST} characters. Nothing was retired.",
+    "memory_reason_has_credential": (
+        "The reason looks as if it held a credential, and every agent would read it. Nothing was retired."
+    ),
+    "memory_reason_not_shareable": (
+        "The reason names something from the private list, and it would go to every machine. Nothing was retired."
+    ),
+    "memory_place_too_old": (
+        "The harness of that machine is too old to retire a note from here, so nothing was retired. Update it there first."
+    ),
     "memory_corner_unusable": "There is something else in place of the folder .harness in the notes folder.",
 }
 _PAST: Final = (
@@ -316,13 +333,17 @@ def _why(hit: ask.Hit, question: ask.Question) -> tuple[list[str], list[str], st
     return parts, has, said or "newest"
 
 
+def _gone(seen: ask.Seen) -> str:
+    return f"retired on {_day(seen.retired_at or 0)}{seen.record.said}"
+
+
 def _standing(seen: ask.Seen) -> tuple[str, str]:
     """Whether a note still holds, in one word and as a sentence."""
     if seen.replaced_by:
         names = ", ".join(str(one.path) for one in seen.replaced_by)
         return "replaced", f"replaced by {names}"
     if seen.retired_at is not None:
-        return "retired", f"retired on {_day(seen.retired_at)}"
+        return "retired", _gone(seen)
     if seen.labelled:
         return "labelled", "its author says that it is over"
     if seen.run:
@@ -332,9 +353,19 @@ def _standing(seen: ask.Seen) -> tuple[str, str]:
     return "current", ""
 
 
+def _asks_back(seen: ask.Seen) -> list[str]:
+    """How to reach whoever has retired a note."""
+    if not seen.record.thread:
+        return []
+    from harness_core import neighbours
+
+    way = neighbours.send(seen.record.environment, seen.record.thread)
+    return [f"whoever retired it can be asked: {way}"]
+
+
 def _remarks(seen: ask.Seen) -> list[str]:
     """What a reader of this one note has to know about others."""
-    out: list[str] = []
+    out = _asks_back(seen)
     old = seen.replaces
     if old and len(old.replaced_by) > 1:
         others = ", ".join(str(o.path) for o in old.replaced_by if o is not seen)
@@ -379,6 +410,7 @@ def _item(
         "description": seen.note.description,
         "last_changed": _day(seen.at),
         "standing": standing,
+        "retired": seen.record._asdict() if seen.retired_at is not None else None,
         "replaced_by": [str(one.path) for one in seen.replaced_by],
         "took_over_from": hit.via.rel if hit.via else None,
         "why": reason,
@@ -592,6 +624,12 @@ def _describe(folder: ask.Folder) -> dict[str, Any]:
         "unopened": folder.listing.unopened,
         "links_not_followed": folder.listing.linked,
         "not_markdown": folder.listing.other,
+        # So that whoever misses a note sees at once who has retired it, without words to ask for.
+        "retired_last": [
+            {"path": str(one.path), "said": _gone(one), **one.record._asdict()}
+            for one in sorted(seen, key=lambda one: one.retired_at or 0, reverse=True)
+            if one.retired_at is not None
+        ][:_LAST],
         "took_over_from_nothing": [
             {"path": str(one.path), "says": one.unmet} for one in seen if one.unmet
         ],
@@ -646,6 +684,7 @@ def _store_lines(info: dict[str, Any]) -> list[str]:
         f"  not opened (credential-looking names): {info['unopened']}; links not followed: "
         f"{info['links_not_followed']}; not Markdown: {info['not_markdown']}",
     ]
+    out += [f"  {row['said']}: {row['path']}" for row in info["retired_last"]]
     if info["unreadable"]:
         out.append(f"  WARNING: {info['unreadable']} could not be read")
     if info["changing"]:
@@ -857,7 +896,7 @@ def _add(args: argparse.Namespace) -> int:
     if old:
         lines.append(
             f"replaced: {old}. It stays there and is no longer given as current. To take that back: "
-            f"harness memory retire {draft.name}"
+            f"harness memory retire {draft.name}{' --reason WHY' * machine}"
         )
     if beside:
         lines.append(
@@ -868,7 +907,7 @@ def _add(args: argparse.Namespace) -> int:
     elif code:
         lines.append(
             "not replaced: one of the two notes was changed in the same moment. If what the old one says now should go "
-            f"too: harness memory retire {shlex.quote(args.replaces)}"
+            f"too: harness memory retire {shlex.quote(args.replaces)}{' --reason WHY' * machine}"
         )
     lines += _points_said(target, points)
     if written.left_out:
@@ -910,10 +949,13 @@ def _send(
     first = "was recorded already" if again else "recorded"
     lines = [
         f"{first}: {said.path}  (machine-wide, kept on {place.name})",
-        "The other machines get it within 5 minutes where an agent works, else when the next one starts there.",
+        _ARRIVES,
     ]
     if old:
-        lines.append(f"replaced: {old}. It is no longer given as current anywhere")
+        lines.append(
+            f"replaced: {old}. It is no longer given as current anywhere. To take that back: "
+            f"harness memory retire {draft.name} --reason WHY"
+        )
     if beside:
         lines.append(
             f"note: {', '.join(beside)} had already taken over from it. All of them are current"
@@ -941,9 +983,52 @@ def _named(reach: Reach, given: str) -> tuple[stores.Store, str]:
         raise HarnessError("memory_note_ambiguous", detail={"count": len(here)})
     if not here:
         raise HarnessError("memory_note_not_found", detail={"reason": why})
-    if origin := here[0][0].origin:
-        raise HarnessError("memory_note_elsewhere", detail={"machine": origin.name})
     return here[0]
+
+
+def _record(
+    args: argparse.Namespace, reach: Reach, store: stores.Store
+) -> retire.Record:
+    """Who retires a note, from where and why. What may not be said as a reason goes nowhere."""
+    from harness_core import neighbours, shared_notes, threads
+
+    if args.back:
+        return retire.Record()
+    if store.scope == "machine" and not args.reason:
+        raise HarnessError("memory_reason_missing")
+    if args.reason:
+        retire.reason(args.reason)
+    if store.scope == "machine" and not store.origin:
+        shared_notes.reason(reach.config, args.reason)
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    at = (threads.machine(), thread) if thread else ("", "")
+    here = neighbours.name_here(reach.config.state)
+    return retire.Record(stores.caller(), *at, here, args.reason)
+
+
+@contextlib.contextmanager
+def _answers(place: shared.Place, back: bool) -> Generator[None]:
+    """Say what is known if the machine that keeps the notes of all does not answer. That is never a success."""
+    from harness_core import shared, shared_notes
+
+    what = "taken back" if back else "retired"
+    try:
+        yield
+        return
+    except shared_notes.Nothing as no:
+        why, known = no, f"So nothing was {what}"
+    except shared.No as no:
+        why = no
+        known = f"So nobody knows whether the note was {what}. The same command says it"
+    print(
+        f"memory: {place.name} keeps the notes of all machines, and can't be asked: {why}. {known}. Run it again later.",
+        file=sys.stderr,
+    )
+    raise HarnessError("memory_place_no_answer")
+
+
+def _current(looked: ask.Folder) -> dict[tuple[str, str], bool]:
+    return {(one.rel, one.sha): one.current for one in looked.notes}
 
 
 def _retire(args: argparse.Namespace) -> int:
@@ -954,13 +1039,33 @@ def _retire(args: argparse.Namespace) -> int:
     with _hinted(reach.config):
         store, rel = _named(reach, args.note)
         looked = ask.look(reach.config, store)
-        before = {(one.rel, one.sha): one.current for one in looked.notes}
+        before = _current(looked)
         sha = next((one.sha for one in looked.notes if one.rel == rel), "")
         changed = False
         if sha:
             # Nothing else is ever touched, and nothing is taken back: a mark is about one text of one note. What is said is
             # what holds afterwards, with whatever others did in the meantime.
-            changed = (retire.take if args.back else retire.put)(store, rel, sha)
+            said, back = _record(args, reach, store), args.back
+            if store.origin:
+                from harness_core import shared_notes
+
+                if not (place := _place(reach.config)):
+                    machine = {"machine": store.origin.name}
+                    raise HarnessError("memory_note_elsewhere", detail=machine)
+                with _answers(place, back):
+                    shared_notes.fresh(reach.config, place)
+                    # What others have done since the last visit is not the work of this command.
+                    store = stores.copy_store(reach.config, reach.rules)
+                    before = _current(ask.look(reach.config, store))
+                    changed = shared_notes.retire_there(
+                        reach.config, place, rel, sha, said, back=back
+                    )
+                # The copy is another folder after every change.
+                store = stores.copy_store(reach.config, reach.rules)
+            elif back:
+                changed = retire.take(store, rel, sha)
+            else:
+                changed = retire.put(store, rel, sha, said)
             looked = ask.look(reach.config, store)
         if not looked.steady:
             print(f"memory: {_CHANGING}", file=sys.stderr)
@@ -979,6 +1084,7 @@ def _retire(args: argparse.Namespace) -> int:
             "path": str(seen.path),
             "changed": changed,
             "standing": standing,
+            "retired": seen.record._asdict() if seen.retired_at is not None else None,
             "current_again": again,
             "no_longer_current": over,
             "index_lines": list(points),
@@ -991,13 +1097,17 @@ def _retire(args: argparse.Namespace) -> int:
         lines = [f"{first}: {seen.path}. {after}"]
         if seen.replaced_by:
             names = " and ".join(one.rel for one in seen.replaced_by)
-            lines.append(f"to make it current: harness memory retire, for {names}")
+            why = " --reason WHY" * (store.scope == "machine")
+            lines.append(f"to make it current: harness memory retire{why}, for {names}")
     else:
-        first = "retired" if changed else "was retired already"
+        first = "retired" if changed else f"was retired already{seen.record.said}"
         lines = [
             f"{first}: {seen.path}. It stays there and is no longer given as current",
             f"to take it back: harness memory retire {shlex.quote(str(seen.path))} --back",
+            *(_asks_back(seen) if not changed else ()),
         ]
+    if store.origin and changed:
+        lines.append(_ARRIVES)
     lines += [
         f"current again, because nothing takes its place now: {path}" for path in again
     ]
@@ -1087,9 +1197,17 @@ def run(argv: Sequence[str]) -> int:
         help="by the path find printed or by its file name",
     )
     retired.add_argument("--back", action="store_true", help="take it back")
+    retired.add_argument(
+        "--reason",
+        default="",
+        metavar="TEXT",
+        help="why, in a few words: every reader of the note sees it. A machine-wide note needs one",
+    )
     for command in (find, status, add, retired):
         command.add_argument("--json", action="store_true")
     args = cli.parse_args(argv)
+    if args.action == "retire" and args.back and args.reason:
+        retired.error("--reason says why a note no longer holds. --back takes none")
     # One reading of each policy file and one listing of each folder, however many repositories the workspace has.
     with workspace_policy.command_scope(report_warnings=False), radar.one_look():
         if args.action == "find":

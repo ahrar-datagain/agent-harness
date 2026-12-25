@@ -4,7 +4,7 @@ An agent on any provider finds the current note for its task by asking the harne
 hand. Notes stay where Claude Code writes them, as ordinary Markdown files.
 
 **The harness never moves, changes or deletes a note, and never writes `MEMORY.md`.** It adds new notes. For a note that
-somebody retires it keeps one empty file of its own, and removes that file again when it is taken back.
+somebody retires it keeps one small file of its own, and removes that file again when it is taken back.
 
 ## Notes, or the daily text of what was said
 
@@ -59,9 +59,14 @@ Only what somebody *said* takes a note out of ordinary answers:
   project keeps its latest state, because age is counted from its own last activity.
 
 ```
-harness memory retire NOTE           this one no longer holds; by its path or its file name
-harness memory retire NOTE --back    take that back
+harness memory retire NOTE --reason WHY   this one no longer holds; by its path or its file name
+harness memory retire NOTE --back         take that back
 ```
+
+**Whoever finds a retired note also reads who did that, on which machine, when and why,** and how to write to that thread:
+`find --archived` says it with the note, and `status` names the three that were retired last. So a wrong one is found and taken
+back. A machine-wide note needs a reason, because it is gone for every agent on every machine. The reason is one line of at
+most 200 characters without credentials and private names. For a project's own notes it can be left out.
 
 **To take back a replacement, retire the new note.** The command names the note that is current again because of it.
 
@@ -122,7 +127,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 |---|---|
 | To tell all agents everywhere something | `harness memory add --scope machine ...` as always |
 | To replace a note that came from there | the same with `--replaces NOTE`. If somebody has changed it since it came here, nothing is recorded, and the new text is here to be read |
-| To retire one | `harness memory retire NOTE`, only on the machine that keeps them |
+| To retire one, or take that back | `harness memory retire NOTE --reason WHY`, `harness memory retire NOTE --back` |
 | To see whether a note has arrived everywhere | `harness memory status`, on the machine that keeps them |
 
 - **`find` and the line at a session's start show them like any other,** with the word where they come from:
@@ -141,6 +146,11 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | What happens | What it does |
 |---|---|
 | The machine that keeps them doesn't answer | What came last goes on being shown with its age, and the answer says since when and why. `add` ends with 1. Type it again later: nothing is recorded twice, and the answer says all that the first one would have said |
+| It doesn't answer when you retire a note | Nothing was retired, and `retire` says so and ends with 1. If the line breaks off only after it was asked, nobody knows, and that is said too. The same command says later which it was |
+| Somebody has changed the note since it came here | It is not retired, `retire` says so, and the new text is here to be read |
+| Two machines retire the same note at once | One of them does it. The other one hears that it was retired already, by whom and why |
+| The note was replaced before you take it back | It is taken back, and the command names the note that has replaced it and has to go too |
+| The harness of the machine that keeps them is older than this | Nothing was retired, and `retire` says so |
 | It has never answered yet | `find` says "No full answer" and why, and never that there is no such note |
 | Nothing has come for more than a day | `harness doctor` says so too |
 | Somebody changes a copy | It is not given any more, `find` says so, and the next visit brings it back |
@@ -150,7 +160,7 @@ A machine-wide note is written once, and every one of our machines has it. One m
 | It no longer lets a machine in | That machine keeps what it has, with the age and the reason |
 | A machine is switched off | It keeps a note that was taken back until it asks again. Nothing can prevent that |
 
-A visit takes one connection of about 2 seconds, and only what is new is sent. Screening costs the machine that keeps them
+A visit takes one connection of about 2 seconds, and only what is new is sent. `retire` from another machine takes two. Screening costs the machine that keeps them
 0.15 seconds of one processor with 100 notes of 4 KB, and 1.3 seconds with 1,000 (25 December 2026).
 
 Where no machine is set for that, machine-wide notes are only for the machine on which they are written, and that one needs the
@@ -245,7 +255,7 @@ idle machine. `status` says so from 3,000 notes on.
 | What | Where | Whose |
 |---|---|---|
 | Project notes | `~/.claude/projects/<name>/memory/*.md` (a worktree uses the main checkout's) | Claude Code's and yours |
-| Which of them are retired by name | `.harness/retired/` in that folder: one empty file each | the harness |
+| Which of them are retired by name | `.harness/retired/` in that folder: one small file each, with who, where and why | the harness |
 | Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
 | Those of the machine that keeps them for all | `$STATE/memory/machine/copy/notes/`, a link to the newest state, and `said.json` beside it says what was screened and when | the harness: only a copy |
 | Notes that a script moved out of their folders on 21 December 2026 | `$STATE/memory/archive/run-*/`, found with `--archived` | yours: only read |
