@@ -142,6 +142,16 @@ and without a network:
 | 200 new branches | 1.0 s | 0.8 s | |
 | Nothing new | 0.4 s | 0.4 s | |
 
+What the place does itself on each visit was measured on a real one with 25 repositories, while the machine had much other work.
+Only the look was measured there, and nothing was sent:
+
+| | Time |
+| --- | --- |
+| Find the same repository, the first time | 0.7 to 2.8 s |
+| Find it again | 0.1 s |
+| See what is published there | 0.15 s |
+| See what lies there of one machine, before the first visit | 0.01 s |
+
 Between two of our machines a connection takes about a second more. Looking whether something is new asks no Git: 5 milliseconds
 for 15 repositories.
 
