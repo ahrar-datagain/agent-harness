@@ -20,11 +20,13 @@ from typing import Any
 
 from harness_core import (
     content,
+    desk,
     durations,
     files,
     handed,
     parts,
     paths,
+    radar,
     room,
     spread,
     tools,
@@ -327,6 +329,9 @@ def run(argv: Sequence[str]) -> int:
     more: dict[str, Any] = {}
     try:
         if args.on is not None:
+            state, me = paths.resolve().state, radar.current_actor().thread_id
+            for told in desk.donts(state, me):
+                _say(f"[don't] {told}")
             done, more = _travel(args, command, size, stop, tell)
         else:
             here = Path.cwd()

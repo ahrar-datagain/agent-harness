@@ -11,6 +11,7 @@ from typing import Any
 
 from harness_core import (
     credential_text,
+    desk,
     handed,
     handed_turns,
     paths,
@@ -88,7 +89,9 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
     )
     where = f" on {opts.on}" if opts.on else ""
     late = f" Usually {usual}. If it isn't through after {since(by)}, you hear that as well." if usual and by else ""  # fmt: skip
+    donts = [f"[don't] {told} To stop it: `harness handed stop {said['id'][:6]}`." for told in (desk.donts(config.state, mine[1]) if opts.on else ())]  # fmt: skip
     return {**said, "name": name, "by": by}, [
+        *donts,
         f"{name} runs{where} and is ended after {since(opts.limit)} at the latest [{said['id'][:6]}].{late}",
         "Its end comes to you by itself, so there is nothing to look at. `harness handed` shows how it stands.",
     ]
