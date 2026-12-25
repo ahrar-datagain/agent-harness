@@ -190,7 +190,7 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
     index = _git_folder(repo) / "index"
     own = index.with_name(f"harness-move-look.{os.getpid()}")
     try:
-        shutil.copyfile(index, own)
+        shutil.copy2(index, own)
         staged = run_git(repo, "write-tree", env={"GIT_INDEX_FILE": str(own)})
     finally:
         own.unlink(missing_ok=True)

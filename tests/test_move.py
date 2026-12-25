@@ -1373,6 +1373,24 @@ def test_t3s_own_state_counts_if_its_answer_is_lost(world: World, mode: str) -> 
     works(Path(world.go()["arrived"]["folder"]))
 
 
+def test_what_was_written_again_in_the_second_it_was_staged_is_seen(
+    tmp_path: Path,
+) -> None:
+    """The size is the same too. Then only the time of its index tells Git to look into the file. A `git status` before the
+    look would hide a fault here, as it puts the index in order."""
+    git(tmp_path, "init", "-qb", "main")
+    # The one time of a file that nobody can set.
+    git(tmp_path, "config", "core.trustctime", "false")
+    file, now = tmp_path / "a.txt", int(time.time()) - 5
+    file.write_text("one\n")
+    os.utime(file, (now, now))
+    git(tmp_path, "add", "a.txt")
+    os.utime(tmp_path / ".git/index", (now, now))
+    file.write_text("two\n")
+    os.utime(file, (now, now))
+    assert git(tmp_path, "show", f"{move_there.work_tree(tmp_path)}:a.txt") == "two"
+
+
 def test_a_message_in_the_last_second_goes_first(world: World) -> None:
     world.thread(world.project("shop", "api", "web"))
 

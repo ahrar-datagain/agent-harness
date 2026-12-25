@@ -568,7 +568,8 @@ def work_tree(folder: Path) -> str:
     index = Path(run_git(folder, "rev-parse", "--absolute-git-dir")) / "index"
     own = index.with_name(f"harness-move-look.{os.getpid()}")
     try:
-        shutil.copyfile(index, own)
+        # With its time, or Git takes a file for unchanged that was written again in the second it was staged.
+        shutil.copy2(index, own)
         env = {"GIT_INDEX_FILE": str(own)}
         run_git(folder, "add", "--all", env=env)
         return run_git(folder, "write-tree", env=env)
