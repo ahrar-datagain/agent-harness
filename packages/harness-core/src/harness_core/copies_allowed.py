@@ -8,7 +8,7 @@ version goes along too, unless it is of a kind that mostly holds rows of data. W
 import functools
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -155,7 +155,7 @@ def in_words(text: str) -> list[credential_text.Found]:
 
 
 # No key is shorter, or has only small letters for so long.
-_JOINED: Final = re.compile(r"(?<=[^\W_])_(?=[\w-]{16})(?=[a-z_-]{0,40}[A-Z0-9])")
+_JOINED: Final = re.compile(r"_(?!_)(?=[\w-]{16})(?=[a-z_-]{0,40}[A-Z0-9])")
 _NAME: Final = 1_000
 """Longer than any name of a file, and than nearly all keys."""
 
@@ -214,8 +214,23 @@ def _signs_in(text: str) -> bool:
 
 def _like_a_key(value: str) -> bool:
     digits = [one.isdigit() for one in value if one.isalnum()]
-    turns = sum(one != next_ for one, next_ in pairwise(digits))
-    return turns >= 4 or turns > 0 and len(value) >= 16 and "." not in value
+    turns = _turns(digits)
+    if turns >= 4 or turns > 0 and len(value) >= 16 and "." not in value:
+        return True
+    # In a name made of words a capital stands only here and there.
+    parts = ([_kind(one) for one in part] for part in _RUN.findall(value))
+    return any(_turns(kinds) * 3 >= len(kinds) for kinds in parts)
+
+
+_RUN: Final = re.compile(r"[A-Za-z0-9]{12,}")
+
+
+def _turns(these: Sequence[object]) -> int:
+    return sum(one != next_ for one, next_ in pairwise(these))
+
+
+def _kind(one: str) -> tuple[bool, bool]:
+    return one.isdigit(), one.isupper()
 
 
 def too_large(size: int, limit_mb: float) -> str:
@@ -237,13 +252,21 @@ def content(data: bytes, how: str) -> tuple[bytes, str]:
         return b"", ROWS
     found = credential_text.in_code(text)
     rest = credential_text.without(text, found)
-    may = [MAY] if credential_text.perhaps(rest, how == "program") else []
+    may = [MAY] if _perhaps(rest, how == "program") else []
     if how == "tokens" and (found or may or _signs_in(text)):
         return b"", HINT
     if not found:
         return data, "".join(may)
     kinds = ", ".join([*sorted({one.kind for one in found}), *may])
     return rest.encode(), CUT + kinds
+
+
+def _perhaps(text: str, program: bool) -> bool:
+    """Whether a file has to be named, because it may hold a password that nobody cuts out. In a document or a script the rule
+    for sentences counts too. In a program that one takes names and calls for passwords."""
+    return credential_text.perhaps(text, program) or (
+        not program and any(one.sure for one in credential_text.find(text))
+    )
 
 
 # --- sql --------------------------------------------------------------------------------------------------------------
@@ -279,11 +302,47 @@ def only_defines(text: str) -> bool:
         # Whether a stroke before the sign ends a text or not is another thing in each database.
         doubt = "\\'" in (found["text"] or "")
         body = body or doubt or found["body"] is not None
-        return " "
+        return " '' " if found[0][-1] == "'" and found[0][0] in "'eE" else " "
 
     rest = _ASIDE.sub(plain, text)
     return not (body or _PROGRAM.search(rest)) and all(
-        _DEFINES.match(one) and not _ROWS.search(one)
+        _DEFINES.match(one) and not (_ROWS.search(one) or _made_of_rows(one))
         for one in rest.split(";")
         if one.strip()
     )
+
+
+_VIEW: Final = re.compile(r"\b(?:view|rule)\b", re.I)
+# A value that is written there is a text, of which only its signs are left, or a number.
+_QUESTION: Final = re.compile(
+    r"[()]|\b(?:select|from(?!\s+dual\b))\b|''|(?<![\w.])\d", re.I
+)
+
+
+def _made_of_rows(statement: str) -> bool:
+    """Whether a view or a rule has a `select` that asks no table and has values of its own: `select 'kim', 7`."""
+    if not _VIEW.search(statement):
+        return False
+    # Of each pair of brackets that is open: whether it has a `select`, whether that one asks a table, and has a value.
+    open_ = [[False, False, False]]
+    for found in _QUESTION.finditer(statement):
+        select, asks, value = open_[-1]
+        match found[0].lower():
+            case "(":
+                open_.append([False, False, False])
+            case ")":
+                if select and value and not asks:
+                    return True
+                open_.pop()
+                open_ = open_ or [[False, False, False]]
+                # What is handed over in a call is a value of the `select` around it.
+                open_[-1][2] |= value and not select
+            case "select":
+                if select and value and not asks:
+                    return True
+                open_[-1] = [True, False, False]
+            case "from":
+                open_[-1][1] = True
+            case _:
+                open_[-1][2] = True
+    return any(select and value and not asks for select, asks, value in open_)

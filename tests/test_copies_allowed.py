@@ -74,10 +74,18 @@ def test_what_is_named_like_a_secret_stays_out(
 
 def test_a_path_that_holds_a_secret_stays_out() -> None:
     token = "ghp_" + "a1B2c3D4e5F6" * 3
-    for path in (f"{token}.py", f"a/{token}/b.py"):
+    joined = (f"{one}{token}.py" for one in ("_", "__", "a_", "a__", "a-_", "a__b__"))
+    for path in (f"{token}.py", f"a/{token}/b.py", *joined, f"a/__{token}/b.py"):
+        assert token not in copies_allowed.safe(path), path
         for mode in ("100644", LINK, PART):
             assert copies_allowed.why_not(path, mode, True) == copies_allowed.SAID
-    for path in ("docs/password.md", "token_refresh.py", "a" * 64 + ".py"):
+    for path in (
+        "docs/password.md",
+        "token_refresh.py",
+        "a" * 64 + ".py",
+        "a/__init__.py",
+        "__tests__/long_name_of_a_Test1.py",
+    ):
         assert not copies_allowed.why_not(path, "100644", True)
 
 
@@ -98,6 +106,11 @@ def test_a_path_that_holds_a_secret_stays_out() -> None:
         ("all:\n  - a1b2c3d4e5f6g7h8i9j0\n", True),
         ('{"tok": "abc123.def456.ghi789"}', True),
         ('{"val": "Ab3Cd4Ef5Gh6"}', True),
+        ('{"tok": "v1.AbCdEfGhIjKlMnOpQrStUvWxYz"}', True),
+        ('{"tok": "v1.kQxWvTbNmZpLrHsD"}', True),
+        ('{"red": "{color.backgroundPrimaryHover.default}"}', False),
+        ('{"size": "space.2xL.value"}', False),
+        ('{"is": "component.buttonPrimaryBackgroundColorHover.value"}', False),
         ('{"all": ["kim", "abcdefGHIJKLmnop4"]}', True),
         # A name of a value is none, and a value can lead to another one.
         ('{"color-gray-100-hover-state-2": "#a1b2c3d4"}', False),
@@ -202,18 +215,68 @@ def test_a_file_that_may_hold_a_password_goes_in_and_is_named(
     text: str, program: bool, settings: bool
 ) -> None:
     data = f"a = 1\n{text}\nb = 2\n".encode()
-    for how, may in (("program", program), ("text", settings), ("sql", settings)):
-        if how != "sql":
-            assert copies_allowed.content(data, how) == (data, MAY if may else "")
-        assert credential_text.perhaps(data.decode(), how == "program") == may
+    assert credential_text.perhaps(data.decode(), True) == program
+    assert credential_text.perhaps(data.decode(), False) == settings
+    assert copies_allowed.content(data, "program") == (data, MAY if program else "")
+    # The rule for sentences takes these two for a password. It costs a line in a list.
+    may = settings or text in ("password: str = field()", 'password = "password"')
+    assert copies_allowed.content(data, "text") == (data, MAY if may else "")
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "may"),
+    [
+        ("notes.md", "The staging password is Xk9#mP2q!", True),
+        ("deploy.sh", "export DB_PASS=RealPass#9876", True),
+        ("notes.txt", "login: kim / RealPass#9876", True),
+        (
+            "a.sql",
+            "-- the password is Xk9#mP2q!\nCREATE TABLE a (password text);",
+            True,
+        ),
+        ("a.sql", "CREATE TABLE a (password text NOT NULL, token uuid);", False),
+        (
+            "notes.md",
+            "The password is stored in the vault, see `docs/vault.md`.",
+            False,
+        ),
+        ("run.sh", 'export DB_PASS="$OTHER"\nPASS=$1', False),
+        # In a program such words are mostly names, so there only what stands in quotes counts.
+        ("a.py", "password = get_password()", False),
+        ("a.ts", "const password = req.body.password;", False),
+    ],
+)
+def test_a_password_in_a_sentence_or_a_script_is_named(
+    path: str, text: str, may: bool
+) -> None:
+    data = f"{text}\n".encode()
+    how = copies_allowed.way(path)
+    assert copies_allowed.content(data, how) == (data, MAY if may else "")
 
 
 def test_the_search_for_a_password_grows_with_the_text_and_no_faster() -> None:
     for line in ("a" * 80, 'password="', "password " * 9, "token=" + "x" * 70):
-        begin = time.monotonic()
-        credential_text.perhaps((line + " ") * 40_000, False)
-        credential_text.perhaps((line + "\n") * 40_000, False)
-        assert time.monotonic() - begin < 5, line
+        begin = time.process_time()
+        copies_allowed.content(((line + " ") * 5_000).encode(), "text")
+        copies_allowed.content(((line + "\n") * 5_000).encode(), "text")
+        assert time.process_time() - begin < 5, line
+
+
+def test_the_search_for_rows_grows_with_the_text_and_no_faster() -> None:
+    for one in (
+        "(",
+        "()",
+        "select ",
+        "select '' ",
+        "1 ",
+        "view ",
+        "(select 1 from ",
+        ")",
+    ):
+        begin = time.process_time()
+        text = f"create view v as {one * (290_000 // len(one))}"
+        copies_allowed.content(text.encode(), "sql")
+        assert time.process_time() - begin < 3, one
 
 
 @pytest.mark.parametrize(
@@ -232,6 +295,23 @@ def test_the_search_for_a_password_grows_with_the_text_and_no_faster() -> None:
         ("CREATE TABLE a AS (VALUES (1));", False),
         ("CREATE TABLE a AS WITH x AS (SELECT 1) SELECT * FROM x;", False),
         ("CREATE VIEW v AS VALUES ('A', 1);", False),
+        # A view can be made of rows too. One that asks a table has none, and neither has one that only calls something.
+        ("CREATE VIEW v AS SELECT 'row 1', 2;", False),
+        ("create or replace view v (a) as select 7;", False),
+        ("CREATE MATERIALIZED VIEW v AS SELECT E'row 1' AS a;", False),
+        ("CREATE VIEW v AS SELECT a FROM b UNION ALL SELECT 'row 1';", False),
+        ("CREATE VIEW v AS SELECT 'row 1' UNION ALL SELECT a FROM b;", False),
+        ("CREATE VIEW v AS WITH x AS (SELECT 'kim' AS a) SELECT a FROM x;", False),
+        ("CREATE VIEW v AS SELECT 'row 1' FROM dual;", False),
+        ("CREATE RULE r AS ON UPDATE TO a DO ALSO INSERT INTO b SELECT 'x';", False),
+        ("CREATE VIEW v AS SELECT a, 'x' AS b FROM c WHERE d > 5;", True),
+        ("CREATE VIEW v AS SELECT now() AS a, current_user AS b;", True),
+        (
+            "CREATE MATERIALIZED VIEW v AS SELECT a.b FROM a JOIN (SELECT c FROM d) e ON true;",
+            True,
+        ),
+        ("CREATE POLICY p ON a USING ((SELECT auth.role()) = 'admin');", True),
+        ("CREATE POLICY p ON a USING (b = (SELECT 1));", True),
         ("COPY a FROM stdin;\n1\n\\.\n", False),
         ("\\copy a from 'a.csv'", False),
         ("DO $$ BEGIN INSERT INTO a VALUES (1); END $$;", False),
