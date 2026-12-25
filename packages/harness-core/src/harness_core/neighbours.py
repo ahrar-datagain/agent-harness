@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from harness_core import files, migration_view, threads
+from harness_core import files, migration_view
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
@@ -144,6 +144,9 @@ ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
 def send(machine: str, thread: str, state: str) -> str:
     """How to write to a thread, in the form that T3's own tool takes, or that nobody does so now. `state` is how it was last
     heard of. Where nobody knows that, it is empty."""
+    # Hooks load this file at every prompt, and most of them have nothing to say of a thread.
+    from harness_core import threads
+
     if state == threads.WAITS:
         return HELD
     if not (ADDRESS.fullmatch(machine) and ADDRESS.fullmatch(thread)):
@@ -206,6 +209,8 @@ def _lines(things: Collection[Row]) -> str:
 
 def about(things: list[Row], now: float) -> list[str]:
     """What is said about one other thread, in two lines."""
+    from harness_core import threads
+
     peer, place = things[0], _where(things)
     first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}."
     to = address(peer["peer"])
