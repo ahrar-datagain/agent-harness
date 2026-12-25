@@ -12,10 +12,11 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import git_version, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
@@ -559,6 +560,64 @@ def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
     return [ref for ref in asked if ref in having]
 
 
+# With more of the lowest commits it is quicker to read the whole history once than to compare each with all others.
+_FEW: Final = 16
+
+
+def overlooked(
+    repo: Path, above: Mapping[str, Sequence[str]], without: Collection[str]
+) -> set[str]:
+    """Those of these commits that `without` has after all. `above` is what Git says it lacks, each with its parents.
+
+    Only the parents decide what a history has. But what Git leaves out of one (`^x`, `a..b`, `--not`) goes by the
+    dates of the commits. After a clock that was behind it stops too early, and names commits that are there. So
+    whoever leaves something out asks in here as well. On almost every day nothing comes back.
+
+    What comes back stands in the whole history of `without`, so nothing is taken for published that is not. If Git
+    can answer neither question, this raises.
+    """
+    # What is below a commit that is there is there too. So if none of the lowest is, none of them is.
+    low = [c for c, parents in above.items() if above.keys().isdisjoint(parents)]
+    if not low or not without:
+        return set()
+
+    def none() -> bool:
+        """Git compares each with all others here, and goes by the parents."""
+        said = read(repo, "merge-base", "--independent", *without, *low)
+        return {*low} <= {*said.decode("ascii").split()}
+
+    def some() -> set[str]:
+        """Where Git leaves out nothing, no date counts."""
+        whole = read(repo, "rev-list", "--stdin", data=lines([*without]))
+        return above.keys() & {*whole.decode("ascii").split()}
+
+    if len(low) <= _FEW:
+        with suppress(HarnessError):
+            if none():
+                return set()
+        return some()
+    try:
+        return some()
+    except HarnessError:
+        # Git can have lost a commit far below, where this question does not go.
+        if none():
+            return set()
+        raise
+
+
+def outside(
+    repo: Path, tips: Collection[str], without: Collection[str]
+) -> dict[str, list[str]]:
+    """What these have and `without` lacks: each commit with its parents, and before them."""
+    asked = lines([*tips, *("^" + one for one in without)])
+    said = read(repo, "rev-list", "--topo-order", "--parents", "--stdin", data=asked)
+    rows = map(str.split, said.decode("ascii").splitlines())
+    above = {commit: parents for commit, *parents in rows}
+    for commit in overlooked(repo, above, without):
+        del above[commit]
+    return above
+
+
 def reached(
     repo: Path,
     head: str,
@@ -693,23 +752,9 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     """Compare each linear topic against the line *after its own fork*, in bulk."""
     if not tips:
         return set()
-    graph: dict[str, list[str]] = {}
-    boundary: set[str] = set()
-    raw = read(
-        repo,
-        "rev-list",
-        "--parents",
-        "--boundary",
-        "--topo-order",
-        "--stdin",
-        data=lines(sorted(tips) + ["^" + base]),
-    )
-    for row in raw.decode("ascii").splitlines():
-        commit, *parents = row.split()
-        if commit.startswith("-"):
-            boundary.add(commit[1:])
-        else:
-            graph[commit] = parents
+    graph = outside(repo, sorted(tips), [base])
+    boundary = {parent for parents in graph.values() for parent in parents}
+    boundary -= graph.keys()
     # Propagate the fork through shared prefixes once. Never infer merge equivalence.
     forks = {c: c for c in boundary}
     for c, parents in reversed(graph.items()):
@@ -719,14 +764,8 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     if not starts:
         return set()
     common = oid(read(repo, "merge-base", "--octopus", base, *starts).decode().strip())
-    upstream: dict[str, list[str]] = {}
-    for row in (
-        read(repo, "rev-list", "--parents", "--topo-order", common + ".." + base, "--")
-        .decode()
-        .splitlines()
-    ):
-        c, *parents = row.split()
-        upstream[c] = parents
+    # Nothing from before the forks may be in here. A patch can have been taken back since.
+    upstream = outside(repo, [base], [common])
     # A bit for every fork that can reach this upstream commit. Such patches
     # predate that fork and cannot prove that its topic reached the line.
     bits = {c: 1 << i for i, c in enumerate(starts)}

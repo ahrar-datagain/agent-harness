@@ -1,0 +1,234 @@
+"""What a history has is decided by the parents of the commits, and by no date.
+
+What Git leaves out of a history (`^x`, `a..b`, `--not`) goes by the dates. After a clock that was
+behind it stops too early, and names commits that are there. So most tests here tell the same story
+twice, once with a clock that is right, and both have to end the same.
+"""
+
+import os
+import random
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from tests.check_who_has import ACTOR, Day
+from tests.test_close_parity import config as config
+
+from harness_core import parity, paths
+from harness_core.errors import HarnessError
+from harness_core.leak.repository import git, lines
+
+BEHIND = pytest.mark.parametrize(
+    "behind", [0, 9_999], ids=["right clock", "clock behind"]
+)
+
+
+@pytest.fixture
+def day(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Day:
+    monkeypatch.setenv("T3CODE_THREAD_ID", ACTOR.thread_id)
+    return Day(config, tmp_path)
+
+
+def go_on(day: Day, behind: int) -> str:
+    """Nine more commits on the line, by a clock that is so many seconds behind. Returns the last one."""
+    right = day.clock
+    day.clock = (when - behind for when in right)
+    for _ in range(9):
+        day.commit(day.root, f"after-{len(list(day.root.iterdir()))}")
+    day.clock = right
+    day.publish(line := day.head(day.root))
+    return line
+
+
+def merged(day: Day, behind: int) -> tuple[str, str, str]:
+    """A commit is published. A branch that has it makes one of its own, and takes the line in.
+
+    Returns the published commit, the line and the tip of the branch, which has two commits more.
+    """
+    old = day.commit(day.root, "old")
+    there = day.folder("b1")
+    line = go_on(day, behind)
+    day.commit(there, "mine")
+    day.git(there, "merge", "-q", "--no-ff", "--no-edit", "main")
+    return old, line, day.head(there)
+
+
+def named(day: Day, tip: str, line: str) -> list[str]:
+    """What Git says by itself."""
+    return day.git(day.root, "rev-list", tip, "^" + line).split()
+
+
+@BEHIND
+def test_what_a_branch_has_and_the_line_lacks(day: Day, behind: int) -> None:
+    old, line, tip = merged(day, behind)
+    # If Git ever gets this right by itself, the stories in here prove nothing any more.
+    assert (old in named(day, tip, line)) is bool(behind)
+    mine = day.git(day.root, "rev-parse", f"{tip}^1")
+    assert parity.outside(day.root, [tip], [line]) == {tip: [mine, line], mine: [old]}
+    assert parity.outside(day.root, [old, line], [line, tip]) == {}
+    assert parity.outside(day.root, [line], [tip]) == {}
+
+
+@BEHIND
+def test_a_fix_that_was_taken_back_and_made_again_is_not_on_the_line(
+    day: Day, behind: int
+) -> None:
+    """It was on the line before the branch began. A merge has brought that commit along once more."""
+    fix = day.commit(day.root, "item", "with the fix")
+    side = day.folder("side")
+    day.git(day.root, "revert", "--no-edit", fix)
+    go_on(day, behind)
+    again = day.folder("again")
+    day.commit(again, "item", "with the fix")
+    day.commit(side, "other")
+    day.git(day.root, "merge", "-q", "--no-ff", "--no-edit", "side")
+    line, tip = day.head(day.root), day.head(again)
+    assert parity.patch_matches(day.root, line, {tip}) == set()
+    # Once somebody has picked it onto the line, it is there.
+    day.git(day.root, "cherry-pick", tip)
+    line = day.head(day.root)
+    assert line != tip
+    assert parity.patch_matches(day.root, line, {tip}) == {tip}
+
+
+def branches(day: Day, number: int, base: str) -> list[str]:
+    """So many branches with a commit of their own, all of them made on this one. Returns their tips."""
+    said = "".join(
+        f"commit refs/heads/x{n}\ncommitter Writer <w@example.org> 1900000000 +0000\n"
+        f"data 4\ntest\nfrom {base}\nM 100644 inline x{n}\ndata 1\nx\n\n"
+        for n in range(number)
+    )
+    git(day.root, "fast-import", "--quiet", data=said.encode())
+    form = "--format=%(objectname)"
+    return day.git(day.root, "for-each-ref", form, "refs/heads/x*").split()
+
+
+@BEHIND
+@pytest.mark.parametrize("number", [1, 1_000])
+def test_a_thousand_branches_take_as_many_questions_as_one(
+    day: Day, behind: int, number: int
+) -> None:
+    old = day.commit(day.root, "old")
+    line = go_on(day, behind)
+    tips = branches(day, number, old)
+    assert len(tips) == number
+    assert (old in named(day, tips[0], line)) is bool(behind)
+    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
+        found = parity.outside(day.root, tips, [line])
+    assert found == {tip: [old] for tip in tips}
+    # Git's own answer, and either the lowest ones compared or the whole history. Both, if one was wrong.
+    assert runs.call_count == (3 if behind else 2)
+    published = day.git(day.root, "rev-list", "-9", line).split()
+    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
+        assert parity.outside(day.root, published, [line]) == {}
+    assert runs.call_count == 1
+
+
+def forget(day: Day, commit: str) -> None:
+    """Git loses this commit. That happens when several threads fetch at once."""
+    (day.root / ".git/objects" / commit[:2] / commit[2:]).unlink()
+
+
+@pytest.mark.parametrize("number", [1, 40])
+@pytest.mark.parametrize("lost", ["far below", "between"])
+def test_an_error_never_says_that_nothing_was_overlooked(
+    day: Day, number: int, lost: str
+) -> None:
+    first = day.head(day.root)
+    day.commit(day.root, "second")
+    old = day.commit(day.root, "old")
+    line = go_on(day, 9_999)
+    # These begin at the line, so the dates mislead nobody.
+    tips = branches(day, number, line)
+    if lost == "far below":
+        forget(day, first)
+        assert parity.outside(day.root, tips, [line]) == {tip: [line] for tip in tips}
+        return
+    above = {tip: [line] for tip in tips} | {old: []}
+    forget(day, day.git(day.root, "rev-parse", f"{line}~3"))
+    with pytest.raises(HarnessError):
+        parity.overlooked(day.root, above, [line])
+    with pytest.raises(HarnessError):
+        parity.outside(day.root, tips, ["1" * 40])
+
+
+def test_a_history_that_was_fetched_in_part_ends_where_git_ends_it(day: Day) -> None:
+    old, line, tip = merged(day, 9_999)
+    clone = day.at / "clone"
+    how = ("--depth=3", "--no-single-branch", f"file://{day.root}", str(clone))
+    git(day.at, "clone", "-q", *how, env={**os.environ})
+    found = parity.outside(clone, [tip], [line])
+    # What of it was published lies further back than what is here, on one of two ways. Git cannot know that.
+    assert tip in found and line not in found
+    assert parity.outside(clone, [line], [tip]) == {}
+    assert old in found
+
+
+def test_a_replaced_commit_puts_nothing_on_the_line(day: Day) -> None:
+    line, there = day.head(day.root), day.folder("b1")
+    mine = day.commit(there, "mine")
+    more = day.commit(day.root, "more")
+    day.publish(more)
+    # Whoever asks Git by hand is now told that the line was made on top of this commit.
+    day.git(day.root, "replace", "--graft", more, mine)
+    by_hand = ("git", "-C", str(day.root), "rev-list", mine, "^" + more)
+    env = {k: v for k, v in os.environ.items() if k != "GIT_NO_REPLACE_OBJECTS"}
+    assert not subprocess.run(by_hand, env=env, capture_output=True, check=True).stdout
+    assert parity.outside(day.root, [mine], [more]) == {mine: [line]}
+    assert parity.reached(day.root, more, {mine, line}) == {line}
+
+
+def test_in_any_history_with_any_dates_the_parents_alone_decide(day: Day) -> None:
+    """In each of forty histories a few people work side by side, and each has a clock of their own."""
+    chance, said = random.Random(7), ""
+    parents, ends = dict[int, list[int]](), list[list[int]]()
+    for _ in range(40):
+        clocks = [0, 90_000, chance.choice([0, 90_000])][: chance.choice([2, 2, 3])]
+        last = [len(parents) + 1] * len(clocks)
+        for step in range(60):
+            number, who = len(parents) + 1, chance.randrange(len(clocks))
+            # Now and then somebody takes in what another one has.
+            taken = [chance.choice(last)] if chance.random() < 0.05 else []
+            parents[number] = [*dict.fromkeys([last[who], *taken])] if step else []
+            last[who] = number
+            when = 1_700_000_000 + step * 60 - (clocks[who] if step else 0)
+            links = zip(("from", "merge"), parents[number], strict=False)
+            said += (
+                f"commit refs/heads/b{number}\nmark :{number}\n"
+                f"committer Writer <w@example.org> {when} +0000\ndata 1\nx\n"
+            )
+            said += "".join(f"{how} :{one}\n" for how, one in links) + "\n"
+        ends.append(last)
+    marks = day.at / "marks"
+    how = ("fast-import", "--quiet", f"--export-marks={marks}")
+    git(day.root, *how, data=said.encode())
+    rows = (row.split() for row in marks.read_text().splitlines())
+    ids = {int(mark[1:]): commit for mark, commit in rows}
+
+    def has(tips: list[int]) -> set[str]:
+        found, todo = set[int](), [*tips]
+        while todo:
+            if (one := todo.pop()) not in found:
+                found.add(one)
+                todo += parents[one]
+        return {ids[one] for one in found}
+
+    wrong = 0
+    for last in ends:
+        chance.shuffle(last)
+        tips, without = last[:1], last[1:]
+        right = has(tips) - has(without)
+        asked = [*(ids[one] for one in tips), *("^" + ids[one] for one in without)]
+        by_git = git(day.root, "rev-list", "--stdin", data=lines(asked)).decode()
+        assert right <= {*by_git.split()}
+        wrong += right != {*by_git.split()}
+        given = [ids[one] for one in tips], [ids[one] for one in without]
+        found = parity.outside(day.root, *given)
+        assert found.keys() == right
+        place = {commit: n for n, commit in enumerate(found)}
+        assert all(place[c] < place.get(p, 99) for c, up in found.items() for p in up)
+    print("Histories in which Git was wrong by itself:", wrong)
+    assert wrong > 5, "the dates misled Git too rarely to prove anything"
