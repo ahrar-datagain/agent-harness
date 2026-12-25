@@ -626,9 +626,7 @@ def _closed_work(board: _Board, db: sqlite3.Connection) -> None:
         (json.dumps(candidates),),
     )
     for row in rows:
-        by_id[row["unit"]].row["work"].append(
-            dict(id=row["id"], status=row["status"], generation=None)
-        )
+        by_id[row["unit"]].row["work"].append(dict(id=row["id"], status=row["status"]))
         board.work_ids.add(row["id"])
 
 
@@ -798,8 +796,8 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
             else:
                 fields = "state,ok,review_verdict AS verdict"
                 if kind == "walkthrough":
-                    fields += ",work_id,contract_gen"
-                    group += ",work_id,contract_gen"
+                    fields += ",work_id"
+                    group += ",work_id"
                     if "attempt_seq" in cols:
                         ordering = "created_at DESC,attempt_seq DESC,rowid DESC"
             params = (scoped, json.dumps(pointers)) if extra else (scoped,)
@@ -832,7 +830,7 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
         row = u.row
         supplied: set[str] = set()
         candidates = [(row.get("tip"), row.get("tree")), *u.history[1:]]
-        walks = {(w["id"], w["generation"]) for w in row["work"]}
+        items = {w["id"] for w in row["work"]}
         for commit, tree in candidates:
             if not tree:
                 continue
@@ -845,7 +843,7 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                 if (
                     kind == "walkthrough"
                     and receipt["work_id"]
-                    and (receipt["work_id"], receipt["contract_gen"]) not in walks
+                    and receipt["work_id"] not in items
                 ):
                     continue
                 selected.add(kind)
