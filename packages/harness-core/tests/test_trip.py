@@ -559,6 +559,77 @@ def test_files_require_a_whole_archive_and_an_answer(
     assert not lost.brought and not out.exists()
 
 
+@pytest.mark.parametrize(
+    "mode,remote,expected",
+    [
+        ("auto", "busy", ["away"]),
+        ("all", "busy", ["away"]),
+        ("auto", "refused", ["away", "here"]),
+        ("all", "refused", ["away", "here"]),
+        ("auto", "absent", ["here"]),
+        ("all", "absent", ["here"]),
+        ("auto", "lost", ["away"]),
+        ("all", "lost", ["away"]),
+        ("auto", "incapable", ["here"]),
+        ("auto", "ordinary", ["here"]),
+        ("all", "ordinary", ["away", "here"]),
+    ],
+)
+def test_light_host_only_takes_a_run_no_other_machine_can_take(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    remote: str,
+    expected: list[str],
+) -> None:
+    monkeypatch.chdir(world.repo)
+    light = remote != "ordinary"
+    if light:
+        paths.resolve().host_toml.write_text(ROOM + "\n[listener]\nlight = true\n")
+    calls: list[str] = []
+    targets = {"here": world.machine("local")}
+    if remote != "absent":
+        targets["away"] = world.machine("remote")
+
+    def listed(*_: object) -> dict[str, trip.Machine]:
+        return dict(targets)
+
+    def look(names: dict[str, trip.Machine], *_: object) -> dict[str, anywhere.Seen]:
+        away = "machine_lacks" if remote == "incapable" else "in_line"
+        return {name: anywhere.Seen("" if name == "here" else away) for name in names}
+
+    def run(machine: trip.Machine, *args: object, **kw: Any) -> trip.Arrival:
+        name = "here" if machine == targets["here"] else "away"
+        calls.append(name)
+        if not light and mode == "auto":
+            assert kw["take"]()
+            return trip.Arrival(Outcome("finished", 0, ended=True, removed=True))
+        if name == "away" and remote == "refused":
+            return trip.Arrival(
+                Outcome(
+                    "not_started",
+                    reason=trip.NOT_SHARED if mode == "all" else "machine_lacks",
+                )
+            )
+        if name == "away" and remote == "lost":
+            if mode == "auto":
+                assert kw["take"]()
+            return trip.Arrival(Outcome("lost", reason="connection_closed"))
+        return trip.Arrival(Outcome("no_room", reason="cores_taken", ended=True))
+
+    monkeypatch.setattr(machines, "unasked", listed)
+    monkeypatch.setattr(anywhere, "look", look)
+    monkeypatch.setattr(trip, "travel", run)
+    options = ["--tests", "--parts", "2"] if mode == "all" else []
+    flags = ["--on", mode, "--for", "release", "--limit", "1s", "--wait", "0s"]
+    cli.run([*flags, *options, "--", "true"])
+    assert (calls if light else sorted(calls)) == expected
+    assert capsys.readouterr().err.count("no other machine can take") == int(
+        light and "here" in expected
+    )
+
+
 @pytest.mark.parametrize("purpose", ["check", "release"])
 def test_auto_when_the_winner_disappears(
     world: World, monkeypatch: pytest.MonkeyPatch, purpose: str

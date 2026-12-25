@@ -25,6 +25,7 @@ from harness_core import (
     durations,
     files,
     handed,
+    host,
     newest,
     parts,
     paths,
@@ -439,8 +440,14 @@ def _travel(
     unasked, shared = args.on == machines_.AUTO, args.on == machines_.ALL
     everyone = machines_.unasked(config, repo) if shared or unasked else {}
     machine = everyone.get(machines_.HERE)
+    fallback = None
     if not everyone:
         machine = machines_.for_checkout(config, args.on, repo)
+    elif machine and host.settings(config).get("listener", {}).get("light"):
+        # Do not even race the other machines. A quick local answer would cut short their time to answer.
+        fallback = everyone.pop(machines_.HERE)
+        if not everyone:
+            everyone, fallback = _here(fallback), None
     if args.on == machines_.HERE or shared:
         # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
         trip.forget(config.state / "trips")
@@ -505,23 +512,35 @@ def _travel(
     ends: dict[str, Any] = {}
     left: dict[str, str] = {}
     if unasked:
-        came, left = _anywhere(args, everyone, size, go, may, stop, tell)
+        came, left = _anywhere(args, everyone, size, go, may, stop, tell, fallback)
         for name, why in left.items():
             machines_.note(config, repo, Outcome("lost", reason=why))
         if args.on not in ("", machines_.HERE):
             machines_.note(config, repo, came.outcome)
     elif shared:
-        spread_ = spread.travel(everyone, go, may=may, stop=stop, tell=_each(args.wait))
-        came = spread_.arrival
-        for name, end in spread_.ends.items():
-            ran, broke = spread_.ran[name], spread_.broke[name]
-            ends[name] = {
-                **{"outcome": end.outcome, "reason": end.reason},
-                **{"parts": ran, "broke_off": broke},
-            }
-            _say(f"{name}: {_ran(end, ran, broke)}")
-            if name != machines_.HERE and end.reason != spread.NOT_NEEDED:
-                machines_.note(config, repo, end)
+        until = time.monotonic() + args.wait
+        while True:
+            spread_ = spread.travel(
+                everyone, go, may=may, stop=stop, tell=_each(args.wait)
+            )
+            came = spread_.arrival
+            for name, end in spread_.ends.items():
+                ran, broke = spread_.ran[name], spread_.broke[name]
+                ends[name] = {
+                    **{"outcome": end.outcome, "reason": end.reason},
+                    **{"parts": ran, "broke_off": broke},
+                }
+                _say(f"{name}: {_ran(end, ran, broke)}")
+                if name != machines_.HERE and end.reason != spread.NOT_NEEDED:
+                    machines_.note(config, repo, end)
+            if (
+                not fallback
+                or stop.is_set()
+                or any(end.outcome != "not_started" for end in spread_.ends.values())
+            ):
+                break
+            everyone, fallback = _here(fallback), None
+            args.wait = max(0.0, until - time.monotonic())
     else:
         assert machine is not None
         came = go(machine, may=partial(may, args.on), stop=stop, tell=tell)
@@ -575,6 +594,11 @@ def _travel(
     }
 
 
+def _here(machine: trip.Machine) -> dict[str, trip.Machine]:
+    _say("no other machine can take this run. Trying here on a machine for light work")
+    return {machines_.HERE: machine}
+
+
 def _anywhere(
     args: argparse.Namespace,
     machines: dict[str, trip.Machine],
@@ -583,6 +607,7 @@ def _anywhere(
     may: Callable[[str], trip.Machine],
     stop: Stop,
     tell: Callable[[str], None],
+    fallback: trip.Machine | None,
 ) -> tuple[trip.Arrival, dict[str, str]]:
     """On the emptiest machine, and on another one if that one goes away. `args.on` says at the end which one it was.
 
@@ -594,6 +619,9 @@ def _anywhere(
         seen = anywhere.look(machines, size, args.tool, args.need)
         room_ = [name for name, one in seen.items() if not one.why]
         waits = [name for name, one in seen.items() if one.possible]
+        if fallback and not waits and not stop.is_set():
+            machines, fallback = _here(fallback), None
+            continue
         if room_:
             _say(f"goes to {room_[0]}, {seen[room_[0]].free:.0f} cores are free there")
         else:
@@ -613,10 +641,23 @@ def _anywhere(
         args.wait = max(0.0, until - time.monotonic())
         name, came = anywhere.travel(machines, seen, go, may=may, stop=stop, tell=told)
         args.on = name
+        # All refused before taking the content. A busy machine that ran out of wait time says no_room.
+        if (
+            fallback
+            and not name
+            and came.outcome.outcome == "not_started"
+            and not stop.is_set()
+        ):
+            machines, fallback = _here(fallback), None
+            continue
         again = anywhere.went_away(came) and name and not stop.is_set()
         if came.outcome.outcome == "lost" and args.purpose == "release":
             again = False
-        if not again or len(left) == anywhere.MOST_LOST or len(machines) == 1:
+        if (
+            not again
+            or len(left) == anywhere.MOST_LOST
+            or (len(machines) == 1 and not fallback)
+        ):
             args.wait = before
             return came, left
         left[name] = came.outcome.reason

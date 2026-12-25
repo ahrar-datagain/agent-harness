@@ -389,13 +389,18 @@ harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
 
 **`--on auto` finds the machine by itself.** Nobody has to know which one is empty, and nobody names one.
 
-1. All machines that take this checkout unasked are asked at once, and this one too. Half a second
+1. All eligible machines are asked at once, normally including this one. Half a second
    after the first one that has room, the emptiest one of those that have answered gets the run. One line says which it is.
 2. **If none has room, the run stands in line at all of them at the same time**, and the first one that really
    has room gets it. The others are let go before anything has reached them. So it runs once, and it never waits
    at a full machine while another one becomes free.
 3. **If that machine goes away in the middle, a check starts again on another one**, at most twice. That is said,
    and the report has it in `went_away`. For `--for release` it is `lost`, as everywhere: whoever releases decides.
+
+**On a machine with [`light = true` in `[listener]`](listener.md#what-only-one-machine-wants),**
+`--on auto` and `--on all` first use only the other machines. If one can take the work but is busy,
+the run waits there. Reaching `--wait` ends the wait. Only if no other machine can take the work
+does the harness announce that it will try here. An explicit `--on here` still runs here.
 
 - **Another machine is asked only if its entry says `any = true`.** Without that line, work goes there only when
   somebody names the machine. `checkouts` holds as well. To let only some checkouts go there unasked, write two
@@ -449,8 +454,8 @@ each part.
 harness run --on all --parts 60 --limit 5m --tests -- uv run --no-sync pytest -q
 ```
 
-`--on all` shares one set between this machine and every other one that takes this
-checkout unasked, so all that `--on auto` could choose from. It needs `--parts`.
+`--on all` shares one set between the machines [eligible for `--on auto`](#wherever-there-is-room).
+It needs `--parts`.
 There is one queue and one verdict.
 
 - Each machine gets the content, finds the tests and cuts them itself. All cut them
