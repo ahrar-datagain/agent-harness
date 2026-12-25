@@ -232,12 +232,12 @@ def inspect_checkout(
         result["paths"] = groups
     if shallow.strip() == b"false":
         if local and remotes:
-            tips = sorted(set(remotes.values()))
-            asked = lines([*sorted(local), *("^" + tip for tip in tips)])
+            published = sorted(set(remotes.values()))
+            asked = lines([*sorted(local), *("^" + tip for tip in published)])
             raw = local_git(repo, "rev-list", "--parents", "--stdin", data=asked)
             rows = map(str.split, raw.decode("ascii").splitlines())
             named = {oid(commit): parents for commit, *parents in rows}
-            there = overlooked(partial(local_git, repo), named, tips)
+            there = overlooked(partial(local_git, repo), named, published)
             result["absent_from_cached_remotes"] = [c for c in named if c not in there]
         if head != "(initial)" and target and target in remotes:
             result["comparison"] = comparison(repo, remotes[target], head)
