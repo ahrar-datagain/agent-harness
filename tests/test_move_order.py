@@ -141,6 +141,8 @@ def test_a_thread_that_was_deleted_before_it_could_go_has_not_gone(
     folder = world.thread(world.project("shop", "api"))
     test_move._commit_all(folder / "api")  # pyright: ignore[reportPrivateUsage]
     record = move.card(world.config, move.begin(world.config, "b", "t1", []))
+    # Somebody has clicked, and deleted it before T3 was done.
+    world.set("a", "t1", handoff={"state": "departing", "environmentId": "env-b"})
     _delete(world)
     (shown,) = move.bring_to_an_end(world.config)
     assert shown["stage"] == "card" and not move.has_gone("t1")
@@ -185,6 +187,13 @@ def test_what_t3_leaves_in_the_old_entry_is_a_reason_to_keep_it(
     out = capsys.readouterr().out
     assert "can be deleted" not in out
     assert "1 older message(s) or 1 picture(s) or files, as they lie only there" in out
+
+
+def test_the_list_of_the_owner_is_a_reason_to_wait() -> None:
+    said = move.old_entry({"stage": "done", "words": "b can't be reached"})
+    assert "Not over there yet: the list of what the owner has said." in said
+    both = move.old_entry({"stage": "gone", "words": "nobody has tried yet"})
+    assert "its folder and the list of what the owner has said." in both
 
 
 # --- by itself -----------------------------------------------------------------------------------------------------------
@@ -341,6 +350,24 @@ def test_every_command_leaves_somebody_who_goes_on_if_there_is_something(
     move_rest.begin(world.config)
     time.sleep(0.2)
     assert log.read_text() == "move stay\n"
+
+
+def test_without_an_installed_harness_nothing_is_started(world: World) -> None:
+    """As in a checkout, where the next `harness move` does it."""
+    _ready(world)
+    _away(world, "arrive")
+    started: list[object] = []
+
+    def apart(*args: object) -> bool:
+        started.append(args)
+        return True
+
+    world.patch.setattr(move_rest, "apart", apart)
+    assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 1
+    assert started == []
+    _launcher(world)
+    move_rest.begin(world.config)
+    assert len(started) == 1
 
 
 def test_the_look_that_agents_start_goes_on_with_a_move_too(world: World) -> None:
