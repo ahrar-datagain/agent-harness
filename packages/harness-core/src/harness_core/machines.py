@@ -6,22 +6,21 @@ The settings stay on this machine. What another machine gives to runs is in its 
 import re
 import shutil
 import sys
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Mapping
 from contextlib import suppress
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import content, files, host, paths, telemetry, trip
+from harness_core import content, files, host, paths, telemetry
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
-from harness_core.run_service import Outcome, Size
+from harness_core.run_service import Outcome
 from harness_core.trip import Machine
 
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
-ANY: Final = "any"
+ANY: Final = "any"  # The setting: work may come there unasked.
+AUTO: Final = "auto"
 ALL: Final = "all"
 SHELL: Final = "shell"
 CLICK: Final = "move_without_click"
@@ -30,7 +29,6 @@ NOT_HERE: Final = "not_here"  # The projects of which it gets no commit.
 COMMITS: Final = "commits"  # The commits of all others lie there too.
 COPY: Final = "copy"  # What was made here goes there as well, and nothing else.
 NO_VAULT: Final = "no_vault"  # The vault of this machine gives nothing to it and takes nothing from it.
-ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 _ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY, NO_VAULT}
 _WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
@@ -68,7 +66,7 @@ def load(
         raise HarnessError("machine_settings_invalid", detail={"key": table})
     machines = cast(dict[str, Any], found)
     for name, row in machines.items():
-        named = NAME.fullmatch(name) and name not in (HERE, ANY, ALL)
+        named = NAME.fullmatch(name) and name not in (HERE, ANY, AUTO, ALL)
         if not named or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
@@ -176,10 +174,12 @@ def _own(config: paths.HarnessPaths) -> Path | None:
 
 
 def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], repo: Path) -> bool:
-    listed = {
-        (host.place(config, item) / ".git").resolve() for item in row["checkouts"]
-    }
-    return content.common(repo) in listed
+    """A folder in `checkouts` is a checkout, or has several in it: a project of many repositories needs one line."""
+    listed = [host.place(config, item).resolve() for item in row["checkouts"]]
+    # A checkout can be a worktree itself, or keep its store somewhere else. Then only its own name says so.
+    own = {(folder / ".git").resolve() for folder in listed}
+    store = content.common(repo)
+    return store in own or any(store.is_relative_to(folder) for folder in listed)
 
 
 def reach(row: Mapping[str, Any]) -> Machine:
@@ -190,7 +190,7 @@ def reach(row: Mapping[str, Any]) -> Machine:
 def for_checkout(
     config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False
 ) -> Machine:
-    """The machine of this name, if this checkout may go there now. All its worktrees may. `unasked` is with `--on any`.
+    """The machine of this name, if this checkout may go there now. All its worktrees may. `unasked` is with `--on auto`.
 
     It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. What goes `here`
     does not leave this machine. But without a `[machines]` in the settings nothing goes anywhere, and not here either.
@@ -218,38 +218,6 @@ def unasked(config: paths.HarnessPaths, repo: Path) -> dict[str, Machine]:
         if row.get(ANY) and _listed(config, row, repo):
             found[name] = reach(row)
     return found
-
-
-def first_free(
-    config: paths.HarnessPaths, repo: Path, size: Size, needs: Sequence[str] = ()
-) -> tuple[str, Machine, dict[str, str]]:
-    """The first machine with room for this now, and why not the others that were asked. If none has: this one.
-
-    Others are asked only if this one has none, and only those whose settings let work come without being sent there.
-    One that lacks a tool in `needs` is passed over like one without room.
-    """
-    asked = {HERE: for_checkout(config, HERE, repo)}
-
-    def why_not(name: str) -> str:
-        try:
-            asked[name] = for_checkout(config, name, repo, unasked=True)
-            view = trip.look(replace(asked[name], silence=ANSWER_S), size, needs)
-        except HarnessError as error:
-            return error.code
-        except trip.Gone as gone:
-            return f"connection_{gone}"
-        # What is not known yet hinders a start for a minute at most.
-        return view["obstacle"].replace("minute_unknown", "")
-
-    said = {HERE: why_not(HERE)}
-    known = load(config) | helpers(config, repo)
-    others = [name for name, row in known.items() if row.get(ANY)]
-    if said[HERE] and others:
-        with ThreadPoolExecutor(len(others)) as pool:
-            said |= zip(others, pool.map(why_not, others), strict=True)
-    full = {name: why for name, why in said.items() if why}
-    goes = next((name for name in said if name not in full), HERE)
-    return goes, asked[goes], full
 
 
 def note(config: paths.HarnessPaths, repo: Path, done: Outcome) -> None:

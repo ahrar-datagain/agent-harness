@@ -83,6 +83,7 @@ _ANSWER: Final = {
     "prepare": [results.PREPARED],
 }
 _CHANGED: Final = "machine_settings_changed"
+TAKEN: Final = "taken_elsewhere"  # Another machine had room first, and has the run.
 NOT_SHARED: Final = "room_not_for_shared_sets"
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 # On a disk. `/tmp` lies in memory on more and more machines. There it would count in the memory of the run, and be
@@ -393,6 +394,7 @@ def travel(
     argv: Sequence[str],
     *,
     may: Callable[[], Machine],
+    take: Callable[[], bool] = lambda: True,
     size: Size,
     purpose: str,
     limit: float,
@@ -413,6 +415,9 @@ def travel(
 
     `may` says which machine this may go to by the settings of this moment. It is asked before the connection and once
     more before the content leaves, because hours may lie between. What has left cannot be taken back.
+
+    `take` is asked when the other end has a place, right before the content leaves. If it says no, another machine has the
+    run already (`harness_core.anywhere`), and nothing goes there.
 
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
     passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
@@ -485,8 +490,8 @@ def travel(
                     if message[0] != b"s" or ((sent or kept) and said == "content"):
                         raise ValueError
                 if said == "content":
-                    blocks = _packed(repo, tree, stop)
-                    if kept := _give(line, blocks, stop) if agreed() else _CHANGED:
+                    kept = _CHANGED if not agreed() else "" if take() else TAKEN
+                    if kept := kept or _give(line, _packed(repo, tree, stop), stop):
                         # A service holds the place there by now. So hang up, which ends it, and hear how it ended.
                         line.close()
                         continue

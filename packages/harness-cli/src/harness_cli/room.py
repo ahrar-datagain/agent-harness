@@ -19,6 +19,7 @@ from types import FrameType
 from typing import Any
 
 from harness_core import (
+    anywhere,
     content,
     desk,
     durations,
@@ -153,9 +154,9 @@ def _machine(text: str) -> str:
     """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
     if not machines_.NAME.fullmatch(text):
         raise argparse.ArgumentTypeError(
-            "name a [machines.NAME] of host.toml, here, any, or all"
+            "name a [machines.NAME] of host.toml, here, auto, or all"
         )
-    return text
+    return machines_.AUTO if text == machines_.ANY else text
 
 
 def _tool(text: str) -> str:
@@ -208,7 +209,7 @@ def _parser() -> argparse.ArgumentParser:
         "--on",
         type=_machine,
         metavar="MACHINE",
-        help="a [machines.NAME] of host.toml, here, any: the first that has room now, or all: a set in parts on all of them at once",
+        help="auto: the machine with the most room, here or elsewhere. A [machines.NAME] of host.toml, here, or all: a set in parts on all of them at once",
     )
     there.add_argument("--commit", metavar="REV", help="default HEAD")
     there.add_argument(
@@ -373,17 +374,11 @@ def _travel(
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
     config, repo = paths.resolve(), content.top(Path.cwd())
-    unasked, shared = args.on == machines_.ANY, args.on == machines_.ALL
-    everyone = machines_.unasked(config, repo) if shared else {}
-    if shared:
-        machine = everyone[machines_.HERE]
-    elif not unasked:
+    unasked, shared = args.on == machines_.AUTO, args.on == machines_.ALL
+    everyone = machines_.unasked(config, repo) if shared or unasked else {}
+    machine = everyone.get(machines_.HERE)
+    if not everyone:
         machine = machines_.for_checkout(config, args.on, repo)
-    else:
-        args.on, machine, full = machines_.first_free(config, repo, size, args.tool)
-        how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
-        told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
-        _say(f"{how} {args.on}{told}")
     if args.on == machines_.HERE or shared:
         # Where they lay until 24 December 2026. What was killed there, nobody else would clear.
         trip.forget(config.state / "trips")
@@ -424,7 +419,14 @@ def _travel(
         return machines_.for_checkout(config, name, repo, unasked=unasked or shared)
 
     ends: dict[str, Any] = {}
-    if shared:
+    left: dict[str, str] = {}
+    if unasked:
+        came, left = _anywhere(args, everyone, size, go, may, stop, tell)
+        for name, why in left.items():
+            machines_.note(config, repo, Outcome("lost", reason=why))
+        if args.on not in ("", machines_.HERE):
+            machines_.note(config, repo, came.outcome)
+    elif shared:
         spread_ = spread.travel(everyone, go, may=may, stop=stop, tell=_each(args.wait))
         came = spread_.arrival
         for name, end in spread_.ends.items():
@@ -437,6 +439,7 @@ def _travel(
             if name != machines_.HERE and end.reason != spread.NOT_NEEDED:
                 machines_.note(config, repo, end)
     else:
+        assert machine is not None
         came = go(machine, may=partial(may, args.on), stop=stop, tell=tell)
         if args.on != machines_.HERE:
             machines_.note(config, repo, came.outcome)
@@ -480,7 +483,59 @@ def _travel(
         "prepare": came.prepare,
         "temp_in_memory": args.temp_in_memory,
         **({"machines": ends} if shared else {}),
+        **({"went_away": left} if left else {}),
     }
+
+
+def _anywhere(
+    args: argparse.Namespace,
+    machines: dict[str, trip.Machine],
+    size: Size,
+    go: Callable[..., trip.Arrival],
+    may: Callable[[str], trip.Machine],
+    stop: Stop,
+    tell: Callable[[str], None],
+) -> tuple[trip.Arrival, dict[str, str]]:
+    """On the emptiest machine, and on another one if that one goes away. `args.on` says at the end which one it was.
+
+    A release is told that it is lost. For all others the same content gives the same answer, so running it twice is no harm.
+    """
+    left, before = dict[str, str](), args.wait
+    until = time.monotonic() + args.wait
+    while True:
+        seen = anywhere.look(machines, size, args.tool)
+        room_ = [name for name, one in seen.items() if not one.why]
+        if room_:
+            _say(f"goes to {room_[0]}, {seen[room_[0]].free:.0f} cores are free there")
+        else:
+            why = "; ".join(f"{name}: {_text(one.why)}" for name, one in seen.items())
+            _say(f"no machine has room now. {why}")
+            waits = [name for name, one in seen.items() if one.possible]
+            if waits:
+                _say(f"it stands in line at {', '.join(waits)}. The first one that has room gets it")  # fmt: skip
+
+        def told(name: str, reason: str) -> None:
+            if reason == "content":
+                args.on = name
+                if name not in room_[:1]:
+                    _say(f"{name} has room now")
+                tell(reason)
+
+        args.on = ""
+        args.wait = max(0.0, until - time.monotonic())
+        name, came = anywhere.travel(machines, seen, go, may=may, stop=stop, tell=told)
+        args.on = name
+        again = anywhere.went_away(came) and name and not stop.is_set()
+        if came.outcome.outcome == "lost" and args.purpose == "release":
+            again = False
+        if not again or len(left) == anywhere.MOST_LOST or len(machines) == 1:
+            args.wait = before
+            return came, left
+        left[name] = came.outcome.reason
+        del machines[name]
+        _say(
+            f"{name}: {_text(came.outcome.reason)}. It starts again on another machine"
+        )
 
 
 def _early() -> Callable[[parts.Gathered], None]:
