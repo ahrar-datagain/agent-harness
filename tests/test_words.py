@@ -1060,15 +1060,6 @@ def test_what_another_machine_says_in_another_form_is_left_out(said: Any) -> Non
 def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
     """Thread `t1` on machine `a` with a list."""
     monkeypatch.setattr(words, "zone", lambda: UTC)
-    for name in "ab":
-        with closing(sqlite3.connect(world.base / name / ".t3/userdata/statev2.sqlite")) as db:  # fmt: skip
-            # What comes in with a thread stands there as the owner's, from T3 itself.
-            db.executescript(f"""
-                CREATE TRIGGER came AFTER INSERT ON {MESSAGES} BEGIN
-                  UPDATE {MESSAGES} SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), payload_json = CASE
-                    WHEN thread_id LIKE 'thread:import:%'
-                    THEN json_set(payload_json, '$.createdBy', 'user', '$.creationSource', 'server')
-                    ELSE payload_json END WHERE rowid = NEW.rowid; END;""")
     world.thread(world.project("shop"))
     world.say("t1", "Handed in.", "user", stamp(time.time() - 60), createdBy="agent", senderThreadId="w")  # fmt: skip
     at = (world.config.state, "t1", time.time() - 0.5, False, 9000)
@@ -1490,6 +1481,57 @@ def test_what_comes_between_the_look_and_the_click_goes_along(
     assert "no longer has" not in said and "(empty)" not in said
 
 
+def test_the_first_word_on_a_machine_can_come_while_the_thread_waits_for_its_click(
+    world: World,
+) -> None:
+    """Nobody has kept such a list there before, and T3 takes the text of a picture along and no picture."""
+    world.thread(world.project("shop"))
+    world.say("t1", "Handed in.", "user", stamp(time.time() - 60), createdBy="agent", senderThreadId="w")  # fmt: skip
+    record = move.card(world.config, move.begin(world.config, "b", "t1", []))
+    picture = world.base / "a/.t3/userdata/attachments/p1-1.png"
+    picture.parent.mkdir()
+    picture.touch()
+    wrote(world, ATTACHMENT_ONLY, attachments=[{"type": "image", "id": "p1-1"}])
+    words.beside(world.config.state, "t1", time.time(), True, 9000)
+    world.tidy = True
+    click(world, record)
+    [record] = move.bring_to_an_end(world.config)
+    assert (record["stage"], record["words"]) == ("done", "")
+    world.use("b")
+    said = words.beside(world.config.state, record["there"], time.time(), True, 9000)
+    assert (
+        re.search(r"\[Picture on \S+: \S+/p1-1.png\]", said) and "(empty)" not in said
+    )
+
+
+def test_what_somebody_else_adds_to_its_matter_is_set_aside_too(
+    lead: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead.tidy, state = False, lead.config.state
+    shop = lead.base / "a/Documents/shop"
+    lead._enter("a", "t2", f"p:{shop}", shop)  # pyright: ignore[reportPrivateUsage]
+    lead.say("t2", "Handed in.", "user", stamp(time.time() - 60), createdBy="agent", senderThreadId="w")  # fmt: skip
+    words.beside(state, "t2", time.time() - 0.5, False, 9000)
+    wrote(lead, "It is the blue of the invoice", "t2")
+    [name] = [name for word, name in noted(lead, "t2")["names"].items() if word[0] == "t2"]  # fmt: skip
+    record = move.card(lead.config, move.begin(lead.config, "b", "t1", []))
+    words.note(state, "t2", [name], matter="1", said="See there")
+    assert packed(lead) == 4
+    # The move is called off just while a step of the thread sets something aside. Then nothing of it stays.
+    wrote(lead, "One more")
+    whole = words._whole  # pyright: ignore[reportPrivateUsage]
+
+    def slowly(*given: Any) -> Any:
+        said = whole(*given)
+        monkeypatch.setattr(words, "_whole", whole)
+        move.back(lead.config, record["move"])
+        return said
+
+    monkeypatch.setattr(words, "_whole", slowly)
+    words.beside(state, "t1", time.time(), True, 9000)
+    assert packed(lead) is None
+
+
 def test_whoever_moves_it_hears_of_the_time_in_which_nobody_could_look(
     lead: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1501,10 +1543,13 @@ def test_whoever_moves_it_hears_of_the_time_in_which_nobody_could_look(
         db.commit()
     wrote(lead, "And quickly")
     click(lead, record)
-    lead.clear("a", "t1")
+    # Somebody deletes it just while it is read. Then nobody knows whether that was all.
+    assert move.read_back("t1", lambda: [lead.clear("a", "t1")]) is None
+    # Whoever is killed after a reading must not find that somebody has looked.
+    assert move.read_back("t1", lambda: pytest.fail("It is deleted")) is None
     [record] = move.bring_to_an_end(lead.config)
     assert (record["stage"], record["words"]) == ("done", "")
-    command._show(record)  # pyright: ignore[reportPrivateUsage]
+    assert command.run([]) == 0
     said = " ".join(capsys.readouterr().out.split())
     assert re.search(
         r"nobody could look .* between \d.* and \d\d:\d\d, because", said

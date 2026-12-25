@@ -1328,15 +1328,19 @@ def read_back[T](thread: str, read: Callable[[], T]) -> T | None:
     T3 can't be read. So no step of a move may depend on it, and whoever gets None says what they don't know.
 
     T3 marks an entry as deleted before it clears what was said in it. So if there is no mark after the reading, all of it
-    was still there."""
+    was still there. If there is one before it, nothing is read."""
+
+    def there() -> bool:
+        with _store() as db:
+            row = db.execute(_WHERE, (thread,)).fetchone()
+        return bool(row and not row[1])
+
     until = time.monotonic() + _STORE_S
     while True:
         try:
-            found = read()
-            with _store() as db:
-                # harness: allow-loop-io one row, and once more only if T3 could not be read
-                row = db.execute(_WHERE, (thread,)).fetchone()
-            return found if row and not row[1] else None
+            # harness: allow-loop-io one row, and once more only if T3 could not be read
+            found = read() if there() else None
+            return found if there() else None
         except HarnessError, OSError, sqlite3.Error:
             if time.monotonic() > until:
                 return None

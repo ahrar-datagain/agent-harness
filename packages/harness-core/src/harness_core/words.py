@@ -815,9 +815,11 @@ def note(
     with _t3() as t3:
         _take_in(state, t3, me, now)
         found = _noted(state, t3, me, given, matter, to, said, nothing, now)
-        # The note is written, whatever happens here, and the next step of this thread tries it again.
-        with suppress(HarnessError):
-            _keep_up(state, t3, me, now)
+        if one := found["matter"]:
+            # It can be with another thread that waits for a click. The note is written, whatever happens here, and the next
+            # step of that thread tries it again.
+            with suppress(HarnessError):
+                _keep_up(state, t3, one.thread, now)
         return found
 
 
@@ -1218,9 +1220,8 @@ def pack(state: Path, thread: str, on: str, now: float) -> None:
     of what was said in it once somebody deletes the old entry. It gives the text on, but no picture. `on` is what this
     machine is called. The last time counts, and until then whatever comes to it is set aside as well (`_keep_up`). What T3
     has no more is kept as it was. It raises if it is not there afterwards."""
-    if not _any(state):
-        return
     with _t3() as t3:
+        # On a machine where nobody keeps such a list yet this begins one, because something can come before the click.
         _take_in(state, t3, thread, now)
         with _opened(state) as db:
             if db is None:
@@ -1248,8 +1249,10 @@ def _keep_up(state: Path, t3: Any, thread: str, now: float, wait: float = 5) -> 
         said = _whole(db, t3, new, str(row[0])) if new else {}
     if said:
         with _writing(state, wait) as db:
-            _put(db, thread, said)
-            db.execute("UPDATE going SET at = max(at, ?) WHERE thread = ?", (now, thread))  # fmt: skip
+            ask = "UPDATE going SET at = max(at, ?) WHERE thread = ?"
+            # Another command can have settled it in the meantime.
+            if db.execute(ask, (now, thread)).rowcount:
+                _put(db, thread, said)
 
 
 def unseen(state: Path, thread: str, until: float) -> str:

@@ -454,6 +454,8 @@ def _row(one: Mapping[str, Any]) -> None:
             said = f"is on {one['machine']}: {move.address(one)}\n    old address {one['thread']}"
             if one.get("owes"):
                 said += f"\n    {one['owes']} can't be reached. Something of it still lies there"
+            for what in one.get("unread") or ():
+                said += f"\n    {printable(what)}"
         case "stayed":
             said = f"stayed here. {one.get('why', '')}"
         case stage:

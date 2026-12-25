@@ -556,15 +556,19 @@ class World:
                 for one in reversed(self.reports)
             ]
         for number, (role, at, text) in enumerate(rows):
+            # So T3 enters them: as its own, with the old times, and without a picture.
+            about: dict[str, Any] = {"text": text, "attachments": []}
+            about |= {"createdBy": "user" if role == "user" else "agent", "creationSource": "server"}  # fmt: skip
             self.ask(
                 other,
-                "INSERT INTO orchestration_v2_projection_messages(message_id, thread_id, role, created_at, payload_json,"
-                " streaming) VALUES(?, ?, ?, ?, ?, 0)",
+                "INSERT INTO orchestration_v2_projection_messages(message_id, thread_id, role, created_at, updated_at,"
+                " payload_json, streaming) VALUES(?, ?, ?, ?, ?, ?, 0)",
                 f"{new}:{number:06d}",
                 new,
                 role,
                 at,
-                json.dumps({"text": text}),
+                at,
+                json.dumps(about),
             )
 
 
