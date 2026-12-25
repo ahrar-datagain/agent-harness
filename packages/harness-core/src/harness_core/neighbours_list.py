@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 3
+DOOR: Final = 4
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest

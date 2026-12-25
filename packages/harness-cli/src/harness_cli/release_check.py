@@ -582,7 +582,7 @@ def unused(now: float) -> str:
     if not (counts := [one for one in said if one]):
         return "not known here"
     used = {_COMMANDS.get(name) for one in counts for name, when in one.items() if when > now - 14 * 86_400}  # fmt: skip
-    return f"{', '.join(sorted(name for name, to in _COMMANDS.items() if to not in used))} ({len(counts)} machines count, all since {time.strftime('%d %b', time.localtime(max(one.get('since', now) for one in counts)))}, and {len(said) - len(counts)} don't yet)"  # fmt: skip
+    return f"{', '.join(sorted(name for name, to in _COMMANDS.items() if to not in used)) or 'none'} ({len(counts)} machines count, all since {time.strftime('%d %b', time.localtime(max(one.get('since', now) for one in counts)))}, and {len(said) - len(counts)} don't yet)"  # fmt: skip
 
 
 class Parser(argparse.ArgumentParser):
