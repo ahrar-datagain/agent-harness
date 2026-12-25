@@ -5,10 +5,8 @@ requires-python = "==3.15.*"
 [manifest]
 members = [
     "agent-harness",
-    "harness-agentd",
     "harness-cli",
     "harness-core",
-    "harness-evidence",
     "harness-guardd",
     "harness-host",
     "harness-tickets",
@@ -19,10 +17,8 @@ name = "agent-harness"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "harness-agentd" },
     { name = "harness-cli" },
     { name = "harness-core" },
-    { name = "harness-evidence" },
     { name = "harness-guardd" },
     { name = "harness-host" },
     { name = "harness-tickets" },
@@ -38,10 +34,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "harness-agentd", editable = "packages/harness-agentd" },
     { name = "harness-cli", editable = "packages/harness-cli" },
     { name = "harness-core", editable = "packages/harness-core" },
-    { name = "harness-evidence", editable = "packages/evidence" },
     { name = "harness-guardd", editable = "packages/harness-guardd" },
     { name = "harness-host", editable = "packages/host" },
     { name = "harness-tickets", editable = "packages/harness-tickets" },
@@ -65,23 +59,11 @@ wheels = [
 ]
 
 [[package]]
-name = "harness-agentd"
-version = "0.0.0"
-source = { editable = "packages/harness-agentd" }
-dependencies = [
-    { name = "harness-core" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
-
-[[package]]
 name = "harness-cli"
 version = "0.0.0"
 source = { editable = "packages/harness-cli" }
 dependencies = [
     { name = "harness-core" },
-    { name = "harness-evidence" },
     { name = "harness-guardd" },
     { name = "harness-tickets" },
 ]
@@ -89,7 +71,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "harness-core", editable = "packages/harness-core" },
-    { name = "harness-evidence", editable = "packages/evidence" },
     { name = "harness-guardd", editable = "packages/harness-guardd" },
     { name = "harness-tickets", editable = "packages/harness-tickets" },
 ]
@@ -104,17 +85,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pyyaml", specifier = ">=6.0.4,<7" }]
-
-[[package]]
-name = "harness-evidence"
-version = "0.0.0"
-source = { editable = "packages/evidence" }
-dependencies = [
-    { name = "harness-core" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
 
 [[package]]
 name = "harness-guardd"

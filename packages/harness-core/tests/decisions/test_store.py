@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
-from harness_core import clock, files, journal, leak, paths
+from harness_core import clock, files, leak, paths
 from harness_core import decisions as d
 from harness_core.decisions import database, history
 from harness_core.errors import HarnessError
@@ -247,7 +247,6 @@ def test_isolation(tmp_path: Path, different: str) -> None:
         )
     with files.exclusive_lock(s.root / "lock"):
         assert t.read(b.ref, timeout_s=0).status == "current"
-    assert not journal.read_since(s.root.parent.parent / "journal", s.root.name).entries
 
 
 @pytest.mark.parametrize(

@@ -271,7 +271,6 @@ and never keep an agent from working.
 | `harness brief` | Where everything stands, in ten lines |
 | `harness memory find` · `add` · `retire` | What we know and decided, with dates. A note that no longer holds is marked and not lost |
 | `harness history find` | What was said, word for word, in T3, Codex and Claude. `forget` removes a conversation for good |
-| `harness decision` · `records` | Decisions of a project · a private handoff that opens on another device |
 
 ### Keeping secrets in
 
@@ -448,7 +447,6 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
 | Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Continuity and credentials](docs/coordination.md#continuity-standby-and-credentials) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
-| Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
 | Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |
 
 ## Contribute

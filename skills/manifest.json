@@ -148,9 +148,9 @@
     ],
     "release-status": [
       {
-        "bytes": 3446,
+        "bytes": 3421,
         "path": "SKILL.md",
-        "sha256": "5730e7a272745137f5d6cbbb2ac8855f5becbdb450024523865671d3f19e2422"
+        "sha256": "d74343a9c29957962efcad53bdfc6dd54daac47889afc9a7450a05be47b4091f"
       },
       {
         "bytes": 2320,

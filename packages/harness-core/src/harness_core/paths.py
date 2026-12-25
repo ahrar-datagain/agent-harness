@@ -301,10 +301,6 @@ class HarnessPaths:
         return self.state / "salt"
 
     @property
-    def agentd_socket(self) -> Path:
-        return self.state / "agentd.sock"
-
-    @property
     def guard_socket_user(self) -> Path:
         """guardd's socket on the user tier, where guardd runs as the dev. On the root tier: `RootTier.guard_socket`."""
         return self.state / "guard.sock"

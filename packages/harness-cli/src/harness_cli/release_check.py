@@ -37,11 +37,10 @@ for name in names:
     origin=import_module(name).__file__
     assert origin and Path(origin).resolve()==lib/name/'__init__.py',f'{name} is not the installed one'
 from harness_cli import main
-from harness_core.checks import compatibility
-from harness_core.decisions import database
+from harness_core.decisions import database, model
 with contextlib.redirect_stdout(io.StringIO()):
     assert main(['--help'])==0,'harness --help failed'
-print(json.dumps(dict(packages=names,generation=compatibility.CURRENT,marker=f'agent-harness/decision-sqlite/{database.FORMAT}')))
+print(json.dumps(dict(packages=names,generation=(int(model.SCHEMA.rsplit("/",1)[1]),model.MEANING),marker=f'agent-harness/decision-sqlite/{database.FORMAT}')))
 """
 
 
