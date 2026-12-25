@@ -67,11 +67,16 @@ def with_a_line_break(world: World) -> None:
     (store(world) / "refs/heads/main\nbar").write_text(tip + "\n")
 
 
-def checkout_without_head(world: World) -> None:
-    at = world.base / "trees/loose"
-    world.git("worktree", "add", "-q", "--detach", str(at), SHY)
-    world.add(at, "1159_loose", "UPDATE a SET b = 2", parent="1158")
-    (store(world) / "worktrees/loose/HEAD").write_text("")
+def checkout(head: str) -> Callable[[World], None]:
+    """One on no branch. Only its own `HEAD` has the commit."""
+
+    def hurt(world: World) -> None:
+        at = world.base / "trees/loose"
+        world.git("worktree", "add", "-q", "--detach", str(at), SHY)
+        world.add(at, "1159_loose", "UPDATE a SET b = 2", parent="1158")
+        (store(world) / "worktrees/loose/HEAD").write_text(head)
+
+    return hurt
 
 
 def table(which: str, text: str | None) -> Callable[[World], None]:
@@ -99,7 +104,8 @@ HURTS: dict[str, tuple[str, Callable[[World], object]]] = {
     "branch, shut": ("branch", shuts(SHY)),
     "branch, an older one below it": ("branch", older_below),
     "branch, on nothing": ("branch", on_nothing(SHY)),
-    "a checkout without its HEAD": ("branch", checkout_without_head),
+    "a checkout, empty": ("branch", checkout("")),
+    "a checkout, zeros": ("branch", checkout(NOTHING + "\n")),
     "a name with a line break": ("branch", with_a_line_break),
     "a folder of branches, shut": ("all", shuts("refs/heads/sub")),
     "at the server, empty": ("server", writes(FEATURE, "")),
