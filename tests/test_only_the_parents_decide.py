@@ -375,18 +375,35 @@ def test_a_history_that_was_fetched_in_part_ends_where_git_ends_it(day: Day) -> 
     assert old in found
 
 
-def test_a_replaced_commit_puts_nothing_on_the_line(day: Day) -> None:
+@pytest.mark.parametrize("how", ["replaced", "grafted"])
+def test_nobody_puts_a_commit_on_the_line_by_hand(day: Day, how: str) -> None:
     line, there = day.head(day.root), day.folder("b1")
     mine = day.commit(there, "mine")
     more = day.commit(day.root, "more")
     day.publish(more)
+    patch_ids = getattr(parity, "_patch_ids")
+    patch_of_it = patch_ids(day.root, [more])
     # Whoever asks Git by hand is now told that the line was made on top of this commit.
-    day.git(day.root, "replace", "--graft", more, mine)
+    if how == "replaced":
+        day.git(day.root, "replace", "--graft", more, mine)
+    else:
+        (day.root / ".git/info").mkdir(exist_ok=True)
+        (day.root / ".git/info/grafts").write_text(f"{more} {mine}\n")
     by_hand = ("git", "-C", str(day.root), "rev-list", mine, "^" + more)
-    env = {k: v for k, v in os.environ.items() if k != "GIT_NO_REPLACE_OBJECTS"}
+    ours = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE")
+    env = {k: v for k, v in os.environ.items() if k not in ours}
     assert not subprocess.run(by_hand, env=env, capture_output=True, check=True).stdout
     assert parity.outside(day.root, [mine], [more]) == {mine: [line]}
     assert parity.reached(day.root, more, {mine, line}) == {line}
+    assert patch_ids(day.root, [more]) == patch_of_it
+    # A move takes the commit along, and a landing brings it.
+    row = {"path": there, "name": "repo", "named": list[str]()}
+    row |= dict.fromkeys(("commit", "open", "staged"), mine)
+    file = day.at / "bundle"
+    assert move_code.pack(row, {"refs": [more]}, "refs/harness-move/x", file)[0]
+    assert mine in day.git(day.root, "bundle", "list-heads", str(file))
+    assert land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)["applied"]
+    assert (day.root / "mine").exists() and (day.root / "more").exists()
 
 
 def test_in_any_history_with_any_dates_the_parents_alone_decide(day: Day) -> None:

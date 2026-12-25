@@ -22,7 +22,7 @@ from typing import Any, Literal, NamedTuple, cast
 from harness_core import git_version, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
-from harness_core.leak.repository import git, lines, oid
+from harness_core.leak.repository import git, lines, offline, oid
 from harness_core.processes import finish_group
 from harness_core.skills import tree
 
@@ -545,14 +545,9 @@ def git_environment(repo: Path) -> dict[str, str]:
     # Only git-config honors this file selector. Leaving it in place can
     # hide settings that git status and git merge-tree will still use.
     env.pop("GIT_CONFIG", None)
-    env.update(
-        GIT_CEILING_DIRECTORIES=str(repo.absolute().parent),
-        GIT_ALLOW_PROTOCOL="",
-        GIT_NO_REPLACE_OBJECTS="1",
-        GIT_NO_LAZY_FETCH="1",
-        GIT_TERMINAL_PROMPT="0",
-    )
-    return env
+    ceiling = str(repo.absolute().parent)
+    own = {"GIT_CEILING_DIRECTORIES": ceiling, "GIT_ALLOW_PROTOCOL": ""}
+    return offline(env) | own
 
 
 def read(
@@ -698,13 +693,7 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
 
 def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
     """Pipe the patch stream directly between Git processes, retaining only IDs."""
-    env = {
-        **os.environ,
-        "GIT_ALLOW_PROTOCOL": "",
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
+    env = offline() | {"GIT_ALLOW_PROTOCOL": ""}
     deadline = time.monotonic() + 120
     with TemporaryFile() as revisions:
         revisions.write(lines(commits))

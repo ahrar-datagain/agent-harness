@@ -67,20 +67,14 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.landed_sources import few as _few
 from harness_core.landed_sources import named as _named
-from harness_core.leak.repository import OID, Repository, git, lines
+from harness_core.leak.repository import OID, Repository, git, lines, offline
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
 
 def _git_env(protocol: str = "") -> dict[str, str]:
     """A question to Git asks nobody else: it fetches nothing, and no person."""
-    return {
-        **os.environ,
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_ALLOW_PROTOCOL": protocol,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-    }
+    return offline() | {"GIT_ALLOW_PROTOCOL": protocol}
 
 
 def _run_git(

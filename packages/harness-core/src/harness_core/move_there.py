@@ -86,8 +86,10 @@ def run_git(
     env: Mapping[str, str] | None = None,
     check: bool = True,
 ) -> str:
-    """Git without hooks, questions and settings of the caller's own environment."""
+    """Git without hooks, questions and settings of the caller's own environment. And only what a commit says itself of
+    its parents counts, as in `leak.repository.offline`, which a file that is sent along can't ask."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    clean |= {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null/none"}
     clean |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
     verb = next((one for one in args if one[:1] != "-" and "=" not in one), "")
     fixed = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0")
